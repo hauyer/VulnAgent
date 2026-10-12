@@ -52,15 +52,21 @@ _FORMAT_BY_TARGET = {
 
 
 def _run_container_fuzz(target_key: str, seconds: int,
+                        ep_workdir: str,
                         extra_seeds: list[Path] | None = None) -> dict:
-    """Run the no-answer track in the isolated container; return its report."""
+    """Run the no-answer track in the isolated container; return its report.
+
+    ``ep_workdir`` is the container-side per-episode workdir so the B0
+    manifest (work/<target>/manifest.json) is never overwritten by a full
+    track RUN episode.
+    """
     cmd = [
         "docker", "run", "--rm", "--network", "none",
         "--entrypoint", "python3",
         "-v", f"{REPO_ROOT}:/repo", "-w", "/repo",
         CONTAINER_IMAGE,
         "experiments/research/run_holdout_track.py",
-        "--target", target_key, "--workdir", "artifacts/holdout/work",
+        "--target", target_key, "--workdir", ep_workdir,
         "--seconds", str(seconds),
     ]
     for p in extra_seeds or []:
@@ -139,6 +145,7 @@ async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
             )
         report = _run_container_fuzz(
             target_key, per_episode_seconds,
+            ep_workdir=f"artifacts/holdout/work/{target_key}/ep-runs/ep{ep + 1}",
             extra_seeds=[guided_dir] if guided_dir else None,
         )
         total_crashes += report["unique_crashes"]

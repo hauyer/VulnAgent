@@ -193,6 +193,25 @@ ep3: h-lead-3 CWE-125   guided=6                     runs 44,215  0 崩溃
 2. **episode 级 LLM 错误快照**：`driver._last_llm_error` 是"最近一次"，跨轮会覆盖；每轮 hypothesize 后立即快照进 episodes（fallback 可审计）。上一轮实测中 ep2 曾出现 h-fallback-2（LLM 偶发失败），本轮 3 轮全部 h-lead-* 成功。
 3. **每轮容器 workdir 复用**：fuzz-out/seeds 跨轮累积（libFuzzer 继续跑旧 corpus），属预期行为（同口径内更接近真实长跑）；guided 种子文件名带 `guided-` 前缀可追溯。
 
+## 12. 后续追加轮（2026-10-12 第九轮）交付：miniz harness 面扩展（zip 容器解析）+ B0 manifest 隔离 + 900s 同口径实测
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| harness 面扩展 | `experiments/research/harness/fuzz_miniz.c`：PK\x03\x04 签名 → `mz_zip_reader_*`（zip 头/central dir/首条目 extract_to_heap），否则 raw deflate（mz_uncompress）；guided zip 种子自此可达 | 已提交 |
+| B0 manifest 隔离 | `run_full_track.py`：每轮容器 RUN 独立 workdir `ep-runs/epN`（不再覆盖 `work/<target>/manifest.json`；修复"full 容器 RUN 覆盖 B0 manifest 导致对比错位"bug） | 已提交 |
+
+### 12.1 900s 同口径实测（miniz 3.0.2，zip 增强 harness，真实 T1）
+
+```
+B0 libFuzzer 900s：483,086 runs / 0 崩溃（manifest.json 正确保留：budget=900、无 guided）
+full 3×300s（总 900s，同口径）：ep1 CWE-122 guided=0 / ep2 CWE-125 guided=6 / ep3 CWE-125 guided=6，0 崩溃
+L1 对比（B0 900s vs full 900s）：0 差分，verdict="no unique crashes beyond baselines (honest: no claim)"
+```
+
+### 12.2 判断（诚实）
+
+900s 盲测下持出目标仍 0 崩溃——这些库是长期 fuzz 目标，900s 级预算撞不出属正常（真实 0day 挖掘需小时级+定向构造）。本轮工程价值：**zip 容器面已可达**（guided zip 种子从"无效"变为"有效"），**对比基准正确化**（B0/full 同 900s 同 harness 同口径）。发现力实证的下一步是小时级长跑或换更高价值目标面（如 miniz zip 加密路径 mz_zip_reader_entry_read、pugixml XPath 面）。
+
 ## 5. 复现方式
 
 ```text
