@@ -146,6 +146,29 @@ L1 对比：full(t1-deepseek:deepseek-chat) vs B0 libFuzzer vs B0 AFL++
 1. **deepseek-reasoner content 输出不稳定**：长中文假设 prompt 下 5 次尝试中 4 次空 content（推理链占满 max_tokens 800/1600/4096/8192 后 content 为空），1 次 30s ReadTimeout；短 prompt 下曾成功（5 条证伪标准）。已记录调优（8192+3 卡+120s+重试）仍不可靠 → **当前切 deepseek-chat**（输出稳定、质量足够：CWE-122 假设含 4 条可执行证伪标准），reasoner 问题留档，后续可回切再验证。
 2. **诚实声明**：本对比为链路验证（同口径 0 崩溃无差分），**不是发现**；known/novel 分级仍待 GT 封存后 verify_holdout 执行。
 
+## 10. 后续追加轮（2026-10-12 第七轮）交付：研究轨多轮 episodes 循环（PIVOT 真实闭环）
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| driver PIVOT 决策 | `src/vulnagent/research/driver.py`：①TRIAGE 按崩溃证据分支（crashes>0→confirmed→EVIDENCE_PACKAGE；0 崩溃+预算余→closed_unresolved→**PIVOT**；0 崩溃+预算尽→EVIDENCE_PACKAGE）；②hypothesis id 递增（h-lead-N / h-fallback-N-{cwe}，board 唯一性）；③模式卡窗口按轮旋转（card_offset）；④BLOCKED_BUDGET→EVIDENCE_PACKAGE 转移 | 已提交 |
+| 多轮运行器 | `experiments/research/run_full_track.py` 加 `--episodes N`（总 fuzz 预算与 B0 同口径均分到各轮；episodes 数组落盘；for-else 诚实收尾 BLOCKED_BUDGET） | 已提交 |
+| 测试 | `tests/research/test_research_driver_multi_episode.py`（PIVOT 循环至预算耗尽、id 唯一、崩溃→confirmed 路径） | 已提交；research 61 passed |
+
+### 10.1 多轮首测（miniz 3.0.2，总预算 180s = 3×60s，真实 T1）
+
+```
+episodes=3 | 假设 h-lead-1 → h-lead-2 → h-lead-3（id 递增，PIVOT 真实触发）
+ep1: CWE-122 堆越界写（写入长度<=剩余容量插桩证伪）
+ep2: CWE-125 堆越界读（PIVOT 换卡窗口生效：写→读）
+ep3: CWE-125 索引边界细化（0x7fffffff / -1 / len+1）
+llm_tokens 2405 | 三轮均 0 崩溃 → closed_unresolved | final_state=done
+L1 对比：full(3×60s) vs B0 libFuzzer(180s) → 0 差分，verdict no claim（诚实）
+```
+
+### 10.2 意义（事实）
+
+多轮循环是方案 §6"假设驱动状态机"PIVOT 的**首次真实运行**：0 崩溃不再直接 DONE，而是旋转模式卡窗口生成新假设继续实验，直到预算耗尽——LLM 的假设方向随轮次真实演化（写→读→边界细化）。至此研究内核（loop 状态机 + HypothesisBoard 强制可证伪 + 预算纪律 + checkpoint）+ 真实 T1（DeepSeek）+ 多轮 PIVOT + 容器禁网 fuzz + 与 B0 同口径对比的全部闭环已就位；发现力验证（已知 CVE 目标上多轮撞出崩溃、GT 封存后 known/novel 分级）是下一优先级。
+
 ## 5. 复现方式
 
 ```text

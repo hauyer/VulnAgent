@@ -76,7 +76,7 @@ def _run_container_fuzz(target_key: str, seconds: int) -> dict:
 
 
 async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
-                         work_root: Path) -> dict:
+                         work_root: Path, episodes: int = 1) -> dict:
     work_dir = work_root / target_key
     work_dir.mkdir(parents=True, exist_ok=True)
     target_context = (
@@ -97,31 +97,65 @@ async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
     await driver.step()
     await driver.step()
 
-    # HYPOTHESIZE -> PLAN (real T1 Lead)
-    await driver.step()
-    hypothesis = list(loop.board._records.values())[0]
-    await driver.step()  # PLAN -> BUILD
-
-    # BUILD -> RUN (delegate to container)
-    await driver.step()  # BUILD -> RUN
-    report = _run_container_fuzz(target_key, seconds)
-    driver.loop.journal_entry(
-        active_hypothesis=hypothesis.hypothesis_id,
-        last_finding=(
-            f"real run done: {report.get('fuzz', {}).get('runs', 0)} runs, "
-            f"{report['unique_crashes']} unique crashes"
-        ),
-        next_action="observe",
-        why="full track runner",
-    )
-    driver.loop.require_journal_before_action()
-    driver.loop.charge(wallclock_s=seconds, actions=1)
-    driver.loop.transition(ResearchState.OBSERVE)
-
-    # OBSERVE -> TRIAGE -> EVIDENCE_PACKAGE -> DONE
-    await driver.step()
-    await driver.step()
-    await driver.step()
+    # Research episodes: each episode = new Lead hypothesis (rotating
+    # pattern-card window) + one container RUN + triage. RUN time is split
+    # evenly so the FULL track spends the SAME total fuzz budget as the B0
+    # baselines (fair same-budget comparison).
+    per_episode_seconds = max(1, seconds // episodes)
+    episode_reports: list[dict] = []
+    total_crashes = 0
+    for ep in range(episodes):
+        driver.card_offset = ep  # rotate the pattern-card window
+        if loop.state in {ResearchState.SURFACE, ResearchState.PIVOT}:
+            await driver.step()  # SURFACE|PIVOT -> HYPOTHESIZE
+        await driver.step()  # HYPOTHESIZE -> PLAN (real T1 Lead)
+        hypothesis = list(loop.board._records.values())[-1]
+        await driver.step()  # PLAN -> BUILD
+        await driver.step()  # BUILD -> RUN
+        report = _run_container_fuzz(target_key, per_episode_seconds)
+        total_crashes += report["unique_crashes"]
+        driver.last_run_crashes = report["unique_crashes"]
+        driver.loop.journal_entry(
+            active_hypothesis=hypothesis.hypothesis_id,
+            last_finding=(
+                f"episode {ep + 1}/{episodes} real run done: "
+                f"{report.get('fuzz', {}).get('runs', 0)} runs, "
+                f"{report['unique_crashes']} unique crashes"
+            ),
+            next_action="observe",
+            why="full track runner",
+        )
+        driver.loop.require_journal_before_action()
+        driver.loop.charge(wallclock_s=per_episode_seconds, actions=1)
+        driver.loop.transition(ResearchState.OBSERVE)
+        await driver.step()  # OBSERVE -> TRIAGE
+        await driver.step()  # TRIAGE -> PIVOT | EVIDENCE_PACKAGE
+        episode_reports.append({
+            "episode": ep + 1,
+            "hypothesis_id": hypothesis.hypothesis_id,
+            "cwe": hypothesis.cwe_id,
+            "title": hypothesis.title,
+            "falsification_criteria": hypothesis.falsification_criteria,
+            "status": hypothesis.status,
+            "fuzz_runs": report.get("fuzz", {}).get("runs", 0),
+            "unique_crashes": report["unique_crashes"],
+            "llm_tokens_spent": driver._tokens_spent,
+        })
+        if loop.state is not ResearchState.PIVOT:
+            await driver.step()  # EVIDENCE_PACKAGE -> DONE
+            break
+    else:
+        # All episodes used but budget remains: close the loop honestly.
+        driver.loop.journal_entry(
+            active_hypothesis=None,
+            last_finding=f"all {episodes} episodes executed, no crash evidence",
+            next_action="evidence package",
+            why="full track runner (episodes exhausted)",
+        )
+        driver.loop.require_journal_before_action()
+        driver.loop.transition(ResearchState.BLOCKED_BUDGET)
+        await driver.step()  # BLOCKED_BUDGET -> EVIDENCE_PACKAGE
+        await driver.step()  # EVIDENCE_PACKAGE -> DONE
 
     # Tag the container manifest as the full-track manifest (same schema).
     full_manifest = dict(report)
@@ -129,8 +163,11 @@ async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
     full_manifest["track"] = (
         "research(t1-"
         f"{getattr(reasoner, 'provider', '?')}:{getattr(reasoner, 'model', '?')}"
-        ")+libfuzzer+asan+ubsan"
+        f")+libfuzzer+asan+ubsan; episodes={episodes}"
     )
+    full_manifest["fuzz"] = dict(report["fuzz"])
+    full_manifest["unique_crashes"] = total_crashes
+    full_manifest["episodes"] = episode_reports
     full_manifest["hypothesis"] = {
         "id": hypothesis.hypothesis_id,
         "cwe": hypothesis.cwe_id,
@@ -155,7 +192,8 @@ async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
         "final_state": loop.state.value,
         "hypothesis": hypothesis.hypothesis_id,
         "status": hypothesis.status,
-        "unique_crashes": report["unique_crashes"],
+        "unique_crashes": total_crashes,
+        "episodes": len(episode_reports),
         "llm_tokens_spent": driver._tokens_spent,
         "llm_error": driver._last_llm_error or "",
         "full_track_manifest": str(path),
@@ -167,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", default="cjson-1.7.18")
     parser.add_argument("--seconds", type=int, default=60)
+    parser.add_argument("--episodes", type=int, default=1)
     parser.add_argument("--workdir", default="artifacts/holdout/work")
     args = parser.parse_args(argv)
 
@@ -176,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     result = asyncio.run(run_full_track(
         target_key=args.target, cfg=targets[args.target], seconds=args.seconds,
-        work_root=REPO_ROOT / args.workdir,
+        work_root=REPO_ROOT / args.workdir, episodes=args.episodes,
     ))
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0

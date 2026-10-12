@@ -118,6 +118,13 @@ class ResearchDriver:
         self._tokens_spent = 0
         self._last_llm_error = ""
         self._llm_retries = 0
+        # Crash count of the most recent RUN episode; set by the runner
+        # before TRIAGE. 0 -> triage closes unresolved and pivots while
+        # budget remains; >0 -> the finding moves to the evidence package.
+        self.last_run_crashes = 0
+        # Pattern-card window offset for the next Lead call (each episode
+        # rotates the card subset so pivots propose fresh hypotheses).
+        self.card_offset = 0
 
     @staticmethod
     def _default_router() -> LLMRouter:
@@ -190,10 +197,12 @@ class ResearchDriver:
         """Prompt the Lead to propose ONE falsifiable hypothesis (no answers)."""
         # Only 3 cards: the reasoner's reasoning chain grows with prompt
         # length, and a long prompt repeatedly exhausted max_tokens before
-        # content was emitted.
+        # content was emitted. The window rotates per episode
+        # (self.card_offset) so pivots surface fresh hypothesis directions.
+        cards = self.cards.all()
         card_hints = "\n".join(
             f"- {c.cwe} {c.name}: {c.input_strategy}"
-            for c in self.cards.all()[:3]
+            for c in cards[self.card_offset:self.card_offset + 3]
         )
         return (
             "你是漏洞研究 Lead。目标上下文（仅构建面，无任何已知答案）：\n"
@@ -222,6 +231,7 @@ class ResearchDriver:
     def fallback_hypothesis(self) -> HypothesisRecord:
         """Deterministic fallback: first pattern card + generic parse path."""
         card = self.cards.get("CWE-617") or self.cards.all()[0]
+        n = len(self.loop.board) + 1
         plan = ExperimentPlan(
             kind=ExperimentKind.harness_fuzz,
             tools=["libfuzzer"],
@@ -234,7 +244,7 @@ class ResearchDriver:
             time_budget_s=60,
         )
         return HypothesisRecord(
-            hypothesis_id=f"h-fallback-{card.cwe.casefold().replace('-', '')}",
+            hypothesis_id=f"h-fallback-{n}-{card.cwe.casefold().replace('-', '')}",
             task_id=self.loop.task_id,
             cwe_id=card.cwe,
             title="parse-path hypothesis",
@@ -278,7 +288,7 @@ class ResearchDriver:
                 time_budget_s=60,
             )
             return HypothesisRecord(
-                hypothesis_id="h-lead-1",
+                hypothesis_id=f"h-lead-{len(self.loop.board) + 1}",
                 task_id=self.loop.task_id,
                 cwe_id=parsed.cwe_id,
                 title=parsed.title,
@@ -313,21 +323,49 @@ class ResearchDriver:
             self.loop.require_journal_before_action()
             self.loop.transition(ResearchState.PLAN)
         elif s is ResearchState.TRIAGE:
-            # Deterministic for now; LLM triage wiring lands with the
-            # full-track runner (manifest grading stays answer-holder side).
+            # Deterministic triage on crash evidence set by the runner:
+            #   crashes > 0 -> candidate moves to the evidence package
+            #   no crashes + budget remains -> close unresolved, PIVOT
+            #   no crashes + budget exhausted -> close unresolved, finish
+            # Each research episode charges a fixed research cost so the
+            # pivot loop terminates even without an explicit runner charge.
             active_id = (
-                list(self.loop.board._records)[0]
+                list(self.loop.board._records)[-1]
                 if self.loop.board._records else "h-lead-1"
             )
-            self.loop.board.close(active_id, "closed_unresolved")
-            self.loop.journal_entry(
-                active_hypothesis=active_id,
-                last_finding="no crash evidence; closed unresolved",
-                next_action="evidence package",
-                why="research driver",
-            )
+            if self.last_run_crashes and self.last_run_crashes > 0:
+                self.loop.board.close(active_id, "confirmed")
+                self.loop.journal_entry(
+                    active_hypothesis=active_id,
+                    last_finding=(
+                        f"{self.last_run_crashes} unique crash(es); "
+                        "candidate to evidence package"
+                    ),
+                    next_action="evidence package",
+                    why="research driver (crash evidence)",
+                )
+                next_state = ResearchState.EVIDENCE_PACKAGE
+            elif self.loop.budget_exhausted():
+                self.loop.board.close(active_id, "closed_unresolved")
+                self.loop.journal_entry(
+                    active_hypothesis=active_id,
+                    last_finding="no crash evidence; budget exhausted",
+                    next_action="evidence package",
+                    why="research driver",
+                )
+                next_state = ResearchState.EVIDENCE_PACKAGE
+            else:
+                self.loop.board.close(active_id, "closed_unresolved")
+                self.loop.journal_entry(
+                    active_hypothesis=active_id,
+                    last_finding="no crash evidence; pivoting to next hypothesis",
+                    next_action="pivot",
+                    why="research driver",
+                )
+                next_state = ResearchState.PIVOT
             self.loop.require_journal_before_action()
-            self.loop.transition(ResearchState.EVIDENCE_PACKAGE)
+            self.loop.charge(wallclock_s=60, actions=1)
+            self.loop.transition(next_state)
         else:
             self.loop.journal_entry(
                 active_hypothesis=(
@@ -347,5 +385,7 @@ class ResearchDriver:
                     ResearchState.RUN: ResearchState.OBSERVE,
                     ResearchState.OBSERVE: ResearchState.TRIAGE,
                     ResearchState.EVIDENCE_PACKAGE: ResearchState.DONE,
+                    ResearchState.BLOCKED_BUDGET: ResearchState.EVIDENCE_PACKAGE,
+                    ResearchState.PIVOT: ResearchState.HYPOTHESIZE,
                 }[s]
             )
