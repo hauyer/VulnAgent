@@ -1,0 +1,205 @@
+# ToolInventory：研究轨（V0.7）唯一工具事实源
+#
+# 规则（由 src/vulnagent/tools/inventory.py 强制）：
+#   - 每个 domain 恰一个 primary（唯一首选，避免重复工具占 AI 上下文）；
+#   - 每条 version_pinned 与 sha256 非空（发布后锁定，防供应链漂移）；
+#   - 未知 domain 拒绝加载；
+#   - 仅 applies_to 命中且 enable_when 成立的工具对当前目标可见。
+#
+# M0 阶段该文件为配置契约与样例；对应 adapter 实现随 M1 逐个落地。
+
+- domain: source_static
+  name: codeql
+  primary: true
+  adapter: vulnagent.tools.codeql_adapter:CodeQLAdapter
+  invoke: subprocess
+  applies_to: {target_type: [source, project, service], languages: [c, cpp, python, java, go]}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 600, tokens_hint: 0}
+  output: {format: sarif, max_inline_chars: 4000, spill: true}
+  aci: {command: static.query, params_schema_version: 1}
+  version_pinned: "codeql-bundle-v2.20.x"
+  sha256: "<发布后锁定>"
+
+- domain: source_static
+  name: semgrep
+  primary: false
+  adapter: vulnagent.tools.semgrep_adapter:SemgrepAdapter
+  invoke: subprocess
+  applies_to: {target_type: [source, project, service], languages: [c, cpp, python, java, go]}
+  enable_when: "profile.wants_quick_prefilter == true"
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 120, tokens_hint: 0}
+  output: {format: sarif, max_inline_chars: 4000, spill: true}
+  aci: {command: static.prefilter, params_schema_version: 1}
+  version_pinned: "semgrep-1.x"
+  sha256: "<发布后锁定>"
+
+- domain: binary_static
+  name: ghidra
+  primary: true
+  adapter: vulnagent.tools.ghidra_adapter:GhidraAdapter
+  invoke: subprocess
+  applies_to: {target_type: [binary], languages: []}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 900, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 4000, spill: true}
+  aci: {command: binary.decompile, params_schema_version: 1}
+  version_pinned: "ghidra-11.x"
+  sha256: "<发布后锁定>"
+
+- domain: symbol
+  name: symbol
+  primary: true
+  adapter: vulnagent.tools.symbol_adapter:SymbolAdapter
+  invoke: kernel_lib
+  applies_to: {target_type: [source, project, service], languages: [c, cpp, python, go]}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 30, tokens_hint: 0}
+  output: {format: text, max_inline_chars: 4000, spill: false}
+  aci: {command: symbol.fetch, params_schema_version: 1}
+  version_pinned: "tree-sitter-0.25.x"
+  sha256: "<发布后锁定>"
+
+- domain: coverage
+  name: llvm-cov
+  primary: true
+  adapter: vulnagent.tools.coverage_adapter:CoverageAdapter
+  invoke: subprocess
+  applies_to: {target_type: [source, project, binary], languages: [c, cpp]}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 120, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 2000, spill: true}
+  aci: {command: cov.summary, params_schema_version: 1}
+  version_pinned: "llvm-18"
+  sha256: "<发布后锁定>"
+
+- domain: coverage
+  name: introspector
+  primary: false
+  adapter: vulnagent.tools.introspector_adapter:IntrospectorAdapter
+  invoke: subprocess
+  applies_to: {target_type: [source, project], languages: [c, cpp]}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 300, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 3000, spill: true}
+  aci: {command: cov.gaps, params_schema_version: 1}
+  version_pinned: "fuzz-introspector-1.x"
+  sha256: "<发布后锁定>"
+
+- domain: fuzz
+  name: libfuzzer
+  primary: true
+  adapter: vulnagent.tools.fuzz_adapter:LibFuzzerAdapter
+  invoke: subprocess
+  applies_to: {target_type: [source, project], languages: [c, cpp]}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 7200, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 3000, spill: true}
+  aci: {command: fuzz.run, params_schema_version: 1}
+  version_pinned: "clang-18 libfuzzer"
+  sha256: "<发布后锁定>"
+
+- domain: fuzz
+  name: aflpp_qemu
+  primary: false
+  adapter: vulnagent.tools.fuzz_adapter:AflppQemuAdapter
+  invoke: subprocess
+  applies_to: {target_type: [binary], languages: []}
+  enable_when: "profile.has_source == false"
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 7200, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 3000, spill: true}
+  aci: {command: fuzz.run_binary, params_schema_version: 1}
+  version_pinned: "afl++-4.x"
+  sha256: "<发布后锁定>"
+
+- domain: fuzz
+  name: aflnet
+  primary: false
+  adapter: vulnagent.tools.fuzz_adapter:AflNetAdapter
+  invoke: subprocess
+  applies_to: {target_type: [service], languages: [c, cpp]}
+  enable_when: "profile.is_network_service == true"
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 7200, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 3000, spill: true}
+  aci: {command: fuzz.run_protocol, params_schema_version: 1}
+  version_pinned: "aflnet-3.x"
+  sha256: "<发布后锁定>"
+
+- domain: symbolic
+  name: angr
+  primary: true
+  adapter: vulnagent.tools.angr_adapter:AngrAdapter
+  invoke: python_lib
+  applies_to: {target_type: [source, project, binary], languages: [c, cpp]}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 600, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 2000, spill: true}
+  aci: {command: symexec.reach_input, params_schema_version: 1}
+  version_pinned: "angr-9.x"
+  sha256: "<发布后锁定>"
+
+- domain: dynamic
+  name: frida
+  primary: true
+  adapter: vulnagent.tools.frida_adapter:FridaAdapter
+  invoke: kernel_lib
+  applies_to: {target_type: [binary, service], languages: []}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 600, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 3000, spill: true}
+  aci: {command: dyn.trace, params_schema_version: 1}
+  version_pinned: "frida-16.x"
+  sha256: "<发布后锁定>"
+
+- domain: triage
+  name: triage
+  primary: true
+  adapter: vulnagent.tools.triage_adapter:TriageAdapter
+  invoke: python_lib
+  applies_to: {target_type: [source, project, binary], languages: []}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 300, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 3000, spill: true}
+  aci: {command: triage.classify, params_schema_version: 1}
+  version_pinned: "builtin"
+  sha256: "<发布后锁定>"
+
+- domain: knowledge
+  name: memory
+  primary: true
+  adapter: vulnagent.tools.memory_adapter:MemoryAdapter
+  invoke: python_lib
+  applies_to: {target_type: [], languages: []}
+  enable_when: ""
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 10, tokens_hint: 500}
+  output: {format: text, max_inline_chars: 2000, spill: false}
+  aci: {command: memory.recall, params_schema_version: 1}
+  version_pinned: "sqlite+embeddings"
+  sha256: "<发布后锁定>"
+
+- domain: web
+  name: nuclei
+  primary: true
+  adapter: vulnagent.tools.nuclei_adapter:NucleiAdapter
+  invoke: subprocess
+  applies_to: {target_type: [service, project], languages: []}
+  enable_when: "profile.is_network_service == true"
+  needs: {image: research-base, network: false}
+  cost: {wallclock_s: 600, tokens_hint: 0}
+  output: {format: json, max_inline_chars: 2000, spill: true}
+  aci: {command: web.scan, params_schema_version: 1}
+  version_pinned: "nuclei-3.x"
+  sha256: "<发布后锁定>"

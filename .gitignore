@@ -16,7 +16,9 @@ dist/
 build/
 
 .pip-tmp/
-tools/
+# 根目录 tools/ 存放第三方下载的二进制（radare2/upx 等），不提交；
+# 注意必须是 /tools/（仅根目录），不能误伤 src/vulnagent/tools/ 源码适配层。
+/tools/
 benchmarks/packed/materials/*
 !benchmarks/packed/materials/README.md
 benchmarks/obfuscated/materials/*

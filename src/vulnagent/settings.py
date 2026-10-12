@@ -44,6 +44,23 @@ class Settings(BaseSettings):
     kimi_cost_currency: str = "CNY"
     llm_timeout_seconds: float = 30.0
 
+    # P0-1: provider-neutral reasoning budget.  "off" keeps the legacy
+    # whole-switch behavior; route-level defaults come from
+    # ``vulnagent.llm.effort.default_effort_for_route``.
+    llm_reasoning_effort: str = "off"
+
+    # P0-2: visible-text budget for structured agent output (chars).
+    # Analysis belongs to internal reasoning, not to visible messages.
+    output_text_limit_chars: int = 4000
+
+    # P1-1: context compaction thresholds (messages kept in the graph trace).
+    context_compaction_threshold: int = 24
+    context_keep_recent_messages: int = 8
+
+    # P1-3: bounded fan-out for long-running parallel sub-tasks.
+    max_fanout_concurrency: int = 4
+    max_fanout_depth: int = 3
+
     # The course LLM vulnerability laboratory is deliberately isolated from
     # the cloud-provider router above.  It only accepts an HTTP loopback URL
     # and never sends an API key.
@@ -75,6 +92,13 @@ class Settings(BaseSettings):
 
     storage_backend: str = "memory"
     sqlite_path: str = "artifacts/vulnagent.db"
+
+    # V0.7 research track (0day-capability harness). Default OFF so the
+    # course track is byte-for-byte unaffected; enabling it mounts the
+    # research kernel and tool inventory only for research-profile tasks.
+    research_track_enabled: bool = False
+    research_workspace_root: str = "artifacts/research/workspaces"
+    research_snapshots_root: str = "artifacts/research/snapshots"
 
     model_config = SettingsConfigDict(
         env_file=".env",
