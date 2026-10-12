@@ -169,6 +169,30 @@ L1 对比：full(3×60s) vs B0 libFuzzer(180s) → 0 差分，verdict no claim�
 
 多轮循环是方案 §6"假设驱动状态机"PIVOT 的**首次真实运行**：0 崩溃不再直接 DONE，而是旋转模式卡窗口生成新假设继续实验，直到预算耗尽——LLM 的假设方向随轮次真实演化（写→读→边界细化）。至此研究内核（loop 状态机 + HypothesisBoard 强制可证伪 + 预算纪律 + checkpoint）+ 真实 T1（DeepSeek）+ 多轮 PIVOT + 容器禁网 fuzz + 与 B0 同口径对比的全部闭环已就位；发现力验证（已知 CVE 目标上多轮撞出崩溃、GT 封存后 known/novel 分级）是下一优先级。
 
+## 11. 后续追加轮（2026-10-12 第八轮）交付：假设定向种子生成（LLM 指导 fuzz 输入）
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| **定向种子生成器** | `src/vulnagent/research/guided_seeds.py`：从假设 falsification_criteria 提取边界值 → 按目标格式（json/zip/xml）生成模式化边界输入（超长字符串/字段、0x7fffffff、-1、len+1、伪造 zip 头、deflate 动态 Huffman 超限、XML 实体/CDATA 边界等）；隔离契约：只用 cwe+格式+数字边界，不点名函数/CVE | 已提交 |
+| 容器种子注入 | `run_holdout_track.py --extra-seeds DIR`（合并进 corpus、track 标签 `+guided[N]` 诚实披露、report.guided_seeds 列出） | 已提交 |
+| 运行器集成 | `run_full_track.py`：ep1 保持 B0 公平基线（无 guided），ep≥2 按该轮假设生成 guided seeds 注入容器；episodes 记录 guided_seeds + 每轮 llm_error（fallback 可审计） | 已提交 |
+| 测试 | `tests/research/test_guided_seeds.py`（边界提取/三格式生成/隔离契约：无函数名无 CVE/落盘） | 已提交；research 68 passed |
+
+### 11.1 实测（miniz 3.0.2，3×60s，真实 T1 + guided）
+
+```
+ep1: h-lead-1 CWE-122   guided=0（B0 公平基线轮）  runs 37,436  0 崩溃
+ep2: h-lead-2 CWE-125   guided=6（deflate/zip 边界种子）runs 38,695  0 崩溃
+ep3: h-lead-3 CWE-125   guided=6                     runs 44,215  0 崩溃
+三轮 llm_error 均为空（无 fallback）；0 崩溃 → closed_unresolved（诚实 no claim）
+```
+
+### 11.2 工程坑位（记录）
+
+1. **Windows 路径 → 容器路径**：`relative_to()` 产生 `\` 反斜杠，Linux 容器内是字面文件名，glob 静默匹配 0 个 → guided_seeds 空。修复 `rel.as_posix()`。
+2. **episode 级 LLM 错误快照**：`driver._last_llm_error` 是"最近一次"，跨轮会覆盖；每轮 hypothesize 后立即快照进 episodes（fallback 可审计）。上一轮实测中 ep2 曾出现 h-fallback-2（LLM 偶发失败），本轮 3 轮全部 h-lead-* 成功。
+3. **每轮容器 workdir 复用**：fuzz-out/seeds 跨轮累积（libFuzzer 继续跑旧 corpus），属预期行为（同口径内更接近真实长跑）；guided 种子文件名带 `guided-` 前缀可追溯。
+
 ## 5. 复现方式
 
 ```text

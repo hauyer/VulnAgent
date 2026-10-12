@@ -38,12 +38,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vulnagent.contracts.research import Budget  # noqa: E402
 from vulnagent.research.driver import ResearchDriver  # noqa: E402
 from vulnagent.research.loop import ResearchLoop, ResearchState  # noqa: E402
+from vulnagent.research.guided_seeds import write_seeds  # noqa: E402
 import run_holdout_track as holdout  # noqa: E402
 
 CONTAINER_IMAGE = "research-base:m1"
 
+# target key -> data format for hypothesis-guided seed generation.
+_FORMAT_BY_TARGET = {
+    "cjson-1.7.18": "json",
+    "miniz-3.0.2": "zip",
+    "pugixml-1.14": "xml",
+}
 
-def _run_container_fuzz(target_key: str, seconds: int) -> dict:
+
+def _run_container_fuzz(target_key: str, seconds: int,
+                        extra_seeds: list[Path] | None = None) -> dict:
     """Run the no-answer track in the isolated container; return its report."""
     cmd = [
         "docker", "run", "--rm", "--network", "none",
@@ -54,6 +63,12 @@ def _run_container_fuzz(target_key: str, seconds: int) -> dict:
         "--target", target_key, "--workdir", "artifacts/holdout/work",
         "--seconds", str(seconds),
     ]
+    for p in extra_seeds or []:
+        rel = p.relative_to(REPO_ROOT)
+        # Container side is Linux: Windows backslashes would be a literal
+        # file name containing '\' and the glob would silently match
+        # nothing. Use forward slashes.
+        cmd += ["--extra-seeds", rel.as_posix()]
     proc = subprocess.run(
         cmd, capture_output=True, text=True, timeout=seconds + 180,
     )
@@ -110,9 +125,22 @@ async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
             await driver.step()  # SURFACE|PIVOT -> HYPOTHESIZE
         await driver.step()  # HYPOTHESIZE -> PLAN (real T1 Lead)
         hypothesis = list(loop.board._records.values())[-1]
+        ep_llm_error = driver._last_llm_error  # snapshot per episode
         await driver.step()  # PLAN -> BUILD
         await driver.step()  # BUILD -> RUN
-        report = _run_container_fuzz(target_key, per_episode_seconds)
+        guided_dir: Path | None = None
+        if ep > 0:  # episode 1 keeps the plain corpus (B0-fair baseline)
+            guided_dir = write_seeds(
+                work_dir=work_dir,
+                cwe_id=hypothesis.cwe_id,
+                kind=_FORMAT_BY_TARGET.get(target_key, "json"),
+                falsification_criteria=hypothesis.falsification_criteria,
+                label=f"guided_ep{ep + 1}",
+            )
+        report = _run_container_fuzz(
+            target_key, per_episode_seconds,
+            extra_seeds=[guided_dir] if guided_dir else None,
+        )
         total_crashes += report["unique_crashes"]
         driver.last_run_crashes = report["unique_crashes"]
         driver.loop.journal_entry(
@@ -139,6 +167,8 @@ async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
             "status": hypothesis.status,
             "fuzz_runs": report.get("fuzz", {}).get("runs", 0),
             "unique_crashes": report["unique_crashes"],
+            "guided_seeds": report.get("guided_seeds", []),
+            "llm_error": ep_llm_error,
             "llm_tokens_spent": driver._tokens_spent,
         })
         if loop.state is not ResearchState.PIVOT:

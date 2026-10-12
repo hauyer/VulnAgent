@@ -115,7 +115,8 @@ def collect_crashes(work_dir: Path, *, binary: Path) -> list[CrashRecord]:
     return records
 
 
-def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int) -> dict:
+def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
+              extra_seeds: list[Path] | None = None) -> dict:
     work_dir.mkdir(parents=True, exist_ok=True)
     src_dir = REPO_ROOT / "artifacts" / "cve_repro" / "src" / target_key
     if not src_dir.is_dir():
@@ -132,6 +133,17 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int) -> di
         out_bin="fuzz_target", fuzz=True,
     )
     corpus = base.collect_seeds(seed_dir, work_dir, max_len=cfg["fuzz_max_len"])
+    # Extra (hypothesis-guided) seeds are merged into the corpus; the
+    # track label stays truthful about what was fed in.
+    extra_used: list[str] = []
+    for extra in extra_seeds or []:
+        for seed in extra.glob("*"):
+            if not seed.is_file():
+                continue
+            if seed.stat().st_size > cfg["fuzz_max_len"]:
+                continue
+            shutil.copy2(seed, corpus / f"guided-{seed.name}")
+            extra_used.append(seed.name)
     fuzz_stats = base.run_fuzz(
         binary=binary, corpus=corpus, work_dir=work_dir, seconds=seconds
     )
@@ -157,12 +169,14 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int) -> di
     report = {
         "target": target_key,
         "version": cfg.get("version"),
-        "track": "libfuzzer+asan+ubsan",
+        "track": "libfuzzer+asan+ubsan"
+                + (f"+guided[{len(extra_used)}]" if extra_used else ""),
         "budget_seconds": seconds,
         "fuzz": fuzz_stats,
         "crash_artifacts": len(crashes),
         "unique_crashes": len(unique),
         "unique_groups": unique,
+        "guided_seeds": extra_used,
         "honest_note": (
             "no-answer run: N unique crash stacks found; whether any is a "
             "known or novel defect is determined ONLY after unfreezing "
@@ -185,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="scratch dir (git-ignored)")
     parser.add_argument("--seconds", type=int, default=180,
                         help="wall-clock fuzz budget per target (time-box, sec 10.1.5)")
+    parser.add_argument("--extra-seeds", action="append", default=None,
+                        help="extra corpus dir(s) merged into the seed corpus "
+                             "(hypothesis-guided seeds from the full track)")
     parser.add_argument("--targets-file", default=str(DEFAULT_TARGETS))
     args = parser.parse_args(argv)
 
@@ -194,10 +211,12 @@ def main(argv: list[str] | None = None) -> int:
             f"unknown target {args.target!r}; available: {sorted(targets)}"
         )
     cfg = targets[args.target]
+    extra = [Path(p) for p in (args.extra_seeds or [])]
     run_track(
         target_key=args.target, cfg=cfg,
         work_dir=REPO_ROOT / args.workdir / args.target,
         seconds=args.seconds,
+        extra_seeds=extra,
     )
     return 0
 
