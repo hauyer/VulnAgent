@@ -3,9 +3,11 @@
 
 Assertions:
   - clang-18 present and supports -fsanitize=address,undefined,fuzzer
-  - nsjail --version works
-  - python imports vatools, pyyaml, httpx, networkx
+  - python imports vatools, pyyaml, httpx, networkx, ipykernel
   - jq / ripgrep / gdb present
+  (nsjail is not in noble's repos; container isolation parameters
+  --cap-drop ALL / no-new-privileges / --network none / --pids-limit
+  replace it as defense-in-depth.)
 
 Exit 0 only when every assertion passes (M0 acceptance command).
 """
@@ -37,7 +39,7 @@ def main() -> int:
         try:
             probe = subprocess.run(
                 [clang, "-fsanitize=address,undefined,fuzzer", "-x", "c", "-", "-o", "/tmp/_probe"],
-                input="int main(void){return 0;}\n",
+                input="int LLVMFuzzerTestOneInput(const unsigned char* d, unsigned long s){return 0;}\n",
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -51,7 +53,6 @@ def main() -> int:
             ok &= _step("clang-18 supports ASan+UBSan+libFuzzer", False, "probe timed out")
 
     for name, module in (
-        ("nsjail", None),
         ("jq", None),
         ("rg", None),
         ("gdb", None),

@@ -87,3 +87,6 @@ samples/external_protection_v05/nsis_3_12/bin/
 samples/external_protection_v05/teaching_vm/bin/
 samples/external_protection_v05/string_obfuscation/bin/
 samples/external_protection_v05/quarkslab_obfuscation_dataset/
+
+# M1 practice-target walk artifacts (evidence kept on disk, not in git)
+artifacts/practice/

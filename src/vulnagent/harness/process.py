@@ -83,6 +83,12 @@ async def run_guarded(
 
     On timeout the whole tree is killed; ``timed_out`` is set. Output is
     captured (bounded by the caller when spilling large payloads).
+
+    Note: the reader tasks are NEVER cancelled — after the kill they see
+    EOF and drain whatever the child managed to emit, so a wall-clock kill
+    does not silently lose the child's buffered output (libFuzzer's pulse
+    lines, sanitizer traces, ...). ``proc.communicate()`` is not used
+    because cancelling it on timeout corrupts the stream state.
     """
 
     proc = await asyncio.create_subprocess_exec(
@@ -94,21 +100,23 @@ async def run_guarded(
         **_spawn_kwargs(),
     )
 
+    out_task = asyncio.create_task(proc.stdout.read())
+    err_task = asyncio.create_task(proc.stderr.read())
+
     started = asyncio.get_event_loop().time()
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(
-            proc.communicate(), timeout=timeout_s
-        )
+        await asyncio.wait_for(proc.wait(), timeout=timeout_s)
         timed_out = False
     except TimeoutError:
         _kill_tree(proc.pid)
-        try:
-            stdout_b, stderr_b = await asyncio.wait_for(
-                proc.communicate(), timeout=_TIMEOUT_GRACE_S
-            )
-        except TimeoutError:
-            stdout_b, stderr_b = b"", b""
         timed_out = True
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=_TIMEOUT_GRACE_S)
+        except TimeoutError:
+            logger.warning("child pid=%s still alive after kill grace", proc.pid)
+
+    stdout_b = await out_task
+    stderr_b = await err_task
 
     return ProcessOutcome(
         returncode=proc.returncode,

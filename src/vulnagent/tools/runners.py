@@ -16,8 +16,25 @@ CommandRunner = Callable[[list[str], float], Awaitable[ProcessOutcome]]
 
 
 def default_runner(argv: list[str], timeout_s: float) -> Awaitable[ProcessOutcome]:
-    """Production runner: harness process-group execution with hard timeout."""
-    return run_guarded(argv, timeout_s=timeout_s)
+    """Production runner: harness process-group execution with hard timeout.
+
+    A missing binary is normalized to exit 127 (command not found) instead
+    of a bare FileNotFoundError, so adapters degrade to their recovery
+    path instead of crashing with a traceback.
+    """
+
+    async def _run() -> ProcessOutcome:
+        try:
+            return await run_guarded(argv, timeout_s=timeout_s)
+        except FileNotFoundError:
+            return ProcessOutcome(
+                returncode=127,
+                stdout="",
+                stderr=f"command not found: {argv[0]}",
+                timed_out=False,
+            )
+
+    return _run()
 
 
 def bytes_outcome(raw: bytes, returncode: int = 0) -> ProcessOutcome:

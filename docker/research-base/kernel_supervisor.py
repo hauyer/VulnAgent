@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Container-side kernel supervisor (M0 skeleton).
 
 The supervisor is the container entrypoint. M0 implements a minimal,
