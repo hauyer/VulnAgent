@@ -22,6 +22,7 @@ from vulnagent.contracts import (
 )
 from vulnagent.utils.ids import new_vulnerability_id
 
+from .authz import AuthorizationAnalyzer
 from .summaries import FunctionSummary
 from .rules import (
     AuditRule,
@@ -853,7 +854,22 @@ class _FileAuditor:
 
 
 class PythonSourceAuditor:
-    """Find explainable Python vulnerability candidates without executing code."""
+    """Find explainable Python vulnerability candidates without executing code.
+
+    ``authz_analyzer`` is an optional, replaceable dependency (W2): when
+    injected, the auditor additionally emits management-operation
+    authorization candidates (HTTP handler entries, control dependencies,
+    three-state authz verdicts).  It is disabled by default so existing
+    dataflow-only behaviour is unchanged; course discovery runs inject the
+    concrete ``AuthorizationAnalyzer``.
+    """
+
+    def __init__(
+        self,
+        *,
+        authz_analyzer: AuthorizationAnalyzer | None = None,
+    ) -> None:
+        self._authz_analyzer = authz_analyzer
 
     async def audit(self, result: SourceAnalysisResult) -> list[VulnerabilityCandidate]:
         root = Path(result.project_path).expanduser()
@@ -894,7 +910,36 @@ class PythonSourceAuditor:
             unique.values(),
             key=lambda item: (item.file_path, item.line, item.rule.rule_id, item.sink),
         )
-        return [self._candidate(result, item) for item in ordered]
+        candidates = [self._candidate(result, item) for item in ordered]
+
+        # Phase 3 (W2): authorization / control-dependency candidates when the
+        # analyzer is injected.  Keep the candidate schema and status rules.
+        if self._authz_analyzer is not None:
+            authz_candidates = await self._authz_analyzer.analyze(result)
+            candidates.extend(self._dedupe_candidates(candidates, authz_candidates))
+        return candidates
+
+    @staticmethod
+    def _dedupe_candidates(
+        base: list[VulnerabilityCandidate],
+        extra: list[VulnerabilityCandidate],
+    ) -> list[VulnerabilityCandidate]:
+        """Drop authz candidates that collide with an existing dataflow
+        candidate on the same (file, line) — the dataflow record already
+        covers that location."""
+        occupied = {
+            (item.location.file_path, item.location.line_start)
+            for item in base
+            if item.location is not None and item.location.line_start
+        }
+        merged = list(base)
+        for item in extra:
+            location = item.location
+            key = (location.file_path, location.line_start) if location else None
+            if key is not None and key in occupied:
+                continue
+            merged.append(item)
+        return merged
 
     def _collect_project_summaries(
         self,

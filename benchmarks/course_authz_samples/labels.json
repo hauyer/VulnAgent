@@ -1,0 +1,65 @@
+{
+  "note": "自研授权/控制依赖学习样本标签。labels.json 仅供测试与实验评估使用，绝不进入 Agent 可见提示或 discover 工作区。",
+  "samples": {
+    "s01_shutdown_no_auth": {
+      "expect_candidates": 1,
+      "positive": true,
+      "authz_verdict": "unknown",
+      "category": "process_termination",
+      "handler_symbol": "MyHandler.do_GET",
+      "critical_line": 13,
+      "sample_type": "positive"
+    },
+    "s02_auth_guard_before": {
+      "expect_candidates": 0,
+      "positive": false,
+      "authz_verdict": "effective",
+      "sample_type": "negative"
+    },
+    "s03_hidden_button_backend": {
+      "expect_candidates": 1,
+      "positive": true,
+      "authz_verdict": "unknown",
+      "category": "process_termination",
+      "sample_type": "positive"
+    },
+    "s04_check_order": {
+      "expect_candidates": 1,
+      "positive": true,
+      "authz_verdict": "ineffective",
+      "category": "process_termination",
+      "sample_type": "positive"
+    },
+    "s05_mode_switch_vs_auth": {
+      "expect_candidates": 1,
+      "positive": true,
+      "authz_verdict": "unknown",
+      "note": "runtime-mode guard recorded as uncertainty, not as effective authz",
+      "sample_type": "positive"
+    },
+    "s06_control_dep_const_sink": {
+      "expect_candidates": 1,
+      "positive": true,
+      "authz_verdict": "unknown",
+      "category": "destructive_fs",
+      "sample_type": "positive"
+    },
+    "s07_helper_indirect": {
+      "expect_candidates": 1,
+      "positive": true,
+      "authz_verdict": "unknown",
+      "critical_line": 12,
+      "sample_type": "positive"
+    },
+    "s08_same_name_safe": {
+      "expect_candidates": 0,
+      "positive": false,
+      "sample_type": "negative"
+    },
+    "s09_unknown_registration": {
+      "expect_candidates": 0,
+      "positive": false,
+      "sample_type": "uncertain"
+    }
+  }
+}
