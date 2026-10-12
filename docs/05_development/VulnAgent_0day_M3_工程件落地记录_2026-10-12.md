@@ -55,8 +55,6 @@
 | **AFL++ 基线轨** | `experiments/research/baseline_aflpp.py` + `docker/research-base/Dockerfile.m3`（镜像 research-base:m1，afl++ 4.09c + libclang-rt-17-dev） | 已提交；cJSON 实测跑通 |
 | 测试 | `tests/experiments/test_verify_holdout.py` + `test_baseline_aflpp.py` | 已提交；experiments 84 passed |
 
-### 5.1 AFL++ 基线实测（cjson 1.7.18，60s，ASan，容器禁网）
-
 - execs：**3,238**（53.9/s；ASan + 文件 IO 模式慢于 libFuzzer）
 - corpus：96（新发现 90，覆盖 21.83%）
 - 崩溃：0（与 libFuzzer 轨同目标 0 崩溃一致；当前 release 健壮目标短预算无发现符合预期）
@@ -67,6 +65,21 @@
 2. **容器继承宿主 `|`-prefixed core_pattern** → AFL++ 拒绝启动；按官方提示加 `AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1`（崩溃仍由 ASan 退出码 + waitpid 检测，非静默）。
 3. **leak_audit 默认 targets 含练习目标 tinyxml2 造成误报** → 默认目标改为从 holdout 注册表动态读取（持出目标语义），run 侧全扫 exit 0。
 4. verify_holdout 与轨道 manifest 结构对齐（unique_groups 增补 stack_head 前 3 帧，供解禁比对函数名）。
+
+## 6. 后续追加轮（2026-10-12 第三轮）交付：研究内核学习/编排件
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| **variant 剧本** | `src/vulnagent/knowledge/variant_playbook.py`（5 类变体模板：同函数族/边界翻转/编码进制分支/长度字段复用/错误路径；每条建议带 falsification_criteria 满足契约准入） | 已提交；VARIANT 态种子生成器 |
+| **情景记忆 episodic** | `src/vulnagent/knowledge/episodic.py`（sqlite WAL + FTS5 bm25 检索，无 FTS5 退化 LIKE；4 类：falsified_hypothesis/harness_pitfall/false_positive_pattern/success_path；检索结果=建议非结论） | 已提交；方案 §6.5 落地，禁网 |
+| **L1 验收编排** | `experiments/research/run_l1_acceptance.py`（libFuzzer 轨 vs AFL++ 轨 vs 完整轨 manifest 的 stack-hash 差分；完整轨未跑时诚实声明、只出 B0-B0 矩阵） | 已提交；cJSON 实测：B0 双轨 0 崩溃、无差分，full track pending |
+| 测试 | `tests/knowledge/test_variant_playbook.py` + `test_episodic.py` + `tests/experiments/test_l1_acceptance.py` | 已提交；knowledge 新增 15 passed |
+
+### 6.1 设计要点（诚实与防泄漏）
+
+1. variant 剧本**只消费模式卡 + 调用方提供的同族函数名**，源码零持出目标名/CVE 号（leak 测试断言）；变体建议是"假设种子"，由 Lead 转成可准入 HypothesisRecord（须再带 plan 的 falsification_criteria）。
+2. episodic **检索结果语义为"建议先看"，非结论**；提供 clear() 防错误经验污染；禁网（无外部嵌入 API）。
+3. L1 编排在完整轨未跑时**明示 T1 key pending 且不做任何 0day/novel 声明**（输出原文：`full research track has not run (T1 model key pending)`）。
 
 ## 5. 复现方式
 
