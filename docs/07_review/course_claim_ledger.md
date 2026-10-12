@@ -2,7 +2,7 @@
 
 > 目的：课程交付的可审计事实基线。所有实验数字必须能由本清单中的文件
 > 路径或运行标识重新计算；"待补充"的条目不得在报告中充当已确认结果。
-> 更新人：VulnAgent 开发；最后更新：2026-10-11。
+> 更新人：VulnAgent 开发；最后更新：2026-10-12。
 
 ## 1. 课程任务 01 契约（已核实的公开事实）
 
@@ -65,9 +65,25 @@
 - 测试：`tests/source_audit/test_authz_analyzer.py`（9 样本全部符合标签）
 - 泛化证据：同一分析器在未定制的真实 nltk 源码上命中 entry=84 / critical=93（与课程 GT 一致），非开发样本拟合
 
-## 6. 待办与缺口
+## 7. W4/W5 实验记录（2026-10-12）
 
-- [ ] 全量 pytest 回归（当前工作区有大量未提交改动）
+详见 `docs/07_review/course_w4_w5_ablation.md`。摘要：
+
+| 实验 | 运行标识/产物 | 关键结果 |
+| --- | --- | --- |
+| 控制依赖消融 | `artifacts/experiments/course-authz-ablation/` | 数据流基线：TP=0/FP=0/FN=6（6 正例全漏报、3 反例无误报）；+控制依赖：TP=6/FP=0/FN=0（9/9 符合标签） |
+| 独立验证消融 | `artifacts/experiments/course-verify-ablation/ablation_summary.json` | 直接报告：候选精度 0.0625（TP=1/FP=15）；独立验证：候选精度 1.000（TP=1/FP=0，15 条排除） |
+| 四组方法对照 | `artifacts/experiments/course-methods-ablation/`（3 次重复，全确定性无 LLM） | A/B：31 原始候选、gt_hit=True；C/D：16 候选（去重合并 15 条）、全部静态证据链确认、gt_hit=True；D 组 gap planner 反馈被记录、无额外动作（有界收敛） |
+| W4 决策轨迹 | D1（候选控制条件→验证规格）、D2（去重+导出拒绝留痕）、D3（gap planner 有界形态） | 全部为运行产物实证，见 §2 实验记录 |
+
+**口径：C/D 的 confirmed 为静态证据链确认（非动态观察）；动态行为确认仅有 W3
+的 1 条 confirmed_by_observation。控制依赖改善仅限开发样本，持出泛化未做。**
+方案待办更新：§6 中 W4/W5 项由待办改为已完成。
+
+## 8. 待办与缺口
+
+- [x] 全量 pytest 回归（1045 passed, 2 skipped，2026-10-12 工作区 + 本轮增量）
 - [x] 动态验证完整跑通（Docker 镜像构建 + judge 完整模式 + verify 受控验证）
-- [ ] W4/W5 四组对照与报告（P1，时间允许时）
-- [ ] 按 AGENTS.md 分支规则在 feature 分支提交增量
+- [x] W4/W5 四组对照与报告（P1，本轮完成）
+- [ ] W6 正式课程报告与复现包（P1，下一轮）
+- [ ] 按 AGENTS.md 分支规则在 feature 分支提交增量（W4/W5 提交待本轮完成）
