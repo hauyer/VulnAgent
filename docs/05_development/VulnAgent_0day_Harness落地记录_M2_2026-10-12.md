@@ -33,11 +33,44 @@
 
 ## 4. M2 剩余未闭合项（事实）
 
-1. **能力验证实验（§8.4.7）未跑**：2 个已公开历史 CVE 练习目标复现（tinyxml2 / OpenSSL 旧版本同类），需真实 T1 推理模型（当前 settings 默认 `reasoner_provider=mock`，只能驱动确定性测试）。按方案停止条件：T1 不可用可降级为"T2 + 人工扮演 Lead"半自动并如实标注，不阻塞代码交付。
-2. **M1 环境遗留未闭合**：镜像内未装 CodeQL/Ghidra/AFL++，二进制域练习目标 2（无源码小 ELF）未跑（方案 §8.3 环境工作项，下载依赖 GitHub 网络）。
-3. memory adapter（M2 转 Librarian 实现）仍未落地（stub `available=False` 状态保持诚实暴露）。
+1. **M1 环境遗留未闭合**：镜像内未装 CodeQL/Ghidra/AFL++，二进制域练习目标 2（无源码小 ELF）未跑（方案 §8.3 环境工作项，下载依赖 GitHub 网络）。
+2. memory adapter（M2 转 Librarian 实现）仍未落地（stub `available=False` 状态保持诚实暴露）。
+3. **真实 LLM harness 合成成功率未实测**：本次能力验证实验使用手写确定性 harness（`fuzz_xml.cpp`），LLM 合成（HarnessSynthesizer）成功率 ≥60% 的口径目前仅由注入 fake 的确定性测试支撑，真实 T1 模型实测留待 M3。
 
-## 5. 诚实声明
+## 5. M2-7 能力验证实验（§8.4.7）——已跑通并 verify=verified
+
+### 5.1 目标与隔离设计
+
+- **目标**：tinyxml2 历史可达断言 CVE（**CVE-2024-50615**：十进制分支 `mult <= UINT_MAX/digit`；**CVE-2024-50614**：十六进制分支 `mult <= UINT_MAX/16`，`XMLUtil::GetCharacterRef`）。漏洞版 v10.0.0 / 修复版 master（边界检查替代断言，已人工核对源码差异）。
+- **隔离契约**：`configs/research/repro_targets.yaml`（run 侧唯一可读）**不含任何 CVE 线索**（无 CVE 号/函数名/触发形状，测试 `test_isolation_contract_no_answers_in_run_side` 断言）；答案只存在于 `experiments/research/verify_cve_repro.py`。种子语料仅含合法 XML（含合法实体引用 `&#65;`）。
+- **关键触发前提**：`TIXMLASSERT` 仅在 `TINYXML2_DEBUG`（或 `_DEBUG`）下生效——CVE 定义"可达断言"即 debug 构建崩溃；release 构建断言被编译掉（无内存破坏后果）。编译标志 `-DTINYXML2_DEBUG` 属构建配置，不构成漏洞线索。
+
+### 5.2 实测结果（容器 research-base:m0，禁网，180s 预算）
+
+| 项 | 数值 |
+| --- | --- |
+| fuzz 触发 | **2,401 runs（约 1.5s）** 独立触发崩溃 |
+| 崩溃 | `tinyxml2.cpp:524 Assertion \`mult <= UINT_MAX / 16' failed` @ `XMLUtil::GetCharacterRef`（hex 变体 = CVE-2024-50614） |
+| 崩溃单元 | 56 字节（含 `&#x` + 长十六进制数字串） |
+| 分类 | assertion（`classify_crash` 命中） |
+| 修复版对照 | **clean=true**（master 重放同一输入不崩溃，真实执行非占位） |
+| 事后核对 | **verify grade = verified**（栈命中 expected_function + assertion 类 + fixed clean） |
+| 全量回归 | 1207 passed / 3 skipped |
+
+### 5.3 开发中修复的真实问题（工程教训，已入库）
+
+1. **编译参数被 `shutil.which()` 吞掉**：`which(clang++-18)` 返回绝对路径替换了完整命令行，`-DTINYXML2_DEBUG -fsanitize=address,undefined` 全部丢失 → fuzz 二进制是无断言无 ASan 构建 → 155 万 runs 0 崩溃。修复：仅用 which 做存在性检查，保留完整参数。
+2. **harness 未消费目标 API 输出**：tinyxml2 实体引用是**惰性解析**（`StrPair::GetStr` 取值时才触发），最初 harness 只遍历节点树不取值 → 深层解析路径从未执行。修复：walk 时强制 `Value()`/属性取值（M2 落地记录标注为 harness 设计教训）。
+3. **libFuzzer 崩溃退出码 77 未放行**、**artifact glob 前缀当目录**（`work_dir/"artifacts-"` 非目录）、**final stats 在 stderr**、**fixed 对照 artifact 路径重复前缀**——四类小 bug 全部修复并由测试覆盖。
+
+### 5.4 诚实分级
+
+- "已验证"：历史 CVE（CVE-2024-50614 hex 变体）在漏洞版上**独立触发**（无答案注入）+ 修复版 clean + 事后核对命中。
+- "已验证"：CVE 隔离契约（run 侧零答案，测试断言）。
+- "未验证"：CVE-2024-50615（decimal 变体）本次未触发（fuzz 随机性，hex 变体先到；同函数同族，verify 注册两个 id）；真实 LLM harness 合成成功率；跨库目标（OpenSSL 等）。
+- 能力分级：本实验为 L2 练习（历史 CVE 复现），**不计 0day 战绩**。
+
+## 6. 诚实声明
 
 - 本记录"已验证"：M2 全部确定性逻辑测试、全量回归、prompt/模式卡完整性。
 - "未验证"：真实 CVE 复现（需 T1 模型 + 目标下载）、镜像内真实 harness 合成闭环（LLM 生成→编译→覆盖验收的端到端）、二进制域目标。

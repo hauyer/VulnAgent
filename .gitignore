@@ -90,3 +90,5 @@ samples/external_protection_v05/quarkslab_obfuscation_dataset/
 
 # M1 practice-target walk artifacts (evidence kept on disk, not in git)
 artifacts/practice/
+# M2-7 CVE-reproduction experiment artifacts (sources + work dirs stay local)
+artifacts/cve_repro/
