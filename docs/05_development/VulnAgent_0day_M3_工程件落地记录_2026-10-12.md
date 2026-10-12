@@ -99,6 +99,30 @@
 
 研究内核**装配已验证**：状态机转移、HypothesisBoard 准入（falsifiable）、journal 纪律、checkpoint 恢复、真实 fuzz 执行粘合全部可用。T1 key 到位后，同一机器换 LLM 填充 payload（roles.py）即可跑完整研究轨——**本轮冒烟证明的正是"T1 前最后一块拼图已就位"**。smoke 明确标注"no T1 model; no 0day/novel claim"（诚实）。
 
+## 8. 后续追加轮（2026-10-12 第五轮）交付：研究轨 LLM 驱动（T1 接入）
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| **完整研究轨驱动** | `src/vulnagent/research/driver.py`（唯一 LLM 调用点：Lead(T1) 生成假设 → ParsedHypothesis 严格校验 → HypothesisBoard 准入；任何 LLM 失败/mock/不可解析/OutputGuard 违规 → 确定性 fallback 假设；tokens 计入 loop 预算） | 已提交 |
+| .env.example 研究轨字段 | `REASONER_PROVIDER / REASONER_MODEL / RESEARCH_*` 区块 | 已提交 |
+| 测试 | `tests/research/test_research_driver.py`（mock 回退 / 失败回退 / 答案泄漏 payload 回退 / 完整路径；OutputGuard 语义） | 已提交；research 59 passed |
+
+### 8.1 设计要点（诚实与隔离）
+
+1. driver 是**研究内核里唯一调用 LLM tier 的地方**——角色 prompt（roles.py）+ 状态机（loop.py）+ 预算纪律全由内核强制，LLM 只填结构化 payload（AGENTS.md 2.1 "不允许顺序 prompt 充当多智能体"红线守住）。
+2. **答案隔离**：Lead prompt 只给"构建面上下文 + 模式卡提示"，零 CVE/零预期函数/零触发形状；sanitizer 拒收含 `0day/CVE-/CONFIRMED/exploit` 的 payload（测试覆盖）。
+3. **回退纪律**：T1 不可用（无 key/mock/报错/JSON 解析失败）一律走确定性 fallback，**不许弱模型硬挖**（方案 §8.5 停止条件）。
+4. RUN 仍走无答案轨（容器禁网）；LLM 调用只发生在宿主进程。
+
+### 8.2 T1 启用路径（待用户 key）
+
+```
+.env: DEEPSEEK_API_KEY=sk-...   REASONER_PROVIDER=deepseek
+可选 REASONER_MODEL=deepseek-reasoner（推理）或 deepseek-chat（省钱）
+→ LLMRouter.from_settings 自动注册 DeepSeekAdapter（已实现）→ T1=deepseek
+→ 跑完整研究轨 vs B0（run_l1_acceptance.py 已就绪）
+```
+
 ## 5. 复现方式
 
 ```text
