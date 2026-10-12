@@ -1,0 +1,6 @@
+# LeakGuard blacklist: vulnerability-answer keywords supplied by the
+# ANSWER-HOLDER side only (plan section 10.1.3). Populate with concrete
+# function names / patch hashes / unique trigger identifiers AFTER the
+# holdout set is sealed. An empty list is valid: the built-in CVE-pattern
+# and target+keyword co-occurrence checks remain active.
+[]

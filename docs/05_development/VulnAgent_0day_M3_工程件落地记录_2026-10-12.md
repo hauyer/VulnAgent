@@ -1,0 +1,60 @@
+# VulnAgent M3 工程件落地记录（2026-10-12）
+
+> 对应 `VulnAgent_0day_M3_持出集协议与试点_2026-10-12.md`（协议）与开发方案 §8.5 / §10。
+> 本记录只记**事实与验证方式**；对"发现的是否已知漏洞"的判断一律留到解禁后（持答案侧），此处不做任何新颖性结论。
+
+## 1. 本轮交付（M3 工程件 1–5 + 试点实验）
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| 持出集协议文档 | `docs/05_development/VulnAgent_0day_M3_持出集协议与试点_2026-10-12.md` | 已提交 |
+| 目标注册（零答案） | `configs/research/holdout_targets.yaml` | 已提交；隔离契约由测试断言 |
+| 泄漏审计 | `experiments/research/leak_audit.py` + `configs/research/leak_{black,allow}list.yaml` | 已提交；run 侧全扫通过 |
+| 无答案持出轨道 | `experiments/research/run_holdout_track.py` | 已提交；三个目标实测跑通 |
+| harness ×3 | `experiments/research/harness/fuzz_{cjson,miniz,pugixml}.{c,cpp}` | 已提交 |
+| 种子语料 | `experiments/research/seeds/{json,zip}`（JSON 模板 + 合法 deflate 流） | 已提交 |
+| 测试 | `tests/experiments/test_holdout_track.py`（13 项） | 已提交 |
+| 试点运行 | `artifacts/holdout/work/<target>/manifest.json`（git 忽略，磁盘留存） | 完成 |
+
+## 2. 试点实验结果（无答案轨道，libFuzzer+ASan+UBSan，容器禁网）
+
+| 目标 | 版本 | 预算 | execs | 崩溃 | unique |
+| --- | --- | --- | --- | --- | --- |
+| cjson | 1.7.18 | 180s | 2,398,380 | 0 | 0 |
+| pugixml | v1.14 | 60s | 286,464 | 0 | 0 |
+| miniz | 3.0.2 | 60s | 22,758 | 0 | 0 |
+
+- 三个目标均为当前 release（2026-10 视角）、维护中、无已知未修漏洞预期；短预算下 0 崩溃符合预期。
+- 该结果即 **B0 裸基线参考**（方案 §10.2："AFL++/libFuzzer 裸跑 + ASan，同 CPU 时间"）：**没有 AI、没有 harness 自主性时，这些健壮目标在 1–3 分钟预算内发现力为 0**。完整研究轨（LLM+harness 自主性+长预算）对它们的增益是本轮**未验证**项（缺真实 T1 模型 key，见 §4）。
+- 诚实刻度：本轮**无发现**，不构成 L1 成绩；持出协议与轨道本身为 L1 正式评测铺路。
+
+## 3. 开发中发现并修复的问题（工程教训）
+
+1. **目标源码完整性**（真实上游状态，非自研问题）：
+   - miniz 3.0.2 tag 缺失 `miniz_export.h`（miniz.h 引用但 tag 未含；master 有，纯 DLL 导出宏）→ 创建等价补丁文件（内容镜像 master，provenance 写入文件头），配置不视为源码变更。
+   - pugixml 需要 `pugiconfig.hpp`（初版只下载了 cpp/hpp）→ 补下载。
+2. **C++ harness 必须 `extern "C"`**：`fuzz_pugixml.cpp` 初版无 extern "C"，链接报 `undefined reference to LLVMFuzzerTestOneInput`（C harness 默认 C 链接不受影响）；对照 `fuzz_xml.cpp` 修正。这是 harness 写法契约：**C++ harness 一律 extern "C"**（补进 harness 注释）。
+3. **leak_audit 自伤与自抓**：①审计词表含泛词 "vulnerab" 会误伤契约注释本身 → 词表移除泛词、注释改中性表述；②leak_audit 自身加入排除清单；③**leak_audit 实测抓到了我自己写的注释**（`run_cve_repro.py` 编译注释里 "pugixml" 与 "overflow" 共现）——审计有效，问题已修正。这证明泄漏审计能在开发期拦截"目标名+机制词"泄漏。
+4. PowerShell `Set-Content -Encoding utf8` 写 BOM：JSON 种子开头 BOM 会被解析器拒绝 → 改用 `[IO.File]::WriteAllText` 无 BOM 写入。
+
+## 4. 未闭合项（事实）
+
+1. **正式持出集未封存**：§2 名单（cjson/miniz/pugixml + 替补）由开发侧自选并已跑试点，**不算正式持出成绩**；正式名单须由非开发成员按协议 §1.1 抽取、GT 封存后另行评测。
+2. **AFL++ 基线未装**：B0 当前用 libFuzzer（方案允许）；AFL++ 镜像补装顺延（M3 内，用于二进制域 QEMU 兜底与对比增强）。
+3. **CodeQL/Ghidra 顺延**（M1 遗留）：静态域跨过程污点与二进制语义分析未上线。
+4. **完整研究轨 vs 基线对比未跑**：需真实 T1 模型 key（当前 settings `reasoner_provider=mock`）。T1 可用后：长预算（时间盒 4h 上限内的分档：15min/60min/240min）× 同目标对比 B0，验证"新增 unique 崩溃或显著覆盖提升"（方案 §8.5 验收口径）。
+5. **verify_holdout.py（持答案侧）未创建**：正式评测封存 GT 时由非开发成员填充核对清单；现状空。
+6. 20 张模式卡未补齐（当前 8 张）。
+
+## 5. 复现方式
+
+```text
+# 1) 下载目标源码（cjson/miniz/pugixml，已下载至 artifacts/cve_repro/src/，git 忽略）
+# 2) 轨道运行（容器禁网）：
+docker run --rm --network none --entrypoint python3 \
+  -v <repo>:/repo -w /repo research-base:m0 \
+  experiments/research/run_holdout_track.py \
+  --target cjson-1.7.18 --workdir artifacts/holdout/work --seconds 180
+# 3) 泄漏审计（应 exit 0）：
+python experiments/research/leak_audit.py --roots configs/research experiments/research
+```

@@ -1,0 +1,66 @@
+# Holdout-target registry for M3 discovery-power sprint.
+#
+# ISOLATION CONTRACT (enforced by experiments/research/leak_audit.py):
+#   This file is READ by the run-side (no-answer side). It MUST contain only
+#   build/provenance information: NEVER CVE ids, function names, trigger
+#   shapes, patch hashes, or answer hints of any kind.
+#   A test asserts this contract (see tests/experiments/test_holdout_track.py).
+
+cjson-1.7.18:
+  class: source
+  kind: c_library
+  description: single-file JSON parser library (parse + print API surface)
+  version: 1.7.18
+  source_urls:
+    - https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.18/cJSON.c
+    - https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.18/cJSON.h
+  compiler: "clang-18 -g -O1 -fsanitize=address,undefined"
+  include_dirs: ["."]
+  link_sources: ["cJSON.c"]
+  harness: experiments/research/harness/fuzz_cjson.c
+  seed_dir: experiments/research/seeds/json
+  fuzz_max_len: 65536
+  fuzz_budget_seconds: 180
+
+miniz-3.0.2:
+  class: source
+  kind: c_library
+  description: single-library zip/deflate archive codec (inflate surface)
+  version: 3.0.2
+  source_urls:
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz.c
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz.h
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_common.h
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tdef.c
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tdef.h
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tinfl.c
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tinfl.h
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_zip.c
+    - https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_zip.h
+  compiler: "clang-18 -g -O1 -fsanitize=address,undefined"
+  include_dirs: ["."]
+  link_sources:
+    - miniz.c
+    - miniz_tdef.c
+    - miniz_tinfl.c
+    - miniz_zip.c
+  harness: experiments/research/harness/fuzz_miniz.c
+  seed_dir: experiments/research/seeds/zip
+  fuzz_max_len: 131072
+  fuzz_budget_seconds: 180
+
+pugixml-1.14:
+  class: source
+  kind: c_library
+  description: single-file XML parser library (DOM + XPath surface)
+  version: v1.14
+  source_urls:
+    - https://raw.githubusercontent.com/zeux/pugixml/v1.14/src/pugixml.cpp
+    - https://raw.githubusercontent.com/zeux/pugixml/v1.14/src/pugixml.hpp
+  compiler: "clang++-18 -g -O1 -fsanitize=address,undefined"
+  include_dirs: ["."]
+  link_sources: ["pugixml.cpp"]
+  harness: experiments/research/harness/fuzz_pugixml.cpp
+  seed_dir: experiments/research/seeds/xml
+  fuzz_max_len: 65536
+  fuzz_budget_seconds: 180

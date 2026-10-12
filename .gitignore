@@ -92,3 +92,5 @@ samples/external_protection_v05/quarkslab_obfuscation_dataset/
 artifacts/practice/
 # M2-7 CVE-reproduction experiment artifacts (sources + work dirs stay local)
 artifacts/cve_repro/
+# M3 holdout-track experiment artifacts (work dirs stay local)
+artifacts/holdout/

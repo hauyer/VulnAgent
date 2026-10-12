@@ -140,10 +140,16 @@ def compile_build(
     include_args = [f"-I{src_dir / d}" for d in target_cfg["include_dirs"]]
     link_args = [str(src_dir / s) for s in target_cfg["link_sources"]]
     out = work_dir / out_bin
+    # Language branch: C harness -> clang + -std=c11; C++ harness -> clang++
+    # + -std=c++11 -lstdc++ (existing C++ practice targets are unchanged).
+    is_cpp = harness.suffix == ".cpp" or any(
+        s.endswith(".cpp") for s in target_cfg["link_sources"]
+    )
+    std_args = ["-std=c++11", "-lstdc++"] if is_cpp else ["-std=c11"]
     cmd = (
         compiler_parts  # keep ALL flags: -g -O1 -DTINYXML2_DEBUG -fsanitize=...
         + include_args
-        + [str(harness), *link_args, "-o", str(out), "-std=c++11", "-lstdc++"]
+        + [str(harness), *link_args, "-o", str(out), *std_args]
     )
     if fuzz:
         cmd += ["-fsanitize=fuzzer"]
