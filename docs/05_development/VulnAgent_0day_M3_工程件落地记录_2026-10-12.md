@@ -81,6 +81,24 @@
 2. episodic **检索结果语义为"建议先看"，非结论**；提供 clear() 防错误经验污染；禁网（无外部嵌入 API）。
 3. L1 编排在完整轨未跑时**明示 T1 key pending 且不做任何 0day/novel 声明**（输出原文：`full research track has not run (T1 model key pending)`）。
 
+## 7. 后续追加轮（2026-10-12 第四轮）交付：研究内核端到端装配验证
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| 内核端到端测试（mock 策略） | `tests/research/test_loop_e2e_mock.py`（RECON→…→EVIDENCE_PACKAGE→DONE 全路径 + journal 纪律每步校验 + checkpoint save/resume + 契约层拒绝不可证伪 plan） | 已提交；3 passed |
+| 内核真实 RUN 冒烟 | `experiments/research/run_research_smoke.py`（loop 状态机 + RUN 态真调无答案轨 libFuzzer） | 已提交；容器实测跑通 |
+
+### 7.1 容器实测（cjson 1.7.18，60s，m1 镜像，禁网）
+
+- 状态路径完整走通：recon→surface→hypothesize→plan→build→**run（687,878 execs）**→observe→triage→evidence_package→done
+- 9 条 journal（require_journal_before_action 每步通过）；预算记账正确（61s/2 actions）
+- 0 崩溃 → triage **诚实 closed_unresolved**（内核不伪造 CONFIRMED）
+- checkpoint + smoke_report.json 落盘验证
+
+### 7.2 意义（事实）
+
+研究内核**装配已验证**：状态机转移、HypothesisBoard 准入（falsifiable）、journal 纪律、checkpoint 恢复、真实 fuzz 执行粘合全部可用。T1 key 到位后，同一机器换 LLM 填充 payload（roles.py）即可跑完整研究轨——**本轮冒烟证明的正是"T1 前最后一块拼图已就位"**。smoke 明确标注"no T1 model; no 0day/novel claim"（诚实）。
+
 ## 5. 复现方式
 
 ```text
