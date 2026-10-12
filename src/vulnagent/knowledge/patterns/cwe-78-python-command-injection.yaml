@@ -1,0 +1,23 @@
+﻿cwe: CWE-78
+name: Python 命令注入（os.system/subprocess shell=True）
+languages: [python]
+surfaces: [CLI 工具, Web 后端, 构建脚本]
+code_smells:
+  - "os.system(f'...{user_input}...')"
+  - "subprocess.run(..., shell=True) 拼接用户输入"
+  - "命令字符串由外部配置/请求拼接"
+static_seeds:
+  - "codeql/python: command injection via shell string"
+  - "grep: os.system( / subprocess.*shell=True"
+input_strategy: "输入含 shell 元字符 {; | & $() ` backtick 换行}；先做分割语义验证而非仅注入"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "注入字符后进程执行了额外命令（观察 exit/输出差异）"
+triage_checklist:
+  - "输入是否未经 sanitize 进入 shell 字符串"
+  - "是否使用列表参数/shlex 可消除"
+  - "修复版同输入无命令执行差异"
+falsification_hints:
+  - "替换为列表参数后同输入无注入"
+  - "静态扫描不再命中 shell 拼接"
+case_refs: []

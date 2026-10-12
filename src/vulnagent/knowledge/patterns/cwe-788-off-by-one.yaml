@@ -1,0 +1,22 @@
+﻿cwe: CWE-788
+name: 访问分配缓冲区末端之后的地址（off-by-one / 越界访问）
+languages: [c, cpp]
+surfaces: [解析器, 字符串处理, 数组处理]
+code_smells:
+  - "循环条件用 <= 而应为 <"
+  - "NUL 终止后仍对 buf[len] 或 buf[len+1] 做读写"
+  - "长度单位不一致（字节 vs 元素数）"
+static_seeds:
+  - "codeql: loop bound uses field-derived size with <="
+input_strategy: "构造使长度=容量-1 或恰好容量的输入，覆盖边界 +1 分支"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "AddressSanitizer: heap-buffer-overflow"
+  - "AddressSanitizer: global-buffer-overflow"
+triage_checklist:
+  - "触发点是否在目标代码"
+  - "off-by-one 偏移是否由输入长度直接驱动"
+falsification_hints:
+  - "边界输入 1 万次不触发"
+  - "循环条件在源码中已为 <"
+case_refs: []

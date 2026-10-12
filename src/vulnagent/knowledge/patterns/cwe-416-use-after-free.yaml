@@ -1,0 +1,23 @@
+﻿cwe: CWE-416
+name: 释放后再使用（use-after-free）
+languages: [c, cpp]
+surfaces: [对象生命周期管理, 容器/迭代器, 回调, 事务回滚]
+code_smells:
+  - "同一对象在两条路径被释放（double-free 伴生）"
+  - "释放后仍保留指向对象的指针/迭代器并在后续使用"
+  - "错误路径提前释放但成功路径仍引用"
+static_seeds:
+  - "codeql: free/delete followed by use of the same pointer (SAL)"
+input_strategy: "多请求序列驱动：触发释放后立刻再次引用该对象（重复 parse/reset/release 序列）"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "AddressSanitizer: heap-use-after-free"
+  - "AddressSanitizer: attempting double-free"
+triage_checklist:
+  - "释放点与使用点是否都在目标代码"
+  - "释放是否由输入可达（如失败分支）"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "生命周期插桩显示使用前已重分配/置空"
+  - "构造的序列 5 次重放均不触发"
+case_refs: []

@@ -1,0 +1,22 @@
+﻿cwe: CWE-617
+name: 可达断言（reachable assertion）
+languages: [c, cpp]
+surfaces: [协议校验, 状态机, 不变量]
+code_smells:
+  - "assert/abort 出现在输入可达路径且前置条件可被输入破坏"
+  - "校验输入后再断言，但校验逻辑不完整"
+  - "NDEBUG 下行为与断言路径不一致"
+static_seeds:
+  - "codeql: assert with input-derived condition"
+input_strategy: "定向破坏前置条件：畸形字段组合、状态跳转"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "assert 失败（SIGABRT / failed assertion）"
+triage_checklist:
+  - "断言是否在目标代码且输入可达"
+  - "前置条件是否由输入字段破坏"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "插桩显示断言前已有完整校验"
+  - "畸形组合 1 万次不触发"
+case_refs: []

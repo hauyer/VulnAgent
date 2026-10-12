@@ -100,6 +100,16 @@ class Settings(BaseSettings):
     research_workspace_root: str = "artifacts/research/workspaces"
     research_snapshots_root: str = "artifacts/research/snapshots"
 
+    # V0.7 model tiers (section 6.6). T1 = reasoner (hypothesis/Critic/
+    # Triage), T2 = standard (Toolsmith/report), T3 = local (offline bulk).
+    reasoner_provider: str = "mock"          # provider name in LLMRouter
+    reasoner_model: str = ""                 # overrides provider default model
+    local_model_provider: str = ""           # e.g. "ollama" (empty = disabled)
+    research_budget_wallclock_hours: float = 4.0
+    research_budget_cpu_minutes: int = 120
+    research_budget_tokens: int = 400_000
+    research_budget_kernel_actions: int = 200
+
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",

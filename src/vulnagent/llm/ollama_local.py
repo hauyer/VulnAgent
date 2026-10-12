@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from vulnagent.llm.base import BaseLLM, LLMResponse, LLMUsage
+
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -160,10 +162,66 @@ def _optional_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+class OllamaLocalLLM(BaseLLM):
+    """T3 tier adapter: OllamaLocalClient behind the provider-neutral boundary."""
+
+    def __init__(
+        self,
+        *,
+        model: str = "deepseek-r1:1.5b",
+        base_url: str = DEFAULT_OLLAMA_BASE_URL,
+        timeout_seconds: float = 90.0,
+        response_limit: int = 6000,
+        num_gpu: int = 0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.model = model
+        self.client = OllamaLocalClient(
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+            response_limit=response_limit,
+            num_gpu=num_gpu,
+            transport=transport,
+        )
+
+    async def generate(self, prompt: str, **kwargs: Any) -> str:
+        system_prompt = str(kwargs.pop("system_prompt", ""))
+        max_tokens = int(kwargs.pop("max_tokens", 192))
+        temperature = float(kwargs.pop("temperature", 0.0))
+        generation = await self.client.generate(
+            model=self.model,
+            system_prompt=system_prompt,
+            prompt=prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        return generation.text
+
+    async def generate_with_usage(self, prompt: str, **kwargs: Any) -> LLMResponse:
+        system_prompt = str(kwargs.pop("system_prompt", ""))
+        max_tokens = int(kwargs.pop("max_tokens", 192))
+        temperature = float(kwargs.pop("temperature", 0.0))
+        generation = await self.client.generate(
+            model=self.model,
+            system_prompt=system_prompt,
+            prompt=prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        return LLMResponse(
+            text=generation.text,
+            usage=LLMUsage(
+                prompt_tokens=generation.prompt_tokens,
+                completion_tokens=generation.completion_tokens,
+            ),
+        )
+
+
 __all__ = [
     "DEFAULT_OLLAMA_BASE_URL",
     "OllamaGeneration",
     "OllamaLocalClient",
     "OllamaLocalError",
+    "OllamaLocalLLM",
     "validate_ollama_base_url",
 ]

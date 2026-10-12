@@ -1,0 +1,24 @@
+﻿cwe: CWE-190
+name: 整数溢出放大为越界/分配不足
+languages: [c, cpp]
+surfaces: [分配, 长度计算, 计数循环, 位移]
+code_smells:
+  - "size = count * elem_size 或 len + offset 由输入 count/len 驱动且无上限"
+  - "有符号溢出后变成负数传入分配/拷贝"
+  - "截断（32 位乘法后转小类型）"
+static_seeds:
+  - "codeql: multiplication of tainted integers used in allocation size"
+  - "codeql: tainted value used in memcpy length after arithmetic"
+input_strategy: "大数值字段 {0xffffffff, 0x7fffffff, count=1<<30, len+off 环绕}"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "AddressSanitizer: allocation-size-too-big"
+  - "AddressSanitizer: heap-buffer-overflow (写) 伴随小分配"
+triage_checklist:
+  - "分配大小是否来自输入算术"
+  - "溢出是否在写入前未被检测"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "算术入口插桩显示无溢出（值域检查）"
+  - "分配后立即校验实际可用大小"
+case_refs: []

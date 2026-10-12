@@ -1,11 +1,20 @@
-"""LLM provider registry."""
+"""LLM provider registry with research model tiers (section 6.6)."""
 
 from datetime import datetime, timezone
 
 from vulnagent.llm.base import BaseLLM, LLMPricing
 from vulnagent.llm.mock import MockLLM
+from vulnagent.llm.ollama_local import OllamaLocalLLM
 from vulnagent.llm.openai_compatible import DeepSeekAdapter, GLMAdapter, KimiAdapter
 from vulnagent.settings import Settings
+
+
+class ModelTier(str):
+    """Research model tiers (section 6.6): T1 reasoner, T2 standard, T3 local."""
+
+    T1 = "T1"
+    T2 = "T2"
+    T3 = "T3"
 
 
 class LLMRouter:
@@ -18,6 +27,9 @@ class LLMRouter:
             "glm": "GLM_API_KEY",
             "kimi": "KIMI_API_KEY",
         }
+        self._reasoner: str = "mock"
+        self._default: str = "mock"
+        self._local: str | None = None
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "LLMRouter":
@@ -74,6 +86,59 @@ class LLMRouter:
 
     def register(self, name: str, provider: BaseLLM) -> None:
         self._providers[name] = provider
+
+    def configure_tiers(
+        self,
+        *,
+        reasoner: str = "mock",
+        default: str = "mock",
+        local: str | None = None,
+    ) -> None:
+        """Map research tiers to registered provider names (section 6.6).
+
+        ``local`` may be a provider name (an OllamaLocalLLM instance) or
+        the literal "ollama" to auto-create a local provider if available.
+        """
+        self._reasoner = self._resolve_tier(reasoner)
+        self._default = self._resolve_tier(default)
+        if local:
+            if local == "ollama":
+                self._local = "ollama"
+                self._providers.setdefault("ollama", OllamaLocalLLM())
+            else:
+                self._local = self._resolve_tier(local)
+
+    def _resolve_tier(self, name: str) -> str:
+        normalized = name.strip().casefold()
+        if normalized not in self._providers:
+            raise KeyError(
+                f"tier provider {name!r} is not registered; "
+                f"available: {sorted(self._providers)}"
+            )
+        return normalized
+
+    def get_tier(self, tier: str) -> BaseLLM:
+        """Resolve a tier name (T1/T2/T3) to a concrete provider."""
+        if tier == ModelTier.T1:
+            return self.get(self._reasoner)
+        if tier == ModelTier.T2:
+            return self.get(self._default)
+        if tier == ModelTier.T3:
+            if self._local is None:
+                raise ValueError(
+                    "T3 (local) tier is not configured; set local_model_provider"
+                )
+            return self.get(self._local)
+        raise ValueError(f"unknown tier {tier!r}")
+
+    def tier_provider_name(self, tier: str) -> str:
+        if tier == ModelTier.T1:
+            return self._reasoner
+        if tier == ModelTier.T2:
+            return self._default
+        if tier == ModelTier.T3:
+            return self._local or ""
+        raise ValueError(f"unknown tier {tier!r}")
 
     def get(self, name: str) -> BaseLLM:
         normalized = name.strip().casefold()
