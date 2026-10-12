@@ -1,0 +1,24 @@
+cwe: CWE-22
+name: 路径遍历（Python 侧）
+languages: [python]
+surfaces: [文件读写, 下载导出, 静态文件服务]
+code_smells:
+  - "用户输入直接拼接进文件路径"
+  - "open(os.path.join(base, name)) 且 name 含 ../ 未过滤"
+  - "zip 解压条目名未校验即拼接写出"
+static_seeds:
+  - "codeql: user input in file path construction"
+  - "bandit: B108 (open) 级联确认"
+input_strategy: "路径字段含 {.., ../.., %2e%2e/, \\..\\, 绝对路径, 编码变体}"
+harness_template_ref: templates/harness/fuzz_path_param.txt
+expected_faults:
+  - "越界路径可读（应用返回非预期文件内容/错误差异）"
+  - "zip-slip：解压写出到 base 之外"
+triage_checklist:
+  - "路径是否经 realpath 规范化后仍逃逸 base"
+  - "是否有后缀白名单/存在性校验兜底"
+  - "修复版同输入无法逃逸 base"
+falsification_hints:
+  - "realpath + startswith(base) 检查后同输入被拒"
+  - "输入规范化（去 .. 与符号链接）后无逃逸"
+case_refs: []

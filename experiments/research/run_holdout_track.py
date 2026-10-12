@@ -137,15 +137,22 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int) -> di
     )
     crashes = collect_crashes(work_dir, binary=binary)
 
-    groups: dict[str, list[str]] = {}
+    groups: dict[str, list[CrashRecord]] = {}
     for c in crashes:
-        groups.setdefault(c.stack_hash, []).append(c.file)
-    unique = [
-        {"stack_hash": h, "class": next(
-            c.classified for c in crashes if c.stack_hash == h
-        ), "count": len(files), "files": files}
-        for h, files in sorted(groups.items())
-    ]
+        groups.setdefault(c.stack_hash, []).append(c)
+    unique = []
+    for h, members in sorted(groups.items()):
+        head = next(c.stack_head[:3] for c in members)
+        unique.append({
+            "stack_hash": h,
+            "class": members[0].classified,
+            "count": len(members),
+            "files": [c.file for c in members],
+            # First 3 normalized frames of the first crash: factual tool
+            # output, needed later by the answer-holder side to grade
+            # known/novel against the sealed GT. Not an answer itself.
+            "stack_head": head,
+        })
 
     report = {
         "target": target_key,

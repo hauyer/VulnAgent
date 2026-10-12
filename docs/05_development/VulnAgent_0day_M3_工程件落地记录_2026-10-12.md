@@ -39,12 +39,34 @@
 
 ## 4. 未闭合项（事实）
 
-1. **正式持出集未封存**：§2 名单（cjson/miniz/pugixml + 替补）由开发侧自选并已跑试点，**不算正式持出成绩**；正式名单须由非开发成员按协议 §1.1 抽取、GT 封存后另行评测。
-2. **AFL++ 基线未装**：B0 当前用 libFuzzer（方案允许）；AFL++ 镜像补装顺延（M3 内，用于二进制域 QEMU 兜底与对比增强）。
-3. **CodeQL/Ghidra 顺延**（M1 遗留）：静态域跨过程污点与二进制语义分析未上线。
-4. **完整研究轨 vs 基线对比未跑**：需真实 T1 模型 key（当前 settings `reasoner_provider=mock`）。T1 可用后：长预算（时间盒 4h 上限内的分档：15min/60min/240min）× 同目标对比 B0，验证"新增 unique 崩溃或显著覆盖提升"（方案 §8.5 验收口径）。
-5. **verify_holdout.py（持答案侧）未创建**：正式评测封存 GT 时由非开发成员填充核对清单；现状空。
-6. 20 张模式卡未补齐（当前 8 张）。
+1. **正式持出集未封存**：§2 名单（cjson/miniz/pugixml + 替补）由开发侧自选并已跑试点，**不算正式持出成绩**；正式名单须由非开发成员按协议 §1.1 抽取、GT 封存（`configs/research/holdout_gt.yaml`，当前为空）后另行评测。GT 封存后 `verify_holdout.py` 才可判定 known/novel。
+2. **CodeQL/Ghidra 顺延**（M1 遗留）：静态域跨过程污点与二进制语义分析未上线。
+3. **完整研究轨 vs 基线对比未跑**：需真实 T1 模型 key（当前 settings `reasoner_provider=mock`）。T1 可用后：长预算（时间盒 4h 上限内分档）× 同目标对比 B0（libFuzzer 轨与 AFL++ 轨 manifest 均已就绪，stack-hash 口径一致），验证"新增 unique 崩溃或显著覆盖提升"（方案 §8.5 验收口径）。
+4. 20 张模式卡已补齐（12 张新增）；**情景记忆跨任务检索（episodic memory）未落地**（M3 工作项 6 后半）。
+
+## 5. 后续追加轮（2026-10-12 第二轮）交付
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| 模式卡补 12 → **20 张** | `src/vulnagent/knowledge/patterns/cwe-{415,191,121,122,124,20,369,193,195,89,22,502}-*.yaml` | 已提交；覆盖方案 §6.5 清单（C/C++ 内存安全 16 + Python 4） |
+| 持答案侧核对 | `experiments/research/verify_holdout.py`（known/novel/unknown 分级 + 台账追加） | 已提交；GT 未封存时恒 unknown（诚实） |
+| GT 封存文件（空） | `configs/research/holdout_gt.yaml` | 已提交；**由非开发成员封存**，leak_audit 排除 |
+| 0day 台账（自动生成） | `experiments/research/zero_day_claim_ledger.md` | verify_holdout 解禁时首次生成 |
+| **AFL++ 基线轨** | `experiments/research/baseline_aflpp.py` + `docker/research-base/Dockerfile.m3`（镜像 research-base:m1，afl++ 4.09c + libclang-rt-17-dev） | 已提交；cJSON 实测跑通 |
+| 测试 | `tests/experiments/test_verify_holdout.py` + `test_baseline_aflpp.py` | 已提交；experiments 84 passed |
+
+### 5.1 AFL++ 基线实测（cjson 1.7.18，60s，ASan，容器禁网）
+
+- execs：**3,238**（53.9/s；ASan + 文件 IO 模式慢于 libFuzzer）
+- corpus：96（新发现 90，覆盖 21.83%）
+- 崩溃：0（与 libFuzzer 轨同目标 0 崩溃一致；当前 release 健壮目标短预算无发现符合预期）
+
+### 5.2 本轮修复的问题
+
+1. **afl++ 包绑定 clang-17，缺 17 的 ASan runtime** → 镜像补 `libclang-rt-17-dev`（首次 apt install 曾 exit 100，重跑成功）。
+2. **容器继承宿主 `|`-prefixed core_pattern** → AFL++ 拒绝启动；按官方提示加 `AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1`（崩溃仍由 ASan 退出码 + waitpid 检测，非静默）。
+3. **leak_audit 默认 targets 含练习目标 tinyxml2 造成误报** → 默认目标改为从 holdout 注册表动态读取（持出目标语义），run 侧全扫 exit 0。
+4. verify_holdout 与轨道 manifest 结构对齐（unique_groups 增补 stack_head 前 3 帧，供解禁比对函数名）。
 
 ## 5. 复现方式
 

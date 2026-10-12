@@ -1,0 +1,24 @@
+cwe: CWE-193
+name: 边界差一（off-by-one）
+languages: [c, cpp]
+surfaces: [定长循环, 字符串结尾, 索引上界, 分配大小]
+code_smells:
+  - "for (i = 0; i <= n; i++) 访问 buf[n] 且容量恰为 n"
+  - "memcpy(dst, src, strlen(src)+1) 分配只给 strlen 不给 +1"
+  - "索引以 <= 而非 < 与容量比较"
+static_seeds:
+  - "codeql: loop bound off by one on buffer access"
+  - "codeql: allocation size off by one for NUL terminator"
+input_strategy: "恰好填满容量的输入（长度 = 容量、容量-1、容量+1 三档）；无结尾 NUL 的满长串"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "ERROR: AddressSanitizer: heap-buffer-overflow (读/写 1 字节)"
+  - "ERROR: AddressSanitizer: stack-buffer-overflow (读/写 1 字节)"
+triage_checklist:
+  - "越界是否恰为 1 字节（差一而非大越界）"
+  - "循环/拷贝边界用 < 还是 <=、分配是否含 +1"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "边界改 < 或分配 +1 后同输入 clean"
+  - "ASan 报告偏移为 buf 末端 ±1"
+case_refs: []

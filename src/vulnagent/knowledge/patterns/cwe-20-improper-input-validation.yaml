@@ -1,0 +1,22 @@
+cwe: CWE-20
+name: 输入校验缺失（入口未过滤的通用形状）
+languages: [c, cpp, python]
+surfaces: [入口校验, 值域, 类型混淆, 字符串格式]
+code_smells:
+  - "外部输入未经范围/格式/类型校验直接进入 API"
+  - "错误处理吞掉校验失败后继续使用未初始化默认值"
+  - "入口接受任意长度/任意字节序列无白名单"
+static_seeds:
+  - "codeql: external input reaches sensitive sink without validation"
+input_strategy: "极值组合：空输入、全长 0xFF 字节、畸形长度前缀、嵌套深度大的结构"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "依赖具体下游：ASan / UBSan / 断言，无固定签名"
+triage_checklist:
+  - "崩溃是否由缺失的具体校验导致（能指出缺哪条）"
+  - "是否是多个 CWE 的公共入口（归类到具体 CWE）"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "入口加入白名单后同输入不再到达敏感 sink"
+  - "同族输入在其它入口校验严格的目标上不崩溃"
+case_refs: []

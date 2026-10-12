@@ -1,0 +1,24 @@
+cwe: CWE-191
+name: 整数下溢（减法/递减越过 0）
+languages: [c, cpp]
+surfaces: [长度计算, 计数循环, 偏移计算, 内存索引]
+code_smells:
+  - "len -= consumed 且 consumed 由输入控制，无 len >= consumed 检查"
+  - "无符号 size_t 减法在不足时回绕成巨大值"
+  - "循环 for (i = n; i >= 0; i--) 且 i 无符号"
+static_seeds:
+  - "codeql: subtraction of tainted value from size"
+  - "codeql: unsigned underflow used in bounds check"
+input_strategy: "构造 consumed > len 的输入段（剩余长度字段小于声明消费量）；前缀长度 0 / 1 / 0xffffffff"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "AddressSanitizer: heap-buffer-overflow (越界读/写因回绕长度)"
+  - "UndefinedBehaviorSanitizer: unsigned integer overflow"
+triage_checklist:
+  - "减法的两个操作数是否来自输入字节"
+  - "下溢后是否进入 memcpy / 索引 / 循环上界"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "减法点插桩显示始终有前序长度校验"
+  - "解析器按剩余缓冲区实际大小 clamp"
+case_refs: []

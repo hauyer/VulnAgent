@@ -1,0 +1,24 @@
+cwe: CWE-124
+name: 缓冲区下写（underwrite，索引/写入越过起始）
+languages: [c, cpp]
+surfaces: [负索引, 指针回退, 前缀解析]
+code_smells:
+  - "有符号索引被输入负值后写入 buf[i]"
+  - "指针算术 p -= n 后写入，n 来自输入"
+  - "长度解析错误导致写指针越到分配区起始之前"
+static_seeds:
+  - "codeql: tainted negative index used in store"
+  - "codeql: pointer arithmetic before buffer start"
+input_strategy: "负索引字段（-1, -2, INT_MIN）；长度前缀导致 consumed 超过 total 后继续写"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "ERROR: AddressSanitizer: heap-buffer-overflow (写在前置区)"
+  - "SEGV（访问保护页前的未映射区）"
+triage_checklist:
+  - "写入位置是否在分配区起始地址之前"
+  - "索引/指针的符号来源是否输入可控"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "索引入口统一转无符号并做下界检查"
+  - "指针回退点有 start-of-buffer 断言"
+case_refs: []

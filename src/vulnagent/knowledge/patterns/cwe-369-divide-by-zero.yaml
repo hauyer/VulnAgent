@@ -1,0 +1,24 @@
+cwe: CWE-369
+name: 除零（Divide By Zero）
+languages: [c, cpp, python]
+surfaces: [除法, 取模, 归一化, 比例计算]
+code_smells:
+  - "除数来自输入字段且无零值检查"
+  - "宽度/高度/样本数等几何量做除数，输入可置 0"
+  - "parse 得到 0 后直接参与除法的中间值"
+static_seeds:
+  - "codeql: division by tainted value"
+  - "codeql: modulo by input-controlled value"
+input_strategy: "把数值字段置 0：{0, 0x0000, 空表长度}；组合 {len=0 的容器 + 对其归一化}"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "runtime error: division by zero (UBSan)"
+  - "FPE（SIGFPE，整数除零）"
+triage_checklist:
+  - "除数为 0 是否来自输入字段"
+  - "除零后是否本可继续（缺保护）"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "除法点插桩显示除数恒非 0"
+  - "入口对几何量做非零校验"
+case_refs: []

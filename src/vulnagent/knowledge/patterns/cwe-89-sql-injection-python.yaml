@@ -1,0 +1,24 @@
+cwe: CWE-89
+name: SQL 注入（Python 侧）
+languages: [python]
+surfaces: [数据库查询, 字符串拼接, ORM 原生查询]
+code_smells:
+  - "f-string / % 拼接用户输入进 SQL"
+  - "execute(f\"...{param}...\") 而非参数化占位符"
+  - "ORM 的 raw() / text() 传未转义输入"
+static_seeds:
+  - "codeql: string formatting of user input into sql query"
+  - "bandit: B608 (sql injection) 级联确认"
+input_strategy: "输入含 SQL 元字符 {', \", --, /*, ;, UNION SELECT, 1=1}；Unicode/引号逃逸变体"
+harness_template_ref: templates/harness/fuzz_sql_param.txt
+expected_faults:
+  - "SQLAlchemy/psycopg 抛出的语法错误可被注入路径区分"
+  - "应用级异常（如 500 / 断言）暴露注入点"
+triage_checklist:
+  - "用户输入是否直接拼入 SQL 文本"
+  - "能否用参数化 / ORM 绑定替代"
+  - "修复版同输入无注入行为"
+falsification_hints:
+  - "改为参数化后同输入语义不再被破坏"
+  - "输入被转义/引号包裹后无注入分支"
+case_refs: []

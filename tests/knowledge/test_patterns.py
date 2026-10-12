@@ -1,4 +1,4 @@
-"""Pattern-card library: 8 first cards load, validate and query (M2)."""
+"""Pattern-card library: 20 cards load, validate and query (M2 + M3)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ def _library() -> PatternCardLibrary:
 
 
 class TestPatternCardLibrary:
-    def test_eight_cards_loaded(self) -> None:
-        assert len(_library()) == 8
+    def test_twenty_cards_loaded(self) -> None:
+        assert len(_library()) == 20
 
     def test_expected_cwes_present(self) -> None:
         cwes = {card.cwe for card in _library().all()}
@@ -27,6 +27,19 @@ class TestPatternCardLibrary:
             "CWE-476",
             "CWE-617",
             "CWE-78",
+            # M3 additions (plan section 6.5 first-batch list)
+            "CWE-415",
+            "CWE-191",
+            "CWE-121",
+            "CWE-122",
+            "CWE-124",
+            "CWE-20",
+            "CWE-369",
+            "CWE-193",
+            "CWE-195",
+            "CWE-89",
+            "CWE-22",
+            "CWE-502",
         } <= cwes
 
     def test_get_by_cwe(self) -> None:
@@ -45,8 +58,9 @@ class TestPatternCardLibrary:
 
     def test_for_language(self) -> None:
         cards = _library().for_language("python")
-        assert {card.cwe for card in cards} == {"CWE-78"}
-        assert "CWE-787" not in {card.cwe for card in cards}
+        python_cwes = {card.cwe for card in cards}
+        assert {"CWE-78", "CWE-89", "CWE-22", "CWE-502", "CWE-20"} <= python_cwes
+        assert "CWE-787" not in python_cwes
 
     def test_case_refs_never_reference_heldout_answers(self) -> None:
         for card in _library().all():

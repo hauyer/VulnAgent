@@ -1,0 +1,24 @@
+cwe: CWE-502
+name: 不安全反序列化（Python 侧）
+languages: [python]
+surfaces: [pickle, yaml.load, json→对象重建, marshal]
+code_smells:
+  - "pickle.loads 直接作用于不可信字节"
+  - "yaml.load（非 safe_load）"
+  - "输入驱动类名/模块导入后实例化"
+static_seeds:
+  - "codeql: pickle.loads on external data"
+  - "codeql: yaml.load with default loader"
+input_strategy: "恶意 pickle 字节 / 含 !!python/object 的 YAML / 深度嵌套 JSON 触发栈深"
+harness_template_ref: templates/harness/fuzz_pickle_bytes.bin
+expected_faults:
+  - "反序列化执行任意代码（异常栈暴露 gadget 调用）"
+  - "深度递归导致 RecursionError / 栈溢出"
+triage_checklist:
+  - "输入是否经不可信边界到达反序列化"
+  - "能否用安全替代（safe_load / json / 自定义白名单）"
+  - "修复版同输入无法触发还原逻辑"
+falsification_hints:
+  - "safe_load / 白名单还原后同输入无副作用"
+  - "输入在到达反序列化前被类型校验拒绝"
+case_refs: []

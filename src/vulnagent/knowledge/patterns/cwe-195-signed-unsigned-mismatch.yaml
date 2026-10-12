@@ -1,0 +1,24 @@
+cwe: CWE-195
+name: 有符号/无符号不匹配（sign confusion 放大长度）
+languages: [c, cpp]
+surfaces: [长度比较, 大小计算, 索引转换, 分配参数]
+code_smells:
+  - "有符号长度与无符号容量比较后负值变巨大（隐式转换）"
+  - "int 读入后转 size_t 参与 memcpy 长度"
+  - "负数长度绕过 if (len < cap) 检查后进入拷贝"
+static_seeds:
+  - "codeql: signed value converted to unsigned in size context"
+  - "codeql: tainted signed length in memcpy"
+input_strategy: "长度字段取负值 {0xffffffff, 0x80000000, -1 位模式}；组合 负数长度 + 大缓冲"
+harness_template_ref: templates/harness/fuzz_input_buffer.cpp
+expected_faults:
+  - "ERROR: AddressSanitizer: heap-buffer-overflow（巨大无符号长度）"
+  - "UndefinedBehaviorSanitizer: implicit conversion 相关报告"
+triage_checklist:
+  - "比较/拷贝两侧的符号性（int vs size_t）"
+  - "负长度如何变成巨大无符号值"
+  - "修复版同输入 clean"
+falsification_hints:
+  - "长度在入口 clamp 到非负"
+  - "比较前统一转换到同一符号域"
+case_refs: []

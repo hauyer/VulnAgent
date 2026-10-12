@@ -45,7 +45,7 @@ VULN_CLASS_WORDS = (
 
 # Answer-holder-only / meta path fragments: the audit never scans these.
 ANSWER_HOLDER_MARKERS = ("verify_holdout.py", "verify_cve_repro.py",
-                         "leak_audit.py")
+                         "leak_audit.py", "holdout_gt.yaml")
 
 
 def iter_scan_files(roots: list[Path]) -> list[Path]:
@@ -120,14 +120,29 @@ def audit(*, roots: list[Path], blacklist: list[str], allowlist: list[str],
     return {"leaks": sorted(set(findings))}
 
 
+def _default_targets() -> list[str]:
+    """Holdout target keys from the registry (no-answer file): the audit
+    guards holdout targets specifically. Practice targets (tinyxml2) are
+    answer-isolated by their own contract and are NOT holdout targets."""
+    registry = REPO_ROOT / "configs" / "research" / "holdout_targets.yaml"
+    try:
+        import yaml
+
+        raw = yaml.safe_load(registry.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return list(raw.keys())
+    except (OSError, yaml.YAMLError):
+        pass
+    return ["cjson", "miniz", "pugixml"]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--roots", nargs="+", default=[
         "configs/research", "experiments/research", "src/vulnagent/knowledge",
         "prompts",
     ])
-    parser.add_argument("--targets", nargs="+",
-                        default=["cjson", "miniz", "pugixml", "tinyxml2"])
+    parser.add_argument("--targets", nargs="+", default=None)
     parser.add_argument("--blacklist-file", type=Path,
                         default=REPO_ROOT / "configs" / "research" /
                         "leak_blacklist.yaml")
@@ -147,11 +162,13 @@ def main(argv: list[str] | None = None) -> int:
         data = yaml.safe_load(args.allowlist_file.read_text(encoding="utf-8"))
         allowlist = list(data or [])
 
+    targets = args.targets if args.targets is not None else _default_targets()
+
     report = audit(
         roots=[REPO_ROOT / r for r in args.roots],
         blacklist=blacklist,
         allowlist=allowlist,
-        targets=args.targets,
+        targets=targets,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 1 if report["leaks"] else 0
