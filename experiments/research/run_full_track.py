@@ -1,0 +1,186 @@
+"""Full research track vs baseline (M3 round 5): host-side LLM + container RUN.
+
+Host process: ResearchLoop + ResearchDriver — the Lead (T1 DeepSeek
+reasoner) proposes a falsifiable hypothesis from the pattern-card library
+and build-only target context; the kernel guards run as usual.
+
+RUN state: delegates to the no-answer track INSIDE the research container
+(network-isolated, sanitizer build, same harness, same seeds, same
+time-box as the B0 libFuzzer/AFL++ baselines). The returned manifest is
+re-tagged as full_track_manifest.json with the same unique_crashes /
+stack-hash semantics, so run_l1_acceptance.py can diff full vs B0.
+
+Honest contract: this is a real end-to-end research-track execution with
+a real T1 model; a 0-crash outcome is reported as such and is NOT a
+finding. known/novel grading still only happens after GT sealing
+(verify_holdout.py).
+
+Usage (host, Windows, needs Docker Desktop):
+  .\\.venv\\Scripts\\python.exe experiments\\research\\run_full_track.py \\
+      --target cjson-1.7.18 --seconds 60
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from vulnagent.contracts.research import Budget  # noqa: E402
+from vulnagent.research.driver import ResearchDriver  # noqa: E402
+from vulnagent.research.loop import ResearchLoop, ResearchState  # noqa: E402
+import run_holdout_track as holdout  # noqa: E402
+
+CONTAINER_IMAGE = "research-base:m1"
+
+
+def _run_container_fuzz(target_key: str, seconds: int) -> dict:
+    """Run the no-answer track in the isolated container; return its report."""
+    cmd = [
+        "docker", "run", "--rm", "--network", "none",
+        "--entrypoint", "python3",
+        "-v", f"{REPO_ROOT}:/repo", "-w", "/repo",
+        CONTAINER_IMAGE,
+        "experiments/research/run_holdout_track.py",
+        "--target", target_key, "--workdir", "artifacts/holdout/work",
+        "--seconds", str(seconds),
+    ]
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=seconds + 180,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"container fuzz failed rc={proc.returncode}: "
+            f"{proc.stderr[-2000:]}"
+        )
+    # The track prints one JSON report; extract the last JSON object in
+    # stdout (robust to any container preamble/warning lines).
+    matches = list(re.finditer(r"\{[\s\S]*\}", proc.stdout))
+    if not matches:
+        raise RuntimeError(
+            f"container fuzz produced no JSON report: {proc.stdout[-2000:]!r}"
+        )
+    data = json.loads(matches[-1].group(0))
+    if not isinstance(data, dict):
+        raise RuntimeError("container report JSON is not an object")
+    return data
+
+
+async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
+                         work_root: Path) -> dict:
+    work_dir = work_root / target_key
+    work_dir.mkdir(parents=True, exist_ok=True)
+    target_context = (
+        f"target={target_key} version={cfg.get('version', '?')} "
+        f"harness={cfg['harness']} sanitizer-build"
+    )
+    loop = ResearchLoop(
+        task_id=f"full-{target_key}",
+        budget=Budget(wallclock_s=seconds + 300, actions=60,
+                      tokens_total=60_000),
+    )
+    driver = ResearchDriver(
+        loop, work_dir=work_dir, target_context=target_context,
+    )
+
+    # RECON/SURFACE
+    loop.state = ResearchState.RECON
+    await driver.step()
+    await driver.step()
+
+    # HYPOTHESIZE -> PLAN (real T1 Lead)
+    await driver.step()
+    hypothesis = list(loop.board._records.values())[0]
+    await driver.step()  # PLAN -> BUILD
+
+    # BUILD -> RUN (delegate to container)
+    await driver.step()  # BUILD -> RUN
+    report = _run_container_fuzz(target_key, seconds)
+    driver.loop.journal_entry(
+        active_hypothesis=hypothesis.hypothesis_id,
+        last_finding=(
+            f"real run done: {report.get('fuzz', {}).get('runs', 0)} runs, "
+            f"{report['unique_crashes']} unique crashes"
+        ),
+        next_action="observe",
+        why="full track runner",
+    )
+    driver.loop.require_journal_before_action()
+    driver.loop.charge(wallclock_s=seconds, actions=1)
+    driver.loop.transition(ResearchState.OBSERVE)
+
+    # OBSERVE -> TRIAGE -> EVIDENCE_PACKAGE -> DONE
+    await driver.step()
+    await driver.step()
+    await driver.step()
+
+    # Tag the container manifest as the full-track manifest (same schema).
+    full_manifest = dict(report)
+    reasoner = driver._reasoner()
+    full_manifest["track"] = (
+        "research(t1-"
+        f"{getattr(reasoner, 'provider', '?')}:{getattr(reasoner, 'model', '?')}"
+        ")+libfuzzer+asan+ubsan"
+    )
+    full_manifest["hypothesis"] = {
+        "id": hypothesis.hypothesis_id,
+        "cwe": hypothesis.cwe_id,
+        "title": hypothesis.title,
+        "rationale": hypothesis.rationale,
+        "falsification_criteria": hypothesis.falsification_criteria,
+        "status": hypothesis.status,
+    }
+    full_manifest["llm_tokens_spent"] = driver._tokens_spent
+    full_manifest["honest_note"] = (
+        "full research track executed with real T1 model; result is a "
+        "finding only after verify_holdout vs sealed GT. 0-crash = no "
+        "claim."
+    )
+    path = work_dir / "full_track_manifest.json"
+    path.write_text(
+        json.dumps(full_manifest, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return {
+        "target": target_key,
+        "final_state": loop.state.value,
+        "hypothesis": hypothesis.hypothesis_id,
+        "status": hypothesis.status,
+        "unique_crashes": report["unique_crashes"],
+        "llm_tokens_spent": driver._tokens_spent,
+        "llm_error": driver._last_llm_error or "",
+        "full_track_manifest": str(path),
+        "honest_note": "0-crash outcome is not a finding; grading after GT sealing",
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", default="cjson-1.7.18")
+    parser.add_argument("--seconds", type=int, default=60)
+    parser.add_argument("--workdir", default="artifacts/holdout/work")
+    args = parser.parse_args(argv)
+
+    targets = holdout.load_holdout_targets()
+    if args.target not in targets:
+        print(json.dumps({"error": f"unknown target {args.target!r}"}))
+        return 2
+    result = asyncio.run(run_full_track(
+        target_key=args.target, cfg=targets[args.target], seconds=args.seconds,
+        work_root=REPO_ROOT / args.workdir,
+    ))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

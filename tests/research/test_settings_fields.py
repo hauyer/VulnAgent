@@ -11,7 +11,9 @@ class TestResearchSettings:
         assert settings.research_track_enabled is False
 
     def test_tier_defaults(self) -> None:
-        settings = Settings()
+        # Isolate from a local .env (REASONER_* configured on dev machines);
+        # defaults must hold regardless of the file.
+        settings = Settings(_env_file=None)
         assert settings.reasoner_provider == "mock"
         assert settings.reasoner_model == ""
         assert settings.local_model_provider == ""

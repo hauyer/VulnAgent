@@ -44,7 +44,16 @@ from vulnagent.research.loop import ResearchLoop, ResearchState
 from vulnagent.settings import get_settings
 
 _JSON_BLOCK = re.compile(r"\{[\s\S]*\}")
-_SAFE_FIELD = re.compile(r"^[A-Za-z0-9_\-./() ]+$")
+# OutputGuard field charset: Unicode word chars (includes CJK), spaces,
+# common punctuation and path-ish symbols; no newlines/control characters.
+# Over-permissive earlier ASCII-only charset silently rejected valid
+# Chinese hypothesis payloads from the T1 reasoner.
+_SAFE_FIELD = re.compile(
+    r"^[\w\s\-./()，。；：、（）「」【】《》·%+*<>=!?]{0,160}$"
+)
+# A real CVE reference is a numbered id; the bare word "CVE" may appear in
+# rationale as a prohibition restatement and is not itself an answer leak.
+_CVE_ID = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
 
 
 class DriverError(RuntimeError):
@@ -65,8 +74,11 @@ class ParsedHypothesis:
 
     def sanitized(self) -> bool:
         """OutputGuard-lite: reject payloads that invent answers."""
-        for token in ("CVE-", "CONFIRMED", "exploit", "0day"):
-            if token in f"{self.title} {self.rationale} {self.source}":
+        blob = f"{self.title} {self.rationale} {self.source} {self.sink}"
+        if _CVE_ID.search(blob):
+            return False
+        for token in ("CONFIRMED", "exploit", "0day"):
+            if token in blob:
                 return False
         return all(
             _SAFE_FIELD.match(tok) if tok else True
@@ -104,9 +116,13 @@ class ResearchDriver:
         self.cards = pattern_cards or PatternCardLibrary()
         self.router = router or self._default_router()
         self._tokens_spent = 0
+        self._last_llm_error = ""
+        self._llm_retries = 0
 
     @staticmethod
     def _default_router() -> LLMRouter:
+        from vulnagent.llm.openai_compatible import OpenAICompatibleLLM
+
         settings = get_settings()
         router = LLMRouter.from_settings(settings)
         router.configure_tiers(
@@ -114,6 +130,19 @@ class ResearchDriver:
             default="mock",
             local=settings.local_model_provider or None,
         )
+        # reasoner_model overrides the provider-default model for the T1
+        # tier (settings.reasoner_model is otherwise unused anywhere), and
+        # the reasoner needs a longer wall-clock timeout than the default
+        # 30s (deepseek-reasoner regularly exceeds 30s on one hypothesis).
+        if settings.reasoner_provider not in ("", "mock"):
+            try:
+                provider = router.get(settings.reasoner_provider)
+            except (KeyError, ValueError):
+                provider = None
+            if isinstance(provider, OpenAICompatibleLLM):
+                if settings.reasoner_model:
+                    provider.model = settings.reasoner_model
+                provider.timeout_seconds = 120.0
         return router
 
     def _reasoner(self) -> BaseLLM:
@@ -129,33 +158,53 @@ class ResearchDriver:
             return MockLLM()
 
     # ------------------------------------------------------- LLM helpers
-    async def _ask_json(self, llm: BaseLLM, prompt: str, *, max_tokens: int = 800) -> dict:
-        """One bounded structured ask; usage is charged to the loop budget."""
-        response = await llm.generate_with_usage(
-            prompt, max_tokens=max_tokens, temperature=0.0,
-            reasoning_effort="high",
-        )
-        self.loop.charge(tokens=response.usage.total_tokens or 0)
-        self._tokens_spent += response.usage.total_tokens or 0
-        return _extract_json(response.text)
+    async def _ask_json(self, llm: BaseLLM, prompt: str, *, max_tokens: int = 8192) -> dict:
+        """One bounded structured ask; usage is charged to the loop budget.
+
+        deepseek-reasoner caps output at 8192 and consumes most of it on
+        the reasoning chain before emitting content (800/1600/4096 all
+        produced empty content on the long Chinese hypothesis prompt; a
+        short prompt succeeded at 4096). The default is therefore the
+        reasoner's max (8192), one bounded retry covers intermittence, and
+        a second failure propagates to the deterministic fallback.
+        """
+        from vulnagent.llm.openai_compatible import LLMProviderError
+
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                response = await llm.generate_with_usage(
+                    prompt, max_tokens=max_tokens, temperature=0.0,
+                )
+                self.loop.charge(tokens=response.usage.total_tokens or 0)
+                self._tokens_spent += response.usage.total_tokens or 0
+                return _extract_json(response.text)
+            except LLMProviderError as exc:
+                last_error = exc
+                self._llm_retries = attempt + 1
+        assert last_error is not None
+        raise last_error
 
     # ---------------------------------------------------- role fillers
     def lead_hypothesis_prompt(self) -> str:
         """Prompt the Lead to propose ONE falsifiable hypothesis (no answers)."""
+        # Only 3 cards: the reasoner's reasoning chain grows with prompt
+        # length, and a long prompt repeatedly exhausted max_tokens before
+        # content was emitted.
         card_hints = "\n".join(
             f"- {c.cwe} {c.name}: {c.input_strategy}"
-            for c in self.cards.all()[:5]
+            for c in self.cards.all()[:3]
         )
         return (
             "你是漏洞研究 Lead。目标上下文（仅构建面，无任何已知答案）：\n"
             f"{self.target_context}\n"
-            "候选模式卡：\n"
+            "候选模式卡（最多选 1 张）：\n"
             f"{card_hints}\n"
             "输出 JSON：{\"title\": str, \"cwe_id\": str, \"source\": str, "
             "\"sink\": str, \"presumed_path\": [str], \"rationale\": str, "
             "\"falsification_criteria\": [str]}\n"
-            "要求：falsification_criteria 必须可执行可证伪；不得引用任何 CVE；"
-            "不得声称已确认漏洞；不得写 exploit/0day 字样。"
+            "要求：falsification_criteria 必须可执行可证伪；不要引用任何公开编号；"
+            "不得声称已确认漏洞；不要写 exploit/0day 字样；只输出一个 JSON 对象。"
         )
 
     def triage_prompt(self, manifest_text: str) -> str:
@@ -203,6 +252,7 @@ class ResearchDriver:
 
     async def hypothesize(self) -> HypothesisRecord:
         """Lead proposes; Critic-screened; board admits; fallback if needed."""
+        self._last_llm_error = ""
         try:
             llm = self._reasoner()
             data = await self._ask_json(llm, self.lead_hypothesis_prompt())
@@ -243,7 +293,8 @@ class ResearchDriver:
                 falsification_criteria=parsed.falsification_criteria,
                 budget=Budget(wallclock_s=600, actions=50),
             )
-        except Exception:  # noqa: BLE001 - any LLM path failure -> fallback
+        except Exception as exc:  # noqa: BLE001 - any LLM path failure -> fallback
+            self._last_llm_error = f"{type(exc).__name__}: {exc}"[:300]
             return self.fallback_hypothesis()
 
     async def step(self) -> None:

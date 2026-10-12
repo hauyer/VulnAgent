@@ -123,6 +123,29 @@
 → 跑完整研究轨 vs B0（run_l1_acceptance.py 已就绪）
 ```
 
+## 9. 后续追加轮（2026-10-12 第六轮）交付：T1 真实接入 + 完整研究轨首跑
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| **完整研究轨运行器** | `experiments/research/run_full_track.py`（宿主 LLM + 容器禁网 fuzz + full_track_manifest 同口径落盘） | 已提交 |
+| **T1 真实启用** | `.env`：`REASONER_PROVIDER=deepseek` + `REASONER_MODEL=deepseek-chat`（key 由用户提供；.env 已 gitignored） | 已启用 |
+| driver 工程修复 | ①`reasoner_model` 字段首次生效（覆盖 T1 provider 模型）；②reasoner 超时 30→120s；③`_ask_json` 空 content 有界重试 1 次；④max_tokens 按 reasoner 上限 8192；⑤模式卡 5→3 张控制 prompt 长度；⑥OutputGuard 字符集修复（原 ASCII-only 误伤中文假设，`\w`+中文标点；路径穿越仍拒）；⑦track 标签动态取真实 provider/model | 已提交 |
+
+### 9.1 完整研究轨首跑实测（cjson 1.7.18，60s，真实 T1）
+
+```
+hypothesis: h-lead-1（LLM 生成，非 fallback）| tokens: 900 | llm_error: 无
+假设质量：CWE-122 堆越界写候选 + 4 条可执行证伪标准（0x7fffffff / size+1 / 插桩分配-拷贝 / 溢出前错误返回）
+RUN：容器禁网 fuzz 316,711 runs / 0 crashes → TRIAGE 诚实 closed_unresolved
+L1 对比：full(t1-deepseek:deepseek-chat) vs B0 libFuzzer vs B0 AFL++
+  → 三轨均 0 崩溃，无差分，verdict="no unique crashes beyond baselines (honest: no claim)"
+```
+
+### 9.2 T1 模型实测问题（诚实记录）
+
+1. **deepseek-reasoner content 输出不稳定**：长中文假设 prompt 下 5 次尝试中 4 次空 content（推理链占满 max_tokens 800/1600/4096/8192 后 content 为空），1 次 30s ReadTimeout；短 prompt 下曾成功（5 条证伪标准）。已记录调优（8192+3 卡+120s+重试）仍不可靠 → **当前切 deepseek-chat**（输出稳定、质量足够：CWE-122 假设含 4 条可执行证伪标准），reasoner 问题留档，后续可回切再验证。
+2. **诚实声明**：本对比为链路验证（同口径 0 崩溃无差分），**不是发现**；known/novel 分级仍待 GT 封存后 verify_holdout 执行。
+
 ## 5. 复现方式
 
 ```text
