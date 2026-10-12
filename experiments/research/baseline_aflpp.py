@@ -47,34 +47,40 @@ class BaselineError(RuntimeError):
     """AFL++ baseline step failed."""
 
 
-def write_file_main(work_dir: Path) -> Path:
-    """File-input main wrapper so the libFuzzer-entry harness runs under AFL."""
-    path = work_dir / "file_main.c"
+def write_file_main(work_dir: Path, cpp: bool = False) -> Path:
+    """File-input main wrapper so the libFuzzer-entry harness runs under AFL.
+
+    ``cpp=True`` emits a .cpp source declaring the entry with ``extern "C"``
+    so a C++ harness linked through afl-clang-fast++ resolves the unmangled
+    symbol (libFuzzer entry points are conventionally extern "C").
+    """
+    path = work_dir / ("file_main.cpp" if cpp else "file_main.c")
+    guard = 'extern "C" ' if cpp else ""
     path.write_text(
         textwrap.dedent(
-            """\
+            f"""\
             #include <stdint.h>
             #include <stdio.h>
             #include <stdlib.h>
 
-            extern int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
+            {guard}int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 
-            int main(int argc, char** argv) {
+            int main(int argc, char** argv) {{
               if (argc != 2) return 2;
               FILE* f = fopen(argv[1], "rb");
               if (!f) return 3;
               fseek(f, 0, SEEK_END);
               long n = ftell(f);
               fseek(f, 0, SEEK_SET);
-              if (n < 0 || n > (1 << 20)) { fclose(f); return 4; }
+              if (n < 0 || n > (1 << 20)) {{ fclose(f); return 4; }}
               unsigned char* buf = (unsigned char*)malloc((size_t)n + 1);
-              if (!buf) { fclose(f); return 5; }
+              if (!buf) {{ fclose(f); return 5; }}
               size_t got = fread(buf, 1, (size_t)n, f);
               fclose(f);
               int rc = LLVMFuzzerTestOneInput(buf, got);
               free(buf);
               return rc;
-            }
+            }}
             """
         ),
         encoding="utf-8",
@@ -85,14 +91,17 @@ def write_file_main(work_dir: Path) -> Path:
 def build_afl_binary(*, src_dir: Path, work_dir: Path, cfg: dict,
                      harness: Path) -> Path:
     work_dir.mkdir(parents=True, exist_ok=True)
-    file_main = write_file_main(work_dir)
+    is_cpp = harness.suffix == ".cpp"
+    file_main = write_file_main(work_dir, cpp=is_cpp)
     out = work_dir / "fuzz_afl_target"
     compiler = cfg["compiler"].split()[0]  # clang-18 / clang++-18
     env = dict(os.environ)
     env["AFL_USE_ASAN"] = "1"
     include_args = [f"-I{src_dir / d}" for d in cfg["include_dirs"]]
     link_args = [str(src_dir / s) for s in cfg["link_sources"]]
-    cmd = ["afl-clang-fast", "-g", "-O1", *include_args,
+    # C++ harnesses must link through the C++ driver (libstdc++ + personality).
+    afl_cc = "afl-clang-fast++" if is_cpp else "afl-clang-fast"
+    cmd = [afl_cc, "-g", "-O1", *include_args,
            str(harness), str(file_main), *link_args, "-o", str(out)]
     result = subprocess.run(cmd, cwd=str(src_dir), env=env, capture_output=True,
                             text=True, check=False)

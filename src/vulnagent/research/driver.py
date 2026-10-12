@@ -310,6 +310,8 @@ class ResearchDriver:
     async def step(self) -> None:
         """One guarded action with LLM payloads where roles require them."""
         s = self.loop.state
+        if s is ResearchState.DONE:
+            return  # idempotent: runners may over-call after a forced closure
 
         if s is ResearchState.HYPOTHESIZE:
             hypothesis = await self.hypothesize()

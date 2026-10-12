@@ -1,0 +1,89 @@
+"""Long-haul research runner orchestration tests (M4).
+
+The container RUN step is dependency-injected, so these tests exercise
+the orchestration logic: multi-episode loop, checkpoint saves, crash
+stop + evidence packaging, and budget/exhaustion closure — without
+Docker or a network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "experiments" / "research"))
+
+from run_longhaul import run_longhaul_episodes  # noqa: E402
+
+TARGET_CFG = {
+    "version": "9.9.9",
+    "harness": "experiments/research/harness/fuzz_cjson.c",
+    "seed_dir": "experiments/research/seeds/json",
+    "fuzz_max_len": 65536,
+    "compiler": "clang-18 -g -O1 -fsanitize=address,undefined",
+}
+
+
+def _mock_fuzz(unique_crashes: int, base: Path | None = None):
+    def fn(target_key: str, seconds: int, ep_workdir: str,
+           extra_seeds=None) -> dict:
+        if unique_crashes and base is not None:
+            # Materialize a crash artifact so the evidence package finds it.
+            crash = base / target_key / "ep-runs" / "ep1"
+            crash.mkdir(parents=True, exist_ok=True)
+            (crash / "artifacts-crash-0").write_bytes(b"x")
+        return {
+            "target": target_key,
+            "unique_crashes": unique_crashes,
+            "fuzz": {"runs": 1234, "exit_code": 0},
+            "crash_artifacts": unique_crashes,
+            "guided_seeds": [s.name for s in (extra_seeds or [])] if extra_seeds
+                            else [],
+        }
+    return fn
+
+
+class TestLonghaul:
+    def test_zero_crash_runs_all_episodes(self, tmp_path: Path) -> None:
+        manifest = asyncio.run(run_longhaul_episodes(
+            target_key="cjson-1.7.18", cfg=TARGET_CFG,
+            total_seconds=60, episode_seconds=20, max_episodes=3,
+            work_root=tmp_path,
+            run_fuzz_fn=_mock_fuzz(0),
+            checkpoint_dir=tmp_path / "ckpt",
+        ))
+        assert manifest["episodes_run"] == 3
+        assert manifest["unique_crashes"] == 0
+        assert manifest["final_state"] == "done"
+        # checkpoints were saved per episode
+        assert (tmp_path / "ckpt" / ".research" / "checkpoint.json").is_file()
+        # evidence package is empty
+        assert manifest["evidence_package"]["count"] == 0
+        assert (tmp_path / "cjson-1.7.18" / "longhaul_manifest.json").is_file()
+
+    def test_crash_stops_early_with_evidence(self, tmp_path: Path) -> None:
+        manifest = asyncio.run(run_longhaul_episodes(
+            target_key="cjson-1.7.18", cfg=TARGET_CFG,
+            total_seconds=300, episode_seconds=30, max_episodes=5,
+            work_root=tmp_path,
+            run_fuzz_fn=_mock_fuzz(1, tmp_path),  # crash on the first episode
+            checkpoint_dir=tmp_path / "ckpt",
+        ))
+        assert manifest["episodes_run"] == 1  # stopped at first crash
+        assert manifest["unique_crashes"] == 1
+        assert manifest["evidence_package"]["count"] == 1
+
+    def test_budget_exhaustion_closes(self, tmp_path: Path) -> None:
+        manifest = asyncio.run(run_longhaul_episodes(
+            target_key="cjson-1.7.18", cfg=TARGET_CFG,
+            total_seconds=10, episode_seconds=90, max_episodes=10,
+            work_root=tmp_path,
+            run_fuzz_fn=_mock_fuzz(0),
+            checkpoint_dir=tmp_path / "ckpt",
+        ))
+        # wall-clock budget forces closure before 10 episodes
+        assert manifest["episodes_run"] < 10
+        assert manifest["final_state"] == "done"
+        assert manifest["unique_crashes"] == 0

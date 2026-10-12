@@ -212,6 +212,34 @@ L1 对比（B0 900s vs full 900s）：0 差分，verdict="no unique crashes beyo
 
 900s 盲测下持出目标仍 0 崩溃——这些库是长期 fuzz 目标，900s 级预算撞不出属正常（真实 0day 挖掘需小时级+定向构造）。本轮工程价值：**zip 容器面已可达**（guided zip 种子从"无效"变为"有效"），**对比基准正确化**（B0/full 同 900s 同 harness 同口径）。发现力实证的下一步是小时级长跑或换更高价值目标面（如 miniz zip 加密路径 mz_zip_reader_entry_read、pugixml XPath 面）。
 
+## 13. M4 长跑稳定性工程件 + 三目标 900s 矩阵补全（2026-10-12 收尾轮）
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| M4 长跑编排器 | `experiments/research/run_longhaul.py`：多轮 episodes + 每轮 `save_checkpoint`（断点续跑） + 崩溃即停 + 证据包（`_package_evidence`） + 预算/轮次有界；容器 RUN 依赖注入 `run_fuzz_fn` 可单测 | 已提交 |
+| 编排器测试 | `tests/experiments/test_longhaul.py`：零崩溃跑满 / 首轮崩溃即停带证据 / 预算耗尽提前收尾 | 已提交 |
+| driver DONE 幂等守卫 | `src/vulnagent/research/driver.py`：`step()` 在 `state==DONE` 时直接 return——修复"RUN 后 charge 耗尽 → transition 强制 BLOCKED_BUDGET → step 序列错位 → DONE 后重复 step → KeyError"（M3 run_full_track 同样受益，此前预算宽松从未暴露） | 已提交 |
+| 三目标 900s 矩阵 | cjson B0 900s + cjson full 3×300s；AFL++ B0（miniz/pugixml，180s 容器内） | 已提交 |
+
+### 13.1 三目标 900s 同口径矩阵（全部 0 崩溃，诚实 no claim）
+
+| 目标 | B0 libFuzzer 900s | full 3×300s（真实 T1） | AFL++ B0 | L1 差分 |
+| --- | --- | --- | --- | --- |
+| cjson 1.7.18 | 5,231,456 runs | ep1 CWE-122 / ep2 CWE-125 / ep3 CWE-125 | 60s（早前提交） | 0 |
+| miniz 3.0.2 | 483,086 runs（zip 面 harness） | ~135k/133k/139k runs | 180s（本轮） | 0 |
+| pugixml 1.14 | 5,186,532 runs | 1.49M/849k/1.21M runs | 180s（本轮） | 0 |
+
+全部对比 `verdict="no unique crashes beyond baselines (honest: no claim)"`；GT 封存前不得将任何 0-crash 结果解读为"无漏洞"或"发现力差"。
+
+### 13.2 复现
+
+```text
+# M4 长跑（小档验证；真实 24h 档 --total-seconds 86400 --episode-seconds 3600）：
+.\.venv\Scripts\python.exe experiments\research\run_longhaul.py --target miniz-3.0.2 --total-seconds 900 --episode-seconds 300 --max-episodes 16
+# 测试：
+.\.venv\Scripts\python.exe -m pytest tests\experiments\test_longhaul.py
+```
+
 ## 5. 复现方式
 
 ```text
