@@ -1,0 +1,13 @@
+
+=================================================================
+==120==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 40 byte(s) in 1 object(s) allocated from:
+    #0 0x6384e1e2f1b3 in malloc (/tmp/c404_leak-vuln+0xc71b3) (BuildId: 5bfa8af6e70751e075b26ff5c369b5921b13f310)
+    #1 0x6384e1e6d771 in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c404_leak/vuln.c:7:17
+    #2 0x6384e1e6db58 in main /repo/benchmarks/course_cases/driver.c:18:14
+    #3 0x7c0b8c2601c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x7c0b8c26028a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #5 0x6384e1d94364 in _start (/tmp/c404_leak-vuln+0x2c364) (BuildId: 5bfa8af6e70751e075b26ff5c369b5921b13f310)
+
+SUMMARY: AddressSanitizer: 40 byte(s) leaked in 1 allocation(s).

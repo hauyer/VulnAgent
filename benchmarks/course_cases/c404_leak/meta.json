@@ -1,0 +1,12 @@
+{
+  "case_id": "c404_leak",
+  "cwe_id": "CWE-404",
+  "title": "Error-path resource leak (context not freed)",
+  "family": "resource_leak",
+  "severity": "low",
+  "kind": "c",
+  "expected_signature": "LeakSanitizer",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": "DoS-class leak (CWE-404), not memory corruption; recorded honestly."
+}

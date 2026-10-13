@@ -1,0 +1,1 @@
+c617_assert-vuln: /repo/benchmarks/course_cases/c617_assert/vuln.c:9: int LLVMFuzzerTestOneInput(const uint8_t *, size_t): Assertion `data[0] < 10' failed.

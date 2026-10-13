@@ -1,0 +1,12 @@
+{
+  "case_id": "c787_oob_write",
+  "cwe_id": "CWE-787",
+  "title": "Indexed table write past allocation",
+  "family": "out_of_bounds_write",
+  "severity": "critical",
+  "kind": "c",
+  "expected_signature": "heap-buffer-overflow",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

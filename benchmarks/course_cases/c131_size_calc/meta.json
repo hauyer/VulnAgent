@@ -1,0 +1,12 @@
+{
+  "case_id": "c131_size_calc",
+  "cwe_id": "CWE-131",
+  "title": "Wrong element size in allocation",
+  "family": "incorrect_buffersize",
+  "severity": "critical",
+  "kind": "c",
+  "expected_signature": "heap-buffer-overflow",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

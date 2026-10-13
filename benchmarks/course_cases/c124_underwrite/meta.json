@@ -1,0 +1,12 @@
+{
+  "case_id": "c124_underwrite",
+  "cwe_id": "CWE-124",
+  "title": "Write before the start of a heap buffer",
+  "family": "buffer_underwrite",
+  "severity": "critical",
+  "kind": "c",
+  "expected_signature": "heap-buffer-overflow",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

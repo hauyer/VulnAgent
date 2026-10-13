@@ -1,0 +1,12 @@
+{
+  "case_id": "c476_null_deref",
+  "cwe_id": "CWE-476",
+  "title": "NULL pointer dereference on sum",
+  "family": "null_dereference",
+  "severity": "medium",
+  "kind": "c",
+  "expected_signature": "SEGV",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

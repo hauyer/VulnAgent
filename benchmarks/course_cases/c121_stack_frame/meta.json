@@ -1,0 +1,12 @@
+{
+  "case_id": "c121_stack_frame",
+  "cwe_id": "CWE-121",
+  "title": "Length-prefixed frame stack overflow",
+  "family": "stack_buffer_overflow",
+  "severity": "critical",
+  "kind": "c",
+  "expected_signature": "stack-buffer-overflow",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

@@ -1,0 +1,12 @@
+{
+  "case_id": "c617_assert",
+  "cwe_id": "CWE-617",
+  "title": "Reachable assertion on attacker data",
+  "family": "reachable_assertion",
+  "severity": "low",
+  "kind": "c",
+  "expected_signature": "Assertion",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

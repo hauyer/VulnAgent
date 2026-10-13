@@ -1,0 +1,20 @@
+/repo/benchmarks/course_cases/c369_div_zero/vuln.c:8:26: runtime error: division by zero
+    #0 0x58c943e8e85a in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c369_div_zero/vuln.c:8:26
+    #1 0x58c943e8eb58 in main /repo/benchmarks/course_cases/driver.c:18:14
+    #2 0x7813e79371c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #3 0x7813e793728a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x58c943db5364 in _start (/tmp/c369_div_zero-vuln+0x2c364) (BuildId: 817fae9dd9d63b8f4e31eeb63062acebcb98ed1a)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /repo/benchmarks/course_cases/c369_div_zero/vuln.c:8:26 
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==107==ERROR: AddressSanitizer: FPE on unknown address 0x58c943e8e864 (pc 0x58c943e8e864 bp 0x7ffcdd02a220 sp 0x7ffcdd02a1e0 T0)
+    #0 0x58c943e8e864 in LLVMFuzzerTestOneInput /repo/benchmarks/course_cases/c369_div_zero/vuln.c:8:26
+    #1 0x58c943e8eb58 in main /repo/benchmarks/course_cases/driver.c:18:14
+    #2 0x7813e79371c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #3 0x7813e793728a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #4 0x58c943db5364 in _start (/tmp/c369_div_zero-vuln+0x2c364) (BuildId: 817fae9dd9d63b8f4e31eeb63062acebcb98ed1a)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: FPE /repo/benchmarks/course_cases/c369_div_zero/vuln.c:8:26 in LLVMFuzzerTestOneInput
+==107==ABORTING

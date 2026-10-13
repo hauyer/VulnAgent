@@ -1,0 +1,12 @@
+{
+  "case_id": "c369_div_zero",
+  "cwe_id": "CWE-369",
+  "title": "Attacker-controlled division by zero",
+  "family": "divide_by_zero",
+  "severity": "medium",
+  "kind": "c",
+  "expected_signature": "division by zero",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}

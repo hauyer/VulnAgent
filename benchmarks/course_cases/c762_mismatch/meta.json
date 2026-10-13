@@ -1,0 +1,12 @@
+{
+  "case_id": "c762_mismatch",
+  "cwe_id": "CWE-762",
+  "title": "new[] allocation released with free()",
+  "family": "alloc_dealloc_mismatch",
+  "severity": "high",
+  "kind": "cpp",
+  "expected_signature": "alloc-dealloc-mismatch",
+  "origin": "self-authored course case",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis; not a third-party CVE",
+  "note": ""
+}
