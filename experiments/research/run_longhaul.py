@@ -162,7 +162,10 @@ async def run_longhaul_episodes(
 
     ft_series: list[int] = []
     stall_count = 0
-    while ep < max_episodes:
+    # Budget guard at the loop top: once the (host-side) budget is spent, do
+    # not open another episode. Without this the episode-cap is the only exit
+    # and a tight budget collapses mid-episode (see below).
+    while ep < max_episodes and not loop.budget_exhausted():
         driver.card_offset = ep % 20
         if loop.state in {ResearchState.SURFACE, ResearchState.PIVOT}:
             await driver.step()  # -> HYPOTHESIZE
@@ -231,9 +234,23 @@ async def run_longhaul_episodes(
         )
         driver.loop.require_journal_before_action()
         driver.loop.charge(wallclock_s=episode_seconds, actions=1)
-        driver.loop.transition(ResearchState.OBSERVE)
-        await driver.step()  # OBSERVE -> TRIAGE
-        await driver.step()  # TRIAGE -> PIVOT | EVIDENCE_PACKAGE
+        if loop.state is ResearchState.RUN:
+            driver.loop.transition(ResearchState.OBSERVE)
+            await driver.step()  # OBSERVE -> TRIAGE
+            await driver.step()  # TRIAGE -> PIVOT | EVIDENCE_PACKAGE
+        else:
+            # Budget was exhausted during THIS episode's hypothesis/build
+            # steps: the deterministic driver already walked the close-out
+            # path (BLOCKED_BUDGET -> EVIDENCE_PACKAGE -> DONE). The fuzz
+            # above still ran and its result is recorded below; we must NOT
+            # transition to OBSERVE from a terminal state (that raised
+            # "illegal transition done -> observe"). Finish walking to DONE
+            # idempotently.
+            while loop.state in {
+                ResearchState.BLOCKED_BUDGET,
+                ResearchState.EVIDENCE_PACKAGE,
+            }:
+                await driver.step()
 
         ep_record = {
             "episode": ep + 1,
@@ -262,12 +279,20 @@ async def run_longhaul_episodes(
             break
         ep += 1
 
-    if ep >= max_episodes:
+    # Loop exit: either the episode cap was reached, or the budget guard at
+    # the while condition tripped mid-campaign. In both normal cases we land
+    # here on PIVOT; a crash/budget break already walked to DONE. Close
+    # through the deterministic budget path unless already done (idempotent).
+    if loop.state is not ResearchState.DONE:
         driver.loop.journal_entry(
             active_hypothesis=None,
-            last_finding=f"all {max_episodes} episodes executed, no crash evidence",
+            last_finding=(
+                f"long-haul loop closed after {len(episodes)}/"
+                f"{max_episodes} episodes (episode cap or budget exhausted); "
+                "no further crash evidence to package"
+            ),
             next_action="evidence package",
-            why="longhaul runner (episodes exhausted)",
+            why="longhaul runner (episodes/budget exhausted)",
         )
         driver.loop.require_journal_before_action()
         driver.loop.transition(ResearchState.BLOCKED_BUDGET)

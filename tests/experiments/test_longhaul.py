@@ -88,6 +88,26 @@ class TestLonghaul:
         assert manifest["final_state"] == "done"
         assert manifest["unique_crashes"] == 0
 
+    def test_budget_exhausted_mid_episode_closes_cleanly(self, tmp_path: Path) -> None:
+        # Regression (round-2 longhaul): with a tight budget, the next
+        # episode's hypothesize/build steps drive the deterministic close-out
+        # (BLOCKED_BUDGET -> EVIDENCE_PACKAGE -> DONE) BEFORE the fuzz runs,
+        # and the fuzz still executes. The runner must NOT unconditionally
+        # transition to OBSERVE afterwards (that raised
+        # "illegal transition done -> observe") and must still write a final
+        # manifest and return exit 0.
+        manifest = asyncio.run(run_longhaul_episodes(
+            target_key="cjson-1.7.18", cfg=TARGET_CFG,
+            total_seconds=0, episode_seconds=200, max_episodes=4,
+            work_root=tmp_path,
+            run_fuzz_fn=_mock_fuzz(0),
+            checkpoint_dir=tmp_path / "ckpt",
+        ))
+        assert manifest["episodes_run"] < 4
+        assert manifest["final_state"] == "done"
+        assert manifest["unique_crashes"] == 0
+        assert (tmp_path / "cjson-1.7.18" / "longhaul_manifest.json").is_file()
+
 
 class TestCoverageStall:
     def test_growth_is_not_stall(self) -> None:
