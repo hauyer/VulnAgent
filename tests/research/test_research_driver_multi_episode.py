@@ -54,6 +54,10 @@ class TestPivotClosure:
         assert all(r.status == "closed_unresolved" for r in records)
         for r in records:
             assert r.hypothesis_id.startswith("h-fallback-")
+        # WP0: zero crashes must NOT be phrased as falsification.
+        findings = " ".join(e.last_finding for e in loop.journal.entries)
+        assert "not_observed" in findings
+        assert "does not refute" in findings or "without claiming" in findings
 
     def test_crash_evidence_moves_to_evidence_package(self, tmp_path: Path) -> None:
         loop = ResearchLoop(task_id="crash", budget=Budget(
@@ -66,5 +70,28 @@ class TestPivotClosure:
                 driver.last_run_crashes = 2  # runner reports crash evidence
         assert loop.state is ResearchState.DONE
         records = list(loop.board._records.values())
-        # First hypothesis closed as confirmed (crash evidence).
-        assert records[0].status == "confirmed"
+        # WP0: a crash observation closes the hypothesis as observed_fault —
+        # never auto-confirmed. The evidence package is entered, but the
+        # finding stays unverified until independent replay/root-cause.
+        assert records[0].status == "observed_fault"
+        assert loop.state is ResearchState.DONE
+        # journal must carry the "unverified" bounded wording.
+        findings = " ".join(e.last_finding for e in loop.journal.entries)
+        assert "observed" in findings and "unverified" in findings
+
+    def test_environment_blocked_closes_without_claiming(self, tmp_path: Path) -> None:
+        """WP0: build/harness/sanitizer/container failure must not count as
+        a zero-finding run nor pivot; it stops with an explainable state."""
+        loop = ResearchLoop(task_id="env", budget=Budget(
+            wallclock_s=1000, actions=100))
+        driver = _driver(loop)
+        driver.environment_blocked = True
+        loop.state = ResearchState.RECON
+        while loop.state is not ResearchState.DONE:
+            asyncio.run(driver.step())
+        assert loop.state is ResearchState.DONE
+        records = list(loop.board._records.values())
+        assert records[0].status == "environment_blocked"
+        findings = " ".join(e.last_finding for e in loop.journal.entries)
+        assert "environment_blocked" in findings
+        assert "not a zero-finding" in findings

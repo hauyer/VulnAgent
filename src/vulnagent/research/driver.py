@@ -34,6 +34,12 @@ from vulnagent.contracts.research import (
     Budget,
     ExperimentKind,
     ExperimentPlan,
+    FaultClass,
+    FaultObservation,
+    HYPOTHESIS_ACCEPTED,
+    HYPOTHESIS_CLOSED_UNRESOLVED,
+    HYPOTHESIS_ENV_BLOCKED,
+    HYPOTHESIS_OBSERVED_FAULT,
     HypothesisRecord,
 )
 from vulnagent.knowledge.patterns import PatternCardLibrary
@@ -120,8 +126,19 @@ class ResearchDriver:
         self._llm_retries = 0
         # Crash count of the most recent RUN episode; set by the runner
         # before TRIAGE. 0 -> triage closes unresolved and pivots while
-        # budget remains; >0 -> the finding moves to the evidence package.
+        # budget remains; >0 -> the observation moves to the evidence
+        # package as an UNVERIFIED observation (WP0: crashes > 0 never
+        # auto-confirm a hypothesis or a vulnerability).
         self.last_run_crashes = 0
+        # WP0: classified outcome of the last RUN (runner fills kind,
+        # first_target_frame, build/run identity). If None the driver uses
+        # a best-effort UNKNOWN classification from the crash count.
+        self.last_observation: FaultObservation | None = None
+        # WP0: runner sets True when the environment (build/harness/
+        # sanitizer/container) failed so the run cannot produce evidence.
+        # The episode then closes as environment_blocked instead of being
+        # counted as a zero-finding run.
+        self.environment_blocked = False
         # Pattern-card window offset for the next Lead call (each episode
         # rotates the card subset so pivots propose fresh hypotheses).
         self.card_offset = 0
@@ -315,6 +332,7 @@ class ResearchDriver:
 
         if s is ResearchState.HYPOTHESIZE:
             hypothesis = await self.hypothesize()
+            hypothesis.status = HYPOTHESIS_ACCEPTED  # WP0 lifecycle
             self.loop.board.add(hypothesis, round_no=self.loop.round)
             self.loop.journal_entry(
                 active_hypothesis=hypothesis.hypothesis_id,
@@ -325,42 +343,69 @@ class ResearchDriver:
             self.loop.require_journal_before_action()
             self.loop.transition(ResearchState.PLAN)
         elif s is ResearchState.TRIAGE:
-            # Deterministic triage on crash evidence set by the runner:
-            #   crashes > 0 -> candidate moves to the evidence package
-            #   no crashes + budget remains -> close unresolved, PIVOT
-            #   no crashes + budget exhausted -> close unresolved, finish
-            # Each research episode charges a fixed research cost so the
-            # pivot loop terminates even without an explicit runner charge.
+            # WP0 triage: observations never auto-confirm. Only the
+            # Verification layer may write CONFIRMED/REJECTED on public
+            # candidates; the board closes the hypothesis with a bounded,
+            # honest status instead:
+            #   environment blocked  -> environment_blocked (stop, keep log)
+            #   crashes > 0          -> observed_fault (unverified, evidence
+            #                            package; classification pending)
+            #   no crashes + budget  -> closed_unresolved (not_observed;
+            #                            no falsification is claimed)
             active_id = (
                 list(self.loop.board._records)[-1]
                 if self.loop.board._records else "h-lead-1"
             )
-            if self.last_run_crashes and self.last_run_crashes > 0:
-                self.loop.board.close(active_id, "confirmed")
+            if self.environment_blocked:
+                self.loop.board.close(active_id, HYPOTHESIS_ENV_BLOCKED)
                 self.loop.journal_entry(
                     active_hypothesis=active_id,
                     last_finding=(
-                        f"{self.last_run_crashes} unique crash(es); "
-                        "candidate to evidence package"
+                        "environment_blocked: build/harness/sanitizer/container "
+                        "failure prevents evidence; run is not a zero-finding "
+                        "outcome"
                     ),
                     next_action="evidence package",
-                    why="research driver (crash evidence)",
+                    why="research driver (environment blocked)",
+                )
+                next_state = ResearchState.EVIDENCE_PACKAGE
+            elif self.last_run_crashes and self.last_run_crashes > 0:
+                obs = self.last_observation
+                obs_kind = obs.kind.value if obs else FaultClass.UNKNOWN.value
+                self.loop.board.close(active_id, HYPOTHESIS_OBSERVED_FAULT)
+                self.loop.journal_entry(
+                    active_hypothesis=active_id,
+                    last_finding=(
+                        f"{self.last_run_crashes} unique crash(es) observed "
+                        f"(kind={obs_kind}); unverified — classification and "
+                        "independent replay/root-cause pending"
+                    ),
+                    next_action="evidence package",
+                    why="research driver (crash observed, not confirmed)",
                 )
                 next_state = ResearchState.EVIDENCE_PACKAGE
             elif self.loop.budget_exhausted():
-                self.loop.board.close(active_id, "closed_unresolved")
+                self.loop.board.close(active_id, HYPOTHESIS_CLOSED_UNRESOLVED)
                 self.loop.journal_entry(
                     active_hypothesis=active_id,
-                    last_finding="no crash evidence; budget exhausted",
+                    last_finding=(
+                        "not_observed: no crash in this run and budget "
+                        "exhausted; absence of a crash does not refute the "
+                        "hypothesis"
+                    ),
                     next_action="evidence package",
                     why="research driver",
                 )
                 next_state = ResearchState.EVIDENCE_PACKAGE
             else:
-                self.loop.board.close(active_id, "closed_unresolved")
+                self.loop.board.close(active_id, HYPOTHESIS_CLOSED_UNRESOLVED)
                 self.loop.journal_entry(
                     active_hypothesis=active_id,
-                    last_finding="no crash evidence; pivoting to next hypothesis",
+                    last_finding=(
+                        "not_observed: no crash in this run; entry coverage / "
+                        "harness health unchecked — pivoting without claiming "
+                        "falsification"
+                    ),
                     next_action="pivot",
                     why="research driver",
                 )

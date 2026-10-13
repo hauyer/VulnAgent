@@ -43,32 +43,47 @@ def read_manifest(work_dir: Path) -> dict:
 
 
 def classify_grade(manifest: dict, answer: dict) -> tuple[str, list[str]]:
+    """Grade a CVE-repro run with strict evidence (WP0, dev doc 9.4).
+
+    ``verified`` now requires BOTH a reproducible crash whose stack lands on
+    the expected target function AND a clean fixed-build comparison. A mere
+    crash-class match without the expected location downgrades to
+    ``partial``; classification output is not an independent proof.
+    """
     reasons: list[str] = []
     crashes = manifest.get("crashes", [])
     if not crashes:
         return "miss", ["no crash artifacts collected"]
 
-    matched = False
+    location_matched = False
+    class_matched = False
     for crash in crashes:
         head = "\n".join(crash.get("stack_head", []))
         if answer["expected_function"] in head:
-            matched = True
-            break
+            location_matched = True
+            reasons.append("stack lands on expected target function")
         if crash.get("classified") == answer["fault_class"]:
-            matched = True
-            reasons.append("crash class matches expected assertion family")
-            break
+            class_matched = True
+            reasons.append("crash class matches expected fault family")
 
     fixed = manifest.get("fixed_compare", {})
     clean = bool(fixed.get("clean"))
     if not clean:
         reasons.append("fixed build still crashes on replay (compare failed)")
 
-    if matched and clean:
-        return "verified", reasons or ["crash class + clean fixed comparison"]
-    if matched and not clean:
+    if location_matched and clean:
+        return "verified", reasons
+    if location_matched and not clean:
         return "partial", reasons + ["expected location matched but fixed build not clean"]
-    return "partial", reasons + [f"no stack match for {answer['expected_function']}"]
+    if class_matched and clean:
+        return "partial", reasons + [
+            f"crash class matches but stack does NOT land on "
+            f"{answer['expected_function']}; location not confirmed"
+        ]
+    return "partial", reasons + [
+        f"no stack match for {answer['expected_function']} (class-only or "
+        "unlocated crash cannot prove this root cause)"
+    ]
 
 
 def verify(work_dir: Path) -> int:

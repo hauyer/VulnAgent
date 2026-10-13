@@ -38,6 +38,61 @@ class ExperimentKind(str, Enum):
     fixed_compare = "fixed_compare"
 
 
+# --- WP0: hypothesis lifecycle (dev doc 2026-10-13 section 7.2) ---
+# draft -> accepted_for_test -> testing -> observed_fault ->
+# pending_verification -> confirmed / rejected / uncertain.
+# Auxiliary terminal states: refuted_by_source_evidence, closed_unresolved,
+# environment_blocked. "confirmed" here describes a *verified hypothesis*
+# on the research board; it never by itself promotes a formal
+# VulnerabilityCandidate (only the Verification layer writes the public
+# contract statuses).
+
+HYPOTHESIS_DRAFT = "draft"
+HYPOTHESIS_ACCEPTED = "accepted_for_test"
+HYPOTHESIS_TESTING = "testing"
+HYPOTHESIS_OBSERVED_FAULT = "observed_fault"
+HYPOTHESIS_PENDING_VERIFICATION = "pending_verification"
+HYPOTHESIS_CONFIRMED = "confirmed"
+HYPOTHESIS_REJECTED = "rejected"
+HYPOTHESIS_UNCERTAIN = "uncertain"
+HYPOTHESIS_REFUTED_SOURCE = "refuted_by_source_evidence"
+HYPOTHESIS_CLOSED_UNRESOLVED = "closed_unresolved"
+HYPOTHESIS_ENV_BLOCKED = "environment_blocked"
+
+
+class FaultClass(str, Enum):
+    """WP0 observation classification: what a run outcome actually means.
+
+    The runner classifies the raw outcome before the driver may use it.
+    ``crashes > 0`` alone is NOT a confirmed hypothesis or a vulnerability.
+    """
+
+    TARGET_FAULT = "target_fault"  # sanitizer/crash inside the analyzed target
+    HARNESS_FAULT = "harness_fault"  # crash in harness / driver / cleanup code
+    SANITIZER_FAILURE = "sanitizer_failure"  # sanitizer/runtime/env problem
+    TIMEOUT = "timeout"
+    POLICY_KILL = "policy_kill"  # killed by resource limits or strategy
+    CLEAN = "clean"  # no fault observed in this run
+    UNKNOWN = "unknown"
+
+
+class FaultObservation(ContractModel):
+    """One classified run outcome that may update the active hypothesis.
+
+    ``kind`` is produced by the runner/triage layer from raw artifacts;
+    the driver treats it as observation, never as confirmation.
+    """
+
+    kind: FaultClass = FaultClass.UNKNOWN
+    run_id: str = ""
+    build_id: str = ""
+    input_hash: str = ""
+    first_target_frame: str = ""  # first project stack frame, if any
+    source_ref: str = ""  # "file:line" of the suspected target location
+    crash_hash: str = ""
+    notes: str = ""
+
+
 class Budget(ContractModel):
     """Hard ceilings for one research task (enforced, not advisory)."""
 
