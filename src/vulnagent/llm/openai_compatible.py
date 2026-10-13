@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import httpx
 
 from vulnagent.llm.base import BaseLLM, LLMPricing, LLMResponse, LLMUsage
+from vulnagent.llm.effort import ReasoningEffort
 
 
 LOGGER = logging.getLogger(__name__)
@@ -31,6 +32,10 @@ class OpenAICompatibleLLM(BaseLLM):
     # Some providers replace the ``thinking`` switch with their own reasoning
     # controls and reject the cross-provider ``thinking`` field entirely.
     omit_thinking: bool = False
+    # P0-1: providers with a native reasoning-effort control (e.g. Kimi K3)
+    # expose it under this wire field name; providers without one map the
+    # graded knob onto the cross-provider ``thinking`` switch instead.
+    reasoning_effort_field: str | None = None
     rate_limit_retry_delays: tuple[float, ...] = ()
     min_request_interval_seconds = 0.0
 
@@ -90,6 +95,7 @@ class OpenAICompatibleLLM(BaseLLM):
             "temperature",
             "response_format",
             "thinking",
+            "reasoning_effort",
         }
         unexpected = sorted(set(kwargs).difference(allowed))
         if unexpected:
@@ -125,6 +131,21 @@ class OpenAICompatibleLLM(BaseLLM):
                     "thinking must be {'type': 'enabled'} or {'type': 'disabled'}"
                 )
             payload["thinking"] = {"type": thinking["type"]}
+        # P0-1: the graded reasoning knob.  When supplied explicitly it wins
+        # over any legacy thinking switch: providers with a native effort
+        # field receive the value directly, the others map it onto the
+        # cross-provider thinking switch.
+        reasoning_effort = kwargs.get("reasoning_effort")
+        if reasoning_effort is not None:
+            effort = ReasoningEffort.parse(reasoning_effort)
+            if self.reasoning_effort_field is not None:
+                payload[self.reasoning_effort_field] = effort.provider_value()
+            elif self.omit_thinking:
+                raise ValueError(
+                    f"{self.provider} exposes no thinking or reasoning_effort control"
+                )
+            else:
+                payload["thinking"] = effort.as_thinking()
 
         try:
             async with httpx.AsyncClient(
@@ -173,13 +194,39 @@ class OpenAICompatibleLLM(BaseLLM):
             ) from exc
 
         try:
-            content = data["choices"][0]["message"]["content"]
+            message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMProviderError(
                 f"{self.provider} returned an invalid chat-completion response"
             ) from exc
+        content = message.get("content") if isinstance(message, dict) else None
+        # Reasoning models (deepseek-reasoner and o1-style providers) return the
+        # final answer in ``content``. When the output token budget is consumed
+        # by the reasoning chain they emit an empty/None ``content`` and put the
+        # only produced text in ``reasoning_content``. The T1 tier asks for
+        # free-text notes, so that trace is still usable input; prefer
+        # ``content`` whenever it is present and fall back to the reasoning
+        # field only when it is not. T2 (chat) models always populate content,
+        # so this path never changes their behaviour.
         if not isinstance(content, str) or not content.strip():
-            raise LLMProviderError(f"{self.provider} returned empty content")
+            reasoning = ""
+            if isinstance(message, dict):
+                for field in ("reasoning_content", "reasoning"):
+                    candidate = message.get(field)
+                    if isinstance(candidate, str) and candidate.strip():
+                        reasoning = candidate
+                        LOGGER.warning(
+                            "%s returned empty content; using message.%s as "
+                            "the response text",
+                            self.provider,
+                            field,
+                        )
+                        break
+            if not reasoning:
+                raise LLMProviderError(
+                    f"{self.provider} returned empty content"
+                )
+            content = reasoning
         usage = _parse_usage(data.get("usage"))
         if self.pricing is not None:
             estimate = self.pricing.estimate(usage)
@@ -271,13 +318,15 @@ class KimiAdapter(OpenAICompatibleLLM):
     with the ``reasoning_effort`` control while keeping preserved thinking
     always on.  This adapter therefore omits both fields instead of sending
     the cross-provider benchmark's temperature=0 / thinking-disabled values,
-    which K3 would otherwise reject.
+    which K3 would otherwise reject.  The P0-1 graded knob maps onto the
+    native ``reasoning_effort`` field.
     """
 
     provider = "kimi"
     max_tokens_field = "max_completion_tokens"
     omit_temperature = True
     omit_thinking = True
+    reasoning_effort_field = "reasoning_effort"
     # Entry-tier Moonshot accounts may expose a low requests-per-minute limit.
     # Honor Retry-After when present and otherwise use bounded backoff.
     rate_limit_retry_delays = (20.0, 40.0, 60.0)

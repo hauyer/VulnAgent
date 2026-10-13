@@ -89,6 +89,95 @@ async def test_provider_error_does_not_leak_key_or_response_body() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reasoner_empty_content_falls_back_to_reasoning_content() -> None:
+    """deepseek-reasoner can burn its output budget on the reasoning chain and
+    return an empty ``content`` with the produced text in ``reasoning_content``.
+
+    The T1 tier asks for free-text notes, so the reasoning trace is usable and
+    must be returned instead of raising "empty content".
+    """
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": "",
+                            "reasoning_content": "hypothesis: reachable OOB read in parser",
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 30, "total_tokens": 42},
+            },
+        )
+
+    adapter = DeepSeekAdapter(
+        api_key="test-secret",
+        base_url="https://api.deepseek.test",
+        model="deepseek-reasoner",
+        transport=httpx.MockTransport(handler),
+    )
+
+    response = await adapter.generate_with_usage("notes")
+    assert response.text == "hypothesis: reachable OOB read in parser"
+
+
+@pytest.mark.asyncio
+async def test_reasoner_empty_content_and_empty_reasoning_raises() -> None:
+    """When both ``content`` and the reasoning fields are empty, the adapter
+    must still fail loudly rather than return an empty string."""
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": None, "reasoning_content": ""}}]},
+        )
+
+    adapter = DeepSeekAdapter(
+        api_key="test-secret",
+        base_url="https://api.deepseek.test",
+        model="deepseek-reasoner",
+        transport=httpx.MockTransport(handler),
+    )
+
+    with pytest.raises(LLMProviderError) as captured:
+        await adapter.generate("notes")
+    assert "empty content" in str(captured.value)
+
+
+@pytest.mark.asyncio
+async def test_reasoner_prefers_content_when_both_present() -> None:
+    """A non-empty ``content`` is the final answer and must win over the
+    reasoning trace, so normal T2 chat replies are unaffected."""
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": "structured answer",
+                            "reasoning_content": "long internal chain of thought",
+                        }
+                    }
+                ]
+            },
+        )
+
+    adapter = DeepSeekAdapter(
+        api_key="test-secret",
+        base_url="https://api.deepseek.test",
+        model="deepseek-reasoner",
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert await adapter.generate("notes") == "structured answer"
+
+
+@pytest.mark.asyncio
 async def test_kimi_retries_rate_limit_without_reading_error_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
