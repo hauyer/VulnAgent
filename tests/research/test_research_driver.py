@@ -75,11 +75,21 @@ class TestParsedHypothesisSanitized:
 
     def test_clean_payload_accepted(self) -> None:
         p = ParsedHypothesis(
-            cwe_id="CWE-617", title="parse-path hypothesis", source="parse()",
-            sink="validate()", presumed_path=["parse()", "validate()"],
+            cwe_id="CWE-125", title="read OOB hypothesis",
+            source="main.c:10", sink="main.c:20",
+            presumed_path=["main.c:10 read()", "main.c:20 write()"],
             rationale="falsifiable probe", falsification_criteria=["60s 0 crashes"],
         )
         assert p.sanitized() is True
+
+    def test_non_locator_source_rejected(self) -> None:
+        p = ParsedHypothesis(
+            cwe_id="CWE-125", title="vague source",
+            source="parse()", sink="main.c:20",
+            presumed_path=[], rationale="falsifiable probe",
+            falsification_criteria=["60s 0 crashes"],
+        )
+        assert p.sanitized() is False
 
 
 class TestResearchDriverFallback:

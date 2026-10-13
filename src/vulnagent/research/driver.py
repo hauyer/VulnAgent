@@ -54,14 +54,7 @@ from vulnagent.research.program_model import (
 )
 from vulnagent.settings import get_settings
 
-_JSON_BLOCK = re.compile(r"\{[\s\S]*\}")
-# OutputGuard field charset: Unicode word chars (includes CJK), spaces,
-# common punctuation and path-ish symbols; no newlines/control characters.
-# Over-permissive earlier ASCII-only charset silently rejected valid
-# Chinese hypothesis payloads from the T1 reasoner.
-_SAFE_FIELD = re.compile(
-    r"^[\w\s\-./()，。；：、（）「」【】《》·%+*<>=!?]{0,160}$"
-)
+_JSON_BLOCK: re.Pattern[str] | None = None  # replaced by _extract_json scan
 # A real CVE reference is a numbered id; the bare word "CVE" may appear in
 # rationale as a prohibition restatement and is not itself an answer leak.
 _CVE_ID = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
@@ -84,24 +77,81 @@ class ParsedHypothesis:
     falsification_criteria: list[str]
 
     def sanitized(self) -> bool:
-        """OutputGuard-lite: reject payloads that invent answers."""
-        blob = f"{self.title} {self.rationale} {self.source} {self.sink}"
+        """OutputGuard-lite: reject payloads that invent answers.
+
+        Blob check covers every field (incl. presumed_path) against answer
+        leaks; source/sink must be strict ``file:line`` locators; path items
+        are bounded printable text (no control characters). A permissive
+        charset whitelist proved too brittle against CJK code-referencing
+        sentences from the T1/T2 pipeline (brackets, colons, math symbols).
+        """
+        blob = " ".join(
+            [
+                self.title,
+                self.rationale,
+                self.source,
+                self.sink,
+                *self.presumed_path,
+            ]
+        )
         if _CVE_ID.search(blob):
             return False
         for token in ("CONFIRMED", "exploit", "0day"):
             if token in blob:
                 return False
+        # source/sink: path:line (optionally followed by a function-name
+        # annotation the model tends to append); anti-invention relies on
+        # the later "must resolve in ProgramMap" gate, not on the regex.
+        locator = re.compile(r"^.+:\d+(\s+\S+)*$")
+        if not (
+            len(self.source) <= 200
+            and len(self.sink) <= 200
+            and locator.match(self.source)
+            and locator.match(self.sink)
+        ):
+            return False
         return all(
-            _SAFE_FIELD.match(tok) if tok else True
-            for tok in (*self.presumed_path, self.source, self.sink)
+            len(p) <= 200 and not any(ord(ch) < 32 for ch in p)
+            for p in self.presumed_path
         )
 
 
 def _extract_json(text: str) -> dict:
-    match = _JSON_BLOCK.search(text)
-    if not match:
+    """Locate the outermost balanced JSON object in LLM output.
+
+    Greedy ``{...}`` can swallow trailing prose; a balanced-brace scan from
+    the first ``{`` finds the true outermost object even when the model
+    appends explanations (or a Markdown fence) after the JSON.
+    """
+    start = text.find("{")
+    if start < 0:
         raise DriverError("no JSON object in LLM output")
-    data = json.loads(match.group(0))
+    depth = 0
+    in_string = False
+    escape = False
+    end = -1
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    if end < 0:
+        raise DriverError("unbalanced JSON object in LLM output")
+    data = json.loads(text[start:end + 1])
     if not isinstance(data, dict):
         raise DriverError("LLM output JSON is not an object")
     return data
@@ -167,20 +217,22 @@ class ResearchDriver:
         router = LLMRouter.from_settings(settings)
         router.configure_tiers(
             reasoner=settings.reasoner_provider,
-            default="mock",
+            default=settings.llm_provider or "mock",
             local=settings.local_model_provider or None,
         )
         # reasoner_model overrides the provider-default model for the T1
         # tier (settings.reasoner_model is otherwise unused anywhere), and
         # the reasoner needs a longer wall-clock timeout than the default
         # 30s (deepseek-reasoner regularly exceeds 30s on one hypothesis).
-        if settings.reasoner_provider not in ("", "mock"):
+        for provider_name in (settings.reasoner_provider, settings.llm_provider):
+            if provider_name in ("", "mock"):
+                continue
             try:
-                provider = router.get(settings.reasoner_provider)
+                provider = router.get(provider_name)
             except (KeyError, ValueError):
-                provider = None
+                continue
             if isinstance(provider, OpenAICompatibleLLM):
-                if settings.reasoner_model:
+                if provider_name == settings.reasoner_provider and settings.reasoner_model:
                     provider.model = settings.reasoner_model
                 provider.timeout_seconds = 120.0
         return router
@@ -207,15 +259,25 @@ class ResearchDriver:
         short prompt succeeded at 4096). The default is therefore the
         reasoner's max (8192), one bounded retry covers intermittence, and
         a second failure propagates to the deterministic fallback.
+
+        WP5 T1-revert (dev doc §7.1): the reasoner tier now produces free
+        text notes (never JSON — reasoner JSON output is what emptied
+        content), and the standard tier structures them into JSON.
         """
-        from vulnagent.llm.openai_compatible import LLMProviderError
+        from vulnagent.llm.openai_compatible import LLMProviderError, OpenAICompatibleLLM
 
         last_error: Exception | None = None
         for attempt in range(2):
             try:
-                response = await llm.generate_with_usage(
-                    prompt, max_tokens=max_tokens, temperature=0.0,
-                )
+                options: dict[str, object] = {
+                    "max_tokens": max_tokens,
+                    "temperature": 0.0,
+                }
+                if isinstance(llm, OpenAICompatibleLLM):
+                    # deepseek-chat / glm / kimi support strict json mode,
+                    # which removes Markdown fences and trailing prose.
+                    options["response_format"] = {"type": "json_object"}
+                response = await llm.generate_with_usage(prompt, **options)
                 self.loop.charge(tokens=response.usage.total_tokens or 0)
                 self._tokens_spent += response.usage.total_tokens or 0
                 return _extract_json(response.text)
@@ -225,8 +287,62 @@ class ResearchDriver:
         assert last_error is not None
         raise last_error
 
+    async def _ask_text(
+        self,
+        llm: BaseLLM,
+        prompt: str,
+        *,
+        max_tokens: int = 8192,
+        system_prompt: str | None = None,
+    ) -> str:
+        """Bounded free-text ask (T1 reasoning notes). Empty content raises.
+
+        max_tokens must stay at the reasoner's ceiling (8192): probing
+        (2026-10-13) showed 4096 yields empty content while 8192 plus an
+        explicit 'answer directly' system prompt reliably returns notes.
+        """
+        from vulnagent.llm.openai_compatible import LLMProviderError
+
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                response = await llm.generate_with_usage(
+                    prompt,
+                    max_tokens=max_tokens,
+                    temperature=0.0,
+                    system_prompt=system_prompt,
+                )
+                self.loop.charge(tokens=response.usage.total_tokens or 0)
+                self._tokens_spent += response.usage.total_tokens or 0
+                text = (response.text or "").strip()
+                if text:
+                    return text
+                raise LLMProviderError("T1 returned empty content")
+            except LLMProviderError as exc:
+                last_error = exc
+                self._llm_retries = attempt + 1
+        assert last_error is not None
+        raise last_error
+
     # ---------------------------------------------------- role fillers
-    def lead_hypothesis_prompt(self) -> str:
+    def reasoner_notes_prompt(self) -> str:
+        """T1 reasoning-notes ask: FREE TEXT only (no JSON, no answers).
+
+        Short on purpose: a long prompt made the reasoner burn its budget
+        on the reasoning chain and emit empty content; a short one reliably
+        returns notes. The standard tier structures these notes into the
+        hypothesis JSON afterwards.
+        """
+        return (
+            "你是漏洞研究推理器。目标上下文（仅构建面，无已知答案）：\n"
+            f"{self.target_context}\n"
+            f"{self._program_map_prompt_block(max_tokens=900)}\n"
+            "列出 3 个最值得动态验证的风险点。每条只写一行："
+            "风险点 | 可疑函数(file:line) | 一句话理由 | 一个可证伪观察。"
+            "不要 JSON，不要引用公开编号，不要写 0day/exploit。"
+        )
+
+    def lead_hypothesis_prompt(self, notes: str | None = None) -> str:
         """Prompt the Lead to propose ONE falsifiable hypothesis (no answers)."""
         # Only 3 cards: the reasoner's reasoning chain grows with prompt
         # length, and a long prompt repeatedly exhausted max_tokens before
@@ -237,19 +353,27 @@ class ResearchDriver:
             f"- {c.cwe} {c.name}: {c.input_strategy}"
             for c in cards[self.card_offset:self.card_offset + 3]
         )
+        notes_block = ""
+        if notes and notes.strip():
+            notes_block = (
+                "研究笔记（推理模型产出，仅线索，须对照源码核实）：\n"
+                f"{notes.strip()[:1200]}\n"
+            )
         return (
             "你是漏洞研究 Lead。目标上下文（仅构建面，无任何已知答案）：\n"
             f"{self.target_context}\n"
             f"{self._program_map_prompt_block()}\n"
+            f"{notes_block}"
             "候选模式卡（最多选 1 张）：\n"
             f"{card_hints}\n"
             "输出 JSON：{\"title\": str, \"cwe_id\": str, \"source\": str, "
             "\"sink\": str, \"presumed_path\": [str], \"rationale\": str, "
             "\"falsification_criteria\": [str]}\n"
-            "要求：falsification_criteria 必须可执行可证伪；source/sink 应指向"
-            "程序地图中真实存在的符号（格式 file:line），不得编造；不要引用任何"
-            "公开编号；不得声称已确认漏洞；不要写 exploit/0day 字样；"
-            "只输出一个 JSON 对象。"
+            "要求：falsification_criteria 必须可执行可证伪；source/sink 只写"
+            "仓库相对路径加行号（如 benchmarks/lifecycle/oob_001_vulnerable.c:18，"
+            "不要附加函数名或绝对路径），必须对应程序地图真实符号；"
+            "不得编造；不要引用任何公开编号；不得声称已确认漏洞；"
+            "不要写 exploit/0day 字样；只输出一个 JSON 对象。"
         )
 
     # ------------------------------------------------------ WP1 helpers
@@ -354,11 +478,22 @@ class ResearchDriver:
         )
 
     async def hypothesize(self) -> HypothesisRecord:
-        """Lead proposes; Critic-screened; board admits; fallback if needed."""
+        """T1 reasoner notes -> T2 structured hypothesis; fallback if either
+        tier fails. WP5 T1-revert: the reasoner no longer produces JSON
+        directly (that was the empty-content path); it produces short free
+        text notes that the standard tier structures into the hypothesis."""
         self._last_llm_error = ""
         try:
-            llm = self._reasoner()
-            data = await self._ask_json(llm, self.lead_hypothesis_prompt())
+            notes = ""
+            reasoner = self._reasoner()
+            notes = await self._ask_text(
+                reasoner,
+                self.reasoner_notes_prompt(),
+                max_tokens=8192,
+                system_prompt="你是漏洞研究推理器。直接输出最终答案正文，禁止只思考不回答。",
+            )
+            llm = self._default_llm()
+            data = await self._ask_json(llm, self.lead_hypothesis_prompt(notes))
             parsed = ParsedHypothesis(
                 cwe_id=data.get("cwe_id"),
                 title=str(data.get("title", "")),

@@ -141,7 +141,7 @@ class TestDriverProgramMapPrompt:
         assert "程序地图" in prompt
         assert "parse.c" in prompt
         assert "sha256:" in prompt
-        assert "file:line" in prompt  # source/sink must reference real lines
+        assert "相对路径加行号" in prompt  # source/sink must reference real lines
 
     def test_prompt_without_map_demands_uncertain(self, tmp_path: Path) -> None:
         driver = self._driver(pm=None)
