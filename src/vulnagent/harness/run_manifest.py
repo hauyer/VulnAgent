@@ -58,6 +58,8 @@ class RunManifest(ContractModel):
     mounts: list[str] = []              # explicit mounts (GT dirs must NOT appear)
     run_budget: dict[str, int] = {}     # run-level ceilings
     provider: str = "unknown"
+    coverage: dict[str, Any] = {}       # WP7: edge-cov snapshot (cov/ft/corpus)
+                                        # NOT part of identity fingerprint
 
     def __init__(self, **data: Any) -> None:
         data.setdefault("manifest_id", f"run-{uuid.uuid4().hex[:12]}")
