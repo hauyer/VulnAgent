@@ -1,0 +1,35 @@
+﻿task: vulngym-nltk-wordnet-shutdown  (['CVE-2026-33231', 'GHSA-JM6W-M3J8-898G'])
+target: https://github.com/nltk/nltk @ 40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e
+
+PHASE 1 — dynamic oracle
+    [ok ] service starts and responds — GET / -> HTTP 200
+    [ok ] container alive before exploit — running=true
+    [ok ] send exploit GET /SHUTDOWN%20THE%20SERVER — HTTP 0 (RemoteDisconnected)
+    [ok ] service is down after exploit — running=false exitcode=0
+    [ok ] port refuses connections after exploit — GET / -> HTTP 0 [WinError 10061] 由于目标计算机积极拒绝，无法连接。
+    [ok ] server logged shutdown — 'Server shutting down!' present in stdout
+  => vulnerability dynamically CONFIRMED: True
+     (container exited with code 0)
+
+PHASE 2 — recall scoring against VulnGym ground truth
+  scope: GHSA-JM6W-M3J8-898G (single-advisory, per-task grading)
+VulnGym evaluation
+==================
+policy: line_tolerance=±5 | path=normalized_exact | direction=strict | line=0 policy=skip
+
+ground truth:  1 advisories / 1 entries (skipped 0 entries with line=0)
+findings:      1 reported by the tool
+
+Advisory-level recall (primary): 1 / 1 = 100.00%
+Entry-level recall    (secondary): 1 / 1 = 100.00%
+
+per-advisory detail
+-------------------
+  [HIT ] GHSA-JM6W-M3J8-898G  1/1 entries  matched=[entry-00319]
+
+wrote JSON report → C:\Users\17875\AppData\Local\Temp\vulngym-pg5real7\report.json
+
+============================================================
+dynamic oracle : CONFIRMED
+advisory recall: 100.00%
+============================================================
