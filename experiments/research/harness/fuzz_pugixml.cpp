@@ -1,8 +1,8 @@
-// pugixml parse+walk fuzz harness (holdout track, M3).
-// Parses an arbitrary XML buffer with the full parse options, then walks
-// the DOM forcing text and attribute VALUE reads (pugixml resolves string
-// values lazily, so a walk that never reads values exercises only a small
-// part of the parser).
+// pugixml parse+walk+XPath fuzz harness (holdout track, M3).
+// Parses an arbitrary XML buffer with the full parse options, walks the
+// DOM forcing text and attribute VALUE reads, then runs a fixed set of
+// XPath queries against the parsed tree so the XPath engine (compile +
+// evaluate + node set) is exercised on attacker-controlled XML shapes.
 #include "pugixml.hpp"
 
 #include <stdint.h>
@@ -32,6 +32,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
              a = a.next_attribute()) {
           (void)a.value();
         }
+      }
+    }
+    // XPath faces: compile once per input, evaluate over the tree.
+    static const char* const queries[] = {
+        "//*", "//@*", "//text()", "//node()", "//*[text()]",
+        "//*[normalize-space()!='']", "count(//*)", "//*[self::a or self::b]",
+    };
+    for (const char* q : queries) {
+      try {
+        pugi::xpath_query query(q);
+        pugi::xpath_node_set set = query.select_nodes(doc);
+        (void)set.empty();
+        (void)query.evaluate_boolean(doc);
+      } catch (const pugi::xpath_exception&) {
+        // invalid XPath for this tree shape: not a crash
       }
     }
   }

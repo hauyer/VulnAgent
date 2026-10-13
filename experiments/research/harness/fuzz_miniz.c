@@ -28,8 +28,26 @@ static int run_zip(const uint8_t* data, size_t size) {
     if (!mz_zip_reader_file_stat(&zip, i, &st)) {
       break;
     }
+    // Whole-entry extraction exercises the linear decompressor.
     void* buf = mz_zip_reader_extract_to_heap(&zip, i, NULL, 0);
     free(buf);
+    // Streaming entry read exercises the block/stateful decompressor and
+    // the archive read cursor (encrypted/odd-flag entries included).
+    if (mz_zip_reader_entry_open(&zip, i)) {
+      unsigned char chunk[4096];
+      mz_uint total = 0;
+      while (total < (1u << 22)) {
+        mz_uint got = mz_zip_reader_entry_read(&zip, chunk, sizeof(chunk));
+        if (got == 0) {
+          break;
+        }
+        total += got;
+        if (total > (1u << 22)) {
+          break;
+        }
+      }
+      mz_zip_reader_entry_close(&zip);
+    }
   }
   mz_zip_reader_end(&zip);
   return 0;

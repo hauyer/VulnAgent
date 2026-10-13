@@ -240,6 +240,28 @@ L1 对比（B0 900s vs full 900s）：0 差分，verdict="no unique crashes beyo
 .\.venv\Scripts\python.exe -m pytest tests\experiments\test_longhaul.py
 ```
 
+## 14. M4 真实容器端到端 + harness 发现面扩展（2026-10-12 续）
+
+| 产物 | 路径 | 状态 |
+| --- | --- | --- |
+| longhaul 真实容器 E2E | cjson 3×300s：编排器每轮真实容器 RUN（非 mock）、LLM 假设演化、guided 注入、checkpoint 落盘、崩溃即停+证据包路径验证 | 已提交 |
+| miniz zip 流式面 | `fuzz_miniz.c`：extract_to_heap 之外增加 `mz_zip_reader_entry_open/read/close` 按块读取（块式解压器 + 归档读游标 + 加密/异常 flag 条目） | 已提交 |
+| pugixml XPath 面 | `fuzz_pugixml.cpp`：parse+walk 之外增加 8 条固定 XPath 查询的编译+求值+节点集遍历（XPath 引擎在攻击者可控 XML 形状上执行） | 已提交 |
+
+### 14.1 验证结果（诚实）
+
+- longhaul cjson 3×300s：episodes_run=3、final_state=done、0 崩溃、2538 tokens；ep2/3 guided 种子 7 个/轮；checkpoint 目录落盘 `longhaul-checkpoints/`。
+- 增强 harness 编译 + 容器 30s + guided 快速验证均通过（0 崩溃；miniz 流式面 runs 6655/30s，面更宽速度略降属预期）。
+- 面扩展的意义：zip 块式读取与 XPath 求值是**此前不可达**的两类状态机路径，是小时级长跑与 24h 档的更高价值目标面；盲测结果照旧留待 GT 解禁判定。
+
+### 14.2 复现
+
+```text
+.\.venv\Scripts\python.exe experiments\research\run_longhaul.py --target cjson-1.7.18 --total-seconds 900 --episode-seconds 300 --max-episodes 3
+docker run --rm --network none --entrypoint python3 -v <repo>:/repo -w /repo research-base:m1 \
+  experiments/research/run_holdout_track.py --target pugixml-1.14 --workdir artifacts/holdout/work --seconds 30 --extra-seeds artifacts/holdout/work/pugixml-1.14/guided_ep2_seeds
+```
+
 ## 5. 复现方式
 
 ```text
