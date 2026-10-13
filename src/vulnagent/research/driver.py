@@ -281,7 +281,7 @@ class ResearchDriver:
                 self.loop.charge(tokens=response.usage.total_tokens or 0)
                 self._tokens_spent += response.usage.total_tokens or 0
                 return _extract_json(response.text)
-            except LLMProviderError as exc:
+            except (LLMProviderError, DriverError) as exc:
                 last_error = exc
                 self._llm_retries = attempt + 1
         assert last_error is not None
