@@ -50,6 +50,7 @@ _FORMAT_BY_TARGET = {
     "miniz-3.0.2": "zip",
     "pugixml-1.14": "xml",
     "yajl-2.1.0": "json",
+    "libyaml-0.2.5": "json",
 }
 
 

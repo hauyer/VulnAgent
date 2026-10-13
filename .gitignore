@@ -94,3 +94,8 @@ artifacts/practice/
 artifacts/cve_repro/
 # M3 holdout-track experiment artifacts (work dirs stay local)
 artifacts/holdout/
+
+# Benchmark ground truth (answer-holder side) - never commit
+artifacts/benchmark/gt_sealed_src/
+artifacts/benchmark/gt_sealed/
+

@@ -94,3 +94,34 @@ yajl-2.1.0:
   seed_dir: experiments/research/seeds/json
   fuzz_max_len: 65536
   fuzz_budget_seconds: 180
+
+libyaml-0.2.5:
+  class: source
+  kind: c_library
+  description: standalone YAML 1.1 parser/emitter library (document load surface)
+  version: 0.2.5
+  source_urls:
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/api.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/dumper.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/emitter.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/loader.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/parser.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/reader.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/scanner.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/writer.c
+    - https://raw.githubusercontent.com/yaml/libyaml/0.2.5/include/yaml.h
+  compiler: "clang-18 -g -O1 -D_GNU_SOURCE -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING=\"0.2.5\" -fsanitize=address,undefined"
+  include_dirs: ["src", "include"]
+  link_sources:
+    - src/api.c
+    - src/dumper.c
+    - src/emitter.c
+    - src/loader.c
+    - src/parser.c
+    - src/reader.c
+    - src/scanner.c
+    - src/writer.c
+  harness: experiments/research/harness/fuzz_yaml.c
+  seed_dir: experiments/research/seeds/json
+  fuzz_max_len: 65536
+  fuzz_budget_seconds: 180
