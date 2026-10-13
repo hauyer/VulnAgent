@@ -47,6 +47,11 @@ from vulnagent.llm.base import BaseLLM
 from vulnagent.llm.mock import MockLLM
 from vulnagent.llm.router import LLMRouter, ModelTier
 from vulnagent.research.loop import ResearchLoop, ResearchState
+from vulnagent.research.program_model import (
+    ProgramMap,
+    ProgramModelProvider,
+    SymbolRef,
+)
 from vulnagent.settings import get_settings
 
 _JSON_BLOCK = re.compile(r"\{[\s\S]*\}")
@@ -114,12 +119,23 @@ class ResearchDriver:
         run_mode: str = "simulated",
         target_context: str = "",
         pattern_cards: PatternCardLibrary | None = None,
+        program_map: ProgramMap | None = None,
+        program_provider: ProgramModelProvider | None = None,
     ) -> None:
         self.loop = loop
         self.work_dir = work_dir or Path("artifacts/research/work")
         self.run_mode = run_mode  # "simulated" | "container"
         self.target_context = target_context
         self.cards = pattern_cards or PatternCardLibrary()
+        # WP1: the Lead sees a versioned program map + bounded source slices
+        # (never whole files, never answers). Missing map -> the prompt
+        # demands blocked/uncertain instead of invented paths.
+        self.program_map = program_map
+        self.program_provider = program_provider
+        if program_map is not None and program_provider is None:
+            provider = ProgramModelProvider(token_budget=8000)
+            provider.attach(program_map)
+            self.program_provider = provider
         self.router = router or self._default_router()
         self._tokens_spent = 0
         self._last_llm_error = ""
@@ -224,13 +240,73 @@ class ResearchDriver:
         return (
             "你是漏洞研究 Lead。目标上下文（仅构建面，无任何已知答案）：\n"
             f"{self.target_context}\n"
+            f"{self._program_map_prompt_block()}\n"
             "候选模式卡（最多选 1 张）：\n"
             f"{card_hints}\n"
             "输出 JSON：{\"title\": str, \"cwe_id\": str, \"source\": str, "
             "\"sink\": str, \"presumed_path\": [str], \"rationale\": str, "
             "\"falsification_criteria\": [str]}\n"
-            "要求：falsification_criteria 必须可执行可证伪；不要引用任何公开编号；"
-            "不得声称已确认漏洞；不要写 exploit/0day 字样；只输出一个 JSON 对象。"
+            "要求：falsification_criteria 必须可执行可证伪；source/sink 应指向"
+            "程序地图中真实存在的符号（格式 file:line），不得编造；不要引用任何"
+            "公开编号；不得声称已确认漏洞；不要写 exploit/0day 字样；"
+            "只输出一个 JSON 对象。"
+        )
+
+    # ------------------------------------------------------ WP1 helpers
+    def _program_map_prompt_block(self, max_tokens: int = 1800) -> str:
+        """Bounded, code-aware context for the Lead (dev doc §6.1 / WP1).
+
+        Attaches the versioned map digest plus a few bounded source slices
+        (entry files and early symbols only — deterministic, no answers).
+        When the map is missing or a symbol cannot be located, the block
+        explicitly demands blocked/uncertain instead of invented paths.
+        """
+        pm = self.program_map
+        if pm is None or not pm.snapshot.scanned:
+            return (
+                "程序地图：unavailable（未解析或缺失）。禁止编造函数路径；"
+                "若无法从源码定位 source/sink，rationale 必须注明 uncertain，"
+                "falsification_criteria 仍保持可执行可证伪。"
+            )
+        budget_chars = max_tokens * 4
+        chunks: list[str] = [pm.summary_text(max_tokens=400)]
+        used = sum(len(c) for c in chunks)
+        seen: set[str] = set()
+
+        def add_slice(ref: SymbolRef, window_before: int = 3, window_after: int = 8) -> None:
+            nonlocal used
+            key = f"{ref.file}:{ref.line_start}"
+            if key in seen or used >= budget_chars:
+                return
+            seen.add(key)
+            if self.program_provider is None:
+                return
+            sl = self.program_provider.slice_symbol(
+                ref, window_before=window_before, window_after=window_after
+            )
+            if sl is None:
+                return
+            head = (
+                f"--- {sl.file_path} 行 {sl.start_line}-{sl.end_line} "
+                f"(sha256:{ref.file_hash[:8]}) ---"
+            )
+            body = sl.text[: max(120, budget_chars - used - len(head))]
+            chunks.append(f"{head}\n{body}")
+            used += len(head) + len(body)
+
+        for ep in pm.entry_points[:2]:
+            rel = str(ep.get("file", ""))
+            if not rel or rel in seen:
+                continue
+            refs = pm.symbols_in_file(rel)
+            if refs:
+                add_slice(refs[0])
+        for ref in pm.symbols[:2]:
+            add_slice(ref)
+        block = "\n".join(chunks)
+        return block[:budget_chars] + (
+            "\n... (程序地图预算截断，未读范围见摘要 truncated/unresolved；"
+            "不得把不完整地图当完整仓库)" if len(block) > budget_chars else ""
         )
 
     def triage_prompt(self, manifest_text: str) -> str:

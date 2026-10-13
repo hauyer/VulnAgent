@@ -17,7 +17,11 @@ dependencies = [
   "PyYAML>=6,<7",
   "langgraph>=0.6,<2",
   "langchain-core>=0.3,<2",
-  "tree-sitter>=0.25,<0.27",
+  # NOTE: pinned to 0.25.2 — binding 0.26.x segfaults on Windows/CPython
+  # 3.13 with the installed grammar wheels (Node dealloc / ABI mismatch,
+  # observed on cJSON.c; see WP1 dev record). 0.25.2 + grammar 0.24.x is
+  # the verified-stable combination on this host.
+  "tree-sitter>=0.25.2,<0.25.3",
   "tree-sitter-c>=0.24,<0.25",
   "tree-sitter-cpp>=0.23,<0.24",
   "tree-sitter-go>=0.25,<0.26",

@@ -39,6 +39,7 @@ from vulnagent.contracts.research import Budget  # noqa: E402
 from vulnagent.research.driver import ResearchDriver  # noqa: E402
 from vulnagent.research.loop import ResearchLoop, ResearchState  # noqa: E402
 from vulnagent.research.guided_seeds import write_seeds  # noqa: E402
+from vulnagent.research.program_model import ProgramModelProvider  # noqa: E402
 import run_holdout_track as holdout  # noqa: E402
 
 CONTAINER_IMAGE = "research-base:m1"
@@ -109,8 +110,22 @@ async def run_full_track(*, target_key: str, cfg: dict, seconds: int,
         budget=Budget(wallclock_s=seconds + 300, actions=60,
                       tokens_total=60_000),
     )
+    # WP1: build the code-aware ProgramModel from the target source snapshot
+    # (host-visible copy under artifacts/cve_repro/src/<target>). No answers
+    # are involved; the Lead now reasons against real symbols + bounded
+    # source slices. A missing snapshot yields an honest unavailable map.
+    src_dir = REPO_ROOT / "artifacts" / "cve_repro" / "src" / target_key
+    provider = ProgramModelProvider(token_budget=8000)
+    program_map = await provider.build(
+        src_dir,
+        project_identity=target_key,
+        commit=str(cfg.get("version", "")),
+        task_id=f"full-{target_key}",
+        target_id=target_key,
+    )
     driver = ResearchDriver(
         loop, work_dir=work_dir, target_context=target_context,
+        program_map=program_map, program_provider=provider,
     )
 
     # RECON/SURFACE

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -81,10 +82,33 @@ def _text(node: Node | None, source: bytes, *, limit: int = _MAX_NODE_TEXT) -> s
     return compact[:limit]
 
 
+# ---------------------------------------------------------------------------
+# Node keepalive (WP1, tree-sitter binding stability fix)
+#
+# py-tree-sitter 0.25/0.26 segfaults on Windows/CPython 3.13 when a Node's
+# refcount drops to zero mid-pass (dealloc reads freed C memory). The
+# fix: pin EVERY Node the walker yields into a thread-local keepalive
+# until the whole parse_file pass finishes, so no Node is collected while
+# other tree-sitter objects are still being accessed. Thread-local keeps
+# concurrent parses in different threads isolated.
+# ---------------------------------------------------------------------------
+_tls = threading.local()
+
+
+def _keepalive() -> list[Node]:
+    nodes = getattr(_tls, "nodes", None)
+    if nodes is None:
+        nodes = []
+        _tls.nodes = nodes
+    return nodes
+
+
 def _walk(node: Node) -> Iterable[Node]:
+    keep = _keepalive()
     stack = [node]
     while stack:
         current = stack.pop()
+        keep.append(current)
         yield current
         stack.extend(reversed(current.named_children))
 
@@ -265,10 +289,17 @@ class NativeSourceParser:
         if tree is None:
             raise NativeSourceParseError(f"parser returned no tree for {displayed_path}")
 
-        ast_nodes, truncated = self._ast(tree.root_node, source)
+        # NOTE: py-tree-sitter's Node dealloc segfaults when a Node's
+        # refcount drops to zero mid-walk on Windows/CPython 3.13 (binding
+        # bug; observed on tree-sitter 0.25/0.26). Materializing ALL nodes
+        # first keeps every Node alive until processing finishes, so the
+        # walk is stable on large / error-laden files (e.g. cJSON.c).
+        _keepalive().clear()  # start of this parse session on this thread
+        items = list(_walk(tree.root_node))
+        ast_nodes, truncated = self._ast_from_items(items, source)
         functions = [
             self._function(item, source, displayed_path, language)
-            for item in _walk(tree.root_node)
+            for item in items
             if item.type in _FUNCTION_TYPES[language]
         ]
         functions.sort(key=lambda item: (item.line_start, item.qualified_name))
@@ -283,15 +314,35 @@ class NativeSourceParser:
         )
 
     @staticmethod
-    def _ast(root: Node, source: bytes) -> tuple[list[NormalizedAstNode], bool]:
-        records: list[NormalizedAstNode] = []
-        stack: list[tuple[Node, str | None]] = [(root, None)]
-        while stack and len(records) < _MAX_AST_NODES:
+    def _ast_from_items(
+        items: list[Node], source: bytes
+    ) -> tuple[list[NormalizedAstNode], bool]:
+        """Bounded AST records from a pre-materialized node list.
+
+        Two-phase variant of the old ``_ast``: ``items`` pins every tree-
+        sitter Node for the whole pass, so no Node's refcount drops to zero
+        mid-walk (avoids the binding's dealloc segfault on Windows/CPython
+        3.13). Parent linkage is rebuilt with a bounded stack over the same
+        pre-collected nodes.
+        """
+        stack: list[tuple[Node, str | None]] = (
+            [(items[0], None)] if items else []
+        )
+        pairs: list[tuple[Node, str | None]] = []
+        while stack:
             node, parent_id = stack.pop()
-            node_id = f"ast-{len(records) + 1}"
+            pairs.append((node, parent_id))
+            node_id = f"ast-{len(pairs)}"
+            stack.extend(
+                (child, node_id) for child in reversed(node.named_children)
+            )
+        records: list[NormalizedAstNode] = []
+        for idx, (node, parent_id) in enumerate(pairs):
+            if len(records) >= _MAX_AST_NODES:
+                break
             records.append(
                 NormalizedAstNode(
-                    node_id=node_id,
+                    node_id=f"ast-{idx + 1}",
                     node_type=node.type,
                     text=_text(node, source),
                     line_start=node.start_point.row + 1,
@@ -300,8 +351,7 @@ class NativeSourceParser:
                     parent_id=parent_id,
                 )
             )
-            stack.extend((child, node_id) for child in reversed(node.named_children))
-        return records, bool(stack)
+        return records, len(pairs) > len(records)
 
     def _function(
         self,

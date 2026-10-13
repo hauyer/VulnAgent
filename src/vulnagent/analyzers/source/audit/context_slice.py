@@ -47,6 +47,7 @@ class SliceResult:
     total_bytes: int = 0
     skipped_files: list[str] = field(default_factory=list)
     truncated_files: list[str] = field(default_factory=list)
+    unread_ranges: list[str] = field(default_factory=list)
     limits: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
@@ -75,27 +76,40 @@ class ContextSliceProvider:
     # symbol windows
     # ------------------------------------------------------------------
     def slice_symbol(
-        self, path: Path, symbol: str, *, source_kind: str = "symbol_definition"
+        self,
+        path: Path,
+        symbol: str,
+        *,
+        source_kind: str = "symbol_definition",
+        max_scan_lines: int | None = None,
     ) -> ContextSlice | None:
         """Return the bounded window around ``symbol``'s definition line.
 
-        Only the file's lines are read as a window; the whole file is never
-        materialized.  ``None`` means the symbol was not found (recorded as a
-        limit fact by the caller).
+        WP1: the definition line is located by a streaming scan of the WHOLE
+        file (so symbols deep inside large files are found), then only the
+        window is read back into memory. ``max_scan_lines`` caps the scan
+        (None = scan all lines); a capped scan that misses the symbol still
+        returns ``None`` and is honestly reported via the caller's limits.
         """
-        lines = _read_lines_bounded(path, self.max_lines_per_file)
-        if lines is None:
+        path = Path(path)
+        if not path.is_file():
             return None
-        definition_line = _find_definition_line(lines, symbol)
+        definition_line = _scan_for_definition(path, symbol, max_scan_lines)
         if definition_line is None:
             return None
-        start = max(1, definition_line - self.window_before)
+        lines = read_lines_range(
+            path,
+            max(1, definition_line - self.window_before),
+            definition_line + self.window_after,
+        )
+        if lines is None:
+            return None
         end = min(len(lines), definition_line + self.window_after)
         return ContextSlice(
-            file_path=Path(path),
-            start_line=start,
+            file_path=path,
+            start_line=max(1, definition_line - self.window_before),
             end_line=end,
-            text="\n".join(lines[start - 1 : end]),
+            text="\n".join(lines),
             source_kind=source_kind,
             matched_symbol=symbol,
         )
@@ -103,17 +117,25 @@ class ContextSliceProvider:
     def slice_call_site(
         self, path: Path, symbol: str, call_line: int
     ) -> ContextSlice | None:
-        """Return the bounded window around a known call site line."""
-        lines = _read_lines_bounded(path, self.max_lines_per_file)
-        if lines is None or call_line < 1 or call_line > len(lines):
+        """Return the bounded window around a known call site line.
+
+        WP1: reads only the exact window (``read_lines_range``), so call
+        sites in the middle/end of large files are sliced correctly.
+        """
+        if call_line < 1:
             return None
-        start = max(1, call_line - self.window_before)
-        end = min(len(lines), call_line + self.window_after)
+        lines = read_lines_range(
+            path,
+            max(1, call_line - self.window_before),
+            call_line + self.window_after,
+        )
+        if lines is None:
+            return None
         return ContextSlice(
             file_path=Path(path),
-            start_line=start,
-            end_line=end,
-            text="\n".join(lines[start - 1 : end]),
+            start_line=max(1, call_line - self.window_before),
+            end_line=min(call_line + self.window_after, call_line + len(lines)),
+            text="\n".join(lines),
             source_kind="call_site",
             matched_symbol=symbol,
         )
@@ -160,6 +182,7 @@ class ContextSliceProvider:
                 continue
             if result.total_bytes + len(data) > self.max_total_bytes:
                 result.truncated_files.append(str(path))
+                result.unread_ranges.append(f"{path}: full file (budget hit)")
                 continue
             text = data.decode("utf-8", errors="replace")
             lines = text.splitlines()
@@ -199,6 +222,55 @@ class ContextSliceProvider:
 # ----------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------
+def read_lines_range(
+    path: Path, start: int, end: int
+) -> list[str] | None:
+    """Stream-read lines [start, end] (1-based inclusive) without
+    materializing the whole file. ``None`` when the file is unreadable."""
+    if not Path(path).is_file() or start < 1 or end < start:
+        return None
+    want = end - start + 1
+    lines: list[str] = []
+    try:
+        with Path(path).open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh, start=1):
+                if idx < start:
+                    continue
+                if idx > end:
+                    break
+                lines.append(line.rstrip("\r\n"))
+                if len(lines) >= want:
+                    break
+    except OSError:
+        return None
+    return lines
+
+
+def _scan_for_definition(
+    path: Path, symbol: str, max_scan_lines: int | None = None
+) -> int | None:
+    """Stream-scan the whole file (or up to ``max_scan_lines``) for a
+    definition of ``symbol`` and return its 1-based line, else None.
+
+    WP1: unlike the old ``_read_lines_bounded`` approach this does not stop
+    after the first N lines, so symbols near the end of large files are
+    found. Memory stays O(1): only the matched line number is kept.
+    """
+    matched: int | None = None
+    try:
+        with Path(path).open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh, start=1):
+                if max_scan_lines is not None and idx > max_scan_lines:
+                    break
+                m = _SYMBOL_DEF_RE.search(line)
+                if m and m.group("name") == symbol:
+                    matched = idx
+                    break
+    except OSError:
+        return None
+    return matched
+
+
 def _read_lines_bounded(
     path: Path, max_lines: int
 ) -> list[str] | None:

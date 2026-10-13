@@ -55,6 +55,48 @@ def test_slice_symbol_missing_returns_none(tmp_path: Path) -> None:
     assert provider.slice_symbol(a, "does_not_exist") is None
 
 
+def test_slice_symbol_finds_deep_symbol_in_large_file(tmp_path: Path) -> None:
+    """WP1: symbols near the end of a large file must be located and sliced
+    (the old head-only scan could never see them)."""
+    provider = ContextSliceProvider(window_before=1, window_after=3)
+    big = tmp_path / "big.py"
+    lines = [f"# filler {i}" for i in range(4000)]
+    lines.append("def deep_symbol():")
+    lines.append("    return 42")
+    big.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    slice_ = provider.slice_symbol(big, "deep_symbol")
+    assert slice_ is not None
+    assert slice_.start_line == 4000  # def line 4001, window_before=1
+    assert "def deep_symbol():" in slice_.text
+    assert "return 42" in slice_.text
+
+
+def test_slice_call_site_deep_line_in_large_file(tmp_path: Path) -> None:
+    """WP1: a known call line far into a large file slices correctly."""
+    provider = ContextSliceProvider(window_before=1, window_after=2)
+    big = tmp_path / "big.py"
+    lines = [f"# filler {i}" for i in range(3000)]
+    lines.append("result = deep_symbol()")
+    big.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    slice_ = provider.slice_call_site(big, "deep_symbol", call_line=3001)
+    assert slice_ is not None
+    assert slice_.start_line == 3000
+    assert "result = deep_symbol()" in slice_.text
+
+
+def test_slice_project_records_unread_ranges_on_truncation(
+    tmp_path: Path,
+) -> None:
+    """WP1: budget truncation is reported explicitly, never silently."""
+    provider = ContextSliceProvider(
+        max_total_bytes=200, window_before=1, window_after=1
+    )
+    a, _ = _write_project(tmp_path)
+    result = provider.slice_project(tmp_path, ["parse"])
+    assert result.unread_ranges  # budget hit recorded per file
+    assert all("full file" in r for r in result.unread_ranges)
+
+
 def test_slice_call_site(tmp_path: Path) -> None:
     provider = ContextSliceProvider(window_before=1, window_after=1)
     a = tmp_path / "a.py"
