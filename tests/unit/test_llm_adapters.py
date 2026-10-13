@@ -177,6 +177,41 @@ async def test_reasoner_prefers_content_when_both_present() -> None:
     assert await adapter.generate("notes") == "structured answer"
 
 
+def test_with_model_pins_independent_instance_without_mutating_original() -> None:
+    """T1/T2 that share a provider must get separate model-pinned instances.
+
+    ``with_model`` returns a new adapter of the same provider with the new
+    model and leaves the original instance's model/config untouched, so a
+    reasoner model override cannot clobber the standard tier.
+    """
+    adapter = DeepSeekAdapter(
+        api_key="test-secret",
+        base_url="https://api.deepseek.test",
+        model="deepseek-v4-flash",
+        timeout_seconds=30.0,
+    )
+    reasoner = adapter.with_model("deepseek-reasoner", timeout_seconds=120.0)
+
+    assert type(reasoner) is DeepSeekAdapter
+    assert reasoner is not adapter
+    assert reasoner.model == "deepseek-reasoner"
+    assert reasoner.timeout_seconds == 120.0
+    assert reasoner.base_url == adapter.base_url
+    # The original standard-tier instance is untouched.
+    assert adapter.model == "deepseek-v4-flash"
+    assert adapter.timeout_seconds == 30.0
+    # Kimi subclass keeps its class-level wire quirks through with_model.
+    kimi = KimiAdapter(
+        api_key="k",
+        base_url="https://api.moonshot.test/v1",
+        model="kimi-k3",
+    )
+    kimi_alt = kimi.with_model("kimi-k3-reasoner")
+    assert type(kimi_alt) is KimiAdapter
+    assert kimi_alt.max_tokens_field == "max_completion_tokens"
+    assert kimi_alt.omit_temperature is True
+
+
 @pytest.mark.asyncio
 async def test_kimi_retries_rate_limit_without_reading_error_body(
     monkeypatch: pytest.MonkeyPatch,

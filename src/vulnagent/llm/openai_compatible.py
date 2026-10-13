@@ -67,6 +67,32 @@ class OpenAICompatibleLLM(BaseLLM):
         self._request_slot_lock = asyncio.Lock()
         self._last_request_started = 0.0
 
+    def with_model(
+        self,
+        model: str,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> "OpenAICompatibleLLM":
+        """Return a new adapter of the same provider with identical config
+        but pinned to a different model.
+
+        Tiers T1/T2 must be independent instances: when the reasoner tier and
+        the standard tier share a provider but use different models, mutating
+        the single registered instance's ``model`` clobbers the other tier.
+        """
+        if not model.strip():
+            raise ValueError("model name is required")
+        return type(self)(
+            api_key=self._api_key,
+            base_url=self.base_url,
+            model=model,
+            timeout_seconds=(
+                timeout_seconds if timeout_seconds is not None else self.timeout_seconds
+            ),
+            transport=self._transport,
+            pricing=self.pricing,
+        )
+
     async def _wait_for_request_slot(self) -> None:
         """Serialize and pace calls for providers with low entry-tier RPM."""
 

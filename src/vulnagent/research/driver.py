@@ -218,16 +218,40 @@ class ResearchDriver:
 
         settings = get_settings()
         router = LLMRouter.from_settings(settings)
+
+        # T1 and T2 must be independent adapter instances when they share a
+        # provider but need different models. Mutating the single registered
+        # instance's model previously clobbered the T2 standard tier: with
+        # REASONER_PROVIDER==LLM_PROVIDER, T2 also called deepseek-reasoner
+        # (unstable JSON) instead of the standard chat model. Pin a dedicated
+        # reasoner instance under a distinct alias so T2 keeps its default
+        # model. reasoner_model is the only place that overrides a model.
+        reasoner_name = settings.reasoner_provider
+        if reasoner_name not in ("", "mock") and settings.reasoner_model:
+            try:
+                base = router.get(reasoner_name)
+            except (KeyError, ValueError):
+                base = None
+            if (
+                isinstance(base, OpenAICompatibleLLM)
+                and base.model != settings.reasoner_model
+            ):
+                alias = f"{reasoner_name}-reasoner"
+                router.register(
+                    alias,
+                    base.with_model(settings.reasoner_model, timeout_seconds=120.0),
+                )
+                reasoner_name = alias
+
         router.configure_tiers(
-            reasoner=settings.reasoner_provider,
+            reasoner=reasoner_name,
             default=settings.llm_provider or "mock",
             local=settings.local_model_provider or None,
         )
-        # reasoner_model overrides the provider-default model for the T1
-        # tier (settings.reasoner_model is otherwise unused anywhere), and
-        # the reasoner needs a longer wall-clock timeout than the default
-        # 30s (deepseek-reasoner regularly exceeds 30s on one hypothesis).
-        for provider_name in (settings.reasoner_provider, settings.llm_provider):
+        # The reasoner and the standard tier both need a longer wall-clock
+        # timeout than the default 30s (deepseek-reasoner regularly exceeds
+        # 30s on one hypothesis). The reasoner alias is already pinned at 120.
+        for provider_name in (reasoner_name, settings.llm_provider):
             if provider_name in ("", "mock"):
                 continue
             try:
@@ -235,8 +259,6 @@ class ResearchDriver:
             except (KeyError, ValueError):
                 continue
             if isinstance(provider, OpenAICompatibleLLM):
-                if provider_name == settings.reasoner_provider and settings.reasoner_model:
-                    provider.model = settings.reasoner_model
                 provider.timeout_seconds = 120.0
         return router
 
@@ -280,6 +302,15 @@ class ResearchDriver:
                     # deepseek-chat / glm / kimi support strict json mode,
                     # which removes Markdown fences and trailing prose.
                     options["response_format"] = {"type": "json_object"}
+                    # T2 is a *structuring* tier: it maps T1 notes into the
+                    # hypothesis JSON, it must not reason. A reasoning-capable
+                    # standard model (e.g. deepseek-v4-flash) otherwise spends
+                    # the entire token budget on reasoning_tokens and returns
+                    # finish_reason=length with EMPTY content (observed:
+                    # 16000 reasoning tokens, 0 content) -> JSON parse failure.
+                    # Disabling thinking emits the JSON directly (105 tokens).
+                    if not getattr(llm, "omit_thinking", False):
+                        options["thinking"] = {"type": "disabled"}
                 response = await llm.generate_with_usage(prompt, **options)
                 self.loop.charge(tokens=response.usage.total_tokens or 0)
                 self._tokens_spent += response.usage.total_tokens or 0
