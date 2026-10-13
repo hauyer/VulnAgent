@@ -1,15 +1,22 @@
-"""Task checkpointing for long research runs (section 8.4.5).
+"""Task checkpointing for long research runs (section 8.4.5 / WP5).
 
 The Journal, HypothesisBoard and spent-budget counters are serialized to
 ``<workspace>/.research/checkpoint.json`` after every state change; a
 restart loads the checkpoint and resumes from the same state (container
 crash recovery uses this + SnapshotStore for the file tree).
+
+WP5: the write is atomic (temp file + ``os.replace``), the checkpoint
+carries run lineage (``parent_run_id``) so a continuation is auditable,
+and budget counters are restored from the checkpoint — a restart never
+zeroes cumulative spend.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import os
+import tempfile
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,7 +34,7 @@ class CheckpointError(RuntimeError):
 
 @dataclass(slots=True)
 class ResearchCheckpoint:
-    """Serializable loop snapshot."""
+    """Serializable loop snapshot (WP5: includes run lineage)."""
 
     task_id: str
     state: str
@@ -40,10 +47,16 @@ class ResearchCheckpoint:
     journal: ResearchJournal
     hypotheses: list[HypothesisRecord]
     saved_at: str
+    run_id: str = ""
+    parent_run_id: str = ""
 
 
 def save_checkpoint(loop: ResearchLoop, workspace: Path) -> Path:
-    """Persist the loop state under ``workspace/.research/checkpoint.json``."""
+    """Persist the loop state under ``workspace/.research/checkpoint.json``.
+
+    Written atomically (temp file in the same dir + ``os.replace``) so a
+    crash mid-write never leaves a torn checkpoint.
+    """
     checkpoint_dir = workspace / ".research"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     payload = ResearchCheckpoint(
@@ -58,16 +71,21 @@ def save_checkpoint(loop: ResearchLoop, workspace: Path) -> Path:
         journal=loop.journal,
         hypotheses=list(loop.board._records.values()),
         saved_at=datetime.now(timezone.utc).isoformat(),
+        run_id=getattr(loop, "run_id", "") or "",
+        parent_run_id=getattr(loop, "parent_run_id", "") or "",
     )
+    data = payload.model_dump() if hasattr(payload, "model_dump") else _as_dict(payload)
     path = checkpoint_dir / "checkpoint.json"
-    path.write_text(
-        json.dumps(
-            payload.model_dump() if hasattr(payload, "model_dump") else _as_dict(payload),
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(checkpoint_dir), prefix=".ckpt-", suffix=".tmp"
     )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
     return path
 
 
@@ -89,11 +107,14 @@ def load_checkpoint(workspace: Path) -> ResearchCheckpoint:
         journal=ResearchJournal(**data["journal"]),
         hypotheses=[HypothesisRecord(**h) for h in data["hypotheses"]],
         saved_at=data["saved_at"],
+        run_id=data.get("run_id", ""),
+        parent_run_id=data.get("parent_run_id", ""),
     )
 
 
 def resume_loop(workspace: Path) -> ResearchLoop:
-    """Rebuild a running loop from the checkpoint."""
+    """Rebuild a running loop from the checkpoint (budget restored, never
+    zeroed on restart)."""
     cp = load_checkpoint(workspace)
     board = HypothesisBoard()
     for hypothesis in cp.hypotheses:
@@ -110,6 +131,8 @@ def resume_loop(workspace: Path) -> ResearchLoop:
     loop._spent_cpu_min = cp.spent_cpu_min
     loop._spent_tokens = cp.spent_tokens
     loop._spent_actions = cp.spent_actions
+    loop.run_id = cp.run_id
+    loop.parent_run_id = cp.parent_run_id
     return loop
 
 
@@ -133,4 +156,6 @@ def _as_dict(checkpoint: ResearchCheckpoint) -> dict:
         "journal": checkpoint.journal.model_dump(),
         "hypotheses": [h.model_dump() for h in checkpoint.hypotheses],
         "saved_at": checkpoint.saved_at,
+        "run_id": checkpoint.run_id,
+        "parent_run_id": checkpoint.parent_run_id,
     }

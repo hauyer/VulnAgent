@@ -33,7 +33,12 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from vulnagent.contracts.research import Budget  # noqa: E402
-from vulnagent.research.checkpoint import save_checkpoint  # noqa: E402
+from vulnagent.research.checkpoint import (  # noqa: E402
+    CheckpointError,
+    load_checkpoint,
+    resume_loop,
+    save_checkpoint,
+)
 from vulnagent.research.driver import ResearchDriver  # noqa: E402
 from vulnagent.research.guided_seeds import write_seeds  # noqa: E402
 from vulnagent.research.loop import ResearchLoop, ResearchState  # noqa: E402
@@ -57,8 +62,16 @@ async def run_longhaul_episodes(
     work_root: Path,
     run_fuzz_fn=None,
     checkpoint_dir: Path | None = None,
+    resume: bool = False,
+    expected_task_id: str | None = None,
 ) -> dict:
-    """Run the bounded long-haul loop; returns the longhaul manifest dict."""
+    """Run the bounded long-haul loop; returns the longhaul manifest dict.
+
+    ``resume=True`` rebuilds loop + driver from the last checkpoint in
+    ``checkpoint_dir`` (budget counters restored, run lineage recorded);
+    identity is validated before resuming — a mismatched task/target fails
+    loudly instead of silently continuing.
+    """
     work_dir = work_root / target_key
     work_dir.mkdir(parents=True, exist_ok=True)
     run_fuzz_fn = run_fuzz_fn or full._run_container_fuzz
@@ -77,14 +90,36 @@ async def run_longhaul_episodes(
             tokens_total=60_000,
         ),
     )
-    driver = ResearchDriver(loop, work_dir=work_dir, target_context=target_context)
+    run_id = _new_run_id()
+    resumed_from: str | None = None
+    if resume:
+        _validate_resume_identity(
+            checkpoint_dir, target_key, expected_task_id=expected_task_id
+        )
+        cp = load_checkpoint(checkpoint_dir)
+        loop = resume_loop(checkpoint_dir)
+        loop.run_id = run_id
+        loop.parent_run_id = cp.run_id or ""
+        resumed_from = str(checkpoint_dir)
+        # Re-enter the loop machinery from the restored state; the driver
+        # is rebuilt with the same work dir and context.
+        driver = ResearchDriver(loop, work_dir=work_dir, target_context=target_context)
+        # Continue from the state the checkpoint captured (PIVOT/SURFACE/HYPOTHESIZE).
+        if loop.state in {ResearchState.RECON, ResearchState.SURFACE}:
+            await driver.step()  # -> SURFACE / HYPOTHESIZE
+        driver.card_offset = loop.round % 20
+        episodes: list[dict] = []
+        ep = loop.round
+    else:
+        driver = ResearchDriver(loop, work_dir=work_dir, target_context=target_context)
+        loop.run_id = run_id
+        loop.state = ResearchState.RECON
+        await driver.step()  # RECON -> SURFACE
+        await driver.step()  # SURFACE -> HYPOTHESIZE
+        episodes = []
+        ep = 0
 
-    loop.state = ResearchState.RECON
-    await driver.step()  # RECON -> SURFACE
-    await driver.step()  # SURFACE -> HYPOTHESIZE
-
-    episodes: list[dict] = []
-    for ep in range(max_episodes):
+    while ep < max_episodes:
         driver.card_offset = ep % 20
         if loop.state in {ResearchState.SURFACE, ResearchState.PIVOT}:
             await driver.step()  # -> HYPOTHESIZE
@@ -143,7 +178,9 @@ async def run_longhaul_episodes(
             # Crash evidence or budget exhausted: close the loop.
             await driver.step()  # EVIDENCE_PACKAGE -> DONE
             break
-    else:
+        ep += 1
+
+    if ep >= max_episodes:
         driver.loop.journal_entry(
             active_hypothesis=None,
             last_finding=f"all {max_episodes} episodes executed, no crash evidence",
@@ -171,6 +208,9 @@ async def run_longhaul_episodes(
         "llm_error": driver._last_llm_error or "",
         "evidence_package": crash_evidence,
         "checkpoint_dir": str(checkpoint_dir),
+        "run_id": loop.run_id,
+        "parent_run_id": loop.parent_run_id,
+        "resumed_from": resumed_from,
         "honest_note": (
             "long-haul run; findings are graded only after verify_holdout "
             "vs sealed GT. zero findings = no claim."
@@ -199,6 +239,49 @@ def _package_evidence(work_dir: Path) -> dict:
     }
 
 
+def _new_run_id() -> str:
+    """Short run identity for lineage (task-scoped, no PII)."""
+    import uuid
+
+    return f"run-{uuid.uuid4().hex[:12]}"
+
+
+def _validate_resume_identity(
+    checkpoint_dir: Path,
+    target_key: str,
+    *,
+    expected_task_id: str | None = None,
+) -> None:
+    """Fail loudly (never silently continue) when the checkpoint does not
+    match the requested target/task."""
+    try:
+        cp = load_checkpoint(checkpoint_dir)
+    except CheckpointError as exc:
+        raise SystemExit(
+            f"cannot resume: {exc}; start a fresh run or fix --workdir"
+        ) from exc
+    expected = expected_task_id or f"longhaul-{target_key}"
+    if cp.task_id != expected:
+        raise SystemExit(
+            f"resume identity mismatch: checkpoint task_id={cp.task_id!r} "
+            f"!= requested {expected!r}; refusing to silently continue"
+        )
+
+
+def _rebuild_loop_from_checkpoint(cp, fresh_task_id: str) -> ResearchLoop:
+    """Reconstruct the loop with restored budget/spend/hypotheses."""
+    from vulnagent.research.checkpoint import resume_loop
+
+    loop = resume_loop(checkpoint_dir_for(cp))
+    loop.task_id = fresh_task_id
+    return loop
+
+
+def checkpoint_dir_for(_cp) -> Path:
+    """Helper kept explicit: resume path is validated by the caller."""
+    raise NotImplementedError("use load_checkpoint directly; see _validate_resume_identity")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
@@ -206,6 +289,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--episode-seconds", type=int, default=300)
     parser.add_argument("--max-episodes", type=int, default=16)
     parser.add_argument("--workdir", default="artifacts/holdout/work")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="resume from the last checkpoint in the target's "
+        "longhaul-checkpoints dir (identity-validated, never silent)",
+    )
     args = parser.parse_args(argv)
 
     targets = holdout.load_holdout_targets()
@@ -219,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
         episode_seconds=args.episode_seconds,
         max_episodes=args.max_episodes,
         work_root=REPO_ROOT / args.workdir,
+        resume=args.resume,
     ))
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
     return 0

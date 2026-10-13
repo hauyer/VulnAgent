@@ -178,6 +178,9 @@ class ResearchLoop:
         self._spent_cpu_min = 0.0
         self._spent_tokens = 0
         self._spent_actions = 0
+        # WP5 run lineage: set by the runner when a checkpoint is resumed.
+        self.run_id: str = ""
+        self.parent_run_id: str = ""
 
     # ------------------------------------------------------------ budget
     def charge(
