@@ -24,11 +24,12 @@ L0–L4 口径（复现已知 ≠ 0day；harness 自崩 = 误报；novelty 未�
 
 ## 2. 项目的真实缺点（按对发现力的影响排序，均有代码/运行证据）
 
-### D1. 发现回路的"智能"一度是断的（高，本轮已修一半）
+### D1. 发现回路的"智能"一度是断的（高，本轮已修复并端到端验证）
 - round-2 中 cjson/yajl 的**每一集** LLM 都报 `deepseek returned empty content`，整轮退回确定性假设库——LLM 在这两个目标的发现主回路里实际缺席。
-- 根因：`openai_compatible.py` 只读 `message.content`，而 deepseek-reasoner 常把输出放在 `message.reasoning_content`、content 为空（输出预算被推理链耗尽）。
-- 已修（阶段6，commit `74852ae`）：content 为空时回退 `reasoning_content`/`reasoning`；真实 API 冒烟由"空 content 报错"变为返回 229 字有效 notes（249 tokens）。
-- 仍未验证：修复后**端到端**再跑一轮 longhaul 是否把假设真正引导到新覆盖/新崩溃（本轮先修根因，重跑列为 M1 验收）。
+- 实查是三个串联缺陷：①适配器只读 `message.content`（reasoner 输出在 `reasoning_content`）；②T1/T2 共用同一 adapter，T1 的 reasoner 模型覆盖把 T2 也改写成 reasoner；③T2 标准模型 `deepseek-v4-flash` 是推理模型，结构化 JSON 时推理耗尽预算（探针 16000 reasoning tokens、finish_reason=length、content 空）。
+- 已修：`74852ae`（content 空回退 reasoning_content）+ `b51d2f7`（T1/T2 独立实例、T2 关推理）。
+- 端到端验证（`12_stage6_llm_loop_verified.md`）：cjson 单 episode 由 `h-fallback` 变为真实接地的 `h-lead-1` CWE-125（run_id `run-a05f3c2f4c5b`、`llm_error=''`），0 崩溃/0 自崩。
+- 仍待 M1：多目标 n≥10 长程复测，验证"假设是否引导到新覆盖/新崩溃"。
 
 ### D2. 结构化输入被"盲变异"打废，覆盖率撞顶（高，本轮已实测）
 - libFuzzer 边覆盖真实但早早撞顶：cjson 卡在 ~5900–6100 ft（6097→5967 无增长），miniz 饱和 ~2600，pugixml ~6400–6690。
@@ -107,7 +108,7 @@ L0–L4 口径（复现已知 ≠ 0day；harness 自崩 = 误报；novelty 未�
 
 ### P1 — 下一里程碑 M1（目标：让 LLM 假设真正驱动覆盖，~1–2 周）
 
-- **P1-1 端到端重跑验证 P0-1**：修好的 reasoner 上重跑 5 目标 longhaul，对比"真实 LLM 假设集占比、每集 ft、假设是否指向新覆盖"；验收：cjson/yajl 不再全 fallback，至少 1 目标出现假设引导的覆盖增量（Â₁₂ 显著）。
+- **P1-1 端到端重跑验证 LLM 回主回路（阶段6 已达成单目标进板，commit `b51d2f7`，证据 `_research/12_stage6_llm_loop_verified.md`）**：除 P0-1 空 content 外，还定位并修复两个串联缺陷——T1/T2 共用同一 adapter 导致 T2 被改写成 reasoner；T2 标准模型 `deepseek-v4-flash` 是推理模型，结构化 JSON 时推理耗尽预算（探针 16000 reasoning tokens、finish_reason=length、content 空），改为 T2 关推理（`thinking=disabled`）。验收：cjson 单 episode 由 `h-fallback`（empty content）变为**真实接地的 `h-lead-1` CWE-125**（run_id `run-a05f3c2f4c5b`、`llm_error=''`、0 崩溃/0 自崩）。**未完成的部分**：多目标 n≥10 长程、"假设是否引导到新覆盖/新崩溃"仍属 M1 后续。
 - **P1-2 合法 grammar 种子生产**：接入 grammarinator（JSON/XML/YAML ANTLR grammar）批量生成合法 seed 入库；miniz 走 post_process deflate（先变异未压缩层再压缩）。验收：cjson/pugixml 边覆盖在同预算下较 P0 显著提升（p<0.05）。
 - **P1-3 字典与成熟 corpus 合并**：并入 JSONTestSuite、W3C XML conformance、yaml-test-suite、各库 test/ 语料（仅输入语料，不碰答案）。
 - **P1-4 补齐 holdout 判定数据**：为 4 目标准备独立 fixed 树（或官方修复 commit 检出）并封存 GT，使 novel 可机器判定。验收：任一真实内存破坏崩溃能被 verify_holdout 判 known/unknown/novel 三态。
@@ -141,6 +142,7 @@ L0–L4 口径（复现已知 ≠ 0day；harness 自崩 = 误报；novelty 未�
 | P0-1 reasoner reasoning_content 回退 | `74852ae` | 3 单测 + 真实 API 冒烟 229 字 notes |
 | P0-2 YAML 种子库 + 配置修正 + 语料扩充 | `8e4a3cd` | 5×60s 配对重复：libyaml ft 中位数 30002→37270（+24.2%）、吞吐 36103→58235（+61.3%）、Â₁₂=1.0、单侧 p=0.0061、0 崩溃/0 自崩；详见 `_research/10_stage6_seed_statistics.md` |
 | P0-3 fuzz_stats 显著性工具 | `21c9610` | `tests/experiments/test_fuzz_stats.py` 7 单测全绿（Â₁₂ 严格占优/同分布、MWU 分离组/同组、manifest 提取） |
+| P1-1 LLM 回主回路（T1/T2 分层 + T2 关推理） | `b51d2f7` | cjson 单 episode 由 `h-fallback`→真实接地 `h-lead-1` CWE-125（run_id `run-a05f3c2f4c5b`、llm_error 空、0 崩溃）；详见 `_research/12_stage6_llm_loop_verified.md` |
 
 P0-2 验收口径补充：改进臂与基线臂 ft 分布**完全不重叠**（基线最大 30514 < 改进最小 37033）；n=5 < FuzzBench 推荐的 10，工具已如实标 `low_power_warning`，M1 补 n≥10。该实验仅证明"合法种子显著抬升边覆盖/吞吐"，**0 崩溃，不等于发现漏洞**。
 
