@@ -42,7 +42,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     for (const char* q : queries) {
       try {
         pugi::xpath_query query(q);
-        pugi::xpath_node_set set = query.select_nodes(doc);
+        pugi::xpath_node_set set = query.evaluate_node_set(doc);
         (void)set.empty();
         (void)query.evaluate_boolean(doc);
       } catch (const pugi::xpath_exception&) {

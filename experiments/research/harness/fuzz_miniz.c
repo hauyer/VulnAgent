@@ -15,6 +15,20 @@
 #include <string.h>
 
 #define OUT_CAP (1u << 20)
+#define MAX_ENTRY (1u << 22)  /* 4 MiB bound: no unbounded malloc */
+
+/* Bounded write sink for the block/stateful decompressor path. */
+static size_t sink_bytes(void* pOpaque, mz_uint64 file_ofs,
+                         const void* pBuf, size_t n) {
+  size_t* total = (size_t*)pOpaque;
+  (void)file_ofs;
+  (void)pBuf;
+  if (*total + n > MAX_ENTRY) {
+    return 0;  /* stop extraction: out of budget */
+  }
+  *total += n;
+  return n;
+}
 
 static int run_zip(const uint8_t* data, size_t size) {
   mz_zip_archive zip;
@@ -28,26 +42,17 @@ static int run_zip(const uint8_t* data, size_t size) {
     if (!mz_zip_reader_file_stat(&zip, i, &st)) {
       break;
     }
-    // Whole-entry extraction exercises the linear decompressor.
-    void* buf = mz_zip_reader_extract_to_heap(&zip, i, NULL, 0);
-    free(buf);
-    // Streaming entry read exercises the block/stateful decompressor and
-    // the archive read cursor (encrypted/odd-flag entries included).
-    if (mz_zip_reader_entry_open(&zip, i)) {
-      unsigned char chunk[4096];
-      mz_uint total = 0;
-      while (total < (1u << 22)) {
-        mz_uint got = mz_zip_reader_entry_read(&zip, chunk, sizeof(chunk));
-        if (got == 0) {
-          break;
-        }
-        total += got;
-        if (total > (1u << 22)) {
-          break;
-        }
-      }
-      mz_zip_reader_entry_close(&zip);
+    // Linear decompressor: bounded whole-entry extraction.
+    if (st.m_uncomp_size <= MAX_ENTRY) {
+      size_t heap_sz = 0;
+      void* buf = mz_zip_reader_extract_to_heap(&zip, i, &heap_sz, 0);
+      free(buf);
     }
+    // Block/stateful decompressor via the callback read path (miniz 3.0.2
+    // has no streaming entry_open/read; extract_to_callback is the stateful
+    // read face), bounded by the sink.
+    size_t drained = 0;
+    mz_zip_reader_extract_to_callback(&zip, i, sink_bytes, &drained, 0);
   }
   mz_zip_reader_end(&zip);
   return 0;
