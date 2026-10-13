@@ -10,8 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from vulnagent.research.guided_seeds import (
+    build_dictionary,
     extract_boundaries,
     generate_seeds,
+    write_dictionary,
     write_seeds,
 )
 
@@ -74,3 +76,51 @@ class TestGuidedSeeds:
         )
         assert out.is_dir()
         assert list(out.glob("*.seed"))
+
+    def test_cwe404_adds_resource_exhaustion_seeds(self) -> None:
+        """The CWE id must actually steer seed generation (not be ignored)."""
+        base = {n for n, _ in generate_seeds(
+            cwe_id="CWE-122", kind="json", falsification_criteria=_FALS)}
+        leak = {n for n, _ in generate_seeds(
+            cwe_id="CWE-404", kind="json", falsification_criteria=_FALS)}
+        extra = leak - base
+        assert any("cwe_" in n for n in extra)
+        # deep nesting / many keys must be present for a cleanup/leak class
+        seeds = dict(generate_seeds(
+            cwe_id="CWE-404", kind="json", falsification_criteria=_FALS))
+        assert any(b"[[" in d or b"{" in d for d in seeds.values())
+
+    def test_uaf_adds_alias_seeds(self) -> None:
+        names = {n for n, _ in generate_seeds(
+            cwe_id="CWE-416", kind="json", falsification_criteria=_FALS)}
+        assert any("cwe_" in n for n in names)
+
+    def test_cwe_seeds_still_answer_free(self) -> None:
+        forbidden = {"cve-", "0day", "exploit", "cjson", "miniz",
+                     "tinfl", "pugixml", "parse_string", "parse_number"}
+        for cwe in ("CWE-404", "CWE-416", "CWE-787", "CWE-476"):
+            for kind in ("json", "xml", "zip"):
+                for _name, data in generate_seeds(
+                    cwe_id=cwe, kind=kind, falsification_criteria=_FALS
+                ):
+                    low = data.decode("utf-8", "replace").lower()
+                    for token in forbidden:
+                        assert token not in low, (cwe, kind, _name, token)
+
+    def test_dictionary_has_format_tokens(self) -> None:
+        for kind in ("json", "yaml", "xml", "zip"):
+            d = build_dictionary(kind, None)
+            assert d, kind
+        # JSON dictionary must carry the structural delimiters.
+        toks = set(build_dictionary("json", None).values())
+        assert "{" in toks and "}" in toks and ":" in toks
+
+    def test_write_dictionary_file(self, tmp_path: Path) -> None:
+        path = write_dictionary(
+            work_dir=tmp_path, kind="yaml", cwe_id="CWE-404",
+            label="tokens")
+        assert path.is_file()
+        text = path.read_text(encoding="utf-8")
+        assert '---' in text
+        # libFuzzer dict entries look like name="value"
+        assert '="' in text

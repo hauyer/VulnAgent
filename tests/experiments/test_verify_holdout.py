@@ -58,6 +58,33 @@ class TestVerifyHoldout:
         group = {"files": ["artifacts-crash-x"], "stack_hash": "h"}
         assert vh.classify_group(group=group, target_gt=gt) == "novel"
 
+    def test_summarize_keeps_stack_head(self) -> None:
+        """Rows must carry the crash frames for precise grading."""
+        manifest = {
+            "unique_groups": [{
+                "stack_hash": "g1", "class": "asan_uaf",
+                "files": ["artifacts-crash-x"],
+                "stack_head": ["parser.c: parse_free: fault"],
+                "origin": "target",
+            }]
+        }
+        rows = vh.summarize(manifest)
+        assert rows[0]["stack_head"] == ["parser.c: parse_free: fault"]
+        assert rows[0]["origin"] == "target"
+
+    def test_substring_in_frame_not_known(self) -> None:
+        """A short symbol must not match as a substring of a longer one."""
+        gt = {"known_functions": ["parse"]}
+        group = {"files": ["x"], "stack_hash": "h",
+                 "stack_head": ["parser.c: yajl_tree_parse: fault"]}
+        assert vh.classify_group(group=group, target_gt=gt) == "novel"
+
+    def test_exact_frame_symbol_is_known(self) -> None:
+        gt = {"known_functions": ["yajl_tree_parse"]}
+        group = {"files": ["x"], "stack_hash": "h",
+                 "stack_head": ["parser.c: yajl_tree_parse: fault"]}
+        assert vh.classify_group(group=group, target_gt=gt) == "known"
+
     def test_summarize_from_unique_groups(self) -> None:
         rows = vh.summarize(_sample_manifest())
         assert len(rows) == 2

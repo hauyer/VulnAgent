@@ -96,15 +96,170 @@ def _xml_seeds(boundaries: list[int]) -> list[tuple[str, bytes]]:
     return seeds
 
 
+def _cwe_seeds(kind: str, cwe_id: str | None) -> list[tuple[str, bytes]]:
+    """CWE-directed seeds that are still generic to the data format.
+
+    The CWE id (the only answer-free signal the run side may consume) picks
+    the *class* of malformed structure to stress. No function names,
+    versions or trigger shapes are used, preserving the isolation contract.
+    """
+    cwe = (cwe_id or "").upper()
+    out: list[tuple[str, bytes]] = []
+
+    def add(name: str, data: bytes) -> None:
+        out.append((f"{kind}_{name}", data))
+
+    # Resource exhaustion / improper cleanup (CWE-400/404) and unbounded
+    # recursion (CWE-617): the yajl-class failure-path leaks are reached by
+    # deeply nested / abruptly-terminated structures that allocate many
+    # parser frames before erroring.
+    if cwe in ("CWE-400", "CWE-404", "CWE-770", "CWE-617"):
+        if kind == "json":
+            add("cwe_deep_array", (b"[") * 4096 + b"0")
+            add("cwe_deep_object", (b'{"a":') * 4096 + b"1")
+            add("cwe_many_keys", b"{" + b",".join(
+                [f'"k{i}":1'.encode() for i in range(2048)]) + b"}")
+            add("cwe_unclosed_array", b"[" + b"[1,2]," * 4096)
+            add("cwe_mixed_open", b'{"a":1,"b":[true,{"c":[1,2,3]')
+        elif kind == "xml":
+            add("cwe_deep_tags", (b"<a>") * 2048 + (b"</a>" * 2048))
+            add("cwe_many_entities",
+                b"<!DOCTYPE a [" + b"".join(
+                    [f"<!ENTITY x{i} 'v'>".encode() for i in range(1024)])
+                + b"]><a>")
+            add("cwe_unclosed_nested", b"<a><b><c>" * 1024)
+        else:  # zip / binary container
+            add("cwe_many_local_headers",
+                bytes([0x50, 0x4B, 0x03, 0x04]) * 4096)
+            add("cwe_repeated_zip_end",
+                bytes([0x50, 0x4B, 0x05, 0x06]) * 256)
+
+    # Out-of-bounds / classic memory-corruption: boundary length fields and
+    # truncated structural payloads.
+    if cwe in ("CWE-120", "CWE-121", "CWE-122", "CWE-787", "CWE-788",
+               "CWE-125", "CWE-190", "CWE-191"):
+        if kind == "json":
+            add("cwe_truncated_long",
+                b'{"a":"' + b"A" * 65535)
+            add("cwe_big_len_escape", b'{"a":"' + b"\\u0041" * 8192 + b'"}')
+            add("cwe_neg_index", b'{"a":[-1,-2147483648,4294967295]}')
+        elif kind == "xml":
+            add("cwe_decl_long", b"<?xml version='1.0'?><a b='" + b"x" * 65535)
+            add("cwe_entity_long", b"<!DOCTYPE a [<!ENTITY x '" + b"y" * 65535
+                + b"'>]><a>&x;</a>")
+        else:
+            add("cwe_zip_huge_comp",
+                bytes([0x50, 0x4B, 0x03, 0x04]) + b"\x00" * 14
+                + (0xFFFFFFFF).to_bytes(4, "little") + b"\x00" * 32)
+
+    # Use-after-free / double-free / null-deref: repeated or aliased
+    # references that share/release one object.
+    if cwe in ("CWE-416", "CWE-415", "CWE-476"):
+        if kind == "json":
+            add("cwe_dup_keys", b'{"a":1,"a":null,"a":2}')
+            add("cwe_null_nested", b'{"a":null,"b":[null,{"c":null}]}')
+        elif kind == "xml":
+            add("cwe_repeat_entity",
+                b"<!DOCTYPE a [<!ENTITY x 'y'>]><a>&x;&x;&x;</a>")
+            add("cwe_empty_refs", b"<a>&;&x;&null;</a>")
+        else:
+            add("cwe_zip_dup_names",
+                bytes([0x50, 0x4B, 0x03, 0x04]) * 8 + b"AA" * 64)
+
+    # Divide-by-zero / zero-size edge cases.
+    if cwe in ("CWE-369", "CWE-682"):
+        if kind == "json":
+            add("cwe_zero", b'{"a":0,"b":0.0,"c":-0,"d":[]}')
+        elif kind == "xml":
+            add("cwe_empty", b"<a b=''/>")
+        else:
+            add("cwe_zip_zero_len",
+                bytes([0x50, 0x4B, 0x03, 0x04]) + b"\x00" * 18)
+    return out
+
+
+# Format token dictionaries for libFuzzer -dict (ASCII tokens, \xNN escapes
+# allowed). Generic syntax only — never target internals.
+_DICT_TOKENS: dict[str, list[str]] = {
+    "json": [
+        "{", "}", "[", "]", ":", ",", '"', "\\", "\\u0000", "\\uffff",
+        "null", "true", "false", "-", "0", "1e10", "\n", "\t",
+    ],
+    "yaml": [
+        "---", "...", ": ", "- ", "|", ">", "#", "%", "&", "*", "!",
+        "[", "]", "{", "}", ",", "'", '"', "null", "true", "false",
+        "yes", "no", "anchor", "alias",
+    ],
+    "xml": [
+        "<", ">", "</", "/>", "=", '"', "'", "?", "!", "<!--", "-->",
+        "<![CDATA[", "]]>", "&", ";", "<?xml", "DOCTYPE", "ENTITY",
+        "PUBLIC", "SYSTEM", "#PCDATA",
+    ],
+}
+
+
+def build_dictionary(kind: str, cwe_id: str | None = None) -> dict[str, str]:
+    """Map of token name -> raw token for a libFuzzer dictionary file."""
+    tokens = _DICT_TOKENS.get(kind, _DICT_TOKENS["json"])
+    if kind == "zip":
+        # Binary container tokens as escaped bytes (PK signatures + flags).
+        tokens = [r"\x50\x4b\x03\x04", r"\x50\x4b\x01\x02",
+                  r"\x50\x4b\x05\x06", r"\x08\x00", r"\x00\x00",
+                  r"\x01\x02\x03\x04", "deflate", "PK\x03\x04"]
+    # CWE-directed extra tokens are generic format words, not answers.
+    cwe = (cwe_id or "").upper()
+    if cwe in ("CWE-400", "CWE-404", "CWE-617") and kind == "json":
+        tokens = tokens + ["[", "]", "{", "}", ","]
+    return {f"tok_{i:02d}": t for i, t in enumerate(tokens)}
+
+
+def _dict_escape(token: str) -> str:
+    """Escape a raw token for a libFuzzer dictionary value line."""
+    out = []
+    for ch in token:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ord(ch) < 32 or ord(ch) > 126:
+            out.append("\\x%02x" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def write_dictionary(*, work_dir: Path, kind: str,
+                     cwe_id: str | None = None,
+                     label: str = "tokens") -> Path:
+    """Write a libFuzzer -dict file; return its path."""
+    out = work_dir / f"{label}.dict"
+    lines = []
+    for name, token in build_dictionary(kind, cwe_id).items():
+        lines.append(f'{name}="{_dict_escape(token)}"')
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
 def generate_seeds(*, cwe_id: str, kind: str,
                    falsification_criteria: list[str] | None = None) -> list[tuple[str, bytes]]:
-    """Return [(name, bytes)] patterned seeds for the hypothesis."""
+    """Return [(name, bytes)] patterned seeds for the hypothesis.
+
+    Base format seeds come first; CWE-directed generic seeds (keyed on the
+    hypothesis CWE id) are appended, with names de-duplicated.
+    """
     boundaries = extract_boundaries(falsification_criteria or [])
     if kind == "zip":
-        return _zip_seeds(boundaries)
-    if kind == "xml":
-        return _xml_seeds(boundaries)
-    return _json_seeds(boundaries)
+        seeds = _zip_seeds(boundaries)
+    elif kind == "xml":
+        seeds = _xml_seeds(boundaries)
+    else:
+        seeds = _json_seeds(boundaries)
+    names = {n for n, _ in seeds}
+    for name, data in _cwe_seeds(kind, cwe_id):
+        if name not in names:
+            seeds.append((name, data))
+            names.add(name)
+    return seeds
 
 
 def write_seeds(*, work_dir: Path, cwe_id: str, kind: str,

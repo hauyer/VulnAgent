@@ -59,6 +59,66 @@ class TestCrashClassification:
     def test_unknown(self) -> None:
         assert run_side.classify_crash("nothing here") == "unknown"
 
+    def test_leak_is_class_separately(self) -> None:
+        """CWE-404/resource-exhaustion leaks must never read as corruption."""
+        assert run_side.classify_crash(
+            "ERROR: LeakSanitizer: detected memory leaks"
+        ) == "leak"
+
+    def test_uaf_distinguished(self) -> None:
+        assert run_side.classify_crash(
+            "AddressSanitizer: heap-use-after-free on address 0x1") == "asan_uaf"
+
+    def test_stack_overflow_distinguished(self) -> None:
+        assert run_side.classify_crash(
+            "AddressSanitizer: stack-buffer-overflow") == "asan_stack_overflow"
+
+    def test_double_free_distinguished(self) -> None:
+        assert run_side.classify_crash(
+            "AddressSanitizer: attempting double-free") == "double_free"
+
+
+class TestCrashOrigin:
+    def test_target_frame_origin(self) -> None:
+        log = (
+            "AddressSanitizer: heap-buffer-overflow\n"
+            "    #0 0x10 in do_parse parser.c:42:5\n"
+            "    #1 0x20 in fuzz_target fuzz_demo.c:10:3\n"
+        )
+        origin = run_side.crash_origin(
+            log, harness_files={"fuzz_demo.c"}, target_files={"parser.c"}
+        )
+        assert origin == "target"
+
+    def test_harness_frame_origin(self) -> None:
+        log = (
+            "AddressSanitizer: heap-buffer-overflow\n"
+            "    #0 0x10 in LLVMFuzzerTestOneInput fuzz_demo.c:12:3\n"
+            "    #1 0x20 in parser parser.c:99\n"
+        )
+        origin = run_side.crash_origin(
+            log, harness_files={"fuzz_demo.c"}, target_files={"parser.c"}
+        )
+        assert origin == "harness"
+
+    def test_unknown_origin_when_no_symbols(self) -> None:
+        origin = run_side.crash_origin(
+            "AddressSanitizer: crash\n#0 0x1 in ???\n",
+            harness_files={"fuzz_demo.c"}, target_files={"parser.c"},
+        )
+        assert origin == "unknown"
+
+    def test_leak_allocation_in_target_is_target(self) -> None:
+        log = (
+            "LeakSanitizer: detected memory leaks\n"
+            "    #0 0x10 in malloc\n"
+            "    #1 0x20 in make_ctx parser.c:339:7\n"
+        )
+        origin = run_side.crash_origin(
+            log, harness_files={"fuzz_demo.c"}, target_files={"parser.c"}
+        )
+        assert origin == "target"
+
 
 class TestStackExtraction:
     def test_assert_frame_first(self) -> None:

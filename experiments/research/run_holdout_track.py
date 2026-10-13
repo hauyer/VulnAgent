@@ -42,6 +42,11 @@ DEFAULT_TARGETS = REPO_ROOT / "configs" / "research" / "holdout_targets.yaml"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_cve_repro as base  # noqa: E402
 
+# The answer-free format token dictionary / seed generator lives in the
+# package; add src to the path so this script also works inside the
+# research-base container (where it is invoked as a plain file).
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
 _ADDR = re.compile(r"0x[0-9a-fA-F]+")
 _OFFSET = re.compile(r"\+0x[0-9a-fA-F]+")
 
@@ -66,6 +71,7 @@ class CrashRecord:
     file: str
     stack_head: list[str] = field(default_factory=list)
     classified: str = "unknown"
+    origin: str = "unknown"  # harness | target | unknown
     size: int = 0
     stack_hash: str = ""
 
@@ -83,8 +89,20 @@ def stack_hash(stack_head: list[str]) -> str:
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 
 
-def collect_crashes(work_dir: Path, *, binary: Path) -> list[CrashRecord]:
-    """Re-run each artifact on the fuzz binary and record stack + hash."""
+def collect_crashes(
+    work_dir: Path,
+    *,
+    binary: Path,
+    harness_files: set[str] | None = None,
+    target_files: set[str] | None = None,
+) -> list[CrashRecord]:
+    """Re-run each artifact on the fuzz binary and record stack + hash.
+
+    Each crash is classified twice: a sanitizer/fault class (``classified``)
+    and an *origin* (harness vs target). Harness self-crashes (the harness
+    itself is buggy — a false crash) are kept as records but reported
+    separately so they never inflate the target's unique-crash count.
+    """
     records: list[CrashRecord] = []
     for path in sorted(work_dir.glob("artifacts-*")):
         if not path.is_file():
@@ -93,7 +111,8 @@ def collect_crashes(work_dir: Path, *, binary: Path) -> list[CrashRecord]:
         if name.startswith("timeout-"):
             records.append(
                 CrashRecord(
-                    file=name, classified="timeout", size=path.stat().st_size,
+                    file=name, classified="timeout", origin="unknown",
+                    size=path.stat().st_size,
                     stack_hash=stack_hash(["<timeout>"]),
                 )
             )
@@ -105,18 +124,34 @@ def collect_crashes(work_dir: Path, *, binary: Path) -> list[CrashRecord]:
         log = result.stderr + result.stdout
         stack = base.extract_stack_frames(log)
         cls = base.classify_crash(log)
+        origin = base.crash_origin(
+            log, harness_files=harness_files, target_files=target_files
+        )
         records.append(
             CrashRecord(
                 file=name, stack_head=stack or ["(no stack captured)"],
-                classified=cls, size=path.stat().st_size,
+                classified=cls, origin=origin, size=path.stat().st_size,
                 stack_hash=stack_hash(stack or ["(no stack)"]),
             )
         )
     return records
 
 
+def _dict_kind(target_key: str) -> str:
+    """Derive the input format (for token dictionary) from target key."""
+    key = target_key.casefold()
+    if "yaml" in key:
+        return "yaml"
+    if "pugixml" in key or "xml" in key:
+        return "xml"
+    if "miniz" in key or "zip" in key:
+        return "zip"
+    return "json"
+
+
 def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
-              extra_seeds: list[Path] | None = None) -> dict:
+              extra_seeds: list[Path] | None = None,
+              extra_dict: Path | None = None) -> dict:
     work_dir.mkdir(parents=True, exist_ok=True)
     src_dir = REPO_ROOT / "artifacts" / "cve_repro" / "src" / target_key
     if not src_dir.is_dir():
@@ -127,6 +162,12 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
     seed_dir = REPO_ROOT / cfg["seed_dir"]
     if not harness.is_file():
         raise HoldoutError(f"harness missing: {harness}")
+
+    # Origin-classification inputs (answer-free): harness basename vs the
+    # target's own linked source basenames, so harness self-crashes can be
+    # separated from target faults.
+    harness_files = {Path(cfg["harness"]).name}
+    target_files = {Path(s).name for s in cfg.get("link_sources", [])}
 
     binary = base.compile_build(
         src_dir=src_dir, work_dir=work_dir, target_cfg=cfg, harness=harness,
@@ -144,20 +185,44 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
                 continue
             shutil.copy2(seed, corpus / f"guided-{seed.name}")
             extra_used.append(seed.name)
-    fuzz_stats = base.run_fuzz(
-        binary=binary, corpus=corpus, work_dir=work_dir, seconds=seconds
-    )
-    crashes = collect_crashes(work_dir, binary=binary)
 
+    # A generic format token dictionary (answer-free) improves structured
+    # input coverage. Prefer a host-supplied dict; otherwise build one.
+    dict_path = extra_dict
+    if dict_path is None:
+        from vulnagent.research.guided_seeds import write_dictionary
+
+        dict_path = write_dictionary(
+            work_dir=work_dir, kind=_dict_kind(target_key),
+            cwe_id=None, label="holdout_tokens",
+        )
+
+    fuzz_stats = base.run_fuzz(
+        binary=binary, corpus=corpus, work_dir=work_dir, seconds=seconds,
+        max_len=cfg.get("fuzz_max_len", 2048), dict_path=dict_path,
+    )
+    crashes = collect_crashes(
+        work_dir, binary=binary,
+        harness_files=harness_files, target_files=target_files,
+    )
+
+    # Group by normalized stack, but keep harness self-crashes (false
+    # crashes) out of the target's unique-crash count.
     groups: dict[str, list[CrashRecord]] = {}
+    harness_self = 0
     for c in crashes:
+        if c.origin == "harness" and c.classified != "timeout":
+            harness_self += 1
+            continue
         groups.setdefault(c.stack_hash, []).append(c)
     unique = []
     for h, members in sorted(groups.items()):
         head = next(c.stack_head[:3] for c in members)
+        origins = sorted({c.origin for c in members})
         unique.append({
             "stack_hash": h,
             "class": members[0].classified,
+            "origin": origins[0] if len(origins) == 1 else "mixed",
             "count": len(members),
             "files": [c.file for c in members],
             # First 3 normalized frames of the first crash: factual tool
@@ -174,13 +239,16 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
         "budget_seconds": seconds,
         "fuzz": fuzz_stats,
         "crash_artifacts": len(crashes),
+        "harness_self_crashes": harness_self,
         "unique_crashes": len(unique),
         "unique_groups": unique,
         "guided_seeds": extra_used,
+        "dictionary": str(Path(dict_path).name) if dict_path else None,
         "honest_note": (
-            "no-answer run: N unique crash stacks found; whether any is a "
-            "known or novel defect is determined ONLY after unfreezing "
-            "(verify_holdout.py), never here"
+            "no-answer run: N unique target crash stacks found; harness "
+            "self-crashes are reported separately and excluded; whether any "
+            "target crash is a known or novel defect is determined ONLY "
+            "after unfreezing (verify_holdout.py), never here"
         ),
     }
     manifest_path = work_dir / "manifest.json"

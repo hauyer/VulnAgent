@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,8 +53,24 @@ def read_manifest(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _frame_mentions(frame: str, fn: str) -> bool:
+    """True if a known function appears as a symbol token in a frame.
+
+    Identifier-only word boundaries (so C++ ``::`` and a trailing ``:`` are
+    allowed) prevent substring false positives — e.g. ``parse`` must not
+    match ``yajl_tree_parse``.
+    """
+    pattern = r"(?<![A-Za-z0-9_])" + re.escape(fn) + r"(?![A-Za-z0-9_])"
+    return re.search(pattern, frame) is not None
+
+
 def classify_group(*, group: dict, target_gt: dict | None) -> str:
-    """known / novel / unknown for one unique crash group."""
+    """known / novel / unknown for one unique crash group.
+
+    Match against the *crash-head frames* (the actual faulting location)
+    rather than the whole JSON blob, which would otherwise match a known
+    function name that only appears in a filename or an unrelated field.
+    """
     if not target_gt:
         return "unknown"
     known_functions = [
@@ -61,21 +78,31 @@ def classify_group(*, group: dict, target_gt: dict | None) -> str:
     ]
     if not known_functions:
         return "unknown"
-    haystack = json.dumps(group, ensure_ascii=False).casefold()
+    frames = [str(f).casefold() for f in (group.get("stack_head") or [])]
+    haystack = "\n".join(frames)
+    if not haystack:
+        haystack = json.dumps(group, ensure_ascii=False).casefold()
     for fn in known_functions:
-        if fn in haystack:
+        if _frame_mentions(haystack, fn):
             return "known"
     return "novel"
 
 
 def summarize(manifest: dict) -> list[dict]:
-    """Flatten unique groups (manifest['unique_groups']) into gradeable rows."""
+    """Flatten unique groups (manifest['unique_groups']) into gradeable rows.
+
+    Keeps ``stack_head`` so the answer-holder can match the actual faulting
+    frame precisely; dropping it previously forced a whole-blob substring
+    match that systematically over-graded novel crashes.
+    """
     rows = []
     for group in manifest.get("unique_groups", []):
         rows.append({
             "stack_hash": group.get("stack_hash", "?"),
             "files": group.get("files", []),
             "classes": [group.get("class", "?")],
+            "stack_head": group.get("stack_head", []),
+            "origin": group.get("origin", "unknown"),
         })
     return rows
 

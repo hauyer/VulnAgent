@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -108,6 +109,26 @@ def _run(cmd: list[str], *, cwd: Path, timeout_s: int = 600) -> subprocess.Compl
 
 
 def classify_crash(stderr: str) -> str:
+    """Classify a crash log into a sanitizer/fault class.
+
+    Order matters: LeakSanitizer and ASan are checked before generic
+    markers, and specific ASan fault names are distinguished so resource
+    exhaustion (CWE-404 leak, DoS-only) is never miscounted as memory
+    corruption.
+    """
+    low = stderr
+    # LeakSanitizer (LSan) runs as part of ASan and reports memory leaks on
+    # exit — a resource-exhaustion/DoS defect, not memory corruption.
+    if "LeakSanitizer" in stderr or "detected memory leaks" in stderr:
+        return "leak"
+    if "heap-use-after-free" in stderr:
+        return "asan_uaf"
+    if "stack-buffer-overflow" in stderr:
+        return "asan_stack_overflow"
+    if "double-free" in stderr or "double free" in stderr:
+        return "double_free"
+    if "null-deref" in stderr or "SEGV on unknown address" in stderr:
+        return "segv"
     if "runtime error:" in stderr or "UndefinedBehaviorSanitizer" in stderr:
         return "ubsan"
     if "AddressSanitizer" in stderr and "overflow" in stderr:
@@ -118,6 +139,46 @@ def classify_crash(stderr: str) -> str:
         return "segv"
     if "timeout" in stderr.casefold():
         return "timeout"
+    return "unknown"
+
+
+# A source file reference inside a sanitizer stack frame, e.g.
+# "parser.c:339" or "/repo/.../src/parse.c:120:42".
+_SRC_FILE_RE = re.compile(r"([\w./-]+\.(?:c|cc|cpp|cxx|h|hpp)):\d+")
+
+
+def crash_origin(
+    log: str,
+    *,
+    harness_files: set[str] | None = None,
+    target_files: set[str] | None = None,
+) -> str:
+    """Decide whether a fault lands in the harness, the target, or unknown.
+
+    Uses the *first* source-file reference in the crash stack (the top /
+    faulting frame) — sanitizer frames built with ``-g`` carry file:line.
+    The harness basename(s) and target source basename(s) are compared
+    case-insensitively. A leak whose allocation frame is inside the target
+    still counts as a target fault. This is the honest way to keep
+    harness-self-crashes (a.k.a. false crashes) out of the target's
+    unique-crash count.
+    """
+    harness_files = {Path(p).name.casefold() for p in (harness_files or set())}
+    target_files = {Path(p).name.casefold() for p in (target_files or set())}
+    refs = _SRC_FILE_RE.findall(log)
+    for ref in refs:
+        name = Path(ref).name.casefold()
+        if harness_files and name in harness_files:
+            return "harness"
+        if target_files and name in target_files:
+            return "target"
+    # Fall back to function-symbol hints if the frames lack file:line.
+    if target_files:
+        stem_hints = {Path(t).stem.casefold() for t in target_files}
+        for hint in stem_hints:
+            stem = hint.split("-")[0]
+            if len(stem) >= 4 and stem in log.casefold():
+                return "target"
     return "unknown"
 
 
@@ -175,32 +236,52 @@ def collect_seeds(seed_dir: Path, work_dir: Path, *, max_len: int) -> Path:
     return corpus
 
 
-def run_fuzz(*, binary: Path, corpus: Path, work_dir: Path, seconds: int) -> dict:
+def run_fuzz(*, binary: Path, corpus: Path, work_dir: Path, seconds: int,
+             max_len: int = 2048, dict_path: Path | None = None) -> dict:
+    """Run one libFuzzer campaign and parse coverage/runs/features.
+
+    ``max_len`` comes from the registry (previously a hard-coded 2048, which
+    silently capped parsers that need larger inputs). ``dict_path`` wires an
+    optional libFuzzer token dictionary (``-dict=``) for structured inputs.
+    Feature coverage (ft) is parsed from the progress/final-stats lines so
+    the runner can detect edge saturation across episodes.
+    """
     out_dir = work_dir / "fuzz-out"
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         str(binary),
         "-max_total_time=" + str(seconds),
-        f"-max_len=2048",
+        f"-max_len={int(max_len)}",
         "-handle_abrt=1",
         "-print_final_stats=1",
         "-artifact_prefix=" + str(work_dir / "artifacts-"),
-        str(out_dir),
-        str(corpus),
     ]
+    if dict_path is not None and Path(dict_path).is_file():
+        cmd.append("-dict=" + str(dict_path))
+    cmd += [str(out_dir), str(corpus)]
     result = _run(cmd, cwd=work_dir, timeout_s=seconds + 90)
     combined = result.stdout + "\n" + result.stderr
     (work_dir / "fuzz.log").write_text(combined, encoding="utf-8")
     stats: dict[str, int] = {"exit_code": result.returncode}
-    import re
-
+    max_ft = 0
     for line in combined.splitlines():
-        match = re.match(r"#(runs|cov|corp):\s*(\d+)", line.strip())
+        stripped = line.strip()
+        match = re.match(r"#(runs|cov|corp):\s*(\d+)", stripped)
         if match:
             stats[match.group(1)] = int(match.group(2))
-        runs = re.match(r"stat::number_of_executed_units:\s*(\d+)", line.strip())
+        # Feature/edge count appears on progress lines, e.g.
+        # "#123 NEW    cov: 862 ft: 6076 corp: ...".
+        ft = re.search(r"\bft:\s*(\d+)", stripped)
+        if ft:
+            max_ft = max(max_ft, int(ft.group(1)))
+        runs = re.match(r"stat::number_of_executed_units:\s*(\d+)", stripped)
         if runs and "runs" not in stats:
             stats["runs"] = int(runs.group(1))
+        feat = re.match(r"stat::feature_set_size:\s*(\d+)", stripped)
+        if feat:
+            max_ft = max(max_ft, int(feat.group(1)))
+    if max_ft:
+        stats["ft"] = max_ft
     return stats
 
 
