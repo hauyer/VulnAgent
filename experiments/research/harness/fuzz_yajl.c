@@ -1,4 +1,4 @@
-/* yajl-2.1.0 fuzz harness: yajl_tree_parse entry (CVE-2017-16539 class).
+/* yajl-2.1.0 fuzz harness: yajl_tree_parse entry (string-handling class).
  *
  * yajl_tree_parse takes a NUL-terminated C string (it internally uses
  * strlen), so the harness copies the fuzzer input into a NUL-terminated
