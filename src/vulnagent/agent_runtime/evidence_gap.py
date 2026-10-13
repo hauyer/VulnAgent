@@ -40,8 +40,11 @@ _META_LOCATION_FILE = "location_file"
 _META_LOCATION_LINE = "location_line"
 _META_SINK = "sink"
 _META_GUARD = "guard"
+_META_GUARD_REACH = "guard_reachability"   # WP2: guard dominance over danger
 _META_TAINT_SOURCE = "source_kinds"
 _META_ENTRY = "entry_point"
+_META_LIFECYCLE = "lifecycle_chain"        # WP2: alloc/free/access evidence ids
+_META_HARNESS_ENTRY = "harness_entry"      # WP2: harness entry point evidence
 _META_FIXED_COMPARED = "fixed_version_compared"
 _META_FUZZ_CANDIDATE = "fuzz_candidate"
 _META_ENGINE = "engine"
@@ -54,6 +57,10 @@ class EvidenceGapKind(str, Enum):
     NO_CONCRETE_LOCATION = "no_concrete_location"
     MISSING_CALL_PATH = "missing_call_path"
     UNKNOWN_GUARD = "unknown_guard"
+    GUARD_AMBIGUOUS = "guard_ambiguous"            # WP2: guard seen, dominance unknown
+    LIFECYCLE_UNRESOLVED = "lifecycle_unresolved"  # WP2: free/access without visible create chain
+    REACHABILITY_WEAK = "reachability_weak"        # WP2: no call path entry->danger
+    HARNESS_ENTRY_UNKNOWN = "harness_entry_unknown"  # WP2: no harness entry for dynamic check
     MISSING_RUNTIME = "missing_runtime"
     MISSING_FIXED_CONTRAST = "missing_fixed_contrast"
     ENGINE_DISAGREEMENT = "engine_disagreement"
@@ -66,6 +73,9 @@ class PlannedAction(str, Enum):
 
     PARSE_OR_INDEX = "parse_or_index"
     GUARD_RECHECK = "guard_recheck"
+    LIFECYCLE_TRACE = "lifecycle_trace"        # WP2: build alloc/free/access chain
+    SOURCE_QUERY = "source_query"              # WP2: targeted source read (guard dominance / reachability)
+    HARNESS_SELFCHECK = "harness_selfcheck"    # WP2: probe harness entry for the danger
     INDEPENDENT_REVIEW = "independent_review"
     BOUNDED_FUZZ = "bounded_fuzz"
     VERIFICATION = "verification"
@@ -120,6 +130,27 @@ _ACTION_BINDINGS: dict[PlannedAction, ActionBinding] = {
         permission_required="static_read",
         expected_evidence="guard/sanitizer presence and reachability",
         failure_fallback=PlannedAction.STOP_UNCERTAIN,
+    ),
+    PlannedAction.LIFECYCLE_TRACE: ActionBinding(
+        action=PlannedAction.LIFECYCLE_TRACE,
+        budget_seconds=180,
+        permission_required="static_read",
+        expected_evidence="alloc/free/access lifecycle chain per object",
+        failure_fallback=PlannedAction.SOURCE_QUERY,
+    ),
+    PlannedAction.SOURCE_QUERY: ActionBinding(
+        action=PlannedAction.SOURCE_QUERY,
+        budget_seconds=120,
+        permission_required="static_read",
+        expected_evidence="guard dominance / entry-to-danger call path",
+        failure_fallback=PlannedAction.GUARD_RECHECK,
+    ),
+    PlannedAction.HARNESS_SELFCHECK: ActionBinding(
+        action=PlannedAction.HARNESS_SELFCHECK,
+        budget_seconds=180,
+        permission_required="dynamic_run",
+        expected_evidence="harness entry reaching the danger under controlled input",
+        failure_fallback=PlannedAction.SOURCE_QUERY,
     ),
     PlannedAction.INDEPENDENT_REVIEW: ActionBinding(
         action=PlannedAction.INDEPENDENT_REVIEW,
@@ -191,7 +222,20 @@ class EvidenceGapPlanner:
             reverse=True,
         )
         target_candidate = ranked[0]
+        return self._plan_for(task, context, target_candidate)
 
+    def _plan_for(
+        self,
+        task: Task,
+        context: AnalysisContext,
+        target_candidate: VulnerabilityCandidate,
+    ) -> PlanDecision:
+        """Shared per-candidate branch logic (plan() and recompute()).
+
+        Deterministic and pure: reads context, returns a decision.  The
+        EvidenceGap -> PlannedAction -> Evidence -> Gap recompute loop calls
+        this for the candidate the new evidence belongs to.
+        """
         if not self._has_location(target_candidate):
             return PlanDecision(
                 action=PlannedAction.PARSE_OR_INDEX,
@@ -202,6 +246,18 @@ class EvidenceGapPlanner:
                 ),
                 candidate_id=target_candidate.vulnerability_id,
                 binding=_ACTION_BINDINGS[PlannedAction.PARSE_OR_INDEX],
+            )
+
+        if self._lifecycle_unresolved(target_candidate):
+            return PlanDecision(
+                action=PlannedAction.LIFECYCLE_TRACE,
+                gap_kind=EvidenceGapKind.LIFECYCLE_UNRESOLVED,
+                rationale=(
+                    f"candidate {target_candidate.vulnerability_id} has an "
+                    "open alloc/free/access lifecycle tail"
+                ),
+                candidate_id=target_candidate.vulnerability_id,
+                binding=_ACTION_BINDINGS[PlannedAction.LIFECYCLE_TRACE],
             )
 
         if self._missing_call_path(target_candidate, context):
@@ -226,6 +282,46 @@ class EvidenceGapPlanner:
                 ),
                 candidate_id=target_candidate.vulnerability_id,
                 binding=_ACTION_BINDINGS[PlannedAction.GUARD_RECHECK],
+            )
+
+        # WP2: reachability / harness-entry gaps. These run after the static
+        # basics (location, call path, guard presence) so a dynamic probe is
+        # never ordered without a harness entry, and a lifecycle suspicion is
+        # not fuzzed before the alloc/free/access chain is visible.
+        if self._guard_ambiguous(target_candidate):
+            return PlanDecision(
+                action=PlannedAction.SOURCE_QUERY,
+                gap_kind=EvidenceGapKind.GUARD_AMBIGUOUS,
+                rationale=(
+                    f"candidate {target_candidate.vulnerability_id} has a "
+                    "guard but its dominance over the danger is unproven"
+                ),
+                candidate_id=target_candidate.vulnerability_id,
+                binding=_ACTION_BINDINGS[PlannedAction.SOURCE_QUERY],
+            )
+
+        if self._reachability_weak(target_candidate, context):
+            return PlanDecision(
+                action=PlannedAction.SOURCE_QUERY,
+                gap_kind=EvidenceGapKind.REACHABILITY_WEAK,
+                rationale=(
+                    f"candidate {target_candidate.vulnerability_id} lacks a "
+                    "verified entry->danger call path"
+                ),
+                candidate_id=target_candidate.vulnerability_id,
+                binding=_ACTION_BINDINGS[PlannedAction.SOURCE_QUERY],
+            )
+
+        if self._harness_entry_unknown(task, target_candidate):
+            return PlanDecision(
+                action=PlannedAction.HARNESS_SELFCHECK,
+                gap_kind=EvidenceGapKind.HARNESS_ENTRY_UNKNOWN,
+                rationale=(
+                    f"candidate {target_candidate.vulnerability_id} needs a "
+                    "dynamic probe but no harness entry is established"
+                ),
+                candidate_id=target_candidate.vulnerability_id,
+                binding=_ACTION_BINDINGS[PlannedAction.HARNESS_SELFCHECK],
             )
 
         if self._engines_disagree(context):
@@ -308,7 +404,11 @@ class EvidenceGapPlanner:
             if item.evidence_id in (candidate.evidence_ids or [])
         )
         sink = (candidate.metadata or {}).get(_META_SINK)
-        return bool(sink) and not has_path
+        entry = (candidate.metadata or {}).get(_META_ENTRY)
+        # WP2: with an entry point known, the weaker "no verified path from
+        # entry to danger" case is REACHABILITY_WEAK; MISSING_CALL_PATH is
+        # reserved for "sink without any entry/path context at all".
+        return bool(sink) and not entry and not has_path
 
     @staticmethod
     def _guard_unknown(
@@ -326,6 +426,94 @@ class EvidenceGapPlanner:
         )
         return not guard_evidence
 
+    # ------------------------------------------------------------------
+    # WP2 lifecycle / reachability / harness-entry predicates
+    # ------------------------------------------------------------------
+    def _harness_entry_unknown(
+        self,
+        task: Task,
+        candidate: VulnerabilityCandidate,
+    ) -> bool:
+        dynamic_allowed = bool(
+            (task.target.metadata or {}).get("dynamic_allowed")
+            or (task.target.metadata or {}).get("fuzz_authorized")
+        )
+        if not dynamic_allowed:
+            return False
+        entry = (candidate.metadata or {}).get(_META_HARNESS_ENTRY)
+        # explicit "needed"/"pending"/False triggers the gap; absence means
+        # "not evaluated" and keeps the legacy entry_point-based fuzz flow.
+        if entry is None or entry is True:
+            return False
+        if isinstance(entry, str):
+            return entry in {"needed", "pending", "unknown", "missing"}
+        return True
+
+    @staticmethod
+    def _lifecycle_unresolved(candidate: VulnerabilityCandidate) -> bool:
+        """Open lifecycle tail: free/access without a resolvable create chain
+        (or a chain the extractor marked unknown)."""
+        chain = (candidate.metadata or {}).get(_META_LIFECYCLE)
+        if chain is None:
+            return False
+        if isinstance(chain, str):
+            return chain in {"open", "unknown", "missing"}
+        if isinstance(chain, dict):
+            return chain.get("status") in {"open", "unknown", "missing"}
+        return False
+
+    @staticmethod
+    def _guard_ambiguous(candidate: VulnerabilityCandidate) -> bool:
+        guard = (candidate.metadata or {}).get(_META_GUARD)
+        if not guard:
+            return False
+        reach = (candidate.metadata or {}).get(_META_GUARD_REACH)
+        # explicit "unknown" only — absence means "not evaluated" and keeps
+        # the legacy guard-recheck flow untouched.
+        return reach == "unknown"
+
+    @staticmethod
+    def _reachability_weak(
+        candidate: VulnerabilityCandidate,
+        context: AnalysisContext,
+    ) -> bool:
+        has_path = any(
+            item.evidence_type in {EvidenceType.CALL_PATH, EvidenceType.DATA_FLOW}
+            for item in context.evidence
+            if item.evidence_id in (candidate.evidence_ids or [])
+        )
+        entry = (candidate.metadata or {}).get(_META_ENTRY)
+        sink = (candidate.metadata or {}).get(_META_SINK)
+        if not sink:
+            return False
+        # entry known but no verified path from it to the danger
+        return bool(entry) and not has_path
+
+    # ------------------------------------------------------------------
+    # WP2: EvidenceGap -> PlannedAction -> Evidence -> Gap recompute loop.
+    # The planner is deterministic and pure; a single step is one plan()
+    # call.  ``recompute`` is the loop contract for tests and the driver:
+    # after an action produced new evidence, recompute decides the next gap.
+    # ------------------------------------------------------------------
+    def recompute(
+        self,
+        candidate: VulnerabilityCandidate,
+        context: AnalysisContext,
+    ) -> PlanDecision:
+        """Re-run planning for one candidate after new evidence arrived.
+
+        Equivalent to a single plan() pass restricted to this candidate;
+        it is what the driver calls after each PlannedAction completes, so
+        the loop is EvidenceGap -> action -> evidence -> recompute -> ... .
+        """
+        if not self._admitted(context.task):
+            return PlanDecision(
+                action=PlannedAction.STOP_BLOCKED,
+                gap_kind=EvidenceGapKind.TARGET_BLOCKED,
+                rationale="target is not admitted; analysis is blocked",
+                metadata={"admitted": False},
+            )
+        return self._plan_for(context.task, context, candidate)
     @staticmethod
     def _engines_disagree(context: AnalysisContext) -> bool:
         providers = {
@@ -348,6 +536,21 @@ class EvidenceGapPlanner:
         if not dynamic_allowed:
             return False
         if candidate.metadata.get(_META_FUZZ_CANDIDATE) is False:
+            return False
+        # WP2 recompute loop: once runtime evidence exists (crash / trace /
+        # sanitizer output), bounded fuzz is done — don't re-order it.
+        runtime_present = any(
+            item.evidence_type
+            in {
+                EvidenceType.RUNTIME_TRACE,
+                EvidenceType.CRASH_LOG,
+                EvidenceType.SANITIZER_OUTPUT,
+                EvidenceType.STACK_TRACE,
+            }
+            for item in context.evidence
+            if item.evidence_id in (candidate.evidence_ids or [])
+        )
+        if runtime_present:
             return False
         entry = candidate.metadata.get(_META_ENTRY) or metadata.get("input_surface")
         return bool(entry)

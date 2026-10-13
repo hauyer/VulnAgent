@@ -33,6 +33,11 @@ from vulnagent.analyzers.source.audit.context_slice import (
     ContextSliceProvider,
     read_lines_range,
 )
+from vulnagent.analyzers.source.lifecycle.lifecycle_facts import (
+    LifecycleFact,
+    extract_facts_from_dicts,
+    lifecycle_chains,
+)
 from vulnagent.analyzers.source.parser.source_project_parser import (
     SourceProjectParser,
 )
@@ -94,6 +99,7 @@ class ProgramMap:
     token_budget: int = 0
     truncated_paths: tuple[str, ...] = ()  # seen but not fully analyzed
     unresolved_paths: tuple[str, ...] = ()  # recognized language, parse failed
+    lifecycle_facts: tuple[LifecycleFact, ...] = ()  # WP2 memory lifecycle
 
     # ------------------------------------------------------------------
     # exact lookup (no name guessing)
@@ -113,6 +119,53 @@ class ProgramMap:
 
     def callees(self, qualified_name: str) -> tuple[str, ...]:
         return self.call_graph.get(qualified_name, ())
+
+    # ------------------------------------------------------------------
+    # WP2: lifecycle chain lookup (create/free/access per object variable)
+    # ------------------------------------------------------------------
+    def lifecycle_for(self, target: str) -> tuple[LifecycleFact, ...]:
+        """Per-object lifecycle chain; empty tuple when not resolvable."""
+        return tuple(
+            fact for fact in self.lifecycle_facts if fact.target == target
+        )
+
+    def lifecycle_summary(self, max_items: int = 12) -> str:
+        """Bounded digest of resolvable chains (ALLOC+FREE+ACCESS in one
+        function) and open tails (FREE/ACCESS without a visible ALLOC).
+
+        Stays honest: unresolved ownership is reported as ``unknown``, never
+        invented (WP2 completion standard).
+        """
+        chains = lifecycle_chains(list(self.lifecycle_facts))
+        resolvable: list[str] = []
+        open_tails: list[str] = []
+        for target, items in chains.items():
+            kinds = {item.kind.value for item in items}
+            if {"alloc", "free", "access"} <= kinds:
+                resolvable.append(
+                    f"{target}: "
+                    + " -> ".join(
+                        f"{item.kind.value}@{item.line}" for item in items
+                    )
+                )
+            else:
+                open_tails.append(
+                    f"{target}: "
+                    + ", ".join(
+                        f"{item.kind.value}@{item.line}" for item in items
+                    )
+                )
+        parts: list[str] = []
+        if resolvable:
+            parts.append("resolvable_chains: " + "; ".join(resolvable))
+        if open_tails:
+            parts.append(
+                "open_tails(unknown): " + "; ".join(open_tails[:5])
+                + (" ..." if len(open_tails) > 5 else "")
+            )
+        if not parts:
+            return "lifecycle: no memory lifecycle facts extracted"
+        return "\n".join(parts)[: max_items * 80]
 
     # ------------------------------------------------------------------
     # bounded digest for prompts
@@ -280,6 +333,16 @@ class ProgramModelProvider:
             skipped_oversized=int(result.metadata.get("skipped_oversized_files", 0)),
             scanned=True,
         )
+        lifecycle: list[LifecycleFact] = []
+        for rel, meta in native_files.items():
+            for fn in meta.get("functions", []):
+                lifecycle.extend(
+                    extract_facts_from_dicts(
+                        fn.get("facts", []),
+                        rel,
+                        str(fn.get("qualified_name", "")),
+                    )
+                )
         return ProgramMap(
             snapshot=snapshot,
             symbols=tuple(symbols),
@@ -291,6 +354,7 @@ class ProgramModelProvider:
             token_budget=self._token_budget,
             truncated_paths=tuple(sorted(set(truncated))),
             unresolved_paths=tuple(sorted(set(unresolved))),
+            lifecycle_facts=tuple(lifecycle),
         )
 
     # ------------------------------------------------------------------
