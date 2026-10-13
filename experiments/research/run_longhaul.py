@@ -49,6 +49,7 @@ _FORMAT_BY_TARGET = {
     "cjson-1.7.18": "json",
     "miniz-3.0.2": "zip",
     "pugixml-1.14": "xml",
+    "yajl-2.1.0": "json",
 }
 
 
