@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<root xmlns="urn:default" xmlns:a="urn:a" xmlns:b="urn:b">
+  <a:child a:x="1" b:y="2">text</a:child>
+  <b:other a:z="3"/>
+</root>

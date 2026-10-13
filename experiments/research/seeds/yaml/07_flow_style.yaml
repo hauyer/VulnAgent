@@ -1,0 +1,6 @@
+flow_map: {a: 1, b: 2, c: {nested: true}}
+flow_seq: [1, 2, 3, [4, 5], {k: v}]
+mixed: {list: [x, y, z], count: 3}
+empty_map: {}
+empty_seq: []
+quoted_keys: {"a b": 1, "c:d": 2}

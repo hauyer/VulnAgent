@@ -122,6 +122,6 @@ libyaml-0.2.5:
     - src/scanner.c
     - src/writer.c
   harness: experiments/research/harness/fuzz_yaml.c
-  seed_dir: experiments/research/seeds/json
+  seed_dir: experiments/research/seeds/yaml
   fuzz_max_len: 65536
   fuzz_budget_seconds: 180

@@ -1,0 +1,22 @@
+str_tag: !!str 12345
+int_tag: !!int "678"
+float_tag: !!float "3.14159"
+bool_tag: !!bool "yes"
+null_tag: !!null
+seq_tag: !!seq
+  - a
+  - b
+map_tag: !!map
+  x: 1
+  y: 2
+set_tag: !!set
+  ? alpha
+  ? beta
+merge_key:
+  base: &base {a: 1}
+  child:
+    <<: *base
+    b: 2
+timestamp: !!timestamp 2026-10-13T08:00:00Z
+binary: !!binary |
+  SGVsbG8gV29ybGQ=

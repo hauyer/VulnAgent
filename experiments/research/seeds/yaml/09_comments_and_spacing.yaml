@@ -1,0 +1,13 @@
+# Leading comment
+key1: value1   # trailing comment
+# another comment
+key2: "value # with hash inside quotes"
+key3: 'it''s escaped'
+nested:
+  indented_key: 4
+key4:
+  - item1
+  # comment between items
+  - item2
+empty_value:
+tab_free: spaced

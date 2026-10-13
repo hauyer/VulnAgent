@@ -1,0 +1,13 @@
+defaults: &defaults
+  timeout: 30
+  retries: 3
+  headers:
+    accept: application/json
+production:
+  <<: *defaults
+  retries: 5
+  endpoint: https://api.example.com
+shared_list: &list
+  - alpha
+  - beta
+copy: *list
