@@ -58,6 +58,9 @@ _JSON_BLOCK: re.Pattern[str] | None = None  # replaced by _extract_json scan
 # A real CVE reference is a numbered id; the bare word "CVE" may appear in
 # rationale as a prohibition restatement and is not itself an answer leak.
 _CVE_ID = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
+# A file:line locator the Lead emits for source/sink, e.g.
+# "src/parse.c:120" or "parse.c:42 read()".
+_LOCATOR_RE = re.compile(r"^\s*(?P<file>.+?):(?P<line>\d+)(?:\s|$)")
 
 
 class DriverError(RuntimeError):
@@ -444,6 +447,106 @@ class ResearchDriver:
             "不得在证据不足时写 crash_evidence。"
         )
 
+    # ------------------------------------------- WP1 symbol grounding gate
+    def _parse_locator(self, locator: str) -> tuple[str, int] | None:
+        match = _LOCATOR_RE.match(locator.strip())
+        if not match:
+            return None
+        return match.group("file").strip(), int(match.group("line"))
+
+    def _locator_resolves(self, locator: str) -> bool:
+        """True if a file:line locator lands on a mapped symbol (±3 lines)."""
+        pm = self.program_map
+        if pm is None or not pm.snapshot.scanned:
+            return False
+        parsed = self._parse_locator(locator)
+        if parsed is None:
+            return False
+        file_part, line = parsed
+        norm = file_part.replace("\\", "/").strip().casefold()
+        base = Path(file_part).name.casefold()
+        for ref in pm.symbols:
+            same_file = (
+                ref.file.casefold().endswith(norm)
+                or Path(ref.file).name.casefold() == base
+            )
+            if not same_file:
+                continue
+            if ref.line_start - 3 <= line <= ref.line_end + 3:
+                return True
+        return False
+
+    def grounding(self, parsed: ParsedHypothesis) -> tuple[bool, str]:
+        """Deterministic anti-invention gate.
+
+        When a real program map is present, at least one of source/sink must
+        land on a mapped symbol; otherwise the model invented locations and
+        the hypothesis is rejected to the deterministic fallback. When the
+        map is unavailable (None / not scanned) the gate is skipped so the
+        honest mock/no-source fallback path still works.
+        """
+        pm = self.program_map
+        if pm is None or not pm.snapshot.scanned:
+            return True, "program_map unavailable; symbol grounding skipped"
+        src_ok = self._locator_resolves(parsed.source)
+        sink_ok = self._locator_resolves(parsed.sink)
+        if src_ok or sink_ok:
+            return (
+                True,
+                f"grounded: source={'yes' if src_ok else 'no'} "
+                f"sink={'yes' if sink_ok else 'no'}",
+            )
+        return (
+            False,
+            "neither source nor sink resolves to a mapped symbol "
+            "(locations possibly invented)",
+        )
+
+    # ------------------------------------------------------- WP1 Critic
+    def critic_prompt(self, parsed: ParsedHypothesis,
+                      grounding_note: str) -> str:
+        """T1 admissibility screen, run AFTER the hypothesis is structured.
+
+        Advisory only: the deterministic gates (sanitization, grounding,
+        falsifiability) decide admissibility; the Critic supplies short
+        model_reasoning_summary-grade notes recorded on the board.
+        """
+        criteria = "; ".join(parsed.falsification_criteria[:3])
+        return (
+            "你是漏洞研究 Critic。候选假设入板前做可采纳性核查，仅依据结构化"
+            "候选与接地说明，输出 1-3 行中文短评：(1) 是否可执行可证伪；"
+            "(2) source/sink 是否真实接地；(3) 是否有明显编造。"
+            "不得确认漏洞，不得写 0day/exploit/公开编号。\n"
+            f"候选：title={parsed.title} cwe_id={parsed.cwe_id or '?'}\n"
+            f"source={parsed.source} sink={parsed.sink}\n"
+            f"接地：{grounding_note}\n"
+            f"可证伪准则：{criteria}\n"
+        )
+
+    async def critic_review(
+        self, parsed: ParsedHypothesis, grounding_note: str
+    ) -> list[str]:
+        """Run the T1 critic screen; always non-blocking.
+
+        Any provider error / empty output / mock tier is recorded as a
+        'skipped' note and never blocks admission (the deterministic gates
+        remain authoritative).
+        """
+        try:
+            reasoner = self._reasoner()
+            text = await self._ask_text(
+                reasoner,
+                self.critic_prompt(parsed, grounding_note),
+                max_tokens=2048,
+                system_prompt="你是漏洞研究 Critic，直接输出 1-3 行短评，不要只思考。",
+            )
+            notes = [ln.strip(" -*\t") for ln in text.splitlines() if ln.strip()]
+            notes = [ln for ln in notes if ln][:3]
+            notes.append(grounding_note)
+            return notes
+        except Exception as exc:  # noqa: BLE001 - critic is advisory
+            return [f"critic skipped ({type(exc).__name__}); {grounding_note}"]
+
     # ------------------------------------------------- fallback strategy
     def fallback_hypothesis(self) -> HypothesisRecord:
         """Deterministic fallback: first pattern card + generic parse path."""
@@ -507,6 +610,14 @@ class ResearchDriver:
             )
             if not parsed.sanitized() or not parsed.title or not parsed.falsification_criteria:
                 raise DriverError("Lead output failed sanitization/admissibility")
+            # Deterministic anti-invention gate against the program map.
+            grounded, grounding_note = self.grounding(parsed)
+            if not grounded:
+                raise DriverError(
+                    "Lead hypothesis failed symbol grounding: " + grounding_note
+                )
+            # Advisory T1 critic screen before admitting to the board.
+            critic_notes = await self.critic_review(parsed, grounding_note)
             plan = ExperimentPlan(
                 kind=ExperimentKind.harness_fuzz,
                 tools=["libfuzzer"],
@@ -530,6 +641,7 @@ class ResearchDriver:
                 experiment_plan=plan,
                 falsification_criteria=parsed.falsification_criteria,
                 budget=Budget(wallclock_s=600, actions=50),
+                critic_notes=critic_notes,
             )
         except Exception as exc:  # noqa: BLE001 - any LLM path failure -> fallback
             self._last_llm_error = f"{type(exc).__name__}: {exc}"[:300]

@@ -15,7 +15,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "experiments" / "research"))
 
-from run_longhaul import run_longhaul_episodes  # noqa: E402
+from run_longhaul import _coverage_stalled, run_longhaul_episodes  # noqa: E402
 
 TARGET_CFG = {
     "version": "9.9.9",
@@ -87,3 +87,18 @@ class TestLonghaul:
         assert manifest["episodes_run"] < 10
         assert manifest["final_state"] == "done"
         assert manifest["unique_crashes"] == 0
+
+
+class TestCoverageStall:
+    def test_growth_is_not_stall(self) -> None:
+        assert _coverage_stalled([100, 101, 102]) is False
+        assert _coverage_stalled([100, 101]) is False
+
+    def test_two_flat_episodes_is_stall(self) -> None:
+        assert _coverage_stalled([100, 101, 101, 101]) is True
+        assert _coverage_stalled([100, 100, 100]) is True
+
+    def test_missing_ft_never_stalls(self) -> None:
+        # No ft signal (mock fuzz / parse failure) must never cut the loop.
+        assert _coverage_stalled([None, None, None, None]) is False
+        assert _coverage_stalled([100, None, None, None]) is False

@@ -42,8 +42,25 @@ from vulnagent.research.checkpoint import (  # noqa: E402
 from vulnagent.research.driver import ResearchDriver  # noqa: E402
 from vulnagent.research.guided_seeds import write_seeds  # noqa: E402
 from vulnagent.research.loop import ResearchLoop, ResearchState  # noqa: E402
+from vulnagent.research.program_model import ProgramModelProvider  # noqa: E402
 import run_full_track as full  # noqa: E402
 import run_holdout_track as holdout  # noqa: E402
+
+
+def _coverage_stalled(ft_series: list[int], window: int = 2) -> bool:
+    """True if feature coverage (ft) has flat-lined for ``window`` episodes.
+
+    Requires real ft values on every episode: a missing ft (e.g. the mock
+    fuzz used in unit tests, or a parse failure) is "no signal" and never
+    counts as a stall, so the loop is never cut on a guess.
+    """
+    if len(ft_series) <= window:
+        return False
+    recent = ft_series[-(window + 1):]
+    if any(v is None for v in recent):
+        return False
+    baseline = max(recent[:-window])
+    return all(v <= baseline for v in recent[-window:])
 
 _FORMAT_BY_TARGET = {
     "cjson-1.7.18": "json",
@@ -94,6 +111,18 @@ async def run_longhaul_episodes(
     )
     run_id = _new_run_id()
     resumed_from: str | None = None
+    # Build the code-aware program map for the driver grounding gate (mirrors
+    # run_full_track). A missing source snapshot yields an honest
+    # scanned=False map, in which case the grounding gate is skipped.
+    src_dir = REPO_ROOT / "artifacts" / "cve_repro" / "src" / target_key
+    provider = ProgramModelProvider(token_budget=8000)
+    program_map = await provider.build(
+        src_dir,
+        project_identity=target_key,
+        commit=str(cfg.get("version", "")),
+        task_id=f"longhaul-{target_key}",
+        target_id=target_key,
+    )
     if resume:
         _validate_resume_identity(
             checkpoint_dir, target_key, expected_task_id=expected_task_id
@@ -105,7 +134,10 @@ async def run_longhaul_episodes(
         resumed_from = str(checkpoint_dir)
         # Re-enter the loop machinery from the restored state; the driver
         # is rebuilt with the same work dir and context.
-        driver = ResearchDriver(loop, work_dir=work_dir, target_context=target_context)
+        driver = ResearchDriver(
+            loop, work_dir=work_dir, target_context=target_context,
+            program_map=program_map, program_provider=provider,
+        )
         # Continue from the state the checkpoint captured (PIVOT/SURFACE/HYPOTHESIZE).
         if loop.state in {ResearchState.RECON, ResearchState.SURFACE}:
             await driver.step()  # -> SURFACE / HYPOTHESIZE
@@ -113,7 +145,10 @@ async def run_longhaul_episodes(
         episodes: list[dict] = []
         ep = loop.round
     else:
-        driver = ResearchDriver(loop, work_dir=work_dir, target_context=target_context)
+        driver = ResearchDriver(
+            loop, work_dir=work_dir, target_context=target_context,
+            program_map=program_map, program_provider=provider,
+        )
         loop.run_id = run_id
         loop.state = ResearchState.RECON
         await driver.step()  # RECON -> SURFACE
@@ -121,6 +156,8 @@ async def run_longhaul_episodes(
         episodes = []
         ep = 0
 
+    ft_series: list[int] = []
+    stall_count = 0
     while ep < max_episodes:
         driver.card_offset = ep % 20
         if loop.state in {ResearchState.SURFACE, ResearchState.PIVOT}:
@@ -130,20 +167,35 @@ async def run_longhaul_episodes(
         ep_llm_error = driver._last_llm_error
         await driver.step()  # PLAN -> BUILD
         await driver.step()  # BUILD -> RUN
-        guided_dir: Path | None = None
+        stalled = _coverage_stalled(ft_series)
+        guided_dirs: list[Path] = []
         if ep > 0:
-            guided_dir = write_seeds(
+            guided_dirs.append(write_seeds(
                 work_dir=work_dir,
                 cwe_id=hypothesis.cwe_id,
                 kind=_FORMAT_BY_TARGET.get(target_key, "json"),
                 falsification_criteria=hypothesis.falsification_criteria,
                 label=f"guided_ep{ep + 1}",
-            )
+            ))
+        # Coverage flat-lined: inject a structurally diverse resource/
+        # nesting seed set (independent of the current hypothesis) to push
+        # the parser into unexplored state-machine states.
+        if stalled:
+            stall_count += 1
+            guided_dirs.append(write_seeds(
+                work_dir=work_dir,
+                cwe_id="CWE-404",
+                kind=_FORMAT_BY_TARGET.get(target_key, "json"),
+                falsification_criteria=["diversify on coverage stall"],
+                label=f"stall_ep{ep + 1}",
+            ))
         report = run_fuzz_fn(
             target_key, episode_seconds,
             ep_workdir=f"artifacts/holdout/work/{target_key}/ep-runs/ep{ep + 1}",
-            extra_seeds=[guided_dir] if guided_dir else None,
+            extra_seeds=guided_dirs or None,
         )
+        ep_ft = (report.get("fuzz") or {}).get("ft")
+        ft_series.append(int(ep_ft) if ep_ft is not None else None)
         driver.last_run_crashes = report["unique_crashes"]
         driver.loop.journal_entry(
             active_hypothesis=hypothesis.hypothesis_id,
@@ -169,6 +221,9 @@ async def run_longhaul_episodes(
             "falsification_criteria": hypothesis.falsification_criteria,
             "status": hypothesis.status,
             "fuzz_runs": report.get("fuzz", {}).get("runs", 0),
+            "fuzz_ft": ep_ft,
+            "coverage_stalled": stalled,
+            "harness_self_crashes": report.get("harness_self_crashes", 0),
             "unique_crashes": report["unique_crashes"],
             "guided_seeds": report.get("guided_seeds", []),
             "llm_error": ep_llm_error,
@@ -205,7 +260,15 @@ async def run_longhaul_episodes(
         "episodes": episodes,
         "episodes_run": len(episodes),
         "final_state": loop.state.value,
+        "coverage_ft_series": ft_series,
+        "coverage_stall_episodes": stall_count,
+        "program_map_scanned": bool(
+            program_map is not None and program_map.snapshot.scanned
+        ),
         "unique_crashes": sum(e["unique_crashes"] for e in episodes),
+        "harness_self_crashes": sum(
+            e.get("harness_self_crashes", 0) for e in episodes
+        ),
         "llm_tokens_spent": driver._tokens_spent,
         "llm_error": driver._last_llm_error or "",
         "evidence_package": crash_evidence,
