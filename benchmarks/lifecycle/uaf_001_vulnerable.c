@@ -1,7 +1,8 @@
-# WP2 本地课程学习靶标：释放后访问（use-after-free）
-#
-# 授权范围：仅用于 VulnAgent 课程设计的本地静态/动态学习实验，
-# 不接入任何外部系统。规则：create -> free -> use 在同一调用链中。
+/*
+ * WP2 本地课程学习靶标：释放后访问（use-after-free）
+ * 授权范围：仅用于 VulnAgent 课程设计的本地静态/动态学习实验，
+ * 不接入任何外部系统。规则：create -> free -> use 在同一调用链中。
+ */
 #include <stdlib.h>
 
 typedef struct {

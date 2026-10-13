@@ -1,8 +1,9 @@
-# WP2 本地课程学习靶标：长度算术导致的越界访问
-#
-# 授权范围：仅用于 VulnAgent 课程设计的本地静态/动态学习实验。
-# 规则：输入驱动长度 len，长度算术 payload = total - len，
-# 守卫仅检查 len > total，未保护 memcpy 源地址 hdr + 4 的读取边界。
+/*
+ * WP2 本地课程学习靶标：长度算术导致的越界访问
+ * 授权范围：仅用于 VulnAgent 课程设计的本地静态/动态学习实验。
+ * 规则：输入驱动长度 len，长度算术 payload = total - len，
+ * 守卫仅检查 len > total，未保护 memcpy 源地址 hdr + 4 的读取边界。
+ */
 #include <stdlib.h>
 #include <string.h>
 
