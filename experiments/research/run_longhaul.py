@@ -40,6 +40,10 @@ from vulnagent.research.checkpoint import (  # noqa: E402
     save_checkpoint,
 )
 from vulnagent.research.driver import ResearchDriver  # noqa: E402
+from vulnagent.research.episode_evidence import (  # noqa: E402
+    build_episode_evidence,
+    gate_episode,
+)
 from vulnagent.research.guided_seeds import write_seeds  # noqa: E402
 from vulnagent.research.loop import ResearchLoop, ResearchState  # noqa: E402
 from vulnagent.research.program_model import ProgramModelProvider  # noqa: E402
@@ -196,13 +200,31 @@ async def run_longhaul_episodes(
         )
         ep_ft = (report.get("fuzz") or {}).get("ft")
         ft_series.append(int(ep_ft) if ep_ft is not None else None)
-        driver.last_run_crashes = report["unique_crashes"]
+
+        # WP4 evidence gate: build observation-grade Evidence from the tool
+        # facts and require it to clear the gate before a crash is treated as
+        # observed_fault. Reports without unique_groups (injected mock fuzz)
+        # use the raw count and record the gate as non-enforceable.
+        ev_items, evidenced = build_episode_evidence(
+            task_id=loop.task_id, target_key=target_key, episode=ep + 1,
+            report=report, hypothesis=hypothesis,
+        )
+        if report.get("unique_groups"):
+            gate_result = gate_episode(hypothesis, ev_items)
+            observed_crashes = evidenced if gate_result.ok else 0
+            gate_note = f"enforced ok={gate_result.ok} {gate_result.note}"
+        else:
+            gate_result = None
+            observed_crashes = report["unique_crashes"]
+            gate_note = "synthetic report (no unique_groups); gate not enforced"
+        driver.last_run_crashes = observed_crashes
         driver.loop.journal_entry(
             active_hypothesis=hypothesis.hypothesis_id,
             last_finding=(
                 f"longhaul ep {ep + 1}/{max_episodes}: "
                 f"{report.get('fuzz', {}).get('runs', 0)} runs, "
-                f"{report['unique_crashes']} unique crashes"
+                f"{report['unique_crashes']} unique crashes, "
+                f"{observed_crashes} evidence-gated; {gate_note}"
             ),
             next_action="observe",
             why="longhaul runner",
@@ -225,6 +247,9 @@ async def run_longhaul_episodes(
             "coverage_stalled": stalled,
             "harness_self_crashes": report.get("harness_self_crashes", 0),
             "unique_crashes": report["unique_crashes"],
+            "observed_crashes": observed_crashes,
+            "evidence_gate": gate_note,
+            "evidence_ids": list(hypothesis.evidence_ids),
             "guided_seeds": report.get("guided_seeds", []),
             "llm_error": ep_llm_error,
         }
