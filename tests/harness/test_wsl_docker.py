@@ -31,7 +31,9 @@ def test_run_argv_contains_hardening_flags() -> None:
 @pytest.mark.asyncio
 async def test_start_returns_container_name() -> None:
     backend = WslDockerBackend()
-    handle = await backend.start("t9", r"D:\tmp\ws", image="research-base:m0")
+    # dry_run keeps the M0 command-layer contract testable without a daemon;
+    # real execution is exercised separately (WP3).
+    handle = await backend.start("t9", r"D:\tmp\ws", image="research-base:m0", dry_run=True)
     assert handle == "va-t9"
     assert backend.last_argv is not None
     assert "va-t9" in backend.last_argv
