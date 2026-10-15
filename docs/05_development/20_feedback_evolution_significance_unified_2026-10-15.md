@@ -13,6 +13,15 @@
 | 旧 seed-loop cjson | cjson-1.7.18 | 3 | 25s×3 ep | — | 5617 | 5408 | — | 0.275（双侧） | 不显著（饱和目标） |
 | pugixml pre-fix | pugixml-1.14 | 3 | 30s×5 ep | 0/6 (0%) | 6486 | 6420 | 0.222 | 0.40（精确双侧） | 不显著，但 llm 组零注入 |
 | **cjson v2_routesAB** | cjson-1.7.18 | 10 | 120s/run | ~80%（3 轮中 1 轮 AST 拒） | **6796** | **6603** | **0.20** | **z=-2.31，单侧 p=0.011** | **LLM 臂显著更差** |
+| pugixml post-fix n=5 | pugixml-1.14 | 5 | 60s×5 ep | **0/7 (0%)** | 6857 | 6801 | 0.36 | 0.548（双侧） | 不显著，llm 组仍零注入 |
+
+## pugixml post-fix n=5（`ad94cb1`）
+
+- no-llm：[6998, 6831, 6862, 6857, 6767]，中位 6857。
+- llm：[6801, 7032, 6762, 6791, 6842]，中位 6801。
+- Mann-Whitney U=9/25，双侧 p=0.548，A12=0.36。
+- **关键诊断**：冒烟测 10/10 脚本通过 AST，但生产里 7 次调用全被拒（unterminated string）。原因：生产 prompt 塞了 547 个 mangled C++ 符号（`_ZNK4pugi13xml_attributentEv` 等）的 feedback 块，上下文太长，7b 又在字符串中途截断。`filter_uncovered_for_llm` 按 demangled 子串匹配，对 mangled 名全部落空，退化为原表。
+- 崩溃 0，注入 0，存活 0。
 
 ## cjson v2_routesAB 原始数据
 
@@ -33,9 +42,13 @@ reachable_uncovered 从 raw_uncovered=65 粗滤到 **3**——粗过滤在 cjson
 
 ## 对 pugixml 的预期与下一步
 
-pugixml 之前 ft~6500 还在涨（未饱和），reachable surface 比 cjson 大（XML parser 状态机更深）。post-fix（few-shot + max_tokens=2048 + reachable filter）的 pugixml n=5 配对实验在 CPU 排队后启动，是判定"LLM feedback 是否在未饱和目标上真有用"的关键。
+pugixml post-fix n=5 仍不显著（p=0.548），但**不是因为目标饱和或 prompt 没修好**——而是生产环境里脚本成功率仍是 0/7。冒烟 10/10 和生产 0/7 的 gap 本身就是结论：**547 个 mangled 符号的 feedback 块把 7b 的输出撑爆了**，few-shot 模板在小上下文里有效，在大上下文里失效。
 
-**如果 pugixml post-fix 仍不显著或更差**：结论就是 7b 本地模型 + 120s 预算下，LLM seed 生成器在本系统里不产生可测量覆盖增益，应把精力转向 (a) 真实 call graph 可达性（替代粗过滤）、(b) 更长预算 / 更未饱和目标（如 wasm3、QuickJS）、(c) 结构感知 mutator 而非 LLM 产种子。
+下一步方向（按用户指示）：
+1. **不要再在 cjson 上加静态 seed**——已饱和，静态 seeds 占预算且与 fuzzer 自生重复。
+2. **LLM 输出从静态种子改成结构变异器**：`mutate(byte) -> byte` 函数（grammar-based custom mutator），让 fuzzer 每轮调用做结构感知变异，而不是写 N 个固定 seed。
+3. **filter 要 demangle 后再匹配**：现在 `_ZNK4pugi...` 这种 mangled 名全部漏过滤，需要先 `c++filt`/`llvm-cov` demangle 再按 Get/Set/Print 过滤。
+4. **feedback 块要截断/摘要**：547 个函数名不能全塞 prompt，取 top-N（按覆盖缺口排序）或聚类后喂摘要。
 
 ## 证据路径
 
