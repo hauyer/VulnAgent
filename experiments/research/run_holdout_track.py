@@ -169,9 +169,28 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
     harness_files = {Path(cfg["harness"]).name}
     target_files = {Path(s).name for s in cfg.get("link_sources", [])}
 
+    # Stage-A3 custom mutator (optional, rollback = omit the field in the
+    # registry). When a target registers a ``mutator:`` source, link it into the
+    # fuzz binary so libFuzzer uses structure-preserving JSON mutations.
+    # A .cpp custom mutator can only be linked into a C++ build (harness .cpp,
+    # clang++ driver). C targets (.c harness, clang driver) cannot one-shot
+    # compile C sources under clang++, so the mutator is skipped there until a
+    # two-stage .o link exists -- this round's LLM seed loop does not depend on
+    # the structure mutator.
+    extra_sources: list[Path] = []
+    mutator_cfg = cfg.get("mutator")
+    if mutator_cfg and harness.suffix == ".cpp":
+        mutator_path = REPO_ROOT / mutator_cfg
+        if not mutator_path.is_file():
+            raise HoldoutError(f"mutator source missing: {mutator_path}")
+        extra_sources.append(mutator_path)
+    elif mutator_cfg:
+        print(f"[holdout] note: skipping .cpp mutator for C harness "
+              f"{harness.name} (mutator needs C++ build)", file=sys.stderr)
+
     binary = base.compile_build(
         src_dir=src_dir, work_dir=work_dir, target_cfg=cfg, harness=harness,
-        out_bin="fuzz_target", fuzz=True,
+        out_bin="fuzz_target", fuzz=True, extra_sources=extra_sources,
     )
     corpus = base.collect_seeds(seed_dir, work_dir, max_len=cfg["fuzz_max_len"])
     # Extra (hypothesis-guided) seeds are merged into the corpus; the
