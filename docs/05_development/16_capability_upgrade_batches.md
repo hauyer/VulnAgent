@@ -11,6 +11,7 @@
 | 2 P0 ExperimentSpec↔入口接线 | 假设执行带入口身份；探索运行另记不冒充；**修了一个真 bug** | `31e08cd` | +3 e2e 测试；修 run_class 漏传 |
 | 3 P0 正式验证端独立重放 | 仅模型摘要不 CONFIRMED；独立重跑+修复对照才 CONFIRMED；**修了一个真 bug** | `d99f9b9` | +2 e2e 测试；env-failed replay 降级 UNCERTAIN |
 | 4 P1 连续决策环 | Observation→Decision→Input→新Observation 三轮，轨迹 JSON 可回读 | `daa554e` | +1 序列化回读测试 |
+| 5a 覆盖缺口反馈演化 | fuzz 后提取 ft 饱和信号+corpus 谱系作缺口代理，喂回 LLM prompt；多代 GenerationRecord 累积存活/失败记忆 | `10bb91c` | +8 mock 单测；prompt 含缺口+进化历史；真实函数级覆盖接口预留但不伪造 |
 | 5b 前沿 grammar/结构变异 | XML PCDATA-only 结构保持变异器（补 JSON） | `4ba0026` | +3 属性测试（200 seed 全 well-formed） |
 | 5c FuzzBench 配对实验 | 多次独立重复 + Mann-Whitney U，真实 p 值 | （脚本已提交） | cjson 基线中位 5617 vs LLM 5408，U=2.0，p=0.275，**不显著** |
 
@@ -33,9 +34,9 @@
 Mann-Whitney U=2.0，双侧 p≈0.275（>0.05）。**结论：在 cjson 已饱和的 ~5500–5900 ft、25s/集短预算下，7b 产的 JSON seed 没有统计显著的覆盖提升。** 环的机械流程是通的（脚本生成→AST 门→容器物化→存活选择，见 `15_llm_seed_script_loop.md`），但要出真实覆盖增益需要：更长预算、按未覆盖边反馈改写生成器（5a）、grammatinator 合法语料，以及 pugixml（Introspector 实测只覆盖 45% 函数）这类**远未饱和**的目标，而不是已经撞顶的 cjson。不凑数。
 
 ## 未做项（如实）
-- **5a 覆盖缺口反馈演化**：把未覆盖边/corpus 缺口喂回 LLM 改写生成器——本轮只把单脚本存活/丢弃接好，多代演化未做。
+- **5a 真实函数级覆盖接入**：当前管线只有 ft/cov 聚合计数，无 llvm-cov/sancov 函数级报告；`extract_uncovered_functions` 已预留 `function_coverage`/`llvm_cov.uncovered` 接口，待 fuzz harness 接上 `-fprofile-instr-generate`/`-fcoverage-mapping` 后自动激活。本批用 ft 饱和信号 + corpus 谱系作代理。
 - **符号执行 / AFLGo 定向**：按要求只做调研与接口预留，未落地。
-- **5c 更大样本**：n=3 是功率极低的演示；要真判显著需 n≥10–20 并选未饱和目标。
+- **5c 更大样本**：n=3 是功率极低的演示；要真判显著需 n≥10–20 并选未饱和目标（如 pugixml Introspector 只覆盖 45% 函数）。
 - **P1-D lifecycle 红灯**：用户 WIP，未动。
 
 ## 复现
