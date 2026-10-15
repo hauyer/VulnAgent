@@ -84,6 +84,7 @@ def test_parent_hash_chain_links_two_episodes(tmp_path: Path) -> None:
         stall_k=1, min_growth_pct=0.02, max_tokens=1024,
         run_id="test-chain", fuzzer=fuzzer,
         materializer=_writing_materializer,
+        mutator_mode="seed",
         artifacts_dir=tmp_path / "artifacts", work_out_dir=tmp_path / "work",
     ))
     r0, r1 = log["rounds"]
@@ -123,6 +124,7 @@ def test_survived_batch_changes_input_hash_and_mode(tmp_path: Path) -> None:
         stall_k=1, min_growth_pct=0.02, max_tokens=1024,
         run_id="test-survive", gen=InputScriptGenerator(llm=fake),
         fuzzer=fuzzer, materializer=_writing_materializer,
+        mutator_mode="seed",
         artifacts_dir=tmp_path / "artifacts", work_out_dir=tmp_path / "work",
     ))
     r0, r1, r2 = log["rounds"]
@@ -156,6 +158,7 @@ def test_uncovered_function_names_reach_llm_prompt(tmp_path: Path) -> None:
         stall_k=1, min_growth_pct=0.02, max_tokens=1024,
         run_id="test-names", gen=InputScriptGenerator(llm=fake),
         fuzzer=fuzzer, materializer=_writing_materializer,
+        mutator_mode="seed",
         artifacts_dir=tmp_path / "artifacts", work_out_dir=tmp_path / "work",
     ))
     # exactly one LLM call (the ep2 stall)
@@ -181,6 +184,7 @@ def test_no_coverage_block_emits_no_fabricated_function_names(tmp_path: Path) ->
         stall_k=1, min_growth_pct=0.02, max_tokens=1024,
         run_id="test-nofn", gen=InputScriptGenerator(llm=fake),
         fuzzer=fuzzer, materializer=_writing_materializer,
+        mutator_mode="seed",
         artifacts_dir=tmp_path / "artifacts", work_out_dir=tmp_path / "work",
     ))
     assert len(fake.prompts) == 1

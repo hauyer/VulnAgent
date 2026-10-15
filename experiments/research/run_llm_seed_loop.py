@@ -63,6 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vulnagent.settings import get_settings  # noqa: E402
 from vulnagent.llm.input_script_generator import (  # noqa: E402
     InputScriptGenerator,
+    host_mutator_check,
     host_syntax_check,
 )
 from vulnagent.llm.ollama_local import OllamaLocalLLM  # noqa: E402
@@ -215,6 +216,71 @@ def run_seed_script_container(script_host: Path, out_host: Path, target_key: str
         return {"error": f"bad JSON: {line[-1][:200]}", "rc": proc.returncode}
 
 
+def run_mutator_container(script_host: Path, corpus_in_dirs: list[Path],
+                          corpus_out: Path, target_key: str) -> dict:
+    """One-off container run of run_mutator_script.py.
+
+    Stages every file from every input corpus directory (default seeds + any
+    survived extra seeds) into a single read-only staging dir, mounts it and
+    the output dir, and runs the LLM-written ``mutate(data: bytes) -> bytes``
+    over each staged seed. Returns the container's JSON report.
+    """
+    work = REPO_ROOT / "artifacts" / "holdout" / "work" / target_key
+    work.mkdir(parents=True, exist_ok=True)
+    stage = work / "mutator_in"
+    stage.mkdir(parents=True, exist_ok=True)
+    # Reset the staging dir so we never feed a previous round's seeds.
+    for p in stage.iterdir():
+        if p.is_file():
+            p.unlink()
+    n_in = 0
+    for d in corpus_in_dirs:
+        if d is None:
+            continue
+        dp = Path(d)
+        if not dp.is_dir():
+            continue
+        for f in sorted(p for p in dp.iterdir() if p.is_file()):
+            (stage / f.name).write_bytes(f.read_bytes())
+            n_in += 1
+
+    mounts = {
+        str(REPO_ROOT / "src"): "/repo/src:ro",
+        str(REPO_ROOT / "experiments" / "research"): "/repo/experiments/research:ro",
+        str(work): f"/repo/artifacts/holdout/work/{target_key}",
+    }
+    violations = validate_mounts(DEFAULT_POLICY, mounts)
+    if violations:
+        raise RuntimeError(f"mount policy: {violations}")
+    script_rel = script_host.relative_to(work).as_posix()
+    stage_rel = stage.relative_to(work).as_posix()
+    out_rel = corpus_out.relative_to(work).as_posix()
+    cmd = ["docker", "run", "--rm", "--network", "none",
+           "--cpus", DEFAULT_POLICY.cpu_limit, "--memory", DEFAULT_POLICY.memory_limit,
+           "--pids-limit", str(DEFAULT_POLICY.pids_limit),
+           "--entrypoint", "python3"]
+    for host_p, c_p in mounts.items():
+        cmd += ["-v", f"{host_p}:{c_p}"]
+    cmd += ["-w", "/repo", CONTAINER_IMAGE,
+            "experiments/research/run_mutator_script.py",
+            f"/repo/artifacts/holdout/work/{target_key}/{script_rel}",
+            f"/repo/artifacts/holdout/work/{target_key}/{stage_rel}",
+            f"/repo/artifacts/holdout/work/{target_key}/{out_rel}"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120,
+                           encoding="utf-8", errors="replace")
+    line = (proc.stdout or "").strip().splitlines()
+    if not line:
+        return {"error": f"no output rc={proc.returncode}",
+                "stderr": (proc.stderr or "")[-500:], "staged_inputs": n_in}
+    try:
+        report = json.loads(line[-1])
+    except json.JSONDecodeError:
+        return {"error": f"bad JSON: {line[-1][:200]}", "rc": proc.returncode,
+                "staged_inputs": n_in}
+    report.setdefault("staged_inputs", n_in)
+    return report
+
+
 async def run_seed_loop(
     *,
     target_key: str,
@@ -229,6 +295,8 @@ async def run_seed_loop(
     gen: InputScriptGenerator | None = None,
     fuzzer=None,
     materializer=None,
+    mutator_materializer=None,
+    mutator_mode: str = "mutate",
     artifacts_dir: Path | None = None,
     work_out_dir: Path | None = None,
 ) -> dict:
@@ -259,6 +327,7 @@ async def run_seed_loop(
 
     fuzz = fuzzer or full._run_container_fuzz
     mat = materializer or run_seed_script_container
+    mut_mat = mutator_materializer or run_mutator_container
     gen = gen or InputScriptGenerator(llm=None)
 
     # Byte-level input provenance: the default seed corpus is constant across
@@ -270,7 +339,8 @@ async def run_seed_loop(
 
     log: dict = {
         "run_id": run_id, "target": target_key, "format": fmt,
-        "mode": mode, "episodes": episodes, "seconds": seconds,
+        "mode": mode, "mutator_mode": mutator_mode,
+        "episodes": episodes, "seconds": seconds,
         "stall_k": stall_k, "min_growth_pct": min_growth_pct,
         "rounds": [], "ft_series": [], "llm_script_calls": 0,
         "llm_script_failures": 0, "seeds_injected": 0, "seeds_survived": 0,
@@ -313,7 +383,7 @@ async def run_seed_loop(
 
         if mode == "llm" and stalled(log["ft_series"], stall_k, min_growth_pct):
             log["llm_script_calls"] += 1
-            print(f"[ep{ep+1}] coverage stalled -> asking T2 for seed script")
+            print(f"[ep{ep+1}] coverage stalled -> asking T2 for {mutator_mode} script")
             api = TARGET_API_HINT.get(target_key, target_key)
             # Feedback injection: gap = ft-saturation proxy PLUS the real
             # llvm-cov uncovered-function list when the manifest carries it
@@ -332,15 +402,20 @@ async def run_seed_loop(
             feedback = evolve.render_feedback(gap)
             round_rec["coverage_gap"] = gap.as_feedback_note()
             round_rec["uncovered_functions"] = list(gap.uncovered_functions)
+            round_rec["llm_mode"] = mutator_mode
             try:
                 code, meta = await gen.generate(
                     hypothesis, api, fmt=fmt,
                     max_tokens=max_tokens,
                     feedback_context=feedback,
+                    mode=mutator_mode,
                 )
             except Exception as exc:  # noqa: BLE001
                 code, meta = "", {"error": f"{type(exc).__name__}: {exc}"}
-            ok, reason = host_syntax_check(code) if code else (False, "empty")
+            if mutator_mode == "mutate":
+                ok, reason = host_mutator_check(code) if code else (False, "empty")
+            else:
+                ok, reason = host_syntax_check(code) if code else (False, "empty")
             round_rec["script"] = {"ok": ok, "reason": reason, "meta": meta}
             if not ok:
                 log["llm_script_failures"] += 1
@@ -350,12 +425,26 @@ async def run_seed_loop(
 
             script_dir = out_dir / "llm_seeds" / run_id / f"gen{ep+1}"
             script_dir.mkdir(parents=True, exist_ok=True)
-            (script_dir / "gen.py").write_text(code, encoding="utf-8")
-            seed_dir = script_dir / "seeds"
-            seed_dir.mkdir(exist_ok=True)
-            res = mat(script_dir / "gen.py", seed_dir, target_key)
-            round_rec["materialize"] = res
-            n_seeds = int(res.get("seeds", 0))
+            if mutator_mode == "mutate":
+                script_path = script_dir / "mutate.py"
+                script_path.write_text(code, encoding="utf-8")
+                out_dir_mut = script_dir / "mutated"
+                out_dir_mut.mkdir(exist_ok=True)
+                # Apply the mutator to the current corpus (default seeds + any
+                # survived extra seeds). The container stages them read-only.
+                corpus_in = [default_seed_dir, *extra_seeds]
+                res = mut_mat(script_path, corpus_in, out_dir_mut, target_key)
+                round_rec["materialize"] = res
+                n_seeds = int(res.get("output_files", 0))
+                seed_dir = out_dir_mut
+            else:
+                script_path = script_dir / "gen.py"
+                script_path.write_text(code, encoding="utf-8")
+                seed_dir = script_dir / "seeds"
+                seed_dir.mkdir(exist_ok=True)
+                res = mat(script_path, seed_dir, target_key)
+                round_rec["materialize"] = res
+                n_seeds = int(res.get("seeds", 0))
             if n_seeds == 0:
                 log["llm_script_failures"] += 1
                 log["rounds"].append(round_rec)
@@ -439,6 +528,7 @@ async def main_async(args: argparse.Namespace) -> int:
         episodes=args.episodes, seconds=args.seconds, mode=args.mode,
         stall_k=args.stall_k, min_growth_pct=args.min_growth_pct,
         max_tokens=args.max_tokens, gen=gen,
+        mutator_mode=args.mutator_mode,
         artifacts_dir=artifacts_dir,
     )
     print(f"\n=== {args.mode} done ===")
@@ -456,6 +546,10 @@ def main() -> int:
     p.add_argument("--episodes", type=int, default=4)
     p.add_argument("--seconds", type=int, default=40)
     p.add_argument("--mode", choices=["llm", "no-llm"], default="llm")
+    p.add_argument("--mutator-mode", choices=["seed", "mutate"], default="mutate",
+                   help="stall-branch behavior: 'mutate' = LLM writes "
+                        "mutate(data:bytes)->bytes applied to existing corpus; "
+                        "'seed' = legacy generate()->list[bytes] static batch.")
     p.add_argument("--stall-k", type=int, default=2)
     p.add_argument("--min-growth-pct", type=float, default=0.02)
     p.add_argument("--max-tokens", type=int, default=2048)

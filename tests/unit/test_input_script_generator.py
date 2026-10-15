@@ -9,6 +9,7 @@ import pytest
 
 from vulnagent.llm.input_script_generator import (
     InputScriptGenerator,
+    host_mutator_check,
     host_syntax_check,
     strip_code_fence,
 )
@@ -124,3 +125,76 @@ class TestFewShotPrompt:
         gen = InputScriptGenerator(llm=llm)
         asyncio.run(gen.generate("hyp", "api", fmt="json"))
         assert llm.kwargs[-1].get("max_tokens") == 2048
+
+
+# ---------------------------------------------------------------------------
+# mutate mode: prompt shape + host_mutator_check gate
+# ---------------------------------------------------------------------------
+
+
+class TestMutatorPrompt:
+    def test_mutate_prompt_contains_signature_and_fewshot(self) -> None:
+        llm = _CapturingLLM()
+        gen = InputScriptGenerator(llm=llm)
+        asyncio.run(gen.generate("hyp", "cJSON_Parse", fmt="json", mode="mutate"))
+        prompt = llm.prompts[0]
+        # The required signature must appear verbatim.
+        assert "def mutate(data: bytes) -> bytes:" in prompt
+        # The few-shot mutator example must be injected.
+        assert "Structural mutator" in prompt or "structural" in prompt.lower()
+        # And the seed-mode few-shot must NOT leak into the mutate prompt.
+        assert "SHAPE TO COPY EXACTLY" in prompt
+        assert "return [b" not in prompt
+
+    def test_mutate_mock_script_passes_host_mutator_check(self) -> None:
+        g = InputScriptGenerator(llm=None)
+        code, meta = asyncio.run(g.generate("hyp", "api", fmt="json",
+                                            mode="mutate"))
+        assert meta["mode"] == "mutate"
+        ok, reason = host_mutator_check(code)
+        assert ok, reason
+
+    def test_seed_mock_script_does_not_pass_mutator_check(self) -> None:
+        g = InputScriptGenerator(llm=None)
+        code, _ = asyncio.run(g.generate("hyp", "api", fmt="json", mode="seed"))
+        ok, reason = host_mutator_check(code)
+        assert not ok and "mutate" in reason
+
+
+class TestHostMutatorCheck:
+    def test_valid_mutator_accepted(self) -> None:
+        code = (
+            "def mutate(data: bytes) -> bytes:\n"
+            "    if data.startswith(b'<'):\n"
+            "        return data + b'<n/>'\n"
+            "    return data\n"
+        )
+        ok, reason = host_mutator_check(code)
+        assert ok, reason
+
+    def test_missing_mutate_rejected(self) -> None:
+        ok, reason = host_mutator_check("def generate():\n    return [b'{}']\n")
+        assert not ok and "mutate" in reason
+
+    def test_disallowed_import_rejected(self) -> None:
+        code = (
+            "import os\n"
+            "def mutate(data: bytes) -> bytes:\n"
+            "    return data + os.urandom(1)\n"
+        )
+        ok, reason = host_mutator_check(code)
+        assert not ok and "import" in reason
+
+    def test_wrong_signature_rejected(self) -> None:
+        # mutate must take exactly one parameter named `data`.
+        code = "def mutate(x, y):\n    return x\n"
+        ok, reason = host_mutator_check(code)
+        assert not ok and "data" in reason.lower()
+
+    def test_disallowed_call_rejected(self) -> None:
+        code = (
+            "def mutate(data: bytes) -> bytes:\n"
+            "    return open('/etc/passwd','rb').read()\n"
+        )
+        ok, reason = host_mutator_check(code)
+        assert not ok and "call" in reason
