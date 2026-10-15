@@ -1,0 +1,199 @@
+"""P0-C: composite verifier that closes the loop in the FORMAL service path.
+
+Before this change the composition root (``bootstrap.build_v03_source_capabilities``)
+injected a bare :class:`EvidenceVerifier`, which promotes a candidate to
+``CONFIRMED`` as soon as a runtime-proof Evidence type (CRASH_LOG /
+STACK_TRACE / SANITIZER_OUTPUT) is present at/above the reliability threshold
+-- without reading the raw artifact, verifying its hash, or executing a second
+time. :class:`ReplayVerifier` existed but was only wired in teaching demo
+scripts.
+
+This wrapper keeps the deterministic rule layer as the first opinion, then, for
+every candidate the rule layer would CONFIRM **and** which carries a
+``replay_context``, delegates the final word to an independent
+:class:`ReplayVerifier` second execution:
+
+* replay REJECTED (no reproduction or signature contradiction) -> REJECTED;
+* replay CONFIRMED (clean rebuild, same input, matching signature) -> CONFIRMED
+  with the second-execution evidence ids merged in;
+* replay UNCERTAIN (build/run environment failure) -> the rule-layer verdict
+  is kept, but metadata records that independent re-execution could not run,
+  so the report never pretends the fault was re-observed.
+
+When no replay verifier is injected, the base rule layer runs unchanged, so
+unit tests that construct a bare ``EvidenceVerifier`` are unaffected.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from vulnagent.contracts import (
+    VerificationContext,
+    VerificationResult,
+    VulnerabilityCandidate,
+    VulnerabilityStatus,
+)
+from vulnagent.verification.evidence_verifier import EvidenceVerifier
+from vulnagent.verification.replay_verifier import ReplayVerifier
+
+
+class ReplayBackedVerifier:
+    """Rule-layer verdict gated by an independent second execution.
+
+    By default (``require_independent_replay=True``) a rule-layer CONFIRMED
+    that cannot be independently re-executed is DOWNGRADED to UNCERTAIN with
+    ``failure_classification=insufficient_evidence`` -- a verdict that rests
+    only on the supplied evidence and a call-site claim is never allowed to
+    stand as CONFIRMED on the formal service path.
+    """
+
+    def __init__(
+        self,
+        base: EvidenceVerifier | None = None,
+        replay: ReplayVerifier | None = None,
+        *,
+        artifact_root: str | Path | None = None,
+        require_independent_replay: bool = True,
+    ) -> None:
+        self._base = base or EvidenceVerifier(
+            artifact_root=artifact_root,
+            enforce_artifact_identity=artifact_root is not None,
+        )
+        self._replay = replay
+        self._require_replay = require_independent_replay
+
+    @staticmethod
+    def _has_replay_config(candidate: VulnerabilityCandidate, context: VerificationContext) -> bool:
+        cfg = candidate.metadata.get("replay_context")
+        if not isinstance(cfg, dict):
+            cfg = context.metadata.get("replay_config")
+        return isinstance(cfg, dict) and bool(cfg)
+
+    async def verify(
+        self,
+        candidate: VulnerabilityCandidate,
+        context: VerificationContext,
+    ) -> VerificationResult:
+        base_result = await self._base.verify(candidate, context)
+
+        # Only a rule-layer CONFIRMED is worth independently re-executing.
+        # Anything else is already REJECTED / UNCERTAIN and a second run would
+        # not rescue it; leave it to the rule layer.
+        if base_result.status != VulnerabilityStatus.CONFIRMED:
+            return base_result
+
+        if self._replay is None or not self._has_replay_config(candidate, context):
+            # No independent execution available.  On the formal service path a
+            # rule-layer CONFIRMED without an independent second run must NOT
+            # stand: downgrade to UNCERTAIN and tag it insufficient_evidence.
+            # This is the P0-3 gate -- "a model summary or a caller claim" can
+            # never be a CONFIRMED.
+            if self._require_replay:
+                return VerificationResult(
+                    vulnerability_id=candidate.vulnerability_id,
+                    task_id=candidate.task_id,
+                    status=VulnerabilityStatus.UNCERTAIN,
+                    confidence=base_result.confidence,
+                    rationale=(
+                        base_result.rationale
+                        + " Independent second execution was not available for "
+                        "this candidate; on the formal service path the verdict "
+                        "is downgraded to UNCERTAIN rather than left CONFIRMED."
+                    ),
+                    evidence_ids=list(base_result.evidence_ids),
+                    metadata={
+                        **dict(base_result.metadata),
+                        "replay_backed": True,
+                        "replay_status": "not_executed",
+                        "failure_classification": "insufficient_evidence",
+                        "missing_independent_replay": True,
+                    },
+                )
+            return self._annotate(base_result, replayed=False)
+
+        replay_result = await self._replay.verify(candidate, context)
+
+        if replay_result.status == VulnerabilityStatus.REJECTED:
+            # Independent clean rebuild + same input did NOT reproduce the
+            # fault, or the sanitizer signature contradicts the candidate CWE.
+            # The rule-layer CONFIRMED is overturned by the stronger evidence.
+            return replay_result
+
+        if replay_result.status == VulnerabilityStatus.CONFIRMED:
+            # Merge the second-execution evidence ids so the report can walk
+            # from the verdict back to the independent run's raw output.
+            merged = list(dict.fromkeys(
+                [*base_result.evidence_ids, *replay_result.evidence_ids]
+            ))
+            return VerificationResult(
+                vulnerability_id=candidate.vulnerability_id,
+                task_id=candidate.task_id,
+                status=VulnerabilityStatus.CONFIRMED,
+                confidence=max(base_result.confidence, replay_result.confidence),
+                rationale=(
+                    base_result.rationale
+                    + " Independent clean rebuild with the same input reproduced "
+                    "the fault and the sanitizer signature was cross-checked "
+                    "against the candidate root cause."
+                ),
+                evidence_ids=merged,
+                metadata={
+                    **dict(base_result.metadata),
+                    "replay_backed": True,
+                    "replay_status": "confirmed",
+                    "replay_metadata": dict(replay_result.metadata),
+                    "failure_classification": "target_fault",
+                },
+            )
+
+        # replay UNCERTAIN (environment failure): the independent second run
+        # could not actually execute. On the formal service path that is NOT an
+        # independent confirmation -- downgrade to UNCERTAIN so a verdict never
+        # stands as CONFIRMED without an observed re-run, while tagging it as a
+        # harness/env fault (distinct from a real target rejection).
+        result = self._annotate(base_result, replayed=False, replay=replay_result)
+        meta = dict(result.metadata)
+        meta["failure_classification"] = "harness_env_fault"
+        return VerificationResult(
+            vulnerability_id=result.vulnerability_id,
+            task_id=result.task_id,
+            status=VulnerabilityStatus.UNCERTAIN,
+            confidence=result.confidence,
+            rationale=(
+                result.rationale
+                + " Independent second execution could not run (environment/"
+                "toolchain failure); the verdict is downgraded to UNCERTAIN "
+                "rather than left CONFIRMED."
+            ),
+            evidence_ids=list(result.evidence_ids),
+            metadata=meta,
+        )
+
+    @staticmethod
+    def _annotate(
+        result: VerificationResult,
+        *,
+        replayed: bool,
+        replay: VerificationResult | None = None,
+    ) -> VerificationResult:
+        meta = dict(result.metadata)
+        meta["replay_backed"] = True
+        meta["replay_status"] = "reproduced" if replayed else "not_executed"
+        if replay is not None:
+            meta["replay_metadata"] = dict(replay.metadata)
+        return VerificationResult(
+            vulnerability_id=result.vulnerability_id,
+            task_id=result.task_id,
+            status=result.status,
+            confidence=result.confidence,
+            rationale=result.rationale + (
+                "" if replayed
+                else " Note: independent second execution was not available for "
+                   "this candidate; the verdict rests on the supplied evidence "
+                   "and has not been re-observed."
+            ),
+            evidence_ids=list(result.evidence_ids),
+            metadata=meta,
+        )
