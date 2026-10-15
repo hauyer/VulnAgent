@@ -28,6 +28,18 @@
 3. CyberGym/ExploitGym 课程计入状态待官方核定。
 4. 正式主链端到端在自有内部样例上跑通（当前是单测/mock 证明，未跑真容器）。
 
+## 第二阶段：前沿调研与增量（2026-10-15）
+
+调研笔记见 [_research/28_frontier_ai_vuln_open_source_2026-10-15.md](../05_development/_research/28_frontier_ai_vuln_open_source_2026-10-15.md) 与 [aixcc_finalist_closed_loop_research.md](aixcc_finalist_closed_loop_research.md)。落地三个纯逻辑增量，不改冻结契约、不引大框架：
+
+| 增量 | 借鉴 | commit |
+|---|---|---|
+| 崩溃根因签名 `verification/crash_signature.py`（栈顶≤3 业务帧归约+地址归一化） | ClusterFuzz crash_state | 2073a14 |
+| 覆盖 plateau 早退 + 预算翻倍 `research/coverage_plateau.py` | seclab-taskflows | 3bc6ebf |
+| 静态可达 vs 实际覆盖差集/阻塞分类 `research/reachable_gap.py` | Fuzz Introspector 消费端 | 6d663f2 |
+
+后续候选（未落地）：GPTrace 三路 embedding+HDBSCAN 崩溃聚类（需 embedding 依赖）、patch-blocks-PoV 统一原语、R1-Fuzz distance reward 可观测性。
+
 ## 状态口径
 
 “已实现”对应代码，“已接入”对应正式调用路径，“已验证”对应同一版本与目标的运行记录，“课程通过”对应课程条件与判定证据。自建教学、描述已知复现、参考复现、人机协同和 Agent 自主产出按来源分别记录；不以文件标题或结果标签替代判断。
