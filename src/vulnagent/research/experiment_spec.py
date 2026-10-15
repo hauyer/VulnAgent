@@ -139,6 +139,7 @@ def locate_target(
     file: str = "",
     line: int = 0,
     callsite_id: str = "",
+    registry=None,
 ) -> dict:
     """Resolve a symbol name / file:line / CallSite ID to a unified target
     reference (WP3 positioning adapter).
@@ -147,32 +148,63 @@ def locate_target(
     ``resolved`` for a unique match, ``ambiguous`` for several, or
     ``unresolved`` when nothing matches -- never a guessed identity.
 
-    P0-B: call sites are derived from the SAME AST call facts that
-    ``extract_call_sites`` consumes; ``program_map.call_sites`` does not
-    exist, so an explicit callsite_id must be resolved against facts, not a
-    non-existent attribute.
+    Batch B (course guide §4.B): file:line resolves through the
+    :class:`CallSiteRegistry` so a model-emitted locator lands on the SAME
+    stable call-site id the discovery layer registered. The old path rebuilt
+    the call-site list per single symbol, which (with ordinal ids) changed
+    the id; ids are now a pure function of the source facts, and the registry
+    is reused instead of recomputed. ``registry`` may be passed in; when
+    omitted one is built from the program map.
     """
-    from vulnagent.research.call_site import extract_call_sites
+    from vulnagent.research.call_site import (
+        build_call_site_registry,
+        extract_call_sites,
+    )
+    from vulnagent.research.hypothesis_generator import DANGEROUS
 
-    danger = {symbol} if symbol else set()
-    sites = extract_call_sites(program_map, danger) if danger else ()
+    if registry is None:
+        registry = build_call_site_registry(program_map, DANGEROUS)
 
     # Explicit CallSite ID match first (authoritative).
     if callsite_id:
-        for cs in sites:
-            if cs.site_id == callsite_id:
-                return {
-                    "status": "resolved", "callsite_id": cs.site_id,
-                    "symbol": cs.enclosing_symbol, "file": cs.file,
-                    "line": cs.line or 0,
-                }
+        ref = registry.lookup_by_id(callsite_id)
+        if ref is not None:
+            return {
+                "status": "resolved", "callsite_id": ref.stable_callsite_id,
+                "symbol": ref.enclosing_function or symbol,
+                "file": ref.file, "line": ref.line or 0,
+            }
         # A callsite_id was given but not found -> it is not located.
         return {
             "status": "unresolved", "callsite_id": callsite_id,
             "symbol": symbol, "file": file, "line": line,
         }
 
-    # Match precise AST call facts for the requested symbol.
+    # file:line resolution via the registry (Batch B). An indirect entry
+    # that reaches this site through a wrapper leaves the path unresolved;
+    # the registry reports ambiguous rather than guessing when a line holds
+    # more than one site.
+    if file and line:
+        reg_status = registry.resolve_status(file, line)
+        if reg_status == "resolved":
+            ref = registry.resolve(file, line)
+            return {
+                "status": "resolved", "callsite_id": ref.stable_callsite_id,
+                "symbol": ref.enclosing_function or symbol,
+                "file": ref.file, "line": ref.line or 0,
+            }
+        if reg_status == "ambiguous":
+            return {
+                "status": "ambiguous", "callsite_id": "",
+                "symbol": symbol, "file": file, "line": line,
+            }
+        # reg_status == "unresolved": fall through to symbol matching.
+
+    # Symbol fallback: match precise AST call facts for the requested symbol.
+    # Ids are stable, so filtering by one symbol no longer relocates sites.
+    danger = {symbol} if symbol else set()
+    sites = extract_call_sites(program_map, danger) if danger else ()
+
     located = [
         cs for cs in sites
         if cs.resolution_status == "resolved"
