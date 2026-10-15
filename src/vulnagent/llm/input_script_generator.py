@@ -55,6 +55,32 @@ _SYSTEM_PROMPT = (
 )
 
 
+#: Few-shot template injected into every user prompt. The 7b local model was
+#: repeatedly producing unterminated-string / long-concat scripts that the
+#: host AST gate rejected 6/6 in the pugixml n=3 paired run (2026-10-15).
+#: Pinning the model to a dead-simple one-return body with bare bytes literals
+#: is the cheapest fix: no recursion, no helpers, no imports, no string concat.
+_FEWSHOT_TEMPLATE = '''SHAPE TO COPY EXACTLY (this is the whole script):
+
+def generate() -> list[bytes]:
+    return [
+        b"<a></a>",
+        b"<a><b></a>",
+        b"<a>",
+        b'{"a":1}',
+        b'{"a":',
+    ]
+
+RULES:
+- Script MUST start with `def generate() -> list[bytes]:`.
+- Body is EXACTLY one `return [b'...', b'...', ...]` statement.
+- 5-12 short bytes literals (each < 80 bytes). Mix well-formed and malformed.
+- Do NOT define helper functions, do NOT nest, do NOT use if/for/while/try.
+- Do NOT import json/os/sys — use bare bytes literals only.
+- Do NOT build strings with + or *; list the literals directly.
+- Comments at most 2 lines total. Output ONLY the fenced python block.'''
+
+
 @dataclass(frozen=True, slots=True)
 class InputScript:
     """A validated, container-ready input generator script."""
@@ -134,7 +160,7 @@ class InputScriptGenerator:
         target_api: str,
         *,
         fmt: str = "json",
-        max_tokens: int = 640,
+        max_tokens: int = 2048,
         temperature: float = 0.2,
         feedback_context: str | None = None,
     ) -> tuple[str, dict]:
@@ -143,6 +169,10 @@ class InputScriptGenerator:
         Returns ``(code, meta)`` where meta carries the raw reply length, usage
         and any fence-strip note. Does NOT validate or exec here — call
         :func:`host_syntax_check` before handing the script to the container.
+
+        ``max_tokens`` defaults to 2048: 640 truncated the 7b-generated script
+        mid-string-literal (pugixml longhaul ep6 / n=3 paired run 2026-10-15),
+        which the host AST gate then rejected as ``unterminated string literal``.
 
         ``feedback_context`` is an OPTIONAL backward-compatible parameter: when
         given (e.g. coverage-gap summary + multi-generation evolution history
@@ -154,10 +184,12 @@ class InputScriptGenerator:
         prompt = (
             f"Target parser/API under fuzz: {target_api}\n"
             f"Hypothesis / edge to probe: {hypothesis_desc}\n"
-            f"Input format: {fmt}. Produce 8-16 short, valid {fmt} documents "
+            f"Input format: {fmt}. Produce 5-12 short {fmt} documents "
             f"that stress boundary conditions (deep nesting, long strings, "
-            f"large numbers, escapes, empty containers). Output ONLY the fenced "
-            f"python block defining generate() -> list[bytes]."
+            f"large numbers, escapes, empty containers).\n\n"
+            f"{_FEWSHOT_TEMPLATE}\n"
+            f"Now write YOUR OWN {fmt} script in the same shape. "
+            f"Output ONLY the fenced python block."
         )
         if feedback_context:
             prompt = (

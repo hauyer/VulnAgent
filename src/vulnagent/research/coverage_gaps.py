@@ -33,8 +33,63 @@ __all__ = [
     "GenerationRecord",
     "EvolutionContext",
     "extract_uncovered_functions",
+    "filter_uncovered_for_llm",
     "summarize_gap",
 ]
+
+
+#: Substrings that mark a symbol as a harness-only accessor / mutator /
+#: serializer. The fuzz harness drives the parser via a small entry surface
+#: (Parse/Load/Feed) — it does NOT call getters, setters, printers, destructors,
+#: or tree walkers directly. Those uncovered symbols can never be reached by
+#: newly synthesized inputs, so naming them in the LLM prompt just wastes
+#: context and misdirects generation. This is a NAME-BASED HEURISTIC, not a
+#: precise call graph; if call-graph reachability data is later wired in, it
+#: should replace this list.
+_HARNESS_ONLY_SUBSTR = (
+    "Get", "Set", "Print", "Duplicate", "Init", "Destroy", "Delete",
+    "Create", "as_", "xml_writer", "xml_tree_walker",
+    "getAttribute", "setAttribute", "findChild", "appendChild",
+)
+
+
+def filter_uncovered_for_llm(names: list[str] | tuple[str, ...]) -> list[str]:
+    """Drop harness-only accessors / printers / serializers from an uncovered list.
+
+    This is a COARSE name-based filter, not a precise call-graph reachability
+    analysis. The fuzz harness drives the parser through a tiny entry surface
+    (Parse / Load / Feed); it never calls getters, setters, printers,
+    destructors, or tree walkers directly. Naming those uncovered symbols in
+    the LLM prompt misdirects generation toward inputs that cannot reach them.
+
+    Rules:
+      * Keep names that look like parser / lexer / state-machine / error paths
+        (i.e. do NOT contain any of :data:`_HARNESS_ONLY_SUBSTR`).
+      * Keep the parser entry itself (``*Parse*`` / ``*Load*`` / ``*Feed*``) —
+        the heuristic above never strips those because none of the dropped
+        substrings match them.
+      * If the filter would empty the list, DEGRADE to returning the original
+        list verbatim — never hand the LLM an empty target set when we started
+        with a non-empty one.
+
+    The function is order-preserving and de-duplicated.
+    """
+    if not names:
+        return []
+    kept: list[str] = []
+    seen: set[str] = set()
+    for n in names:
+        if not isinstance(n, str):
+            continue
+        if any(bad in n for bad in _HARNESS_ONLY_SUBSTR):
+            continue
+        if n not in seen:
+            seen.add(n)
+            kept.append(n)
+    if not kept:
+        # Degrade: do not feed an empty target set back to the LLM.
+        return [n for n in names if isinstance(n, str)]
+    return kept
 
 
 # ---------------------------------------------------------------------------

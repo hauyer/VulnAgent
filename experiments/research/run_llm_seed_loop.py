@@ -36,9 +36,11 @@ Provenance & coverage feedback (2026-10-15):
     already carries ``llvm_cov.uncovered``. Those real function names are
     surfaced through ``summarize_gap`` -> ``EvolutionContext.render_feedback``
     into the LLM prompt. When the block is absent, no names are invented.
-  * ``--max-tokens`` defaults to 1024: 640 truncated the 7b-generated script
-    mid-``generate()`` (pugixml longhaul ep6), which the host AST gate then
-    rejected as a syntax error.
+  * ``--max-tokens`` defaults to 2048: 640 truncated the 7b-generated script
+    mid-``generate()`` (pugixml longhaul ep6 / n=3 paired run 2026-10-15),
+    which the host AST gate then rejected as ``unterminated string literal``.
+    The default is now paired with a few-shot minimal-``return`` prompt template
+    so 7b actually emits a parseable script.
 """
 
 from __future__ import annotations
@@ -68,8 +70,10 @@ from vulnagent.research.container_policy import DEFAULT_POLICY, validate_mounts 
 from vulnagent.research.coverage_gaps import (  # noqa: E402
     EvolutionContext,
     GenerationRecord,
+    filter_uncovered_for_llm,
     summarize_gap,
 )
+from dataclasses import replace  # noqa: E402
 import run_full_track as full  # noqa: E402
 
 CONTAINER_IMAGE = "research-base:m1"
@@ -316,6 +320,15 @@ async def run_seed_loop(
             # (extract_uncovered_functions reads report["llvm_cov"]["uncovered"]
             # and report["function_coverage"]); empty unless present.
             gap = summarize_gap(report, log["ft_series"], extra_seeds)
+            # Coarse reachable-surface filter: drop harness-only accessors /
+            # printers / destructors that new parser inputs can never reach.
+            # filter_uncovered_for_llm degrades to the original list if the
+            # heuristic would empty it.
+            filtered_uncovered = tuple(
+                filter_uncovered_for_llm(list(gap.uncovered_functions))
+            )
+            if filtered_uncovered != gap.uncovered_functions:
+                gap = replace(gap, uncovered_functions=filtered_uncovered)
             feedback = evolve.render_feedback(gap)
             round_rec["coverage_gap"] = gap.as_feedback_note()
             round_rec["uncovered_functions"] = list(gap.uncovered_functions)
@@ -445,7 +458,7 @@ def main() -> int:
     p.add_argument("--mode", choices=["llm", "no-llm"], default="llm")
     p.add_argument("--stall-k", type=int, default=2)
     p.add_argument("--min-growth-pct", type=float, default=0.02)
-    p.add_argument("--max-tokens", type=int, default=1024)
+    p.add_argument("--max-tokens", type=int, default=2048)
     args = p.parse_args()
     return asyncio.run(main_async(args))
 

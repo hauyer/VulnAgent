@@ -15,6 +15,7 @@ from vulnagent.research.coverage_gaps import (
     EvolutionContext,
     GenerationRecord,
     extract_uncovered_functions,
+    filter_uncovered_for_llm,
     summarize_gap,
 )
 
@@ -186,3 +187,43 @@ def test_generate_without_feedback_is_backward_compatible() -> None:
     )
     assert "def generate" in code
     assert meta["source"] == "mock"
+
+
+# ---------------------------------------------------------------------------
+# reachable-surface (name-based coarse) filter
+# ---------------------------------------------------------------------------
+
+
+def test_filter_uncovered_drops_harness_only_accessors() -> None:
+    # The canonical cJSON case: Parse is the harness entry and stays;
+    # GetObjectItem / Print / Delete are accessors / printers / destructors
+    # that newly synthesized parser inputs can never reach.
+    names = ["cJSON_Parse", "cJSON_GetObjectItem", "cJSON_Print", "cJSON_Delete"]
+    assert filter_uncovered_for_llm(names) == ["cJSON_Parse"]
+
+
+def test_filter_keeps_parser_and_lexer_paths() -> None:
+    names = [
+        "pugi::xml_parser::parse",
+        "pugi::xmlLexer::next_token",
+        "pugi::xml_tree_walker::for_each",
+        "pugi::xml_document::load_string",
+    ]
+    out = filter_uncovered_for_llm(names)
+    assert "pugi::xml_parser::parse" in out
+    assert "pugi::xmlLexer::next_token" in out
+    assert "pugi::xml_document::load_string" in out
+    assert "pugi::xml_tree_walker::for_each" not in out
+
+
+def test_filter_degrades_to_full_list_when_everything_dropped() -> None:
+    # If the heuristic would empty the list, return the original rather than
+    # handing the LLM an empty target set.
+    names = ["cJSON_Print", "cJSON_Delete", "cJSON_GetObjectItem"]
+    out = filter_uncovered_for_llm(names)
+    assert out == names
+
+
+def test_filter_empty_input_is_empty() -> None:
+    assert filter_uncovered_for_llm([]) == []
+    assert filter_uncovered_for_llm(()) == []

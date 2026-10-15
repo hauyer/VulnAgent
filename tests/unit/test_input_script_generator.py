@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 import pytest
 
@@ -76,3 +77,50 @@ class TestInputScriptGenerator:
         assert "def generate" in code
         assert "```" not in code
         assert meta["usage"]["completion_tokens"] == 5
+
+
+class _CapturingLLM:
+    """Fake async LLM that stashes prompt + kwargs for assertions."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+        self.kwargs: list[dict] = []
+
+    async def generate_with_usage(self, prompt: str, **kwargs):
+        from vulnagent.llm.base import LLMResponse, LLMUsage
+        self.prompts.append(prompt)
+        self.kwargs.append(kwargs)
+        return LLMResponse(
+            text="```python\ndef generate() -> list[bytes]:\n    return [b'{}']\n```\n",
+            usage=LLMUsage(prompt_tokens=10, completion_tokens=5),
+        )
+
+
+class TestFewShotPrompt:
+    def test_prompt_contains_fewshot_bytes_literal(self) -> None:
+        llm = _CapturingLLM()
+        gen = InputScriptGenerator(llm=llm)
+        asyncio.run(gen.generate("hyp", "cJSON_Parse", fmt="json"))
+        prompt = llm.prompts[0]
+        # The few-shot example embeds concrete bytes literals that must appear
+        # verbatim in the prompt so the 7b model has a shape to copy.
+        assert 'b"<a></a>"' in prompt
+        assert "b'{\"a\":1}'" in prompt
+
+    def test_prompt_contains_minimal_return_style_guidance(self) -> None:
+        llm = _CapturingLLM()
+        gen = InputScriptGenerator(llm=llm)
+        asyncio.run(gen.generate("hyp", "cJSON_Parse", fmt="json"))
+        prompt = llm.prompts[0]
+        assert "return [b" in prompt
+        assert "def generate() -> list[bytes]:" in prompt
+
+    def test_max_tokens_default_is_2048(self) -> None:
+        sig = inspect.signature(InputScriptGenerator.generate)
+        assert sig.parameters["max_tokens"].default == 2048
+
+    def test_generate_passes_max_tokens_to_llm(self) -> None:
+        llm = _CapturingLLM()
+        gen = InputScriptGenerator(llm=llm)
+        asyncio.run(gen.generate("hyp", "api", fmt="json"))
+        assert llm.kwargs[-1].get("max_tokens") == 2048
