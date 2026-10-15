@@ -66,6 +66,12 @@ from vulnagent.llm.input_script_generator import (  # noqa: E402
     host_mutator_check,
     host_syntax_check,
 )
+from vulnagent.research.corpus_accumulator import (  # noqa: E402
+    CorpusAccumulator,
+    classify_mutator_script_failure,
+    detect_no_change,
+)
+from vulnagent.research.mutator_corpus import FailureKind, input_sha256  # noqa: E402
 from vulnagent.llm.ollama_local import OllamaLocalLLM  # noqa: E402
 from vulnagent.research.container_policy import DEFAULT_POLICY, validate_mounts  # noqa: E402
 from vulnagent.research.coverage_gaps import (  # noqa: E402
@@ -148,6 +154,38 @@ def _extract_crashes(report: dict) -> int:
         if isinstance(v, (int, float)):
             return int(v)
     return 0
+
+
+def _extract_cost_seconds(report: dict, wall: float) -> float:
+    """Book one probe's cost on this run.
+
+    Prefer the adapter's own reported ``cost_seconds`` (deterministic in tests
+    and honest for a real libFuzzer run, which knows its own wall time); fall
+    back to the host-side ``perf_counter`` wall timing when the adapter does not
+    report one.
+    """
+    v = report.get("cost_seconds") if isinstance(report, dict) else None
+    if isinstance(v, (int, float)):
+        return float(v)
+    return round(wall, 6)
+
+
+def _load_parent_seeds(corpus_in: list[Path]) -> dict[str, bytes]:
+    """Map staged seed filename -> raw bytes, mirroring the container staging
+    in :func:`run_mutator_container` (later dirs override earlier on name
+    collision). Used to pair a mutated output ``mut-<name>`` with its parent so
+    the loop can detect a no-change mutation and record the parent hash.
+    """
+    lookup: dict[str, bytes] = {}
+    for d in corpus_in:
+        if d is None:
+            continue
+        dp = Path(d)
+        if not dp.is_dir():
+            continue
+        for f in sorted(p for p in dp.iterdir() if p.is_file()):
+            lookup[f.name] = f.read_bytes()
+    return lookup
 
 
 def corpus_input_hash(seed_dir: Path | str | None, extra_seeds) -> str:
@@ -345,6 +383,12 @@ async def run_seed_loop(
         "rounds": [], "ft_series": [], "llm_script_calls": 0,
         "llm_script_failures": 0, "seeds_injected": 0, "seeds_survived": 0,
         "crashes": 0, "generations": [],
+        # section 4.E: classified generation failures + unified probe
+        # cost/crash accounting (every exploratory probe is booked here, not
+        # silently absorbed).
+        "failure_breakdown": {},
+        "probe_cost_seconds": 0.0,
+        "probe_crashes": 0,
     }
     extra_seeds: list[Path] = []
     hypothesis = f"boundary conditions and malformed {fmt} near parser entry points"
@@ -355,6 +399,13 @@ async def run_seed_loop(
     evolve = EvolutionContext()
     # Provenance cursor: episode N+1's input_hash parents episode N's.
     prev_input_hash: str | None = None
+    # section 4.E: persistent on-disk accumulating extra-seed corpus. Created
+    # once per run; mutated outputs are MERGED into it (SHA-256 dedup, never
+    # replacing the old extra_seeds), and every later episode feeds this same
+    # snapshot dir. Old generations are kept as effective ancestors.
+    accumulator = CorpusAccumulator(
+        out_dir / "llm_seeds" / run_id / "accumulated_extra"
+    )
 
     for ep in range(episodes):
         ep_tag = f"{run_id}/ep{ep+1}"
@@ -418,6 +469,17 @@ async def run_seed_loop(
                 ok, reason = host_syntax_check(code) if code else (False, "empty")
             round_rec["script"] = {"ok": ok, "reason": reason, "meta": meta}
             if not ok:
+                # section 4.E: classify the LLM script failure instead of just
+                # counting "one failure". Empty output / non-script falls to
+                # runtime_exception; a max_tokens cutoff (unclosed bracket /
+                # unterminated string) is length_truncated, not a grammar bug.
+                kind = (
+                    classify_mutator_script_failure(code, reason)
+                    if code else FailureKind.RUNTIME_EXCEPTION.value
+                )
+                breakdown = log["failure_breakdown"]
+                breakdown[kind] = breakdown.get(kind, 0) + 1
+                round_rec["script"]["failure_kind"] = kind
                 log["llm_script_failures"] += 1
                 log["rounds"].append(round_rec)
                 prev_input_hash = input_hash
@@ -431,12 +493,82 @@ async def run_seed_loop(
                 out_dir_mut = script_dir / "mutated"
                 out_dir_mut.mkdir(exist_ok=True)
                 # Apply the mutator to the current corpus (default seeds + any
-                # survived extra seeds). The container stages them read-only.
+                # accumulated extra seeds). The container stages them read-only.
                 corpus_in = [default_seed_dir, *extra_seeds]
                 res = mut_mat(script_path, corpus_in, out_dir_mut, target_key)
                 round_rec["materialize"] = res
-                n_seeds = int(res.get("output_files", 0))
-                seed_dir = out_dir_mut
+
+                # section 4.E: fold the container's mutated outputs through the
+                # on-disk SHA-256 accumulator. This MERGES them into the
+                # accumulated extra corpus instead of replacing it, and dedups
+                # no-change / already-seen outputs so a wobbling ft can never
+                # book a duplicate as a gain.
+                parent_lookup = _load_parent_seeds(corpus_in)
+                out_blobs: list[bytes] = []
+                parent_digests: list[str | None] = []
+                no_change_parents: list[str | None] = []
+                n_no_change = 0
+                mutated_files = sorted(
+                    p for p in out_dir_mut.iterdir() if p.is_file()
+                ) if out_dir_mut.exists() else []
+                for out_f in mutated_files:
+                    out_bytes = out_f.read_bytes()
+                    parent_name = out_f.name.removeprefix("mut-")
+                    parent_bytes = parent_lookup.get(parent_name)
+                    parent_digest = (
+                        input_sha256(parent_bytes) if parent_bytes is not None else None
+                    )
+                    if parent_bytes is not None and detect_no_change(parent_bytes, out_bytes):
+                        # The mutator returned the parent byte-for-byte: zero new
+                        # structure. Do NOT feed it to the accumulator and never
+                        # book it as new coverage; just record the parent.
+                        n_no_change += 1
+                        no_change_parents.append(parent_digest)
+                        continue
+                    out_blobs.append(out_bytes)
+                    parent_digests.append(parent_digest)
+                acc_report = accumulator.add_batch(
+                    out_blobs, parent_hashes=parent_digests
+                )
+                n_seeds = acc_report.n_accepted
+                seed_dir = accumulator.snapshot_dir
+                round_rec["accumulation"] = {
+                    "input_files": int(res.get("input_files", len(parent_lookup))),
+                    "output_files": int(res.get("output_files", len(mutated_files))),
+                    "new_hashes": list(acc_report.accepted_hashes),
+                    "duplicate_hashes": list(acc_report.duplicate_hashes),
+                    "parent_seed_hashes": [
+                        h for h in parent_digests if h is not None
+                    ],
+                    "no_change_parent_hashes": [
+                        h for h in no_change_parents if h is not None
+                    ],
+                    "no_change": n_no_change,
+                    "cumulative_seeds": acc_report.cumulative_seeds,
+                    "snapshot_dir": str(accumulator.snapshot_dir),
+                }
+                # The container already reports per-file errors; book them as
+                # runtime exceptions rather than pretending success.
+                for _err in res.get("errors", []) or []:
+                    bk = log["failure_breakdown"]
+                    k = FailureKind.RUNTIME_EXCEPTION.value
+                    bk[k] = bk.get(k, 0) + 1
+                if n_seeds == 0:
+                    # Script ran, but every output was a duplicate / no-change:
+                    # nothing new to probe, and this is NOT a script failure.
+                    round_rec["survival"] = {
+                        "survived": False,
+                        "reason": "no_new_inputs_after_dedup",
+                        "n_seeds": 0,
+                        "new_hashes": [],
+                        "duplicate_hashes": list(acc_report.duplicate_hashes),
+                        "no_change": n_no_change,
+                        "probe_parent_hash": input_hash,
+                        "probe_mode": "exploratory",
+                    }
+                    log["rounds"].append(round_rec)
+                    prev_input_hash = input_hash
+                    continue
             else:
                 script_path = script_dir / "gen.py"
                 script_path.write_text(code, encoding="utf-8")
@@ -451,28 +583,51 @@ async def run_seed_loop(
                 prev_input_hash = input_hash
                 continue
 
-            # Run ONE extra episode with the candidate corpus; survival = ft up.
-            # This probe is the "exploratory" input (a freshly-generated batch
-            # being validated before acceptance); its parent is the stalled
-            # corpus that prompted the generation.
+            # Run ONE exploratory probe against the MERGED corpus (default
+            # seeds + the accumulated extra seeds). ft before/after and the
+            # probe's crashes + wall cost are booked on this run; a single
+            # probe's ft wobble is recorded but never used to *replace* the old
+            # corpus (section 4.E).
             probe_tag = f"{run_id}/ep{ep+1}-probe"
+            t_probe = time.perf_counter()
             probe = fuzz(
                 target_key, seconds, ep_workdir=f"llmseed/{probe_tag}",
                 extra_seeds=[seed_dir],
             )
+            probe_wall = time.perf_counter() - t_probe
             probe_ft = _extract_ft(probe)
+            probe_crashes = _extract_crashes(probe)
+            probe_cost = _extract_cost_seconds(probe, probe_wall)
             baseline_ft = ft
             survived = (
                 probe_ft is not None and baseline_ft is not None
                 and probe_ft > baseline_ft
             )
             probe_input_hash = corpus_input_hash(default_seed_dir, [seed_dir])
+            log["probe_cost_seconds"] += probe_cost
+            log["probe_crashes"] += probe_crashes
+            log["crashes"] += probe_crashes
+            accum = round_rec.get("accumulation", {})
             round_rec["survival"] = {
                 "baseline_ft": baseline_ft, "probe_ft": probe_ft,
+                "ft_before": baseline_ft, "ft_after": probe_ft,
+                "ft_delta": (
+                    probe_ft - baseline_ft
+                    if probe_ft is not None and baseline_ft is not None else None
+                ),
                 "survived": survived, "n_seeds": n_seeds,
+                "new_hashes": list(accum.get("new_hashes", [])),
+                "duplicate_hashes": list(accum.get("duplicate_hashes", [])),
+                "cost_seconds": probe_cost,
+                "crashes": probe_crashes,
                 "probe_input_hash": probe_input_hash,
                 "probe_parent_hash": input_hash,
+                "parent_input_hash": input_hash,
+                "observation_prompt": gap.as_feedback_note(),
                 "probe_mode": "exploratory",
+                # Single-probe ft movement is an observation, NOT proof the
+                # mutation caused the gain (ft wobbles run to run).
+                "gain_attributed": False,
             }
             log["seeds_injected"] += n_seeds
             # Record this generation's outcome into the evolution memory so the
@@ -490,7 +645,17 @@ async def run_seed_loop(
             )
             evolve.add(gen_rec)
             log["generations"].append(gen_rec.to_dict())
-            if survived:
+            if mutator_mode == "mutate":
+                # section 4.E: always MERGE the deduped new seeds into the
+                # accumulating on-disk corpus. The probe fed the merged corpus,
+                # old seeds are never replaced, and ft_delta is recorded as an
+                # observation rather than as proof the mutation caused it.
+                extra_seeds = [accumulator.snapshot_dir]
+                log["seeds_survived"] += n_seeds
+                print(f"[ep{ep+1}] mutate merged {n_seeds} new seed(s) "
+                      f"(cumulative {len(accumulator)}); "
+                      f"ft {baseline_ft}->{probe_ft} ft_delta={survived} (obs only)")
+            elif survived:
                 extra_seeds = [seed_dir]
                 log["seeds_survived"] += n_seeds
                 print(f"[ep{ep+1}] seeds survived: {baseline_ft} -> {probe_ft} ft")
