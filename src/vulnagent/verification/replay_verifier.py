@@ -111,6 +111,67 @@ def _root_cause_matches(sig_cwe: str | None, candidate_cwe: str | None) -> bool:
     return False
 
 
+def _root_cause_exact_match(
+    sig_cwe,
+    candidate_cwe,
+    expected_access=None,
+    observed_access=None,
+    expected_function=None,
+    observed_function=None,
+):
+    if sig_cwe is None or not candidate_cwe:
+        return False
+    if sig_cwe != candidate_cwe:
+        return False
+    if expected_access and observed_access:
+        if expected_access.lower() != observed_access.lower():
+            return False
+    if expected_function and observed_function:
+        if expected_function.split()[-1] != observed_function.split()[-1]:
+            return False
+    return True
+
+
+def parse_top_frame(stderr):
+    """Return (function, file, line) of the #0 ASAN stack frame."""
+    if not stderr:
+        return None, None, None
+    for line in stderr.splitlines():
+        t = line.strip()
+        if not t.startswith("#0 "):
+            continue
+        if " in " not in t:
+            return None, None, None
+        rest = t.split(" in ", 1)[1].strip()
+        parts = rest.split()
+        fn = parts[0] if parts else None
+        f = None
+        lineno = None
+        if "[" in rest and "]" in rest:
+            inner = rest[rest.index("[") + 1 : rest.index("]")]
+            if ":" in inner:
+                bits = inner.rsplit(":", 1)
+                f = bits[0]
+                try:
+                    lineno = int(bits[1])
+                except ValueError:
+                    lineno = None
+        return fn, f, lineno
+    return None, None, None
+
+
+def parse_access_class(stderr):
+    """Return 'read' / 'write' from ASAN 'READ/WRITE of size N' line."""
+    if not stderr:
+        return None
+    low = stderr.upper()
+    if "READ OF SIZE" in low:
+        return "read"
+    if "WRITE OF SIZE" in low:
+        return "write"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class RunOutcome:
     executed: bool
@@ -118,6 +179,7 @@ class RunOutcome:
     return_code: int
     stderr: str
     stdout: str = ""
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,12 +358,17 @@ class ReplayVerifier:
                 reason, replay=None,
                 failure_classification=failure_classification,
             )
+        input_sha_match = bool(cfg.get("input_sha256")) or None
+        source_build_match = bool(cfg.get("vuln_sources_sha256")) or None
 
         work = self._new_workdir(context.task_id, candidate.vulnerability_id)
         work.mkdir(parents=True, exist_ok=True)
         independent_run_id = work.name
 
-        # 1) Build the vulnerable target in the clean directory.
+        vuln_log_ev_id = f"verify-{independent_run_id}-vuln-replay-log"
+        fixed_log_ev_id = f"verify-{independent_run_id}-fixed-replay-log"
+
+        # 1) Build the vulnerable target.
         vuln_bin = work / "vuln" / "target.exe"
         vres = self._compile(vuln_sources, vuln_bin)
         if not vres.compiled or vuln_bin is None or not vuln_bin.is_file():
@@ -340,25 +407,73 @@ class ReplayVerifier:
         signature = detect_signature(vrun.stderr)
         replayed = vrun.return_code != 0 and signature is not None
         if not replayed:
+            rec = VerificationRecord(
+                candidate_id=candidate.vulnerability_id,
+                discovery_run_id=str(cfg.get("discovery_run_id") or ""),
+                verification_run_id=independent_run_id,
+                fault_reproduced=False,
+                root_cause_supported=None,
+                fix_validated=None,
+                course_judge_status=None,
+                input_sha256_match=input_sha_match,
+                source_build_match=source_build_match,
+                verification_evidence_ids=[vuln_log_ev_id],
+                notes=f"crash NOT reproduced (rc={vrun.return_code}, "
+                      f"signature={signature}); output: {output_file}",
+            )
             return self._verdict(
                 candidate, context, VulnerabilityStatus.REJECTED,
-                f"crash NOT reproduced on independent second execution "
-                f"(rc={vrun.return_code}, signature={signature}); "
-                f"output: {output_file}",
-                replay=None,
+                rec.notes, replay=None,
                 independent_run_id=independent_run_id,
+                record=rec,
             )
 
-        # 3) Root-cause cross-check: signature must agree with candidate CWE.
+        # 3) Root-cause cross-check: EXACT CWE match (not same family).
         sig_cwe = signature[1] if signature else None
-        root_matches = _root_cause_matches(sig_cwe, candidate.cwe_id)
-        if not root_matches:
+        observed_fn, observed_file, observed_line = parse_top_frame(vrun.stderr)
+        observed_access = parse_access_class(vrun.stderr)
+        expected_location = str(cfg.get("expected_location") or "")
+        expected_access = cfg.get("expected_access")
+        expected_fn = None
+        if expected_location:
+            # Accept "file:line:function", "file:line", or bare "function".
+            parts = expected_location.split(":")
+            if len(parts) >= 3:
+                expected_fn = parts[-1] or None
+            elif len(parts) == 1:
+                expected_fn = parts[0] or None
+        root_ok = _root_cause_exact_match(
+            sig_cwe, candidate.cwe_id,
+            expected_access=expected_access,
+            observed_access=observed_access,
+            expected_function=expected_fn,
+            observed_function=observed_fn,
+        )
+        if not root_ok:
+            rec = VerificationRecord(
+                candidate_id=candidate.vulnerability_id,
+                discovery_run_id=str(cfg.get("discovery_run_id") or ""),
+                verification_run_id=independent_run_id,
+                fault_reproduced=True,
+                root_cause_supported=False,
+                fix_validated=None,
+                course_judge_status=None,
+                input_sha256_match=input_sha_match,
+                source_build_match=source_build_match,
+                verification_evidence_ids=[vuln_log_ev_id],
+                notes=(
+                    f"observed signature {signature[0]} ({sig_cwe}) does NOT "
+                    f"exactly match candidate CWE {candidate.cwe_id} "
+                    f"(observed_access={observed_access}, "
+                    f"observed_function={observed_fn}); "
+                    f"same CWE family is not enough under section 4-D"
+                ),
+            )
             return self._verdict(
                 candidate, context, VulnerabilityStatus.REJECTED,
-                f"observed signature {signature[0]} ({sig_cwe}) contradicts "
-                f"candidate CWE {candidate.cwe_id}; not the claimed root cause",
-                replay=None,
+                rec.notes, replay=None,
                 independent_run_id=independent_run_id,
+                record=rec,
             )
 
         # 4) Fixed-build comparison under the SAME input and environment.
@@ -430,6 +545,9 @@ class ReplayVerifier:
                         "signature); fix NOT confirmed -- needs_review"
                     )
 
+        verification_evidence_ids = [vuln_log_ev_id]
+        if fixed_compared:
+            verification_evidence_ids.append(fixed_log_ev_id)
         replay = ReplayComparison(
             second_execution=True,
             replayed_crash=True,
@@ -451,18 +569,41 @@ class ReplayVerifier:
         )
         if fix_confirmed is True:
             tail = "fixed build confirmed on the same input."
-        elif fix_confirmed is False:
-            tail = "fixed build NOT confirmed."
+            fix_validated = True
+        elif fixed_compared:
+            tail = "fixed build NOT confirmed on the same input."
+            fix_validated = False
         else:
-            tail = "fixed build needs_review (nonzero exit, no fault signature)."
+            tail = "no fixed comparison was configured; fix NOT validated."
+            fix_validated = False
+        record = VerificationRecord(
+            candidate_id=candidate.vulnerability_id,
+            discovery_run_id=str(cfg.get("discovery_run_id") or ""),
+            verification_run_id=independent_run_id,
+            fault_reproduced=True,
+            root_cause_supported=True,
+            fix_validated=fix_validated,
+            course_judge_status=None,
+            input_sha256_match=input_sha_match,
+            source_build_match=source_build_match,
+            verification_evidence_ids=verification_evidence_ids,
+            notes="; ".join(fix_notes) if fix_notes else tail,
+        )
+        if record.verdict_label() == VERDICT_REPRODUCED_AND_FIXED:
+            status = VulnerabilityStatus.CONFIRMED
+        else:
+            status = VulnerabilityStatus.UNCERTAIN
         rationale = (
             f"Independent second execution reproduced {signature[0]} "
-            f"(root cause consistent with {candidate.cwe_id}); " + tail
+            f"(root cause exact-matches {candidate.cwe_id}, "
+            f"access={observed_access}, top_frame={observed_fn}); "
+            f"{tail} verdict_label={record.verdict_label()}"
         )
         return self._verdict(
-            candidate, context, VulnerabilityStatus.CONFIRMED,
+            candidate, context, status,
             rationale, replay=replay,
             independent_run_id=independent_run_id,
+            record=record,
         )
 
     # -- section 4-A identity binding --------------------------------------
@@ -511,19 +652,22 @@ class ReplayVerifier:
     # -- helpers -----------------------------------------------------------
     def _verdict(
         self,
-        candidate: VulnerabilityCandidate,
-        context: VerificationContext,
-        status: VulnerabilityStatus,
-        rationale: str,
+        candidate,
+        context,
+        status,
+        rationale,
         *,
-        replay: ReplayComparison | None,
-        failure_classification: str | None = None,
-        independent_run_id: str = "",
-    ) -> VerificationResult:
-        metadata: dict = {"independent_replay": True}
+        replay,
+        failure_classification=None,
+        independent_run_id="",
+        record=None,
+        verification_evidence_ids=None,
+        input_sha256_match=None,
+        source_build_match=None,
+        notes="",
+    ):
+        metadata = {"independent_replay": True}
         if independent_run_id:
-            # Every independent re-execution gets its own run id (the clean
-            # workdir tag) so verdicts and raw logs stay traceable one-to-one.
             metadata["independent_run_id"] = independent_run_id
         if failure_classification:
             metadata["failure_classification"] = failure_classification
@@ -548,6 +692,25 @@ class ReplayVerifier:
             if independent_run_id:
                 replay_meta["independent_run_id"] = independent_run_id
             metadata["replay"] = replay_meta
+        if record is None:
+            record = VerificationRecord(
+                candidate_id=candidate.vulnerability_id,
+                discovery_run_id="",
+                verification_run_id=independent_run_id,
+                fault_reproduced=None,
+                root_cause_supported=None,
+                fix_validated=None,
+                course_judge_status=None,
+                input_sha256_match=input_sha256_match,
+                source_build_match=source_build_match,
+                verification_evidence_ids=list(verification_evidence_ids or []),
+                notes=notes,
+            )
+        metadata["verification_record"] = record.to_metadata_dict()
+        if verification_evidence_ids:
+            evidence_ids = list(verification_evidence_ids)
+        else:
+            evidence_ids = list(record.verification_evidence_ids)
         confidence = 0.9 if status is VulnerabilityStatus.CONFIRMED else 0.5
         return VerificationResult(
             vulnerability_id=candidate.vulnerability_id,
@@ -555,7 +718,7 @@ class ReplayVerifier:
             status=status,
             confidence=confidence,
             rationale=rationale,
-            evidence_ids=list(candidate.evidence_ids),
+            evidence_ids=evidence_ids,
             metadata=metadata,
         )
 

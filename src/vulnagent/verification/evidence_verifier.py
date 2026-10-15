@@ -41,6 +41,7 @@ Only this boundary may emit ``CONFIRMED`` / ``REJECTED`` / ``UNCERTAIN``.
 
 from collections import Counter
 from enum import Enum
+from pathlib import Path
 
 from vulnagent.contracts import (
     Evidence,
@@ -176,9 +177,98 @@ class EvidenceVerifier:
         self,
         *,
         strategy_version: str = _STRATEGY_VERSION,
+        artifact_root: str | Path | None = None,
+        enforce_artifact_identity: bool = False,
     ) -> None:
         self.strategy_version = strategy_version
         self._independence = EvidenceIndependenceEvaluator()
+        # P0-C: when enabled, runtime proof Evidence that claims an
+        # artifact_path is checked for real existence before it may CONFIRM.
+        # Default off keeps the deterministic rule-based behavior; the formal
+        # bootstrap path enables it so a claimed crash log / sanitizer output
+        # that does not resolve to a file cannot independently be promoted.
+        self._artifact_root = (
+            Path(artifact_root) if artifact_root is not None else None
+        )
+        self._enforce_artifact_identity = enforce_artifact_identity
+
+    def _missing_artifacts(self, items: list[Evidence]) -> list[str]:
+        """Return descriptions of runtime-proof artifacts that do not exist OR
+        whose content has been tampered with.
+
+        A path is treated as relative to ``artifact_root`` when one was
+        configured. When ``evidence.data["artifact_sha256"]`` is recorded,
+        the on-disk content hash is recomputed and compared -- a mismatch
+        (file edited, or path swapped to point at a different file) fails.
+        """
+        if not self._enforce_artifact_identity:
+            return []
+        missing: list[str] = []
+        for item in items:
+            raw = (item.artifact_path or "").strip()
+            if not raw:
+                continue
+            p = Path(raw)
+            if not p.is_absolute() and self._artifact_root is not None:
+                p = self._artifact_root / raw
+            try:
+                if not p.is_file():
+                    missing.append(f"{item.evidence_type.value}:{raw}")
+                    continue
+            except OSError:
+                missing.append(f"{item.evidence_type.value}:{raw}")
+                continue
+            # Tamper detection: if the evidence recorded a content hash at
+            # creation time, recompute it now.  A mismatch means the file was
+            # edited after the evidence was sealed.
+            recorded_sha = (item.data or {}).get("artifact_sha256")
+            if recorded_sha:
+                import hashlib
+                h = hashlib.sha256()
+                with p.open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(65536), b""):
+                        h.update(chunk)
+                on_disk = h.hexdigest()
+                if on_disk != str(recorded_sha):
+                    missing.append(
+                        f"{item.evidence_type.value}:{raw}:content_tampered"
+                    )
+        return missing
+
+    def _runtime_evidence_problems(self, items: list[Evidence]) -> list[str]:
+        """Section 4-D: runtime-proof evidence WITHOUT an artifact_path is no
+        longer silently skipped.
+
+        Even when the payload lives inline (no file on disk), the evidence
+        must still carry:
+          * a non-empty, well-formed ``evidence_id``, and
+          * an associated ``run_id`` (in ``evidence.data["run_id"]``) so the
+            verdict can be traced back to the independent run that produced
+            it.
+
+        Returns a list of human-readable problems (empty when all runtime
+        evidence is acceptable).
+        """
+        if not self._enforce_artifact_identity:
+            return []
+        problems: list[str] = []
+        for item in items:
+            if item.evidence_type not in _STRONG_RUNTIME:
+                continue
+            eid = (item.evidence_id or "").strip()
+            if not eid:
+                problems.append(
+                    f"{item.evidence_type.value}:empty_evidence_id"
+                )
+                continue
+            # Inline (no artifact_path) runtime evidence must carry a run_id.
+            if not (item.artifact_path or "").strip():
+                run_id = (item.data or {}).get("run_id")
+                if not run_id:
+                    problems.append(
+                        f"{item.evidence_type.value}:{eid}:missing_run_id"
+                    )
+        return problems
 
     async def verify(
         self,
@@ -282,6 +372,36 @@ class EvidenceVerifier:
         }
 
         # 4. Runtime proof (observed fault): strongest layer, confirms.
+        #    P0-C: before promoting to CONFIRMED, verify the claimed runtime
+        #    artifacts actually resolve to files. A crash log / sanitizer
+        #    output that cannot be read independently is not observed -- it
+        #    is downgraded to UNCERTAIN rather than silently promoted.
+        missing_artifacts = self._missing_artifacts(runtime_proof)
+        runtime_problems = self._runtime_evidence_problems(runtime_proof)
+        if runtime_proof and (missing_artifacts or runtime_problems):
+            all_problems = list(missing_artifacts) + list(runtime_problems)
+            return self._result(
+                candidate,
+                status=VulnerabilityStatus.UNCERTAIN,
+                confidence=0.3,
+                rationale=(
+                    "Runtime proof was claimed via "
+                    f"{', '.join(sorted(_unique_types(runtime_proof)))}, but the "
+                    "following referenced artifacts could not be resolved on disk "
+                    f"or failed identity checks ({', '.join(all_problems)}); "
+                    "independent re-observation is required before CONFIRMED."
+                ),
+                evidence_ids=evidence_ids,
+                counts=counts,
+                unresolved=unresolved,
+                extra={
+                    "stage": "runtime_artifact_unresolved",
+                    "missing_artifacts": missing_artifacts,
+                    "runtime_evidence_problems": runtime_problems,
+                    "participating_types": _unique_types(runtime_proof),
+                    "layers": layers,
+                },
+            )
         if runtime_proof:
             return self._result(
                 candidate,
