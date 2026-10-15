@@ -12,8 +12,10 @@ import asyncio
 from vulnagent.llm.base import LLMResponse
 from vulnagent.llm.input_script_generator import InputScriptGenerator
 from vulnagent.research.coverage_gaps import (
+    CoverageGapSummary,
     EvolutionContext,
     GenerationRecord,
+    demangle,
     extract_uncovered_functions,
     filter_uncovered_for_llm,
     summarize_gap,
@@ -227,3 +229,99 @@ def test_filter_degrades_to_full_list_when_everything_dropped() -> None:
 def test_filter_empty_input_is_empty() -> None:
     assert filter_uncovered_for_llm([]) == []
     assert filter_uncovered_for_llm(()) == []
+
+
+# ---------------------------------------------------------------------------
+# mangled C++ symbol demangling (pugixml llvm-cov reality)
+# ---------------------------------------------------------------------------
+
+
+def test_demangle_mangled_cpp_symbol() -> None:
+    # Real pugixml mangled symbol observed in llvm-cov export. The accessor
+    # filter cannot see "as_int" through the mangled blob, so we must demangle
+    # first.
+    out = demangle("_ZNK4pugi13xml_attribute6as_intEi")
+    assert "xml_attribute" in out
+    assert "as_int" in out
+    # Not the raw mangled blob.
+    assert not out.startswith("_Z")
+
+
+def test_demangle_passes_through_non_mangled() -> None:
+    # Already-demangled names, C symbols, or empty strings must not be touched.
+    assert demangle("cJSON_Parse") == "cJSON_Parse"
+    assert demangle("pugi::xml_parser::parse") == "pugi::xml_parser::parse"
+    assert demangle("") == ""
+
+
+def test_filter_removes_accessors_after_demangle() -> None:
+    # The bug: pre-fix, "_ZNK4pugi13xml_attribute6as_intEi" matched none of
+    # Get/Set/Print/Delete and leaked into the prompt. Post-fix, demangling
+    # exposes "as_int" which hits the "as_" accessor rule.
+    mangled_accessor = "_ZNK4pugi13xml_attribute6as_intEi"
+    kept = filter_uncovered_for_llm([mangled_accessor])
+    # Every name kept must be demangled, and the accessor must be filtered out.
+    assert mangled_accessor not in kept
+    assert all(not n.startswith("_Z") for n in kept)
+
+
+def test_filter_returns_demangled_readable_name() -> None:
+    # Parser entry survives demangling+filter and is handed to the LLM as a
+    # readable "Class::method" spelling, not as a mangled blob.
+    mangled_parser = "_ZN4pugi10xml_parser5parseEv"
+    kept = filter_uncovered_for_llm([mangled_parser])
+    assert kept == ["pugi::xml_parser::parse"]
+
+
+# ---------------------------------------------------------------------------
+# top-N feedback truncation (7B context window guard)
+# ---------------------------------------------------------------------------
+
+
+def test_top_n_feedback_truncates() -> None:
+    # 50 uncovered parser-path names must collapse to <= 15 "- " bullet lines
+    # in the rendered feedback. Pre-fix, 547 symbols blew up a 7B model's
+    # context and produced unterminated-string output (0/7 AST pass).
+    names = [f"parser_path_fn_{i:03d}" for i in range(50)]
+    gap = summarize_gap({"fuzz": {"ft": 1000}}, [1000, 1000])
+    # Inject the 50 names directly as a CoverageGapSummary would carry them.
+    gap_dummy = CoverageGapSummary(
+        current_ft=gap.current_ft,
+        running_max_ft=gap.running_max_ft,
+        recent_growth_pct=gap.recent_growth_pct,
+        saturated=gap.saturated,
+        uncovered_functions=tuple(names),
+        corpus_dirs=(),
+    )
+    ctx = EvolutionContext()
+    text = ctx.render_feedback(gap_dummy)
+    bullet_lines = [ln for ln in text.splitlines() if ln.startswith("  - ")]
+    assert len(bullet_lines) <= 15
+    assert len(bullet_lines) >= 1
+
+
+def test_no_mangled_names_in_prompt() -> None:
+    # Feed a list of mangled parser/lexer names; the rendered feedback must
+    # surface them as readable "Class::method" spellings and never leak a
+    # "_Z..." blob to the LLM.
+    mangled = [
+        "_ZN4pugi10xml_parser5parseEv",
+        "_ZN4pugi8xmlLexer10next_tokenEv",
+        "_ZN4pugi12xml_document11load_stringEPKc",
+    ]
+    gap_dummy = CoverageGapSummary(
+        current_ft=1000,
+        running_max_ft=1000,
+        recent_growth_pct=0.0,
+        saturated=True,
+        uncovered_functions=tuple(mangled),
+        corpus_dirs=(),
+    )
+    ctx = EvolutionContext()
+    text = ctx.render_feedback(gap_dummy)
+    # No line should contain a mangled "_Z..." symbol.
+    for ln in text.splitlines():
+        assert "_Z" not in ln, f"mangled symbol leaked into prompt: {ln!r}"
+    # And readable names DO show up.
+    assert "pugi::xml_parser::parse" in text
+    assert "pugi::xmlLexer::next_token" in text

@@ -32,6 +32,7 @@ __all__ = [
     "CoverageGapSummary",
     "GenerationRecord",
     "EvolutionContext",
+    "demangle",
     "extract_uncovered_functions",
     "filter_uncovered_for_llm",
     "summarize_gap",
@@ -48,9 +49,89 @@ __all__ = [
 #: should replace this list.
 _HARNESS_ONLY_SUBSTR = (
     "Get", "Set", "Print", "Duplicate", "Init", "Destroy", "Delete",
-    "Create", "as_", "xml_writer", "xml_tree_walker",
+    "Create", "as_", "Writer", "Walker",
+    "xml_writer", "xml_tree_walker",
     "getAttribute", "setAttribute", "findChild", "appendChild",
 )
+
+#: Maximum number of uncovered symbols we dump into a single LLM feedback
+#: block. A 7B model truncates (unterminated string literal, 0/N pass AST
+#- parsing) when handed hundreds of mangled names; 15 readable targets is
+#: enough to steer generation without blowing the context window.
+MAX_UNCOVERED_IN_FEEDBACK = 15
+
+
+def demangle(name: str) -> str:
+    """Best-effort Itanium C++ mangled-name demangler.
+
+    ``llvm-cov export`` against a Clang build surfaces mangled symbols
+    (e.g. ``_ZNK4pugi13xml_attribute6as_intEi``) when the object files were
+    built without ``-g``/codeview and no external demangler is wired into the
+    container. Feeding those raw to the LLM is useless (the model has no idea
+    what ``_ZNK4pugi...`` means) and the accessor filter below cannot match
+    ``as_int`` inside the mangled blob.
+
+    We prefer a pure-Python approach so the loop has no new system
+    dependency. ``cxxfilt`` would be the obvious choice but it is NOT in the
+    venv and the task forbids ``pip install`` for this fix; instead we ship a
+    small Itanium-ABI heuristic that covers the common nested-function form:
+
+      * strip the leading ``_Z``;
+      * if the next char is ``N`` (nested name), consume it and any leading
+        ``K``/``R``/``V`` qualifiers (const/&/volatile on ``this``);
+      * repeatedly read ``<decimal-length><identifier>`` chunks;
+      * stop at the terminating ``E`` (end of nested name) or when the byte
+        no longer starts a length-prefixed chunk;
+      * join the collected identifiers with ``::``.
+
+    Limitations (honest): this does NOT demangle template arguments, return
+    types, exception specifications, vendored ``_ZNSt...`` STL internals, or
+    call the system ``c++filt``. It is deliberately narrow — enough to turn
+    ``_ZNK4pugi13xml_attribute6as_intEi`` into
+    ``pugi::xml_attribute::as_int`` so the accessor filter can fire and the LLM
+    sees a readable name. Anything we cannot parse is returned unchanged, so
+    non-mangled / already-demangled names pass through untouched.
+    """
+    if not isinstance(name, str) or not name.startswith("_Z"):
+        return name
+    s = name[2:]
+    parts: list[str] = []
+
+    if s.startswith("N"):
+        s = s[1:]
+        # this-qualifiers: K=const, R=&, V=volatile, O=&& (rvalue ref)
+        while s and s[0] in ("K", "R", "V", "O"):
+            s = s[1:]
+
+    i = 0
+    while i < len(s):
+        # Read the length prefix: a run of decimal digits.
+        j = i
+        while j < len(s) and s[j].isdigit():
+            j += 1
+        if j == i:
+            break  # no length prefix -> not a nested/flat identifier we know
+        try:
+            length = int(s[i:j])
+        except ValueError:
+            break
+        ident = s[j:j + length]
+        if len(ident) != length or not ident:
+            break
+        parts.append(ident)
+        s = s[j + length:]
+        # After one identifier in a nested context, 'E' closes the nested
+        # name; everything after is the argument-type encoding we ignore.
+        if s.startswith("E"):
+            break
+        # If the next byte is not a digit, we've fallen into the argument
+        # encoding (e.g. 'i' for int, 'P' for pointer) — stop.
+        if s and not s[0].isdigit():
+            break
+
+    if not parts:
+        return name
+    return "::".join(parts)
 
 
 def filter_uncovered_for_llm(names: list[str] | tuple[str, ...]) -> list[str]:
@@ -62,25 +143,39 @@ def filter_uncovered_for_llm(names: list[str] | tuple[str, ...]) -> list[str]:
     destructors, or tree walkers directly. Naming those uncovered symbols in
     the LLM prompt misdirects generation toward inputs that cannot reach them.
 
+    Mangled Itanium C++ symbols (``_Z...``) are demangled first via
+    :func:`demangle`, so ``_ZNK4pugi13xml_attribute6as_intEi`` becomes
+    ``pugi::xml_attribute::as_int`` and the ``as_`` / ``Get`` / ``Set`` rules
+    fire on the readable spelling. The list RETURNED to the caller is the
+    demangled spelling, not the mangled blob — the LLM should never see
+    ``_ZNK4pugi...``.
+
     Rules:
+      * Demangle every input; filter on the demangled spelling.
       * Keep names that look like parser / lexer / state-machine / error paths
         (i.e. do NOT contain any of :data:`_HARNESS_ONLY_SUBSTR`).
       * Keep the parser entry itself (``*Parse*`` / ``*Load*`` / ``*Feed*``) —
         the heuristic above never strips those because none of the dropped
         substrings match them.
-      * If the filter would empty the list, DEGRADE to returning the original
-        list verbatim — never hand the LLM an empty target set when we started
-        with a non-empty one.
+      * If the filter would empty the list, DEGRADE to returning the demangled
+        original list verbatim — never hand the LLM an empty target set when
+        we started with a non-empty one.
 
     The function is order-preserving and de-duplicated.
     """
     if not names:
         return []
-    kept: list[str] = []
-    seen: set[str] = set()
+    # Demangle once up-front so both the accessor rules and the LLM-facing
+    # list see readable names.
+    demangled: list[str] = []
     for n in names:
         if not isinstance(n, str):
             continue
+        demangled.append(demangle(n))
+
+    kept: list[str] = []
+    seen: set[str] = set()
+    for n in demangled:
         if any(bad in n for bad in _HARNESS_ONLY_SUBSTR):
             continue
         if n not in seen:
@@ -88,7 +183,7 @@ def filter_uncovered_for_llm(names: list[str] | tuple[str, ...]) -> list[str]:
             kept.append(n)
     if not kept:
         # Degrade: do not feed an empty target set back to the LLM.
-        return [n for n in names if isinstance(n, str)]
+        return list(demangled)
     return kept
 
 
@@ -321,11 +416,23 @@ class EvolutionContext:
             lines.append(f"COVERAGE STATUS: {gap.as_feedback_note()}")
             targets = list(gap.uncovered_functions) or self.uncovered_functions()
             if targets:
+                # Demangle accessor filtering already handles mangled names;
+                # then sort alphabetically and truncate to a small top-N so a
+                # 7B model does not get fed hundreds of symbols and truncate
+                # its own output (unterminated string literal, 0/N AST pass).
+                filtered = filter_uncovered_for_llm(targets)
+                if not filtered:
+                    # filter already degrades internally, but guard anyway:
+                    # fall back to demangling the raw list before truncation.
+                    filtered = [demangle(t) for t in targets if isinstance(t, str)]
+                top = sorted(set(filtered))[:MAX_UNCOVERED_IN_FEEDBACK]
                 lines.append(
                     "UNCOVERED/UNDER-EXPLORED AREAS (aim new inputs at these "
-                    "rather than re-emitting already-valid documents):"
+                    "rather than re-emitting already-valid documents; "
+                    f"top {len(top)} of {len(filtered)} kept after "
+                    "accessor filtering):"
                 )
-                for name in targets:
+                for name in top:
                     lines.append(f"  - {name}")
             else:
                 lines.append(
