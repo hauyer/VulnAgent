@@ -218,10 +218,16 @@ async def _run_verification_on(
 async def _run_full(
     sample: dict[str, Any],
     target_path: Path,
+    services_hook=None,
 ) -> dict[str, Any]:
     services = build_v03_source_application(
         settings=Settings(vulnagent_profile="v03-source")
     )
+    # Optional injection point used by tests to stand up the independent
+    # second-execution verifier on the formal gated path; production runs leave
+    # this None and keep the P0-3 gate untouched.
+    if services_hook is not None:
+        services_hook(services)
     task = services.task_manager.create_task(
         Target(
             target_id=str(sample["sample_id"]),
@@ -274,6 +280,7 @@ async def run_suite(
     manifest_path: Path,
     *,
     repo_root: Path | None = None,
+    services_hook=None,
 ) -> list[dict[str, Any]]:
     """Run both ablation arms for every manifest sample."""
     manifest = load_manifest(manifest_path)
@@ -283,7 +290,7 @@ async def run_suite(
         target_path = _resolve_target(root, str(sample["path"]))
         rows.append(await _run_verification_off(sample, target_path))
         rows.append(await _run_verification_on(sample, target_path))
-        rows.append(await _run_full(sample, target_path))
+        rows.append(await _run_full(sample, target_path, services_hook))
     return rows
 
 

@@ -13,6 +13,8 @@ from vulnagent.api.app import create_app
 from vulnagent.poc import ControlledPocService, ControlledPocStore
 from vulnagent.settings import Settings
 
+from _gated_replay import install_gated_replay_confirmer
+
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -21,6 +23,9 @@ def test_controlled_poc_round_trip_is_confirmed_local_and_non_executing(
     tmp_path: Path,
 ) -> None:
     app = create_app(settings=Settings(_env_file=None, vulnagent_profile="v03-source"))
+    # P0-3: the controlled-PoC round trip needs an independently CONFIRMED
+    # finding; supply the gated independent second-execution harness.
+    install_gated_replay_confirmer(app.state.services)
     app.state.controlled_poc = ControlledPocService(
         repository_root=REPOSITORY_ROOT,
         task_manager=app.state.task_manager,

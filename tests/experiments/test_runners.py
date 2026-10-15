@@ -1,12 +1,19 @@
 """Small end-to-end checks for the reproducible experiment runners."""
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from experiments.run_fuzz_ablation import run_suite as run_fuzz_suite
 from experiments.run_source_ablation import run_suite as run_source_suite
+
+# tests/integration holds the P0-3 gated replay-confirmation harness.
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "integration")
+)
+from _gated_replay import install_gated_replay_confirmer  # noqa: E402
 
 
 def _sample(sample_id: str, path: str) -> dict[str, object]:
@@ -37,7 +44,11 @@ async def test_source_ablation_runs_both_real_arms(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    rows = await run_source_suite(manifest, repo_root=tmp_path)
+    # P0-3: the formal "full" arm needs an independent second execution to CONFIRM
+    # a rule-layer verdict; stand up the gated replay harness on its services.
+    rows = await run_source_suite(
+        manifest, repo_root=tmp_path, services_hook=install_gated_replay_confirmer
+    )
 
     assert [item["method"] for item in rows] == [
         "vulnagent_verification_off",

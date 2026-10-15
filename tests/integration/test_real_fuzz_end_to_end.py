@@ -8,6 +8,8 @@ from vulnagent.bootstrap import build_v03_source_application
 from vulnagent.contracts import EvidenceType, Target, TargetType, TaskStatus
 from vulnagent.settings import Settings
 
+from _gated_replay import install_gated_replay_confirmer
+
 
 @pytest.mark.asyncio
 async def test_authorized_local_crash_reaches_verification(tmp_path: Path) -> None:
@@ -23,6 +25,9 @@ async def test_authorized_local_crash_reaches_verification(tmp_path: Path) -> No
     services = build_v03_source_application(
         settings=Settings(vulnagent_profile="v03-source")
     )
+    # P0-3: the observed fuzz crash needs an independent second execution to be
+    # CONFIRMED; supply the clean rebuild + same-input replay harness.
+    install_gated_replay_confirmer(services)
     task = services.task_manager.create_task(
         Target(
             target_id="controlled-fuzz-target",

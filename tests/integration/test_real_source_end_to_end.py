@@ -10,6 +10,8 @@ from vulnagent.bootstrap import build_v03_source_application
 from vulnagent.contracts import EvidenceType, Target, TargetType, TaskStatus
 from vulnagent.settings import Settings
 
+from _gated_replay import install_gated_replay_confirmer
+
 
 @pytest.mark.asyncio
 async def test_real_source_end_to_end(tmp_path: Path) -> None:
@@ -25,6 +27,9 @@ async def test_real_source_end_to_end(tmp_path: Path) -> None:
     services = build_v03_source_application(
         settings=Settings(vulnagent_profile="v03-source")
     )
+    # P0-3: provide the independent second execution (clean rebuild + same input
+    # reproduces the fault) so the gated verifier may legitimately CONFIRM.
+    install_gated_replay_confirmer(services)
     task = services.task_manager.create_task(
         Target(
             target_id="real-source-target",
@@ -61,6 +66,9 @@ def test_fastapi_real_source_resources(tmp_path: Path) -> None:
     )
     settings = Settings(vulnagent_profile="v03-source")
     with TestClient(create_app(settings=settings)) as client:
+        # P0-3: supply the independent second execution so the gated verifier
+        # may legitimately promote the rule-layer CONFIRMED.
+        install_gated_replay_confirmer(client.app.state.services)
         created = client.post(
             "/api/tasks",
             json={"target_path": str(tmp_path), "target_type": "source"},
