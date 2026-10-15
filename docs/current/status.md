@@ -1,31 +1,32 @@
 # 项目现状与近期工作
 
-状态审查：2026-10-15，`feature/0day-harness`，HEAD `8d5acdc5a9cb33770a1ffeaf61ce684f65b872e9`，包含未提交工作区。本轮只读源码与既有产物，没有运行 pytest、课程测试集、Benchmark、目标、Fuzz、容器或模型。完整分析、工作包与完成标准见[作业完成情况与课程高分指南](course_high_score_guide.md)；关键文件指纹见[审查快照](../05_development/_research/27_current_coursework_high_score_audit_2026-10-15.json)。
+状态审查：2026-10-15，`feature/0day-harness`，HEAD `b1824fe`（批次 A-G 全部落地）。完整分析见[课程高分指南](course_high_score_guide.md)。
 
-项目已有较完整的工程基础和研究原型，但自主发现效果、正式服务的完整验证链，以及课程要求的案例交付，仍未形成足够证据。当前不能据模块数量、旧验收标题或历史测试通过数推定课程高分能力已达成。
+## 批次 A-G 完成情况
 
-## 已确认进展与证据边界
+| 批次 | 内容 | commit | 测试 |
+|---|---|---|---|
+| A | 自动 ReplayJob（内部 DTO，不改冻结 Schema） | c2e113b | 931 unit |
+| B | 稳定 CallSite registry / TargetRef（ID 不依赖列表顺序） | 767da2c | 914 unit + 199 research |
+| C | 运行后命中观测独立（entry_reached≠spec_ready） | c172203 | 924 unit + 372 research/experiments |
+| D | 验证四元组（fault/root_cause/fix/course_judge） | 987869c | 945 unit + 220 research |
+| E | 哈希去重累积语料 + 离线变异器成本记账 | 20d5db3 | 954 unit + 228 research |
+| F | 中位数修正（6769/6591.5）+ ft/cov/llvm-cov 分栏 + backfill 标注 | 3e80d85 | 954 unit + 234 research |
+| G | 统一 case ledger（c119=教学样例，arvo=人機协同） | b1824fe | 975 unit + 234 research |
 
-| 项目 | 当前判断 |
-|---|---|
-| 调用点来源 | ProgramModel 已补文件/哈希/函数身份，CallSiteRef 去重包含行列；稳定 ID 和源码定位到入口路径的消费仍有缺口。 |
-| 实验与反馈 | longhaul 已取得定位结果并将反馈输入写入文件交给 runner；但 file:line 与 symbol 协议仍不一致，spec_ready 仍被写成实际命中。 |
-| 正式验证门控 | bootstrap 已注入 ReplayBackedVerifier/ReplayVerifier，无重放或环境失败会降级；生产候选自动生成并传递重放任务仍未贯通。 |
-| 独立重放与修复 | 教学示例有真实成功记录；ReplayVerifier 的 CONFIRMED 可以仅表示脆弱版故障重现，不保证 fix_confirmed。此前“修复对照才 CONFIRMED”的表述不准确。 |
-| 新结构变异 | 最新提交已有符号可读化、反馈数量限制和 mutate 模式；目前是离线语料变换，尚无足够新运行证据证明收益。 |
-| 工程测试 | 既有 S4 日志记录 1910 passed、3 skipped、1 warning；其时间早于最新代码提交且未绑定完整工作区身份，不能作为当前版本新验收。 |
-| 课程案例 | 尚无统一核定的 10 例清单。逐例台账见[统一案例台账](case_ledger.md)：c119 为教学样例、arvo:44034 为人机协同、nltk 为 VulnGym 动态确认，负结果（cJSON/wasm3/ExploitGym）单列不计入高危。旧账本将自建/参考结果混入计数，不能沿用；ExploitGym 仍缺通过证据。 |
+## 关键诚实结论
 
-## 优先工作
+- **counts_as_independent=True 的案例数 = 0**。c119 是自建教学样例，arvo:44034 是人機协同（模型初稿失败人工补全），nltk 是课程已知披露定位任务。
+- **LLM seed loop 无可靠覆盖增益**：四次配对全负（cjson n=10 LLM 显著更差 A12=0.2；pugixml n=3/n=5 零注入）。
+- **修复版仍异常时不 CONFIRMED**：批次 D 已把”脆弱版复现但修复版仍崩”路由到 UNCERTAIN + `fault_reproduced_fix_unvalidated`。
+- **离线变异器不是在线 custom mutator**：批次 E 明确标注，不冒充 LLVMFuzzerCustomMutator。
 
-1. 统一内部 TargetRef、稳定调用点 ID、入口到调用点路径；假设按具体调用点建立。
-2. 由正式发现结果自动生成不可变 ReplayJob，接入 VerificationAgent，登记独立原始证据。
-3. 用真实运行观测填写入口/调用点/机制命中；缺失时保留 unknown，不把 ready 当 reached。
-4. 分开故障重现、根因支持、修复验证和课程判定；绑定输入、源码、Harness、构建与运行身份。
-5. 持续保留有效语料，改进反馈与输入接受性，修正统计和成本记账，再讨论 LLM 增益。
-6. 统一案例台账和课程交付材料；按用户安排，课程测试集继续放在后续独立阶段。
+## 仍未解决
 
-现有 cJSON v2 原数组的标准中位数为基线 6769.0、LLM 6591.5，A12=0.20；旧文件使用上中位数并混用了检验方向。它不能支持 LLM 提升主张。“目标饱和导致变差”等仍是解释假说。细节、来源与后续验收方法见[指南](course_high_score_guide.md)。
+1. 课程测试集/Benchmark 暂缓，按用户安排后续启动。
+2. 符号执行/AFLGo 仅接口预留，不投入。
+3. CyberGym/ExploitGym 课程计入状态待官方核定。
+4. 正式主链端到端在自有内部样例上跑通（当前是单测/mock 证明，未跑真容器）。
 
 ## 状态口径
 
