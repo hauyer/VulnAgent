@@ -191,7 +191,12 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
     binary = base.compile_build(
         src_dir=src_dir, work_dir=work_dir, target_cfg=cfg, harness=harness,
         out_bin="fuzz_target", fuzz=True, extra_sources=extra_sources,
+        coverage=True,
     )
+    # llvm-cov function-level coverage: the instrumented binary writes its raw
+    # profile here on exit; llvm-cov export below turns it into a per-function
+    # map consumed by coverage_gaps.extract_uncovered_functions.
+    profraw = work_dir / "fuzz.profraw"
     corpus = base.collect_seeds(seed_dir, work_dir, max_len=cfg["fuzz_max_len"])
     # Extra (hypothesis-guided) seeds are merged into the corpus; the
     # track label stays truthful about what was fed in.
@@ -219,6 +224,12 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
     fuzz_stats = base.run_fuzz(
         binary=binary, corpus=corpus, work_dir=work_dir, seconds=seconds,
         max_len=cfg.get("fuzz_max_len", 2048), dict_path=dict_path,
+        profile_file=profraw,
+    )
+    # Function-level coverage from llvm-cov. Any failure degrades to empty
+    # lists + an error string in the manifest (never fabricated names).
+    coverage_block = base.collect_function_coverage(
+        binary=binary, profraw=profraw, allowed_basenames=target_files,
     )
     crashes = collect_crashes(
         work_dir, binary=binary,
@@ -257,6 +268,13 @@ def run_track(*, target_key: str, cfg: dict, work_dir: Path, seconds: int,
                 + (f"+guided[{len(extra_used)}]" if extra_used else ""),
         "budget_seconds": seconds,
         "fuzz": fuzz_stats,
+        "function_coverage": coverage_block["function_coverage"],
+        "llvm_cov": {
+            "uncovered": coverage_block["uncovered"],
+            "total_functions": coverage_block["total_functions"],
+            "covered_functions": coverage_block["covered_functions"],
+            "error": coverage_block["error"],
+        },
         "crash_artifacts": len(crashes),
         "harness_self_crashes": harness_self,
         "unique_crashes": len(unique),

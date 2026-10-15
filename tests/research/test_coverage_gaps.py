@@ -57,6 +57,46 @@ def test_extract_uncovered_functions_empty_when_no_function_data() -> None:
     assert extract_uncovered_functions({}) == []
 
 
+def test_extract_uncovered_functions_foo_bar_shape() -> None:
+    # llvm-cov wired manifest: covered=true entries are dropped, only the
+    # uncovered (covered=False) name surfaces.
+    report = {
+        "function_coverage": [
+            {"name": "foo", "covered": True},
+            {"name": "bar", "covered": False},
+        ]
+    }
+    assert extract_uncovered_functions(report) == ["bar"]
+
+
+def test_extract_uncovered_functions_llvm_cov_block() -> None:
+    # Already-resolved llvm_cov.uncovered list is consumed verbatim.
+    report = {"llvm_cov": {"uncovered": ["baz", "qux"]}}
+    assert extract_uncovered_functions(report) == ["baz", "qux"]
+
+
+def test_extract_uncovered_functions_still_empty_without_blocks() -> None:
+    # Neither function_coverage nor llvm_cov block -> honest empty, no fabricate.
+    assert extract_uncovered_functions({"fuzz": {"ft": 900, "cov": 120}}) == []
+
+
+def test_render_feedback_writes_uncovered_names_from_function_coverage() -> None:
+    # A manifest carrying real function_coverage feeds uncovered names into the
+    # LLM context string; covered names must NOT be flagged as targets.
+    manifest = {
+        "fuzz": {"ft": 1300},
+        "function_coverage": [
+            {"name": "region_one", "covered": True},
+            {"name": "region_two", "covered": False},
+        ],
+    }
+    gap = summarize_gap(manifest, [1200, 1250, 1300])
+    ctx = EvolutionContext()
+    text = ctx.render_feedback(gap)
+    assert "region_two" in text
+    assert "region_one" not in text
+
+
 def test_summarize_gap_uses_ft_proxy_without_fabricating_functions() -> None:
     report = {"fuzz": {"ft": 1240}}
     gap = summarize_gap(report, [1200, 1240, 1240], corpus_dirs=["/work/seeds1"])

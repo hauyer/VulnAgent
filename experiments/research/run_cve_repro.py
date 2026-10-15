@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -94,9 +95,11 @@ def load_targets(path: Path = DEFAULT_TARGETS) -> dict:
     return targets
 
 
-def _run(cmd: list[str], *, cwd: Path, timeout_s: int = 600) -> subprocess.CompletedProcess:
+def _run(cmd: list[str], *, cwd: Path, timeout_s: int = 600,
+         env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     result = subprocess.run(
-        cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout_s
+        cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout_s,
+        env=env,
     )
     # 0 = clean exit; 1 = libFuzzer "found crash" on replay; 77 = libFuzzer
     # deadly signal during fuzzing (the crash artifact is the deliverable).
@@ -190,8 +193,21 @@ def compile_build(
     harness: Path,
     out_bin: str,
     fuzz: bool,
+    extra_sources: list[Path] | None = None,
+    coverage: bool = False,
 ) -> Path:
-    """Compile harness + target sources into one binary with sanitizers."""
+    """Compile harness + target sources into one binary with sanitizers.
+
+    ``extra_sources`` is an optional list of extra translation units linked into
+    the fuzz binary -- e.g. a stage-A3 structure-preserving custom mutator
+    (``json_custom_mutator.cpp``). Passing none leaves every existing build
+    byte-for-byte unchanged (rollback = don't pass it).
+
+    ``coverage=True`` adds ``-fprofile-instr-generate -fcoverage-mapping`` so a
+    ``.profraw`` is emitted at runtime (path controlled by ``LLVM_PROFILE_FILE``
+    in :func:`run_fuzz`) and ``llvm-cov`` can later produce a function-level
+    coverage map. Default False leaves existing builds unchanged.
+    """
     work_dir.mkdir(parents=True, exist_ok=True)
     compiler_parts = target_cfg["compiler"].split()
     if shutil.which(compiler_parts[0]) is None:
@@ -207,13 +223,18 @@ def compile_build(
         s.endswith(".cpp") for s in target_cfg["link_sources"]
     )
     std_args = ["-std=c++11", "-lstdc++"] if is_cpp else ["-std=c11"]
+    extra = [str(p) for p in (extra_sources or [])]
     cmd = (
         compiler_parts  # keep ALL flags: -g -O1 -DTINYXML2_DEBUG -fsanitize=...
         + include_args
-        + [str(harness), *link_args, "-o", str(out), *std_args]
+        + [str(harness), *link_args, *extra, "-o", str(out), *std_args]
     )
     if fuzz:
         cmd += ["-fsanitize=fuzzer"]
+    if coverage:
+        # Single-step clang invocation covers both compile and link, so these
+        # flags instrument the object code AND link the profile runtime.
+        cmd += ["-fprofile-instr-generate", "-fcoverage-mapping"]
     result = _run(cmd, cwd=src_dir, timeout_s=300)
     if not out.is_file():
         raise ReproError(f"build failed: {result.stdout[-2000:]} {result.stderr[-2000:]}")
@@ -237,7 +258,8 @@ def collect_seeds(seed_dir: Path, work_dir: Path, *, max_len: int) -> Path:
 
 
 def run_fuzz(*, binary: Path, corpus: Path, work_dir: Path, seconds: int,
-             max_len: int = 2048, dict_path: Path | None = None) -> dict:
+             max_len: int = 2048, dict_path: Path | None = None,
+             profile_file: Path | None = None) -> dict:
     """Run one libFuzzer campaign and parse coverage/runs/features.
 
     ``max_len`` comes from the registry (previously a hard-coded 2048, which
@@ -245,6 +267,10 @@ def run_fuzz(*, binary: Path, corpus: Path, work_dir: Path, seconds: int,
     optional libFuzzer token dictionary (``-dict=``) for structured inputs.
     Feature coverage (ft) is parsed from the progress/final-stats lines so
     the runner can detect edge saturation across episodes.
+
+    ``profile_file``, when set, points ``LLVM_PROFILE_FILE`` there so a
+    coverage-instrumented binary (see ``compile_build(coverage=True)``) emits a
+    ``.profraw`` on exit for a later ``llvm-cov export``.
     """
     out_dir = work_dir / "fuzz-out"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -259,7 +285,11 @@ def run_fuzz(*, binary: Path, corpus: Path, work_dir: Path, seconds: int,
     if dict_path is not None and Path(dict_path).is_file():
         cmd.append("-dict=" + str(dict_path))
     cmd += [str(out_dir), str(corpus)]
-    result = _run(cmd, cwd=work_dir, timeout_s=seconds + 90)
+    env = None
+    if profile_file is not None:
+        env = dict(os.environ)
+        env["LLVM_PROFILE_FILE"] = str(profile_file)
+    result = _run(cmd, cwd=work_dir, timeout_s=seconds + 90, env=env)
     combined = result.stdout + "\n" + result.stderr
     (work_dir / "fuzz.log").write_text(combined, encoding="utf-8")
     stats: dict[str, int] = {"exit_code": result.returncode}
@@ -283,6 +313,141 @@ def run_fuzz(*, binary: Path, corpus: Path, work_dir: Path, seconds: int,
     if max_ft:
         stats["ft"] = max_ft
     return stats
+
+
+def parse_llvm_cov_export(
+    data: dict,
+    allowed_basenames: set[str] | None = None,
+) -> tuple[list[dict], list[str]]:
+    """Pure parser for ``llvm-cov export --format=json`` output.
+
+    Returns ``(function_coverage, uncovered_names)`` where
+    ``function_coverage`` is a list of ``{"name": str, "covered": bool}``
+    shaped exactly for ``coverage_gaps.extract_uncovered_functions``.
+
+    ``allowed_basenames`` scopes results to target-library sources: a function
+    is kept only when one of its ``filenames`` basenames is in the set. When
+    empty/None, every instrumented function is kept (harness + runtime noise
+    included -- only use for diagnostics).
+    """
+    function_coverage: list[dict] = []
+    uncovered: list[str] = []
+    blocks = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(blocks, list):
+        return function_coverage, uncovered
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        for fn in block.get("functions") or []:
+            if not isinstance(fn, dict):
+                continue
+            name = fn.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            filenames = fn.get("filenames") or []
+            if allowed_basenames:
+                basenames = {
+                    Path(f).name for f in filenames if isinstance(f, str)
+                }
+                if not (basenames & allowed_basenames):
+                    continue
+            try:
+                count = int(fn.get("count", 0))
+            except (TypeError, ValueError):
+                count = 0
+            covered = count > 0
+            function_coverage.append({"name": name, "covered": covered})
+            if not covered:
+                uncovered.append(name)
+    return function_coverage, uncovered
+
+
+def collect_function_coverage(
+    *,
+    binary: Path,
+    profraw: Path,
+    allowed_basenames: set[str] | None = None,
+) -> dict:
+    """Run ``llvm-cov export`` on the fuzz binary + profraw for the manifest.
+
+    Honest degradation: missing profraw, llvm-cov not on PATH, non-zero exit,
+    or unparseable output yields empty lists plus an ``error`` string -- never
+    a raised exception and never fabricated function names.
+    """
+    result: dict = {
+        "function_coverage": [],
+        "uncovered": [],
+        "total_functions": 0,
+        "covered_functions": 0,
+        "error": None,
+    }
+    if not profraw.is_file():
+        result["error"] = f"profraw missing: {profraw.name}"
+        return result
+    llvm_cov = None
+    for candidate in ("llvm-cov", "llvm-cov-18"):
+        if shutil.which(candidate):
+            llvm_cov = candidate
+            break
+    if llvm_cov is None:
+        result["error"] = "llvm-cov not found on PATH"
+        return result
+    llvm_profdata = None
+    for candidate in ("llvm-profdata", "llvm-profdata-18"):
+        if shutil.which(candidate):
+            llvm_profdata = candidate
+            break
+    if llvm_profdata is None:
+        result["error"] = "llvm-profdata not found on PATH"
+        return result
+    # clang-18's llvm-cov rejects the freshly-written raw .profraw directly
+    # ("bad magic") even though llvm-profdata reads it fine. Merge it into an
+    # indexed .profdata first; llvm-cov export then consumes that.
+    profdata = profraw.with_suffix(".profdata")
+    try:
+        merge = subprocess.run(
+            [llvm_profdata, "merge", str(profraw), "-o", str(profdata)],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        result["error"] = f"llvm-profdata merge launch failed: {exc}"
+        return result
+    if merge.returncode != 0 or not profdata.is_file():
+        result["error"] = (
+            f"llvm-profdata merge exit {merge.returncode}: "
+            f"{merge.stderr[-500:]}"
+        )
+        return result
+    # `llvm-cov export` always emits the coverage JSON export (there is no
+    # --format flag on the export subcommand in clang-18).
+    cmd = [
+        llvm_cov, "export",
+        f"-instr-profile={profdata}",
+        str(binary),
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        result["error"] = f"llvm-cov launch failed: {exc}"
+        return result
+    if proc.returncode != 0:
+        result["error"] = (
+            f"llvm-cov exit {proc.returncode}: {proc.stderr[-500:]}"
+        )
+        return result
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        result["error"] = f"llvm-cov output not JSON: {exc}"
+        return result
+    fc, uncovered = parse_llvm_cov_export(data, allowed_basenames)
+    result["function_coverage"] = fc
+    result["uncovered"] = uncovered
+    result["total_functions"] = len(fc)
+    result["covered_functions"] = sum(1 for e in fc if e["covered"])
+    return result
 
 
 def collect_crashes(work_dir: Path, *, binary: Path) -> list[CrashRecord]:
