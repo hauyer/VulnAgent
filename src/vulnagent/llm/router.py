@@ -82,6 +82,33 @@ class LLMRouter:
                     ),
                 ),
             )
+        # P2: register loopback Ollama providers whenever the active tier names
+        # them. No API key is used. Two local sizes are supported so a beefier
+        # model can take T1/T2 reasoning and a smaller one T3 triage without
+        # paying for a hosted provider:
+        #   "ollama"       -> reasoner_model (heavy, e.g. qwen2.5:7b)
+        #   "ollama-light"-> ollama_qwen_model (light, e.g. qwen2.5:3b)
+        active = {settings.llm_provider, settings.reasoner_provider, settings.local_model_provider}
+
+        def _mk_local(model: str) -> OllamaLocalLLM:
+            return OllamaLocalLLM(
+                model=model,
+                base_url=settings.ollama_base_url,
+                timeout_seconds=settings.ollama_scan_timeout_seconds,
+                response_limit=settings.ollama_scan_response_limit,
+                num_gpu=settings.ollama_scan_num_gpu,
+            )
+
+        if "ollama" in active:
+            router.register(
+                "ollama",
+                _mk_local(settings.reasoner_model or settings.ollama_qwen_model),
+            )
+        if "ollama-light" in active:
+            router.register(
+                "ollama-light",
+                _mk_local(settings.ollama_qwen_model),
+            )
         return router
 
     def register(self, name: str, provider: BaseLLM) -> None:
