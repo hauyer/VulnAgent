@@ -179,6 +179,70 @@ def gap_summary(manifest: dict, cap: int = 25) -> list[str]:
     return [str(name) for name in uncovered[:cap]]
 
 
+# Public API functions the fuzz harness actually calls (S2 Route A extended
+# harness: Parse -> Duplicate -> Print/PrintUnformatted -> generic tree walk
+# -> Compare). Any other `cJSON_*` public symbol is structurally unreachable
+# from this harness and filtering it out is NOT hiding a bug -- it is removing
+# feedback noise (an accessor the harness never invokes cannot be "reached"
+# by better bytes).
+_HARNESS_ENTRIES_CJSON = {
+    "cJSON_Parse", "cJSON_Duplicate",
+    "cJSON_Print", "cJSON_PrintUnformatted", "cJSON_Delete",
+    "cJSON_GetArraySize", "cJSON_GetArrayItem",
+    "cJSON_GetObjectItem", "cJSON_GetObjectItemCaseSensitive",
+    "cJSON_IsInvalid", "cJSON_IsFalse", "cJSON_IsTrue", "cJSON_IsBool",
+    "cJSON_IsNull", "cJSON_IsNumber", "cJSON_IsString", "cJSON_IsArray",
+    "cJSON_IsObject", "cJSON_IsRaw",
+    "cJSON_Compare",
+}
+
+# Internal static helpers (lowercase, reported as "cJSON.c:func") that are
+# ONLY called by public-API functions the harness does NOT invoke. They are
+# structurally unreachable from the harness entry set, so feeding them to the
+# LLM is noise. We keep the ones that sit on the Parse/Print/Duplicate paths
+# and CAN be activated by better input bytes (e.g. skip_oneline_comment).
+_UNREACHABLE_STATICS_CJSON = {
+    "cJSON.c:add_item_to_array",
+    "cJSON.c:add_item_to_object",
+    "cJSON.c:create_reference",
+    "cJSON.c:replace_item_in_object",
+    "cJSON.c:cast_away_const",
+    "cJSON.c:minify_string",
+    "cJSON.c:get_array_item",
+    "cJSON.c:get_object_item",
+    "cJSON.c:case_insensitive_strcmp",
+}
+
+
+def filter_reachable_gaps(uncovered: list[str], target: str) -> list[str]:
+    """Route B: keep only harness-reachable-but-uncovered functions.
+
+    For cJSON we know the harness entry set. A `cJSON_*` public symbol not
+    in that set is structurally unreachable (the harness never calls it), so
+    feeding it to the LLM is noise. Internal static helpers (lowercase,
+    reported as ``cJSON.c:func_name``) may still be reachable from Parse/Print
+    and are kept.
+    """
+    if not target.startswith("cjson"):
+        # For other targets we don't have a curated entry set yet; keep all
+        # uncovered names (honest: no false precision).
+        return list(uncovered)
+    out: list[str] = []
+    for name in uncovered:
+        n = str(name)
+        if n in _UNREACHABLE_STATICS_CJSON:
+            continue
+        if n.startswith("cJSON_"):
+            # Public API: keep only if the harness actually calls it.
+            if n in _HARNESS_ENTRIES_CJSON:
+                out.append(n)
+            # else: structurally unreachable, drop.
+        else:
+            # Internal static helper on the Parse/Print/Duplicate path.
+            out.append(n)
+    return out
+
+
 def build_trace_from_paired(paired: dict, *, task_id: str, run_id: str) -> DecisionTrace:
     """Reconstruct an auditable Observation→Decision→Input→Observation trace
     from a finished paired_comparison.json (backfill, no new fuzz runs).
@@ -441,9 +505,10 @@ def main() -> int:
             args.seconds, extra_seeds_dir=seeds_dir,
         )
         ft_inc = m_inc["fuzz"]["ft"]
-        gaps = gap_summary(m_inc)
+        raw_gaps = gap_summary(m_inc, cap=200)
+        gaps = filter_reachable_gaps(raw_gaps, args.target)[:25]
         print(f"  round {r}: incumbent ft={ft_inc}, seeds={n_inc}, "
-              f"uncovered={len(gaps)}")
+              f"raw_uncovered={len(raw_gaps)}, reachable_uncovered={len(gaps)}")
 
         # (b) ask 7b to revise based on structural gap
         gap_list = "\n".join(f"  - {g}" for g in gaps) or "  (llvm-cov gap data unavailable; vary JSON structure broadly)"
