@@ -127,6 +127,23 @@ class ReplayBackedVerifier:
             merged = list(dict.fromkeys(
                 [*base_result.evidence_ids, *replay_result.evidence_ids]
             ))
+            # Section 4-A: surface the replay comparison and its independent
+            # run identity on the verdict itself (verdict.metadata["replay"] /
+            # ["independent_run_id"]) in addition to the nested blob.
+            replay_meta = replay_result.metadata.get("replay")
+            merged_metadata = {
+                **dict(base_result.metadata),
+                "replay_backed": True,
+                "replay_status": "confirmed",
+                "replay_metadata": dict(replay_result.metadata),
+                "failure_classification": "target_fault",
+            }
+            if isinstance(replay_meta, dict):
+                merged_metadata["replay"] = dict(replay_meta)
+            if replay_result.metadata.get("independent_run_id"):
+                merged_metadata["independent_run_id"] = (
+                    replay_result.metadata["independent_run_id"]
+                )
             return VerificationResult(
                 vulnerability_id=candidate.vulnerability_id,
                 task_id=candidate.task_id,
@@ -139,13 +156,7 @@ class ReplayBackedVerifier:
                     "against the candidate root cause."
                 ),
                 evidence_ids=merged,
-                metadata={
-                    **dict(base_result.metadata),
-                    "replay_backed": True,
-                    "replay_status": "confirmed",
-                    "replay_metadata": dict(replay_result.metadata),
-                    "failure_classification": "target_fault",
-                },
+                metadata=merged_metadata,
             )
 
         # replay UNCERTAIN (environment failure): the independent second run
@@ -155,7 +166,11 @@ class ReplayBackedVerifier:
         # harness/env fault (distinct from a real target rejection).
         result = self._annotate(base_result, replayed=False, replay=replay_result)
         meta = dict(result.metadata)
-        meta["failure_classification"] = "harness_env_fault"
+        # Section 4-A: a specific identity-binding failure from the replay
+        # (input_identity_mismatch / source_identity_mismatch) is preserved
+        # instead of being collapsed into the generic harness_env_fault label.
+        replay_classification = replay_result.metadata.get("failure_classification")
+        meta["failure_classification"] = replay_classification or "harness_env_fault"
         return VerificationResult(
             vulnerability_id=result.vulnerability_id,
             task_id=result.task_id,
@@ -183,6 +198,15 @@ class ReplayBackedVerifier:
         meta["replay_status"] = "reproduced" if replayed else "not_executed"
         if replay is not None:
             meta["replay_metadata"] = dict(replay.metadata)
+            # Section 4-A: surface the replay comparison and its independent
+            # run identity on the verdict itself, so consumers read
+            # verdict.metadata["replay"]["replayed_crash"] / replay_output_path
+            # and verdict.metadata["independent_run_id"] without unwrapping the
+            # nested blob.
+            if isinstance(replay.metadata.get("replay"), dict):
+                meta["replay"] = dict(replay.metadata["replay"])
+            if replay.metadata.get("independent_run_id"):
+                meta["independent_run_id"] = replay.metadata["independent_run_id"]
         return VerificationResult(
             vulnerability_id=result.vulnerability_id,
             task_id=result.task_id,

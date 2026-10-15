@@ -1,100 +1,62 @@
-"""Batch A §4.A tests: auto-generated ReplayJob and identity-validated replay.
+"""Section 4-A: immutable ReplayJob + auto builder + fail-closed identity
+binding tests.
 
-These tests use fake ExperimentSpec + discovery artifacts and a mock
-verifier -- no real container, no real OSS target, no real compile/run.
-They pin the six failure-class semantics:
+The builder computes every on-disk SHA-256 itself; the ReplayVerifier
+re-computes them before rebuilding and refuses (UNCERTAIN, never a verdict)
+when the discovery-recorded input or source no longer matches disk.
 
-  * incomplete      -- no input_sha256 recorded;
-  * input_modified  -- replay input bytes != discovery hash;
-  * source_drifted  -- replay source hash != discovery snapshot;
-  * env_fault       -- replay execution raised;
-  * not_reproduced  -- underlying verifier returned REJECTED;
-  * reproduced      -- underlying verifier returned CONFIRMED.
+Failure modes covered here:
+  * missing input file on disk -> FileNotFoundError at build time (fail closed);
+  * input tampered  -> UNCERTAIN, failure_classification=input_identity_mismatch;
+  * source swapped  -> UNCERTAIN, failure_classification=source_identity_mismatch;
+plus the builder/ReplayJob shape and a builder-produced happy path that
+CONFIRMs (existing replay_verifier tests cover incomplete/env/no-repro modes).
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import dataclasses
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from vulnagent.contracts import (
-    AnalysisContext,
-    AgentResult,
-    Target,
-    TargetType,
-    Task,
-    TaskStatus,
-    VerificationResult,
+    VerificationContext,
     VulnerabilityCandidate,
     VulnerabilityLocation,
     VulnerabilityStatus,
 )
-from vulnagent.agents.verification_agent import VerificationAgent
+from vulnagent.sandbox.compiler import CompileResult
 from vulnagent.verification.replay_job import (
-    JOB_ENV_FAULT,
-    JOB_INCOMPLETE,
-    JOB_INPUT_MODIFIED,
-    JOB_NOT_REPRODUCED,
-    JOB_REPRODUCED,
-    JOB_SOURCE_DRIFTED,
     ReplayJob,
-    ReplayJobRegistry,
-    ReplayJobValidator,
-    build_replay_job,
+    sha256_hex_prefix,
+)
+from vulnagent.verification.replay_job_builder import build_replay_job
+from vulnagent.verification.replay_verifier import (
+    ReplayVerifier,
+    RunOutcome,
+)
+
+ASAN_CRASH = (
+    "==ERROR: AddressSanitizer: heap-buffer-overflow on address "
+    "0x6020000000f8 at pc 0x...\n"
+    "#0 0x7ff in strcpy ...\n"
+    "ABORTING\n"
 )
 
 
-# -- helpers ----------------------------------------------------------------
-
-def _fake_spec() -> SimpleNamespace:
-    """Minimal stand-in for ExperimentSpec (avoids importing research)."""
-    return SimpleNamespace(
-        hypothesis_id="hyp-1",
-        target_callsite_id="cs-1",
-        source_snapshot_id="src-snap-v1",
-    )
-
-
-def _artifacts(input_bytes: bytes = b"trigger-data-1234") -> dict:
-    return {
-        "discovery_run_id": "run-discovery-001",
-        "candidate_id": "cand-001",
-        "target_id": "target-demo",
-        "input_bytes": input_bytes,
-        "build_fingerprint": "clang-asan-abc123",
-        "source_snapshot_hash": hashlib.sha256(b"v1-source").hexdigest(),
-        "harness_id": "harness-demo",
-        "exec_args": {
-            "timeout_seconds": 30,
-            "memory_limit_mb": 1024,
-            "vuln_sources": ["vuln.c"],
-            "fixed_sources": [],
-            "input_path": "",
-            "expected_signature": "heap-buffer-overflow",
-        },
-        "expected_fault_location": "vuln.c:42",
-        "raw_log_ref": "artifacts/discovery/run-001/crash.log",
-        "pinned_version": "v1.0.0",
-    }
-
-
-def _candidate(cand_id: str = "cand-001") -> VulnerabilityCandidate:
+def _candidate(vuln_id: str = "cand-h-1") -> VulnerabilityCandidate:
     return VulnerabilityCandidate(
-        vulnerability_id=cand_id,
-        task_id="task-1",
+        vulnerability_id=vuln_id,
+        task_id="t1",
         title="possible overflow",
-        vulnerability_type="CWE-120",
-        cwe_id="CWE-120",
+        vulnerability_type="CWE-119",
+        cwe_id="CWE-119",
         description="hypothesis",
-        target_id="target-demo",
-        location=VulnerabilityLocation(
-            file_path="vuln.c", function_name="process"
-        ),
-        source_agent="research",
+        target_id="c119_strcpy",
+        location=VulnerabilityLocation(file_path="vuln.c", function_name="strcpy"),
+        source_agent="research.reflexion",
         source_type="research",
         confidence=0.5,
         status=VulnerabilityStatus.CANDIDATE,
@@ -102,348 +64,188 @@ def _candidate(cand_id: str = "cand-001") -> VulnerabilityCandidate:
     )
 
 
-class _FakeVerifier:
-    """Mock VulnerabilityVerifier returning a pre-set result."""
+class _Compiles:
+    def __init__(self) -> None:
+        self.calls: list[list[Path]] = []
 
-    def __init__(self, result: VerificationResult) -> None:
-        self._result = result
-        self.calls: list[VulnerabilityCandidate] = []
-
-    async def verify(
-        self,
-        candidate: VulnerabilityCandidate,
-        context: object,
-    ) -> VerificationResult:
-        self.calls.append(candidate)
-        return self._result
+    def __call__(self, sources: list[Path], output_path: Path) -> CompileResult:
+        self.calls.append(sources)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"MZ")
+        return CompileResult(compiled=True, binary_path=str(output_path))
 
 
-def _conf_result(cand_id: str = "cand-001") -> VerificationResult:
-    return VerificationResult(
-        vulnerability_id=cand_id,
-        task_id="task-1",
-        status=VulnerabilityStatus.CONFIRMED,
-        confidence=0.9,
-        rationale="reproduced",
-        evidence_ids=["ev-discovery-1"],
+class _Runs:
+    def __init__(self, outcomes: dict[str, RunOutcome] | None = None) -> None:
+        self.outcomes = outcomes or {}
+
+    def __call__(self, binary: Path, input_path: Path, work_dir: Path) -> RunOutcome:
+        key = binary.parent.name  # "vuln" | "fixed"
+        return self.outcomes.get(key, RunOutcome(False, False, 0, ""))
+
+
+def _make_target(tmp_path: Path):
+    vuln = tmp_path / "vuln.c"
+    fix = tmp_path / "fix.c"
+    inp = tmp_path / "trigger.bin"
+    vuln.write_text("int target(void) { return 0; }", encoding="utf-8")
+    fix.write_text("int target(void) { return 42; }", encoding="utf-8")
+    inp.write_bytes(b"\x41" * 40)
+    return vuln, fix, inp
+
+
+def _build_job(tmp_path: Path):
+    vuln, fix, inp = _make_target(tmp_path)
+    job = build_replay_job(
+        discovery_run_id="run-discovery-001",
+        task_id="t1",
+        vulnerability_id="cand-h-1",
+        target_id="c119_strcpy",
+        vuln_sources=[str(vuln)],
+        fixed_sources=[str(fix)],
+        fixed_commit="c119-fix (local self-authored course case)",
+        input_path=str(inp),
+        expected_signature="heap-buffer-overflow",
+        expected_location="vuln.c:13",
+        discovery_log_path="",
     )
+    return job, vuln, fix, inp
 
 
-def _reject_result(cand_id: str = "cand-001") -> VerificationResult:
-    return VerificationResult(
-        vulnerability_id=cand_id,
-        task_id="task-1",
-        status=VulnerabilityStatus.REJECTED,
-        confidence=0.5,
-        rationale="not reproduced",
-        evidence_ids=["ev-discovery-1"],
-    )
+# -- builder / ReplayJob shape ----------------------------------------------
 
-
-def _uncertain_result(cand_id: str = "cand-001") -> VerificationResult:
-    return VerificationResult(
-        vulnerability_id=cand_id,
-        task_id="task-1",
-        status=VulnerabilityStatus.UNCERTAIN,
-        confidence=0.5,
-        rationale="env issue",
-        evidence_ids=["ev-discovery-1"],
-    )
-
-
-def _make_task() -> Task:
-    return Task(
-        task_id="task-1",
-        target=Target(
-            target_id="target-demo",
-            path="/tmp/demo",
-            target_type=TargetType.SOURCE,
-        ),
-        status=TaskStatus.ANALYZING,
-    )
-
-
-def _make_context(candidate: VulnerabilityCandidate) -> AnalysisContext:
-    return AnalysisContext(
-        task=_make_task(),
-        findings=[candidate],
-        evidence=[],
-    )
-
-
-# -- Test 1: ReplayJob auto-generated with all fields -----------------------
-
-class TestReplayJobFactory:
-    def test_fields_complete(self) -> None:
-        spec = _fake_spec()
-        artifacts = _artifacts()
-        job = build_replay_job(spec, artifacts, candidate=_candidate())
-
-        assert job.job_id.startswith("replay-job-")
+class TestReplayJobBuilder:
+    def test_fields_and_identity_hashes(self, tmp_path: Path) -> None:
+        job, vuln, fix, inp = _build_job(tmp_path)
+        assert isinstance(job, ReplayJob)
+        assert job.replay_job_id.startswith("replay-job-")
         assert job.discovery_run_id == "run-discovery-001"
-        assert job.candidate_id == "cand-001"
-        assert job.target_id == "target-demo"
-        assert job.source_snapshot_hash == hashlib.sha256(b"v1-source").hexdigest()
-        assert job.harness_id == "harness-demo"
-        assert job.build_fingerprint == "clang-asan-abc123"
-        assert job.input_sha256 == hashlib.sha256(b"trigger-data-1234").hexdigest()
-        assert job.exec_args["timeout_seconds"] == 30
-        assert job.expected_fault_location == "vuln.c:42"
-        assert job.raw_log_ref == "artifacts/discovery/run-001/crash.log"
-        assert job.pinned_version == "v1.0.0"
-        assert job.status == "pending"
+        assert job.task_id == "t1"
+        assert job.vulnerability_id == "cand-h-1"
+        assert job.target_id == "c119_strcpy"
+        assert job.fixed_commit.startswith("c119-fix")
+        # The builder computed the hashes itself, from disk.
+        assert job.input_sha256 == sha256_hex_prefix(inp)
+        assert job.vuln_sources_sha256 == {str(vuln): sha256_hex_prefix(vuln)}
+        assert job.expected_location == "vuln.c:13"
+        assert job.build_flags  # default build identity recorded
 
-    def test_no_input_bytes_gives_empty_sha(self) -> None:
-        spec = _fake_spec()
-        artifacts = _artifacts(input_bytes=b"")
-        job = build_replay_job(spec, artifacts)
-        assert job.input_sha256 == ""
+    def test_context_dict_has_legacy_keys_and_identity_fields(self, tmp_path: Path) -> None:
+        job, _, _, _ = _build_job(tmp_path)
+        ctx = job.to_replay_context_dict()
+        # legacy ReplayVerifier contract keys
+        for key in (
+            "vuln_sources", "fixed_sources", "input_path",
+            "expected_signature", "fixed_commit",
+        ):
+            assert key in ctx
+        # section 4-A identity fields
+        for key in (
+            "replay_job_id", "discovery_run_id", "input_sha256",
+            "vuln_sources_sha256", "build_flags",
+        ):
+            assert key in ctx
+        assert ctx["vuln_sources"] == job.vuln_sources
+        assert ctx["input_sha256"] == job.input_sha256
 
-    def test_to_evidence_creates_fresh_id(self) -> None:
-        spec = _fake_spec()
-        artifacts = _artifacts()
-        job = build_replay_job(spec, artifacts, candidate=_candidate())
-        ev = job.to_evidence(task_id="task-1")
-        assert ev.evidence_id.startswith("evidence-")
-        assert ev.task_id == "task-1"
-        assert ev.data["replay_job_id"] == job.job_id
-        assert ev.data["job_status"] == "pending"
-        # Must not reuse discovery evidence ids.
-        assert ev.data["candidate_id"] == "cand-001"
+    def test_job_is_immutable(self, tmp_path: Path) -> None:
+        job, _, _, _ = _build_job(tmp_path)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            job.replay_job_id = "replay-job-tampered"  # type: misc
 
+    def test_missing_input_file_fails_closed(self, tmp_path: Path) -> None:
+        vuln = tmp_path / "vuln.c"
+        vuln.write_text("int x;", encoding="utf-8")
+        with pytest.raises(FileNotFoundError):
+            build_replay_job(
+                discovery_run_id="r1", task_id="t1", vulnerability_id="c1",
+                target_id="c119", vuln_sources=[str(vuln)],
+                input_path=str(tmp_path / "missing.bin"),
+                expected_signature="heap-buffer-overflow",
+            )
 
-# -- Test 2: VerificationAgent looks up ReplayJob via internal registry ----
+    def test_missing_vuln_source_fails_closed(self, tmp_path: Path) -> None:
+        inp = tmp_path / "trigger.bin"
+        inp.write_bytes(b"x")
+        with pytest.raises(FileNotFoundError):
+            build_replay_job(
+                discovery_run_id="r1", task_id="t1", vulnerability_id="c1",
+                target_id="c119", vuln_sources=[str(tmp_path / "nope.c")],
+                input_path=str(inp),
+                expected_signature="heap-buffer-overflow",
+            )
 
-class TestVerificationAgentReplayIntegration:
-    def test_agent_fetches_job_from_registry(self) -> None:
-        spec = _fake_spec()
-        artifacts = _artifacts()
-        job = build_replay_job(spec, artifacts, candidate=_candidate())
-        registry = ReplayJobRegistry()
-        registry.register(job)
-
-        verifier = _FakeVerifier(_conf_result())
-        agent = VerificationAgent(
-            verifier,
-            replay_registry=registry,
-            replay_validator=ReplayJobValidator(),
-        )
-        result = asyncio.run(
-            agent.run(_make_task(), _make_context(_candidate()))
-        )
-        assert isinstance(result, AgentResult)
-        # The registry should now hold the validated job (status updated).
-        stored = registry.get("cand-001")
-        assert stored is not None
-        assert stored.status == JOB_REPRODUCED
-        # The verifier was called with a replay_context injected from the job.
-        called = verifier.calls[0]
-        assert called.metadata.get("replay_context", {}).get("fixed_commit") == "v1.0.0"
-
-    def test_no_registry_no_breakage(self) -> None:
-        """Without registry/validator the agent behaves exactly as before."""
-        verifier = _FakeVerifier(_conf_result())
-        agent = VerificationAgent(verifier)
-        result = asyncio.run(
-            agent.run(_make_task(), _make_context(_candidate()))
-        )
-        assert result.verifications[0].status == VulnerabilityStatus.CONFIRMED
+    def test_empty_vuln_sources_rejected(self, tmp_path: Path) -> None:
+        inp = tmp_path / "trigger.bin"
+        inp.write_bytes(b"x")
+        with pytest.raises(ValueError):
+            build_replay_job(
+                discovery_run_id="r1", task_id="t1", vulnerability_id="c1",
+                target_id="c119", vuln_sources=[],
+                input_path=str(inp), expected_signature="heap-buffer-overflow",
+            )
 
 
-# -- Tests 3-7: six failure paths via ReplayJobValidator --------------------
+# -- fail-closed identity binding inside ReplayVerifier ----------------------
 
-class TestReplayJobValidator:
-    def _make_job(self, input_bytes: bytes = b"trigger-data") -> ReplayJob:
-        artifacts = _artifacts(input_bytes=input_bytes)
-        return build_replay_job(_fake_spec(), artifacts)
-
-    def test_missing_input_is_incomplete(self) -> None:
-        """Empty input_sha256 -> status=incomplete, verdict=UNCERTAIN."""
-        artifacts = _artifacts(input_bytes=b"")
-        job = build_replay_job(_fake_spec(), artifacts)
-        validator = ReplayJobValidator()
-        updated, adjusted = validator.validate(
-            job, replay_result=_conf_result(),
-        )
-        assert updated.status == JOB_INCOMPLETE
-        assert adjusted is not None
-        assert adjusted.status == VulnerabilityStatus.UNCERTAIN
-        assert "input_sha256" in adjusted.rationale
-
-    def test_input_modified_is_rejected(self, tmp_path: Path) -> None:
-        """Replay input bytes differ from discovery hash -> input_modified."""
-        original = b"trigger-data-1234"
-        artifacts = _artifacts(input_bytes=original)
-        job = build_replay_job(_fake_spec(), artifacts)
-
-        # Write a DIFFERENT input file for replay.
-        replay_input = tmp_path / "replay.bin"
-        replay_input.write_bytes(b"tampered-data-XXXX")
-
-        validator = ReplayJobValidator()
-        updated, adjusted = validator.validate(
-            job,
-            input_path=str(replay_input),
-            replay_result=_conf_result(),
-        )
-        assert updated.status == JOB_INPUT_MODIFIED
-        assert adjusted is not None
-        assert adjusted.status == VulnerabilityStatus.REJECTED
-        assert "mismatch" in adjusted.rationale
-
-    def test_source_drifted_is_uncertain(self, tmp_path: Path) -> None:
-        """Replay source hash != discovery snapshot -> source_drifted."""
-        artifacts = _artifacts()
-        artifacts["source_snapshot_hash"] = hashlib.sha256(b"v1-source").hexdigest()
-        job = build_replay_job(_fake_spec(), artifacts)
-
-        # Write a DIFFERENT source file.
-        replay_source = tmp_path / "vuln.c"
-        replay_source.write_bytes(b"v2-source-changed")
-
-        validator = ReplayJobValidator()
-        updated, adjusted = validator.validate(
-            job,
-            source_path=str(replay_source),
-            replay_result=_conf_result(),
-        )
-        assert updated.status == JOB_SOURCE_DRIFTED
-        assert adjusted is not None
-        assert adjusted.status == VulnerabilityStatus.UNCERTAIN
-        assert "drift" in adjusted.rationale
-
-    def test_env_fault_is_uncertain(self) -> None:
-        """Replay raised an exception -> env_fault, verdict=UNCERTAIN."""
-        job = self._make_job()
-        validator = ReplayJobValidator()
-        exc = RuntimeError("clang not found")
-        updated, adjusted = validator.validate(
-            job,
-            replay_result=_conf_result(),
-            replay_exception=exc,
-        )
-        assert updated.status == JOB_ENV_FAULT
-        assert adjusted is not None
-        assert adjusted.status == VulnerabilityStatus.UNCERTAIN
-        assert "environment failure" in adjusted.rationale
-
-    def test_not_reproduced_status(self) -> None:
-        """Underlying verifier REJECTED -> not_reproduced, verdict stays REJECTED."""
-        job = self._make_job()
-        validator = ReplayJobValidator()
-        updated, adjusted = validator.validate(
-            job, replay_result=_reject_result(),
-        )
-        assert updated.status == JOB_NOT_REPRODUCED
-        assert adjusted is not None
-        assert adjusted.status == VulnerabilityStatus.REJECTED
-
-    def test_reproduced_status(self) -> None:
-        """Underlying verifier CONFIRMED -> reproduced, verdict stays CONFIRMED."""
-        job = self._make_job()
-        validator = ReplayJobValidator()
-        updated, adjusted = validator.validate(
-            job, replay_result=_conf_result(),
-        )
-        assert updated.status == JOB_REPRODUCED
-        assert adjusted is not None
-        assert adjusted.status == VulnerabilityStatus.CONFIRMED
-
-    def test_uncertain_underlying_becomes_env_fault(self) -> None:
-        """Underlying UNCERTAIN -> classified as env_fault."""
-        job = self._make_job()
-        validator = ReplayJobValidator()
-        updated, adjusted = validator.validate(
-            job, replay_result=_uncertain_result(),
-        )
-        assert updated.status == JOB_ENV_FAULT
-        assert adjusted is not None
+def _run_verifier(cfg: dict, compiles=None, runs=None) -> VerificationResult:
+    cand = _candidate()
+    cand.metadata["replay_context"] = cfg
+    verifier = ReplayVerifier(
+        compile_fn=compiles or _Compiles(),
+        run_fn=runs or _Runs(),
+        work_root=Path("."),
+    )
+    context = VerificationContext(task_id="t1")
+    return asyncio.run(verifier.verify(cand, context))
 
 
-# -- Integration: full agent run with each failure path ---------------------
+class TestIdentityBinding:
+    def test_input_tampered_is_uncertain_input_mismatch(self, tmp_path: Path) -> None:
+        job, _, _, inp = _build_job(tmp_path)
+        # Swap the input AFTER discovery recorded its hash.
+        inp.write_bytes(b"tampered-input-bytes")
+        result = _run_verifier(job.to_replay_context_dict())
+        assert result.status is VulnerabilityStatus.UNCERTAIN
+        assert result.metadata["failure_classification"] == "input_identity_mismatch"
+        assert "input_tampered: recorded sha256 != on-disk sha256" in result.rationale
 
-class TestAgentFailurePaths:
-    def _run_agent(
-        self,
-        artifacts: dict,
-        verifier_result: VerificationResult,
-        *,
-        replay_input_path: str = "",
-        replay_source_path: str = "",
-        replay_exception: Exception | None = None,
-    ) -> tuple[AgentResult, ReplayJobRegistry]:
-        job = build_replay_job(_fake_spec(), artifacts)
-        registry = ReplayJobRegistry()
-        registry.register(job)
-        validator = ReplayJobValidator()
+    def test_source_swapped_is_uncertain_source_mismatch(self, tmp_path: Path) -> None:
+        job, vuln, _, _ = _build_job(tmp_path)
+        # Swap the vulnerable source AFTER discovery recorded its hash.
+        vuln.write_text("int target(void) { return 9; }  /* swapped */", encoding="utf-8")
+        result = _run_verifier(job.to_replay_context_dict())
+        assert result.status is VulnerabilityStatus.UNCERTAIN
+        assert result.metadata["failure_classification"] == "source_identity_mismatch"
+        assert "source_tampered" in result.rationale
 
-        # Patch validator to inject exception if requested.
-        orig_validate = validator.validate
+    def test_identity_mismatch_never_rebuilds(self, tmp_path: Path) -> None:
+        """Fail-closed: no compile must happen when identity binding fails."""
+        job, vuln, _, _ = _build_job(tmp_path)
+        vuln.write_text("/* swapped */", encoding="utf-8")
+        compiles = _Compiles()
+        _run_verifier(job.to_replay_context_dict(), compiles=compiles)
+        assert compiles.calls == []
 
-        def patched(j, **kw):
-            kw["replay_exception"] = replay_exception
-            return orig_validate(j, **kw)
+    def test_builder_context_happy_path_confirms(self, tmp_path: Path) -> None:
+        job, _, _, _ = _build_job(tmp_path)
+        runs = _Runs({
+            "vuln": RunOutcome(True, False, 1, ASAN_CRASH),
+            "fixed": RunOutcome(True, False, 0, "clean"),
+        })
+        result = _run_verifier(job.to_replay_context_dict(), runs=runs)
+        assert result.status is VulnerabilityStatus.CONFIRMED
+        assert result.metadata["replay"]["replayed_crash"] is True
+        assert result.metadata["replay"]["fix_confirmed"] is True
+        # independent run identity is recorded on the verdict.
+        assert result.metadata["independent_run_id"]
+        assert result.metadata["replay"]["independent_run_id"]
 
-        validator.validate = patched  # type: ignore[method-assign]
-
-        verifier = _FakeVerifier(verifier_result)
-        agent = VerificationAgent(
-            verifier,
-            replay_registry=registry,
-            replay_validator=validator,
-        )
-        # Override exec_args paths.
-        job2 = build_replay_job(_fake_spec(), artifacts)
-        registry._jobs[job2.candidate_id] = job2
-
-        result = asyncio.run(
-            agent.run(_make_task(), _make_context(_candidate()))
-        )
-        return result, registry
-
-    def test_agent_incomplete_no_confirm(self) -> None:
-        artifacts = _artifacts(input_bytes=b"")
-        result, registry = self._run_agent(artifacts, _conf_result())
-        stored = registry.get("cand-001")
-        assert stored is not None
-        assert stored.status == JOB_INCOMPLETE
-        # Verdict must NOT be CONFIRMED.
-        assert result.verifications[0].status != VulnerabilityStatus.CONFIRMED
-
-    def test_agent_env_fault_no_confirm(self) -> None:
-        artifacts = _artifacts()
-        result, registry = self._run_agent(
-            artifacts, _conf_result(),
-            replay_exception=RuntimeError("build failed"),
-        )
-        stored = registry.get("cand-001")
-        assert stored is not None
-        assert stored.status == JOB_ENV_FAULT
-        assert result.verifications[0].status != VulnerabilityStatus.CONFIRMED
-
-    def test_agent_not_reproduced(self, tmp_path: Path) -> None:
-        artifacts = _artifacts()
-        result, registry = self._run_agent(artifacts, _reject_result())
-        stored = registry.get("cand-001")
-        assert stored is not None
-        assert stored.status == JOB_NOT_REPRODUCED
-        assert result.verifications[0].status == VulnerabilityStatus.REJECTED
-
-    def test_agent_reproduced_confirms(self, tmp_path: Path) -> None:
-        artifacts = _artifacts()
-        result, registry = self._run_agent(artifacts, _conf_result())
-        stored = registry.get("cand-001")
-        assert stored is not None
-        assert stored.status == JOB_REPRODUCED
-        assert result.verifications[0].status == VulnerabilityStatus.CONFIRMED
-
-    def test_agent_registers_replay_evidence(self) -> None:
-        artifacts = _artifacts()
-        result, registry = self._run_agent(artifacts, _conf_result())
-        # At least one evidence item comes from the replay job.
-        replay_evs = [
-            e for e in result.evidence
-            if e.source == "verification.replay_job"
-        ]
-        assert len(replay_evs) >= 1
-        assert replay_evs[0].data["replay_job_id"] == registry.get("cand-001").job_id
+    def test_missing_input_without_recorded_hash_is_incomplete(self, tmp_path: Path) -> None:
+        """input_path points at a file that no longer exists (and no recorded
+        hash): the pre-existing incomplete gate applies."""
+        job, _, _, inp = _build_job(tmp_path)
+        inp.unlink()
+        result = _run_verifier(job.to_replay_context_dict())
+        assert result.status is VulnerabilityStatus.UNCERTAIN
+        assert "incomplete" in result.rationale

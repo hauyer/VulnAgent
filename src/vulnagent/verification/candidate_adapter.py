@@ -1,0 +1,164 @@
+"""Stage P1-5: research -> frozen contracts adapter.
+
+All new research modules emit their own internal dataclasses. This adapter is
+the single bridge that turns a confirmed research result into a frozen
+``VulnerabilityCandidate`` + list of ``Evidence`` — the only format the rest of
+the system (report, verification, API) consumes.
+
+State mapping is deliberate and conservative:
+  * confirmed_candidate -> CANDIDATE (never CONFIRMED here; only Verification
+    may promote to CONFIRMED/REJECTED).
+  * not_observed / simulated / untestable / closed_unresolved -> no candidate.
+
+Evidence identity:
+  * Evidence IDs are derived from (task_id, evidence_type, content_hash) so
+    that the same evidence emitted by multiple candidates does not collide.
+  * Candidates reference evidence_ids; the adapter never drops them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+
+from vulnagent.contracts import (
+    Evidence,
+    EvidenceType,
+    VulnerabilityCandidate,
+    VulnerabilityLocation,
+    VulnerabilityStatus,
+)
+from vulnagent.research.hypothesis import Hypothesis
+from vulnagent.research.reflexion_loop import HypothesisResult
+from vulnagent.verification.replay_job_builder import build_replay_job
+
+__all__ = ["result_to_candidate", "evidence_items_to_contracts"]
+
+
+def _evidence_id(task_id: str, etype: EvidenceType, desc: str, data: dict,
+                 artifact_path: str = "") -> str:
+    """Deterministic evidence ID bound to task, type, and content hash."""
+    payload = (
+        f"{task_id}|{etype.value}|{desc}|{sorted(data.items())}|{artifact_path}"
+    ).encode()
+    h = hashlib.sha256(payload).hexdigest()[:12]
+    return f"ev-{task_id}-{etype.value.lower()}-{h}"
+
+
+def result_to_candidate(
+    hypothesis: Hypothesis,
+    result: HypothesisResult,
+    *,
+    task_id: str,
+    target_id: str,
+    evidence_ids: tuple[str, ...] = (),
+    location_file: str = "",
+    location_line: int | None = None,
+    experiment_spec=None,
+    discovery_run_id: str = "",
+    vuln_sources: tuple[str, ...] | list[str] = (),
+    fixed_sources: tuple[str, ...] | list[str] = (),
+    fixed_commit: str = "",
+    input_path: str = "",
+    expected_signature: str = "",
+    expected_location: str | None = None,
+    discovery_log_path: str = "",
+    build_flags: str = "",
+) -> VulnerabilityCandidate | None:
+    """Promote a confirmed reflexion result to a frozen CANDIDATE.
+
+    Returns None for every non-confirming status — under-observation, Mock,
+    untestable, and inconclusive never become a candidate.
+
+    The candidate carries ``evidence_ids`` so the evidence chain is never
+    broken; downstream verification can trace the candidate back to raw logs.
+
+    Section 4-A: when the discovery side supplies the replay identity
+    (``vuln_sources`` + ``input_path`` + ``expected_signature``), an immutable
+    ReplayJob is built HERE (the builder computes every on-disk SHA-256
+    itself) and attached to the existing ``metadata["replay_context"]`` hook —
+    no hand-written dicts anywhere downstream.  Discovery without replay
+    artifacts leaves the metadata exactly as before.
+    """
+    if result.status != "confirmed_candidate":
+        return None
+
+    metadata = {"reflexion_status": result.status}
+    if vuln_sources and input_path:
+        job = build_replay_job(
+            experiment_spec=experiment_spec,
+            discovery_run_id=discovery_run_id,
+            task_id=task_id,
+            vulnerability_id=f"cand-{hypothesis.hypothesis_id}",
+            target_id=target_id,
+            vuln_sources=list(vuln_sources),
+            fixed_sources=list(fixed_sources),
+            fixed_commit=fixed_commit,
+            input_path=input_path,
+            expected_signature=expected_signature,
+            expected_location=expected_location,
+            discovery_log_path=discovery_log_path,
+            build_flags=build_flags,
+        )
+        metadata["replay_context"] = job.to_replay_context_dict()
+
+    return VulnerabilityCandidate(
+        vulnerability_id=f"cand-{hypothesis.hypothesis_id}",
+        task_id=task_id,
+        title=f"Possible {hypothesis.cwe} at {hypothesis.target_sink}",
+        vulnerability_type=hypothesis.cwe,
+        cwe_id=hypothesis.cwe,
+        description=(
+            f"Hypothesis: {hypothesis.cwe} near {hypothesis.target_sink}. "
+            f"Reflexion: {result.reason}"
+        ),
+        target_id=target_id,
+        location=VulnerabilityLocation(
+            file_path=location_file or None,
+            function_name=hypothesis.target_sink,
+            line_start=location_line,
+        ),
+        source_agent="research.reflexion",
+        source_type="research",
+        confidence=0.5,
+        status=VulnerabilityStatus.CANDIDATE,
+        evidence_ids=list(evidence_ids),
+        metadata=metadata,
+    )
+
+
+def evidence_items_to_contracts(
+    items: list[tuple[EvidenceType, str, dict] | tuple[EvidenceType, str, dict, str]],
+    *,
+    task_id: str,
+    source: str = "research",
+) -> list[Evidence]:
+    """Turn (evidence_type, description, data[, artifact_path]) tuples into
+    frozen Evidence.
+
+    Evidence IDs are content-addressed so multiple candidates sharing the same
+    underlying evidence do not produce colliding IDs. An optional fourth
+    element binds the evidence to a raw artifact file (input/log/stack/
+    sanitizer) saved under the evidence workspace.
+    """
+    out: list[Evidence] = []
+    for item in items:
+        if len(item) == 4:
+            etype, desc, data, artifact_path = item  # type: ignore[misc]
+        else:
+            etype, desc, data = item  # type: ignore[misc]
+            artifact_path = ""
+        eid = _evidence_id(task_id, etype, desc, data, artifact_path)
+        out.append(
+            Evidence(
+                evidence_id=eid,
+                task_id=task_id,
+                evidence_type=etype,
+                source=source,
+                description=desc,
+                artifact_path=artifact_path or None,
+                data=data,
+                reliability=0.7,
+                created_by="research.adapter",
+            )
+        )
+    return out
