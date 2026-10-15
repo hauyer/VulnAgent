@@ -13,7 +13,13 @@ source of truth.
 
 from vulnagent.agents.base import BaseAgent
 from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Evidence, EvidenceType, Task, VerificationContext, VulnerabilityCandidate, VulnerabilityVerifier
+from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id
+from vulnagent.verification.replay_job import (
+    ReplayJob,
+    ReplayJobRegistry,
+    ReplayJobValidator,
+)
 
 
 def _has_reliable_location(finding: VulnerabilityCandidate) -> bool:
@@ -71,9 +77,31 @@ def canonicalize_candidates(
 
 class VerificationAgent(BaseAgent):
     name = "verification"
+    instructions = role_instructions("verification")
 
-    def __init__(self, verifier: VulnerabilityVerifier) -> None:
+    def __init__(
+        self,
+        verifier: VulnerabilityVerifier,
+        *,
+        replay_registry: ReplayJobRegistry | None = None,
+        replay_validator: ReplayJobValidator | None = None,
+    ) -> None:
         self.verifier = verifier
+        self._replay_registry = replay_registry
+        self._replay_validator = replay_validator
+
+    @staticmethod
+    def _job_to_replay_context(job: ReplayJob) -> dict:
+        """Map internal ReplayJob identity to the replay_context dict that
+        the existing ReplayVerifier reads (minimal adaptation layer)."""
+        args = job.exec_args
+        return {
+            "vuln_sources": args.get("vuln_sources", []),
+            "fixed_sources": args.get("fixed_sources", []),
+            "input_path": args.get("input_path", ""),
+            "expected_signature": args.get("expected_signature", ""),
+            "fixed_commit": job.pinned_version,
+        }
 
     async def run(self, task: Task, context: AnalysisContext) -> AgentResult:
         # Work on deep copies so the original discovery candidates are never mutated.
@@ -93,9 +121,39 @@ class VerificationAgent(BaseAgent):
         findings, merged_count = canonicalize_candidates(findings)
 
         verification_context = VerificationContext(task_id=task.task_id, evidence=context.evidence)
-        verifications = [await self.verifier.verify(finding, verification_context) for finding in findings]
+
+        verifications: list = []
+        replay_job_evidence: list[Evidence] = []
+        for finding in findings:
+            # Look up ReplayJob from internal registry (not frozen Schema).
+            job: ReplayJob | None = None
+            if self._replay_registry is not None:
+                job = self._replay_registry.get(finding.vulnerability_id)
+                if job is not None:
+                    finding.metadata["replay_context"] = self._job_to_replay_context(job)
+
+            verdict = await self.verifier.verify(finding, verification_context)
+
+            # Identity validation: input/source hash drift, env fault, etc.
+            if job is not None and self._replay_validator is not None:
+                validated_job, adjusted = self._replay_validator.validate(
+                    job,
+                    input_path=job.exec_args.get("input_path", ""),
+                    source_path=job.exec_args.get("source_path", ""),
+                    replay_result=verdict,
+                )
+                self._replay_registry.register(validated_job)
+                if adjusted is not None:
+                    verdict = adjusted
+                # Independent evidence for this replay job (fresh evidence_id).
+                replay_job_evidence.append(
+                    validated_job.to_evidence(task_id=task.task_id)
+                )
+
+            verifications.append(verdict)
+
         statuses = {item.vulnerability_id: item.status for item in verifications}
-        evidence: list[Evidence] = []
+        evidence: list[Evidence] = list(replay_job_evidence)
         # Evidence-first: every verified finding receives its own VERIFICATION_RESULT
         # evidence so a verdict can be traced back to its rationale and inputs.
         for finding, verdict in zip(findings, verifications):
