@@ -1,0 +1,555 @@
+{
+  "target": "cjson-1.7.18",
+  "version": "1.7.18",
+  "track": "libfuzzer+asan+ubsan+guided[14]",
+  "budget_seconds": 120,
+  "fuzz": {
+    "exit_code": 0,
+    "runs": 43115,
+    "ft": 6488
+  },
+  "function_coverage": [
+    {
+      "name": "cJSON_GetErrorPtr",
+      "covered": false
+    },
+    {
+      "name": "cJSON_GetStringValue",
+      "covered": false
+    },
+    {
+      "name": "cJSON_GetNumberValue",
+      "covered": false
+    },
+    {
+      "name": "cJSON_Version",
+      "covered": false
+    },
+    {
+      "name": "cJSON_InitHooks",
+      "covered": false
+    },
+    {
+      "name": "cJSON_Delete",
+      "covered": true
+    },
+    {
+      "name": "cJSON_SetNumberHelper",
+      "covered": false
+    },
+    {
+      "name": "cJSON_SetValuestring",
+      "covered": false
+    },
+    {
+      "name": "cJSON_ParseWithOpts",
+      "covered": true
+    },
+    {
+      "name": "cJSON_ParseWithLengthOpts",
+      "covered": true
+    },
+    {
+      "name": "cJSON_Parse",
+      "covered": true
+    },
+    {
+      "name": "cJSON_ParseWithLength",
+      "covered": false
+    },
+    {
+      "name": "cJSON_Print",
+      "covered": true
+    },
+    {
+      "name": "cJSON_PrintUnformatted",
+      "covered": true
+    },
+    {
+      "name": "cJSON_PrintBuffered",
+      "covered": false
+    },
+    {
+      "name": "cJSON_PrintPreallocated",
+      "covered": false
+    },
+    {
+      "name": "cJSON_GetArraySize",
+      "covered": true
+    },
+    {
+      "name": "cJSON_GetArrayItem",
+      "covered": true
+    },
+    {
+      "name": "cJSON_GetObjectItem",
+      "covered": true
+    },
+    {
+      "name": "cJSON_GetObjectItemCaseSensitive",
+      "covered": true
+    },
+    {
+      "name": "cJSON_HasObjectItem",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddItemToArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddItemToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddItemToObjectCS",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddItemReferenceToArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddItemReferenceToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddNullToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddTrueToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddFalseToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddBoolToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddNumberToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddStringToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddRawToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddObjectToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_AddArrayToObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_DetachItemViaPointer",
+      "covered": false
+    },
+    {
+      "name": "cJSON_DetachItemFromArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_DeleteItemFromArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_DetachItemFromObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_DetachItemFromObjectCaseSensitive",
+      "covered": false
+    },
+    {
+      "name": "cJSON_DeleteItemFromObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_DeleteItemFromObjectCaseSensitive",
+      "covered": false
+    },
+    {
+      "name": "cJSON_InsertItemInArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_ReplaceItemViaPointer",
+      "covered": false
+    },
+    {
+      "name": "cJSON_ReplaceItemInArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_ReplaceItemInObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_ReplaceItemInObjectCaseSensitive",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateNull",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateTrue",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateFalse",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateBool",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateNumber",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateString",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateStringReference",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateObjectReference",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateArrayReference",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateRaw",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateObject",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateIntArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateFloatArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateDoubleArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_CreateStringArray",
+      "covered": false
+    },
+    {
+      "name": "cJSON_Duplicate",
+      "covered": true
+    },
+    {
+      "name": "cJSON_Minify",
+      "covered": false
+    },
+    {
+      "name": "cJSON_IsInvalid",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsFalse",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsTrue",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsBool",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsNull",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsNumber",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsString",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsArray",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsObject",
+      "covered": true
+    },
+    {
+      "name": "cJSON_IsRaw",
+      "covered": true
+    },
+    {
+      "name": "cJSON_Compare",
+      "covered": true
+    },
+    {
+      "name": "cJSON_malloc",
+      "covered": false
+    },
+    {
+      "name": "cJSON_free",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:cJSON_strdup",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:cJSON_New_Item",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:buffer_skip_whitespace",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:skip_utf8_bom",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:print",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:update_offset",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:parse_value",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:parse_string",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:utf16_literal_to_utf8",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:parse_hex4",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:parse_number",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:get_decimal_point",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:parse_array",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:parse_object",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:print_value",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:ensure",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:print_number",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:print_string",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:print_string_ptr",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:print_array",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:print_object",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:get_array_item",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:get_object_item",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:case_insensitive_strcmp",
+      "covered": true
+    },
+    {
+      "name": "cJSON.c:add_item_to_array",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:add_item_to_object",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:create_reference",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:replace_item_in_object",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:cast_away_const",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:suffix_object",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:skip_oneline_comment",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:skip_multiline_comment",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:minify_string",
+      "covered": false
+    },
+    {
+      "name": "cJSON.c:compare_double",
+      "covered": true
+    }
+  ],
+  "llvm_cov": {
+    "uncovered": [
+      "cJSON_GetErrorPtr",
+      "cJSON_GetStringValue",
+      "cJSON_GetNumberValue",
+      "cJSON_Version",
+      "cJSON_InitHooks",
+      "cJSON_SetNumberHelper",
+      "cJSON_SetValuestring",
+      "cJSON_ParseWithLength",
+      "cJSON_PrintBuffered",
+      "cJSON_PrintPreallocated",
+      "cJSON_HasObjectItem",
+      "cJSON_AddItemToArray",
+      "cJSON_AddItemToObject",
+      "cJSON_AddItemToObjectCS",
+      "cJSON_AddItemReferenceToArray",
+      "cJSON_AddItemReferenceToObject",
+      "cJSON_AddNullToObject",
+      "cJSON_AddTrueToObject",
+      "cJSON_AddFalseToObject",
+      "cJSON_AddBoolToObject",
+      "cJSON_AddNumberToObject",
+      "cJSON_AddStringToObject",
+      "cJSON_AddRawToObject",
+      "cJSON_AddObjectToObject",
+      "cJSON_AddArrayToObject",
+      "cJSON_DetachItemViaPointer",
+      "cJSON_DetachItemFromArray",
+      "cJSON_DeleteItemFromArray",
+      "cJSON_DetachItemFromObject",
+      "cJSON_DetachItemFromObjectCaseSensitive",
+      "cJSON_DeleteItemFromObject",
+      "cJSON_DeleteItemFromObjectCaseSensitive",
+      "cJSON_InsertItemInArray",
+      "cJSON_ReplaceItemViaPointer",
+      "cJSON_ReplaceItemInArray",
+      "cJSON_ReplaceItemInObject",
+      "cJSON_ReplaceItemInObjectCaseSensitive",
+      "cJSON_CreateNull",
+      "cJSON_CreateTrue",
+      "cJSON_CreateFalse",
+      "cJSON_CreateBool",
+      "cJSON_CreateNumber",
+      "cJSON_CreateString",
+      "cJSON_CreateStringReference",
+      "cJSON_CreateObjectReference",
+      "cJSON_CreateArrayReference",
+      "cJSON_CreateRaw",
+      "cJSON_CreateArray",
+      "cJSON_CreateObject",
+      "cJSON_CreateIntArray",
+      "cJSON_CreateFloatArray",
+      "cJSON_CreateDoubleArray",
+      "cJSON_CreateStringArray",
+      "cJSON_Minify",
+      "cJSON_malloc",
+      "cJSON_free",
+      "cJSON.c:add_item_to_array",
+      "cJSON.c:add_item_to_object",
+      "cJSON.c:create_reference",
+      "cJSON.c:replace_item_in_object",
+      "cJSON.c:cast_away_const",
+      "cJSON.c:suffix_object",
+      "cJSON.c:skip_oneline_comment",
+      "cJSON.c:skip_multiline_comment",
+      "cJSON.c:minify_string"
+    ],
+    "total_functions": 112,
+    "covered_functions": 47,
+    "error": null
+  },
+  "crash_artifacts": 0,
+  "harness_self_crashes": 0,
+  "unique_crashes": 0,
+  "unique_groups": [],
+  "guided_seeds": [
+    "seed_0000",
+    "seed_0001",
+    "seed_0002",
+    "seed_0003",
+    "seed_0004",
+    "seed_0005",
+    "seed_0006",
+    "seed_0007",
+    "seed_0008",
+    "seed_0009",
+    "seed_0010",
+    "seed_0011",
+    "seed_0012",
+    "seed_0013"
+  ],
+  "dictionary": "holdout_tokens.dict",
+  "honest_note": "no-answer run: N unique target crash stacks found; harness self-crashes are reported separately and excluded; whether any target crash is a known or novel defect is determined ONLY after unfreezing (verify_holdout.py), never here"
+}

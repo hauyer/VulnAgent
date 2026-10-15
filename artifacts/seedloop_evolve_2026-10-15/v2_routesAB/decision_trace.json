@@ -1,0 +1,550 @@
+{
+  "task_id": "seedloop-evolve:cjson-1.7.18",
+  "run_id": "backfill-2026-10-15",
+  "num_steps": 33,
+  "steps": [
+    {
+      "seq": 1,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep0 (cjson-1.7.18, no feedback): ft=6894, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985652+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 0,
+        "ft": 6894
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 2,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep1 (cjson-1.7.18, no feedback): ft=7222, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985691+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 1,
+        "ft": 7222
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 3,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep2 (cjson-1.7.18, no feedback): ft=7016, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985699+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 2,
+        "ft": 7016
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 4,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep3 (cjson-1.7.18, no feedback): ft=6869, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985704+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 3,
+        "ft": 6869
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 5,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep4 (cjson-1.7.18, no feedback): ft=6660, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985709+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 4,
+        "ft": 6660
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 6,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep5 (cjson-1.7.18, no feedback): ft=6622, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985713+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 5,
+        "ft": 6622
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 7,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep6 (cjson-1.7.18, no feedback): ft=6742, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985717+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 6,
+        "ft": 6742
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 8,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep7 (cjson-1.7.18, no feedback): ft=6621, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985721+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 7,
+        "ft": 6621
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 9,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep8 (cjson-1.7.18, no feedback): ft=6559, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985725+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 8,
+        "ft": 6559
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 10,
+      "action": "observe_coverage",
+      "gap_kind": "baseline_no_feedback",
+      "rationale": "baseline rep9 (cjson-1.7.18, no feedback): ft=6796, fixed seed corpus only",
+      "created_at": "2026-10-15T10:46:01.985729+00:00",
+      "budget_snapshot": {
+        "phase": "baseline",
+        "rep": 9,
+        "ft": 6796
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": null
+    },
+    {
+      "seq": 11,
+      "action": "observe_coverage",
+      "gap_kind": "parser_uncovered_functions",
+      "rationale": "round 0 incumbent fuzz: ft=6656, seeds=15, uncovered target-library functions observed=3 (sample: ['cJSON.c:suffix_object', 'cJSON.c:skip_oneline_comment', 'cJSON.c:skip_multiline_comment'])",
+      "created_at": "2026-10-15T10:46:01.985743+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 0,
+        "side": "incumbent",
+        "ft": 6656,
+        "seeds": 15,
+        "uncovered_count": 3
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "gen_r0_incumbent"
+    },
+    {
+      "seq": 12,
+      "action": "revise_generator",
+      "gap_kind": "generator_revision",
+      "rationale": "round 0: LLM revision rejected by AST whitelist (syntax error: unterminated string literal (detected at line 11) (<unknown>, line 11)); no new generator adopted",
+      "created_at": "2026-10-15T10:46:01.985750+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 0,
+        "decision": "reject_invalid"
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 0,
+      "candidate_id": "gen_r0_rejected"
+    },
+    {
+      "seq": 13,
+      "action": "observe_coverage",
+      "gap_kind": "parser_uncovered_functions",
+      "rationale": "round 1 incumbent fuzz: ft=6522, seeds=15, uncovered target-library functions observed=3 (sample: ['cJSON.c:suffix_object', 'cJSON.c:skip_oneline_comment', 'cJSON.c:skip_multiline_comment'])",
+      "created_at": "2026-10-15T10:46:01.985759+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 1,
+        "side": "incumbent",
+        "ft": 6522,
+        "seeds": 15,
+        "uncovered_count": 3
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "gen_r1_incumbent"
+    },
+    {
+      "seq": 14,
+      "action": "revise_generator",
+      "gap_kind": "generator_revision",
+      "rationale": "round 1: asked 7b to revise generate() targeting uncovered parser functions; AST whitelist ok; produced 14 seeds",
+      "created_at": "2026-10-15T10:46:01.985767+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 1,
+        "decision": "asked_llm"
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 0,
+      "candidate_id": "gen_r1_revised"
+    },
+    {
+      "seq": 15,
+      "action": "apply_inputs",
+      "gap_kind": "seeds_applied",
+      "rationale": "round 1: materialized 14 LLM-written seeds into seeds_revised/ and merged into the fuzz corpus",
+      "created_at": "2026-10-15T10:46:01.985776+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 1,
+        "seeds_dir": "rounds/r1/seeds_revised",
+        "seed_count": 14
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 0,
+      "candidate_id": "gen_r1_revised"
+    },
+    {
+      "seq": 16,
+      "action": "observe_coverage",
+      "gap_kind": "revision_effect",
+      "rationale": "round 1 revised fuzz: ft=6689 vs incumbent 6522 (delta=167)",
+      "created_at": "2026-10-15T10:46:01.985782+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 1,
+        "side": "revised",
+        "ft": 6689,
+        "seeds": 14
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "gen_r1_revised"
+    },
+    {
+      "seq": 17,
+      "action": "revise_generator",
+      "gap_kind": "elite_decision",
+      "rationale": "round 1 elite: KEEP revised generator (ft=6689 beats incumbent 6522 and historical best 6656); note=revision kept (new best)",
+      "created_at": "2026-10-15T10:46:01.985788+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 1,
+        "decision": "keep",
+        "historical_best": 6689
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 0,
+      "candidate_id": "gen_r1_revised"
+    },
+    {
+      "seq": 18,
+      "action": "observe_coverage",
+      "gap_kind": "parser_uncovered_functions",
+      "rationale": "round 2 incumbent fuzz: ft=6771, seeds=14, uncovered target-library functions observed=3 (sample: ['cJSON.c:suffix_object', 'cJSON.c:skip_oneline_comment', 'cJSON.c:skip_multiline_comment'])",
+      "created_at": "2026-10-15T10:46:01.985796+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 2,
+        "side": "incumbent",
+        "ft": 6771,
+        "seeds": 14,
+        "uncovered_count": 3
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "gen_r2_incumbent"
+    },
+    {
+      "seq": 19,
+      "action": "revise_generator",
+      "gap_kind": "generator_revision",
+      "rationale": "round 2: asked 7b to revise generate() targeting uncovered parser functions; AST whitelist ok; produced 15 seeds",
+      "created_at": "2026-10-15T10:46:01.985802+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 2,
+        "decision": "asked_llm"
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 0,
+      "candidate_id": "gen_r2_revised"
+    },
+    {
+      "seq": 20,
+      "action": "apply_inputs",
+      "gap_kind": "seeds_applied",
+      "rationale": "round 2: materialized 15 LLM-written seeds into seeds_revised/ and merged into the fuzz corpus",
+      "created_at": "2026-10-15T10:46:01.985807+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 2,
+        "seeds_dir": "rounds/r2/seeds_revised",
+        "seed_count": 15
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 0,
+      "candidate_id": "gen_r2_revised"
+    },
+    {
+      "seq": 21,
+      "action": "observe_coverage",
+      "gap_kind": "revision_effect",
+      "rationale": "round 2 revised fuzz: ft=6521 vs incumbent 6771 (delta=-250)",
+      "created_at": "2026-10-15T10:46:01.985812+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 2,
+        "side": "revised",
+        "ft": 6521,
+        "seeds": 15
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "gen_r2_revised"
+    },
+    {
+      "seq": 22,
+      "action": "keep_incumbent",
+      "gap_kind": "elite_decision",
+      "rationale": "round 2 elite: KEEP INCUMBENT / revert (revised ft=6521 vs incumbent 6771, historical best 6771); note=revision worse than incumbent; reverted. The un-promising revised generator is NOT fed to future rounds.",
+      "created_at": "2026-10-15T10:46:01.985818+00:00",
+      "budget_snapshot": {
+        "phase": "evolution",
+        "round": 2,
+        "decision": "revert",
+        "historical_best": 6771
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 0,
+      "candidate_id": "gen_r2_incumbent"
+    },
+    {
+      "seq": 23,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep0 (cjson-1.7.18, best generator under test): ft=6578",
+      "created_at": "2026-10-15T10:46:01.985825+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 0,
+        "ft": 6578
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 24,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep1 (cjson-1.7.18, best generator under test): ft=6624",
+      "created_at": "2026-10-15T10:46:01.985830+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 1,
+        "ft": 6624
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 25,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep2 (cjson-1.7.18, best generator under test): ft=6580",
+      "created_at": "2026-10-15T10:46:01.985833+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 2,
+        "ft": 6580
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 26,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep3 (cjson-1.7.18, best generator under test): ft=6771",
+      "created_at": "2026-10-15T10:46:01.985837+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 3,
+        "ft": 6771
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 27,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep4 (cjson-1.7.18, best generator under test): ft=6748",
+      "created_at": "2026-10-15T10:46:01.985842+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 4,
+        "ft": 6748
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 28,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep5 (cjson-1.7.18, best generator under test): ft=6603",
+      "created_at": "2026-10-15T10:46:01.985846+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 5,
+        "ft": 6603
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 29,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep6 (cjson-1.7.18, best generator under test): ft=6488",
+      "created_at": "2026-10-15T10:46:01.985855+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 6,
+        "ft": 6488
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 30,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep7 (cjson-1.7.18, best generator under test): ft=6402",
+      "created_at": "2026-10-15T10:46:01.985862+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 7,
+        "ft": 6402
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 31,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep8 (cjson-1.7.18, best generator under test): ft=6552",
+      "created_at": "2026-10-15T10:46:01.985869+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 8,
+        "ft": 6552
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 32,
+      "action": "observe_coverage",
+      "gap_kind": "final_paired_arm",
+      "rationale": "evolved rep9 (cjson-1.7.18, best generator under test): ft=6664",
+      "created_at": "2026-10-15T10:46:01.985876+00:00",
+      "budget_snapshot": {
+        "phase": "final_evolved",
+        "rep": 9,
+        "ft": 6664
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 120,
+      "candidate_id": "best_generator"
+    },
+    {
+      "seq": 33,
+      "action": "revise_generator",
+      "gap_kind": "final_verdict",
+      "rationale": "final paired verdict: A12=0.2, one-sided p=0.989433, n_a=10, n_b=10; verdict=no significant evidence B > A",
+      "created_at": "2026-10-15T10:46:01.985894+00:00",
+      "budget_snapshot": {
+        "phase": "final"
+      },
+      "estimated_prompt_tokens": 0,
+      "estimated_tool_output_tokens": 0,
+      "fuzz_seconds": 0,
+      "candidate_id": null
+    }
+  ]
+}

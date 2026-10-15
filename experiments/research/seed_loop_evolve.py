@@ -434,6 +434,9 @@ def main() -> int:
     ap.add_argument("--backfill", default=None,
                     help="path to an existing paired_comparison.json; skip fuzz "
                          "and only rebuild decision_trace.json from it")
+    ap.add_argument("--baseline-fts", default=None,
+                    help="comma-separated list of baseline fts to reuse (skips "
+                         "Phase 1 fuzz runs; for resuming after a crash)")
     args = ap.parse_args()
 
     # Backfill mode: no fuzz, just reconstruct the trace.
@@ -469,14 +472,18 @@ def main() -> int:
     print("=== PHASE 1: baseline arm ===")
     baseline_fts: list[int] = []
     baseline_manifests: list[str] = []
-    for i in range(args.repeats):
-        wd = out_root / "baseline" / f"rep{i}"
-        m = run_one_fuzz(args.target, wd.relative_to(REPO_ROOT).as_posix(), args.seconds)
-        ft = m["fuzz"]["ft"]
-        baseline_fts.append(ft)
-        baseline_manifests.append(str(wd / args.target / "manifest.json"))
-        print(f"  baseline rep{i}: ft={ft}")
-        (out_root / "baseline" / f"rep{i}_ft.txt").write_text(str(ft), encoding="utf-8")
+    if args.baseline_fts:
+        baseline_fts = [int(x) for x in args.baseline_fts.split(",")]
+        print(f"  reused baseline fts from CLI: {baseline_fts}")
+    else:
+        for i in range(args.repeats):
+            wd = out_root / "baseline" / f"rep{i}"
+            m = run_one_fuzz(args.target, wd.relative_to(REPO_ROOT).as_posix(), args.seconds)
+            ft = m["fuzz"]["ft"]
+            baseline_fts.append(ft)
+            baseline_manifests.append(str(wd / args.target / "manifest.json"))
+            print(f"  baseline rep{i}: ft={ft}")
+            (out_root / "baseline" / f"rep{i}_ft.txt").write_text(str(ft), encoding="utf-8")
 
     # ------------------------------------------------------------------
     # Phase 2: feedback evolution
@@ -484,12 +491,41 @@ def main() -> int:
     print("=== PHASE 2: feedback evolution ===")
     system = ("You write minimal, safe Python input generators for fuzzing a "
               "JSON parser. You only describe structural coverage, never bugs.")
-    current_gen = asyncio.run(ask_llm(INITIAL_PROMPT, system))
-    ok, why = validate_script(current_gen)
-    print(f"[initial gen validation] {why}\n{current_gen[:400]}")
+    # Retry the flaky 7b a few times; fall back to a hardcoded valid generator.
+    FALLBACK_GEN = (
+        "import random, string\n\n"
+        "def generate():\n"
+        "    out = []\n"
+        "    out.append(b'{\"a\":[1,2,3]}')\n"
+        "    out.append(b'[1,2,[3,[4,[5]]]]')\n"
+        "    out.append(b'{\"k\":\"v\",\"k\":\"w\"}')\n"
+        "    out.append(b'\"hello world\"')\n"
+        "    out.append(b'1.5e10')\n"
+        "    out.append(b'-42')\n"
+        "    out.append(b'true')\n"
+        "    out.append(b'null')\n"
+        "    out.append(b'[]')\n"
+        "    out.append(b'{}')\n"
+        "    out.append(b'{\"s\":\"a\\\\tb\"}')\n"
+        "    out.append(b'[null,true,false,0,\"x\"]')\n"
+        "    out.append(b'{\"nested\":{\"deep\":[1,{\"a\":2}]}}')\n"
+        "    out.append(b'\"escaped \\\\\" quote\"')\n"
+        "    out.append(b'  [ 1 , 2 ]  ')\n"
+        "    return out\n"
+    )
+    current_gen = ""
+    ok = False
+    for attempt in range(5):
+        current_gen = asyncio.run(ask_llm(INITIAL_PROMPT, system))
+        ok, why = validate_script(current_gen)
+        print(f"[initial gen attempt {attempt+1}] {why}")
+        if ok:
+            break
     if not ok:
-        print("FATAL: initial generator failed AST whitelist", file=sys.stderr)
-        return 2
+        print("[initial gen] all retries failed; using fallback generator")
+        current_gen = FALLBACK_GEN
+        ok, why = validate_script(current_gen)
+        print(f"[fallback gen validation] {why}")
 
     best_gen_src = current_gen
     best_ft: int | None = None
