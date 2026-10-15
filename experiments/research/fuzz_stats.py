@@ -93,6 +93,24 @@ def mann_whitney_u(a: list[float], b: list[float]) -> tuple[float, float, float]
     return u_b, z, p
 
 
+def median(xs: list[float]) -> float:
+    """Standard median.
+
+    For an odd-length sample the middle value; for an even-length sample the
+    mean of the two middle values (population median convention). The previous
+    implementation used ``sorted(xs)[len//2]``, which for even n returns the
+    *upper* middle value instead of the average -- a bias for n=10 arms.
+    """
+    s = sorted(xs)
+    n = len(s)
+    if n == 0:
+        raise ValueError("cannot compute median of an empty sample")
+    mid = n // 2
+    if n % 2 == 1:
+        return float(s[mid])
+    return (s[mid - 1] + s[mid]) / 2.0
+
+
 def compare(a: list[float], b: list[float], *, alpha: float = 0.05) -> dict:
     """Build the full comparison report for two sample groups."""
     a12 = vargha_delaney_a12(a, b)
@@ -109,8 +127,8 @@ def compare(a: list[float], b: list[float], *, alpha: float = 0.05) -> dict:
     return {
         "n_a": len(a),
         "n_b": len(b),
-        "median_a": sorted(a)[len(a) // 2],
-        "median_b": sorted(b)[len(b) // 2],
+        "median_a": median(a),
+        "median_b": median(b),
         "a12_b_gt_a": round(a12, 4),
         "mann_whitney_u": round(u, 3),
         "z": round(z, 4),

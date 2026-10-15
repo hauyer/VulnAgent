@@ -43,6 +43,28 @@ def test_mwu_identical_groups_not_significant():
     assert p > 0.4
 
 
+def test_median_even_and_odd():
+    # Even-length: mean of the two middle values (not the upper middle value).
+    assert fuzz_stats.median([6559, 6621, 6622, 6660, 6742, 6796, 6869, 6894, 7016, 7222]) == 6769.0
+    assert fuzz_stats.median([6402, 6488, 6552, 6578, 6580, 6603, 6624, 6664, 6748, 6771]) == 6591.5
+    # Odd-length: the middle value.
+    assert fuzz_stats.median([1, 2, 3]) == 2.0
+    assert fuzz_stats.median([5]) == 5.0
+
+
+def test_cjson_v2_recomputed_medians():
+    # cjson-1.7.18 v2 paired run (artifacts/seedloop_evolve_2026-10-15/v2_routesAB).
+    baseline = [6894, 7222, 7016, 6869, 6660, 6622, 6742, 6621, 6559, 6796]
+    evolved = [6578, 6624, 6580, 6771, 6748, 6603, 6488, 6402, 6552, 6664]
+    report = fuzz_stats.compare(baseline, evolved)
+    assert report["median_a"] == 6769.0
+    assert report["median_b"] == 6591.5
+    # A12(B>A)=0.20 means the evolved arm is WORSE; pre-registered B>A test
+    # must NOT be flipped to claim significance in the observed direction.
+    assert report["a12_b_gt_a"] == 0.2
+    assert report["significant_b_better_at_alpha"] is False
+
+
 def test_compare_verdict_and_power_warning():
     report = fuzz_stats.compare(list(range(1, 11)), list(range(11, 21)))
     assert report["a12_b_gt_a"] == 1.0
