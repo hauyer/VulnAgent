@@ -422,6 +422,28 @@ def build_trace_from_paired(paired: dict, *, task_id: str, run_id: str) -> Decis
     return trace
 
 
+def assemble_trace_record(trace, *, is_backfill: bool) -> dict:
+    """Build the decision_trace.json record dict.
+
+    Batch F: backfilled traces (reconstructed afterwards from a finished
+    paired_comparison.json, run_id containing "backfill") are NOT live
+    autonomous decisions -- they are a retrospective narrative built from
+    saved results. They get ``is_backfill: true`` plus an explicit warning
+    note so nobody counts backfilled steps as autonomy evidence. Live runs
+    get ``is_backfill: false`` and no note.
+    """
+    record = {
+        "task_id": trace.task_id,
+        "run_id": trace.run_id,
+        "num_steps": len(trace.to_records()),
+        "steps": trace.to_records(),
+        "is_backfill": bool(is_backfill),
+    }
+    if is_backfill:
+        record["note"] = "backfilled trace, not live autonomous decisions"
+    return record
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", default="cjson-1.7.18")
@@ -449,12 +471,7 @@ def main() -> int:
             task_id=f"seedloop-evolve:{paired.get('target','?')}",
             run_id="backfill-2026-10-15",
         )
-        record = {
-            "task_id": trace.task_id,
-            "run_id": trace.run_id,
-            "num_steps": len(trace.to_records()),
-            "steps": trace.to_records(),
-        }
+        record = assemble_trace_record(trace, is_backfill=True)
         (out_dir / "decision_trace.json").write_text(
             json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8",
         )
@@ -666,12 +683,7 @@ def main() -> int:
         task_id=f"seedloop-evolve:{args.target}",
         run_id=f"live-{time.strftime('%Y%m%d-%H%M%S')}",
     )
-    trace_record = {
-        "task_id": trace.task_id,
-        "run_id": trace.run_id,
-        "num_steps": len(trace.to_records()),
-        "steps": trace.to_records(),
-    }
+    trace_record = assemble_trace_record(trace, is_backfill=False)
     (out_root / "decision_trace.json").write_text(
         json.dumps(trace_record, ensure_ascii=False, indent=2), encoding="utf-8",
     )

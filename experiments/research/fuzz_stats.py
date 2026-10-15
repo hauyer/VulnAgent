@@ -21,6 +21,14 @@ Sample extraction accepts:
 
 No third-party dependencies (no scipy) so the research container can run it.
 
+Metric caveat (Batch F): the ``ft`` column consumed here is LLVM's *features*
+signal -- a composite coverage measure synthesized from observed edge/feature
+hits. It is NOT equal to source edges, functions reached, or vulnerabilities.
+Per LLVM libFuzzer output guidance, ft (self-reported), libFuzzer ``cov`` and
+an independent ``llvm-cov`` measurement must be reported as three separate
+columns; see ``experiment_report.py``. Never treat an ft delta as "edges" or
+as a vulnerability count.
+
 Usage (host):
   python experiments/research/fuzz_stats.py \\
       --a artifacts/holdout/work/arm_a --b artifacts/holdout/work/arm_b --metric ft
@@ -42,6 +50,14 @@ def vargha_delaney_a12(a: list[float], b: list[float]) -> float:
     """Exact Vargha-Delaney A12: P(B > A) + 0.5 P(B == A).
 
     Ranges from 0 (B always worse) to 1 (B always better), 0.5 no effect.
+
+    Direction discipline (Batch F): ``a12_b_gt_a`` is ALWAYS "probability that
+    a random B sample exceeds a random A sample", with A = baseline and
+    B = treatment. A value BELOW 0.5 (e.g. 0.20 in the cjson v2 paired run)
+    means the treatment arm is significantly WORSE than baseline -- not
+    better. The paired run's one_sided_p=0.989 corresponds to the
+    pre-registered B>A direction; the old ~0.011 was the opposite tail. Do
+    not flip the test direction after seeing the result.
     """
     if not a or not b:
         raise ValueError("both groups must contain at least one sample")
@@ -93,15 +109,17 @@ def mann_whitney_u(a: list[float], b: list[float]) -> tuple[float, float, float]
     return u_b, z, p
 
 
-def median(xs: list[float]) -> float:
-    """Standard median.
+def median_sorted(s: list[float]) -> float:
+    """Standard median of an ALREADY-SORTED sample.
 
-    For an odd-length sample the middle value; for an even-length sample the
-    mean of the two middle values (population median convention). The previous
-    implementation used ``sorted(xs)[len//2]``, which for even n returns the
-    *upper* middle value instead of the average -- a bias for n=10 arms.
+    Odd n: the middle value. Even n: the mean of the two middle values,
+    ``(s[n//2 - 1] + s[n//2]) / 2`` (population-median convention).
+
+    Batch F bug fix: the pre-fix code used ``s[n//2]`` for even n, which is
+    the *upper* middle value, not the median. For the n=10 cjson v2 arms this
+    biased both medians upward: baseline 6796 instead of 6769.0 and evolved
+    6603 instead of 6591.5.
     """
-    s = sorted(xs)
     n = len(s)
     if n == 0:
         raise ValueError("cannot compute median of an empty sample")
@@ -109,6 +127,11 @@ def median(xs: list[float]) -> float:
     if n % 2 == 1:
         return float(s[mid])
     return (s[mid - 1] + s[mid]) / 2.0
+
+
+def median(xs: list[float]) -> float:
+    """Standard median of an unsorted sample (sorts, then median_sorted)."""
+    return median_sorted(sorted(xs))
 
 
 def compare(a: list[float], b: list[float], *, alpha: float = 0.05) -> dict:
@@ -124,6 +147,20 @@ def compare(a: list[float], b: list[float], *, alpha: float = 0.05) -> dict:
         effect = "small"
     significant = (p < alpha) and (a12 > 0.5)
     low_power = min(len(a), len(b)) < 10
+    # Direction warning (Batch F): when a12 < 0.5 the treatment arm is on the
+    # losing side. The one-sided p is computed for the pre-registered B>A
+    # direction, so a large p (e.g. 0.989433) with a12=0.20 is consistent
+    # with "B is worse" -- it must NEVER be re-interpreted as "B is better"
+    # after looking at the medians.
+    if a12 < 0.5:
+        direction_warning = (
+            f"a12_b_gt_a={a12:.4f} < 0.5: treatment arm B is WORSE than "
+            f"baseline A (median_b={median(b)} vs median_a={median(a)}). "
+            "The one-sided p was pre-registered for B>A; do not flip the "
+            "direction post-hoc to claim a treatment gain."
+        )
+    else:
+        direction_warning = None
     return {
         "n_a": len(a),
         "n_b": len(b),
@@ -136,6 +173,7 @@ def compare(a: list[float], b: list[float], *, alpha: float = 0.05) -> dict:
         "effect_size": effect,
         "significant_b_better_at_alpha": significant,
         "low_power_warning": low_power,
+        "a12_direction_warning": direction_warning,
         "verdict": (
             "B significantly better"
             if significant
