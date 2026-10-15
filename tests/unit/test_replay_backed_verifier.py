@@ -106,7 +106,14 @@ async def test_replay_confirmed_marks_target_fault() -> None:
                 confidence=0.9,
                 rationale="independent second run reproduced the fault",
                 evidence_ids=["ev-replay"],
-                metadata={"replay": {"fixed_compared": True, "fix_confirmed": True}},
+                metadata={
+                    "replay": {
+                        "fixed_compared": True, "fix_confirmed": True,
+                        "fault_reproduced": True, "root_cause_supported": True,
+                        "fix_validated": True, "course_judge_status": "not_judged",
+                    },
+                    "verification_record": {"verdict_label": "reproduced_and_fixed"},
+                },
             )
 
     c = _candidate()
@@ -117,6 +124,57 @@ async def test_replay_confirmed_marks_target_fault() -> None:
     assert result.metadata["failure_classification"] == "target_fault"
     # Evidence ids from both runs are merged so the report walks back to raw output.
     assert set(result.evidence_ids) == {"ev-raw", "ev-replay"}
+    # section 4-D: the four-tuple is passed through as SEPARATE top-level
+    # fields, never collapsed into a single boolean.
+    assert result.metadata["fault_reproduced"] is True
+    assert result.metadata["root_cause_supported"] is True
+    assert result.metadata["fix_validated"] is True
+    assert result.metadata["course_judge_status"] == "not_judged"
+    assert result.metadata["verification_record"]["verdict_label"] == \
+        "reproduced_and_fixed"
+
+
+@pytest.mark.asyncio
+async def test_replay_fix_unvalidated_preserves_four_tuple() -> None:
+    """Section 4-D: the replay reproduced the fault with a corroborated root
+    cause but the fix was not validated (missing fixed_sources / still
+    crashes).  The formal verdict stays UNCERTAIN and keeps the four-tuple
+    intact, instead of collapsing everything into a generic env fault."""
+    class _ReplayFixUnvalidated:
+        async def verify(self, candidate, context):
+            return VerificationResult(
+                vulnerability_id=candidate.vulnerability_id,
+                task_id=context.task_id,
+                status=VulnerabilityStatus.UNCERTAIN,
+                confidence=0.5,
+                rationale="故障重现、修复未验证 (fault reproduced, fix NOT validated)",
+                evidence_ids=["ev-replay"],
+                metadata={
+                    "failure_classification": "fixed_still_crashes",
+                    "replay": {
+                        "fixed_compared": True, "fix_confirmed": False,
+                        "fault_reproduced": True, "root_cause_supported": True,
+                        "fix_validated": False, "course_judge_status": "not_judged",
+                    },
+                    "verification_record": {
+                        "verdict_label": "fault_reproduced_fix_unvalidated",
+                    },
+                },
+            )
+
+    c = _candidate()
+    c.metadata["replay_context"] = {"vuln_sources": ["a.c"], "input_path": "in.bin"}
+    verifier = ReplayBackedVerifier(base=_StubBase(), replay=_ReplayFixUnvalidated())
+    result = await verifier.verify(c, _ctx())
+    assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert result.metadata["failure_classification"] == "fixed_still_crashes"
+    assert result.metadata["fault_reproduced"] is True
+    assert result.metadata["root_cause_supported"] is True
+    assert result.metadata["fix_validated"] is False
+    assert result.metadata["course_judge_status"] == "not_judged"
+    assert result.metadata["verification_record"]["verdict_label"] == \
+        "fault_reproduced_fix_unvalidated"
+    assert "故障重现、修复未验证" in result.rationale
 
 
 @pytest.mark.asyncio

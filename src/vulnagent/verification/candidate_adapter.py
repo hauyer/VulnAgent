@@ -61,6 +61,7 @@ def result_to_candidate(
     input_path: str = "",
     expected_signature: str = "",
     expected_location: str | None = None,
+    expected_access: str = "",
     discovery_log_path: str = "",
     build_flags: str = "",
 ) -> VulnerabilityCandidate | None:
@@ -96,6 +97,7 @@ def result_to_candidate(
             input_path=input_path,
             expected_signature=expected_signature,
             expected_location=expected_location,
+            expected_access=expected_access,
             discovery_log_path=discovery_log_path,
             build_flags=build_flags,
         )

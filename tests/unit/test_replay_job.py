@@ -41,7 +41,8 @@ from vulnagent.verification.replay_verifier import (
 ASAN_CRASH = (
     "==ERROR: AddressSanitizer: heap-buffer-overflow on address "
     "0x6020000000f8 at pc 0x...\n"
-    "#0 0x7ff in strcpy ...\n"
+    "WRITE of size 1 at 0x6020000000f8 thread T0\n"
+    "    #0 0x7ff in strcpy vuln.c:12:5\n"
     "ABORTING\n"
 )
 
@@ -106,7 +107,8 @@ def _build_job(tmp_path: Path):
         fixed_commit="c119-fix (local self-authored course case)",
         input_path=str(inp),
         expected_signature="heap-buffer-overflow",
-        expected_location="vuln.c:13",
+        expected_location="vuln.c:12",
+        expected_access="write",
         discovery_log_path="",
     )
     return job, vuln, fix, inp
@@ -127,7 +129,10 @@ class TestReplayJobBuilder:
         # The builder computed the hashes itself, from disk.
         assert job.input_sha256 == sha256_hex_prefix(inp)
         assert job.vuln_sources_sha256 == {str(vuln): sha256_hex_prefix(vuln)}
-        assert job.expected_location == "vuln.c:13"
+        # section 4-D: fixed sources are identity-bound too.
+        assert job.fixed_sources_sha256 == {str(fix): sha256_hex_prefix(fix)}
+        assert job.expected_location == "vuln.c:12"
+        assert job.expected_access == "write"
         assert job.build_flags  # default build identity recorded
 
     def test_context_dict_has_legacy_keys_and_identity_fields(self, tmp_path: Path) -> None:
@@ -145,8 +150,12 @@ class TestReplayJobBuilder:
             "vuln_sources_sha256", "build_flags",
         ):
             assert key in ctx
+        # section 4-D identity + root-cause corroboration fields
+        for key in ("fixed_sources_sha256", "expected_access"):
+            assert key in ctx
         assert ctx["vuln_sources"] == job.vuln_sources
         assert ctx["input_sha256"] == job.input_sha256
+        assert ctx["fixed_sources_sha256"] == job.fixed_sources_sha256
 
     def test_job_is_immutable(self, tmp_path: Path) -> None:
         job, _, _, _ = _build_job(tmp_path)
@@ -218,6 +227,16 @@ class TestIdentityBinding:
         assert result.status is VulnerabilityStatus.UNCERTAIN
         assert result.metadata["failure_classification"] == "source_identity_mismatch"
         assert "source_tampered" in result.rationale
+
+    def test_fixed_source_swapped_is_uncertain_fixed_mismatch(self, tmp_path: Path) -> None:
+        """Section 4-D: the fixed tree recorded at discovery must not have
+        been swapped before the independent fixed comparison."""
+        job, _, fix, _ = _build_job(tmp_path)
+        fix.write_text("int target(void) { return 9; }  /* swapped fixed */", encoding="utf-8")
+        result = _run_verifier(job.to_replay_context_dict())
+        assert result.status is VulnerabilityStatus.UNCERTAIN
+        assert result.metadata["failure_classification"] == "fixed_source_identity_mismatch"
+        assert "fixed_source_tampered" in result.rationale
 
     def test_identity_mismatch_never_rebuilds(self, tmp_path: Path) -> None:
         """Fail-closed: no compile must happen when identity binding fails."""

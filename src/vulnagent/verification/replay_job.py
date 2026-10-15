@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = [
@@ -110,6 +110,16 @@ class ReplayJob:
     expected_location: str = ""
     #: Discovery-side raw log path (crash/sanitizer output), traceable.
     discovery_log_path: str = ""
+    #: Per fixed-source path -> recorded SHA-256 prefix at discovery time.
+    #: Section 4-D: the verifier re-checks these BEFORE building the fixed
+    #: comparison, so a swapped fixed tree cannot silently change the
+    #: before/after comparison.
+    fixed_sources_sha256: dict[str, str] = field(default_factory=dict)
+    #: Expected fault read/write class ("read" / "write"), may be empty.
+    #: Section 4-D: a same-CWE-family signature alone is NOT root-cause
+    #: corroboration; the discovery job must bind at least one location/
+    #: mechanism signal (this access class and/or ``expected_location``).
+    expected_access: str = ""
 
     def to_replay_context_dict(self) -> dict:
         """Serialize onto the existing ``candidate.metadata["replay_context"]``
@@ -138,4 +148,7 @@ class ReplayJob:
             # -- extra traceability ------------------------------------------
             "expected_location": self.expected_location or "",
             "discovery_log_path": self.discovery_log_path,
+            # -- section 4-D identity + root-cause corroboration fields -----
+            "fixed_sources_sha256": dict(self.fixed_sources_sha256),
+            "expected_access": self.expected_access or "",
         }

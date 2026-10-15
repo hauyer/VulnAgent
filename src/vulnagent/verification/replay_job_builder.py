@@ -62,6 +62,7 @@ def build_replay_job(
     input_path: str,
     expected_signature: str,
     expected_location: str | None = None,
+    expected_access: str = "",
     discovery_log_path: str = "",
     build_flags: str = DEFAULT_REPLAY_BUILD_FLAGS,
 ) -> ReplayJob:
@@ -87,6 +88,11 @@ def build_replay_job(
     # -- identity hashes, computed here from the real on-disk artifacts ------
     input_sha = sha256_hex_prefix(input_path)
     sources_sha = {src: sha256_hex_prefix(src) for src in vuln}
+    fixed = _normalize(fixed_sources)
+    # Section 4-D: fixed sources get the same identity binding as the
+    # vulnerable sources.  A missing fixed file raises here (fail closed)
+    # instead of producing a job whose fixed comparison cannot be trusted.
+    fixed_sources_sha = {src: sha256_hex_prefix(src) for src in fixed}
 
     job = ReplayJob(
         replay_job_id=new_replay_job_id(),
@@ -96,7 +102,7 @@ def build_replay_job(
         target_id=target_id,
         vuln_sources=vuln,
         vuln_sources_sha256=sources_sha,
-        fixed_sources=_normalize(fixed_sources),
+        fixed_sources=fixed,
         fixed_commit=fixed_commit,
         input_path=str(Path(input_path)),
         input_sha256=input_sha,
@@ -104,6 +110,8 @@ def build_replay_job(
         expected_signature=expected_signature,
         expected_location=expected_location or "",
         discovery_log_path=discovery_log_path,
+        fixed_sources_sha256=fixed_sources_sha,
+        expected_access=expected_access or "",
     )
     logger.info(
         "built ReplayJob %s for %s run=%s input=%s(%s) sources=%d",

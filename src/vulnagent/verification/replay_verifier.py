@@ -111,29 +111,142 @@ def _root_cause_matches(sig_cwe: str | None, candidate_cwe: str | None) -> bool:
     return False
 
 
-def _root_cause_exact_match(
-    sig_cwe,
-    candidate_cwe,
-    expected_access=None,
-    observed_access=None,
-    expected_function=None,
-    observed_function=None,
-):
-    if sig_cwe is None or not candidate_cwe:
-        return False
-    if sig_cwe != candidate_cwe:
-        return False
-    if expected_access and observed_access:
-        if expected_access.lower() != observed_access.lower():
-            return False
-    if expected_function and observed_function:
-        if expected_function.split()[-1] != observed_function.split()[-1]:
-            return False
-    return True
+def _parse_expected_location(text: str) -> tuple[str | None, int | None, str | None]:
+    """Split a discovery-side ``expected_location`` into ``(file, line, fn)``.
+
+    Accepts ``"vuln.c:12"``, ``"vuln.c:12:strcpy"``, a bare ``"vuln.c"`` or a
+    bare function name ``"LLVMFuzzerTestOneInput"``.
+    """
+    text = (text or "").strip()
+    if not text:
+        return None, None, None
+    parts = text.split(":")
+    if len(parts) == 3 and parts[1].isdigit():
+        return Path(parts[0]).name, int(parts[1]), parts[2] or None
+    if len(parts) == 2 and parts[1].isdigit():
+        return Path(parts[0]).name, int(parts[1]), None
+    if "/" in text or "\\" in text:
+        return Path(text).name, None, None
+    if text.endswith((".c", ".h", ".cpp", ".cc")):
+        return Path(text).name, None, None
+    return None, None, text
+
+
+def _location_frame_matches(
+    exp_file, exp_line, exp_func, obs_fn, obs_file, obs_line
+) -> bool:
+    """True when an observed ASAN stack frame matches the expected callsite."""
+    if exp_func and obs_fn and exp_func == obs_fn:
+        return True
+    if exp_file and obs_file and Path(obs_file).name == exp_file:
+        if exp_line is None or obs_line == exp_line:
+            return True
+    return False
+
+
+def _evaluate_root_cause(
+    sig_cwe: str | None,
+    candidate_cwe: str | None,
+    stderr: str,
+    expected_access: str,
+    expected_location: str,
+) -> tuple[bool, str | None, str]:
+    """Section 4-D root-cause corroboration.
+
+    Returns ``(supported, contradiction, notes)``:
+
+      * ``supported=True`` -- the observed signature's CWE is compatible with
+        the candidate CWE (exact, or same buffer family) AND at least one
+        discovery-bound location/mechanism signal (read/write class or
+        callsite/top frame) is actually corroborated by the observed
+        sanitizer output.  Same CWE *family* alone never suffices.
+      * ``contradiction`` non-None -- the observed fault ACTIVELY contradicts
+        the claimed root cause (incompatible CWE family, mismatched read/
+        write class, or a stack frame that cannot match the expected
+        callsite).  The caller maps this to ``REJECTED``.
+      * otherwise ``supported=False`` with no contradiction -- the fault is
+        compatible but UNCORROBORATED (the discovery job never bound a
+        location/access expectation, or the observed stderr was not
+        parseable).  The caller maps this to ``UNCERTAIN``, never CONFIRMED.
+    """
+    if not sig_cwe or not candidate_cwe:
+        return False, None, "no signature/candidate CWE to cross-check"
+    if not _root_cause_matches(sig_cwe, candidate_cwe):
+        return (
+            False,
+            f"observed signature CWE {sig_cwe} is incompatible with candidate "
+            f"CWE {candidate_cwe} (not the same fault family)",
+            "CWE-level contradiction",
+        )
+
+    obs_access = parse_access_class(stderr)
+    obs_fn, obs_file, obs_line = parse_top_frame(stderr)
+    exp_access = expected_access.strip().lower()
+    exp_file, exp_line, exp_func = _parse_expected_location(expected_location)
+
+    if not exp_access and not (exp_file or exp_func):
+        return (
+            False,
+            None,
+            "the replay job bound no read/write class or callsite/frame "
+            "expectation; a same-CWE-family signature alone is not root-cause "
+            "corroboration",
+        )
+
+    corroborated: list[str] = []
+    contradictions: list[str] = []
+
+    if exp_access:
+        if obs_access is None:
+            pass  # observed access class not parseable -> cannot corroborate
+        elif obs_access != exp_access:
+            contradictions.append(
+                f"observed fault access '{obs_access}' contradicts expected "
+                f"'{exp_access}'"
+            )
+        else:
+            corroborated.append("read/write class")
+
+    if exp_file or exp_func:
+        if obs_fn or obs_file:
+            # A symbolicated stack was produced; the expected callsite must
+            # actually appear in it.  (An unsymbolized stack, e.g. on a
+            # toolchain without a symbolizer, simply cannot be checked --
+            # it is neither corroboration nor contradiction.)
+            if _location_frame_matches(exp_file, exp_line, exp_func,
+                                      obs_fn, obs_file, obs_line):
+                corroborated.append("callsite/top frame")
+            else:
+                contradictions.append(
+                    f"no observed stack frame matches expected callsite "
+                    f"'{expected_location}' (top frame fn={obs_fn}, "
+                    f"file={obs_file}, line={obs_line})"
+                )
+
+    if contradictions:
+        return False, "; ".join(contradictions), "location-level contradiction"
+    if not corroborated:
+        return (
+            False,
+            None,
+            "discovery-bound location signals could not be corroborated by the "
+            "observed sanitizer output (read/write class and stack frame not "
+            "parseable from stderr)",
+        )
+    return True, None, "root cause corroborated by: " + ", ".join(corroborated)
+
+
+_FRAME_TOKEN_RE = re.compile(r"^(.*?):(\d+)(?::\d+)?$")
 
 
 def parse_top_frame(stderr):
-    """Return (function, file, line) of the #0 ASAN stack frame."""
+    """Return (function, file, line) of the #0 ASAN stack frame.
+
+    Handles the standard ``#0 0x... in func /path/file.c:12:5`` form and the
+    bracketed ``#0 0x... in func [file.c:12]`` form.  Returns
+    ``(None, None, None)`` when the top frame is not symbolicated (e.g. a
+    toolchain without a symbolizer prints only module+offset).
+    """
     if not stderr:
         return None, None, None
     for line in stderr.splitlines():
@@ -145,9 +258,15 @@ def parse_top_frame(stderr):
         rest = t.split(" in ", 1)[1].strip()
         parts = rest.split()
         fn = parts[0] if parts else None
+        token = parts[1] if len(parts) > 1 else None
         f = None
         lineno = None
-        if "[" in rest and "]" in rest:
+        if token:
+            m = _FRAME_TOKEN_RE.match(token)
+            if m:
+                f = m.group(1)
+                lineno = int(m.group(2))
+        elif "[" in rest and "]" in rest:
             inner = rest[rest.index("[") + 1 : rest.index("]")]
             if ":" in inner:
                 bits = inner.rsplit(":", 1)
@@ -201,6 +320,14 @@ class ReplayComparison:
     fixed_build_hash: str | None = None
     replay_output_path: str = ""
     notes: tuple[str, ...] = ()
+    # -- section 4-D four-tuple (also surfaced on VerificationRecord) -----
+    fault_reproduced: bool | None = None
+    root_cause_supported: bool | None = None
+    #: True only when a fixed comparison was attempted AND passed; None when
+    #: no fixed_sources were ever supplied.
+    fix_validated: bool | None = None
+    course_judge_status: str = "not_judged"
+    observed_access: str | None = None
 
 
 # Terminal states (WP0 §4.1): a run ends in exactly one of these.
@@ -349,10 +476,22 @@ class ReplayVerifier:
         # independent re-run must use the EXACT input bytes and vulnerable
         # sources recorded at discovery time -- a swapped input or a drifted
         # source tree makes the replay meaningless, so we refuse rather than
-        # rebuild against the wrong artifacts.
-        identity_error = self._check_identity_binding(cfg, input_path, vuln_sources)
+        # rebuild against the wrong artifacts.  Section 4-D extends the same
+        # binding to the fixed-version sources and to the referenced
+        # discovery evidence artifacts.
+        identity_error = self._check_identity_binding(
+            cfg, input_path, vuln_sources, fixed_sources,
+        )
         if identity_error is not None:
             failure_classification, reason = identity_error
+            return self._verdict(
+                candidate, context, VulnerabilityStatus.UNCERTAIN,
+                reason, replay=None,
+                failure_classification=failure_classification,
+            )
+        evidence_error = self._check_referenced_evidence(candidate, context)
+        if evidence_error is not None:
+            failure_classification, reason = evidence_error
             return self._verdict(
                 candidate, context, VulnerabilityStatus.UNCERTAIN,
                 reason, replay=None,
@@ -414,7 +553,6 @@ class ReplayVerifier:
                 fault_reproduced=False,
                 root_cause_supported=None,
                 fix_validated=None,
-                course_judge_status=None,
                 input_sha256_match=input_sha_match,
                 source_build_match=source_build_match,
                 verification_evidence_ids=[vuln_log_ev_id],
@@ -428,28 +566,39 @@ class ReplayVerifier:
                 record=rec,
             )
 
-        # 3) Root-cause cross-check: EXACT CWE match (not same family).
+        # 3) Root-cause corroboration: CWE compatibility (exact, or same
+        #    buffer family) AND a discovery-bound location/mechanism signal
+        #    (read/write class, callsite/top frame) actually corroborated by
+        #    the observed sanitizer output.  Active contradictions -> REJECTED;
+        #    compatible but uncorroborated -> UNCERTAIN (never CONFIRMED).
         sig_cwe = signature[1] if signature else None
-        observed_fn, observed_file, observed_line = parse_top_frame(vrun.stderr)
         observed_access = parse_access_class(vrun.stderr)
+        observed_fn, observed_file, observed_line = parse_top_frame(vrun.stderr)
         expected_location = str(cfg.get("expected_location") or "")
-        expected_access = cfg.get("expected_access")
-        expected_fn = None
-        if expected_location:
-            # Accept "file:line:function", "file:line", or bare "function".
-            parts = expected_location.split(":")
-            if len(parts) >= 3:
-                expected_fn = parts[-1] or None
-            elif len(parts) == 1:
-                expected_fn = parts[0] or None
-        root_ok = _root_cause_exact_match(
-            sig_cwe, candidate.cwe_id,
+        expected_access = str(cfg.get("expected_access") or "")
+        root_supported, root_contradiction, root_notes = _evaluate_root_cause(
+            sig_cwe, candidate.cwe_id, vrun.stderr,
             expected_access=expected_access,
-            observed_access=observed_access,
-            expected_function=expected_fn,
-            observed_function=observed_fn,
+            expected_location=expected_location,
         )
-        if not root_ok:
+        if root_contradiction is not None or not root_supported:
+            detail = (
+                f"observed {signature[0]} ({sig_cwe}) access="
+                f"{observed_access} top_frame={observed_fn}; "
+                f"root cause: {root_notes}"
+            )
+            if root_contradiction is not None:
+                status = VulnerabilityStatus.REJECTED
+                detail = (
+                    f"observed fault contradicts claimed root cause: "
+                    f"{root_contradiction}. " + detail
+                )
+            else:
+                status = VulnerabilityStatus.UNCERTAIN
+                detail = (
+                    "fault reproduced but root cause NOT corroborated "
+                    "(same CWE family alone is not enough). " + detail
+                )
             rec = VerificationRecord(
                 candidate_id=candidate.vulnerability_id,
                 discovery_run_id=str(cfg.get("discovery_run_id") or ""),
@@ -457,21 +606,14 @@ class ReplayVerifier:
                 fault_reproduced=True,
                 root_cause_supported=False,
                 fix_validated=None,
-                course_judge_status=None,
                 input_sha256_match=input_sha_match,
                 source_build_match=source_build_match,
                 verification_evidence_ids=[vuln_log_ev_id],
-                notes=(
-                    f"observed signature {signature[0]} ({sig_cwe}) does NOT "
-                    f"exactly match candidate CWE {candidate.cwe_id} "
-                    f"(observed_access={observed_access}, "
-                    f"observed_function={observed_fn}); "
-                    f"same CWE family is not enough under section 4-D"
-                ),
+                notes=detail,
             )
             return self._verdict(
-                candidate, context, VulnerabilityStatus.REJECTED,
-                rec.notes, replay=None,
+                candidate, context, status,
+                detail, replay=None,
                 independent_run_id=independent_run_id,
                 record=rec,
             )
@@ -537,23 +679,45 @@ class ReplayVerifier:
                     )
                 else:
                     # ASSERT / UNKNOWN / LOAD_ERROR: nonzero exit, no
-                    # recognized fault signature -> NOT a successful fix.
-                    fix_confirmed = None
+                    # recognized fault signature -> the fix attempt FAILED,
+                    # not validated (section 4-D: abnormal exit = False).
+                    fix_confirmed = False
                     fix_notes.append(
                         f"fixed build ended in {fixed_terminal_state} "
                         f"(rc={frun.return_code}, no recognized fault "
-                        "signature); fix NOT confirmed -- needs_review"
+                        "signature); fix NOT validated (abnormal exit)"
                     )
 
         verification_evidence_ids = [vuln_log_ev_id]
         if fixed_compared:
             verification_evidence_ids.append(fixed_log_ev_id)
+        # Section 4-D four-tuple: fix_validated is True ONLY when a fixed
+        # comparison was attempted AND the fixed build exited normally on
+        # the SAME input; None when no fixed_sources were ever supplied.
+        if fix_confirmed is True:
+            fix_validated = True
+            missing_fix = ""
+        elif not fixed_compared:
+            fix_validated = None
+            missing_fix = "no fixed_sources provided in the replay job"
+        else:
+            fix_validated = False
+            if fixed_terminal_state == TERMINAL_ENV_FAILURE:
+                missing_fix = "fixed build failed to compile"
+            elif fixed_terminal_state == TERMINAL_TIMEOUT:
+                missing_fix = "fixed build timed out"
+            elif fixed_terminal_state == TERMINAL_FAULT_REPRODUCED:
+                missing_fix = "fixed build still crashes"
+            else:
+                missing_fix = (
+                    f"fixed build abnormal exit ({fixed_terminal_state})"
+                )
         replay = ReplayComparison(
             second_execution=True,
             replayed_crash=True,
             signature=signature[0] if signature else None,
             signature_cwe=sig_cwe,
-            root_cause_matches=True,
+            root_cause_matches=root_supported,
             fixed_compared=fixed_compared,
             fix_confirmed=fix_confirmed,
             fixed_crashed=fixed_crashed,
@@ -566,39 +730,49 @@ class ReplayVerifier:
             fixed_build_hash=fixed_build_hash,
             replay_output_path=str(output_file),
             notes=tuple(fix_notes),
+            fault_reproduced=True,
+            root_cause_supported=root_supported,
+            fix_validated=fix_validated,
+            course_judge_status="not_judged",
+            observed_access=observed_access,
         )
-        if fix_confirmed is True:
-            tail = "fixed build confirmed on the same input."
-            fix_validated = True
-        elif fixed_compared:
-            tail = "fixed build NOT confirmed on the same input."
-            fix_validated = False
-        else:
-            tail = "no fixed comparison was configured; fix NOT validated."
-            fix_validated = False
         record = VerificationRecord(
             candidate_id=candidate.vulnerability_id,
             discovery_run_id=str(cfg.get("discovery_run_id") or ""),
             verification_run_id=independent_run_id,
             fault_reproduced=True,
-            root_cause_supported=True,
+            root_cause_supported=root_supported,
             fix_validated=fix_validated,
-            course_judge_status=None,
             input_sha256_match=input_sha_match,
             source_build_match=source_build_match,
             verification_evidence_ids=verification_evidence_ids,
-            notes="; ".join(fix_notes) if fix_notes else tail,
+            notes=(
+                f"root cause corroboration: {root_notes}; "
+                + ("; ".join(fix_notes) if fix_notes
+                   else "no fixed comparison configured")
+            ),
         )
         if record.verdict_label() == VERDICT_REPRODUCED_AND_FIXED:
             status = VulnerabilityStatus.CONFIRMED
+            rationale = (
+                f"Independent second execution reproduced {signature[0]}; "
+                f"{root_notes}; fixed build exited normally on the SAME input "
+                f"(fixed_commit={fixed_commit})."
+            )
         else:
+            # fault_reproduced=True, root_cause_supported=True, but the fix
+            # was never validated (missing fixed_sources / fixed build failed
+            # / fixed still crashes / abnormal exit).  The old code returned
+            # CONFIRMED here; section 4-D requires UNCERTAIN instead.
             status = VulnerabilityStatus.UNCERTAIN
-        rationale = (
-            f"Independent second execution reproduced {signature[0]} "
-            f"(root cause exact-matches {candidate.cwe_id}, "
-            f"access={observed_access}, top_frame={observed_fn}); "
-            f"{tail} verdict_label={record.verdict_label()}"
-        )
+            rationale = (
+                f"故障重现、修复未验证 (fault reproduced, fix NOT validated): "
+                f"{missing_fix}. Independent second execution reproduced "
+                f"{signature[0]} with a corroborated root cause "
+                f"({root_notes}); the verdict stays UNCERTAIN until a real "
+                f"fixed comparison passes on the same input. "
+                f"verdict_label={record.verdict_label()}"
+            )
         return self._verdict(
             candidate, context, status,
             rationale, replay=replay,
@@ -612,13 +786,15 @@ class ReplayVerifier:
         cfg: dict,
         input_path: Path,
         vuln_sources: list[Path],
+        fixed_sources: list[Path] | None = None,
     ) -> tuple[str, str] | None:
         """Fail-closed identity check BEFORE any rebuild.
 
-        Returns ``(failure_classification, rationale)`` when the on-disk input
-        or vulnerable source tree no longer matches the identity recorded by
-        the discovery-side ReplayJob, else ``None``.  A replay that cannot
-        verify WHAT it is about to rebuild must not rebuild at all.
+        Returns ``(failure_classification, rationale)`` when the on-disk input,
+        vulnerable source tree or fixed source tree no longer matches the
+        identity recorded by the discovery-side ReplayJob, else ``None``.
+        A replay that cannot verify WHAT it is about to rebuild must not
+        rebuild at all.
         """
         recorded_input_sha = cfg.get("input_sha256")
         if recorded_input_sha:
@@ -646,6 +822,73 @@ class ReplayVerifier:
                         f"{src} (recorded={recorded}, on_disk={on_disk}); "
                         "the independent replay refuses to rebuild against a "
                         "swapped source tree",
+                    )
+
+        # Section 4-D: the fixed comparison must rebuild the SAME fixed tree
+        # that was recorded at discovery time.  A swapped fixed source would
+        # silently change the before/after comparison.
+        recorded_fixed = cfg.get("fixed_sources_sha256")
+        if isinstance(recorded_fixed, dict) and recorded_fixed and fixed_sources:
+            for src in fixed_sources:
+                recorded = recorded_fixed.get(str(src))
+                if not recorded:
+                    continue
+                on_disk = sha256_hex_prefix(src)
+                if on_disk != str(recorded):
+                    return (
+                        "fixed_source_identity_mismatch",
+                        "fixed_source_tampered: recorded sha256 != on-disk "
+                        f"sha256 for fixed source {src} (recorded={recorded}, "
+                        f"on_disk={on_disk}); the independent replay refuses "
+                        "to build the fixed comparison against a swapped fixed "
+                        "tree",
+                    )
+        return None
+
+    @staticmethod
+    def _check_referenced_evidence(
+        candidate: VulnerabilityCandidate,
+        context: VerificationContext,
+    ) -> tuple[str, str] | None:
+        """Section 4-D: referenced discovery evidence artifacts must still
+        resolve to the SAME bytes they were sealed with.
+
+        A referenced evidence artifact that no longer exists (path repointed
+        or deleted) or whose content hash no longer matches the hash recorded
+        on the evidence (``data["artifact_sha256"]``) fails closed: the
+        independent replay cannot trust a swapped evidence chain.  Evidence
+        ids the context does not carry, and evidence without an artifact
+        path, are left to the rule layer.
+        """
+        by_id = {e.evidence_id: e for e in context.evidence}
+        for eid in candidate.evidence_ids:
+            ev = by_id.get(eid)
+            if ev is None:
+                continue
+            raw = (ev.artifact_path or "").strip()
+            if not raw:
+                continue
+            p = Path(raw)
+            if not p.is_file():
+                return (
+                    "evidence_artifact_missing",
+                    f"referenced evidence {eid} artifact '{raw}' no longer "
+                    "exists on disk (path repointed or deleted); the "
+                    "independent replay cannot trust a swapped evidence chain",
+                )
+            recorded = (ev.data or {}).get("artifact_sha256")
+            if recorded:
+                h = hashlib.sha256()
+                with p.open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(65536), b""):
+                        h.update(chunk)
+                if h.hexdigest() != str(recorded):
+                    return (
+                        "evidence_artifact_tampered",
+                        f"referenced evidence {eid} artifact '{raw}' content "
+                        "changed after the evidence was sealed (recorded "
+                        "sha256 mismatch); the independent replay refuses to "
+                        "build a verdict on a tampered evidence chain",
                     )
         return None
 
@@ -688,6 +931,13 @@ class ReplayVerifier:
                 "fixed_build_hash": replay.fixed_build_hash,
                 "replay_output_path": replay.replay_output_path,
                 "notes": list(replay.notes),
+                # section 4-D four-tuple, surfaced separately (never collapsed
+                # into a single boolean verdict):
+                "fault_reproduced": replay.fault_reproduced,
+                "root_cause_supported": replay.root_cause_supported,
+                "fix_validated": replay.fix_validated,
+                "course_judge_status": replay.course_judge_status,
+                "observed_access": replay.observed_access,
             }
             if independent_run_id:
                 replay_meta["independent_run_id"] = independent_run_id
@@ -700,7 +950,6 @@ class ReplayVerifier:
                 fault_reproduced=None,
                 root_cause_supported=None,
                 fix_validated=None,
-                course_judge_status=None,
                 input_sha256_match=input_sha256_match,
                 source_build_match=source_build_match,
                 verification_evidence_ids=list(verification_evidence_ids or []),

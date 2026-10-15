@@ -124,7 +124,8 @@ def test_formal_auto_replay_job_closed_loop_on_c119() -> None:
         fixed_commit="c119-fix (local self-authored course case)",
         input_path=str(CASE_DIR / "trigger.bin"),
         expected_signature="heap-buffer-overflow",
-        expected_location="vuln.c:13",
+        expected_location="vuln.c:12",
+        expected_access="write",
         discovery_log_path=str(discovery_log),
     )
     assert cand is not None
@@ -134,7 +135,9 @@ def test_formal_auto_replay_job_closed_loop_on_c119() -> None:
     assert rctx["discovery_run_id"]
     assert rctx["input_sha256"] == sha256_hex_prefix(CASE_DIR / "trigger.bin")
     assert rctx["vuln_sources_sha256"][str(CASE_DIR / "vuln.c")]
+    assert rctx["fixed_sources_sha256"][str(CASE_DIR / "fix.c")]
     assert rctx["expected_signature"] == "heap-buffer-overflow"
+    assert rctx["expected_access"] == "write"
 
     crash_ev = Evidence(
         evidence_id="ev-demo-crash",
@@ -168,6 +171,13 @@ def test_formal_auto_replay_job_closed_loop_on_c119() -> None:
     assert replay["replayed_crash"] is True
     assert replay["signature"] == "heap-buffer-overflow"
     assert replay["fix_confirmed"] is True
+    # section 4-D four-tuple surfaced as separate fields on the final verdict.
+    rec = verdict.metadata["verification_record"]
+    assert rec["fault_reproduced"] is True
+    assert rec["root_cause_supported"] is True
+    assert rec["fix_validated"] is True
+    # course judge status is NEVER auto-set to passed by the replay system.
+    assert rec["course_judge_status"] == "not_judged"
     replay_log = Path(replay["replay_output_path"])
     assert replay_log.is_file()
     assert "heap-buffer-overflow" in replay_log.read_text(encoding="utf-8", errors="replace")

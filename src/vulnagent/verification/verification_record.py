@@ -196,7 +196,10 @@ class VerificationRecord:
              validated (missing/failed/
              still-crashes)                  -> ``fault_reproduced_fix_unvalidated``
         """
-        if self.fault_reproduced is False:
+        if self.fault_reproduced is not True:
+            # Includes ``None`` (the independent run never executed --
+            # environment/identity failure; the verifier itself returns
+            # UNCERTAIN for those, the label is only informational).
             return VERDICT_NOT_REPRODUCED
         if self.root_cause_supported is False:
             return VERDICT_ROOT_CAUSE_UNCONFIRMED

@@ -202,8 +202,9 @@ class TestFourTuple:
         })
         result = _run_verify(_candidate(), cfg, runs, work_root=tmp_path)
         rec = result.metadata["verification_record"]
-        # Course judge is NEVER auto-set to "passed" by the system.
-        assert rec["course_judge_status"] is None
+        # Course judge is NEVER auto-set to "passed" by the system; it defaults
+        # to "not_judged" (the external course judge owns that verdict).
+        assert rec["course_judge_status"] == "not_judged"
 
     def test_evidence_modified_detected(self, tmp_path):
         # EvidenceVerifier with enforce_artifact_identity=True: an evidence

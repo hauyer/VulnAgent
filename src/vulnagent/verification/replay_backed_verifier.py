@@ -140,6 +140,18 @@ class ReplayBackedVerifier:
             }
             if isinstance(replay_meta, dict):
                 merged_metadata["replay"] = dict(replay_meta)
+                # Section 4-D: surface the four-tuple as SEPARATE top-level
+                # fields on the final verdict metadata (never collapsed into a
+                # single boolean).
+                for key in (
+                    "fault_reproduced", "root_cause_supported",
+                    "fix_validated", "course_judge_status",
+                ):
+                    if key in replay_meta:
+                        merged_metadata[key] = replay_meta[key]
+            rec = replay_result.metadata.get("verification_record")
+            if isinstance(rec, dict):
+                merged_metadata["verification_record"] = dict(rec)
             if replay_result.metadata.get("independent_run_id"):
                 merged_metadata["independent_run_id"] = (
                     replay_result.metadata["independent_run_id"]
@@ -159,29 +171,56 @@ class ReplayBackedVerifier:
                 metadata=merged_metadata,
             )
 
-        # replay UNCERTAIN (environment failure): the independent second run
-        # could not actually execute. On the formal service path that is NOT an
-        # independent confirmation -- downgrade to UNCERTAIN so a verdict never
-        # stands as CONFIRMED without an observed re-run, while tagging it as a
-        # harness/env fault (distinct from a real target rejection).
+        # replay UNCERTAIN: either the independent second run could not
+        # execute (environment failure), OR -- section 4-D -- the fault WAS
+        # reproduced with a corroborated root cause but the fix was never
+        # validated (missing fixed_sources / fixed build failed / fixed still
+        # crashes / abnormal exit).  Both stay UNCERTAIN; the four-tuple is
+        # surfaced as separate fields so the report can tell them apart.
         result = self._annotate(base_result, replayed=False, replay=replay_result)
         meta = dict(result.metadata)
         # Section 4-A: a specific identity-binding failure from the replay
-        # (input_identity_mismatch / source_identity_mismatch) is preserved
+        # (input_identity_mismatch / source_identity_mismatch /
+        # fixed_source_identity_mismatch / evidence_artifact_*) is preserved
         # instead of being collapsed into the generic harness_env_fault label.
         replay_classification = replay_result.metadata.get("failure_classification")
         meta["failure_classification"] = replay_classification or "harness_env_fault"
+        replay_meta = replay_result.metadata.get("replay")
+        if isinstance(replay_meta, dict):
+            for key in (
+                "fault_reproduced", "root_cause_supported",
+                "fix_validated", "course_judge_status",
+            ):
+                if key in replay_meta:
+                    meta[key] = replay_meta[key]
+        rec = replay_result.metadata.get("verification_record")
+        if isinstance(rec, dict):
+            meta["verification_record"] = dict(rec)
+        fix_unvalidated = (
+            isinstance(replay_meta, dict)
+            and replay_meta.get("fault_reproduced") is True
+            and replay_meta.get("root_cause_supported") is True
+        )
+        if fix_unvalidated:
+            note = (
+                " Independent replay reproduced the fault with a corroborated "
+                "root cause, but the fix was NOT validated (missing "
+                "fixed_sources / fixed build failed / fixed still crashes / "
+                "abnormal exit); the verdict stays UNCERTAIN "
+                "(故障重现、修复未验证)."
+            )
+        else:
+            note = (
+                " Independent second execution could not run (environment/"
+                "toolchain failure); the verdict is downgraded to UNCERTAIN "
+                "rather than left CONFIRMED."
+            )
         return VerificationResult(
             vulnerability_id=result.vulnerability_id,
             task_id=result.task_id,
             status=VulnerabilityStatus.UNCERTAIN,
             confidence=result.confidence,
-            rationale=(
-                result.rationale
-                + " Independent second execution could not run (environment/"
-                "toolchain failure); the verdict is downgraded to UNCERTAIN "
-                "rather than left CONFIRMED."
-            ),
+            rationale=result.rationale + note,
             evidence_ids=list(result.evidence_ids),
             metadata=meta,
         )
