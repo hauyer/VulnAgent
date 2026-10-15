@@ -136,12 +136,20 @@ class InputScriptGenerator:
         fmt: str = "json",
         max_tokens: int = 640,
         temperature: float = 0.2,
+        feedback_context: str | None = None,
     ) -> tuple[str, dict]:
         """Produce a python script string that defines ``generate() -> list[bytes]``.
 
         Returns ``(code, meta)`` where meta carries the raw reply length, usage
         and any fence-strip note. Does NOT validate or exec here — call
         :func:`host_syntax_check` before handing the script to the container.
+
+        ``feedback_context`` is an OPTIONAL backward-compatible parameter: when
+        given (e.g. coverage-gap summary + multi-generation evolution history
+        from ``vulnagent.research.coverage_gaps.EvolutionContext``), it is
+        appended to the prompt so the model iterates toward uncovered areas
+        instead of cold-starting. When ``None`` the prompt is identical to the
+        pre-feedback behavior.
         """
         prompt = (
             f"Target parser/API under fuzz: {target_api}\n"
@@ -151,6 +159,11 @@ class InputScriptGenerator:
             f"large numbers, escapes, empty containers). Output ONLY the fenced "
             f"python block defining generate() -> list[bytes]."
         )
+        if feedback_context:
+            prompt = (
+                f"{prompt}\n\nEVOLUTION FEEDBACK FROM PRIOR ROUNDS:\n"
+                f"{feedback_context}"
+            )
         if self.llm is None:
             return self._mock_script(fmt), {"source": "mock", "usage": {}}
 

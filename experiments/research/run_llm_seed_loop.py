@@ -50,6 +50,11 @@ from vulnagent.llm.input_script_generator import (  # noqa: E402
 )
 from vulnagent.llm.ollama_local import OllamaLocalLLM  # noqa: E402
 from vulnagent.research.container_policy import DEFAULT_POLICY, validate_mounts  # noqa: E402
+from vulnagent.research.coverage_gaps import (  # noqa: E402
+    EvolutionContext,
+    GenerationRecord,
+    summarize_gap,
+)
 import run_full_track as full  # noqa: E402
 
 CONTAINER_IMAGE = "research-base:m1"
@@ -186,10 +191,15 @@ async def main_async(args: argparse.Namespace) -> int:
         "stall_k": args.stall_k, "min_growth_pct": args.min_growth_pct,
         "rounds": [], "ft_series": [], "llm_script_calls": 0,
         "llm_script_failures": 0, "seeds_injected": 0, "seeds_survived": 0,
-        "crashes": 0,
+        "crashes": 0, "generations": [],
     }
     extra_seeds: list[Path] = []
     hypothesis = f"boundary conditions and malformed {fmt} near parser entry points"
+    # Multi-generation evolution memory: accumulates every LLM-seed round so
+    # the next stalled generation sees what prior generations tried, what
+    # survived, and where coverage is stuck (ft-saturation proxy + any real
+    # uncovered-function list if the manifest ever carries one).
+    evolve = EvolutionContext()
 
     for ep in range(args.episodes):
         ep_tag = f"{run_id}/ep{ep+1}"
@@ -209,9 +219,17 @@ async def main_async(args: argparse.Namespace) -> int:
             log["llm_script_calls"] += 1
             print(f"[ep{ep+1}] coverage stalled -> asking T2 for seed script")
             api = TARGET_API_HINT.get(target_key, target_key)
+            # Feedback injection: gap = ft-saturation proxy (and real uncovered
+            # functions if the manifest ever carries a function_coverage block).
+            gap = summarize_gap(report, log["ft_series"], extra_seeds)
+            feedback = evolve.render_feedback(gap)
+            round_rec["coverage_gap"] = gap.as_feedback_note()
             try:
-                code, meta = await gen.generate(hypothesis, api, fmt=fmt,
-                                               max_tokens=args.max_tokens)
+                code, meta = await gen.generate(
+                    hypothesis, api, fmt=fmt,
+                    max_tokens=args.max_tokens,
+                    feedback_context=feedback,
+                )
             except Exception as exc:  # noqa: BLE001
                 code, meta = "", {"error": f"{type(exc).__name__}: {exc}"}
             ok, reason = host_syntax_check(code) if code else (False, "empty")
@@ -246,6 +264,21 @@ async def main_async(args: argparse.Namespace) -> int:
             round_rec["survival"] = {"baseline_ft": baseline_ft, "probe_ft": probe_ft,
                                      "survived": survived, "n_seeds": n_seeds}
             log["seeds_injected"] += n_seeds
+            # Record this generation's outcome into the evolution memory so the
+            # NEXT stalled LLM call sees: what it produced, ft movement, and
+            # survived/rejected verdict.
+            gen_rec = GenerationRecord(
+                generation=ep + 1,
+                generator_label="llm-seed-batch",
+                n_seeds=n_seeds,
+                survived=survived,
+                baseline_ft=baseline_ft,
+                probe_ft=probe_ft,
+                uncovered_functions=gap.uncovered_functions,
+                note=("kept in corpus" if survived else "discarded, no new edge"),
+            )
+            evolve.add(gen_rec)
+            log["generations"].append(gen_rec.to_dict())
             if survived:
                 extra_seeds = [seed_dir]
                 log["seeds_survived"] += n_seeds
