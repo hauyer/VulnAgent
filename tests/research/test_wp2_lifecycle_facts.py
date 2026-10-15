@@ -25,8 +25,11 @@ from vulnagent.agent_runtime.evidence_gap import (
 )
 from vulnagent.analyzers.source.lifecycle.lifecycle_facts import (
     LifecycleExtractor,
+    LifecycleFact,
     LifecycleFactKind,
+    chains_by_target,
     lifecycle_chains,
+    make_object_id,
 )
 from vulnagent.analyzers.source.parser.native_parser import NativeSourceParser
 from vulnagent.contracts import (
@@ -68,7 +71,7 @@ def test_uaf_target_exposes_create_free_access_chain(parser) -> None:
     assert LifecycleFactKind.ACCESS in kinds
     # the `b` object has alloc (in buffer_new), free, and access facts
     chains = lifecycle_chains(facts)
-    b_chain = chains.get("b", [])
+    b_chain = chains_by_target(chains, "b")
     assert any(f.kind == LifecycleFactKind.FREE for f in b_chain)
     assert any(f.kind == LifecycleFactKind.ACCESS for f in b_chain)
     # every fact binds a file:line
@@ -81,7 +84,7 @@ def test_uaf_chain_orders_free_before_later_access(parser) -> None:
     res = _parse_lifecycle_target(parser, "uaf_001_vulnerable.c")
     facts = LifecycleExtractor().extract(res, "uaf_001_vulnerable.c")
     chains = lifecycle_chains(facts)
-    b_chain = chains.get("b", [])
+    b_chain = chains_by_target(chains, "b")
     free_lines = sorted(f.line for f in b_chain if f.kind == LifecycleFactKind.FREE)
     access_lines = sorted(f.line for f in b_chain if f.kind == LifecycleFactKind.ACCESS)
     assert free_lines, "no free in b chain"
@@ -99,11 +102,40 @@ def test_oob_target_exposes_length_guard_and_access_chain(parser) -> None:
     assert LifecycleFactKind.ALLOC in kinds
     assert LifecycleFactKind.ACCESS in kinds
     chains = lifecycle_chains(facts)
-    # payload length arithmetic -> allocation -> access chain
-    payload = [f for f in chains.get("payload", [])]
-    assert any(f.kind == LifecycleFactKind.ALLOC for f in payload)
-    len_chain = [f for f in chains.get("len", [])]
+    # OOB-by-length chain (P1-D object model): the length variable `payload`
+    # carries the size arithmetic (payload = total - len); the buffer it sizes
+    # (`buf`) carries the allocation and the bulk-copy access. The allocation
+    # object is `buf` (the LHS of malloc), not its size argument `payload` --
+    # attributing the object to its size argument was the pre-P1-D bug.
+    payload_chain = chains_by_target(chains, "payload")
+    assert any(f.kind == LifecycleFactKind.SIZE_ARITH for f in payload_chain)
+    buf_chain = chains_by_target(chains, "buf")
+    assert any(f.kind == LifecycleFactKind.ALLOC for f in buf_chain)
+    assert any(f.kind == LifecycleFactKind.ACCESS for f in buf_chain)
+    len_chain = chains_by_target(chains, "len")
     assert any(f.kind == LifecycleFactKind.GUARD for f in len_chain)
+
+
+def test_same_named_objects_in_different_functions_are_not_joined() -> None:
+    """WP2 regression: ``buf`` in two functions are different objects and
+    must never be concatenated into one lifecycle chain."""
+    f1 = LifecycleFact(
+        kind=LifecycleFactKind.ALLOC, target="buf", detail="malloc(...)",
+        file="x.c", line=2,
+        generator="rule:allocator_call", function="a",
+        object_id=make_object_id("x.c", "a", "buf"),
+    )
+    f2 = LifecycleFact(
+        kind=LifecycleFactKind.FREE, target="buf", detail="free(...)",
+        file="x.c", line=5,
+        generator="rule:free_call", function="b",
+        object_id=make_object_id("x.c", "b", "buf"),
+    )
+    chains = lifecycle_chains([f1, f2])
+    assert len(chains) == 2  # distinct object ids, not one "buf" chain
+    # By variable name both are visible, but the alloc/free never pair.
+    by_name = chains_by_target(chains, "buf")
+    assert {f.function for f in by_name} == {"a", "b"}
 
 
 def test_guard_is_syntactic_candidate_not_conclusion(parser) -> None:
