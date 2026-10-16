@@ -21,6 +21,7 @@ research-base:m1``.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,11 +43,49 @@ __all__ = [
     "SubprocessDockerRunner",
     "EpisodeRunner",
     "parse_round_log",
+    "parse_cov_sets_json",
 ]
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROUNDS: tuple[int, ...] = (60, 60, 90, 120)
+
+#: Inner-shell step that turns the longest-round .profraw into a
+#: build/cov_sets.json reachable/observed dump, using the llvm-18 tools that
+#: ship inside research-base:m1 (same pipeline as
+#: vulnagent.harness.clang_coverage, but executed in-container).
+COV_SETS_INNER_CMD = (
+    "if [ -f /workspace/build/cov_sets.json ]; then cat /workspace/build/cov_sets.json; "
+    "else PR=$(ls /workspace/build/*.profraw 2>/dev/null | head -1); "
+    "BIN=$(ls /workspace/build/*_cov 2>/dev/null | head -1); "
+    "if [ -n \"$PR\" ] && [ -n \"$BIN\" ]; then "
+    "llvm-profdata-18 merge \"$PR\" -o /workspace/build/cov.profdata && "
+    "llvm-cov-18 export --format=json -instr-profile=/workspace/build/cov.profdata \"$BIN\" "
+    "> /workspace/build/cov_raw.json 2>/dev/null && "
+    "python3 -c 'import json; d=json.load(open(\"/workspace/build/cov_raw.json\")); "
+    "r=set(); o=set(); "
+    "[(r.add(f[\"name\"]), o.add(f[\"name\"])) for b in d.get(\"data\",[]) for f in b.get(\"functions\",[]) if f.get(\"name\") and f.get(\"count\",0)>0 or f.get(\"name\") and not f.get(\"count\",0)>0]; "
+    "print(json.dumps({\"reachable\":sorted(r),\"observed\":sorted(o)}))' "
+    "> /workspace/build/cov_sets.json 2>/dev/null; "
+    "cat /workspace/build/cov_sets.json; "
+    "fi; fi"
+)
+
+
+def parse_cov_sets_json(text: str) -> tuple[set[str], set[str]]:
+    """Pure parser for a ``cov_sets.json`` blob into (reachable, observed).
+
+    Empty/malformed input degrades to two empty sets rather than raising --
+    gap analysis then records ``no-reachable-set`` instead of fabricating names.
+    """
+    import json
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return set(), set()
+    reachable = set(data.get("reachable") or [])
+    observed = set(data.get("observed") or [])
+    return reachable, observed
 
 _ENV_EXPORT = (
     "export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18; "
@@ -156,11 +195,18 @@ class SubprocessDockerRunner:
     image: str = "research-base:m1"
     docker_bin: str = "docker"
 
+    @staticmethod
+    def _container_path(p: Path | str) -> str:
+        """Absolute, forward-slash path for ``docker -v``. Relative mount paths
+        make docker refuse with exit 125; Windows backslashes must be flipped.
+        """
+        return os.path.abspath(str(p)).replace("\\", "/")
+
     def _base(self) -> list[str]:
         return [
             self.docker_bin, "run", "--rm", "--network", "none",
             "--entrypoint", "sh",
-            "-v", f"{self.host_workspace}:/workspace",
+            "-v", f"{self._container_path(self.host_workspace)}:/workspace",
             "-w", "/workspace",
             self.image,
         ]
@@ -169,6 +215,14 @@ class SubprocessDockerRunner:
         argv = self._base() + ["-c", inner_cmd]
         logger.info("docker: %s", inner_cmd)
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)
+        # Infrastructure failure (bad mount, missing image, daemon down) must
+        # not pass silently. Inner episode/replay commands self-terminate 0 by
+        # construction (they end with `echo`, `tail` or `|| true`), so a
+        # non-zero docker exit here always means the container itself failed.
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"docker run exited {proc.returncode}: {proc.stderr[-500:] or proc.stdout[-500:]}"
+            )
         return ExecResult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
 
     def list_crash_files(self) -> list[str]:
@@ -192,11 +246,16 @@ class EpisodeRunner:
         *,
         reachable: set[str] | None = None,
         observed: set[str] | None = None,
+        cov_sets_provider: "object | None" = None,
     ) -> None:
         self.runner = runner
         self.binary_name = binary_name
         self.reachable = reachable or set()
         self.observed = observed or set()
+        #: Optional ``() -> str`` returning a cov_sets.json blob (reachable/
+        #: observed from llvm-cov). When reachable/observed are not injected,
+        #: episodes pull the REAL sets through this provider before analyze_gap.
+        self.cov_sets_provider = cov_sets_provider
 
     def _round_cmd(self, index: int, secs: int, ignore: bool) -> str:
         extra = " -ignore_crashes=1" if ignore else ""
@@ -229,9 +288,17 @@ class EpisodeRunner:
         ]
         plateau = should_stop_on_plateau(observations) if len(observations) >= 2 else None
 
-        gap = reachable_gap.analyze_gap(self.reachable, self.observed) if self.reachable else None
+        # Real llvm-cov sets win over injected/empty ones: pull the in-container
+        # reachable/observed dump and feed analyze_gap for real, not empty.
+        reachable, observed = self.reachable, self.observed
+        if not reachable and self.cov_sets_provider is not None:
+            try:
+                reachable, observed = parse_cov_sets_json(self.cov_sets_provider())
+            except Exception as exc:  # provider must never kill the episode loop
+                logger.warning("cov_sets provider failed: %s", exc)
+        gap = reachable_gap.analyze_gap(reachable, observed) if reachable else None
         blocker = (
-            reachable_gap.classify_blocker(gap.reachable_not_covered, self.reachable)
+            reachable_gap.classify_blocker(gap.reachable_not_covered, reachable)
             if gap else "no-reachable-set"
         )
 

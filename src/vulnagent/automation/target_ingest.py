@@ -234,7 +234,12 @@ class TargetIngestor:
 
     def ingest(self, source: str) -> TargetIngestResult:
         kind, ref = normalize_source(source)
-        workdir = self.workspace_root / "workspace"
+        # Single canonical layout, host and container aligned:
+        #   <workspace_root>/src           -- extracted source tree
+        #   <workspace_root>/source.tar.gz -- the fetched tarball
+        # The docker runner mounts <workspace_root> at /workspace, so the
+        # container always sees /workspace/src -- no double nesting.
+        workdir = self.workspace_root
         src_root = workdir / "src"
         workdir.mkdir(parents=True, exist_ok=True)
         src_root.mkdir(parents=True, exist_ok=True)

@@ -1,10 +1,16 @@
 """Unit tests for vulnagent.automation.harness_gen. No network."""
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
-from vulnagent.automation.harness_gen import HarnessArtifact, HarnessGenerator, OllamaClient
+from vulnagent.automation.harness_gen import (
+    HarnessArtifact,
+    HarnessGenerator,
+    OllamaClient,
+    classify_entry_kind,
+    select_entry_candidates,
+    validate_harness,
+)
 from vulnagent.automation.target_ingest import EntryFunction, TargetSpec
 
 
@@ -21,21 +27,43 @@ class FakeOllamaUp(OllamaClient):
         return (
             "#include <stdint.h>\n#include <stddef.h>\n"
             "extern \"C\" int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {"
-            " x_open(d, s); return 0; }\n"
+            " x_open(d, s); x_encode(d, s); return 0; }\n"
         )
 
 
-def _spec() -> TargetSpec:
+def _spec(entries=None) -> TargetSpec:
+    entries = entries or (
+        EntryFunction(name="x_open", header="include/libx.h",
+                      signature="x_ctx *x_open(const uint8_t*, size_t)", return_type="x_ctx*"),
+        EntryFunction(name="x_parse", header="include/libx.h",
+                      signature="int x_parse(x_ctx*, const uint8_t*, size_t)", return_type="int"),
+        EntryFunction(name="x_encode", header="include/libx.h",
+                      signature="int x_encode(const uint8_t*, size_t)", return_type="int"),
+    )
     return TargetSpec(
         name="libx", source_url="https://github.com/o/libx",
         workspace=Path("/tmp/ws"), language="c", build_system="cmake",
         header_files=("include/libx.h",),
-        entry_functions=(
-            EntryFunction(name="x_open", header="include/libx.h",
-                          signature="x_ctx *x_open(const uint8_t*, size_t)", return_type="x_ctx*"),
-        ),
+        entry_functions=entries,
         source_snapshot_id="snap-test",
     )
+
+
+def test_entry_kind_classification():
+    assert classify_entry_kind("x_decode_frame") == "decoder"
+    assert classify_entry_kind("x_parse") == "decoder"
+    assert classify_entry_kind("x_encode") == "encoder"
+    assert classify_entry_kind("x_emit_event") == "emitter"
+    assert classify_entry_kind("x_version") == "generic"
+
+
+def test_validate_harness_self_check():
+    ok, _ = validate_harness("extern \"C\" int LLVMFuzzerTestOneInput() {}")
+    assert ok
+    ok, why = validate_harness("int main() {}")
+    assert not ok and "LLVMFuzzerTestOneInput" in why
+    ok, why = validate_harness("extern \"C\" int LLVMFuzzerTestOneInput() {{{")
+    assert not ok and "braces" in why
 
 
 def test_template_degradation_when_ollama_down():
@@ -43,11 +71,20 @@ def test_template_degradation_when_ollama_down():
     assert art.degraded is True
     assert art.generator == "template"
     assert "LLVMFuzzerTestOneInput" in art.harness_c
-    # build templates carry the manual-loop flags.
-    assert "-fsanitize=address,undefined" in art.build_sh
+    # multi-entry coverage: decoder AND encoder paths both get calls
+    assert "x_parse" in art.harness_c
+    assert "x_encode" in art.harness_c
+    # real build.sh: cmake branch, finds the static archive, links fuzz binary
+    assert "cmake --build" in art.build_sh
+    assert "lib*.a" in art.build_sh
+    assert "-fsanitize=address,undefined,fuzzer" in art.build_sh
+    assert art.build_sh.count("BUILD_OK") >= 1
+    # coverage build uses profile instrumentation
     assert "fprofile-instr-generate" in art.build_cov_sh
+    # fixed build replays same input on both binaries
     assert "buildtree-fixed" in art.build_fixed_sh
-    assert "research-base" in art.build_sh or "BUILD_OK" in art.build_sh
+    # dictionary produced
+    assert "libx" in art.dict_text and art.dict_text.count('"') >= 2
 
 
 def test_ollama_path_labeled_and_used():
@@ -65,3 +102,30 @@ def test_ollama_output_unusable_falls_back():
     art = HarnessGenerator(_spec(), client=BadUp()).generate()
     assert art.degraded is True
     assert art.generator == "template"
+    # fallback template is a complete harness, not an empty shell
+    assert "LLVMFuzzerTestOneInput" in art.harness_c
+    assert "x_parse" in art.harness_c
+
+
+def test_select_entry_candidates_picks_parser_like_and_bounds_size():
+    many = tuple(
+        EntryFunction(name=f"x_{kind}_{i}", header="h", signature=f"int x_{kind}_{i}();", return_type="int")
+        for i, kind in enumerate(
+            ["table", "version", "debug", "stats", "config", "pool", "cache",
+             "buffer", "state", "context", "attr", "handle", "codepoint",
+             "parse_document", "decode_frame", "load_config", "open_handle"])
+    )
+    picked = select_entry_candidates(many)
+    # parser-like names win and the prompt set stays bounded
+    assert len(picked) <= 10
+    names = [e.name for e in picked]
+    assert "x_parse_document_13" in names
+    assert "x_decode_frame_14" in names
+    assert "x_load_config_15" in names
+    # junk symbols are not all shoved into the harness call set
+    assert "x_table_0" not in names
+
+    # no parser-like name at all -> still picks a small bounded set
+    plain = tuple(EntryFunction(name=f"x_{i}", header="h", signature=f"int x_{i}();", return_type="int")
+                  for i in range(30))
+    assert len(select_entry_candidates(plain)) <= 3

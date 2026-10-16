@@ -47,6 +47,12 @@ def _json_default(obj: object) -> object:
     raise TypeError(f"not JSON-serializable: {type(obj).__name__}")
 
 
+def _write_lf(path: Path, text: str) -> None:
+    """Write text with LF endings on Windows (container dash rejects CRLF)."""
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="python -m vulnagent.automation",
@@ -113,14 +119,20 @@ def run_pipeline(argv: list[str] | None = None) -> int:
     ollama_ok, ollama_info = client.is_available()
     gen = HarnessGenerator(spec, client=client, model=args.model)
     art = gen.generate()
-    (harness_dir / f"{spec.name}_fuzzer.c").write_text(art.harness_c, encoding="utf-8")
-    (harness_dir / "build.sh").write_text(art.build_sh, encoding="utf-8")
-    (harness_dir / "build_cov.sh").write_text(art.build_cov_sh, encoding="utf-8")
-    (harness_dir / "build_fixed.sh").write_text(art.build_fixed_sh, encoding="utf-8")
-    (harness_dir / "apply_fix.py").write_text(
-        "# Placeholder: CrashVerifier writes the agreed patch snippet here.\n",
-        encoding="utf-8",
-    )
+    # Shell scripts MUST be LF: dash in the container rejects CRLF with
+    # `set: Illegal option -`. Write them with newline="\n" explicitly.
+    _write_lf(harness_dir / f"{spec.name}_fuzzer.c", art.harness_c)
+    _write_lf(harness_dir / "build.sh", art.build_sh)
+    _write_lf(harness_dir / "build_cov.sh", art.build_cov_sh)
+    _write_lf(harness_dir / "build_fixed.sh", art.build_fixed_sh)
+    _write_lf(harness_dir / f"{spec.name}.dict", art.dict_text)
+    # Deterministic bootstrap seed: 64 zero bytes; round 0 starts from the
+    # format-aware dictionary rather than an empty corpus.
+    corpus = ws / "corpus"
+    corpus.mkdir(parents=True, exist_ok=True)
+    (corpus / "bootstrap").write_bytes(bytes(64))
+    _write_lf(harness_dir / "apply_fix.py",
+               "# Placeholder: CrashVerifier writes the agreed patch snippet here.\n")
     verdict["stages"]["harness"] = {
         "ok": True,
         "generator": art.generator,
@@ -132,6 +144,7 @@ def run_pipeline(argv: list[str] | None = None) -> int:
     }
 
     # --- Stages 3+4: optional docker execution ----------------------------
+    exec_failed: str | None = None
     if not args.execute:
         verdict["stages"]["episodes"] = {"ok": True, "status": "deferred (pass --execute to run docker)"}
         verdict["stages"]["verify"] = {"ok": True, "status": "deferred"}
@@ -139,13 +152,26 @@ def run_pipeline(argv: list[str] | None = None) -> int:
         try:
             runner = SubprocessDockerRunner(host_workspace=ws, image=args.image)
             budgets = [int(x) for x in args.rounds.split(",") if x.strip()]
-            ep = EpisodeRunner(runner, f"{spec.name}_fuzzer").run_episodes(budgets)
+            from vulnagent.automation.episode_runner import COV_SETS_INNER_CMD
+            provider = lambda: runner.run_shell(COV_SETS_INNER_CMD, timeout_s=300).stdout
+            ep = EpisodeRunner(
+                runner, f"{spec.name}_fuzzer", cov_sets_provider=provider,
+            ).run_episodes(budgets)
             verdict["stages"]["episodes"] = {
                 "ok": True, "status": "executed",
                 "rounds": [asdict(r) for r in ep.rounds],
                 "plateau_stop": ep.plateau_stop, "plateau_reason": ep.plateau_reason,
                 "gap_ratio": ep.gap_ratio, "blocker_class": ep.blocker_class,
                 "crashes": [asdict(c) for c in ep.crashes],
+            }
+            # Crash inputs become pocs/: copy out of the container artifact dir
+            # into the mounted pocs/ and list them in the verdict.
+            pocs_res = runner.run_shell(
+                "mkdir -p /workspace/pocs; cp /workspace/crashes/crash-* /workspace/pocs/ 2>/dev/null; "
+                "ls -1 /workspace/pocs/ 2>/dev/null || true", timeout_s=60,
+            )
+            verdict["stages"]["pocs"] = {
+                "ok": True, "files": [l for l in pocs_res.stdout.splitlines() if l.strip()],
             }
             if ep.crashes:
                 verifier = CrashVerifier(runner, f"{spec.name}_fuzzer",
@@ -157,16 +183,17 @@ def run_pipeline(argv: list[str] | None = None) -> int:
                     "uncertain": rep.uncertain,
                     "results": [asdict(r.verification) for r in rep.results],
                 }
-        except Exception as exc:
+        except Exception as exc:  # docker failure: report loudly, don't claim executed
             logger.exception("docker execution failed")
-            verdict["stages"]["episodes"] = {"ok": False, "status": "deferred", "error": str(exc)}
-            verdict["stages"]["verify"] = {"ok": False, "status": "deferred", "error": str(exc)}
+            exec_failed = str(exc)
+            verdict["stages"]["episodes"] = {"ok": False, "status": "failed", "error": exec_failed}
+            verdict["stages"]["verify"] = {"ok": False, "status": "failed", "error": exec_failed}
 
     (out / "verdict.json").write_text(
         json.dumps(verdict, indent=2, default=_json_default), encoding="utf-8")
     _write_conclusion(out / "conclusion.md", verdict)
     print(f"wrote {out/'conclusion.md'} and {out/'verdict.json'}")
-    return 0
+    return 3 if exec_failed else 0
 
 
 def _write_conclusion(path: Path, verdict: dict[str, object]) -> None:

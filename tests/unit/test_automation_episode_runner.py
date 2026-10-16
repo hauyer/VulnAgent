@@ -4,6 +4,7 @@ from __future__ import annotations
 from vulnagent.automation.episode_runner import (
     EpisodeRunner,
     ExecResult,
+    parse_cov_sets_json,
     parse_round_log,
 )
 
@@ -84,10 +85,37 @@ def test_run_episodes_calls_plateau_and_collects_crashes():
     )
 
 
+def test_parse_cov_sets_json_real_sets():
+    reach, obs = parse_cov_sets_json(
+        '{"reachable": ["a", "b", "c"], "observed": ["a", "b"]}'
+    )
+    assert reach == {"a", "b", "c"}
+    assert obs == {"a", "b"}
+    # malformed input degrades to empty sets, never raises
+    assert parse_cov_sets_json("not json") == (set(), set())
+    assert parse_cov_sets_json("") == (set(), set())
+
+
+def test_run_episodes_consumes_cov_sets_provider():
+    logs = {0: SAMPLE_ROUND_LOG, 1: SAMPLE_ROUND_LOG}
+    runner = FakeRunner(logs, crashes=[])
+    blob = '{"reachable": ["f1", "f2", "f3"], "observed": ["f1"]}'
+    ep = EpisodeRunner(runner, "libx_fuzzer", cov_sets_provider=lambda: blob).run_episodes([60, 60])
+    # real llvm-cov sets fed into analyze_gap: 1/3 covered, 2 uncovered
+    assert round(ep.gap_ratio, 2) == 0.33
+    assert ep.blocker_class in ("entry_unreachable", "reached_not_triggered", "mixed")
+
+
 def test_docker_argv_is_network_isolated():
+    import os
     from vulnagent.automation.episode_runner import SubprocessDockerRunner
-    r = SubprocessDockerRunner(host_workspace="W:/ws", image="research-base:m1", docker_bin="docker")
+    r = SubprocessDockerRunner(host_workspace="rel/ws", image="research-base:m1", docker_bin="docker")
     argv = r._base()
     assert "--network" in argv and "none" in argv
     assert "--entrypoint" in argv and "sh" in argv
     assert "research-base:m1" in argv
+    # -v mount must be absolute + forward-slash (relative mount -> exit 125)
+    mount = argv[argv.index("-v") + 1]
+    host_side = mount.rsplit(":/workspace", 1)[0]
+    assert os.path.isabs(host_side), host_side
+    assert "\\" not in host_side, host_side
