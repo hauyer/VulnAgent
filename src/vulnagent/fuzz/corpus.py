@@ -35,7 +35,14 @@ class SeedGenerator:
 
 
 class CorpusManager:
-    """Deduplicated, persistent input corpus."""
+    """Deduplicated, persistent input corpus.
+
+    WP6 CONVERGENCE NOTE: trivial in-memory seed store for the controlled
+    backend. It tracks only hash -> bytes: no parent input, no coverage delta,
+    no acceptability/cost record. Feedback rounds that evolve the corpus over
+    episodes use :class:`vulnagent.research.mutator_corpus.CorpusStore`, owned
+    per run by :class:`vulnagent.research.run_campaign.CampaignSession`.
+    """
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = root
