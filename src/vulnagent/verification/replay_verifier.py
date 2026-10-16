@@ -40,6 +40,8 @@ from pathlib import Path
 from typing import Callable
 
 from vulnagent.contracts import (
+    Evidence,
+    EvidenceType,
     VerificationContext,
     VerificationResult,
     VulnerabilityCandidate,
@@ -407,6 +409,23 @@ def _sha256_16(path: Path) -> str:
     return h.hexdigest()[:16]
 
 
+def _hash_matches(on_disk_hexdigest: str, recorded: str) -> bool:
+    """Tolerate both a full 64-char SHA-256 digest and a shorter prefix.
+
+    Discovery-side evidence (automation/discovery.py) seals the full digest;
+    replay-generated log evidence (``_log_evidence``) seals the 16-char prefix
+    used by :func:`sha256_hex_prefix`.  A recorded value that is a strict
+    prefix of the on-disk digest still matches; any other divergence is a
+    tamper.
+    """
+    recorded = str(recorded).strip()
+    if not recorded:
+        return True
+    if len(recorded) >= len(on_disk_hexdigest):
+        return on_disk_hexdigest == recorded
+    return on_disk_hexdigest.startswith(recorded)
+
+
 class ReplayVerifier:
     """Independent verifier: clean-directory second execution + root-cause
     cross-check + fixed-build comparison. Implements ``VulnerabilityVerifier``
@@ -440,6 +459,45 @@ class ReplayVerifier:
             f"{task_id}|{vulnerability_id}|{uuid.uuid4().hex}".encode()
         ).hexdigest()[:12]
         return base / f"verify-{tag}"
+
+    @staticmethod
+    def _log_evidence(
+        candidate: VulnerabilityCandidate,
+        *,
+        evidence_id: str,
+        path: Path,
+        run_id: str,
+        discovery_run_id: str,
+        build_variant: str,
+        outcome: RunOutcome,
+    ) -> Evidence:
+        """Bind a completed replay log to its task, candidate and fresh run."""
+        return Evidence(
+            evidence_id=evidence_id,
+            task_id=candidate.task_id,
+            evidence_type=EvidenceType.RUNTIME_TRACE,
+            source="independent_replay",
+            description=f"Independent {build_variant} replay output.",
+            artifact_path=str(path),
+            data={
+                "vulnerability_id": candidate.vulnerability_id,
+                "target_id": candidate.target_id,
+                "independent_run_id": run_id,
+                "discovery_run_id": discovery_run_id,
+                "build_variant": build_variant,
+                "artifact_sha256": sha256_hex_prefix(path),
+                "executed": outcome.executed,
+                "timed_out": outcome.timed_out,
+                "return_code": outcome.return_code,
+                "provenance": {
+                    "engine": "independent_replay",
+                    "independence_group": f"independent_replay:{run_id}",
+                    "run_id": run_id,
+                },
+            },
+            reliability=0.9,
+            created_by="independent_replay",
+        )
 
     # -- pipeline ----------------------------------------------------------
     async def verify(
@@ -533,6 +591,12 @@ class ReplayVerifier:
             f"stdout:\n{vrun.stdout[:2048]}\n",
             encoding="utf-8",
         )
+        generated_evidence = [self._log_evidence(
+            candidate, evidence_id=vuln_log_ev_id, path=output_file,
+            run_id=independent_run_id,
+            discovery_run_id=str(cfg.get("discovery_run_id") or ""),
+            build_variant="vulnerable", outcome=vrun,
+        )]
         if not vrun.executed or vrun.timed_out:
             return self._verdict(
                 candidate, context, VulnerabilityStatus.UNCERTAIN,
@@ -541,29 +605,48 @@ class ReplayVerifier:
                 "not a verdict",
                 replay=None,
                 independent_run_id=independent_run_id,
+                verification_evidence_ids=[vuln_log_ev_id],
+                generated_evidence=generated_evidence,
             )
 
         signature = detect_signature(vrun.stderr)
         replayed = vrun.return_code != 0 and signature is not None
         if not replayed:
+            terminal = classify_terminal(
+                executed=vrun.executed, timed_out=vrun.timed_out,
+                rc=vrun.return_code, stderr=vrun.stderr, signature=signature,
+            )
+            abnormal = signature is None and terminal != TERMINAL_NORMAL
+            # A completed process may still end in a loader/assert/resource
+            # failure. Missing sanitizer output in that case is inconclusive,
+            # not evidence that the vulnerability was disproved.
             rec = VerificationRecord(
                 candidate_id=candidate.vulnerability_id,
                 discovery_run_id=str(cfg.get("discovery_run_id") or ""),
                 verification_run_id=independent_run_id,
-                fault_reproduced=False,
+                fault_reproduced=None if abnormal else False,
                 root_cause_supported=None,
                 fix_validated=None,
                 input_sha256_match=input_sha_match,
                 source_build_match=source_build_match,
                 verification_evidence_ids=[vuln_log_ev_id],
-                notes=f"crash NOT reproduced (rc={vrun.return_code}, "
-                      f"signature={signature}); output: {output_file}",
+                notes=(
+                    f"replay ended in {terminal}; fault reproduction remains "
+                    f"unknown (rc={vrun.return_code}, no recognized signature); "
+                    f"output: {output_file}"
+                    if abnormal else
+                    f"crash NOT reproduced (rc={vrun.return_code}, "
+                    f"signature={signature}); output: {output_file}"
+                ),
             )
             return self._verdict(
-                candidate, context, VulnerabilityStatus.REJECTED,
+                candidate, context,
+                VulnerabilityStatus.UNCERTAIN if abnormal else VulnerabilityStatus.REJECTED,
                 rec.notes, replay=None,
+                failure_classification="env_or_abnormal" if abnormal else None,
                 independent_run_id=independent_run_id,
                 record=rec,
+                generated_evidence=generated_evidence,
             )
 
         # 3) Root-cause corroboration: CWE compatibility (exact, or same
@@ -616,6 +699,7 @@ class ReplayVerifier:
                 detail, replay=None,
                 independent_run_id=independent_run_id,
                 record=rec,
+                generated_evidence=generated_evidence,
             )
 
         # 4) Fixed-build comparison under the SAME input and environment.
@@ -649,6 +733,12 @@ class ReplayVerifier:
                     f"stderr:\n{frun.stderr[:8192]}\n",
                     encoding="utf-8",
                 )
+                generated_evidence.append(self._log_evidence(
+                    candidate, evidence_id=fixed_log_ev_id, path=fout,
+                    run_id=independent_run_id,
+                    discovery_run_id=str(cfg.get("discovery_run_id") or ""),
+                    build_variant="fixed", outcome=frun,
+                ))
                 f_sig = detect_signature(frun.stderr)
                 fixed_terminal_state = classify_terminal(
                     executed=frun.executed, timed_out=frun.timed_out,
@@ -688,9 +778,7 @@ class ReplayVerifier:
                         "signature); fix NOT validated (abnormal exit)"
                     )
 
-        verification_evidence_ids = [vuln_log_ev_id]
-        if fixed_compared:
-            verification_evidence_ids.append(fixed_log_ev_id)
+        verification_evidence_ids = [item.evidence_id for item in generated_evidence]
         # Section 4-D four-tuple: fix_validated is True ONLY when a fixed
         # comparison was attempted AND the fixed build exited normally on
         # the SAME input; None when no fixed_sources were ever supplied.
@@ -778,6 +866,7 @@ class ReplayVerifier:
             rationale, replay=replay,
             independent_run_id=independent_run_id,
             record=record,
+            generated_evidence=generated_evidence,
         )
 
     # -- section 4-A identity binding --------------------------------------
@@ -882,7 +971,7 @@ class ReplayVerifier:
                 with p.open("rb") as fh:
                     for chunk in iter(lambda: fh.read(65536), b""):
                         h.update(chunk)
-                if h.hexdigest() != str(recorded):
+                if not _hash_matches(h.hexdigest(), recorded):
                     return (
                         "evidence_artifact_tampered",
                         f"referenced evidence {eid} artifact '{raw}' content "
@@ -908,8 +997,16 @@ class ReplayVerifier:
         input_sha256_match=None,
         source_build_match=None,
         notes="",
+        generated_evidence: list[Evidence] | None = None,
     ):
         metadata = {"independent_replay": True}
+        if generated_evidence:
+            # Keep the frozen verifier protocol unchanged.  VerificationAgent
+            # validates these DTOs before merging them into AgentResult.evidence,
+            # which is the path used by the Orchestrator's evidence repository.
+            metadata["generated_evidence"] = [
+                item.model_dump(mode="json") for item in generated_evidence
+            ]
         if independent_run_id:
             metadata["independent_run_id"] = independent_run_id
         if failure_classification:

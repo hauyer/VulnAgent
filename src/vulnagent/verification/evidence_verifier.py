@@ -220,7 +220,9 @@ class EvidenceVerifier:
                 continue
             # Tamper detection: if the evidence recorded a content hash at
             # creation time, recompute it now.  A mismatch means the file was
-            # edited after the evidence was sealed.
+            # edited after the evidence was sealed.  Tolerate both a full
+            # 64-char digest (automation discovery) and a shorter prefix
+            # (replay-generated log evidence).
             recorded_sha = (item.data or {}).get("artifact_sha256")
             if recorded_sha:
                 import hashlib
@@ -229,7 +231,12 @@ class EvidenceVerifier:
                     for chunk in iter(lambda: fh.read(65536), b""):
                         h.update(chunk)
                 on_disk = h.hexdigest()
-                if on_disk != str(recorded_sha):
+                recorded_sha = str(recorded_sha).strip()
+                if len(recorded_sha) >= len(on_disk):
+                    ok = on_disk == recorded_sha
+                else:
+                    ok = on_disk.startswith(recorded_sha)
+                if not ok:
                     missing.append(
                         f"{item.evidence_type.value}:{raw}:content_tampered"
                     )

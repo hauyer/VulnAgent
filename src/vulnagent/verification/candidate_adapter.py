@@ -149,6 +149,14 @@ def evidence_items_to_contracts(
         else:
             etype, desc, data = item  # type: ignore[misc]
             artifact_path = ""
+        # Promote a hash-bound artifact ref to the standard
+        # ``data["artifact_sha256"]`` key so the formal evidence verifier can
+        # re-check content identity without knowing the research-internal ref
+        # shape.  A full digest or a prefix both satisfy the tolerant check.
+        if artifact_path and isinstance(data, dict):
+            stored = data.get("artifact")
+            if isinstance(stored, dict) and stored.get("hash"):
+                data.setdefault("artifact_sha256", str(stored["hash"]))
         eid = _evidence_id(task_id, etype, desc, data, artifact_path)
         out.append(
             Evidence(
