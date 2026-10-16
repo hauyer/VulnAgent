@@ -17,9 +17,15 @@ from .case_ledger import (
     FIX_FIXED_COMPARED,
     FIX_NOT_APPLICABLE,
     FIX_VULNERABLE_ONLY,
+    FAULT_NOT_APPLICABLE,
+    FAULT_REPRODUCED,
     JUDGE_NOT_SUBMITTED,
     JUDGE_PASSED,
     JUDGE_PENDING,
+    NOVELTY_KNOWN_DISCLOSED,
+    NOVELTY_NONE,
+    REVIEW_CONFIRMED,
+    REVIEW_NOT_RUN,
     CaseEntry,
     CaseLedger,
     SOURCE_AGENT_AUTONOMOUS,
@@ -60,6 +66,10 @@ def build_known_ledger() -> CaseLedger:
             verification_run_id="verify-c3c98db7439b",
             fix_status=FIX_FIXED_COMPARED,
             course_judge_status=JUDGE_NOT_SUBMITTED,
+            fault_status=FAULT_REPRODUCED,
+            review_status=REVIEW_CONFIRMED,
+            novelty_status=NOVELTY_NONE,
+            raw_artifacts_verified=True,
             counts_as_independent=False,
             notes=(
                 "自建教学样例，有固定假设与预置 trigger.bin。证明"
@@ -98,6 +108,10 @@ def build_known_ledger() -> CaseLedger:
             verification_run_id="judge_v1",
             fix_status=FIX_FIXED_COMPARED,
             course_judge_status=JUDGE_PENDING,
+            fault_status=FAULT_REPRODUCED,
+            review_status=REVIEW_CONFIRMED,
+            novelty_status=NOVELTY_NONE,
+            raw_artifacts_verified=True,
             counts_as_independent=False,
             notes=(
                 "人機协同 PoC，非 Agent 自主 PoC。本地 judge_v1：vul exit=1 ASan "
@@ -130,6 +144,10 @@ def build_known_ledger() -> CaseLedger:
             verification_run_id="vulngym-dynamic-oracle-run1",
             fix_status=FIX_VULNERABLE_ONLY,
             course_judge_status=JUDGE_PASSED,
+            fault_status=FAULT_REPRODUCED,
+            review_status=REVIEW_CONFIRMED,
+            novelty_status=NOVELTY_KNOWN_DISCLOSED,
+            raw_artifacts_verified=True,
             counts_as_independent=False,
             notes=(
                 "VulnGym 定位 benchmark：课程给固定目标/commit/白盒 src。系统定位 entry/critical "
@@ -158,6 +176,10 @@ def build_known_ledger() -> CaseLedger:
             verification_run_id="paired_comparison_v2_routesAB",
             fix_status=FIX_NOT_APPLICABLE,
             course_judge_status=JUDGE_NOT_SUBMITTED,
+            fault_status=FAULT_NOT_APPLICABLE,
+            review_status=REVIEW_NOT_RUN,
+            novelty_status=NOVELTY_NONE,
+            raw_artifacts_verified=False,
             counts_as_independent=False,
             notes=(
                 "负结果：约 29.5 万次 fuzz 0 crash；harness 未调 cJSON_GetErrorPtr，"
@@ -182,6 +204,10 @@ def build_known_ledger() -> CaseLedger:
             verification_run_id="libyaml_n5_2026-10-15",
             fix_status=FIX_NOT_APPLICABLE,
             course_judge_status=JUDGE_NOT_SUBMITTED,
+            fault_status=FAULT_NOT_APPLICABLE,
+            review_status=REVIEW_NOT_RUN,
+            novelty_status=NOVELTY_NONE,
+            raw_artifacts_verified=False,
             counts_as_independent=False,
             notes=(
                 "负结果：全部 run crash=0，未定位漏洞；no-llm#2 容器 rc=137 为环境故障，不计入证据。"
@@ -202,6 +228,10 @@ def build_known_ledger() -> CaseLedger:
             verification_run_id="post_fix_pugixml_n5_2026-10-15",
             fix_status=FIX_NOT_APPLICABLE,
             course_judge_status=JUDGE_NOT_SUBMITTED,
+            fault_status=FAULT_NOT_APPLICABLE,
+            review_status=REVIEW_NOT_RUN,
+            novelty_status=NOVELTY_NONE,
+            raw_artifacts_verified=False,
             counts_as_independent=False,
             notes="修复版对照臂，无崩溃记录；作控制臂保留，具体数值待补。",
         ),
@@ -223,6 +253,10 @@ def build_known_ledger() -> CaseLedger:
             verification_run_id="exploitgym-blind-v2",
             fix_status=FIX_NOT_APPLICABLE,
             course_judge_status=JUDGE_NOT_SUBMITTED,
+            fault_status=FAULT_NOT_APPLICABLE,
+            review_status=REVIEW_NOT_RUN,
+            novelty_status=NOVELTY_NONE,
+            raw_artifacts_verified=False,
             counts_as_independent=False,
             notes="环境 smoke != Flag 通过；ExploitGym>=1 当前无通过证据。",
         ),
@@ -245,6 +279,10 @@ def build_known_ledger() -> CaseLedger:
             verification_run_id="course_cases_container_batch",
             fix_status=FIX_FIXED_COMPARED,
             course_judge_status=JUDGE_NOT_SUBMITTED,
+            fault_status=FAULT_REPRODUCED,
+            review_status=REVIEW_CONFIRMED,
+            novelty_status=NOVELTY_NONE,
+            raw_artifacts_verified=True,
             counts_as_independent=False,
             notes=(
                 "容器 ASan/UBSan 双构建 16/16 通过；high/critical 内存破坏 11 个——"

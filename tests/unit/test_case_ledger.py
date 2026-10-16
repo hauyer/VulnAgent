@@ -100,12 +100,14 @@ def test_root_cause_key_dedup() -> None:
         case_id="a", project="p", commit="c", root_cause_key=key,
         cwe="CWE-121", severity="high", source=SOURCE_AGENT_AUTONOMOUS,
         discovery_run_id="d1", verification_run_id="v1",
+        input_sha256="a" * 64, raw_artifacts_verified=True,
         counts_as_independent=True,
     )
     e2 = CaseEntry(
         case_id="b", project="p", commit="c", root_cause_key=key,
         cwe="CWE-121", severity="high", source=SOURCE_AGENT_AUTONOMOUS,
         discovery_run_id="d2", verification_run_id="v2",
+        input_sha256="b" * 64, raw_artifacts_verified=True,
         counts_as_independent=True,
     )
     ledger = CaseLedger([e1, e2])
@@ -121,6 +123,7 @@ def test_root_cause_key_dedup() -> None:
         case_id="c", project="p", commit="c", root_cause_key="other_project:heap_overflow:free",
         cwe="CWE-122", severity="high", source=SOURCE_AGENT_AUTONOMOUS,
         discovery_run_id="d3", verification_run_id="v3",
+        input_sha256="c" * 64, raw_artifacts_verified=True,
         counts_as_independent=True,
     )
     ledger.add(e3)
@@ -149,3 +152,59 @@ def test_ledger_serializes_to_json(tmp_path: Path) -> None:
     assert got is not None
     assert got.source == "human_ai_collab"
     assert got.input_sha256.startswith("C91EC084")
+
+
+def _independent(**kw) -> CaseEntry:
+    base = dict(
+        case_id="ind", project="p", commit="c",
+        root_cause_key="p:heap:free", cwe="CWE-122", severity="high",
+        source=SOURCE_AGENT_AUTONOMOUS,
+        discovery_run_id="d", verification_run_id="v",
+        input_sha256="a" * 64, raw_artifacts_verified=True,
+        counts_as_independent=True,
+    )
+    base.update(kw)
+    return CaseEntry(**base)
+
+
+def test_independent_case_requires_verified_raw_artifacts() -> None:
+    # WP7: 完整原始产物未核验，不允许计入独立案例。
+    bad = _independent(case_id="no_raw", raw_artifacts_verified=False)
+    with pytest.raises(ValueError, match="raw_artifacts_verified"):
+        CaseLedger([bad]).validate()
+
+    # 缺输入身份也不行。
+    bad2 = _independent(case_id="no_input", input_sha256="")
+    with pytest.raises(ValueError, match="input_sha256"):
+        CaseLedger([bad2]).validate()
+
+    good = _independent(case_id="good")
+    CaseLedger([good]).validate()  # passes
+
+
+def test_unverified_novelty_cannot_count_as_independent() -> None:
+    # WP7: 快速检索未见 CVE != 已证 0day；未外部核实的新奇主张不能计入独立案例。
+    from vulnagent.cases import NOVELTY_UNVERIFIED
+    bad = _independent(case_id="claimed_0day", novelty_status=NOVELTY_UNVERIFIED)
+    with pytest.raises(ValueError, match="novelty_unverified"):
+        CaseLedger([bad]).validate()
+
+    # 但同一条目降级为非独立时可以保留为"线索"记录。
+    lead = _independent(
+        case_id="claimed_0day", novelty_status=NOVELTY_UNVERIFIED,
+        counts_as_independent=False,
+    )
+    CaseLedger([lead]).validate()
+
+
+def test_known_ledger_carries_wp7_dimensions() -> None:
+    # 已知台账逐例区分来源/自主/故障/复核/修复/课程判定，且不把旧数字当达成。
+    ledger = build_known_ledger()
+    ledger.validate()
+    for e in ledger:
+        # 每一例都必须有明确的故障与复核状态，不能留空字符串。
+        assert e.fault_status, f"{e.case_id}: fault_status must be set"
+        assert e.review_status, f"{e.case_id}: review_status must be set"
+        assert e.novelty_status, f"{e.case_id}: novelty_status must be set"
+    # 没有任何已知案例被标成独立计入（当前无逐例核定的 10 例交付清单）。
+    assert ledger.count_independent() == 0

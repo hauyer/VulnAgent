@@ -59,6 +59,36 @@ JUDGE_STATUS_VALUES: tuple[str, ...] = (
     JUDGE_PENDING, JUDGE_PASSED, JUDGE_REJECTED, JUDGE_NOT_SUBMITTED,
 )
 
+#: 故障观察 / 独立复现状态（"是否观察到故障"与"是否独立复现"是不同事实）。
+FAULT_NOT_APPLICABLE = "not_applicable"      # 负结果/线索，无确认故障
+FAULT_OBSERVED = "observed"                 # 本任务 run 中观测到一次故障
+FAULT_REPRODUCED = "reproduced"             # 独立路径同输入复现
+FAULT_NOT_REPRODUCED = "not_reproduced"     # 声称故障但独立复现未重现
+FAULT_UNREPRODUCIBLE = "unreproducible"     # 故障不稳定/无法稳定复现
+FAULT_STATUS_VALUES: tuple[str, ...] = (
+    FAULT_NOT_APPLICABLE, FAULT_OBSERVED, FAULT_REPRODUCED,
+    FAULT_NOT_REPRODUCED, FAULT_UNREPRODUCIBLE,
+)
+
+#: 独立复核（Verification）在台账中的快照状态。
+REVIEW_NOT_RUN = "not_run"
+REVIEW_PENDING = "pending"
+REVIEW_CONFIRMED = "confirmed"
+REVIEW_REJECTED = "rejected"
+REVIEW_UNCERTAIN = "uncertain"
+REVIEW_STATUS_VALUES: tuple[str, ...] = (
+    REVIEW_NOT_RUN, REVIEW_PENDING, REVIEW_CONFIRMED, REVIEW_REJECTED, REVIEW_UNCERTAIN,
+)
+
+#: 新奇度 / 0day 主张状态。快速检索未见 CVE 不等于 0day。
+NOVELTY_NONE = "none"                              # 教学样例/负结果，无新奇主张
+NOVELTY_KNOWN_DISCLOSED = "known_disclosed"        # 已知披露（CVE/公告）
+NOVELTY_UNVERIFIED = "novelty_unverified"         # 自称疑似 0day，但未外部核实
+NOVELTY_EXTERNALLY_CONFIRMED = "novelty_externally_confirmed"  # 已经外部渠道核实
+NOVELTY_STATUS_VALUES: tuple[str, ...] = (
+    NOVELTY_NONE, NOVELTY_KNOWN_DISCLOSED, NOVELTY_UNVERIFIED, NOVELTY_EXTERNALLY_CONFIRMED,
+)
+
 
 @dataclass(frozen=True)
 class CaseEntry:
@@ -95,6 +125,14 @@ class CaseEntry:
     fix_status: str = FIX_NOT_APPLICABLE
     #: 课程 judge 状态，取 JUDGE_STATUS_VALUES。
     course_judge_status: str = JUDGE_NOT_SUBMITTED
+    #: 故障观察/独立复现状态，取 FAULT_STATUS_VALUES。
+    fault_status: str = FAULT_NOT_APPLICABLE
+    #: 独立复核快照状态，取 REVIEW_STATUS_VALUES。
+    review_status: str = REVIEW_NOT_RUN
+    #: 新奇度/0day 主张状态，取 NOVELTY_STATUS_VALUES。
+    novelty_status: str = NOVELTY_NONE
+    #: 完整原始产物（输入/日志/崩溃栈/构建哈希）是否已核验齐备才入台账。
+    raw_artifacts_verified: bool = False
     #: 是否可作为独立经验证高危案例计入 10 例清单。c119/人机协同=False。
     counts_as_independent: bool = False
     #: 边界、口径与待补项说明。
@@ -177,6 +215,21 @@ class CaseLedger:
                     f"{e.case_id}: course_judge_status={e.course_judge_status!r} "
                     f"not in {JUDGE_STATUS_VALUES}"
                 )
+            if e.fault_status not in FAULT_STATUS_VALUES:
+                raise ValueError(
+                    f"{e.case_id}: fault_status={e.fault_status!r} "
+                    f"not in {FAULT_STATUS_VALUES}"
+                )
+            if e.review_status not in REVIEW_STATUS_VALUES:
+                raise ValueError(
+                    f"{e.case_id}: review_status={e.review_status!r} "
+                    f"not in {REVIEW_STATUS_VALUES}"
+                )
+            if e.novelty_status not in NOVELTY_STATUS_VALUES:
+                raise ValueError(
+                    f"{e.case_id}: novelty_status={e.novelty_status!r} "
+                    f"not in {NOVELTY_STATUS_VALUES}"
+                )
             if e.source == SOURCE_AGENT_AUTONOMOUS:
                 if not e.discovery_run_id:
                     raise ValueError(
@@ -191,6 +244,28 @@ class CaseLedger:
             ):
                 raise ValueError(
                     f"{e.case_id}: source={e.source} cannot count as independent"
+                )
+            # WP7: 新真实记录必须先核验完整原始产物，才允许计入独立案例。
+            if e.counts_as_independent:
+                if not e.raw_artifacts_verified:
+                    raise ValueError(
+                        f"{e.case_id}: counts_as_independent requires "
+                        "raw_artifacts_verified=True (完整原始产物已核验)"
+                    )
+                if not e.input_sha256:
+                    raise ValueError(
+                        f"{e.case_id}: counts_as_independent requires input_sha256"
+                    )
+                if not e.verification_run_id:
+                    raise ValueError(
+                        f"{e.case_id}: counts_as_independent requires verification_run_id"
+                    )
+            # WP7: 快速检索未见 CVE 不等于 0day。未外部核实的新奇主张
+            # (novelty_unverified) 不得计入独立案例。
+            if e.novelty_status == NOVELTY_UNVERIFIED and e.counts_as_independent:
+                raise ValueError(
+                    f"{e.case_id}: novelty_status=novelty_unverified cannot "
+                    "count as independent (未见 CVE != 已证 0day)"
                 )
 
     # -- 去重计数 ------------------------------------------------------------

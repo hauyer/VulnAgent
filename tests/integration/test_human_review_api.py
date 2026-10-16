@@ -40,7 +40,9 @@ def test_human_review_round_trip_and_report_projection(tmp_path: Path) -> None:
 
         report = client.get(f"/api/tasks/{task_id}/report").json()["content"]
         assert report["human_review"]["annotation_count"] == 1
-        assert report["course_acceptance_summary"]["excluded_scope"] == [
-            "priority-8-network-filesystem-isolation",
-            "priority-9-cross-process-agent-checkpoint",
-        ]
+        # WP7: the per-task report only reads this task's formal context/evidence.
+        # The global course-acceptance overview (passed/total groups) is NOT
+        # injected here as an achievement rate; it lives at /api/acceptance/overview.
+        assert "course_acceptance_summary" not in report
+        assert "course_acceptance_snapshot" not in report
+        assert "passed_groups" not in report

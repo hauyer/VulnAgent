@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from vulnagent.contracts import ReportResult
-from vulnagent.acceptance import AcceptanceCalculator
 from vulnagent.acceptance.batches import project_batch
 from vulnagent.report import render_report_html, write_report_pdf
 
@@ -33,9 +32,6 @@ def _enriched_report(task_id: str, request: Request) -> ReportResult:
     if current_task is not None:
         report.content["task"] = current_task.model_dump(mode="json")
     annotations = request.app.state.review_annotations.list_for_task(task_id)
-    overview = AcceptanceCalculator().build_overview(
-        request.app.state.services.settings
-    )
     report.content["human_review"] = {
         "annotation_count": len(annotations),
         "annotations": [item.model_dump(mode="json") for item in annotations],
@@ -43,24 +39,13 @@ def _enriched_report(task_id: str, request: Request) -> ReportResult:
             "人工标注是审阅意见，不会越权覆盖 VerificationResult 的正式状态。"
         ),
     }
-    report.content["course_acceptance_summary"] = {
-        "status_text": overview.status_text,
-        "passed_groups": overview.passed_groups,
-        "total_groups": overview.total_groups,
-        "groups": [
-            {
-                "group_id": group.group_id,
-                "title": group.title,
-                "status": group.status.value,
-                "summary": group.summary,
-            }
-            for group in overview.groups
-        ],
-        "excluded_scope": [
-            "priority-8-network-filesystem-isolation",
-            "priority-9-cross-process-agent-checkpoint",
-        ],
-    }
+    # WP7: a per-task report must only read THIS task's formal context and
+    # Evidence. The global course-acceptance overview (passed/total groups,
+    # computed from on-disk manifests/artifacts) is NOT this task's result and
+    # must not be re-injected here as an achievement rate. It remains available
+    # read-only at ``GET /api/acceptance/overview``, stamped with its own
+    # generated_at/code_version. Old A/B/C group numbers are dated there, not
+    # defaulted to "achieved" for any task.
     report.content["acceptance_batches"] = [
         project_batch(record, request).model_dump(mode="json")
         for record in request.app.state.acceptance_batches.find_for_task(task_id)
