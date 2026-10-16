@@ -350,7 +350,14 @@ class TargetIngestor:
         header_hash = {
             rel: _sha256_prefix(src_root / rel) for rel in headers
         }
-        for occ, ef in enumerate(entries):
+        # WP2: a header *declaration* is NOT an executed call site and NOT a
+        # vulnerability location. It is uniquely identified by
+        # (snapshot, header file, header hash, declared name), so the stable
+        # id must NOT depend on enumerate() order -- inserting another header
+        # or reordering the scan must not shift later ids. line stays None,
+        # so these entries are never returned by CallSiteRegistry.resolve
+        # (file, line) and cannot be mistaken for a real AST call point.
+        for ef in entries:
             sid = stable_callsite_id(
                 source_snapshot_id=snapshot_id,
                 file_path=ef.header or "unknown.h",
@@ -360,7 +367,7 @@ class TargetIngestor:
                 line_start=0,
                 line_end=0,
                 column=-1,
-                occurrence=occ,
+                occurrence=0,
             )
             ref = TargetRef(
                 source_location=f"{ef.header or 'unknown.h'}:0",

@@ -185,5 +185,9 @@ class CallSiteRegistry:
     def lookup_by_id(self, callsite_id: str) -> TargetRef | None:
         return self._by_id.get(callsite_id)
 
+    def all_refs(self) -> tuple[TargetRef, ...]:
+        """Every registered reference (insertion order, idempotent)."""
+        return tuple(self._by_id.values())
+
     def __len__(self) -> int:
         return len(self._by_id)

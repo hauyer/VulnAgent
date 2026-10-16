@@ -162,13 +162,11 @@ def extract_call_sites(
         located = bool(file and file != "unknown" and line)
         col_suffix = f":{column}" if column is not None else ""
         line_int = int(line) if line else 0
-        # Batch B: stable ID from the 7-field source tuple, NOT from
-        # len(seen). The old ordinal moved when the dangerous-name filter
-        # changed which facts were accepted; this binds the site to
-        # snapshot/file/file-hash/enclosing/callee/line-range directly.
-        # Sibling statements on the same line (different columns) share the
-        # same file:line identity per §4.B -- column is kept on the ref for
-        # disambiguation but is not part of the stable ID.
+        # WP2: the column IS part of the stable identity for located AST
+        # sites. Two sibling calls on the same line (e.g. ``memcpy(a,b,n);
+        # memcpy(c,d,m);``) must not collapse into one call site. When the
+        # parser did not report a column we keep the -1 sentinel, so a site
+        # located without column is still a single site.
         sid = stable_callsite_id(
             source_snapshot_id=snapshot_id,
             file_path=file,
@@ -177,6 +175,7 @@ def extract_call_sites(
             callee_name=callee_base,
             line_start=line_int,
             line_end=line_int,
+            column=col_key,
         )
         sites.append(
             CallSiteRef(
