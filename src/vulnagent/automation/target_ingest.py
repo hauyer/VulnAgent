@@ -322,15 +322,37 @@ class TargetIngestor:
 
     @staticmethod
     def _detect_include_roots(src_root: Path, headers: list[str]) -> tuple[str, ...]:
-        """Directories that contain headers at shallow depth (<=2), e.g.
-        ``source`` for lexbor, ``include`` for plain libraries. build.sh uses
-        these as -I roots; src_root itself is always included as a fallback."""
+        """Pick the directory that is the root of the PUBLIC header tree.
+
+        build.sh uses these as ``-I`` roots. The old shallow-depth heuristic
+        picked incidental ``benchmarks/`` / ``test/unit`` dirs (headers at
+        depth <=2) while missing the real public root for lexbor-style layouts
+        where every public header lives several levels deep
+        (``source/lexbor/html/html.h``).
+
+        The public root is the top-level subtree that contains the BULK of the
+        headers (the dominant header tree), e.g. ``source`` for lexbor (250 of
+        299 headers) or ``include`` for a plain library. ``.`` (the src root)
+        is always kept as a fallback. Incidental test/benchmark/example dirs
+        that hold only a handful of headers are NOT added.
+        """
         roots: set[str] = {"."}
+        counts: dict[str, int] = {}
         for rel in headers:
-            parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
-            depth = parent.count("/") + 1 if parent else 0
-            if parent and depth <= 2:
-                roots.add(parent)
+            top = rel.split("/", 1)[0] if "/" in rel else ""
+            if top:
+                counts[top] = counts.get(top, 0) + 1
+        if not counts:
+            return tuple(sorted(roots))
+        dominant = max(counts.values())
+        # Keep any top-level subtree that holds a material share of the headers
+        # (>= 60% of the dominant tree, but at least one header). For lexbor
+        # only ``source`` (250) qualifies; ``benchmarks``/``test`` (1..9) do
+        # not. For a small lib with a single public header, that header's
+        # directory is still picked.
+        for top, n in counts.items():
+            if n >= max(1, dominant * 0.6):
+                roots.add(top)
         return tuple(sorted(roots))
 
     @staticmethod

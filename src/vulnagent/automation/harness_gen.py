@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_IMAGE = "research-base:m1"
 
-_FEW_SHOT_EXAMPLE = '''\
+_FEW_SHOT_EXAMPLE_TMPL = '''\
 Example of a COMPLETE, compilable harness (mirror this structure):
 ----------------------------
 #include <stdint.h>
@@ -64,15 +64,28 @@ Example of a COMPLETE, compilable harness (mirror this structure):
 
 static uint8_t scratch[65536];
 
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+{linkage}int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {{
     if (size < 8) return 0;
     size_t n = size < sizeof(scratch) ? size : sizeof(scratch);
     memcpy(scratch, data, n);
     myformat_parse(scratch, n);          /* decoder path */
     myformat_encode(scratch, n);         /* encoder path, if exposed */
     return 0;
-}
+}}
 ----------------------------'''
+
+
+def _few_shot_example(language: str) -> str:
+    """Few-shot example whose linkage matches the target language.
+
+    The .c harness is compiled in C mode for C targets, where ``extern "C"`` is
+    a syntax error that :func:`validate_harness` rejects. Asking the model to
+    emit it for a C target guarantees rejection and an unnecessary template
+    fallback, so C targets get a plain ``int LLVMFuzzerTestOneInput`` and only
+    C++ targets get ``extern "C"``.
+    """
+    linkage = 'extern "C" ' if language == "c++" else ""
+    return _FEW_SHOT_EXAMPLE_TMPL.format(linkage=linkage)
 
 #: Common magic bytes / tokens that give round 0 a head start when the target
 #: name or entry kinds hint at a known format family.
@@ -252,10 +265,39 @@ def build_dictionary(spec: TargetSpec) -> str:
     return "".join(f'"{t}"\n' for t in sorted(tokens))
 
 
+def _include_for_header(header_rel: str, include_roots: tuple[str, ...]) -> str:
+    """Resolve a workspace-relative header to an ``#include`` string.
+
+    When the header lives under a detected public include root (e.g.
+    ``source/lexbor/core/base.h`` under root ``source``) we emit the path
+    relative to that root (``lexbor/core/base.h``), which is how the target's
+    own sources include their public headers and what ``-I<root>`` resolves.
+    Otherwise we fall back to the basename. Incidental test/benchmark headers
+    are only included when they actually declare a selected entry.
+    """
+    for root in include_roots:
+        if root and root != "." and header_rel.startswith(root + "/"):
+            return header_rel[len(root) + 1:]
+    return Path(header_rel).name
+
+
 def _template_harness(spec: TargetSpec) -> str:
-    inc_lines = "\n".join(f'#include "{Path(h).name}"' for h in spec.header_files[:8])
+    candidates = select_entry_candidates(spec.entry_functions)
+    # Only include the headers that actually declare a selected entry, and use
+    # the path relative to a detected public include root -- never an arbitrary
+    # benchmark/test header pulled in by basename.
+    seen_inc: list[str] = []
+    seen_set: set[str] = set()
+    for ef in candidates:
+        if not ef.header:
+            continue
+        inc = _include_for_header(ef.header, spec.include_roots)
+        if inc not in seen_set:
+            seen_set.add(inc)
+            seen_inc.append(inc)
+    inc_lines = "\n".join(f'#include "{inc}"' for inc in seen_inc)
     groups: dict[str, list[str]] = {"decoder": [], "encoder": [], "emitter": [], "generic": []}
-    for ef in select_entry_candidates(spec.entry_functions):
+    for ef in candidates:
         groups[classify_entry_kind(ef.name)].append(_entry_call(ef))
     sections: list[str] = []
     labels = {"decoder": "decoder / parse path", "encoder": "encoder / write path",
@@ -297,12 +339,18 @@ def _ollama_harness(client: OllamaClient, spec: TargetSpec, model: str) -> str:
         f"- [{classify_entry_kind(e.name)}] {e.signature}  (in {e.header})"
         for e in candidates
     )
+    link_req = (
+        '- the file MUST define `extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)`;\n'
+        if spec.language == "c++" else
+        '- the file MUST define `int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)` '
+        'WITHOUT any `extern "C"` (this is a plain-C harness);\n'
+    )
     prompt = (
         "Write a single C/C++ libFuzzer harness file for the target library below. "
         "Output ONLY the C source code, no prose, no markdown fences.\n"
-        f"{_FEW_SHOT_EXAMPLE}\n"
+        f"{_few_shot_example(spec.language)}\n"
         "Hard requirements:\n"
-        "- the file MUST define `extern \"C\" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)`;\n"
+        f"{link_req}"
         f"- call EVERY entry API listed below ({len(candidates)} selected, not the whole export table) "
         "with arity matching its declared signature;\n"
         "- treat every byte as untrusted; keep a cheap minimum-size guard;\n"

@@ -37,6 +37,30 @@ from vulnagent.research.coverage_plateau import (
 )
 from vulnagent.verification import crash_signature
 
+class RunVerdict:
+    """Canonical, mutually-exclusive outcome labels for one build / round.
+
+    Every episode outcome maps to EXACTLY one of these so a build failure, a
+    missing target, an environment problem, a wall-timeout, an OOM-kill, a real
+    target fault and a clean exit are never collapsed into a single "failed".
+    These are internal labels (not a frozen contract); discovery.py forwards
+    them verbatim into the episode metadata.
+    """
+
+    CLEAN = "clean"
+    TARGET_CRASH = "target_crash"
+    BUILD_FAILED = "build_failed"
+    TARGET_MISSING = "target_missing"
+    ENV_FAILURE = "env_failure"
+    TIMEOUT = "timeout"
+    OOM = "oom"
+
+    #: labels that mean "the target itself faulted" (a finding candidate), as
+    #: opposed to a harness/environment/build problem. Only these may ever feed
+    #: a candidate; resource/build/env terminations MUST NOT confirm a bug.
+    TARGET_FAULTS = frozenset({"target_crash"})
+
+
 __all__ = [
     "RoundResult",
     "CrashRecord",
@@ -48,32 +72,56 @@ __all__ = [
     "parse_round_log",
     "parse_cov_sets_json",
     "EpisodeExecutionError",
+    "RunVerdict",
 ]
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROUNDS: tuple[int, ...] = (60, 60, 90, 120)
 
-#: Inner-shell step that turns a measured .profraw into a
-#: build/cov_sets.json reachable/observed dump, using the llvm-18 tools that
-#: ship inside research-base:m1 (same pipeline as
-#: vulnagent.harness.clang_coverage, but executed in-container).
-COV_SETS_INNER_CMD = (
-    "PR=$(ls /workspace/build/*.profraw 2>/dev/null | head -1); "
-    "BIN=$(ls /workspace/build/*_cov 2>/dev/null | head -1); "
-    "if [ -n \"$PR\" ] && [ -n \"$BIN\" ]; then "
-    "llvm-profdata-18 merge \"$PR\" -o /workspace/build/cov.profdata && "
-    "llvm-cov-18 export --format=json -instr-profile=/workspace/build/cov.profdata \"$BIN\" "
-    "> /workspace/build/cov_raw.json 2>/dev/null && "
-    "python3 -c 'import json; d=json.load(open(\"/workspace/build/cov_raw.json\")); "
-    "fs=[f for b in d.get(\"data\",[]) for f in b.get(\"functions\",[]) if f.get(\"name\")]; "
-    "r={f[\"name\"] for f in fs}; "
-    "o={f[\"name\"] for f in fs if isinstance(f.get(\"count\",0),(int,float)) and f.get(\"count\",0)>0}; "
-    "print(json.dumps({\"reachable\":sorted(r),\"observed\":sorted(o)}))' "
-    "> /workspace/build/cov_sets.json 2>/dev/null; "
-    "cat /workspace/build/cov_sets.json; "
-    "fi"
-)
+#: Inner-shell step that turns a measured .profraw into a reachable/observed
+#: function dump for vulnagent.research.reachable_gap, using the llvm-18 tools
+#: that ship inside research-base:m1. The coverage binary and the fuzz binary are
+#: DIFFERENT identities: the fuzz binary is ``<name>_fuzzer`` (ASan/UBSan, built
+#: by build.sh) and the coverage binary is ``<name>_fuzzer_cov`` (pure
+#: instrumentation, built by build_cov.sh). The cov command below is parameterized
+#: on the exact cov binary name so it can never pick up the wrong executable.
+#: It only runs llvm-cov when BOTH a cov binary AND a measured .profraw exist;
+#: otherwise it writes an explicit ``unavailable`` marker instead of fabricating
+#: an empty reachable set. Function / region / line coverage are reported as
+#: separate summary metrics and are NEVER conflated with the libFuzzer ``ft``
+#: (edge/feature) count that comes from the round log.
+def build_cov_sets_cmd(cov_binary_name: str) -> str:
+    cov_bin = shlex.quote(f"/workspace/build/{cov_binary_name}")
+    return (
+        "PR=$(ls /workspace/build/*.profraw 2>/dev/null | head -1); "
+        f"BIN={cov_bin}; "
+        'if [ ! -x "$BIN" ] || [ -z "$PR" ]; then '
+        "  printf '{\"status\":\"unavailable\"}\\n' > /workspace/build/cov_sets.json; "
+        "  cat /workspace/build/cov_sets.json; exit 0; "
+        "fi; "
+        "llvm-profdata-18 merge \"$PR\" -o /workspace/build/cov.profdata && "
+        "llvm-cov-18 export --format=json -instr-profile=/workspace/build/cov.profdata \"$BIN\" "
+        "> /workspace/build/cov_raw.json 2>/dev/null && "
+        "python3 -c 'import json; d=json.load(open(\"/workspace/build/cov_raw.json\")); "
+        "data=d.get(\"data\",[{}])[0]; "
+        "fs=[f for f in data.get(\"functions\",[]) if f.get(\"name\")]; "
+        "r=[f[\"name\"] for f in fs]; "
+        "o=[f[\"name\"] for f in fs if isinstance(f.get(\"count\",0),(int,float)) and f.get(\"count\",0)>0]; "
+        "sm=data.get(\"summary\",{}); "
+        "out={\"status\":\"ok\",\"reachable\":sorted(set(r)),\"observed\":sorted(set(o)),"
+        "\"metrics\":{\"functions\":{\"percent\":sm.get(\"functions\",{}).get(\"percent\",0.0)},"
+        "\"regions\":{\"percent\":sm.get(\"regions\",{}).get(\"percent\",0.0)},"
+        "\"lines\":{\"percent\":sm.get(\"lines\",{}).get(\"percent\",0.0)}}}; "
+        "print(json.dumps(out))' "
+        "> /workspace/build/cov_sets.json 2>/dev/null; "
+        "cat /workspace/build/cov_sets.json; "
+    )
+
+
+# Backwards-compatible default: the legacy glob form. New code must call
+# build_cov_sets_cmd(<cov_binary_name>) so the cov binary identity is fixed.
+COV_SETS_INNER_CMD = build_cov_sets_cmd("target_fuzzer_cov")
 
 
 def parse_cov_sets_json(text: str) -> tuple[set[str], set[str]]:
@@ -81,21 +129,63 @@ def parse_cov_sets_json(text: str) -> tuple[set[str], set[str]]:
 
     Empty/malformed input degrades to two empty sets rather than raising --
     gap analysis then records ``no-reachable-set`` instead of fabricating names.
+    An explicit ``{"status":"unavailable"}`` (no cov binary / no profraw) also
+    degrades to two empty sets; the caller records coverage as unavailable
+    rather than as zero coverage.
     """
+    report = parse_cov_report(text)
+    return report.reachable, report.observed
+
+
+@dataclass(frozen=True, slots=True)
+class CovReport:
+    """Parsed llvm-cov reachable/observed sets plus per-granularity metrics.
+
+    ``status`` is ``"ok"`` when llvm-cov actually ran, ``"unavailable"`` when no
+    cov binary / profraw existed, or ``"error"`` on malformed output. ft (the
+    libFuzzer edge/feature count) lives separately on RoundResult and is never
+    folded into these function/region/line numbers.
+    """
+
+    status: str
+    reachable: set[str]
+    observed: set[str]
+    functions_pct: float
+    regions_pct: float
+    lines_pct: float
+
+
+def parse_cov_report(text: str) -> CovReport:
+    """Parse the full cov_sets.json blob (sets + granular metrics) safely."""
     import json
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, TypeError):
-        return set(), set()
+        data = None
     if not isinstance(data, dict):
-        return set(), set()
+        return CovReport("error", set(), set(), 0.0, 0.0, 0.0)
+    if data.get("status") == "unavailable":
+        return CovReport("unavailable", set(), set(), 0.0, 0.0, 0.0)
     reachable = data.get("reachable")
     observed = data.get("observed")
     if not isinstance(reachable, list) or not isinstance(observed, list):
-        return set(), set()
+        return CovReport("error", set(), set(), 0.0, 0.0, 0.0)
     reachable_names = {name for name in reachable if isinstance(name, str) and name}
     observed_names = {name for name in observed if isinstance(name, str) and name}
-    return reachable_names, observed_names & reachable_names
+    metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
+
+    def _pct(key: str) -> float:
+        m = metrics.get(key)
+        return float(m.get("percent", 0.0)) if isinstance(m, dict) else 0.0
+
+    return CovReport(
+        status="ok",
+        reachable=reachable_names,
+        observed=observed_names & reachable_names,
+        functions_pct=_pct("functions"),
+        regions_pct=_pct("regions"),
+        lines_pct=_pct("lines"),
+    )
 
 _ENV_EXPORT = (
     "export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18; "
@@ -117,6 +207,10 @@ class RoundResult:
     new_units: int | None
     crashed: bool
     ignore_crashes: bool
+    #: one of :class:`RunVerdict` for rounds that actually ran (clean /
+    #: target_crash). Fatal build/env/resource failures raise instead of
+    #: producing a RoundResult.
+    verdict: str = RunVerdict.CLEAN
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +240,17 @@ class EpisodeReport:
     blocker_class: str
     crashes: tuple[CrashRecord, ...]
     runner: str
+    #: "ok" when llvm-cov actually produced reachable/observed sets;
+    #: "unavailable" when no cov binary/profile existed; "error" on bad output.
+    coverage_status: str = "unavailable"
+    #: separate llvm-cov granular metrics (NOT the libFuzzer ft edge count).
+    functions_pct: float = 0.0
+    regions_pct: float = 0.0
+    lines_pct: float = 0.0
+    #: wall seconds actually spent across completed rounds (for the budget cap).
+    spent_seconds: int = 0
+    #: remaining budget the plateau / cap decision left on the table.
+    remaining_seconds: int = 0
 
 
 class EpisodeExecutionError(RuntimeError):
@@ -259,19 +364,23 @@ class SubprocessDockerRunner:
                 )
             except (OSError, subprocess.TimeoutExpired):
                 logger.exception("Unable to remove timed-out container %s", container_name)
-            raise EpisodeExecutionError("timeout", f"container execution exceeded {timeout_s}s") from exc
+            raise EpisodeExecutionError(RunVerdict.TIMEOUT, f"container execution exceeded {timeout_s}s") from exc
         except OSError as exc:
-            raise EpisodeExecutionError("infrastructure", f"Docker unavailable: {exc}") from exc
-        if proc.returncode != 0:
-            kind = "resource_limit" if proc.returncode in {137, 143} else "execution"
-            if proc.returncode == 125:
-                kind = "infrastructure"
-            elif proc.returncode in {126, 127}:
-                kind = "missing_executable"
+            raise EpisodeExecutionError(RunVerdict.ENV_FAILURE, f"Docker unavailable: {exc}") from exc
+        # Only docker-layer resource / infrastructure failures raise here. A
+        # generic inner-command nonzero (compile error, target exit, ...) is
+        # returned as an ExecResult so the caller that knows the context
+        # (build.sh vs a fuzz round) can classify it as build_failed /
+        # target_missing / target_crash rather than guessing.
+        if proc.returncode == 125:
             raise EpisodeExecutionError(
-                kind,
-                f"docker run exited {proc.returncode}: {proc.stderr[-500:] or proc.stdout[-500:]}"
+                RunVerdict.ENV_FAILURE,
+                f"docker daemon error (125): {proc.stderr[-500:] or proc.stdout[-500:]}",
             )
+        if proc.returncode == 137:
+            raise EpisodeExecutionError(RunVerdict.OOM, "container OOM-killed (137 / SIGKILL)")
+        if proc.returncode == 143:
+            raise EpisodeExecutionError(RunVerdict.TIMEOUT, "container terminated (143 / SIGTERM)")
         return ExecResult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
 
     def list_crash_files(self) -> list[str]:
@@ -296,11 +405,17 @@ class EpisodeRunner:
         reachable: set[str] | None = None,
         observed: set[str] | None = None,
         cov_sets_provider: "object | None" = None,
+        cov_binary_name: str | None = None,
     ) -> None:
         self.runner = runner
         if not re.fullmatch(r"[A-Za-z0-9_.+-]+", binary_name):
             raise ValueError("binary_name must be a simple executable filename")
         self.binary_name = binary_name
+        # The coverage binary is a FIXED, separate identity from the fuzz
+        # binary: <name>_fuzzer (ASan/UBSan) vs <name>_fuzzer_cov (pure
+        # instrumentation). llvm-cov always runs against the cov binary, never
+        # the fuzz binary.
+        self.cov_binary_name = cov_binary_name or f"{binary_name}_cov"
         self.reachable = reachable or set()
         self.observed = observed or set()
         #: Optional ``() -> str`` returning a cov_sets.json blob (reachable/
@@ -332,33 +447,65 @@ class EpisodeRunner:
     def run_build(self) -> None:
         """Build the fuzz binary inside the container before any episode.
 
-        Runs ``sh /workspace/harness/build.sh``; a non-zero docker exit (build
-        failure, missing static archive, link error) raises out of run_shell,
-        so the pipeline never starts fuzzing a binary that was never built.
+        Runs ``sh /workspace/harness/build.sh``. A nonzero build exit is
+        classified as :attr:`RunVerdict.BUILD_FAILED` (configure/compile/link
+        error in the target itself) and raised -- the pipeline never starts
+        fuzzing a binary that was never built. Docker-layer timeout / OOM /
+        environment failures propagate from ``run_shell`` with their own verdict
+        and are NOT relabelled as a build failure.
         """
         logger.info("running container build.sh for %s", self.binary_name)
-        self.runner.run_shell("sh /workspace/harness/build.sh", timeout_s=1800)
+        res = self.runner.run_shell("sh /workspace/harness/build.sh", timeout_s=1800)
+        if res.returncode != 0:
+            raise EpisodeExecutionError(
+                RunVerdict.BUILD_FAILED,
+                f"build.sh exited {res.returncode}: {(res.stderr or res.stdout)[-400:]}",
+            )
+        # build.sh succeeded on its own; the fuzz binary must actually exist.
+        check = self.runner.run_shell(
+            f"test -x /workspace/build/{self.binary_name}", timeout_s=30,
+        )
+        if check.returncode != 0:
+            raise EpisodeExecutionError(
+                RunVerdict.TARGET_MISSING,
+                f"build.sh finished but /workspace/build/{self.binary_name} is missing",
+            )
 
-    def run_episodes(self, budgets: Sequence[int] = DEFAULT_ROUNDS) -> EpisodeReport:
+    def run_episodes(
+        self,
+        budgets: Sequence[int] = DEFAULT_ROUNDS,
+        *,
+        total_budget_s: float | None = None,
+    ) -> EpisodeReport:
         if not budgets or any(isinstance(secs, bool) or not isinstance(secs, int) or secs <= 0 for secs in budgets):
             raise ValueError("episode budgets must be positive integer seconds")
+        if total_budget_s is not None and total_budget_s <= 0:
+            raise ValueError("total_budget_s must be positive when given")
         self.run_build()
         rounds: list[RoundResult] = []
         observations: list[RoundObservation] = []
         plateau = None
         crashes: list[CrashRecord] = []
+        spent = 0
         # Artifacts already present before this run cannot be attributed to it.
         known_crashes = set(self.runner.list_crash_files())
         for idx, secs in enumerate(budgets):
+            # --- budget upper bound, enforced INSIDE the loop before spending ---
+            if total_budget_s is not None and spent + secs > total_budget_s:
+                # Plateau / remaining-budget control really stops the loop; the
+                # leftover budget is reported, not silently extended.
+                break
             ignore = idx > 0  # round 0 crash-stop, later rounds keep accumulating ft
             outcome = self.runner.run_shell(self._round_cmd(idx, secs, ignore), timeout_s=secs + 30)
             log_text = self.runner.read_file(f"/workspace/rounds/round_{idx}.log")
             parsed = parse_round_log(log_text)
             self._validate_round(idx, outcome, log_text, parsed)
+            spent += secs
+            verdict = RunVerdict.TARGET_CRASH if parsed.crashed else RunVerdict.CLEAN
             rounds.append(RoundResult(
                 round_index=idx, secs=int(secs), cov=parsed.cov, ft=parsed.ft,
                 executed=parsed.executed, new_units=parsed.new_units,
-                crashed=parsed.crashed, ignore_crashes=ignore,
+                crashed=parsed.crashed, ignore_crashes=ignore, verdict=verdict,
             ))
             new_crashes = set(self.runner.list_crash_files()) - known_crashes
             known_crashes.update(new_crashes)
@@ -389,18 +536,28 @@ class EpisodeRunner:
                     break
 
         # Real llvm-cov sets win over injected/empty ones: pull the in-container
-        # reachable/observed dump and feed analyze_gap for real, not empty.
+        # reachable/observed dump and feed analyze_gap for real, not empty. The
+        # cov binary/profile identity is fixed to self.cov_binary_name; when no
+        # cov artifact exists the provider reports "unavailable" instead of a
+        # fabricated empty reachable set.
         reachable, observed = self.reachable, self.observed
+        cov_status = "unavailable" if not reachable else "ok"
+        fn_pct = reg_pct = line_pct = 0.0
         if not reachable and self.cov_sets_provider is not None:
             try:
-                reachable, observed = parse_cov_sets_json(self.cov_sets_provider())
+                report = parse_cov_report(self.cov_sets_provider())
             except Exception as exc:  # provider must never kill the episode loop
                 logger.warning("cov_sets provider failed: %s", exc)
+                report = CovReport("error", set(), set(), 0.0, 0.0, 0.0)
+            cov_status = report.status
+            reachable, observed = report.reachable, report.observed
+            fn_pct, reg_pct, line_pct = report.functions_pct, report.regions_pct, report.lines_pct
         gap = reachable_gap.analyze_gap(reachable, observed) if reachable else None
         blocker = (
             reachable_gap.classify_blocker(gap.reachable_not_covered, reachable)
             if gap else "no-reachable-set"
         )
+        total_budget = total_budget_s if total_budget_s is not None else float(sum(budgets))
 
         return EpisodeReport(
             rounds=tuple(rounds),
@@ -411,26 +568,56 @@ class EpisodeRunner:
             blocker_class=blocker,
             crashes=tuple(crashes),
             runner=type(self.runner).__name__,
+            coverage_status=cov_status,
+            functions_pct=fn_pct,
+            regions_pct=reg_pct,
+            lines_pct=line_pct,
+            spent_seconds=spent,
+            remaining_seconds=max(0, int(total_budget - spent)),
         )
 
     @staticmethod
     def _validate_round(index: int, outcome: ExecResult, log: str, parsed: RoundResult) -> None:
-        """Require an execution status and real run evidence before continuing."""
+        """Require an execution status and real run evidence before continuing.
+
+        Every abnormal exit raises an :class:`EpisodeExecutionError` whose
+        ``failure_kind`` is one of the :class:`RunVerdict` labels, so a missing
+        binary, an OOM, a wall-timeout, an environment/harness fault and a real
+        target crash are never collapsed into one "failed". Only a crash with a
+        sanitizer ERROR survives as a normal RoundResult (verdict=target_crash);
+        resource/build/env terminations MUST NOT be treated as a vuln.
+        """
         if outcome.returncode != 0:
-            kind = "resource_limit" if outcome.returncode in {137, 143} else "execution"
-            raise EpisodeExecutionError(kind, f"episode {index} shell exited {outcome.returncode}")
+            # 137/143 already raised by run_shell; reaching here means a generic
+            # nonzero docker exit for the round = environment/harness fault.
+            raise EpisodeExecutionError(
+                RunVerdict.ENV_FAILURE, f"episode {index} shell exited {outcome.returncode}"
+            )
         marker = re.search(rf"^round_{index}_exit=(\d+)\s*$", outcome.stdout, flags=re.MULTILINE)
         if marker is None:
-            raise EpisodeExecutionError("status_missing", f"episode {index} has no target exit status")
+            raise EpisodeExecutionError(
+                RunVerdict.ENV_FAILURE, f"episode {index} has no target exit status"
+            )
         code = int(marker.group(1))
-        if code in {126, 127} or re.search(r"(?:not found|No such file or directory|Permission denied)", log):
-            raise EpisodeExecutionError("missing_executable", f"episode {index} could not execute the target")
-        if code in {137, 143} or re.search(
-            r"out[- ]of[- ]memory|out of memory|oom.kill|resource temporarily unavailable|libFuzzer: timeout|==\d+==\s*Killed",
+        if code in {126, 127} or re.search(
+            r"(?:not found|No such file or directory|Permission denied)", log
+        ):
+            raise EpisodeExecutionError(
+                RunVerdict.TARGET_MISSING, f"episode {index} could not execute the target"
+            )
+        if code == 137 or re.search(
+            r"out[- ]of[- ]memory|oom.kill|resource temporarily unavailable|==\d+==\s*Killed",
             log, flags=re.IGNORECASE,
         ):
-            raise EpisodeExecutionError("resource_limit", f"episode {index} exceeded a resource limit")
+            raise EpisodeExecutionError(RunVerdict.OOM, f"episode {index} was OOM-killed")
+        if code == 143 or re.search(r"libFuzzer: timeout", log):
+            raise EpisodeExecutionError(RunVerdict.TIMEOUT, f"episode {index} timed out")
         if code != 0 and not parsed.crashed:
-            raise EpisodeExecutionError("execution", f"episode {index} target exited {code} without a sanitizer finding")
+            raise EpisodeExecutionError(
+                RunVerdict.ENV_FAILURE,
+                f"episode {index} target exited {code} without a sanitizer finding",
+            )
         if not parsed.crashed and parsed.ft is None and parsed.executed is None:
-            raise EpisodeExecutionError("observation_missing", f"episode {index} has no libFuzzer execution evidence")
+            raise EpisodeExecutionError(
+                RunVerdict.ENV_FAILURE, f"episode {index} has no libFuzzer execution evidence"
+            )

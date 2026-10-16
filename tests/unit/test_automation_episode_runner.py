@@ -14,6 +14,7 @@ from vulnagent.automation.episode_runner import (
     EpisodeExecutionError,
     EpisodeRunner,
     ExecResult,
+    RunVerdict,
     SubprocessDockerRunner,
     parse_cov_sets_json,
     parse_round_log,
@@ -186,21 +187,25 @@ def test_plateau_stops_before_later_budgets_are_spent():
     report = EpisodeRunner(runner, "libx_fuzzer").run_episodes(budgets)
     assert report.plateau_stop is True
     assert report.plateau_reason == "plateau_detected"
-    # one container command per round, plus the mandatory build.sh first
+    # build.sh + the post-build binary-existence check, then one command per round
     assert len(report.rounds) == 3
-    assert len(runner.commands) == len(report.rounds) + 1
+    assert len(runner.commands) == len(report.rounds) + 2
     assert runner.commands[0] == "sh /workspace/harness/build.sh"
+    assert runner.commands[1].startswith("test -x /workspace/build/libx_fuzzer")
     assert [r.secs for r in report.rounds] == [10, 20, 30]
     assert sum(r.secs for r in report.rounds) <= sum(budgets)
+    # spent / remaining budget is recorded for the upper-bound check.
+    assert report.spent_seconds == 60
+    assert report.remaining_seconds == sum(budgets) - 60
 
 
 @pytest.mark.parametrize("log, target_exit, kind", [
-    ("/workspace/build/missing: not found", 127, "missing_executable"),
-    (SAMPLE_ROUND_LOG, 137, "resource_limit"),
-    ("ERROR: AddressSanitizer: out of memory", 77, "resource_limit"),
-    ("libFuzzer: timeout after 30 seconds", 70, "resource_limit"),
-    ("unknown option or invalid corpus", 1, "execution"),
-    ("", 0, "observation_missing"),
+    ("/workspace/build/missing: not found", 127, "target_missing"),
+    (SAMPLE_ROUND_LOG, 137, "oom"),
+    ("ERROR: AddressSanitizer: out of memory", 77, "oom"),
+    ("libFuzzer: timeout after 30 seconds", 70, "timeout"),
+    ("unknown option or invalid corpus", 1, "env_failure"),
+    ("", 0, "env_failure"),
 ])
 def test_failed_round_is_not_reported_as_normal_fuzz(log, target_exit, kind):
     class FailedRunner(FakeRunner):
@@ -212,8 +217,8 @@ def test_failed_round_is_not_reported_as_normal_fuzz(log, target_exit, kind):
     with pytest.raises(EpisodeExecutionError) as caught:
         EpisodeRunner(runner, "libx_fuzzer").run_episodes([10, 20])
     assert caught.value.failure_kind == kind
-    # build.sh + the single failing round
-    assert len(runner.commands) == 2
+    # build.sh + binary check + the single failing round
+    assert len(runner.commands) == 3
     assert runner.commands[0] == "sh /workspace/harness/build.sh"
 
 
@@ -254,12 +259,26 @@ def test_multiple_new_crashes_in_one_round_keep_unknown_attribution():
     assert {c.fault_kind for c in report.crashes} == {"unknown"}
 
 
-@pytest.mark.parametrize("returncode, kind", [(125, "infrastructure"), (127, "missing_executable"), (137, "resource_limit"), (1, "execution")])
-def test_docker_exit_is_classified_with_no_real_process(monkeypatch, returncode, kind):
+@pytest.mark.parametrize("returncode, kind", [
+    (125, "env_failure"),
+    (137, "oom"),
+    (143, "timeout"),
+])
+def test_docker_resource_exit_is_classified_with_no_real_process(monkeypatch, returncode, kind):
     monkeypatch.setattr(subprocess, "run", lambda *args, **kw: subprocess.CompletedProcess(args[0], returncode, "", "failed"))
     with pytest.raises(EpisodeExecutionError) as caught:
         SubprocessDockerRunner("fake/workspace").run_shell("unused")
     assert caught.value.failure_kind == kind
+
+
+@pytest.mark.parametrize("returncode", [1, 2, 126, 127])
+def test_docker_generic_nonzero_is_returned_for_contextual_classification(monkeypatch, returncode):
+    # A generic inner-command nonzero (compile error, target exit, missing
+    # binary) is RETURNED, not raised, so the caller that knows the context
+    # (build.sh vs a fuzz round) labels it build_failed / target_missing.
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kw: subprocess.CompletedProcess(args[0], returncode, "out", "err"))
+    res = SubprocessDockerRunner("fake/workspace").run_shell("unused")
+    assert res.returncode == returncode
 
 
 def test_docker_timeout_removes_only_its_named_container(monkeypatch):
@@ -285,3 +304,120 @@ def test_invalid_budget_fails_before_execution(budgets):
     with pytest.raises(ValueError, match="positive integer"):
         EpisodeRunner(runner, "libx_fuzzer").run_episodes(budgets)
     assert runner.commands == []
+
+
+# --- WP4 combination tests: verdict taxonomy, budget upper bound, coverage ---
+
+
+class _BuildFailRunner(FakeRunner):
+    """build.sh exits nonzero (compile/link error) and no binary is produced."""
+
+    def run_shell(self, inner_cmd, timeout_s=3600):
+        self.commands.append(inner_cmd)
+        if inner_cmd == "sh /workspace/harness/build.sh":
+            return ExecResult(1, "", "fatal error: lexbor/core/conv.h: No such file or directory")
+        return ExecResult(0, "", "")
+
+
+class _MissingBinaryRunner(FakeRunner):
+    """build.sh succeeds but the fuzz binary is never produced."""
+
+    def run_shell(self, inner_cmd, timeout_s=3600):
+        self.commands.append(inner_cmd)
+        if inner_cmd.startswith("test -x "):
+            return ExecResult(1, "", "")
+        return ExecResult(0, "", "")
+
+
+def test_build_failure_aborts_before_any_fuzz_round():
+    runner = _BuildFailRunner({}, [])
+    with pytest.raises(EpisodeExecutionError) as caught:
+        EpisodeRunner(runner, "libx_fuzzer").run_episodes([60, 60])
+    assert caught.value.failure_kind == "build_failed"
+    # build.sh ran; NO fuzz round command was ever issued.
+    assert runner.commands == ["sh /workspace/harness/build.sh"]
+
+
+def test_missing_binary_is_target_missing_and_no_normal_round():
+    runner = _MissingBinaryRunner({0: SAMPLE_ROUND_LOG}, [])
+    with pytest.raises(EpisodeExecutionError) as caught:
+        EpisodeRunner(runner, "libx_fuzzer").run_episodes([60, 60])
+    assert caught.value.failure_kind == "target_missing"
+    # build.sh + the existence check ran; no fuzz round.
+    assert runner.commands[0] == "sh /workspace/harness/build.sh"
+    assert not any("round_0" in c for c in runner.commands)
+
+
+def test_clean_round_verdict_is_clean_and_crash_round_is_target_crash():
+    runner = FakeRunner({0: SAMPLE_ROUND_LOG, 1: CRASH_LOG}, [])
+    rep = EpisodeRunner(runner, "libx_fuzzer").run_episodes([10, 10])
+    assert rep.rounds[0].verdict == "clean"
+    assert rep.rounds[1].verdict == "target_crash"
+    # only a real sanitizer fault counts as a target fault; resource/build/env
+    # terminations raise and never land here.
+    assert rep.rounds[1].verdict in RunVerdict.TARGET_FAULTS
+
+
+def test_oom_does_not_produce_a_round_result_or_a_crash():
+    # marker 137 (OOM-kill) raises before any RoundResult/record is built.
+    class OomRunner(FakeRunner):
+        def run_shell(self, inner_cmd, timeout_s=3600):
+            self.commands.append(inner_cmd)
+            if "round_0" in inner_cmd:
+                return ExecResult(0, "round_0_exit=137\n", "")
+            return ExecResult(0, "", "")
+
+    runner = OomRunner({0: SAMPLE_ROUND_LOG}, [])
+    with pytest.raises(EpisodeExecutionError) as caught:
+        EpisodeRunner(runner, "libx_fuzzer").run_episodes([10, 10])
+    assert caught.value.failure_kind == "oom"
+    # no crash artifact, no candidate: resource termination is not a finding.
+    assert not hasattr(caught.value, "crashes")
+
+
+def test_total_budget_upper_bound_stops_loop_inside_run():
+    runner = FakeRunner({idx: SAMPLE_ROUND_LOG for idx in range(6)}, [])
+    budgets = [10, 10, 10, 10]
+    rep = EpisodeRunner(runner, "libx_fuzzer").run_episodes(budgets, total_budget_s=25)
+    # round0(10)+round1(10)=20 <=25; round2(10) would make 30 > 25 -> stop.
+    assert [r.secs for r in rep.rounds] == [10, 10]
+    assert rep.spent_seconds == 20
+    assert rep.remaining_seconds == 5
+
+
+def test_cov_unavailable_is_recorded_not_fabricated():
+    runner = FakeRunner({0: SAMPLE_ROUND_LOG}, [])
+    rep = EpisodeRunner(
+        runner, "libx_fuzzer",
+        cov_sets_provider=lambda: '{"status":"unavailable"}',
+    ).run_episodes([10])
+    assert rep.coverage_status == "unavailable"
+    assert rep.functions_pct == 0.0 and rep.regions_pct == 0.0 and rep.lines_pct == 0.0
+    assert rep.blocker_class == "no-reachable-set"
+
+
+def test_cov_report_splits_ft_from_function_region_line_and_zero_count():
+    # llvm-cov blob: one function hit, one function with count 0, and separate
+    # region/line percentages. count=0 must NOT be observed.
+    blob = (
+        '{"status":"ok","reachable":["hit","zero"],"observed":["hit"],'
+        '"metrics":{"functions":{"percent":50.0},"regions":{"percent":40.0},'
+        '"lines":{"percent":45.0}}}'
+    )
+    from vulnagent.automation.episode_runner import parse_cov_report
+    report = parse_cov_report(blob)
+    assert report.status == "ok"
+    assert report.observed == {"hit"}  # count=0 excluded
+    assert report.functions_pct == 50.0
+    assert report.regions_pct == 40.0
+    assert report.lines_pct == 45.0
+    # ft (libFuzzer edges) lives separately on RoundResult, never conflated here.
+
+
+def test_cov_binary_identity_is_fixed_not_globbed():
+    from vulnagent.automation.episode_runner import build_cov_sets_cmd
+    cmd = build_cov_sets_cmd("lexbor_fuzzer_cov")
+    assert "/workspace/build/lexbor_fuzzer_cov" in cmd
+    assert "ls /workspace/build/*_cov" not in cmd  # no wildcard selection
+    # missing cov binary/profile writes an explicit unavailable marker
+    assert '"status":"unavailable"' in cmd

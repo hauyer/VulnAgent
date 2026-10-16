@@ -154,3 +154,82 @@ def test_select_entry_candidates_picks_parser_like_and_bounds_size():
     plain = tuple(EntryFunction(name=f"x_{i}", header="h", signature=f"int x_{i}();", return_type="int")
                   for i in range(30))
     assert len(select_entry_candidates(plain)) <= 3
+
+
+def test_c_target_prompt_never_asks_for_extern_c():
+    """e2e bug (a): for a plain-C target the few-shot example AND the hard
+    requirement must not request ``extern "C"`` -- validate_harness rejects it
+    for .c harnesses, which previously made every LLM harness fail self-check
+    and fall back to the template."""
+    from vulnagent.automation.harness_gen import _ollama_harness
+
+    captured: dict[str, str] = {}
+
+    class CaptureClient(OllamaClient):
+        def is_available(self):
+            return True, "qwen2.5-coder:7b"
+
+        def generate(self, prompt, model):
+            captured["prompt"] = prompt
+            return (
+                "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {"
+                " x_parse(d, s); return 0; }\n"
+            )
+
+    spec = _spec()  # language == "c"
+    _ollama_harness(CaptureClient(), spec, "qwen2.5-coder:7b")
+    # The model must not be told to EMIT extern "C" in the example or the
+    # function signature requirement. (Mentioning it only to forbid it is fine.)
+    assert 'extern "C" int LLVMFuzzerTestOneInput' not in captured["prompt"]
+    assert "WITHOUT any" in captured["prompt"]
+
+
+def test_cxx_target_prompt_keeps_extern_c():
+    from vulnagent.automation.harness_gen import _ollama_harness
+
+    captured: dict[str, str] = {}
+
+    class CaptureClient(OllamaClient):
+        def is_available(self):
+            return True, "qwen2.5-coder:7b"
+
+        def generate(self, prompt, model):
+            captured["prompt"] = prompt
+            return (
+                'extern "C" int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {'
+                " x_parse(d, s); return 0; }\n"
+            )
+
+    spec = _spec()
+    cpp_entries = spec.entry_functions
+    spec = TargetSpec(
+        name=spec.name, source_url=spec.source_url, workspace=spec.workspace,
+        language="c++", build_system=spec.build_system,
+        header_files=spec.header_files, entry_functions=cpp_entries,
+        source_snapshot_id=spec.source_snapshot_id, include_roots=spec.include_roots,
+    )
+    _ollama_harness(CaptureClient(), spec, "qwen2.5-coder:7b")
+    assert 'extern "C"' in captured["prompt"]
+
+
+def test_template_includes_only_entry_headers_by_include_root():
+    """e2e bug (b): the template must include the public entry headers by path
+    relative to the detected include root, and must not pull in an incidental
+    benchmark/test header just because it sits at a shallow depth."""
+    from vulnagent.automation.harness_gen import _template_harness
+    entries = (
+        EntryFunction(name="lxb_html_parse", header="source/lexbor/html/html.h",
+                      signature="void lxb_html_parse()", return_type="void"),
+    )
+    spec = TargetSpec(
+        name="lexbor", source_url="x", workspace=Path("/tmp/ws"),
+        language="c", build_system="cmake",
+        header_files=("source/lexbor/html/html.h", "benchmarks/benchmark.h"),
+        entry_functions=entries, source_snapshot_id="snap",
+        include_roots=("source",),
+    )
+    harness = _template_harness(spec)
+    # public header included relative to the source root, NOT basename-only
+    assert '#include "lexbor/html/html.h"' in harness
+    # the incidental benchmark header must NOT be pulled into the harness
+    assert "benchmark.h" not in harness

@@ -80,3 +80,30 @@ def test_ingest_tarball_extracts(tmp_path: Path):
     result = TargetIngestor(out).ingest(str(tgz))
     assert result.spec.build_system == "cmake"
     assert len(result.registry) >= 1
+
+
+def test_include_root_picks_dominant_header_tree_not_incidental_dirs(tmp_path: Path):
+    """e2e bug (b): lexbor-style layout has 250 public headers under
+    source/lexbor/** but a handful under benchmarks/ and test/. The include
+    root must be the public tree (``source``), not the shallow test/bench dirs."""
+    proj = tmp_path / "lexbor"
+    (proj / "source" / "lexbor" / "core").mkdir(parents=True)
+    (proj / "source" / "lexbor" / "html").mkdir(parents=True)
+    for i in range(20):
+        (proj / "source" / "lexbor" / "core" / f"core{i}.h").write_text(
+            f"void core{i}(void);\n", encoding="utf-8")
+    for i in range(10):
+        (proj / "source" / "lexbor" / "html" / f"html{i}.h").write_text(
+            f"void html{i}(void);\n", encoding="utf-8")
+    # incidental shallow dirs with a few headers (the old heuristic picked these)
+    (proj / "benchmarks").mkdir()
+    (proj / "benchmarks" / "benchmark.h").write_text("void bench(void);\n", encoding="utf-8")
+    (proj / "test" / "unit").mkdir(parents=True)
+    (proj / "test" / "unit" / "t.h").write_text("void t(void);\n", encoding="utf-8")
+    (proj / "CMakeLists.txt").write_text("project(lexbor C)\n", encoding="utf-8")
+    out = tmp_path / "out"
+    spec = TargetIngestor(out).ingest(str(proj)).spec
+    assert "source" in spec.include_roots
+    assert "benchmarks" not in spec.include_roots
+    assert "test" not in spec.include_roots
+    assert "." in spec.include_roots
