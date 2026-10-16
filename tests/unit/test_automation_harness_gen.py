@@ -24,9 +24,10 @@ class FakeOllamaUp(OllamaClient):
         return ["qwen2.5-coder:7b"]
 
     def generate(self, prompt, model):
+        # plain-C target: no extern "C" (self-check rejects it for .c harnesses)
         return (
             "#include <stdint.h>\n#include <stddef.h>\n"
-            "extern \"C\" int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {"
+            "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {"
             " x_open(d, s); x_encode(d, s); return 0; }\n"
         )
 
@@ -46,6 +47,7 @@ def _spec(entries=None) -> TargetSpec:
         header_files=("include/libx.h",),
         entry_functions=entries,
         source_snapshot_id="snap-test",
+        include_roots=("include",),
     )
 
 
@@ -58,12 +60,33 @@ def test_entry_kind_classification():
 
 
 def test_validate_harness_self_check():
-    ok, _ = validate_harness("extern \"C\" int LLVMFuzzerTestOneInput() {}")
+    ok, _ = validate_harness("int LLVMFuzzerTestOneInput() {}")
     assert ok
     ok, why = validate_harness("int main() {}")
     assert not ok and "LLVMFuzzerTestOneInput" in why
-    ok, why = validate_harness("extern \"C\" int LLVMFuzzerTestOneInput() {{{")
+    ok, why = validate_harness("int LLVMFuzzerTestOneInput() {{{")
     assert not ok and "braces" in why
+
+
+def test_validate_harness_rejects_c_mode_extern_c_and_hallucinated_include():
+    spec = _spec()
+    bad = (
+        'extern "C" int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {'
+        ' x_parse(d, s); }\n'
+    )
+    ok, why = validate_harness(bad, spec)
+    assert not ok and 'extern "C"' in why
+    # harness that never passes data to a parse entry is rejected
+    ok, why = validate_harness(
+        "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { return 0; }", spec,
+    )
+    assert not ok and "parse" in why
+    # hallucinated header not seen by ingest is rejected
+    ok, why = validate_harness(
+        '#include "phantom.h"\nint LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {'
+        ' x_parse(d, s); }', spec,
+    )
+    assert not ok and "phantom" in why
 
 
 def test_template_degradation_when_ollama_down():
@@ -79,6 +102,8 @@ def test_template_degradation_when_ollama_down():
     assert "lib*.a" in art.build_sh
     assert "-fsanitize=address,undefined,fuzzer" in art.build_sh
     assert art.build_sh.count("BUILD_OK") >= 1
+    # build.sh carries the detected public include roots as -I flags
+    assert '-I"/workspace/src/include"' in art.build_sh
     # coverage build uses profile instrumentation
     assert "fprofile-instr-generate" in art.build_cov_sh
     # fixed build replays same input on both binaries

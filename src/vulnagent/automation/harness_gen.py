@@ -27,6 +27,7 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from vulnagent.automation.target_ingest import EntryFunction, TargetSpec
 
@@ -171,14 +172,33 @@ def _entry_call(ef: EntryFunction) -> str:
             f"(declared in {ef.header}) */")
 
 
-def validate_harness(text: str) -> tuple[bool, str]:
-    """Self-check: a usable harness MUST define LLVMFuzzerTestOneInput and be
-    brace-balanced. Anything else degrades to the template rather than shipping
-    a broken harness into the container."""
+def validate_harness(text: str, spec: TargetSpec | None = None) -> tuple[bool, str]:
+    """Self-check: a usable harness MUST
+      * define LLVMFuzzerTestOneInput with balanced braces;
+      * NOT use ``extern "C"`` when the target is plain C (the .c harness is
+        compiled in C mode, where extern "C" is a syntax error);
+      * actually pass the fuzz bytes to a parse/decode/load-style entry (not
+        just memcpy into scratch and return);
+      * only #include headers that ingest verified to exist on disk.
+    Anything else degrades to the template rather than shipping a broken harness.
+    """
     if "LLVMFuzzerTestOneInput" not in text:
         return False, "missing LLVMFuzzerTestOneInput definition"
     if text.count("{") != text.count("}"):
         return False, f"unbalanced braces: {{={text.count('{')} }}={text.count('}')}"
+    if spec is not None:
+        if spec.language == "c" and 'extern "C"' in text:
+            return False, "extern \"C\" is invalid in a C-mode .c harness"
+        # data must reach a parse/decode/load-style entry call.
+        body = text
+        calls = re.findall(r"([A-Za_]\w*)\s*\(", body)
+        if not any(any(h in c.lower() for h in PARSER_NAME_HINTS) for c in calls):
+            return False, "no data-passing call to a parse/decode/load entry"
+        # #include "..." must reference a header ingest verified on disk.
+        known = {Path(h).name for h in spec.header_files}
+        for inc in re.findall(r'#include\s+"([^"]+)"', text):
+            if Path(inc).name not in known:
+                return False, f"unverified hallucinated #include: {inc}"
     return True, ""
 
 
@@ -233,7 +253,7 @@ def build_dictionary(spec: TargetSpec) -> str:
 
 
 def _template_harness(spec: TargetSpec) -> str:
-    inc_lines = "\n".join(f'#include "{h}"' for h in spec.header_files[:8])
+    inc_lines = "\n".join(f'#include "{Path(h).name}"' for h in spec.header_files[:8])
     groups: dict[str, list[str]] = {"decoder": [], "encoder": [], "emitter": [], "generic": []}
     for ef in select_entry_candidates(spec.entry_functions):
         groups[classify_entry_kind(ef.name)].append(_entry_call(ef))
@@ -246,6 +266,9 @@ def _template_harness(spec: TargetSpec) -> str:
     if not sections:
         sections.append("    /* no public entry API discovered; wire the parser entry manually */")
     calls_text = "\n".join(sections)
+    # Plain-C targets compile the .c harness in C mode: extern "C" is a syntax
+    # error there; only C++ targets keep it.
+    linkage = 'extern "C" ' if spec.language == "c++" else ""
     return f'''/* Auto-generated libFuzzer harness for {spec.name}.
  * generator: template (ollama unavailable or rejected). Entry calls are
  * arity-guessed from public headers; verify against the header before fuzzing.
@@ -257,7 +280,7 @@ def _template_harness(spec: TargetSpec) -> str:
 
 static uint8_t g_scratch[65536];
 
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {{
+{linkage}int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {{
     if (size < 8) return 0;
     size_t n = size < sizeof(g_scratch) ? size : sizeof(g_scratch);
     memcpy(g_scratch, data, n);
@@ -294,7 +317,7 @@ def _ollama_harness(client: OllamaClient, spec: TargetSpec, model: str) -> str:
         if inner.split("\n", 1)[0].strip() in ("c", "cc", "cpp", "c++"):
             inner = inner.split("\n", 1)[1]
         text = inner
-    ok, why = validate_harness(text)
+    ok, why = validate_harness(text, spec)
     if not ok:
         raise ValueError(f"ollama harness failed self-check: {why}")
     return text
@@ -304,6 +327,10 @@ def _build_sh(spec: TargetSpec) -> str:
     cl = "clang++" if spec.language == "c++" else "clang"
     name = spec.name
     bs = spec.build_system
+    include_flags = " ".join(
+        f'-I"/workspace/src/{r}"' if r != "." else '-I"/workspace/src"'
+        for r in spec.include_roots or (".",)
+    )
     if bs == "cmake":
         configure = (
             'echo "== cmake configure =="\n'
@@ -358,7 +385,7 @@ fi
 echo "static lib = $LIB ($(stat -c%s "$LIB") bytes)"
 
 echo "== compiling harness =="
-{cl} -c $HARNESS_FLAGS -I"$SRC" -I"$SRC/include" \\
+{cl} -c $HARNESS_FLAGS {include_flags} \\
   /workspace/harness/{name}_fuzzer.c -o "$OUT/{name}_fuzzer.o"
 
 echo "== linking fuzz binary =="

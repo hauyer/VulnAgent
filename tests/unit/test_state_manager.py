@@ -18,6 +18,7 @@ EXPECTED_TRANSITIONS = {
 
     TaskStatus.PLANNING: {
         TaskStatus.ANALYZING,
+        TaskStatus.DYNAMIC_TESTING,
         TaskStatus.REPORTING,
         TaskStatus.FAILED,
     },

@@ -103,6 +103,10 @@ class TargetSpec:
     header_files: tuple[str, ...]
     entry_functions: tuple[EntryFunction, ...]
     source_snapshot_id: str
+    #: workspace-relative directories that directly contain public headers,
+    #: e.g. ("source",) for lexbor or ("include",). build.sh consumes these
+    #: as -I roots so the harness compile does not miss the public header tree.
+    include_roots: tuple[str, ...] = field(default_factory=tuple)
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -273,6 +277,7 @@ class TargetIngestor:
             p.relative_to(src_root).as_posix()
             for p in self._candidate_headers(src_root)
         })
+        include_roots = self._detect_include_roots(src_root, headers)
         entries: list[EntryFunction] = []
         for rel in headers:
             for ef in parse_header_functions(src_root / rel):
@@ -301,6 +306,7 @@ class TargetIngestor:
             header_files=tuple(headers),
             entry_functions=tuple(entries),
             source_snapshot_id=snapshot_id,
+            include_roots=include_roots,
             warnings=tuple(warnings),
         )
         logger.info(
@@ -315,10 +321,23 @@ class TargetIngestor:
             yield from src_root.rglob(ext)
 
     @staticmethod
+    def _detect_include_roots(src_root: Path, headers: list[str]) -> tuple[str, ...]:
+        """Directories that contain headers at shallow depth (<=2), e.g.
+        ``source`` for lexbor, ``include`` for plain libraries. build.sh uses
+        these as -I roots; src_root itself is always included as a fallback."""
+        roots: set[str] = {"."}
+        for rel in headers:
+            parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            depth = parent.count("/") + 1 if parent else 0
+            if parent and depth <= 2:
+                roots.add(parent)
+        return tuple(sorted(roots))
+
+    @staticmethod
     def _extract(tarball: Path, dest: Path) -> None:
         logger.info("extracting %s -> %s", tarball, dest)
         with tarfile.open(tarball, "r:*") as tf:
-            tf.extractall(dest)
+            tf.extractall(dest, filter="data")
 
     @staticmethod
     def _register_entries(

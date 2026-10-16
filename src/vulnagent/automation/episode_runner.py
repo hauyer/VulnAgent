@@ -3,7 +3,7 @@
 Runs the episode sequence the hand-run longhaul loop used
 (``60/60/90/120s`` by default, round 0 crash-stop, later rounds
 ``-ignore_crashes=1`` so the coverage-plateau module sees a real ft series),
-then makes *real calls* into the existing decision modules:
+and makes calls into the existing decision modules after each round:
 
 * :mod:`vulnagent.research.coverage_plateau` -- per-round observations and the
   early-stop / next-budget decision;
@@ -22,8 +22,11 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import shlex
 import subprocess
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, Sequence
 
@@ -44,31 +47,32 @@ __all__ = [
     "EpisodeRunner",
     "parse_round_log",
     "parse_cov_sets_json",
+    "EpisodeExecutionError",
 ]
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROUNDS: tuple[int, ...] = (60, 60, 90, 120)
 
-#: Inner-shell step that turns the longest-round .profraw into a
+#: Inner-shell step that turns a measured .profraw into a
 #: build/cov_sets.json reachable/observed dump, using the llvm-18 tools that
 #: ship inside research-base:m1 (same pipeline as
 #: vulnagent.harness.clang_coverage, but executed in-container).
 COV_SETS_INNER_CMD = (
-    "if [ -f /workspace/build/cov_sets.json ]; then cat /workspace/build/cov_sets.json; "
-    "else PR=$(ls /workspace/build/*.profraw 2>/dev/null | head -1); "
+    "PR=$(ls /workspace/build/*.profraw 2>/dev/null | head -1); "
     "BIN=$(ls /workspace/build/*_cov 2>/dev/null | head -1); "
     "if [ -n \"$PR\" ] && [ -n \"$BIN\" ]; then "
     "llvm-profdata-18 merge \"$PR\" -o /workspace/build/cov.profdata && "
     "llvm-cov-18 export --format=json -instr-profile=/workspace/build/cov.profdata \"$BIN\" "
     "> /workspace/build/cov_raw.json 2>/dev/null && "
     "python3 -c 'import json; d=json.load(open(\"/workspace/build/cov_raw.json\")); "
-    "r=set(); o=set(); "
-    "[(r.add(f[\"name\"]), o.add(f[\"name\"])) for b in d.get(\"data\",[]) for f in b.get(\"functions\",[]) if f.get(\"name\") and f.get(\"count\",0)>0 or f.get(\"name\") and not f.get(\"count\",0)>0]; "
+    "fs=[f for b in d.get(\"data\",[]) for f in b.get(\"functions\",[]) if f.get(\"name\")]; "
+    "r={f[\"name\"] for f in fs}; "
+    "o={f[\"name\"] for f in fs if isinstance(f.get(\"count\",0),(int,float)) and f.get(\"count\",0)>0}; "
     "print(json.dumps({\"reachable\":sorted(r),\"observed\":sorted(o)}))' "
     "> /workspace/build/cov_sets.json 2>/dev/null; "
     "cat /workspace/build/cov_sets.json; "
-    "fi; fi"
+    "fi"
 )
 
 
@@ -83,9 +87,15 @@ def parse_cov_sets_json(text: str) -> tuple[set[str], set[str]]:
         data = json.loads(text)
     except (json.JSONDecodeError, TypeError):
         return set(), set()
-    reachable = set(data.get("reachable") or [])
-    observed = set(data.get("observed") or [])
-    return reachable, observed
+    if not isinstance(data, dict):
+        return set(), set()
+    reachable = data.get("reachable")
+    observed = data.get("observed")
+    if not isinstance(reachable, list) or not isinstance(observed, list):
+        return set(), set()
+    reachable_names = {name for name in reachable if isinstance(name, str) and name}
+    observed_names = {name for name in observed if isinstance(name, str) and name}
+    return reachable_names, observed_names & reachable_names
 
 _ENV_EXPORT = (
     "export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18; "
@@ -136,6 +146,14 @@ class EpisodeReport:
     blocker_class: str
     crashes: tuple[CrashRecord, ...]
     runner: str
+
+
+class EpisodeExecutionError(RuntimeError):
+    """A failed execution, distinguished from a target sanitizer finding."""
+
+    def __init__(self, failure_kind: str, message: str) -> None:
+        super().__init__(message)
+        self.failure_kind = failure_kind
 
 
 def parse_round_log(text: str) -> RoundResult:
@@ -194,6 +212,17 @@ class SubprocessDockerRunner:
     host_workspace: Path
     image: str = "research-base:m1"
     docker_bin: str = "docker"
+    cpus: float = 2.0
+    memory: str = "2g"
+    pids_limit: int = 256
+
+    def __post_init__(self) -> None:
+        if not 0 < self.cpus < float("inf"):
+            raise ValueError("cpus must be finite and positive")
+        if not re.fullmatch(r"[1-9][0-9]*[bkmg]?", self.memory, flags=re.IGNORECASE):
+            raise ValueError("memory must be a positive Docker memory limit")
+        if self.pids_limit <= 0:
+            raise ValueError("pids_limit must be positive")
 
     @staticmethod
     def _container_path(p: Path | str) -> str:
@@ -205,6 +234,8 @@ class SubprocessDockerRunner:
     def _base(self) -> list[str]:
         return [
             self.docker_bin, "run", "--rm", "--network", "none",
+            "--cpus", str(self.cpus), "--memory", self.memory,
+            "--memory-swap", self.memory, "--pids-limit", str(self.pids_limit),
             "--entrypoint", "sh",
             "-v", f"{self._container_path(self.host_workspace)}:/workspace",
             "-w", "/workspace",
@@ -212,15 +243,33 @@ class SubprocessDockerRunner:
         ]
 
     def run_shell(self, inner_cmd: str, timeout_s: int = 3600) -> ExecResult:
-        argv = self._base() + ["-c", inner_cmd]
+        container_name = f"vulnagent-episode-{uuid.uuid4().hex}"
+        base = self._base()
+        argv = base[:-1] + ["--name", container_name, base[-1], "-c", inner_cmd]
         logger.info("docker: %s", inner_cmd)
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)
-        # Infrastructure failure (bad mount, missing image, daemon down) must
-        # not pass silently. Inner episode/replay commands self-terminate 0 by
-        # construction (they end with `echo`, `tail` or `|| true`), so a
-        # non-zero docker exit here always means the container itself failed.
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            # Killing the Docker client alone can leave the workload running.
+            # This name belongs only to the container created for this call.
+            try:
+                subprocess.run(
+                    [self.docker_bin, "rm", "--force", container_name],
+                    capture_output=True, text=True, timeout=10,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                logger.exception("Unable to remove timed-out container %s", container_name)
+            raise EpisodeExecutionError("timeout", f"container execution exceeded {timeout_s}s") from exc
+        except OSError as exc:
+            raise EpisodeExecutionError("infrastructure", f"Docker unavailable: {exc}") from exc
         if proc.returncode != 0:
-            raise RuntimeError(
+            kind = "resource_limit" if proc.returncode in {137, 143} else "execution"
+            if proc.returncode == 125:
+                kind = "infrastructure"
+            elif proc.returncode in {126, 127}:
+                kind = "missing_executable"
+            raise EpisodeExecutionError(
+                kind,
                 f"docker run exited {proc.returncode}: {proc.stderr[-500:] or proc.stdout[-500:]}"
             )
         return ExecResult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
@@ -249,6 +298,8 @@ class EpisodeRunner:
         cov_sets_provider: "object | None" = None,
     ) -> None:
         self.runner = runner
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", binary_name):
+            raise ValueError("binary_name must be a simple executable filename")
         self.binary_name = binary_name
         self.reachable = reachable or set()
         self.observed = observed or set()
@@ -259,34 +310,83 @@ class EpisodeRunner:
 
     def _round_cmd(self, index: int, secs: int, ignore: bool) -> str:
         extra = " -ignore_crashes=1" if ignore else ""
+        binary = shlex.quote(f"/workspace/build/{self.binary_name}")
+        # End with the FUZZ COMMAND's own exit code: not-found (127) and any
+        # unexpected nonzero status must propagate as a docker failure, NOT be
+        # swallowed by a trailing `; echo`. Only the two expected fuzz exits
+        # (ASan crash=1, libFuzzer timeout=77 on a crash-stop round) collapse
+        # to 0; the numeric status is still recorded in the marker for
+        # _validate_round.
         return (
             f"{_ENV_EXPORT}"
             f"mkdir -p /workspace/rounds /workspace/crashes /workspace/corpus; "
-            f"/workspace/build/{self.binary_name} /workspace/corpus/ "
+            f"test -x {binary} || {{ echo episode_error=missing_binary >&2; exit 127; }}; "
+            f"{binary} /workspace/corpus/ "
             f"-max_total_time={secs} -print_final_stats=1 -jobs=1 -workers=1{extra} "
             f"-artifact_prefix=/workspace/crashes/ "
             f"> /workspace/rounds/round_{index}.log 2>&1; "
-            f"echo round_{index}_exit=$?"
+            f"rc=$?; echo round_{index}_exit=$rc; "
+            f"if [ $rc -eq 1 ] || [ $rc -eq 77 ]; then exit 0; fi; exit $rc"
         )
 
+    def run_build(self) -> None:
+        """Build the fuzz binary inside the container before any episode.
+
+        Runs ``sh /workspace/harness/build.sh``; a non-zero docker exit (build
+        failure, missing static archive, link error) raises out of run_shell,
+        so the pipeline never starts fuzzing a binary that was never built.
+        """
+        logger.info("running container build.sh for %s", self.binary_name)
+        self.runner.run_shell("sh /workspace/harness/build.sh", timeout_s=1800)
+
     def run_episodes(self, budgets: Sequence[int] = DEFAULT_ROUNDS) -> EpisodeReport:
+        if not budgets or any(isinstance(secs, bool) or not isinstance(secs, int) or secs <= 0 for secs in budgets):
+            raise ValueError("episode budgets must be positive integer seconds")
+        self.run_build()
         rounds: list[RoundResult] = []
+        observations: list[RoundObservation] = []
+        plateau = None
+        crashes: list[CrashRecord] = []
+        # Artifacts already present before this run cannot be attributed to it.
+        known_crashes = set(self.runner.list_crash_files())
         for idx, secs in enumerate(budgets):
             ignore = idx > 0  # round 0 crash-stop, later rounds keep accumulating ft
-            self.runner.run_shell(self._round_cmd(idx, secs, ignore))
+            outcome = self.runner.run_shell(self._round_cmd(idx, secs, ignore), timeout_s=secs + 30)
             log_text = self.runner.read_file(f"/workspace/rounds/round_{idx}.log")
             parsed = parse_round_log(log_text)
+            self._validate_round(idx, outcome, log_text, parsed)
             rounds.append(RoundResult(
                 round_index=idx, secs=int(secs), cov=parsed.cov, ft=parsed.ft,
                 executed=parsed.executed, new_units=parsed.new_units,
                 crashed=parsed.crashed, ignore_crashes=ignore,
             ))
-
-        observations = [
-            RoundObservation(round_index=r.round_index, coverage_value=float(r.ft or 0), wall_seconds=float(r.secs))
-            for r in rounds
-        ]
-        plateau = should_stop_on_plateau(observations) if len(observations) >= 2 else None
+            new_crashes = set(self.runner.list_crash_files()) - known_crashes
+            known_crashes.update(new_crashes)
+            # A single new input plus one sanitizer failure in this round can
+            # be linked to this log. Several inputs or failure traces have no
+            # per-input log: retain them without inventing a common root cause.
+            traces = len(re.findall(r"ERROR:\s*(?:AddressSanitizer|UndefinedBehaviorSanitizer)", log_text))
+            attributed = len(new_crashes) == 1 and traces == 1 and parsed.crashed
+            key = crash_signature.crash_root_cause_key(log_text) if attributed else "unattributed"
+            fault = key.split("|", 1)[0].strip() if attributed else "unknown"
+            crashes.extend(
+                CrashRecord(input_name=name, round_index=idx, fault_kind=fault, root_cause_key=key)
+                for name in sorted(new_crashes)
+            )
+            # Missing measurements never become synthetic zero coverage.
+            # Break adjacency across a round without a feature measurement.
+            if parsed.ft is None:
+                observations.clear()
+                plateau = None
+            else:
+                observations.append(RoundObservation(
+                    round_index=idx, coverage_value=float(parsed.ft), wall_seconds=float(secs),
+                ))
+                plateau = should_stop_on_plateau(observations)
+                if plateau.stop:
+                    # The original budget sequence is a hard allocation ceiling;
+                    # early stopping spends less and never extends later rounds.
+                    break
 
         # Real llvm-cov sets win over injected/empty ones: pull the in-container
         # reachable/observed dump and feed analyze_gap for real, not empty.
@@ -302,7 +402,6 @@ class EpisodeRunner:
             if gap else "no-reachable-set"
         )
 
-        crashes = self._collect_crashes(rounds)
         return EpisodeReport(
             rounds=tuple(rounds),
             plateau_stop=bool(plateau and plateau.stop),
@@ -314,16 +413,24 @@ class EpisodeRunner:
             runner=type(self.runner).__name__,
         )
 
-    def _collect_crashes(self, rounds: list[RoundResult]) -> list[CrashRecord]:
-        crashed_round = next((r for r in rounds if r.crashed), None)
-        names = self.runner.list_crash_files()
-        if not crashed_round or not names:
-            return []
-        log_text = self.runner.read_file(f"/workspace/rounds/round_{crashed_round.round_index}.log")
-        key = crash_signature.crash_root_cause_key(log_text)
-        fault = key.split("|", 1)[0].strip()
-        return [
-            CrashRecord(input_name=n, round_index=crashed_round.round_index,
-                        fault_kind=fault, root_cause_key=key)
-            for n in names
-        ]
+    @staticmethod
+    def _validate_round(index: int, outcome: ExecResult, log: str, parsed: RoundResult) -> None:
+        """Require an execution status and real run evidence before continuing."""
+        if outcome.returncode != 0:
+            kind = "resource_limit" if outcome.returncode in {137, 143} else "execution"
+            raise EpisodeExecutionError(kind, f"episode {index} shell exited {outcome.returncode}")
+        marker = re.search(rf"^round_{index}_exit=(\d+)\s*$", outcome.stdout, flags=re.MULTILINE)
+        if marker is None:
+            raise EpisodeExecutionError("status_missing", f"episode {index} has no target exit status")
+        code = int(marker.group(1))
+        if code in {126, 127} or re.search(r"(?:not found|No such file or directory|Permission denied)", log):
+            raise EpisodeExecutionError("missing_executable", f"episode {index} could not execute the target")
+        if code in {137, 143} or re.search(
+            r"out[- ]of[- ]memory|out of memory|oom.kill|resource temporarily unavailable|libFuzzer: timeout|==\d+==\s*Killed",
+            log, flags=re.IGNORECASE,
+        ):
+            raise EpisodeExecutionError("resource_limit", f"episode {index} exceeded a resource limit")
+        if code != 0 and not parsed.crashed:
+            raise EpisodeExecutionError("execution", f"episode {index} target exited {code} without a sanitizer finding")
+        if not parsed.crashed and parsed.ft is None and parsed.executed is None:
+            raise EpisodeExecutionError("observation_missing", f"episode {index} has no libFuzzer execution evidence")

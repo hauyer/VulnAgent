@@ -65,6 +65,9 @@ def test_ingest_directory_probes_and_registers(tmp_path: Path):
     # Every entry API is registered into the shared CallSite registry.
     assert len(result.registry) == len(spec.entry_functions)
     assert spec.source_snapshot_id.startswith("snap-")
+    # public include roots detected (lexbor-style /workspace/src/source would be
+    # "source"; here headers live under include/)
+    assert "include" in spec.include_roots
 
 
 def test_ingest_tarball_extracts(tmp_path: Path):
