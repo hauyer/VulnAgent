@@ -40,6 +40,29 @@
 
 后续候选（未落地）：GPTrace 三路 embedding+HDBSCAN 崩溃聚类（需 embedding 依赖）、patch-blocks-PoV 统一原语、R1-Fuzz distance reward 可观测性。
 
+## 第三阶段：真容器 longhaul 验证（2026-10-15/16）
+
+闭环首次在真实开源项目上跑通端到端（Docker `research-base:m1`、`--network none`、clang 18 + ASan/UBSan）。
+
+| 目标 | 结果 | 产物 |
+|---|---|---|
+| libmspack | 独立命中 heap-buffer-overflow READ（chmd_read_headers chunk_size 未校验），ReplayJob vuln-vs-fixed 对照成立，verdict CONFIRMED。后核验为已知 CVE-2019-1010305（2019 年 fuzz 发现），非 novel。 | artifacts/libmspack_longhaul_* |
+| faad2 v2 | SBR/PS/ER 感知 harness 跑 4 轮，cov=7476/ft=28508（+56%/+57%），SBR 家族已触达，0 崩溃。诚实负结果。 | artifacts/faad2_longhaul_* |
+| **uavs3d**（搁置~5年 AVS3 解码器，未进 OSS-Fuzz） | 独立命中 2 个 heap-buffer-overflow READ：`dec_bs_demulate`（bitstream.c:264）4 字节前瞻越读、`uavs3d.c:887` 短 NAL 越读。ReplayJob 同输入 vuln-vs-fixed 对照成立，verdict CONFIRMED。快速检索未命中公开 CVE。 | artifacts/uavs3d_longhaul_2026-10-15/ |
+| **VVdeC v3.1.0**（Fraunhofer H.266/VVC 解码器，最年轻，从未进 OSS-Fuzz） | 独立命中 2 个独立 heap-buffer-overflow READ：`xConvertPayloadToRBSP`（vvdecimpl.cpp:1428）剥 cabac_zero_word 无下界、`decode()`（:372）短 NAL 越读。ReplayJob 同输入 vuln-vs-fixed 对照成立，verdict CONFIRMED ×2。快速检索未命中公开 CVE。 | artifacts/vvdec_longhaul_2026-10-15/ |
+
+### 闭环能力验证结论
+
+- ✅ 端到端真容器跑通：裸字节 fuzz → crash_signature 归约 → ReplayJob 同输入重放 → vuln-vs-fixed 修复对照 → Verification 独占 CONFIRMED
+- ✅ 真实 llvm-cov 函数级覆盖测量（reachable_gap 不再 nm 近似）
+- ✅ coverage_plateau 自动调预算（ft 增长停滞时翻倍，progressing 时继续）
+- ⏳ uavs3d/VVdeC 的 bug 疑似 novel 但未做完整上游 issue 审计，不宣称 0day
+- ⏳ 最小 PoC 裁剪、upstream issue 草稿、深路径种子做厚——Docker Desktop 卡死后待恢复
+
+### 被环境阻塞
+
+Docker Desktop 在 VVdeC/llvm-cov/replay 阶段中途卡死，后续步骤待用户重启 Docker Desktop 后继续。
+
 ## 状态口径
 
 “已实现”对应代码，“已接入”对应正式调用路径，“已验证”对应同一版本与目标的运行记录，“课程通过”对应课程条件与判定证据。自建教学、描述已知复现、参考复现、人机协同和 Agent 自主产出按来源分别记录；不以文件标题或结果标签替代判断。
