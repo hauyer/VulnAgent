@@ -248,6 +248,21 @@ class TestIdentityBinding:
 
     def test_builder_context_happy_path_confirms(self, tmp_path: Path) -> None:
         job, _, _, _ = _build_job(tmp_path)
+        # R3 / P0-D: a genuine fix must ALSO keep normal functionality.  Inject a
+        # hash-bound legal regression sample (the fixed binary still parses it),
+        # so the fix-validity gate can credit the fix.
+        legal = tmp_path / "legal.bin"
+        legal.write_bytes(b"legal regression input")
+        job = build_replay_job(
+            discovery_run_id=job.discovery_run_id, task_id=job.task_id,
+            vulnerability_id=job.vulnerability_id, target_id=job.target_id,
+            vuln_sources=list(job.vuln_sources), fixed_sources=list(job.fixed_sources),
+            fixed_commit=job.fixed_commit, input_path=job.input_path,
+            expected_signature=job.expected_signature,
+            expected_location=job.expected_location, expected_access=job.expected_access,
+            discovery_log_path=job.discovery_log_path,
+            legal_inputs=[str(legal)],
+        )
         runs = _Runs({
             "vuln": RunOutcome(True, False, 1, ASAN_CRASH),
             "fixed": RunOutcome(True, False, 0, "clean"),

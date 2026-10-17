@@ -129,6 +129,10 @@ class TestFourTuple:
 
     def test_fault_reproduced_fix_passes_confirmed(self, tmp_path):
         cfg = _make_cfg(tmp_path)
+        # R3/P0-D: inject a legal regression sample so the fix-validity gate can
+        # credit normal-function retention; otherwise fixed-clean -> UNCERTAIN.
+        legal = tmp_path / "legal.bin"; legal.write_bytes(b"legal regression")
+        cfg = {**cfg, "legal_inputs": [str(legal)]}
         runs = _Runs({
             "vuln": RunOutcome(True, False, 1, ASAN_CRASH),
             "fixed": RunOutcome(True, False, 0, ASAN_CLEAN),

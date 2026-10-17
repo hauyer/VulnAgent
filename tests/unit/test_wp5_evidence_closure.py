@@ -121,7 +121,8 @@ def _discovery_evidence(tmp_path: Path, task_id: str) -> tuple[Evidence, Evidenc
 
 
 def _candidate(tmp_path: Path, task_id: str, input_ev: Evidence, crash_ev: Evidence,
-               *, with_fixed: bool = True) -> tuple[VulnerabilityCandidate, Path, Path, Path]:
+               *, with_fixed: bool = True,
+               legal_inputs: list | None = None) -> tuple[VulnerabilityCandidate, Path, Path, Path]:
     """Build a CANDIDATE referencing the already-sealed discovery Evidence and a
     hash-bound ReplayJob."""
     vuln_src = tmp_path / "vuln.c"
@@ -139,6 +140,7 @@ def _candidate(tmp_path: Path, task_id: str, input_ev: Evidence, crash_ev: Evide
         input_path=str(input_path), expected_signature="heap-buffer-overflow",
         expected_location="vuln.c:12", expected_access="write",
         discovery_log_path=str(tmp_path / "round-0.log"),
+        legal_inputs=[str(p) for p in legal_inputs] if legal_inputs else None,
     )
     cand = VulnerabilityCandidate(
         vulnerability_id="cand-1", task_id=task_id,
@@ -286,7 +288,9 @@ class TestFixSemantics:
             target_id="target-1", path=str(tmp_path), target_type=TargetType.SOURCE,
         ))
         input_ev, crash_ev, _, _ = _discovery_evidence(tmp_path, task.task_id)
-        cand, _, _, _ = _candidate(tmp_path, task.task_id, input_ev, crash_ev)
+        legal = tmp_path / "legal.bin"; legal.write_bytes(b"legal regression input")
+        cand, _, _, _ = _candidate(tmp_path, task.task_id, input_ev, crash_ev,
+                                   legal_inputs=[legal])
         verifier = ReplayBackedVerifier(
             base=EvidenceVerifier(),
             replay=ReplayVerifier(
@@ -410,7 +414,9 @@ class TestReplayEvidenceReflux:
             target_id="target-1", path=str(tmp_path), target_type=TargetType.SOURCE,
         ))
         input_ev, crash_ev, _, _ = _discovery_evidence(tmp_path, task.task_id)
-        cand, _, _, _ = _candidate(tmp_path, task.task_id, input_ev, crash_ev)
+        legal = tmp_path / "legal.bin"; legal.write_bytes(b"legal regression input")
+        cand, _, _, _ = _candidate(tmp_path, task.task_id, input_ev, crash_ev,
+                                   legal_inputs=[legal])
         verifier = VerificationAgent(ReplayBackedVerifier(
             base=EvidenceVerifier(),
             replay=ReplayVerifier(

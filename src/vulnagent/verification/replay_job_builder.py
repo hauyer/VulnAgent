@@ -118,8 +118,8 @@ def build_replay_job(
     # -- R3 / P0-D: bind every legal regression sample's identity.  A missing
     # sample file raises here (fail closed) instead of recording an empty digest
     # the independent rebuild could not reject.
-    legal_inputs_list = list(legal_inputs)
-    behavior_list = list(legal_inputs_expected_behavior)
+    legal_inputs_list = list(legal_inputs or ())
+    behavior_list = list(legal_inputs_expected_behavior or ())
     legal_identity: list[dict[str, str]] = []
     for idx, li_path in enumerate(legal_inputs_list):
         p = Path(li_path)
