@@ -64,6 +64,12 @@ class EpisodeObservation:
     #: whether an LLM / harness-improvement capability is even available.
     harness_improvement_available: bool = False
 
+    def coverage_delta_value(self) -> int | None:
+        """current_ft - prev_ft, or None when either side is unmeasured."""
+        if self.prev_ft is None or self.current_ft is None:
+            return None
+        return self.current_ft - self.prev_ft
+
 
 @dataclass(frozen=True, slots=True)
 class TurnDecision:

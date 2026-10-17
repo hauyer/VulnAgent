@@ -88,6 +88,9 @@ class RunBudget:
     #: yet. Reservations reduce ``available`` but do NOT add to wall_seconds;
     #: ``settle`` releases the reservation and books the actual spend.
     reserved: dict[str, float] = field(default_factory=dict)
+    #: R6: stages whose token count could NOT be obtained from the provider.
+    # A stage in here has an UNKNOWN token usage -- it is NEVER recorded as 0.
+    stage_tokens_unknown: set[str] = field(default_factory=set)
 
     def book_probe(self, *, probes: int = 1, wall_seconds: float = 0.0) -> None:
         self.probes += max(0, probes)
@@ -115,19 +118,34 @@ class RunBudget:
         *,
         wall_seconds: float = 0.0,
         calls: int = 0,
-        tokens: int = 0,
+        tokens: int | None = 0,
     ) -> None:
         """Book one stage's actual spend into the dimensional ledger.
 
         Also advances the shared ``wall_seconds`` so the whole-Task cap sees it.
         A retry / improvement / second block MUST book against the same Task
         total; it never resets the balance.
+
+        R6: ``tokens=None`` means the provider did not report a token count --
+        the stage is then recorded as UNKNOWN (``stage_tokens_unknown``), never
+        as 0 (which would falsely imply a free model call). The flat
+        ``llm_calls`` / ``executions`` counters are reconciled here so the
+        summary cannot disagree with the dimensional ledger.
         """
         w = max(0.0, wall_seconds)
         self.stage_wall[stage] = self.stage_wall.get(stage, 0.0) + w
         self.stage_calls[stage] = self.stage_calls.get(stage, 0) + max(0, calls)
-        self.stage_tokens[stage] = self.stage_tokens.get(stage, 0) + max(0, tokens)
+        if tokens is None:
+            self.stage_tokens_unknown.add(stage)
+        else:
+            self.stage_tokens[stage] = self.stage_tokens.get(stage, 0) + max(0, tokens)
         self.wall_seconds += w
+        # Reconcile the flat counters with stage semantics so summary numbers
+        # match the dimensional ledger.
+        if stage == "model":
+            self.llm_calls += max(1, calls) if calls else 1
+        elif stage in ("run", "run_improve", "probe", "verify", "minimize"):
+            self.executions += 1
 
     @property
     def _committed(self) -> float:
@@ -211,6 +229,7 @@ class RunBudget:
             "stage_wall": {k: round(v, 6) for k, v in self.stage_wall.items()},
             "stage_calls": dict(self.stage_calls),
             "stage_tokens": dict(self.stage_tokens),
+            "stage_tokens_unknown": sorted(self.stage_tokens_unknown),
         }
 
 
@@ -241,6 +260,10 @@ class CampaignSummary:
     skipped_by_negative_memory: int
     rejected_inputs: int
     duplicates_rejected: int
+    #: R4: number of research turns (decision->action units) actually executed
+    #: inside the campaign. Distinct from ``episode_count`` (offline mutate
+    #: passes) and from libFuzzer internal rounds.
+    research_turns: int = 0
     backfilled: bool = False
 
     def to_dict(self) -> dict:
@@ -258,6 +281,7 @@ class CampaignSummary:
             "skipped_by_negative_memory": self.skipped_by_negative_memory,
             "rejected_inputs": self.rejected_inputs,
             "duplicates_rejected": self.duplicates_rejected,
+            "research_turns": self.research_turns,
             "backfilled": self.backfilled,
         }
 
@@ -295,6 +319,17 @@ class CampaignSession:
         self.budget = budget or RunBudget()
         self.negative_memory = negative_memory or NegativeMemory()
         self._reports: list[OfflinePassReport] = []
+        #: R4: count of research turns (decision->action units) executed.
+        self.research_turns: int = 0
+
+    def note_research_turn(self, n: int = 1) -> None:
+        """Record that a research turn (decision -> real action) executed.
+
+        This is distinct from an offline mutate episode and from a libFuzzer
+        internal round; the summary reports it separately so the "after-the-fact
+        single decision" can never be mistaken for a real multi-turn loop.
+        """
+        self.research_turns += max(0, n)
 
     # -- baseline corpus ----------------------------------------------------
 
@@ -443,5 +478,6 @@ class CampaignSession:
             skipped_by_negative_memory=budget.skipped_by_negative_memory,
             rejected_inputs=rejected,
             duplicates_rejected=duplicates,
+            research_turns=self.research_turns,
             backfilled=backfilled,
         )

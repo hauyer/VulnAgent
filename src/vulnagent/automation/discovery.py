@@ -67,6 +67,9 @@ from vulnagent.research.run_campaign import CampaignSession, RunBudget
 from vulnagent.research.program_facts import build_sync_program_index
 from vulnagent.research.coverage_layers import recompute_layers
 from vulnagent.research.turn_policy import EpisodeObservation, decide_next_turn
+from vulnagent.research.turn_loop import TurnActionOutcome, run_research_turns
+from vulnagent.research.decision_trace import DecisionTrace
+from vulnagent.research.hypothesis import Hypothesis
 from vulnagent.research.seed_synthesis import (
     detect_format,
     format_max_len,
@@ -804,13 +807,20 @@ class AutomationDiscoveryEngine:
             # E: a no-gain outcome is remembered against this target identity so a
             # later round / rerun does not repeat the dead-end. Budget / env
             # failures are inconclusive, NOT refuted hypotheses.
+            # R6: use the REAL CampaignSession.remember_failure contract
+            # (sink, cwe, reason, *, target/source_hash/harness_hash/config).
+            # The old call used non-existent kind=/detail= kwargs and raised
+            # TypeError, which was swallowed to a warning -- so the negative
+            # memory was never actually written and no later turn read it.
             negative_memory_notes: list[str] = []
             if not getattr(seed_gate, "accepted", True):
                 try:
                     session.remember_failure(
-                        kind="seed_no_coverage_gain", cwe="",
-                        detail=f"seed gate {seed_gate.reason}: {seed_gate.detail}",
+                        "seed_corpus", "",
+                        f"seed gate {seed_gate.reason}: {seed_gate.detail}",
                         target=spec.name,
+                        source_hash=str(spec.source_snapshot_id or ""),
+                        harness_hash=harness_versions[active_version]["harness_sha256"],
                     )
                     negative_memory_notes.append("seed_no_coverage_gain")
                 except Exception as exc:
@@ -832,133 +842,9 @@ class AutomationDiscoveryEngine:
                         "reason": strat_decision.reason,
                     }
 
-            # --- Closed loop (2b): low coverage -> ask LLM to improve the harness ---
-            # R2/P0-B: ep1's rounds/crashes/build are SEALED before any candidate
-            # build/run; a rejected/errored/cancelled candidate restores the active
-            # view to ep1 from that seal (never deleting it, never mixing the new
-            # binary with old logs); promotion flips only the active version pointer.
-            imp_accepted = False
-            ep2 = None
-            if (client.is_available()[0] and episode.coverage_status == "ok"
-                    and episode.gap_ratio < 0.3 and episode.rounds
-                    and (strat_decision is None or strat_decision.should_switch_mutator)):
-                reachable_set, observed_set = parse_cov_sets_json(provider())
-                uncovered = reachable_set - observed_set
-                if uncovered:
-                    top_uncovered = sorted(uncovered)[:40]
-                    prompt = (
-                        "The current libFuzzer harness reaches only part of the "
-                        "statically reachable surface. The following public "
-                        "functions are reachable but not triggered: "
-                        f"{', '.join(top_uncovered)}. Adjust "
-                        "LLVMFuzzerTestOneInput so the input bytes branch into "
-                        "these entry points. Output the COMPLETE C harness, no "
-                        "prose, no markdown fences."
-                    )
-                    new_text = extract_harness_candidate(client.generate(prompt, ""))
-                    ok, why = validate_harness(new_text, spec)
-                    if not ok:
-                        stages["harness_coverage_improvement"] = {
-                            "rounds_attempted": 1, "before_ft": None,
-                            "after_ft": None, "accepted": False,
-                            "reason": "llm_harness_rejected", "detail": why,
-                        }
-                    else:
-                        before_ft = max((r.ft or 0) for r in episode.rounds)
-                        imp_version = active_version + 1
-                        improved_files = dict(files)
-                        improved_files[f"{spec.name}_fuzzer.c"] = new_text
-                        imp_dir, imp_hashes = _write_harness_snapshot(
-                            workspace, imp_version, improved_files)
-                        imp_record = {
-                            "dir": str(imp_dir),
-                            "harness_sha256": imp_hashes.get(f"{spec.name}_fuzzer.c", ""),
-                        }
-                        improvements_dir = workspace / "improvements" / f"imp-{run_id}-v{imp_version}"
-                        improvements_dir.mkdir(parents=True, exist_ok=True)
-                        prev_active_dir = Path(harness_versions[active_version]["dir"])
-                        # R2: seal ep1 NOW, before the candidate is built/run.
-                        _seal_run_artifacts(workspace, ep1_version)
-                        imp_build_started = True
-                        reason = ""
-                        try:
-                            _materialize_container_harness(workspace, imp_dir)
-                            res2 = runner.run_shell("sh /workspace/harness/build.sh", timeout_s=1800)
-                            log2 = (res2.stdout or "") + "\n" + (res2.stderr or "")
-                            (workspace / f"build-v{imp_version}.log").write_text(
-                                log2, encoding="utf-8", errors="replace")
-                            gate2 = gate_harness_build(build_returncode=res2.returncode, build_log=log2)
-                            after_ft = None
-                            if not gate2.accepted:
-                                reason = "build_failed"
-                            else:
-                                # W5/P0-4: the follow-up episode block may ONLY
-                                # spend what the first block left over on the
-                                # SHARED Task budget.
-                                remain_s = task_budget.reserve(
-                                    "run_improve", float(request.time_budget_seconds))
-                                try:
-                                    if remain_s > 0:
-                                        ep2 = EpisodeRunner(
-                                            runner, binary_name,
-                                            cov_sets_provider=provider,
-                                            cov_binary_name=cov_binary_name,
-                                            already_built=True,
-                                            dict_path=dict_container_path, max_len=max_len,
-                                        ).run_episodes(budgets, total_budget_s=remain_s)
-                                except Exception as exc:  # run error = rejected
-                                    logger.warning("improved-harness episode run failed: %s", exc)
-                                    ep2 = None
-                                    reason = "run_error"
-                                finally:
-                                    task_budget.settle(
-                                        "run_improve",
-                                        wall_seconds=float(ep2.spent_seconds) if ep2 is not None else 0.0,
-                                    )
-                                if ep2 is not None and reason == "":
-                                    after_ft = max((r.ft or 0) for r in ep2.rounds)
-                                    reason = "no_gain" if after_ft <= before_ft else "accepted"
-                            imp_accepted = reason == "accepted"
-                            if imp_accepted:
-                                # Promotion: flip only the active version pointer.
-                                # ep1's sealed materials are kept as history.
-                                harness_versions[imp_version] = imp_record
-                                active_version = imp_version
-                                _write_harness_manifest(workspace, active_version, harness_versions)
-                                episode = ep2
-                            (improvements_dir / "decision.json").write_text(
-                                json.dumps({"accepted": imp_accepted, "before_ft": before_ft,
-                                            "after_ft": after_ft, "reason": reason,
-                                            "candidate_version": imp_version},
-                                           ensure_ascii=False, indent=2),
-                                encoding="utf-8", newline="\n")
-                            stages["harness_coverage_improvement"] = {
-                                "rounds_attempted": 1, "before_ft": before_ft,
-                                "after_ft": after_ft, "accepted": imp_accepted,
-                                "reason": reason, "candidate_version": imp_version,
-                            }
-                        except Exception as exc:  # cancelled / unexpected
-                            logger.warning("harness coverage improvement failed: %s", exc)
-                            reason = "cancelled"
-                            stages["harness_coverage_improvement"] = {
-                                "rounds_attempted": 1, "before_ft": before_ft,
-                                "after_ft": None, "accepted": False,
-                                "reason": "cancelled", "error": str(exc),
-                                "candidate_version": imp_version,
-                            }
-                        finally:
-                            # R2: on reject/error/cancel the active view is rebuilt
-                            # from the ep1 seal.  We NEVER delete ep1's sealed copies
-                            # and NEVER leave ep1 logs next to the new binary.
-                            if imp_build_started and not imp_accepted:
-                                _materialize_container_harness(workspace, prev_active_dir)
-                                _restore_run_artifacts(workspace, ep1_version)
-
-
-            # --- W4/W3: three-layer coverage, shared corpus bookkeeping and the
-            # inter-turn decision component. This READS the Observation of the
-            # episode block and records the next-turn decision; it does not run a
-            # second loop. The decision never upgrades a candidate.
+            # --- W4/W3: three-layer coverage + shared corpus bookkeeping ---
+            # Computed BEFORE the turn loop so each observation can carry the
+            # real target_effectively_tested flag.
             static_reachable_names = (
                 {ref.enclosing_function for ref in program_index.call_sites if ref.enclosing_function}
                 | set(program_index.entry_api_names)
@@ -1005,34 +891,331 @@ class AutomationDiscoveryEngine:
                 "digest": session.store.digest(),
             }
 
-            obs = EpisodeObservation(
-                round_no=1,
-                crashes=len(episode.crashes),
-                prev_ft=round0_ft,
-                current_ft=running_ft,
-                coverage_state=episode.coverage_status,
-                gap_ratio=episode.gap_ratio,
-                target_effectively_tested=layers.target_effectively_tested,
-                build_verdict="clean",
-                remaining_budget_s=task_budget.available,
-                harness_improvement_available=bool(client.is_available()[0]),
+            # --- R4: bounded, observation-driven research turn loop ----------
+            # The first episode block (ep1) already ran. From here the decision
+            # is NO LONGER written after the fact: each research turn reads the
+            # latest Observation, decides, gates on the shared budget, EXECUTES a
+            # real action (improve harness / probe seed), and produces a NEW
+            # Observation for the next turn. One turn may contain one episode
+            # block; libFuzzer internal rounds stay separate from research turns.
+            # The loop never writes CONFIRMED -- a CONTINUE only stops the loop
+            # so the existing candidate hand-off runs.
+            imp_accepted = False
+            ep2 = None
+
+            def _make_obs(ep) -> EpisodeObservation:
+                prev = ep.rounds[0].ft if ep.rounds else None
+                cur = ep.rounds[-1].ft if ep.rounds else None
+                return EpisodeObservation(
+                    round_no=0,  # stamped by the loop driver / caller
+                    crashes=len(ep.crashes),
+                    prev_ft=prev, current_ft=cur,
+                    coverage_state=ep.coverage_status,
+                    gap_ratio=ep.gap_ratio,
+                    target_effectively_tested=layers.target_effectively_tested,
+                    build_verdict="clean",
+                    remaining_budget_s=task_budget.available,
+                    harness_improvement_available=bool(client.is_available()[0]),
+                )
+
+            def _improve_harness(obs: EpisodeObservation) -> TurnActionOutcome:
+                """IMPROVE_HARNESS: sealed, versioned harness rebuild (R2) + a
+                follow-up episode block, gated on the shared Task budget (R6)."""
+                nonlocal episode, active_version, ep2, imp_accepted
+                # Preconditions: model available, coverage actually measurable,
+                # there is a real uncovered set, and budget remains. If any is
+                # missing the honest move is to NOT attempt a blind rewrite.
+                if not client.is_available()[0]:
+                    return TurnActionOutcome(
+                        observation=_make_obs(episode), status="skipped_no_model",
+                        note="harness improvement requested but no model is wired")
+                if episode.coverage_status != "ok" or not episode.rounds:
+                    return TurnActionOutcome(
+                        observation=_make_obs(episode), status="skipped_no_coverage",
+                        note="coverage not measurable; cannot target uncovered functions")
+                reachable_set, observed_set = parse_cov_sets_json(provider())
+                uncovered = reachable_set - observed_set
+                if not uncovered:
+                    return TurnActionOutcome(
+                        observation=_make_obs(episode), status="skipped_no_uncovered",
+                        note="no uncovered statically-reachable functions to target")
+                before_ft = max((r.ft or 0) for r in episode.rounds)
+                top_uncovered = sorted(uncovered)[:40]
+                prompt = (
+                    "The current libFuzzer harness reaches only part of the "
+                    "statically reachable surface. The following public "
+                    "functions are reachable but not triggered: "
+                    f"{', '.join(top_uncovered)}. Adjust "
+                    "LLVMFuzzerTestOneInput so the input bytes branch into "
+                    "these entry points. Output the COMPLETE C harness, no "
+                    "prose, no markdown fences."
+                )
+                new_text = extract_harness_candidate(client.generate(prompt, ""))
+                ok, why = validate_harness(new_text, spec)
+                if not ok:
+                    stages["harness_coverage_improvement"] = {
+                        "rounds_attempted": 1, "before_ft": before_ft,
+                        "after_ft": None, "accepted": False,
+                        "reason": "llm_harness_rejected", "detail": why,
+                    }
+                    return TurnActionOutcome(
+                        observation=_make_obs(episode), status="harness_rejected",
+                        note=f"LLM harness rejected: {why}")
+                imp_version = active_version + 1
+                improved_files = dict(files)
+                improved_files[f"{spec.name}_fuzzer.c"] = new_text
+                imp_dir, imp_hashes = _write_harness_snapshot(
+                    workspace, imp_version, improved_files)
+                imp_record = {
+                    "dir": str(imp_dir),
+                    "harness_sha256": imp_hashes.get(f"{spec.name}_fuzzer.c", ""),
+                }
+                improvements_dir = workspace / "improvements" / f"imp-{run_id}-v{imp_version}"
+                improvements_dir.mkdir(parents=True, exist_ok=True)
+                prev_active_dir = Path(harness_versions[active_version]["dir"])
+                # R2: seal the CURRENT authoritative version NOW, before the
+                # candidate is built/run.
+                _seal_run_artifacts(workspace, ep1_version)
+                imp_build_started = True
+                reason = ""
+                after_ft = None
+                try:
+                    _materialize_container_harness(workspace, imp_dir)
+                    res2 = runner.run_shell("sh /workspace/harness/build.sh", timeout_s=1800)
+                    log2 = (res2.stdout or "") + "\n" + (res2.stderr or "")
+                    (workspace / f"build-v{imp_version}.log").write_text(
+                        log2, encoding="utf-8", errors="replace")
+                    gate2 = gate_harness_build(build_returncode=res2.returncode, build_log=log2)
+                    if not gate2.accepted:
+                        reason = "build_failed"
+                    else:
+                        # R6: the follow-up block may ONLY spend what the first
+                        # block left on the SHARED Task budget; settle in finally
+                        # so a failed/cancelled run still books its burn.
+                        remain_s = task_budget.reserve(
+                            "run_improve", float(request.time_budget_seconds))
+                        try:
+                            if remain_s > 0:
+                                ep2 = EpisodeRunner(
+                                    runner, binary_name,
+                                    cov_sets_provider=provider,
+                                    cov_binary_name=cov_binary_name,
+                                    already_built=True,
+                                    dict_path=dict_container_path, max_len=max_len,
+                                ).run_episodes(budgets, total_budget_s=remain_s)
+                        except Exception as exc:  # run error = rejected
+                            logger.warning("improved-harness episode run failed: %s", exc)
+                            ep2 = None
+                            reason = "run_error"
+                        finally:
+                            task_budget.settle(
+                                "run_improve",
+                                wall_seconds=float(ep2.spent_seconds) if ep2 is not None else 0.0,
+                            )
+                        if ep2 is not None and reason == "":
+                            after_ft = max((r.ft or 0) for r in ep2.rounds)
+                            reason = "no_gain" if after_ft <= before_ft else "accepted"
+                    imp_accepted = reason == "accepted"
+                    if imp_accepted:
+                        harness_versions[imp_version] = imp_record
+                        active_version = imp_version
+                        _write_harness_manifest(workspace, active_version, harness_versions)
+                        episode = ep2
+                    (improvements_dir / "decision.json").write_text(
+                        json.dumps({"accepted": imp_accepted, "before_ft": before_ft,
+                                    "after_ft": after_ft, "reason": reason,
+                                    "candidate_version": imp_version},
+                                   ensure_ascii=False, indent=2),
+                        encoding="utf-8", newline="\n")
+                    stages["harness_coverage_improvement"] = {
+                        "rounds_attempted": 1, "before_ft": before_ft,
+                        "after_ft": after_ft, "accepted": imp_accepted,
+                        "reason": reason, "candidate_version": imp_version,
+                    }
+                except Exception as exc:  # cancelled / unexpected
+                    logger.warning("harness coverage improvement failed: %s", exc)
+                    reason = "cancelled"
+                    stages["harness_coverage_improvement"] = {
+                        "rounds_attempted": 1, "before_ft": before_ft,
+                        "after_ft": None, "accepted": False,
+                        "reason": "cancelled", "error": str(exc),
+                        "candidate_version": imp_version,
+                    }
+                finally:
+                    # R2: on reject/error/cancel rebuild the active view from
+                    # the seal; never delete the sealed copies, never mix the new
+                    # binary with old logs.
+                    if imp_build_started and not imp_accepted:
+                        _materialize_container_harness(workspace, prev_active_dir)
+                        _restore_run_artifacts(workspace, ep1_version)
+                return TurnActionOutcome(
+                    observation=_make_obs(episode),
+                    status=reason or ("accepted" if imp_accepted else "no_gain"),
+                    note=f"harness improvement {reason}; before_ft={before_ft} after_ft={after_ft}",
+                    facts={"before_ft": before_ft, "after_ft": after_ft,
+                           "candidate_version": imp_version})
+
+            def _probe_seed(obs: EpisodeObservation) -> TurnActionOutcome:
+                """PROBE_SEED: same-build, same-conditions seed gate. The
+                candidate seed is added to the corpus, a short bounded episode
+                block runs, and coverage growth attributable ONLY to that seed is
+                required before it is kept. Accepted seeds stay in the on-disk
+                corpus for the NEXT block. Negative memory is read before spending.
+                """
+                nonlocal episode
+                # R6: read the identity-scoped negative memory BEFORE spending.
+                if session.should_skip_episode(
+                        "seed_corpus", "", target=spec.name,
+                        source_hash=str(spec.source_snapshot_id or ""),
+                        harness_hash=harness_versions[active_version]["harness_sha256"]):
+                    return TurnActionOutcome(
+                        observation=_make_obs(episode), status="skipped_negative_memory",
+                        note="seed probe skipped: same seed_corpus dead-end already remembered")
+                # Pick a fresh grammar-format candidate seed (no extra LLM spend).
+                candidate = bytes(next(iter(synthesize_grammar_seeds(fmt=fmt, n=1)), b"\x00"))
+                probe_path = corpus_dir / "probe-seed.bin"
+                probe_path.write_bytes(candidate)
+                before_ft = episode.rounds[-1].ft if episode.rounds else None
+                remain_s = task_budget.reserve("probe", float(request.time_budget_seconds))
+                after_ep = None
+                try:
+                    if remain_s > 0:
+                        after_ep = EpisodeRunner(
+                            runner, binary_name,
+                            cov_sets_provider=provider,
+                            cov_binary_name=cov_binary_name,
+                            already_built=True,
+                            dict_path=dict_container_path, max_len=max_len,
+                        ).run_episodes(budgets, total_budget_s=remain_s)
+                except Exception as exc:
+                    logger.warning("seed probe episode failed: %s", exc)
+                    after_ep = None
+                finally:
+                    task_budget.settle(
+                        "probe",
+                        wall_seconds=float(after_ep.spent_seconds) if after_ep is not None else 0.0,
+                    )
+                after_ft = after_ep.rounds[-1].ft if after_ep and after_ep.rounds else None
+                gate = gate_seed_value(baseline_ft=before_ft, probe_ft=after_ft)
+                accepted = bool(gate.accepted)
+                if not accepted:
+                    # Rejected / flat: do NOT keep the probe seed.
+                    try:
+                        probe_path.unlink()
+                    except OSError:
+                        pass
+                else:
+                    # Accepted: trace it into the accumulating store so the next
+                    # block mutates from it (parent -> gate -> store -> next use).
+                    session.store.add_candidate(
+                        candidate, parent_hash=parent_hash or None, round_no=2,
+                        productive=True, coverage_after=frozenset())
+                stages["seed_probe"] = {
+                    "accepted": accepted, "reason": gate.reason,
+                    "before_ft": before_ft, "after_ft": after_ft,
+                    "comparison": "same_build_same_conditions",
+                }
+                if after_ep is not None and after_ep.crashes:
+                    # The probe itself found a crash: keep that episode as the
+                    # authoritative one so it flows to candidate hand-off.
+                    episode = after_ep
+                return TurnActionOutcome(
+                    observation=_make_obs(episode),
+                    status="probe_accepted" if accepted else "probe_rejected",
+                    note=f"seed gate {gate.reason}; kept={accepted}",
+                    facts={"before_ft": before_ft, "after_ft": after_ft,
+                           "seed_accepted": accepted})
+
+            obs1 = _make_obs(episode)
+            # R2-compatible first improvement pass: when coverage is actually
+            # measurable and there is a reachable-but-uncovered set, attempt the
+            # sealed/versioned improvement EVEN IF ep1 already produced a crash --
+            # a better harness may reach uncovered code and surface more faults.
+            # The closure self-gates (no model / no coverage / no uncovered ->
+            # no-op), so this is safe to call unconditionally; it reuses the R2
+            # seal/restore and R3 legality gates verbatim.
+            _first_outcome = _improve_harness(obs1)
+            obs_after_first = _first_outcome.observation
+            max_research_turns = int(metadata.get("research_turns", 3) or 3)
+            loop_result = run_research_turns(
+                obs_after_first, budget=task_budget,
+                improve_harness=_improve_harness, probe_seed=_probe_seed,
+                max_turns=max_research_turns,
             )
-            decision = decide_next_turn(obs)
-            turn_events.append({
-                "round": 1, "action": decision.action, "reason": decision.reason,
-                "next_uses": decision.next_uses,
-                "coverage_delta": decision.coverage_delta,
-                "remaining_budget_s": decision.remaining_budget_s,
-                "target_effectively_tested": layers.target_effectively_tested,
-            })
+            session.note_research_turn(loop_result.turn_count)
+            # R4: every research turn is auditable -- action, reason, the
+            # observation it consumed, the gate result, the action result and
+            # the budget balance before/after. A post-hoc narrative is NOT a
+            # decision; this trace only records actions that actually executed.
+            trace = DecisionTrace(task_id=request.task_id, run_id=run_id)
+            for step in loop_result.steps:
+                trace.record(
+                    action=step.action,
+                    rationale=f"{step.reason} | gate={step.gate} -> {step.action_status}",
+                    budget_snapshot={"before": step.budget_before,
+                                     "after": step.budget_after,
+                                     "coverage_delta": step.coverage_delta},
+                    gap_kind=step.gate,
+                )
+            # R4: the lead hypothesis is a structured, self-falsifying object
+            # bound to a concrete program entry (callsite / input control /
+            # preconditions / expected observation / counterexample), not a
+            # free-text CWE label. It is a lead, never a verdict.
+            lead_entry = (
+                sorted(program_index.entry_api_names)[0]
+                if program_index.entry_api_names else spec.name)
+            lead_hypothesis = Hypothesis(
+                hypothesis_id=f"hyp-{run_id}-1",
+                cwe="",
+                target_sink=lead_entry,
+                reach_chain=tuple(program_index.entry_api_names),
+                callsite=lead_entry,
+                required_conditions="fuzz bytes reach the public entry through the lifecycle harness",
+                expected_observation=(
+                    f"a sanitizer fault while exercising {lead_entry}, or a "
+                    "measurable target-coverage growth"),
+                falsification=(
+                    f"after a bounded fuzz of {spec.name}: no target fault AND no "
+                    "new target coverage -- the entry is not currently reachable "
+                    "to a fault with this corpus"),
+                kept_unknown="coverage unavailable / build failure is under-observation, not a refutation",
+            )
+            stages["lead_hypothesis"] = lead_hypothesis.to_dict()
+            (workspace / "decision_trace.json").write_text(
+                json.dumps({"run_id": run_id,
+                            "lead_hypothesis": lead_hypothesis.to_dict(),
+                            "steps": trace.to_records()},
+                           ensure_ascii=False, indent=2, sort_keys=True),
+                encoding="utf-8", newline="\n")
+            turn_events = []
+            for step in loop_result.steps:
+                turn_events.append({
+                    "round": step.round_no, "action": step.action,
+                    "reason": step.reason, "gate": step.gate,
+                    "action_status": step.action_status,
+                    "coverage_delta": step.coverage_delta,
+                    "budget_before": step.budget_before,
+                    "budget_after": step.budget_after,
+                    "note": step.note, "facts": step.facts,
+                    "target_effectively_tested": layers.target_effectively_tested,
+                })
             stages["turn_decision"] = {
-                "action": decision.action, "reason": decision.reason,
-                "next_uses": decision.next_uses,
+                # Back-compat projection: the final decision the loop converged
+                # on. New multi-turn detail lives in steps/.
+                "action": loop_result.steps[-1].action if loop_result.steps else "",
+                "reason": loop_result.steps[-1].reason if loop_result.steps else "",
+                "stopped_reason": loop_result.stopped_reason,
+                "research_turns": loop_result.turn_count,
+                "steps": [
+                    {"round": s.round_no, "action": s.action, "gate": s.gate,
+                     "status": s.action_status, "coverage_delta": s.coverage_delta}
+                    for s in loop_result.steps
+                ],
             }
             # W5.4: an exhausted / no-signal stop records an explicit
             # termination_reason. Discovery never writes CONFIRMED on exhaustion;
             # any candidate still goes to the independent VerificationAgent.
-            if decision.action == "stop_budget_or_no_signal":
+            if loop_result.stopped_reason in ("budget_exhausted", "no_signal"):
                 stages["termination_reason"] = (
                     "budget_exhausted" if task_budget.exhausted else "no_productivity_signal"
                 )
@@ -1044,6 +1227,7 @@ class AutomationDiscoveryEngine:
                 "summary": campaign_summary.to_dict(),
                 "cost_ledger": ledger,
                 "turn_events": turn_events,
+                "stopped_reason": loop_result.stopped_reason,
             }
             (workspace / "campaign_summary.json").write_text(
                 json.dumps(campaign_payload, ensure_ascii=False, indent=2, sort_keys=True),
