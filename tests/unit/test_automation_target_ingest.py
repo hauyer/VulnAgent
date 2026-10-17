@@ -201,6 +201,51 @@ def test_autotools_src_layout_gets_src_in_include_roots(tmp_path: Path):
     assert "onig_new" in {e.name for e in spec.entry_functions}
 
 
+def test_static_internal_helpers_are_not_public_entries(tmp_path: Path):
+    """Public-API priority: a fuzz harness links against exported symbols only.
+    static helpers in the same header must not flood the entry set and crowd
+    out the real public symbols."""
+    h = tmp_path / "mixed.h"
+    h.write_text(
+        "int public_parse(const char *s);\n"
+        "static int internal_helper(const char *s);\n"
+        "static inline void internal_inline(void);\n"
+        "void public_free(void *p);\n",
+        encoding="utf-8",
+    )
+    names = {f.name for f in parse_header_functions(h)}
+    assert "public_parse" in names
+    assert "public_free" in names
+    assert "internal_helper" not in names
+    assert "internal_inline" not in names
+
+
+def test_oniguruma_style_src_header_extracts_real_entries(tmp_path: Path):
+    """e2e failure: autotools layout keeps the public header in src/*.h. The
+    real parse/compile/search entries must be extracted, not just setup/teardown
+    helpers such as onig_add_end_call."""
+    proj = tmp_path / "onig"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "oniguruma.h").write_text(
+        "ONIG_EXTERN int onig_new P_((OnigRegex*, const OnigUChar*, const OnigUChar*, int, void*, void*, void*));\n"
+        "ONIG_EXTERN int onig_compile P_((OnigRegex*, const OnigUChar*, const OnigUChar*));\n"
+        "ONIG_EXTERN int onig_search P_((OnigRegex, const OnigUChar*, const OnigUChar*, const OnigUChar*, const OnigUChar*, void*, int));\n"
+        "ONIG_EXTERN void onig_free P_((OnigRegex));\n"
+        "ONIG_EXTERN int onig_add_end_call P_((void*, void*));\n",
+        encoding="utf-8",
+    )
+    (proj / "configure").write_text("#!/bin/sh\ntrue\n", encoding="utf-8")
+    spec = TargetIngestor(tmp_path / "out").ingest(str(proj)).spec
+    names = {e.name for e in spec.entry_functions}
+    assert "onig_new" in names
+    assert "onig_compile" in names
+    assert "onig_search" in names
+    assert "onig_free" in names
+    # setup helper is still registered (harmless), but the real entries win
+    assert "onig_add_end_call" in names
+    assert "src" in spec.include_roots
+
+
 def test_target_name_is_repo_name_not_version_stem():
     """Regression: ``Path(source).stem`` on
     ``https://github.com/ccxvii/mujs/tree/1.3.7`` took the last component

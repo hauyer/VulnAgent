@@ -392,6 +392,61 @@ def test_validate_harness_follows_renamed_fuzz_params():
     assert ok, why
 
 
+def test_select_entry_candidates_ranks_parse_entries_before_teardown():
+    """oniguruma-style e2e failure: onig_search/onig_compile must rank ahead of
+    pure setup/teardown symbols (onig_add_end_call, onig_free)."""
+    entries = (
+        EntryFunction(name="onig_add_end_call", header="src/oniguruma.h",
+                      signature="int onig_add_end_call(void *a)", return_type="int"),
+        EntryFunction(name="onig_compile", header="src/oniguruma.h",
+                      signature="int onig_compile(OnigRegex**, const OnigUChar*, const OnigUChar*)", return_type="int"),
+        EntryFunction(name="onig_search", header="src/oniguruma.h",
+                      signature="int onig_search(OnigRegex, const OnigUChar*, const OnigUChar*, const OnigUChar*, const OnigUChar*, void*, int)", return_type="int"),
+        EntryFunction(name="onig_free", header="src/oniguruma.h",
+                      signature="void onig_free(OnigRegex)", return_type="void"),
+    )
+    picked = select_entry_candidates(entries, "oniguruma")
+    names = [e.name for e in picked]
+    assert names.index("onig_compile") < names.index("onig_add_end_call")
+    assert names.index("onig_search") < names.index("onig_free")
+
+
+def test_normalized_hint_matches_eval_string_family():
+    """duktape declares duk_eval_string / duk_peval_lstring: underscore-insensitive
+    hint matching must recognize them as decoder entries."""
+    from vulnagent.automation.harness_gen import PARSER_NAME_HINTS, _norm_hint
+    assert "peval" in PARSER_NAME_HINTS
+    assert "pload" in PARSER_NAME_HINTS
+    assert _norm_hint("duk_eval_string") == "dukevalstring"
+    assert classify_entry_kind("duk_peval_string") == "decoder"
+    assert classify_entry_kind("js_dostring") == "decoder"
+
+
+def test_template_harness_uses_inferred_lifecycle_for_unmined_family():
+    """An unmined family (no hand-written LifecycleProfile) still gets a legal
+    create -> use -> destroy template when the public headers expose the triple."""
+    from vulnagent.automation.harness_gen import _template_harness
+    entries = (
+        EntryFunction(name="js_newstate", header="src/mujs.h",
+                      signature="js_State *js_newstate(void *a, void *b, int flags)", return_type="js_State*"),
+        EntryFunction(name="js_freestate", header="src/mujs.h",
+                      signature="void js_freestate(js_State *J)", return_type="void"),
+        EntryFunction(name="js_dostring", header="src/mujs.h",
+                      signature="int js_dostring(js_State *J, const char *s)", return_type="int"),
+    )
+    spec = TargetSpec(
+        name="mujs-unmined", source_url="x", workspace=Path("/tmp/ws"),
+        language="c", build_system="make", header_files=("src/mujs.h",),
+        entry_functions=entries, source_snapshot_id="snap", include_roots=("src",),
+    )
+    h = _template_harness(spec)
+    ok, why = validate_harness(h, spec)
+    assert ok, why
+    assert h.index("js_newstate(") < h.index("js_dostring(") < h.index("js_freestate(")
+    # NUL-terminated text buffer fed to the C-string entry
+    assert "g_text" in h and "\\0" in h
+
+
 def test_template_harness_emits_real_call_skeleton_for_out_param_heavy_entry():
     """onig_new-style entries (out handle + const input buffer + end pointer +
     scalar options) must get an actual compilable call skeleton, not just a
@@ -408,4 +463,8 @@ def test_template_harness_emits_real_call_skeleton_for_out_param_heavy_entry():
     assert "onig_new(" in call
     assert "data" in call
     assert "data + size" in call
-    assert "OnigRegex *onig_new_out0 = (OnigRegex *)0;" in call
+    # Out-parameter style API: the storage variable is OURS and we hand its
+    # address over. Passing a bare NULL (the old skeleton) compiled but
+    # onig_new dereferenced it on the first seed.
+    assert "OnigRegex onig_new_out0;" in call
+    assert "&onig_new_out0" in call

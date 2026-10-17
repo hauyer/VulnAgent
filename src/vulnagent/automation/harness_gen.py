@@ -29,6 +29,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from vulnagent.automation.api_lifecycle import infer_lifecycle
 from vulnagent.automation.harness_lifecycle import (
     build_lifecycle_harness,
     match_lifecycle_profile,
@@ -49,24 +50,41 @@ __all__ = [
 #: Used to shrink the candidate set fed to the LLM and to the template harness:
 #: 1000+ exported symbols must never go into one 30s prompt.
 #:
+#: Matching is UNDERSCORE-INSENSITIVE (see :func:`_norm_hint`): ``eval_string``
+#: and ``evalstring`` are the same surface, so both duktape's
+#: ``duk_eval_string`` and mujs's ``js_evalstring`` spellings hit.
+#:
 #: Beyond the classic file-format words (parse/decode/load/...), JS engines
 #: (mujs, duktape) and regex engines (oniguruma) expose their input ingestion
 #: as ``*eval*`` / ``*compile*`` / ``*match*`` / ``*search*`` rather than
 #: ``*parse*`` -- a name-only check that omits them systematically rejected
 #: every such target. Words are kept long enough to avoid colliding with
-#: unrelated symbols (no bare ``run``/``get``/``do``).
+#: unrelated symbols: a bare ``do``/``run`` is deliberately NOT a hint -- the
+#: JS-engine family entries are already covered by ``dostring``/``dofile``/
+#: ``dolib``/``loadstring``/``loadbuffer``, and a bare ``run`` would match
+#: unrelated setup symbols.
 PARSER_NAME_HINTS = (
     "parse", "decode", "load", "open", "document", "read", "import",
-    "unpack", "process", "feed", "process_", "from_", "create_",
+    "unpack", "process", "feed", "from",
     "eval", "compile", "match", "search", "exec", "tokenize",
-    "pattern", "regex", "grammar", "script", "interpret", "new",
-    # JS-engine public entry families (mujs js_dostring/js_ploadstring,
-    # duktape duk_peval_lstring/duk_compile_string). Long enough to avoid
-    # matching unrelated ``do*``/``load*`` symbols.
-    "dostring", "ploadstring", "ploadfile", "loadstring", "dofile",
-    "evalstring", "loadbuffer", "peval",
+    "pattern", "regex", "grammar", "script", "interpret",
+    # State/context factories are lifecycle prerequisites (js_newstate,
+    # duk_create_heap_default): they must stay in the candidate set the LLM
+    # sees, never be mistaken for teardown.
+    "new", "create",
+    # JS-engine public entry families (mujs js_dostring/js_ploadstring/
+    # js_pload, duktape duk_peval_lstring/duk_compile_string). Long enough to
+    # avoid matching unrelated ``do*``/``load*`` symbols.
+    "dostring", "dofile", "dolib", "ploadstring", "ploadfile", "pload",
+    "loadstring", "loadbuffer", "evalstring", "peval",
 )
 MAX_HARNESS_ENTRIES = 10
+
+
+def _norm_hint(name: str) -> str:
+    """Underscore/case-insensitive hint surface: ``eval_string`` ==
+    ``evalstring``, ``do_string`` == ``dostring``."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
 
 #: Header basenames that are Windows-only and must never land in the template
 #: harness. The fuzz container is a Linux clang image; a discovered header such
@@ -202,11 +220,12 @@ def classify_entry_kind(name: str) -> str:
     Scripting/regex engines ingest input through eval/compile/match/search
     calls, which are decoder-path entries in disguise.
     """
-    n = name.lower()
+    n = _norm_hint(name)
     if any(k in n for k in (
         "decode", "parse", "read", "load", "unpack", "open", "import",
         "unserialize", "eval", "compile", "match", "search", "exec",
         "tokenize", "pattern", "regex", "grammar", "script", "interpret",
+        "dostring", "dofile", "dolib", "pload", "peval",
     )):
         return "decoder"
     if any(k in n for k in ("encode", "compress", "write", "pack", "serialize", "dump")):
@@ -272,19 +291,31 @@ def _entry_call(ef: EntryFunction) -> str:
         if pname and len(toks) >= 2 and base.endswith(pname):
             base = base[: -len(pname)].strip()
         if is_const and is_ptr and not data_mapped:
-            args.append("(const void *)data")
+            if "char" in base:
+                # C-string entry (js_dostring / json_parse_string): the fuzz
+                # bytes must arrive NUL-terminated. The template harness keeps
+                # g_text exactly for this; raw ``data`` is NOT NUL-terminated.
+                args.append("(const char *)g_text")
+            else:
+                args.append("(const void *)data")
             data_mapped = True
         elif is_const and is_ptr and re.search(r"(end|limit)$", pname, re.I):
-            args.append("(const void *)data + size")
+            if "char" in base:
+                args.append("g_text + nt")
+            else:
+                args.append("(const void *)data + size")
         elif is_ptr and not is_const and i == 0:
-            # Treat the first non-const pointer as an out-parameter. Declare a
-            # pointer local (NULL) and pass it directly -- this compiles whether
-            # ``base`` is a complete struct, an opaque forward-declared struct
-            # (OnigRegSet), or itself a handle typedef (OnigRegex = struct*).
+            # Out-parameter style API (onig_new(OnigRegex**, ...)): the storage
+            # variable is OURS and we hand its address over. The old skeleton
+            # declared a NULL pointer and passed it as the out slot -- it
+            # compiled, then onig_new dereferenced NULL on the first seed.
+            # ``base`` is a handle/opaque typedef in the common case
+            # (OnigRegex = struct re_pattern_buffer*), so a by-value local of
+            # that type plus ``&local`` is the right storage and compiles.
             local = f"{ef.name}_out{out_idx}"
             out_idx += 1
-            decls.append(f"    {base} *{local} = ({base} *)0;")
-            args.append(local)
+            decls.append(f"    {base} {local};")
+            args.append(f"&{local}")
         elif is_ptr and not is_const:
             args.append("(void *)0")
         elif re.search(r"(len|size|count)$", pname, re.I) or re.search(r"\b(size_t|ssize_t)\b", base):
@@ -441,12 +472,19 @@ def select_entry_candidates(
 
     Ties break by smaller arity, then name.
     """
-    _ACCESSOR_RE = re.compile(r"(^|_)(get|set|is|has|free|end|init|version|foreach|callback)")
+    # Pure setup/teardown symbols are ranked BELOW real parse/compile/exec
+    # entries. onig_add_end_call / onig_callout_tag_table_free must not crowd
+    # out onig_search itself. Constructor words (new/create/open) are NOT in
+    # this penalty list: they are lifecycle prerequisites the harness needs.
+    _ACCESSOR_RE = re.compile(
+        r"(^|_)(get|set|is|has|free|end|finish|close|destroy|init|version|"
+        r"foreach|callback|register|teardown|uninit|release|add)"
+    )
     _CONST_INPUT_PTR_RE = re.compile(r"const\s+[A-Za-z_][\w]*\s*\*")
     pub = project_name.lower()
 
     def score(ef: EntryFunction) -> tuple[int, int, str]:
-        n = ef.name.lower()
+        n = _norm_hint(ef.name)
         hits = sum(1 for h in PARSER_NAME_HINTS if h in n)
         inner = ef.signature.split("(", 1)[1].rsplit(")", 1)[0] if "(" in ef.signature else ""
         arity = len([a for a in inner.split(",") if a.strip()]) if inner.strip() else 0
@@ -458,7 +496,10 @@ def select_entry_candidates(
         return (-(hits * 2 + takes_input * 2 + pub_bonus * 4 - penalty), arity, ef.name)
 
     ranked = sorted(entries, key=score)
-    hint_hits = [e for e in ranked if any(h in e.name.lower() for h in PARSER_NAME_HINTS)]
+    hint_hits = [
+        e for e in ranked
+        if any(h in _norm_hint(e.name) for h in PARSER_NAME_HINTS)
+    ]
     if not hint_hits:
         # Nothing parser-like: keep the harness tiny (top 3 by score).
         return tuple(ranked[:3])
@@ -508,7 +549,65 @@ def _include_for_header(header_rel: str, include_roots: tuple[str, ...]) -> str:
     return Path(header_rel).name
 
 
+def _render_lifecycle_plan_harness(spec: TargetSpec, plan) -> str | None:
+    """Render the degraded-template harness from an inferred LifecyclePlan.
+
+    Order is the inferred create -> use -> destroy sequence: build the context,
+    feed the NUL-terminated fuzz bytes to the data-processing entry, release.
+    Returns None when a plan entry lives in an OS-only header (then the caller
+    falls back to the grouped template rather than emitting a non-compilable
+    harness).
+    """
+    chosen = [plan.ctor, plan.work, *plan.dtors]
+    inc_set: set[str] = set()
+    inc_lines: list[str] = []
+    for ef in chosen:
+        if ef is None or not ef.header:
+            continue
+        if Path(ef.header).name.lower() in OS_ONLY_HEADER_BASENAMES:
+            logger.warning(
+                "lifecycle plan for %s uses OS-only header %s; degrading to "
+                "grouped template", spec.name, ef.header,
+            )
+            return None
+        inc = _include_for_header(ef.header, spec.include_roots)
+        if inc not in inc_set:
+            inc_set.add(inc)
+            inc_lines.append(f'#include "{inc}"')
+    linkage = 'extern "C" ' if spec.language == "c++" else ""
+    calls = "\n".join((*plan.setup_calls, plan.work_call, *plan.teardown_calls))
+    return f'''/* Auto-generated libFuzzer harness for {spec.name}.
+ * generator: template+api-lifecycle (inferred create->use->destroy, family
+ * ``{plan.family}``). Call skeleton is type-guessed from public headers;
+ * verify against the header before long fuzz runs.
+ */
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+{chr(10).join(inc_lines)}
+
+static char g_text[65536];
+
+{linkage}int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {{
+    size_t n = size < sizeof(g_text) - 1 ? size : sizeof(g_text) - 1;
+    memcpy(g_text, data, n);
+    g_text[n] = '\\0';
+{calls}
+    return 0;
+}}
+'''
+
+
 def _template_harness(spec: TargetSpec) -> str:
+    # Generic inferred lifecycle first: when the public headers expose a whole
+    # create->use->destroy family (mujs-style js_newstate/js_dostring/
+    # js_freestate for an unmined family), emit that instead of arity-guessing
+    # isolated calls. Unknown lifecycle -> grouped multi-entry template below.
+    plan = infer_lifecycle(spec.entry_functions)
+    if plan.status == "ready" and plan.ctor is not None and plan.work is not None:
+        rendered = _render_lifecycle_plan_harness(spec, plan)
+        if rendered is not None:
+            return rendered
     raw_candidates = select_entry_candidates(spec.entry_functions, spec.name)
     # Drop entries declared in OS-only headers: including them (e.g.
     # win32thread.h -> windows.h) fails to compile in the Linux container, and
@@ -564,11 +663,17 @@ def _template_harness(spec: TargetSpec) -> str:
 {inc_lines}
 
 static uint8_t g_scratch[65536];
+static char g_text[65536];
 
 {linkage}int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {{
     if (size < 8) return 0;
     size_t n = size < sizeof(g_scratch) ? size : sizeof(g_scratch);
     memcpy(g_scratch, data, n);
+    /* NUL-terminated text buffer: C-string entries (js_dostring-style) read
+     * until '\\0'; raw data is NOT NUL-terminated. */
+    size_t nt = size < sizeof(g_text) - 1 ? size : sizeof(g_text) - 1;
+    memcpy(g_text, data, nt);
+    g_text[nt] = '\\0';
 
 {calls_text}
     return 0;

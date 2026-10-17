@@ -103,28 +103,107 @@ class HarnessValidity:
         return not self.preconditions_ok or not self.input_reached_entry
 
 
-def _memcpy_buffers_from_input(text: str) -> set[str]:
-    """Buffer names that receive the fuzz input through memcpy/memmove, e.g.
-    ``memcpy(scratch, data, n);`` -> ``{scratch}``. Lifecycle harnesses copy
-    bytes into a bounded buffer (NUL-terminated C strings need this), so the
-    data-flow check must follow that hop."""
+#: Type words dropped while extracting the parameter names of the
+#: LLVMFuzzerTestOneInput signature.
+_FUZZ_PARAM_TYPE_WORDS = frozenset({
+    "const", "restrict", "volatile", "static", "extern", "unsigned",
+    "signed", "void", "char", "short", "int", "long", "float", "double",
+    "size_t", "ssize_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+    "int8_t", "int16_t", "int32_t", "int64_t",
+})
+
+
+def _fuzz_param_names(text: str) -> set[str]:
+    """Names declared for the LLVMFuzzerTestOneInput arguments. Models rename
+    them freely (``d``/``s``, ``buf``/``len``); the data-flow check follows
+    whatever the harness actually used."""
+    m = re.search(r"LLVMFuzzerTestOneInput\s*\(([^()]*)\)", text)
+    if not m:
+        return set()
+    names: set[str] = set()
+    for decl in m.group(1).split(","):
+        toks = re.findall(r"[A-Za-z_]\w*", decl)
+        for tok in reversed(toks):
+            if tok not in _FUZZ_PARAM_TYPE_WORDS:
+                names.add(tok)
+                break
+    return names
+
+
+def _split_top_level_args(argstr: str) -> list[str]:
+    """Split a call's argument list on depth-0 commas, honoring nested parens:
+    ``(buf, (const char *)data, size)`` -> ``["buf", "(const char *)data", "size"]``."""
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
+    for ch in argstr:
+        if ch in "([":
+            depth += 1
+            cur.append(ch)
+        elif ch in ")]":
+            depth -= 1
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return parts
+
+
+def _memcpy_buffers_from_input(text: str, fuzz_params: set[str]) -> set[str]:
+    """Buffer names that receive the fuzz input through a copy hop:
+    ``memcpy(scratch, data, n);`` / ``memmove`` / ``strncpy(buf, data, len)``
+    -> ``{scratch, buf}``. Lifecycle harnesses NUL-terminate the bytes into a
+    bounded buffer (js_dostring needs that), so the data-flow check must
+    follow the hop rather than demanding the raw ``data`` symbol."""
     buffers: set[str] = set()
-    for m in re.finditer(r"\bmem(?:cpy|move)\s*\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)", text):
-        dst, src = m.group(1), m.group(2)
-        if src in {"data", "input", "buf", "fuzz_data"}:
-            buffers.add(dst)
+    for m in re.finditer(r"\b(?:mem(?:cpy|move)|strncpy)\s*\((.*?)\)\s*;", text, flags=re.S):
+        args = _split_top_level_args(m.group(1))
+        if len(args) < 2:
+            continue
+        dst = args[0].strip()
+        dm = re.match(r"[A-Za-z_]\w*", dst)
+        if not dm:
+            continue
+        src_arg = args[1]
+        # The source may carry a C-style cast: ``strncpy(buf, (const char *)data, n)``.
+        # Match any fuzz parameter (or previously derived buffer) as an identifier
+        # anywhere inside the source argument instead of demanding a bare symbol.
+        feeds = [p for p in fuzz_params
+                 if re.search(rf"\b{re.escape(p)}\b", src_arg)]
+        feeds += [b for b in buffers if re.search(rf"\b{re.escape(b)}\b", src_arg)]
+        if feeds:
+            buffers.add(dm.group(0))
     return buffers
 
 
-def _input_reaches_known_entry(text: str, known_entries: frozenset[str]) -> bool:
-    """True when a call to an ingested entry actually consumes fuzz input --
-    either the raw ``data``/``size`` args, or a buffer memcpy'd from ``data``."""
+def _input_reaches_known_entry(
+    text: str,
+    known_entries: frozenset[str],
+    non_void_entries: frozenset[str] = frozenset(),
+) -> bool:
+    """True when a call to an ingested entry actually CONSUMES the fuzz input --
+    either the raw ``data``/``size`` args, or a buffer copied/NUL-terminated
+    from ``data``.
+
+    Data-flow, not naming: the entry may be named eval/compile/match/search
+    (JS/regex engines) just as well as *parse*. When ``non_void_entries`` is
+    given (the ingested entries whose return type is not void), only calls to
+    those count -- a teardown call such as ``js_freestate(J)`` never touches
+    the input and must not satisfy the gate by itself.
+    """
     if not known_entries:
         return False
     stripped = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     stripped = re.sub(r"//[^\n]*", " ", stripped)
-    buffers = _memcpy_buffers_from_input(stripped)
-    alt = "|".join(sorted(re.escape(n) for n in known_entries))
+    fuzz_params = _fuzz_param_names(stripped) or {"data", "size"}
+    buffers = _memcpy_buffers_from_input(stripped, fuzz_params)
+    callable_entries = non_void_entries & known_entries if non_void_entries else known_entries
+    if not callable_entries:
+        return False
+    alt = "|".join(sorted(re.escape(n) for n in callable_entries))
     for m in re.finditer(rf"\b(?:{alt})\s*\(", stripped):
         depth = 1
         i = m.end()
@@ -135,8 +214,9 @@ def _input_reaches_known_entry(text: str, known_entries: frozenset[str]) -> bool
                 depth -= 1
             i += 1
         args = stripped[m.end(): i - 1]
-        if re.search(r"\b(data|size)\b", args):
-            return True
+        for p in fuzz_params:
+            if re.search(rf"\b{re.escape(p)}\b", args):
+                return True
         for buf in buffers:
             if re.search(rf"\b{re.escape(buf)}\b", args):
                 return True
@@ -149,6 +229,7 @@ def static_harness_validity(
     known_entries: frozenset[str],
     lifecycle_profile: str = "",
     build_valid: bool = True,
+    non_void_entries: frozenset[str] = frozenset(),
 ) -> HarnessValidity:
     """Static pre-flight check: parameter types / object lifecycle / input
     actually arriving at a public entry (the fuzzing pre-static-3-check from
@@ -166,7 +247,9 @@ def static_harness_validity(
         else:
             preconditions_ok = True
 
-    input_reached = _input_reaches_known_entry(harness_c, known_entries)
+    input_reached = _input_reaches_known_entry(
+        harness_c, known_entries, non_void_entries=non_void_entries,
+    )
     if not input_reached:
         reasons.append("input_never_reaches_public_entry")
 

@@ -124,6 +124,79 @@ class TestSmokeClassification:
         assert classify_smoke(UBSAN_CRASH_LOG, executed_units=None) == SMOKE_UNKNOWN
 
 
+class TestDataFlowGate:
+    """The gate is data-flow based, not name-based: a harness that hands the
+    fuzz bytes (directly or via a copied buffer) to ANY non-void ingested entry
+    passes, however the entry is named; one that never delivers input fails."""
+
+    EVAL_HARNESS = """\
+#include "mujs.h"
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    js_State *J = js_newstate(NULL, NULL, 0);
+    static char script[4096];
+    memcpy(script, data, size);
+    script[size] = '\\0';
+    js_dostring(J, script);
+    js_freestate(J);
+    return 0;
+}
+"""
+
+    def test_data_flow_to_eval_named_entry_passes(self):
+        v = static_harness_validity(
+            self.EVAL_HARNESS,
+            known_entries=frozenset({"js_newstate", "js_dostring", "js_freestate"}),
+            non_void_entries=frozenset({"js_newstate", "js_dostring"}),
+        )
+        assert v.input_reached_entry is True
+
+    def test_renamed_fuzz_params_are_followed(self):
+        harness = """\
+#include "oniguruma.h"
+int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {
+    onig_search((void *)0, d, d + s, 0, s, 0, 0);
+    return 0;
+}
+"""
+        v = static_harness_validity(harness, known_entries=frozenset({"onig_search"}))
+        assert v.input_reached_entry is True
+
+    def test_strncpy_derived_buffer_counts(self):
+        harness = """\
+#include "x.h"
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    static char buf[1024];
+    strncpy(buf, (const char *)data, size);
+    x_parse(buf);
+    return 0;
+}
+"""
+        v = static_harness_validity(harness, known_entries=frozenset({"x_parse"}))
+        assert v.input_reached_entry is True
+
+    def test_teardown_call_without_input_is_rejected(self):
+        # js_freestate(J) touches no fuzz bytes; it must not satisfy the gate.
+        harness = """\
+#include "mujs.h"
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    js_State *J = js_newstate(NULL, NULL, 0);
+    js_freestate(J);
+    return 0;
+}
+"""
+        v = static_harness_validity(
+            harness,
+            known_entries=frozenset({"js_newstate", "js_dostring", "js_freestate"}),
+            non_void_entries=frozenset({"js_newstate", "js_dostring"}),
+        )
+        assert v.input_reached_entry is False
+
+    def test_direct_return_zero_template_is_rejected(self):
+        harness = "int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) { return 0; }"
+        v = static_harness_validity(harness, known_entries=frozenset({"x_parse"}))
+        assert v.input_reached_entry is False
+
+
 class TestCrashAttribution:
     def test_invalid_harness_crash_stops_at_harness_invalid(self):
         v = static_harness_validity(NULL_HANDLE_HARNESS, known_entries=frozenset({"onig_search"}))

@@ -71,21 +71,23 @@ _DECL_NAME_BLOCKLIST = frozenset({
 
 #: Heuristic C/C++ function declaration: optional qualifiers, a return type,
 #: ``name(args);``, possibly spanning lines (matched with re.S on a
-#: comment-stripped blob per header).
+#: comment-stripped blob per header). The leading storage class is captured so
+#: ``static`` (internal linkage helpers that can never be linked from a fuzz
+#: harness) can be excluded from the public entry set.
 _DECL_RE = re.compile(
-    r"^\s*(?:(?:static|extern|inline|VOID|void)\s+)?"
+    r"^\s*(?P<storage>(?:static|extern|inline|VOID|void)\s+)?"
     r"(?:const\s+)?(?:[A-Za-z_]\w*[*&]?\s+)+[*&]?\s*"
-    r"([A-Za-z_]\w*)\s*\(([^;{}]*?)\)\s*;",
+    r"(?P<name>[A-Za-z_]\w*)\s*\((?P<args>[^;{}]*?)\)\s*;",
     re.M,
 )
 #: Fallback for non-pointer return types. The return type may carry several
 #: tokens (``int ONIG_VARIADIC_FUNC_ATTR foo(...)``) so we consume a run of
 #: type words and take the last identifier before ``(`` as the name.
 _DECL_SIMPLE_RE = re.compile(
-    r"^\s*(?:(?:static|extern|inline)\s+)*"
+    r"^\s*(?P<storage>(?:static|extern|inline)\s+)*"
     r"(?:(?:const|ONIG_VARIADIC_FUNC_ATTR|DUK_EXTERNAL)\s+)*"
     r"(?:[A-Za-z_][\w]*\s+)+"
-    r"([A-Za-z_]\w*)\s*\(([^;{}]*?)\)\s*;",
+    r"(?P<name>[A-Za-z_]\w*)\s*\((?P<args>[^;{}]*?)\)\s*;",
     re.M,
 )
 
@@ -256,7 +258,13 @@ def parse_header_functions(header_path: Path) -> list[EntryFunction]:
     found: list[EntryFunction] = []
     seen: set[str] = set()
     for m in _DECL_RE.finditer(text):
-        name = m.group(1)
+        name = m.group("name")
+        # Internal linkage: a ``static`` helper can never be linked from a fuzz
+        # harness, and flooding the entry set with it drowns the real public
+        # symbols (observed on autotools layouts where src/*.h declares the
+        # static inlined helpers next to the public API).
+        if re.search(r"\bstatic\b", m.group(0).split("(")[0]):
+            continue
         if name in _DECL_NON_FUNCTIONS or name.startswith("_") or name in _DECL_NAME_BLOCKLIST:
             continue
         sig = " ".join(m.group(0).split())
@@ -267,8 +275,10 @@ def parse_header_functions(header_path: Path) -> list[EntryFunction]:
             seen.add(name)
             found.append(EntryFunction(name=name, header="", signature=sig, return_type=ret))
     for m in _DECL_SIMPLE_RE.finditer(text):
-        name, _args = m.group(1), m.group(2)
+        name, _args = m.group("name"), m.group("args")
         sig = " ".join(m.group(0).split())
+        if re.search(r"\bstatic\b", m.group(0).split("(")[0]):
+            continue
         if name in _DECL_NON_FUNCTIONS or name.startswith("_") or name in seen:
             continue
         if name in _DECL_NAME_BLOCKLIST:
