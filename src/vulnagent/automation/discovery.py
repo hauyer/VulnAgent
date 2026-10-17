@@ -59,8 +59,11 @@ from vulnagent.research.llm_rca import analyze_crash_root_cause
 from vulnagent.research.run_identity import (
     build_research_run_record,
     collect_image_digest,
+    collect_model_identity,
+    collect_target_identity,
     write_run_identity_json,
 )
+from vulnagent.research.content_manifest import write_content_manifest
 from vulnagent.research.variant_entry import analyze_fix_patch
 from vulnagent.automation.crash_minimizer import minimize_crash
 from vulnagent.research.run_campaign import CampaignSession, RunBudget
@@ -1286,6 +1289,52 @@ class AutomationDiscoveryEngine:
                         toolchain = ("clang", tv.stdout.strip().splitlines()[0].strip())
                 except Exception as exc:  # pragma: no cover - defensive
                     toolchain = ("unavailable", type(exc).__name__)
+                # R9/P1-F: bind the COMPLETE target content manifest (incl.
+                # untracked files) + target commit + model identity.  The
+                # manifest is written into THIS run's artifact dir (never the
+                # source tree).  Every probe is best-effort: no git / no ollama /
+                # unreadable target degrades the field to unknown/unavailable and
+                # NEVER aborts the campaign.
+                code_manifest_path = ""
+                code_manifest_tree_hash = ""
+                target_archive_path = ""
+                target_commit_known = True
+                model_digest = ""
+                model_params: dict = {}
+                model_template = ""
+                model_invocation = ""
+                try:
+                    target_src = Path(request.target_path).resolve()
+                    if not target_src.is_dir():
+                        target_src = target_src.parent
+                    if target_src.is_dir():
+                        manifest_out = run_dir / "artifacts" / "code_manifest.json"
+                        manifest = write_content_manifest(target_src, manifest_out)
+                        code_manifest_path = str(manifest_out)
+                        code_manifest_tree_hash = str(manifest.get("tree_hash") or "")
+                        tarchive = metadata.get("source_archive")
+                        tgt_id = collect_target_identity(
+                            target_src, source_archive=tarchive)
+                        target_archive_path = str(tgt_id.get("archive_path") or "")
+                        target_commit_known = bool(tgt_id.get("commit_known"))
+                except Exception as exc:  # identity must never kill the run
+                    logger.info("target content manifest unavailable: %s", exc)
+                try:
+                    model_template = ("harness_llm_generate"
+                                      if client.is_available()[0] else "no_model_template")
+                    m_id = collect_model_identity(
+                        tag=str(llm_model or ""),
+                        provider=str(llm_provider or ""),
+                        params={"temperature": 0.2, "generation_budget": 1024},
+                        template=model_template,
+                        invocation="automation.discovery.AutomationDiscoveryEngine.run",
+                    )
+                    model_digest = str(m_id.get("digest") or "unknown")
+                    model_params = dict(m_id.get("params") or {})
+                    model_template = str(m_id.get("template") or model_template)
+                    model_invocation = str(m_id.get("invocation") or "")
+                except Exception as exc:  # identity must never kill the run
+                    logger.info("model identity unavailable: %s", exc)
                 run_record = build_research_run_record(
                     run_id=run_id,
                     target_hash=str(spec.source_snapshot_id or ""),
@@ -1310,6 +1359,14 @@ class AutomationDiscoveryEngine:
                         metadata.get("authorization_source")
                         or ("explicit_local_dynamic_authorization" if execute else "static_prepare_only")),
                     repo_root=_REPO_ROOT,
+                    code_manifest_path=code_manifest_path,
+                    code_manifest_tree_hash=code_manifest_tree_hash,
+                    target_archive_path=target_archive_path,
+                    target_commit_known=target_commit_known,
+                    model_digest=model_digest,
+                    model_params=model_params,
+                    model_template=model_template,
+                    model_invocation=model_invocation,
                 )
                 identity_path = write_run_identity_json(run_dir / "run_identity.json", run_record)
                 record("run_identity", {"status": "written", "active_harness_version": active_version,
