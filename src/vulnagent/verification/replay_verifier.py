@@ -918,6 +918,7 @@ class ReplayVerifier:
                             # R3 / P0-D: each legal sample gets its OWN work
                             # dir so its log never overwrites the PoV replay.log.
                             legal_work = work / "fixed" / "legal" / f"sample-{li_idx}"
+                            legal_work.mkdir(parents=True, exist_ok=True)
                             lr = self._run(fixed_bin, li, legal_work)
                             legal_runs.append({
                                 "return_code": lr.return_code,

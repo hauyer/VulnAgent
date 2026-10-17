@@ -64,6 +64,8 @@ def result_to_candidate(
     expected_access: str = "",
     discovery_log_path: str = "",
     build_flags: str = "",
+    legal_inputs: tuple[str, ...] | list[str] = (),
+    legal_inputs_expected_behavior: tuple[str, ...] | list[str] = (),
 ) -> VulnerabilityCandidate | None:
     """Promote a confirmed reflexion result to a frozen CANDIDATE.
 
@@ -100,6 +102,8 @@ def result_to_candidate(
             expected_access=expected_access,
             discovery_log_path=discovery_log_path,
             build_flags=build_flags,
+            legal_inputs=list(legal_inputs),
+            legal_inputs_expected_behavior=list(legal_inputs_expected_behavior),
         )
         metadata["replay_context"] = job.to_replay_context_dict()
 

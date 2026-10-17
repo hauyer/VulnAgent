@@ -105,6 +105,16 @@ def test_formal_auto_replay_job_closed_loop_on_c119() -> None:
         encoding="utf-8",
     )
 
+    # -- R3 / P0-D: a real legal regression input.  The fixed build bounds the
+    # copy to min(size,15); a short (<=15 byte) well-formed input is copied into
+    # the 16-byte buffer WITHOUT overflow and the fuzzer returns rc=0 (the
+    # libFuzzer banner on stderr proves the entry was actually reached and the
+    # target ran).  It is far below the 16-byte threshold that triggers the
+    # heap-buffer-overflow, so it exercises normal functionality rather than
+    # suppressing the crash.  Kept in the run dir, NOT in the case directory.
+    legal_input = run_dir / "legal-input.bin"
+    legal_input.write_bytes(b"HELLO_WORLD")
+
     # -- discovery side auto-promotes the candidate WITH the auto-built job --
     hres = HypothesisResult(
         hypothesis_id="h-c119-e2e",
@@ -127,6 +137,8 @@ def test_formal_auto_replay_job_closed_loop_on_c119() -> None:
         expected_location="vuln.c:12",
         expected_access="write",
         discovery_log_path=str(discovery_log),
+        legal_inputs=[str(legal_input)],
+        legal_inputs_expected_behavior=["fixed build copies short input within 16-byte buffer, rc=0, no fault"],
     )
     assert cand is not None
     rctx = cand.metadata.get("replay_context")
