@@ -16,6 +16,12 @@ class ReviewerAgent(BaseAgent):
         evidence_ids = {item.evidence_id for item in context.evidence}
         verification_by_id = {item.vulnerability_id: item for item in context.verifications}
         notes: list[str] = []
+        # R7: non-blocking consistency observations. The reviewer never changes
+        # finding status and must not fail an otherwise evidence/verification
+        # consistent review over report-enrichment signals (structured severity,
+        # root-cause grouping). Those are surfaced as advisory notes for the
+        # report/operator; only the hard structural gates below flip review_passed.
+        advisory: list[str] = []
         seen: set[str] = set()
         # R7: track root-cause dedup keys so repeated runs / multi-input
         # observations of the SAME defect are flagged (the reviewer never sets
@@ -37,16 +43,17 @@ class ReviewerAgent(BaseAgent):
             if not finding.title or not finding.description or not finding.source_agent:
                 notes.append(f"missing required field: {finding.vulnerability_id}")
             # R7: severity must be evidence-based; a finding without the sealed
-            # assessment did not go through the structured grading boundary.
+            # assessment did not go through the structured grading boundary. This
+            # is a report-completeness advisory, not a hard review gate.
             if not isinstance(finding.metadata.get("severity_assessment"), dict):
-                notes.append(f"severity not evidence-assessed: {finding.vulnerability_id}")
+                advisory.append(f"severity not evidence-assessed: {finding.vulnerability_id}")
             rci = finding.metadata.get("root_cause_identity")
             if isinstance(rci, dict):
                 key = rci.get("dedup_key", "")
                 if key:
                     prior = root_cause_seen.get(key)
                     if prior and prior != finding.vulnerability_id:
-                        notes.append(
+                        advisory.append(
                             f"shared root cause {key!r}: {finding.vulnerability_id} "
                             f"shares a root-cause identity with {prior}"
                         )
@@ -62,6 +69,7 @@ class ReviewerAgent(BaseAgent):
                 "reviewed": len(context.findings),
                 "review_passed": not notes,
                 "review_notes": notes,
+                "advisory_notes": advisory,
             },
             evidence_ids=sorted(evidence_ids),
         )

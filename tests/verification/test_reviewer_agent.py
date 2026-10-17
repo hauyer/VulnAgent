@@ -125,3 +125,17 @@ async def test_reviewer_passes_on_empty_findings() -> None:
     payload = await run_review([])
     assert payload["review_passed"] is True
     assert payload["reviewed"] == 0
+
+
+async def test_reviewer_unassessed_severity_is_advisory_not_blocking() -> None:
+    # R7: a confirmed finding with consistent evidence and verification must not
+    # fail review just because it did not carry the structured severity report;
+    # the observation is still emitted as a non-blocking advisory.
+    evidence = make_evidence("e1")
+    finding = make_candidate(evidence_ids=["e1"])
+    finding.status = VulnerabilityStatus.CONFIRMED
+    finding.metadata.pop("severity_assessment", None)
+    payload = await run_review([finding], evidence=[evidence], verifications=[make_verification()])
+    assert payload["review_passed"] is True
+    assert payload["review_notes"] == []
+    assert any("severity not evidence-assessed" in n for n in payload["advisory_notes"])
