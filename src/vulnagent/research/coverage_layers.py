@@ -1,10 +1,11 @@
-"""W4: three-layer coverage separation + target-vs-harness split + honest states.
+"""W4 / R5: three-layer coverage separation + target-vs-harness split + honest
+states + build-identity gating.
 
 The historical ``episode_runner`` dump labelled EVERY instrumented function from
-``llvm-cov export`` as ``reachable``. That is wrong (P0-3 / W4.1): those are the
-*instrumented universe* (everything the coverage binary compiled in), NOT the
-functions statically reachable from the harness entry. This module separates the
-three layers that Fuzz Introspector keeps distinct:
+``llvm-cov export`` as ``reachable``. That is wrong: those are the *instrumented
+universe* (everything the coverage binary compiled in), NOT the functions
+statically reachable from the harness entry. This module separates the three
+layers that Fuzz Introspector keeps distinct:
 
 * ``instrumented_universe`` -- every function present in the coverage binary
   (header-only libs, runtime, harness wrapper, dead code, ...).
@@ -16,39 +17,104 @@ It also splits ``dynamic_observed`` by provenance:
 
 * ``target_observed``  -- observed functions living in the target source tree.
 * ``harness_observed``  -- observed functions living ONLY in the generated
-  harness file. When observed coverage is entirely the harness wrapper, the
-  target was NOT effectively tested, and a seed gate must not claim target gain.
+  harness file or in the sanitizer/libFuzzer runtime. When observed coverage is
+  entirely the harness wrapper, the target was NOT effectively tested.
 
-Coverage STATES are honest (W4.5): a measured 0, a tool failure (``error``) and
-a missing measurement (``unavailable``/``missing``) are three different things;
-unknown is never filled in as 0, and a count of 0 never proves the target was hit.
+R5 additions:
 
-Pure, no I/O. The recompute entry :func:`recompute_layers` takes the saved
-cov_sets blob + the saved static-reachable set and re-derives the same layers,
-so coverage numbers are always reproducible from persisted artifacts.
+* A :class:`CoverageIdentity` (build/source/binary/harness/corpus hashes). Two
+  rounds may be diffed only when their identities agree; a cross-build diff is
+  refused loudly instead of subtracting ft/edge sets from different binaries.
+* An empty / missing / corrupt coverage blob lands in ``unavailable``/``error``
+  -- never in ``ok`` with zero coverage. A genuinely measured 0 stays ``ok``.
+* ``target_coverage_rate`` uses ONLY the statically-reachable target functions as
+  its denominator; harness/runtime functions are excluded by construction.
+* :func:`target_coverage_gain` counts new target edges between two rounds and
+  never credits harness/runtime growth.
+
+Pure, no I/O.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 __all__ = [
     "CoverageLayers",
+    "CoverageIdentity",
     "classify_layers",
     "recompute_layers",
+    "recompute_round_layers",
     "observed_provenance",
+    "identity_from_cov_blob",
+    "target_coverage_gain",
 ]
 
 
 class CoverageState:
-    """The three honest coverage measurement states (W4.5)."""
+    """The three honest coverage measurement states (W4.5 / R5.4)."""
 
     OK = "ok"                    # llvm-cov ran and produced real numbers (could legitimately be 0)
-    ERROR = "error"              # tool ran but output was malformed / failed
-    UNAVAILABLE = "unavailable"  # no coverage binary / no profile -> unknown, NOT zero
+    ERROR = "error"              # tool ran but output was malformed / failed / identity mismatch
+    UNAVAILABLE = "unavailable"  # no coverage binary / no profile / empty blob -> unknown, NOT zero
     MISSING = "missing"          # caller never asked for coverage at all
 
     ALL = frozenset({OK, ERROR, UNAVAILABLE, MISSING})
+
+
+@dataclass(frozen=True, slots=True)
+class CoverageIdentity:
+    """Build/source/binary identity of one coverage measurement.
+
+    Two rounds are comparable only where both sides know a hash and those hashes
+    agree. An empty field means 'unknown' and does not force a mismatch -- but a
+    caller asking for a gated comparison (``expected_identity``) refuses to run
+    when the blob carries no identity at all.
+    """
+
+    build_hash: str = ""
+    source_hash: str = ""
+    binary_hash: str = ""
+    harness_hash: str = ""
+    corpus_id: str = ""
+
+    def is_identified(self) -> bool:
+        return bool(self.build_hash or self.source_hash or self.binary_hash)
+
+    def comparable_with(self, other: "CoverageIdentity") -> bool:
+        for a, b in (
+            (self.build_hash, other.build_hash),
+            (self.source_hash, other.source_hash),
+            (self.binary_hash, other.binary_hash),
+        ):
+            if a and b and a != b:
+                return False
+        return True
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "build_hash": self.build_hash,
+            "source_hash": self.source_hash,
+            "binary_hash": self.binary_hash,
+            "harness_hash": self.harness_hash,
+            "corpus_id": self.corpus_id,
+        }
+
+
+def identity_from_cov_blob(cov_sets: object) -> CoverageIdentity:
+    """Extract the coverage measurement identity from a saved cov_sets blob."""
+    if not isinstance(cov_sets, dict):
+        return CoverageIdentity()
+    ident = cov_sets.get("identity")
+    if not isinstance(ident, dict):
+        ident = cov_sets
+    return CoverageIdentity(
+        build_hash=str(ident.get("build_hash") or ident.get("build_id") or ""),
+        source_hash=str(ident.get("source_hash") or ""),
+        binary_hash=str(ident.get("binary_hash") or ident.get("binary_id") or ""),
+        harness_hash=str(ident.get("harness_hash") or ""),
+        corpus_id=str(ident.get("corpus_id") or ""),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,8 +127,12 @@ class CoverageLayers:
     dynamic_observed: frozenset[str]
     #: observed functions proven to live in the target source tree.
     target_observed: frozenset[str] = frozenset()
-    #: observed functions living only in the generated harness wrapper.
+    #: observed functions living only in the generated harness wrapper/runtime.
     harness_observed: frozenset[str] = frozenset()
+    #: human-readable reason for an error/unavailable state ("" on ok).
+    reason: str = ""
+    #: build/source/binary identity this measurement was taken under.
+    identity: dict = field(default_factory=dict)
 
     @property
     def target_effectively_tested(self) -> bool:
@@ -79,24 +149,50 @@ class CoverageLayers:
         return self.static_reachable - self.dynamic_observed
 
     @property
+    def target_reachable_hit(self) -> frozenset[str]:
+        """Target functions that are BOTH statically reachable AND observed."""
+        return self.target_observed & self.static_reachable
+
+    @property
+    def target_coverage_rate(self) -> float | None:
+        """Fraction of the statically-reachable target functions that were hit.
+
+        The denominator is ONLY the statically-reachable target set -- harness
+        wrapper and runtime functions are never counted. ``None`` when the
+        static-reachable set is empty OR the measurement state is not OK
+        (unknown/unavailable/error is never reported as 0.0).
+        """
+        if self.status != CoverageState.OK:
+            return None
+        if not self.static_reachable:
+            return None
+        return len(self.target_reachable_hit) / len(self.static_reachable)
+
+    @property
     def is_known_zero(self) -> bool:
         """A genuinely measured, legitimately-empty observation (NOT unknown)."""
         return self.status == CoverageState.OK and not self.dynamic_observed
 
     def to_dict(self) -> dict[str, object]:
+        rate = self.target_coverage_rate
         return {
             "status": self.status,
+            "reason": self.reason,
+            "identity": dict(self.identity),
             "instrumented_universe": sorted(self.instrumented_universe),
             "static_reachable": sorted(self.static_reachable),
             "dynamic_observed": sorted(self.dynamic_observed),
             "target_observed": sorted(self.target_observed),
             "harness_observed": sorted(self.harness_observed),
+            "target_reachable_hit": sorted(self.target_reachable_hit),
+            "target_coverage_rate": rate,
             "counts": {
                 "instrumented_universe": len(self.instrumented_universe),
                 "static_reachable": len(self.static_reachable),
                 "dynamic_observed": len(self.dynamic_observed),
                 "target_observed": len(self.target_observed),
                 "harness_observed": len(self.harness_observed),
+                "target_reachable_hit": len(self.target_reachable_hit),
             },
             "target_effectively_tested": self.target_effectively_tested,
             "reachable_not_observed": sorted(self.reachable_but_not_observed),
@@ -114,10 +210,10 @@ def observed_provenance(
     ``observed_by_file`` maps function name -> its source file basename / path as
     recorded by llvm-cov. A function whose file matches a generated harness file
     name is harness-only; a function whose file is under a target source root
-    (or does not match the harness) counts as target. Anything we cannot place
-    defaults to target (conservative: we would rather flag "tested" than silently
-    drop a real hit), EXCEPT a bare harness entry symbol such as
-    ``LLVMFuzzerTestOneInput`` which is always harness.
+    counts as target. Anything we cannot place defaults to target (conservative),
+    EXCEPT a bare harness entry symbol such as ``LLVMFuzzerTestOneInput`` which is
+    always harness, and anything outside a known target root (sanitizer/libFuzzer
+    runtime) which is routed to the harness bucket so it never credits the target.
     """
     target: set[str] = set()
     harness: set[str] = set()
@@ -149,18 +245,12 @@ def classify_layers(
     static_reachable: set[str] | frozenset[str] | None,
     harness_file_names: frozenset[str] = frozenset(),
     target_file_roots: frozenset[str] = frozenset(),
+    reason: str = "",
+    identity: dict | None = None,
 ) -> CoverageLayers:
-    """Assemble the three-layer report from raw llvm-cov + static facts.
-
-    Args:
-        status: one of :class:`CoverageState`.
-        instrumented: every function in the coverage binary (the universe).
-        observed_by_file: observed (count>0) function name -> source file.
-        static_reachable: function names reachable from entries per ProgramIndex.
-        harness_file_names: basenames of the generated harness C file(s).
-        target_file_roots: path fragments that mark a file as target source.
-    """
+    """Assemble the three-layer report from raw llvm-cov + static facts."""
     dyn = frozenset(observed_by_file.keys())
+    ident = dict(identity or {})
     if status != CoverageState.OK:
         # Honest non-OK states carry empty observed sets and unknown layers;
         # they are NEVER silently treated as "0 coverage of everything".
@@ -169,6 +259,8 @@ def classify_layers(
             instrumented_universe=frozenset(instrumented),
             static_reachable=frozenset(static_reachable or ()),
             dynamic_observed=frozenset(),
+            reason=reason,
+            identity=ident,
         )
     target_obs, harness_obs = observed_provenance(
         observed_by_file,
@@ -182,6 +274,8 @@ def classify_layers(
         dynamic_observed=dyn,
         target_observed=target_obs,
         harness_observed=harness_obs,
+        reason=reason,
+        identity=ident,
     )
 
 
@@ -192,25 +286,54 @@ def recompute_layers(
     harness_file_names: frozenset[str] = frozenset(),
     target_file_roots: frozenset[str] = frozenset(),
 ) -> CoverageLayers:
-    """W4.6: recompute the layers from a SAVED cov_sets blob (reproducibility).
+    """Recompute the layers from a SAVED cov_sets blob (reproducibility).
 
-    The saved blob is the ``cov_sets.json`` produced by ``build_cov_sets_cmd``
-    (instrumented / observed_detail / metrics). This is the recompute entry:
-    coverage numbers always come back the same from the persisted profile +
-    static reach set.
+    R5.4: an empty blob (``{}``), a missing ``status``, or a corrupt blob lands
+    in ``unavailable``/``error`` -- never ``ok`` with fabricated zero coverage.
+    A genuinely measured run carries ``status="ok"``.
     """
     if not isinstance(cov_sets, dict):
-        return CoverageLayers(CoverageState.ERROR, frozenset(), frozenset(static_reachable or ()), frozenset())
-    if cov_sets.get("status") == "unavailable":
         return CoverageLayers(
-            CoverageState.UNAVAILABLE, frozenset(), frozenset(static_reachable or ()), frozenset()
+            CoverageState.ERROR, frozenset(),
+            frozenset(static_reachable or ()), frozenset(),
+            reason="cov_sets blob is not a dict",
         )
-    instrumented = {n for n in cov_sets.get("instrumented", []) if isinstance(n, str)}
+    status = cov_sets.get("status")
+    if status is None:
+        # No measurement marker at all: empty/blank blob -> unknown, not OK.
+        return CoverageLayers(
+            CoverageState.UNAVAILABLE, frozenset(),
+            frozenset(static_reachable or ()), frozenset(),
+            reason="no coverage status in blob (empty/missing measurement)",
+        )
+    if status == "unavailable":
+        return CoverageLayers(
+            CoverageState.UNAVAILABLE, frozenset(),
+            frozenset(static_reachable or ()), frozenset(),
+            reason=str(cov_sets.get("reason") or "coverage unavailable"),
+        )
+    if status == "error":
+        return CoverageLayers(
+            CoverageState.ERROR, frozenset(),
+            frozenset(static_reachable or ()), frozenset(),
+            reason=str(cov_sets.get("reason") or "coverage tool error"),
+        )
+
+    instrumented_raw = cov_sets.get("instrumented")
+    if not isinstance(instrumented_raw, list):
+        # Explicit OK but malformed: do NOT fabricate an empty universe.
+        return CoverageLayers(
+            CoverageState.ERROR, frozenset(),
+            frozenset(static_reachable or ()), frozenset(),
+            reason="ok status but 'instrumented' is not a list",
+        )
+    instrumented = {n for n in instrumented_raw if isinstance(n, str)}
     detail = cov_sets.get("observed_detail") or []
     observed_by_file: dict[str, str] = {}
     for item in detail:
         if isinstance(item, dict) and isinstance(item.get("name"), str):
             observed_by_file[item["name"]] = str(item.get("filename", ""))
+    ident = identity_from_cov_blob(cov_sets)
     return classify_layers(
         status=CoverageState.OK,
         instrumented=instrumented,
@@ -218,4 +341,75 @@ def recompute_layers(
         static_reachable=static_reachable,
         harness_file_names=harness_file_names,
         target_file_roots=target_file_roots,
+        identity=ident.to_dict(),
     )
+
+
+def recompute_round_layers(
+    cov_sets: dict,
+    *,
+    static_reachable: set[str] | frozenset[str] | None,
+    harness_file_names: frozenset[str] = frozenset(),
+    target_file_roots: frozenset[str] = frozenset(),
+    expected_identity: CoverageIdentity | None = None,
+) -> CoverageLayers:
+    """R5.3: recompute layers for ONE round's corpus snapshot, gated by identity.
+
+    The blob must carry the build/source/binary identity of the coverage binary
+    that measured THIS round. When ``expected_identity`` is supplied:
+
+    * a blob with NO identity at all -> ERROR (we cannot confirm it is the same
+      build, so we refuse to compare);
+    * a blob whose identity disagrees on build/source/binary -> ERROR (cross-build
+      comparison rejected, even if the ft/edge numbers look comparable).
+
+    Otherwise the result is the same as :func:`recompute_layers`, with the
+    measured identity attached.
+    """
+    base = recompute_layers(
+        cov_sets,
+        static_reachable=static_reachable,
+        harness_file_names=harness_file_names,
+        target_file_roots=target_file_roots,
+    )
+    if expected_identity is None:
+        return base
+    if base.status != CoverageState.OK:
+        return base
+    ident = identity_from_cov_blob(cov_sets)
+    if not ident.is_identified():
+        return replace(
+            base,
+            status=CoverageState.ERROR,
+            reason="coverage identity missing; refusing to compare across unknown builds",
+        )
+    if not ident.comparable_with(expected_identity):
+        return replace(
+            base,
+            status=CoverageState.ERROR,
+            reason=(
+                "coverage identity mismatch: build/source/binary changed; "
+                "cross-build comparison rejected"
+            ),
+        )
+    return base
+
+
+def target_coverage_gain(
+    before: CoverageLayers,
+    after: CoverageLayers,
+) -> frozenset[str]:
+    """R5.5: new TARGET edges between two rounds, harness/runtime excluded.
+
+    Only functions in the statically-reachable target denominator count, and
+    only those observed in ``after`` but not in ``before``. Harness-wrapper and
+    sanitizer/libFuzzer-runtime growth never enters ``target_observed``, so it
+    can never inflate the gain. Returns empty frozenset when either side is not
+    a real OK measurement.
+    """
+    if before.status != CoverageState.OK or after.status != CoverageState.OK:
+        return frozenset()
+    reachable = after.static_reachable
+    before_target = before.target_observed & reachable
+    after_target = after.target_observed & reachable
+    return frozenset(after_target - before_target)
