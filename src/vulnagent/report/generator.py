@@ -124,7 +124,7 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         "findings": findings,
         "cwe_classification": _build_cwe_classification(request.findings),
         "evidence_timeline": _build_evidence_timeline(request.evidence, request.findings, request.verifications),
-        "risk_summary": _build_risk_summary(request.findings, effective_status_by_finding, severity_by_finding),
+        "risk_summary": _build_risk_summary(request.findings, effective_status_by_finding, severity_by_finding, request.evidence),
         "binary_protection_analysis": _build_binary_protection_analysis(request.evidence),
         "software_code_security": _build_software_code_security(
             request.findings,
@@ -139,6 +139,10 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         ),
         "limitations": {
             "missing_evidence_ids": sorted(missing_evidence_ids),
+            # Honesty gate: the projection may only claim the evidence chain is
+            # complete when the referenced ids are ACTUALLY resolvable, not when
+            # the list merely renders as empty.
+            "evidence_complete": len(missing_evidence_ids) == 0,
             "unverified_finding_ids": sorted(
                 finding.vulnerability_id
                 for finding in request.findings
@@ -524,10 +528,69 @@ def _build_evidence_timeline(
     return timeline
 
 
+#: Chinese reason label per research-execution failure kind recorded by the
+#: discovery engine.  Kept in sync with ``automation.episode_runner.RunVerdict``
+#: and the stage names recorded in ``automation/discovery.py``.
+_EXECUTION_STATE_CN = {
+    "blocked": "目标准入被拒绝",
+    "deferred": "仅完成准备，未请求动态执行",
+    "build_failed": "目标构建未通过",
+    "target_missing": "目标二进制缺失",
+    "env_failure": "执行环境异常",
+    "timeout": "执行超时",
+    "oom": "执行内存超限",
+    "error": "分析过程出现未预期错误",
+}
+
+
+def _derive_research_execution_state(evidence: list[Evidence]) -> tuple[str, list[str]]:
+    """Read the REAL research execution outcome from recorded evidence.
+
+    This does NOT recompute fuzz results; it only classifies the stage records
+    the discovery engine already persisted (``source == "research.discovery"``).
+    Returns ``(state, reasons)`` where ``state`` is one of ``executed``,
+    ``blocked``, ``deferred``, ``build_failed``, ``target_missing``,
+    ``env_failure``, ``timeout``, ``oom``, ``error`` or ``unknown``.  A task
+    that never reached the research engine (static audit, mock) reports
+    ``unknown`` so the report must not claim anything was "verified safe".
+    """
+    state = "unknown"
+    reasons: list[str] = []
+    executed = False
+    for item in evidence:
+        if item.source != "research.discovery":
+            continue
+        data = item.data or {}
+        status = str(data.get("status", ""))
+        stage = ""
+        if item.evidence_id.startswith("ev-"):
+            parts = item.evidence_id.split("-", 2)
+            if len(parts) == 3:
+                stage = parts[2]
+        verdict = data.get("verdict")
+        verdict_v = getattr(verdict, "value", None) or str(verdict or "")
+        if stage == "admission" and status == "blocked":
+            state, reasons = "blocked", [str(data.get("reason") or "admission blocked")]
+        elif stage == "execution" and status == "deferred":
+            state, reasons = "deferred", ["dynamic execution not requested"]
+        elif stage == "build" and status == "failed":
+            kind = verdict_v or "build_failed"
+            state = kind if kind in _EXECUTION_STATE_CN else "build_failed"
+            reasons = [str(data.get("reason") or data.get("verdict") or "build failed")]
+        elif stage == "episodes" and status == "executed":
+            executed = True
+        elif stage == "failure" and status == "failed":
+            state, reasons = "error", [str(data.get("reason") or "unexpected failure")]
+    if executed:
+        state = "executed"
+    return state, reasons
+
+
 def _build_risk_summary(
     findings: list[VulnerabilityCandidate],
     effective_status_by_finding: dict[str, str],
     severity_by_finding: dict[str, int],
+    evidence: list[Evidence] | None = None,
 ) -> dict[str, Any]:
     by_status = {status.value: 0 for status in VulnerabilityStatus}
     for finding in findings:
@@ -538,6 +601,8 @@ def _build_risk_summary(
     rejected = by_status["rejected"]
     pending = by_status["candidate"] + by_status["verifying"] + by_status["uncertain"]
     actionable = total - rejected
+
+    exec_state, exec_reasons = _derive_research_execution_state(evidence or [])
 
     actionable_findings = [
         finding
@@ -552,12 +617,50 @@ def _build_risk_summary(
         overall_level = "NONE"
         overall_level_cn = "无"
 
-    if not actionable_findings:
-        headline = f"本次扫描共 {total} 项发现，均已由验证排除（rejected），未发现需要修复的风险项。"
-    else:
+    # -- W7 P0-5: the headline must distinguish a real zero-candidate run
+    # from an analysis that never ran (build/env/admission failure) and from a
+    # task whose candidates were all independently rejected.  A 0-candidate
+    # result must NEVER be worded as "all verified / proven safe".
+    if total == 0:
+        if exec_state == "executed":
+            conclusion = "no_candidate_executed"
+            headline = (
+                f"本次分析在已执行范围内未产生任何候选（共 {total} 项发现）："
+                "未发现可确认漏洞，但这不等同于证明目标安全。"
+            )
+        elif exec_state in _EXECUTION_STATE_CN:
+            conclusion = "analysis_blocked"
+            reason_cn = _EXECUTION_STATE_CN[exec_state]
+            detail = exec_reasons[0] if exec_reasons else reason_cn
+            headline = (
+                f"本次分析未能得出结论（{reason_cn}：{detail}）：未产生任何候选，"
+                "不能据此判定目标安全或无漏洞，需修复后重新分析。"
+            )
+        else:
+            conclusion = "no_candidate_unknown_state"
+            headline = (
+                f"本次分析共 {total} 项发现，未产生需要修复的风险项；"
+                "执行范围与证据完整性见下文说明。"
+            )
+    elif actionable == 0:
+        conclusion = "all_rejected"
         headline = (
-            f"本次扫描共 {total} 项发现，最高风险等级为“{overall_level_cn}”；"
-            f"其中已确认 {confirmed} 项、已排除 {rejected} 项、另有 {pending} 项待复核。"
+            f"本次分析共 {total} 项候选，均经独立复核排除（rejected），"
+            "未发现需要修复的风险项。"
+        )
+    else:
+        conclusion = "has_actionable"
+        detail_parts = []
+        if confirmed:
+            detail_parts.append(f"已确认 {confirmed} 项")
+        if rejected:
+            detail_parts.append(f"已排除 {rejected} 项")
+        if pending:
+            detail_parts.append(f"另有 {pending} 项待复核")
+        headline = (
+            f"本次分析共 {total} 项发现，最高风险等级为“{overall_level_cn}”；"
+            + ("、".join(detail_parts) if detail_parts else "尚无确认结论")
+            + "。"
         )
 
     ordered = sorted(
@@ -587,6 +690,12 @@ def _build_risk_summary(
         "overall_level_rank": overall_rank,
         "overall_level_cn": overall_level_cn,
         "headline": headline,
+        # Machine-readable conclusion + the real execution state the headline was
+        # derived from, so CLI/HTML/PDF projections share ONE wording instead of
+        # re-deriving their own.
+        "conclusion": conclusion,
+        "execution_state": exec_state,
+        "execution_reasons": exec_reasons,
         "counts": {
             "total": total,
             "confirmed": confirmed,

@@ -60,9 +60,17 @@ __all__ = [
 class RunBudget:
     """Everything one run spent, booked at the call site.
 
-    ``wall_cap`` bounds the whole campaign (probes + executions + LLM calls).
-    Counters are deliberately flat: a probe, an execution and a model call are
-    all line items, so no "extra" exploration cost escapes the ledger.
+    ``wall_cap`` bounds the WHOLE Task (build + model + probe + fuzz + minimize
+    + verify). Counters are deliberately flat: a probe, an execution and a
+    model call are all line items, so no "extra" exploration cost escapes the
+    ledger.
+
+    W5 adds a per-STAGE dimensional ledger on top (additive, never replacing
+    the flat counters above): wall / calls / tokens are recorded separately per
+    stage (build/model/probe/run/minimize/verify) so a vague single "seconds"
+    number cannot hide where the budget actually went, and a follow-up action
+    (retry, harness improvement, second episode block) can only RESERVE the
+    REMAINING balance -- retries never reset the total.
     """
 
     probes: int = 0
@@ -72,6 +80,14 @@ class RunBudget:
     crashes: int = 0
     skipped_by_negative_memory: int = 0
     wall_cap: float | None = None
+    #: W5: per-stage dimensional cost. stage -> {wall_seconds, calls, tokens}.
+    stage_wall: dict[str, float] = field(default_factory=dict)
+    stage_calls: dict[str, int] = field(default_factory=dict)
+    stage_tokens: dict[str, int] = field(default_factory=dict)
+    #: W5: per-stage reservation held for a follow-up action that has not spent
+    #: yet. Reservations reduce ``available`` but do NOT add to wall_seconds;
+    #: ``settle`` releases the reservation and books the actual spend.
+    reserved: dict[str, float] = field(default_factory=dict)
 
     def book_probe(self, *, probes: int = 1, wall_seconds: float = 0.0) -> None:
         self.probes += max(0, probes)
@@ -91,6 +107,74 @@ class RunBudget:
     def note_skipped_by_negative_memory(self) -> None:
         self.skipped_by_negative_memory += 1
 
+    # -- W5: per-stage dimensional booking / reserve / settle --------------
+
+    def book_stage(
+        self,
+        stage: str,
+        *,
+        wall_seconds: float = 0.0,
+        calls: int = 0,
+        tokens: int = 0,
+    ) -> None:
+        """Book one stage's actual spend into the dimensional ledger.
+
+        Also advances the shared ``wall_seconds`` so the whole-Task cap sees it.
+        A retry / improvement / second block MUST book against the same Task
+        total; it never resets the balance.
+        """
+        w = max(0.0, wall_seconds)
+        self.stage_wall[stage] = self.stage_wall.get(stage, 0.0) + w
+        self.stage_calls[stage] = self.stage_calls.get(stage, 0) + max(0, calls)
+        self.stage_tokens[stage] = self.stage_tokens.get(stage, 0) + max(0, tokens)
+        self.wall_seconds += w
+
+    @property
+    def _committed(self) -> float:
+        return sum(self.reserved.values())
+
+    @property
+    def available(self) -> float | None:
+        """Seconds still spendable on this Task after bookings + reservations.
+
+        ``None`` when no cap is set. Reservations for not-yet-run follow-up
+        actions reduce availability, so a second episode block cannot quietly
+        re-spend the whole cap.
+        """
+        if self.wall_cap is None:
+            return None
+        return max(0.0, self.wall_cap - self.wall_seconds - self._committed)
+
+    def reserve(self, stage: str, seconds: float) -> float:
+        """Reserve up to ``seconds`` of the REMAINING balance for ``stage``.
+
+        Returns the amount actually reserved (``<= seconds``, ``<= available``).
+        The reservation is advisory: it reduces availability but books nothing
+        until :meth:`settle`. A caller must size the follow-up action from the
+        returned value, never from the original cap.
+        """
+        avail = self.available
+        amt = max(0.0, min(max(0.0, seconds), avail if avail is not None else max(0.0, seconds)))
+        self.reserved[stage] = self.reserved.get(stage, 0.0) + amt
+        return amt
+
+    def settle(
+        self,
+        stage: str,
+        *,
+        wall_seconds: float = 0.0,
+        calls: int = 0,
+        tokens: int = 0,
+    ) -> None:
+        """Release ``stage``'s reservation and book the ACTUAL spend.
+
+        A failed / timed-out / cancelled action still settles for what it
+        actually burned (the caller passes the measured spend), so cost is not
+        lost when an action does not complete "successfully".
+        """
+        self.reserved[stage] = 0.0
+        self.book_stage(stage, wall_seconds=wall_seconds, calls=calls, tokens=tokens)
+
     @property
     def exhausted(self) -> bool:
         return self.wall_cap is not None and self.wall_seconds >= self.wall_cap
@@ -105,6 +189,28 @@ class RunBudget:
             "crashes": self.crashes,
             "skipped_by_negative_memory": self.skipped_by_negative_memory,
             "wall_cap": self.wall_cap,
+        }
+
+    def task_snapshot(self) -> dict[str, object]:
+        """W5: the whole-Task dimensional cost projection.
+
+        wall / calls / tokens are split per stage (build/model/probe/run/
+        minimize/verify) plus the shared totals and remaining balance. This is a
+        pure projection of the ledger; nothing is cached.
+        """
+        return {
+            "wall_cap": self.wall_cap,
+            "wall_seconds": round(self.wall_seconds, 6),
+            "available": (round(self.available, 6) if self.available is not None else None),
+            "committed_reserved": round(self._committed, 6),
+            "probes": self.probes,
+            "executions": self.executions,
+            "llm_calls": self.llm_calls,
+            "crashes": self.crashes,
+            "skipped_by_negative_memory": self.skipped_by_negative_memory,
+            "stage_wall": {k: round(v, 6) for k, v in self.stage_wall.items()},
+            "stage_calls": dict(self.stage_calls),
+            "stage_tokens": dict(self.stage_tokens),
         }
 
 

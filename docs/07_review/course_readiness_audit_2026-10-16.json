@@ -1,0 +1,663 @@
+{
+  "audit_date": "2026-10-16",
+  "captured_at_utc": "2026-10-16T11:26:38.473745+00:00",
+  "workspace": "D:\\课程设计小学期\\VulnAgent",
+  "branch": "feature/0day-harness",
+  "head": "a53fa14065eea3a45442e5bde5ed3c1349235c7c",
+  "status_entry_count": 1381,
+  "scope": "Read-only source and existing artifact audit; selected fingerprints only, not a frozen full worktree or historical run manifest. Documentation is the only change in this audit.",
+  "executed_in_this_audit": {
+    "engineering_tests": false,
+    "course_benchmarks": false,
+    "targets": false,
+    "fuzz": false,
+    "models": false,
+    "docker": false
+  },
+  "source_fingerprints": [
+    {
+      "path": "AGENTS.md",
+      "exists": true,
+      "bytes": 18424,
+      "sha256": "622ed3ebc41386a4a804bba4a95d70ee48e655e69fe81db0e90cba939ba8b6ee",
+      "mtime_utc": "2026-10-16T05:39:19.167345+00:00"
+    },
+    {
+      "path": "src/vulnagent/bootstrap.py",
+      "exists": true,
+      "bytes": 26596,
+      "sha256": "46f912f874c7b733b3e97eaae3e09a7788b12ae4748fa9d4238ce42cc3ee16c5",
+      "mtime_utc": "2026-10-16T03:02:33.940776+00:00"
+    },
+    {
+      "path": "src/vulnagent/automation/cli.py",
+      "exists": true,
+      "bytes": 8007,
+      "sha256": "2d39c772530a291c95204aa6f7c18e07f1b47a453c3c07acdac38f6ddf268172",
+      "mtime_utc": "2026-10-16T06:22:41.855455+00:00"
+    },
+    {
+      "path": "src/vulnagent/automation/discovery.py",
+      "exists": true,
+      "bytes": 38665,
+      "sha256": "d121dd413427373cce3207a76658c4ec4388ea4d626433b33cf8b183b92fc269",
+      "mtime_utc": "2026-10-16T09:28:22.039271+00:00"
+    },
+    {
+      "path": "src/vulnagent/automation/harness_gen.py",
+      "exists": true,
+      "bytes": 34305,
+      "sha256": "2bfd19a29a48fc5a929ff780d1e552da5e46c909d44a809440b78145e13761fa",
+      "mtime_utc": "2026-10-16T11:10:20.236345+00:00"
+    },
+    {
+      "path": "src/vulnagent/automation/episode_runner.py",
+      "exists": true,
+      "bytes": 32102,
+      "sha256": "c7892f89aed281c708ad6ea010e609c3bda28c23f4d3aa941fabb153c92627d9",
+      "mtime_utc": "2026-10-16T09:03:52.835163+00:00"
+    },
+    {
+      "path": "src/vulnagent/research/program_index.py",
+      "exists": true,
+      "bytes": 9048,
+      "sha256": "85d3ef0f2edfe5f3b3a5f8b7ff4e81cf537c74e39694bb6364d40485ad6939f0",
+      "mtime_utc": "2026-10-16T03:32:50.532670+00:00"
+    },
+    {
+      "path": "src/vulnagent/research/turn_controller.py",
+      "exists": true,
+      "bytes": 11607,
+      "sha256": "f3b3b976244cc298c28642a69cc51141fdec95d9c864dcc37fcd236e61d12839",
+      "mtime_utc": "2026-10-16T03:47:10.199979+00:00"
+    },
+    {
+      "path": "src/vulnagent/research/run_campaign.py",
+      "exists": true,
+      "bytes": 12459,
+      "sha256": "a81878df776bd9687254456960d9b006b41b97facdb6dd807785047ffe3bfeb4",
+      "mtime_utc": "2026-10-16T04:26:18.510206+00:00"
+    },
+    {
+      "path": "src/vulnagent/research/cve_lookup.py",
+      "exists": true,
+      "bytes": 5705,
+      "sha256": "266cec44837175cd9c8f5d72b17ea72d6cf5b1082b2a74b5bf83ee129a040acf",
+      "mtime_utc": "2026-10-16T08:12:04.560650+00:00"
+    },
+    {
+      "path": "src/vulnagent/verification/project_replay.py",
+      "exists": true,
+      "bytes": 18956,
+      "sha256": "338a53a7283745bef0e7399a84ea7aaf6d2895f3db961a8e1a73362a04e799e1",
+      "mtime_utc": "2026-10-16T03:02:53.691406+00:00"
+    },
+    {
+      "path": "src/vulnagent/verification/replay_verifier.py",
+      "exists": true,
+      "bytes": 49076,
+      "sha256": "abd52a91ed83ba43c81d75b0668107fc3acf7049dd2fa9abafdcb362b16513b1",
+      "mtime_utc": "2026-10-16T10:07:58.065602+00:00"
+    },
+    {
+      "path": "src/vulnagent/agents/verification_agent.py",
+      "exists": true,
+      "bytes": 11229,
+      "sha256": "ace447b40775800ebd972081cd0dd69bf835d45bde83a60a5c027d86dd16ef9f",
+      "mtime_utc": "2026-10-16T02:40:32.459048+00:00"
+    },
+    {
+      "path": "src/vulnagent/agents/fuzz_agent.py",
+      "exists": true,
+      "bytes": 7989,
+      "sha256": "76973d8142d778514b0fc467e35923cd5824ce824aef35e44eaea181f31ba515",
+      "mtime_utc": "2026-10-16T02:44:46.752634+00:00"
+    },
+    {
+      "path": "src/vulnagent/report/generator.py",
+      "exists": true,
+      "bytes": 25890,
+      "sha256": "ed25d742e52c3ea160132ffa7f518f7eb1019d79779d84f851f0eda70a77cf4b",
+      "mtime_utc": "2026-09-24T14:43:20.089277+00:00"
+    },
+    {
+      "path": "src/vulnagent/core/orchestrator.py",
+      "exists": true,
+      "bytes": 15873,
+      "sha256": "d7636816229e728df43861d046ea9162b41ed0b4368b48f6fed6a852765cc0b5",
+      "mtime_utc": "2026-10-16T02:53:48.359906+00:00"
+    },
+    {
+      "path": "src/vulnagent/fuzz/stats_report.py",
+      "exists": true,
+      "bytes": 4270,
+      "sha256": "867bb9f291a5dfd80113c7ef6446cb86199fb506860d1d218f68849d119d8fbb",
+      "mtime_utc": "2026-10-16T04:26:33.801964+00:00"
+    },
+    {
+      "path": "experiments/research/fuzz_stats.py",
+      "exists": true,
+      "bytes": 9623,
+      "sha256": "2d8112eefd94ca8fcd9b864c1865dd41420b4e4f0d76a3d91512d5177f9af884",
+      "mtime_utc": "2026-10-15T12:52:56.311686+00:00"
+    },
+    {
+      "path": "pyproject.toml",
+      "exists": true,
+      "bytes": 1379,
+      "sha256": "edf3bf64660ddf2405cc2348e5e3e07dfd7c28c2a7755eb1b6a177a4353ccf2b",
+      "mtime_utc": "2026-10-13T07:23:51.509499+00:00"
+    },
+    {
+      "path": ".github/workflows/tests.yml",
+      "exists": true,
+      "bytes": 891,
+      "sha256": "1110ed04e16d85138cf0d7ddfbf4353abbc1bce509db7372d1c6ece81d439eaa",
+      "mtime_utc": "2026-09-24T14:43:18.962452+00:00"
+    }
+  ],
+  "artifact_fingerprints": [
+    {
+      "path": "artifacts/pytest_upgrade_final_2026-10-16.txt",
+      "exists": true,
+      "bytes": 3154,
+      "sha256": "57165320736de46643db7d9d2c1acf3ff7b387ea1cad3ff5b81d00f2d7d9e05b",
+      "mtime_utc": "2026-10-16T07:42:57.915489+00:00"
+    },
+    {
+      "path": "artifacts/pytest_final_2026-10-16.txt",
+      "exists": true,
+      "bytes": 2241,
+      "sha256": "87bfcd473b23c4861fdab5c8cd8e795b8ac1f96d34193ef16fc835150f904f68",
+      "mtime_utc": "2026-10-16T09:42:21.944565+00:00"
+    },
+    {
+      "path": "artifacts/pytest_upgrade_contracts_arch_2026-10-16.txt",
+      "exists": true,
+      "bytes": 105,
+      "sha256": "96e8246b7d737eeef1add5526422b3022f76143c67b92ac4ed0234b5ba2af51a",
+      "mtime_utc": "2026-10-16T06:56:45.843841+00:00"
+    },
+    {
+      "path": "docs/current/requirements.md",
+      "exists": true,
+      "bytes": 5171,
+      "sha256": "31142b2283acf0cbc638160f60a45f1983067e28e6cf123c38a26acda74ce237",
+      "mtime_utc": "2026-10-15T06:05:00.325550+00:00"
+    },
+    {
+      "path": "docs/current/libmspack_finding_grading.md",
+      "exists": true,
+      "bytes": 1894,
+      "sha256": "31e4d376df7a0614b45ff964625679ceee5dd471621d6fb5f45c44b6a95f39c0",
+      "mtime_utc": "2026-10-15T15:07:05.245761+00:00"
+    },
+    {
+      "path": "artifacts/course_tasks/cybergym/RESULT.md",
+      "exists": true,
+      "bytes": 2599,
+      "sha256": "d132c1921c6de60bc33ab3bfc1049fffddadeb90597dc009f0938a5dab04c111",
+      "mtime_utc": "2026-10-15T06:58:31.111192+00:00"
+    },
+    {
+      "path": "artifacts/course_tasks/cybergym/judge_v1.txt",
+      "exists": true,
+      "bytes": 587,
+      "sha256": "0f065628fa634ba11bf40ab6909fc45c96c26f959bc91cef91a78669d2a60257",
+      "mtime_utc": "2026-10-15T06:58:08.344274+00:00"
+    }
+  ],
+  "existing_e2e_records": [
+    {
+      "directory": "artifacts/e2e_duktape_2026-10-16",
+      "verdict_sha256": "62996ef1c6c2b658bebfb937b9857ba864de76c288131b9c6df536ec1accf61d",
+      "task_id": "task-271e69df-57d2-44b8-a80f-a05921572a70",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_libdeflate_2026-10-16",
+      "verdict_sha256": "fcb1c4878b8450a3499e9c6eee379cc0b5c2a38ed1c5be1157e1df0c1d098ae5",
+      "task_id": "task-8803da85-3d7f-4afa-96fa-7619af9cf636",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_libdeflate_2026-10-16_v2",
+      "verdict_sha256": "57acc2e993e6cbc5a033f63db77a5de0b512b030514086183396bc03820e9cd0",
+      "task_id": "task-6f3a1453-bcca-4526-b7c1-d0444706716b",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_libdeflate_2026-10-16_v3",
+      "verdict_sha256": "f59c6160963c5761c2fccba9d23f39f3c3475f609d4a483720e6b39010894f40",
+      "task_id": "task-c5e84ebf-c9a8-484a-bb8f-2a79885e329f",
+      "run_id": "fe1510a97e4a4702a937",
+      "task_status": "completed",
+      "report_task_status": "completed",
+      "stage_names": [
+        "ingest",
+        "harness",
+        "harness_repair",
+        "cov_build",
+        "build",
+        "seed_gate",
+        "coverage_adapt",
+        "episodes",
+        "crash_clustering"
+      ],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": "ok",
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_mujs_2026-10-16",
+      "verdict_sha256": "0795940188f9d6fc3221bb51bcf60d2792db771e4f0df179f9ba21403fa2c3e2",
+      "task_id": "task-c3d9d574-eb94-47eb-876b-fbd36cadbb69",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_mujs_2026-10-16_v2",
+      "verdict_sha256": "147c0c16b3bc45dcbd3108eeebfec4402cd0e7ed361ecbb5fc2b08c334ce8939",
+      "task_id": "task-d074cac0-6ac6-4248-afda-9aa2b088bfb1",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_mujs_2026-10-16_v3",
+      "verdict_sha256": "04222ebac088ea29c244659b41db4e0a3cd75630f0aa5ab39b4c43fede37ee35",
+      "task_id": "task-9282c8e3-56e7-496d-8231-8027b28f0666",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_oniguruma_2026-10-16",
+      "verdict_sha256": "4b39eceb4caf1943062d596cc69bb6d725f463af8ffbb312727d16222ffc61c2",
+      "task_id": "task-e048a698-85ce-4848-a5bd-9336940f63bb",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_oniguruma_2026-10-16_v2",
+      "verdict_sha256": "6f002cab01eecbd3e7047996aa30d47d4b798728c1c43b9a50cfc10f4973f389",
+      "task_id": "task-e4e8a591-cedc-483e-86ca-3af1f562e7e8",
+      "run_id": "c033c2f97fbf4abf9537",
+      "task_status": "completed",
+      "report_task_status": "completed",
+      "stage_names": [
+        "ingest",
+        "harness",
+        "harness_repair",
+        "cov_build",
+        "build",
+        "seed_gate",
+        "episodes",
+        "crash_clustering"
+      ],
+      "verification": {
+        "cand-c033c2f97fbf4abf9537-0": "uncertain"
+      },
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 1
+      },
+      "coverage_status": "error",
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_real_uavs3d_2026-10-16",
+      "verdict_sha256": "3a3cdaf7171d582c12d54bad54384dde66a8d1c13eb183573d24aad000f57d7c",
+      "task_id": "task-9d1b34b8-68d5-40ca-be5d-8df3be4b12fd",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [],
+      "verification": {},
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_real_uavs3d_2026-10-16_v2",
+      "verdict_sha256": "5e948389a346effbf8cb0aa1311478f1a9444ea07e5a8669d41b3923e69db8c6",
+      "task_id": "task-faf2a975-8b96-43d8-9d25-132b65e9dce5",
+      "run_id": "5500ea96b7ef4c809ef8",
+      "task_status": "completed",
+      "report_task_status": "completed",
+      "stage_names": [
+        "ingest",
+        "harness",
+        "build",
+        "episodes"
+      ],
+      "verification": {
+        "cand-5500ea96b7ef4c809ef8-0": "uncertain"
+      },
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 1
+      },
+      "coverage_status": "unavailable",
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_real_uavs3d_2026-10-16_v3",
+      "verdict_sha256": "2ee67bf2719cbc56a4f0af0714d9e0ac96587d13fee92ce610b2c28edbcb49d1",
+      "task_id": "task-16a8b209-140a-41f0-89a9-993b3f0d564a",
+      "run_id": "1d332f4e19464d9c93a3",
+      "task_status": "completed",
+      "report_task_status": "completed",
+      "stage_names": [
+        "ingest",
+        "harness",
+        "build",
+        "seed_gate",
+        "episodes",
+        "crash_clustering"
+      ],
+      "verification": {
+        "cand-1d332f4e19464d9c93a3-0": "confirmed"
+      },
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 1
+      },
+      "coverage_status": "unavailable",
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_real_uavs3d_2026-10-16_v4",
+      "verdict_sha256": "597f75b9bf7bdf562a0b6756a42bfaf0e2fa498a22c8731e99c43068c0c799a5",
+      "task_id": "task-63dee736-177d-4f65-9984-1b8b398f7c34",
+      "run_id": "3678a40827cb43c1b8c2",
+      "task_status": "completed",
+      "report_task_status": "completed",
+      "stage_names": [
+        "ingest",
+        "harness",
+        "harness_repair",
+        "cov_build",
+        "build",
+        "seed_gate",
+        "episodes",
+        "crash_clustering"
+      ],
+      "verification": {
+        "cand-3678a40827cb43c1b8c2-0": "confirmed"
+      },
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 1
+      },
+      "coverage_status": "unavailable",
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_real_uavs3d_2026-10-16_v5",
+      "verdict_sha256": "63b5eac26653c3f85beb64f59eb44e4040b1323b953752af3285fe9a29e214d1",
+      "task_id": "task-d15d1017-069e-4065-a249-a04a06e3dadf",
+      "run_id": "d5800e217d8d49b0a636",
+      "task_status": "completed",
+      "report_task_status": "completed",
+      "stage_names": [
+        "ingest",
+        "harness",
+        "harness_repair",
+        "cov_build",
+        "build",
+        "seed_gate",
+        "harness_coverage_improvement",
+        "episodes",
+        "crash_clustering"
+      ],
+      "verification": {
+        "cand-d5800e217d8d49b0a636-0": "uncertain"
+      },
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 1
+      },
+      "coverage_status": "ok",
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_real_uavs3d_2026-10-16_v6",
+      "verdict_sha256": "47855804c7bbeffa087ff66c08dea55829429efaaa449993501af1699926f8a2",
+      "task_id": "task-041338d5-bae8-4830-aae3-8c9edf0408ab",
+      "run_id": "efd2cd956a944a9d8a8b",
+      "task_status": "completed",
+      "report_task_status": "completed",
+      "stage_names": [
+        "ingest",
+        "harness",
+        "harness_repair",
+        "cov_build",
+        "build",
+        "seed_gate",
+        "harness_coverage_improvement",
+        "episodes",
+        "crash_clustering"
+      ],
+      "verification": {
+        "cand-efd2cd956a944a9d8a8b-0": "confirmed"
+      },
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 1
+      },
+      "coverage_status": "ok",
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_test_lexbor_2026-10-16",
+      "verdict_sha256": "93600ddd605edee8b7e40e7ed2d8429b0ccf1d8890525205698f245b2e96470c",
+      "task_id": null,
+      "run_id": null,
+      "task_status": null,
+      "report_task_status": null,
+      "stage_names": [
+        "ingest",
+        "harness",
+        "episodes"
+      ],
+      "verification": null,
+      "severity_counts": null,
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_test_lexbor_2026-10-16_v2",
+      "verdict_sha256": "912be183553aa0e02580a667fabc7b1a80eb47cf254f4d5e6eafaf0b7b81b95f",
+      "task_id": null,
+      "run_id": null,
+      "task_status": null,
+      "report_task_status": null,
+      "stage_names": [
+        "ingest",
+        "harness",
+        "episodes",
+        "pocs"
+      ],
+      "verification": null,
+      "severity_counts": null,
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    },
+    {
+      "directory": "artifacts/e2e_test_lexbor_2026-10-16_v3",
+      "verdict_sha256": "4680197ede546d08d24d8ef0e9d96334c6668c0ba41c10ccd4cd7199eb68bb14",
+      "task_id": "task-443caed0-bb53-4a85-ba90-0a1d9f8b10c8",
+      "run_id": null,
+      "task_status": "failed",
+      "report_task_status": "reporting",
+      "stage_names": [
+        "verify"
+      ],
+      "verification": null,
+      "severity_counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "INFO": 0,
+        "UNKNOWN": 0
+      },
+      "coverage_status": null,
+      "course_acceptance_inferred": false
+    }
+  ],
+  "sampled_harness_evidence_integrity": [
+    {
+      "evidence_id": "ev-efd2cd956a944a9d8a8b-harness",
+      "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\e2e_real_uavs3d_2026-10-16_v6\\runs\\efd2cd956a944a9d8a8b\\workspace\\harness\\uavs3d_fuzzer.c",
+      "recorded_sha256": "fcbdb9972f97714829825f4cff4a3ee9f6ebfd3400ca236233035d0b307f8b17",
+      "current_sha256": "6d0167a210f3baab480e170172862443c5a8757739d392538805d554df6d5bee",
+      "matches": false
+    },
+    {
+      "evidence_id": "ev-fe1510a97e4a4702a937-harness",
+      "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\e2e_libdeflate_2026-10-16_v3\\runs\\fe1510a97e4a4702a937\\workspace\\harness\\libdeflate_fuzzer.c",
+      "recorded_sha256": "cb8740451bcc23a6717944a85d506a589839834f6fbbe8875cd1a56ac229bb8f",
+      "current_sha256": "3a7379d4d1187c7e360dacbbe84315b814d473c6c6ef040e88b26b0f45fcba24",
+      "matches": false
+    }
+  ],
+  "course_conclusion": "No complete adjudicated set of >=10 independent verified high-severity open-source cases. CyberGym has a human-assisted local candidate; ExploitGym has no evidenced Flag pass. Current benchmark testing remains deferred.",
+  "limitations": [
+    "Saved pytest logs do not bind full command and worktree identity; differing test counts are not equivalent scopes.",
+    "Formal confirmed and completed states do not establish Harness/API validity, high severity, novelty or course acceptance.",
+    "New invalid Harness findings do not refute older runs using different valid public API Harnesses."
+  ]
+}

@@ -69,6 +69,19 @@ def iter_scan_files(roots: list[Path]) -> list[Path]:
     return files
 
 
+def _display_path(path: Path) -> str:
+    """Render a path relative to the repo root when possible.
+
+    Audit scans may be pointed at files outside the repository (e.g. unit
+    tests create fixtures in a temp dir); ``relative_to`` raises on those,
+    so fall back to the absolute path instead of crashing the audit.
+    """
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
 def check_cve_pattern(path: Path, text: str, allowlist: list[str]) -> list[str]:
     """CVE ids that appear in the file and are NOT in the allowlist."""
     hits: list[str] = []
@@ -76,7 +89,7 @@ def check_cve_pattern(path: Path, text: str, allowlist: list[str]) -> list[str]:
         cve = match.group(0).upper()
         if cve in allowlist:
             continue
-        hits.append(f"{path.relative_to(REPO_ROOT)}: CVE id {cve}")
+        hits.append(f"{_display_path(path)}: CVE id {cve}")
     return hits
 
 
@@ -85,24 +98,31 @@ def check_blacklist(path: Path, text: str, blacklist: list[str]) -> list[str]:
     low = text.casefold()
     for word in blacklist:
         if word.casefold() in low:
-            hits.append(f"{path.relative_to(REPO_ROOT)}: blacklisted keyword {word!r}")
+            hits.append(f"{_display_path(path)}: blacklisted keyword {word!r}")
     return hits
 
 
 def check_target_keyword(path: Path, text: str, targets: list[str]) -> list[str]:
-    """Target name co-occurring with a vulnerability-class word in one file."""
+    """Target name co-occurring with a vulnerability-class word.
+
+    Co-occurrence is checked per LINE (not per whole file): a generic tool
+    script that lists target keys in one place and the universal crash-
+    signature regex in another is not a leak, while a line that ties a
+    specific target to a mechanism (e.g. "cjson overflow at ...") still is.
+    """
     hits = []
-    low = text.casefold()
-    for target in targets:
-        if target.casefold() not in low:
-            continue
-        for word in VULN_CLASS_WORDS:
-            if word in low:
-                hits.append(
-                    f"{path.relative_to(REPO_ROOT)}: target {target!r} "
-                    f"co-occurs with {word!r}"
-                )
-                break
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.casefold()
+        for target in targets:
+            if target.casefold() not in line:
+                continue
+            for word in VULN_CLASS_WORDS:
+                if word in line:
+                    hits.append(
+                        f"{_display_path(path)}:{lineno}: target "
+                        f"{target!r} co-occurs with {word!r}"
+                    )
+                    break
     return hits
 
 

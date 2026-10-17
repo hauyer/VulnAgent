@@ -46,6 +46,15 @@ logger = logging.getLogger(__name__)
 
 INGEST_PREFIX_LEN = 16
 
+#: Path segments that are build outputs / VCS / tool noise. A header directory
+#: carrying one of these segments is never registered as an ``-I`` root (the
+#: cmake build tree, for instance, contains copies of the public headers under
+#: ``build/cmbuild``).
+_BUILD_DIR_SEGMENTS = frozenset({
+    "build", "cmbuild", "cmake-build", "out", "dist", ".git", ".venv",
+    "__pycache__", "node_modules", "buildtree-fixed",
+})
+
 #: Words that look like return types in a naive header declaration scan but are
 #: keywords / control flow, not functions.
 _DECL_NON_FUNCTIONS = frozenset({
@@ -53,20 +62,39 @@ _DECL_NON_FUNCTIONS = frozenset({
     "struct", "enum", "union", "define", "include",
 })
 
+#: A captured *function name* that is actually a type keyword (e.g. leaked
+#: from a ``typedef int (*foo)(...);`` line) is never a public entry.
+_DECL_NAME_BLOCKLIST = frozenset({
+    "int", "void", "char", "short", "long", "float", "double",
+    "unsigned", "signed", "struct", "enum", "union", "const",
+})
+
 #: Heuristic C/C++ function declaration: optional qualifiers, a return type,
 #: ``name(args);``, possibly spanning lines (matched with re.S on a
 #: comment-stripped blob per header).
 _DECL_RE = re.compile(
     r"^\s*(?:(?:static|extern|inline|VOID|void)\s+)?"
-    r"(?:const\s+)?(?:[A-Za-z_][\w]*\s+)+[\*&]\s*"
+    r"(?:const\s+)?(?:[A-Za-z_]\w*[*&]?\s+)+[*&]?\s*"
     r"([A-Za-z_]\w*)\s*\(([^;{}]*?)\)\s*;",
     re.M,
 )
+#: Fallback for non-pointer return types. The return type may carry several
+#: tokens (``int ONIG_VARIADIC_FUNC_ATTR foo(...)``) so we consume a run of
+#: type words and take the last identifier before ``(`` as the name.
 _DECL_SIMPLE_RE = re.compile(
-    r"^\s*(?:(?:static|extern|inline)\s+)?"
-    r"(?:const\s+)?([A-Za-z_][\w]*)\s+([A-Za-z_]\w*)\s*\(([^;{}]*?)\)\s*;",
+    r"^\s*(?:(?:static|extern|inline)\s+)*"
+    r"(?:(?:const|ONIG_VARIADIC_FUNC_ATTR|DUK_EXTERNAL)\s+)*"
+    r"(?:[A-Za-z_][\w]*\s+)+"
+    r"([A-Za-z_]\w*)\s*\(([^;{}]*?)\)\s*;",
     re.M,
 )
+
+#: K&R prototyped-declaration macros used by some autotools projects
+#: (oniguruma: ``int onig_new P_((args));``, ``PV_((...))`` for variadics).
+#: In an ANSI compiler ``P_((a))`` expands to ``(a)``, so fold the macro away
+#: before scanning -- otherwise the whole public API of such headers (the
+#: pattern compiler, the regex matcher) is invisible to the admission probe.
+_PROTO_MACRO_RE = re.compile(r"\b(?:PV_|P_)\s*\(\s*\(")
 
 _GITHUB_URL_RE = re.compile(
     r"^https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
@@ -116,6 +144,39 @@ class TargetIngestResult:
 
     spec: TargetSpec
     registry: CallSiteRegistry
+
+
+def _derive_target_name(kind: str, source: str, ref: str) -> str:
+    """Derive a stable, human-readable target name.
+
+    The old ``Path(source).stem`` used the raw URL/path: for
+    ``https://github.com/ccxvii/mujs/tree/1.3.7`` pathlib took the last path
+    component ``1.3.7`` and stripped the ``.7`` suffix as an extension, so the
+    target was ingested as ``"1.3"`` and every artifact (harness, dict, binary)
+    was named after a version number.
+
+    Rules:
+
+    * GitHub sources -> the repository name (``mujs``), never the ref;
+    * tarball sources -> the archive basename with ``.tar.gz``/``.zip`` and a
+      trailing ``-<version>`` / ``-v<version>`` suffix stripped
+      (``mujs-1.3.7.tar.gz`` -> ``mujs``);
+    * directory sources -> the directory basename.
+    """
+    if kind == "github":
+        m = _GITHUB_URL_RE.match(source.strip())
+        if m and m.group("repo"):
+            return m.group("repo")
+    base = Path(ref).name
+    stem = base
+    for suffix in (".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar", ".zip"):
+        if stem.lower().endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    # mujs-1.3.7 / mujs-v1.3.7 -> mujs. Keep a name that itself ends in digits
+    # when nothing version-like (separator + v?digits(.digits)*) follows.
+    stripped = re.sub(r"[-_][vV]?\d+(?:\.\d+)*$", "", stem)
+    return stripped or stem
 
 
 def _sha256_prefix(path: Path, length: int = INGEST_PREFIX_LEN) -> str:
@@ -189,22 +250,32 @@ def parse_header_functions(header_path: Path) -> list[EntryFunction]:
         text = _strip_comments(header_path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return []
+    # Fold K&R prototyping macros (``P_((args))`` -> ``(args)``) so headers
+    # written in that dialect expose the same declarations as plain ones.
+    text = _PROTO_MACRO_RE.sub("(", text)
     found: list[EntryFunction] = []
     seen: set[str] = set()
     for m in _DECL_RE.finditer(text):
         name = m.group(1)
-        if name in _DECL_NON_FUNCTIONS or name.startswith("_"):
+        if name in _DECL_NON_FUNCTIONS or name.startswith("_") or name in _DECL_NAME_BLOCKLIST:
             continue
         sig = " ".join(m.group(0).split())
+        if sig.startswith("typedef"):
+            continue
         ret = sig[: sig.index(name)].strip()
         if name not in seen:
             seen.add(name)
             found.append(EntryFunction(name=name, header="", signature=sig, return_type=ret))
     for m in _DECL_SIMPLE_RE.finditer(text):
-        ret, name, _args = m.group(1), m.group(2), m.group(3)
+        name, _args = m.group(1), m.group(2)
+        sig = " ".join(m.group(0).split())
         if name in _DECL_NON_FUNCTIONS or name.startswith("_") or name in seen:
             continue
-        sig = " ".join(m.group(0).split())
+        if name in _DECL_NAME_BLOCKLIST:
+            continue
+        if sig.startswith("typedef"):
+            continue
+        ret = sig[: sig.index(name)].strip()
         if ret in ("struct", "enum", "union"):
             continue
         seen.add(name)
@@ -269,7 +340,7 @@ class TargetIngestor:
                 shutil.move(str(child), str(src_root / child.name))
             shutil.rmtree(tmp)
 
-        name = Path(source).stem or "target"
+        name = _derive_target_name(kind, source, ref)
         language = _detect_language(src_root)
         build_system = _detect_build_system(src_root)
 
@@ -277,7 +348,7 @@ class TargetIngestor:
             p.relative_to(src_root).as_posix()
             for p in self._candidate_headers(src_root)
         })
-        include_roots = self._detect_include_roots(src_root, headers)
+        include_roots = self._detect_include_roots(src_root, headers, build_system)
         entries: list[EntryFunction] = []
         for rel in headers:
             for ef in parse_header_functions(src_root / rel):
@@ -321,20 +392,28 @@ class TargetIngestor:
             yield from src_root.rglob(ext)
 
     @staticmethod
-    def _detect_include_roots(src_root: Path, headers: list[str]) -> tuple[str, ...]:
-        """Pick the directory that is the root of the PUBLIC header tree.
+    def _detect_include_roots(
+        src_root: Path, headers: list[str], build_system: str = "",
+    ) -> tuple[str, ...]:
+        """Pick the directories build.sh passes as ``-I`` roots.
 
-        build.sh uses these as ``-I`` roots. The old shallow-depth heuristic
-        picked incidental ``benchmarks/`` / ``test/unit`` dirs (headers at
-        depth <=2) while missing the real public root for lexbor-style layouts
-        where every public header lives several levels deep
-        (``source/lexbor/html/html.h``).
+        Two layers:
 
-        The public root is the top-level subtree that contains the BULK of the
-        headers (the dominant header tree), e.g. ``source`` for lexbor (250 of
-        299 headers) or ``include`` for a plain library. ``.`` (the src root)
-        is always kept as a fallback. Incidental test/benchmark/example dirs
-        that hold only a handful of headers are NOT added.
+        1. The dominant public header tree at top level (e.g. ``source`` for
+           lexbor, ``include`` for a plain library). Incidental
+           ``benchmarks/`` / ``test/`` subtrees with only a handful of headers
+           are NOT added.
+        2. Every nested directory UNDER a selected root that actually contains a
+           header (e.g. ``source/decoder`` for ``source/decoder/uavs3d.h``).
+           The harness may include the public header by bare basename, so the
+           directory holding it must be on the include path. Build-output trees
+           (``build/cmbuild``, …) are excluded by :data:`_BUILD_DIR_SEGMENTS`.
+
+        Autotools projects frequently ship the public headers directly in
+        ``src/`` (oniguruma: ``src/oniguruma.h``) instead of ``include/``. The
+        dominant-tree threshold below can under-select ``src/`` when another
+        incidental tree happens to hold more headers, so for autotools builds
+        we seed ``src/`` explicitly whenever it holds headers.
         """
         roots: set[str] = {"."}
         counts: dict[str, int] = {}
@@ -342,17 +421,32 @@ class TargetIngestor:
             top = rel.split("/", 1)[0] if "/" in rel else ""
             if top:
                 counts[top] = counts.get(top, 0) + 1
-        if not counts:
-            return tuple(sorted(roots))
-        dominant = max(counts.values())
-        # Keep any top-level subtree that holds a material share of the headers
-        # (>= 60% of the dominant tree, but at least one header). For lexbor
-        # only ``source`` (250) qualifies; ``benchmarks``/``test`` (1..9) do
-        # not. For a small lib with a single public header, that header's
-        # directory is still picked.
-        for top, n in counts.items():
-            if n >= max(1, dominant * 0.6):
-                roots.add(top)
+        if build_system == "autotools" and any(h.startswith("src/") for h in headers):
+            if "src" not in _BUILD_DIR_SEGMENTS:
+                roots.add("src")
+        if counts:
+            dominant = max(counts.values())
+            # Keep any top-level subtree that holds a material share of the
+            # headers (>= 60% of the dominant tree, but at least one header).
+            # Build-output / VCS segments are never include roots even if they
+            # happen to hold header copies.
+            for top, n in counts.items():
+                if top in _BUILD_DIR_SEGMENTS:
+                    continue
+                if n >= max(1, dominant * 0.6):
+                    roots.add(top)
+        # Nested header directories inside a selected public root. A directory
+        # whose top-level segment was never selected (incidental test/benchmark)
+        # stays out even if it holds headers.
+        for rel in headers:
+            directory = str(Path(rel).parent).replace("\\", "/")
+            if directory in ("", "."):
+                continue
+            if any(seg in _BUILD_DIR_SEGMENTS for seg in directory.split("/")):
+                continue
+            top = directory.split("/", 1)[0]
+            if top in roots:
+                roots.add(directory)
         return tuple(sorted(roots))
 
     @staticmethod

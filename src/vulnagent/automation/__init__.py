@@ -14,9 +14,10 @@ Stages, each callable from the system main loop (never a shell-only manual run):
    feed the rounds into :mod:`vulnagent.research.coverage_plateau`,
    :mod:`vulnagent.research.reachable_gap` and
    :mod:`vulnagent.verification.crash_signature`.
-4. :mod:`vulnagent.automation.crash_verify` -- independently replay each crash on
-   vulnerable vs fixed builds and write the ONLY side allowed to emit
-   ``CONFIRMED`` / ``REJECTED``.
+4. Candidate hand-off to :mod:`vulnagent.verification.project_replay` -- reuse
+   the formal independent verifier for clean vulnerable/fixed builds. The old
+   :mod:`vulnagent.automation.crash_verify` names are deferred compatibility
+   interfaces and cannot settle an identity-free crash record.
 
 Hard boundaries: the frozen public contracts (``vulnagent.contracts``) are
 imported, never modified; no CVE id is stamped onto run-side artifacts; no

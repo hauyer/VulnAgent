@@ -12,26 +12,24 @@ module splits that hand-off into two deliberately decoupled stages:
    :attr:`~vulnagent.contracts.vulnerability.VulnerabilityStatus.CANDIDATE`.
 
 2. :func:`critical_review` -- a *fresh-context strict review* stage. It takes a
-   candidate plus its evidence and returns a :class:`CriticalReview`. The
-   reviewer MAY conclude the candidate is not a vulnerability
-   (``REJECTED``), but it MAY NOT promote anything to ``CONFIRMED``:
-   ``CONFIRMED`` remains the exclusive write of ``VerificationAgent`` / the
-   independent replay verifier. A rejection is only allowed when the review
-   can cite a concrete ``file:line``; without a citable location the review
-   stays ``needs_verification`` rather than rejecting into the void.
+   candidate plus its evidence and returns a :class:`CriticalReview` advisory.
+   ``rejected_no_vuln`` records a reviewer's negative opinion with a concrete
+   ``file:line``; ``needs_verification`` records an unresolved review. Neither
+   label is a formal vulnerability status. Both remain inputs for Verification,
+   which alone can settle the candidate.
 
-This module never mutates a candidate's ``status``. It produces DTOs that the
-caller (the discovery / orchestration layer) may then act on; the state write
-itself stays with whoever owns the status transition.
+This module never mutates a candidate's ``status`` or converts its advisory
+labels into final states. Orchestration may forward the review as evidence;
+it cannot apply the review as a substitute for independent verification.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Literal
 
-from vulnagent.contracts.vulnerability import (
+from vulnagent.contracts import (
     VulnerabilityCandidate,
     VulnerabilityStatus,
 )
@@ -70,14 +68,19 @@ class CandidateHypothesis:
     evidence_refs: tuple[str, ...] = ()
     status: str = VulnerabilityStatus.CANDIDATE.value
 
+    def __post_init__(self) -> None:
+        """Keep direct construction subject to the discovery status boundary."""
+        if self.status != VulnerabilityStatus.CANDIDATE.value:
+            raise ValueError("CandidateHypothesis status must remain CANDIDATE")
+
 
 @dataclass(frozen=True, slots=True)
 class CriticalReview:
     """Outcome of the fresh-context strict review of one candidate.
 
-    ``verdict`` is one of ``REVIEW_*``. It is deliberately NEVER
-    ``confirmed``: this stage can reject or send onward, but promotion to
-    ``CONFIRMED`` is reserved for the independent replay verifier.
+    ``verdict`` is one of the two ``REVIEW_*`` advisory labels. A negative
+    opinion preserves the legacy ``rejected_no_vuln`` spelling; it does not
+    set a candidate or VerificationResult to a final state.
 
     ``cited_location`` is the ``file:line`` the reviewer anchored its verdict
     to. It is empty when the review could not cite a concrete location -- in
@@ -85,11 +88,18 @@ class CriticalReview:
     """
 
     candidate_id: str
-    verdict: str
+    verdict: Literal["needs_verification", "rejected_no_vuln"]
     cited_location: str
     reasoning: str
     reviewer: str = "critical_intake"
     evidence_refs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Enforce advisory-only outcomes even when callers build DTOs directly."""
+        if self.verdict not in {REVIEW_NEEDS_VERIFICATION, REVIEW_REJECTED_NO_VULN}:
+            raise ValueError("CriticalReview verdict must be an intake advisory")
+        if self.verdict == REVIEW_REJECTED_NO_VULN and not self.cited_location:
+            raise ValueError("A negative intake advisory requires a cited location")
 
 
 def _location_hint_from_observation(obs: RunObservation) -> str:
@@ -189,10 +199,10 @@ def critical_review(
     claim_no_vuln:
         The reviewer's judgment. When ``True`` *and* the candidate carries a
         citable ``file:line``, the review returns
-        :data:`REVIEW_REJECTED_NO_VULN` (maps to ``REJECTED``). When
-        ``True`` but no ``file:line`` can be cited, the rejection is refused
-        and the review stays :data:`REVIEW_NEEDS_VERIFICATION` -- you cannot
-        reject a hypothesis into the void.
+        :data:`REVIEW_REJECTED_NO_VULN`, a negative advisory for Verification
+        rather than a final status. When ``True`` but no ``file:line`` can be
+        cited, the negative advisory is refused and the review stays
+        :data:`REVIEW_NEEDS_VERIFICATION`.
     reviewer:
         Reviewer identity for the audit trail.
     reasoning:
@@ -223,11 +233,6 @@ def critical_review(
     else:
         verdict = REVIEW_NEEDS_VERIFICATION
         note = reasoning or "reviewer did not rule out the hypothesis; send to verification"
-
-    # Hard invariant: this stage NEVER returns a confirmed verdict.
-    assert verdict != VulnerabilityStatus.CONFIRMED.value, (
-        "critical_review must never promote to CONFIRMED"
-    )
 
     return CriticalReview(
         candidate_id=candidate.vulnerability_id,

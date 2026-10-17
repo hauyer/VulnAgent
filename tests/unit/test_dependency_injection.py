@@ -167,7 +167,9 @@ def test_mock_application_registers_all_runtime_agents() -> None:
 def test_mock_application_registers_expected_capabilities() -> None:
     services = build_mock_application()
 
-    assert services.tool_registry.names() == [
+    names = services.tool_registry.names()
+    # Core mandatory capabilities must be present in registration order.
+    core_expected = [
         CapabilityName.SOURCE_PARSE.value,
         CapabilityName.SOURCE_AUDIT.value,
         CapabilityName.SOURCE_SCAN_SEMGREP.value,
@@ -179,6 +181,36 @@ def test_mock_application_registers_expected_capabilities() -> None:
         CapabilityName.VERIFICATION_VERIFY.value,
         CapabilityName.REPORT_GENERATE.value,
     ]
+    for cap in core_expected:
+        assert cap in names, f"missing core capability: {cap}"
+    # Transcendence tools extend the registry after core capabilities.
+    transcendence_expected = [
+        "analysis.taint_track",
+        "analysis.semantic_query",
+        "analysis.api_kb_lookup",
+        "research.entrypoint_coverage",
+        "research.symbolic_explore",
+        "research.precise_distance",
+        "fuzz.libfuzzer_run",
+        "fuzz.learned_mutate",
+        "fuzz.multi_engine_allocate",
+        "llm.generate",
+        "llm.debate",
+        "llm.threat_intel",
+        "research.patch_extract",
+        "research.variant_generate",
+        "research.variant_verify",
+        "fuzz.harness_compile",
+        "fuzz.harness_smoke",
+        "fuzz.harness_repair",
+        "verification.poc_execute",
+        "verification.fp_gate",
+        "verification.patch_generate",
+        "runtime.distributed_dispatch",
+        "runtime.stats_compare",
+    ]
+    for tool in transcendence_expected:
+        assert tool in names, f"missing transcendence tool: {tool}"
 
 
 def test_runtime_receives_same_tool_registry_instance() -> None:

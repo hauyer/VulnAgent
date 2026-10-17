@@ -10,6 +10,7 @@ from .backends import (
 from .compiler import (
     CompileResult,
     clang_version,
+    compile_fuzz_target,
     compile_libfuzzer_target,
     locate_clang,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "WindowsJobBackend",
     "CompileResult",
     "clang_version",
+    "compile_fuzz_target",
     "compile_libfuzzer_target",
     "locate_clang",
 ]

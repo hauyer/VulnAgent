@@ -49,6 +49,7 @@ from vulnagent.contracts import (
 )
 from vulnagent.sandbox import SandboxManager, SandboxPolicy, compile_fuzz_target
 from vulnagent.sandbox.compiler import CompileResult
+from vulnagent.verification.crash_signature import _UBSAN_LOG_MARKERS
 from vulnagent.verification.replay_job import sha256_hex_prefix
 from vulnagent.verification.verification_record import (
     VERDICT_ROOT_CAUSE_UNCONFIRMED,
@@ -57,6 +58,9 @@ from vulnagent.verification.verification_record import (
     VERDICT_FAULT_REPRODUCED_FIX_UNVALIDATED,
     VerificationRecord,
 )
+from vulnagent.verification.adversarial import run_adversarial_review
+from vulnagent.verification.crash_feasibility import classify_crash_feasibility
+from vulnagent.verification.pseudo_fix import evaluate_fix_legitimacy
 
 __all__ = ["ReplayVerifier", "RunOutcome", "SIGNATURE_TO_CWE", "detect_signature"]
 
@@ -78,6 +82,45 @@ SIGNATURE_TO_CWE: dict[str, str] = {
     "buffer-overflow": "CWE-119",
 }
 
+#: UBSan report markers.  libFuzzer+UBSan does NOT raise a signal: with
+#: ``halt_on_error=1`` it prints ``file:line:col: runtime error: <check>``
+#: plus a symbolized stack and ``SUMMARY: UndefinedBehaviorSanitizer:
+#: undefined-behavior <loc>``, then libFuzzer exits with code 1 (never 139).
+#: A nonzero exit together with either marker IS a reproduced fault even
+#: though no ASan-style signature string is present.
+#:
+#: The markers themselves live in ``verification.crash_signature`` -- the single
+#: truth source shared with the discovery side (episode_runner) -- so the two
+#: layers can never drift apart again.
+_UBSAN_MARKERS = _UBSAN_LOG_MARKERS
+
+#: Specific UBSan check phrases (matched case-insensitively) mapped to a CWE.
+#: Order matters: more specific phrases first.  Phrases not listed here still
+#: count as a reproduced fault (generic ``ubsan-undefined-behavior`` signature
+#: with ``cwe=None``) but are NOT force-mapped to a CWE -- root-cause
+#: corroboration then falls through to the existing rules (uncorroborated ->
+#: UNCERTAIN, never a fabricated CWE contradiction).
+_UBSAN_CHECK_TO_CWE: tuple[tuple[str, str, str], ...] = (
+    # -fsanitize=null family -> CWE-476 (null pointer dereference).
+    ("ubsan-null-pointer", "applying zero offset to null pointer", "CWE-476"),
+    ("ubsan-null-pointer", "null pointer dereference", "CWE-476"),
+    ("ubsan-null-pointer", "dereference of null pointer", "CWE-476"),
+    ("ubsan-null-pointer", "load of null pointer", "CWE-476"),
+    ("ubsan-null-pointer", "store to null pointer", "CWE-476"),
+    ("ubsan-null-pointer", "reference binding to null pointer", "CWE-476"),
+    ("ubsan-null-pointer", "null pointer argument", "CWE-476"),
+    ("ubsan-null-pointer", "member access within null pointer", "CWE-476"),
+    ("ubsan-null-pointer", "member call on null pointer", "CWE-476"),
+    # -fsanitize=integer family.
+    ("ubsan-signed-integer-overflow", "signed integer overflow", "CWE-190"),
+    ("ubsan-unsigned-integer-overflow", "unsigned integer overflow", "CWE-190"),
+    ("ubsan-shift-out-of-bounds", "shift exponent", "CWE-190"),
+    ("ubsan-shift-out-of-bounds", "shift of", "CWE-190"),
+    ("ubsan-divison-by-zero", "division by zero", "CWE-369"),
+    ("ubsan-divison-by-zero", "division of", "CWE-369"),
+    ("ubsan-divison-by-zero", "integer division by zero", "CWE-369"),
+)
+
 #: Buffer-overflow family: signatures in this family are consistent with any
 #: candidate CWE in the same family (119/120/121/122/123/125/126/787/788).
 _BUFFER_FAMILY = {
@@ -88,14 +131,39 @@ _BUFFER_FAMILY = {
 _DEFAULT_FLAGS = ("-fsanitize=fuzzer,address", "-O0")
 
 
-def detect_signature(stderr: str) -> tuple[str, str] | None:
+def detect_signature(stderr: str) -> tuple[str, str | None] | None:
     """Return ``(signature, cwe)`` of the first known sanitizer signature
-    found in stderr, or None."""
+    found in stderr, or None.
+
+    ASan-style signatures are matched first (they are richer and, when both
+    sanitizers run, ASan's fatal report wins).  UBSan reports are matched
+    next: a specific ``runtime error: <check>`` phrase maps to a CWE, while
+    the generic ``UndefinedBehaviorSanitizer`` / ``runtime error:`` marker
+    alone returns ``("ubsan-undefined-behavior", None)`` -- enough to count
+    the run as a reproduced fault, but without inventing a CWE that could
+    contradict the candidate.
+    """
     low = stderr.lower()
     for signature, cwe in SIGNATURE_TO_CWE.items():
         if signature.lower() in low:
             return signature, cwe
-    return None
+    return _detect_ubsan(low)
+
+
+def _detect_ubsan(low_stderr: str) -> tuple[str, str | None] | None:
+    """Classify a UBSan report from an already-lowercased stderr.
+
+    Returns ``(signature, cwe)``.  ``cwe`` is None when only the generic
+    UBSan marker is present without a recognized check phrase.  Returns None
+    when no UBSan marker appears at all.
+    """
+    has_marker = any(marker in low_stderr for marker in _UBSAN_MARKERS)
+    if not has_marker:
+        return None
+    for signature, needle, cwe in _UBSAN_CHECK_TO_CWE:
+        if needle in low_stderr:
+            return signature, cwe
+    return "ubsan-undefined-behavior", None
 
 
 def _root_cause_matches(sig_cwe: str | None, candidate_cwe: str | None) -> bool:
@@ -530,6 +598,32 @@ class ReplayVerifier:
                 replay=None,
             )
 
+        # W6 / M3+M10: harness-validity entry gate.  Reuse the W1 harness
+        # validity evidence (HarnessValidity) rather than re-judging the
+        # sanitizer text.  A harness that violates object preconditions, never
+        # routes input to a public entry, or crashed on the bootstrap seed is a
+        # harness defect -- its crash is REJECTED, never confirmed.  When the
+        # evidence was not wired into this replay job we stay open (we neither
+        # confirm nor dismiss) rather than fabricating a verdict.
+        harness_validity = cfg.get("harness_validity")
+        target_effectively_tested = cfg.get("target_effectively_tested")
+        if isinstance(harness_validity, dict):
+            _pre = bool(harness_validity.get("preconditions_ok", True))
+            _reached = bool(harness_validity.get("input_reached_entry", True))
+            _build = bool(harness_validity.get("build_valid", True))
+            _smoke = str(harness_validity.get("smoke", "") or "")
+            if (not _pre) or (not _reached) or (not _build) \
+                    or _smoke == "harness_crash_on_seed":
+                return self._verdict(
+                    candidate, context, VulnerabilityStatus.REJECTED,
+                    "W6 harness-validity gate: the crash was induced by a "
+                    "defective harness (NULL handle / input never reaches a "
+                    "public entry / harness build invalid / crash on seed); "
+                    "this is NOT a target vulnerability",
+                    replay=None,
+                    failure_classification="harness_invalid",
+                )
+
         # Section 4-A: fail-closed identity binding BEFORE any rebuild.  The
         # independent re-run must use the EXACT input bytes and vulnerable
         # sources recorded at discovery time -- a swapped input or a drifted
@@ -664,6 +758,52 @@ class ReplayVerifier:
             expected_access=expected_access,
             expected_location=expected_location,
         )
+
+        # W6 / M3: crash-feasibility review on the independent run.  Reuses
+        # the shared crash-signature detector and W1 harness-validity evidence;
+        # never a second sanitizer-text-only judge.
+        feasibility = classify_crash_feasibility(
+            stderr=vrun.stderr,
+            return_code=vrun.return_code,
+            timed_out=vrun.timed_out,
+            harness_validity=(
+                harness_validity if isinstance(harness_validity, dict) else None
+            ),
+            target_effectively_tested=target_effectively_tested,
+        )
+        # W6 / M10: prosecutor / defense / judge adversarial review.
+        adversarial = run_adversarial_review(
+            root_cause_supported=root_supported,
+            root_cause_contradiction=root_contradiction,
+            harness_valid=feasibility.harness_valid,
+            target_effectively_tested=target_effectively_tested,
+            observed_access=observed_access,
+            expected_access=expected_access,
+            observed_top_frame_fn=observed_fn,
+            expected_location=expected_location,
+        )
+        w6_review = {
+            "crash_feasibility": feasibility.feasibility,
+            "feasibility_reasons": list(feasibility.reasons),
+            "harness_valid": feasibility.harness_valid,
+            "target_effectively_tested": feasibility.target_effectively_tested,
+            "adversarial": adversarial.as_dict(),
+        }
+
+        if feasibility.feasibility == "harness_induced":
+            return self._verdict(
+                candidate, context, VulnerabilityStatus.REJECTED,
+                "W6/M3 crash-feasibility: the independent crash was induced by "
+                "a defective harness, not target code; NOT a target finding. "
+                + "; ".join(feasibility.reasons),
+                replay=None,
+                independent_run_id=independent_run_id,
+                failure_classification="harness_invalid",
+                verification_evidence_ids=[vuln_log_ev_id],
+                generated_evidence=generated_evidence,
+                extra_metadata={"w6_review": w6_review},
+            )
+
         if root_contradiction is not None or not root_supported:
             detail = (
                 f"observed {signature[0]} ({sig_cwe}) access="
@@ -763,10 +903,69 @@ class ReplayVerifier:
                         "fix NOT confirmed"
                     )
                 elif fixed_terminal_state == TERMINAL_NORMAL:
-                    fix_confirmed = True
-                    fix_notes.append(
-                        "fixed build completed normally (rc=0) on the same input"
-                    )
+                    # W6 / M8: a normal exit on the PoV is necessary but not
+                    # sufficient.  When legal regression inputs are supplied we
+                    # re-run them on the fixed build: a genuine fix still parses
+                    # legal input; a pseudo-fix (harness return / reject-all /
+                    # entry bail) does NOT.  Without legal inputs we cannot
+                    # rule out a pseudo-fix, so the fix stays unvalidated.
+                    legal_inputs = self._paths(cfg.get("legal_inputs"))
+                    legal_runs = []
+                    if legal_inputs:
+                        for li in legal_inputs:
+                            if not li.is_file():
+                                continue
+                            lr = self._run(fixed_bin, li, work / "fixed")
+                            legal_runs.append({
+                                "return_code": lr.return_code,
+                                "stdout": lr.stdout or "",
+                                "stderr": lr.stderr or "",
+                            })
+                    if legal_runs:
+                        legitimacy = evaluate_fix_legitimacy(
+                            pov_fixed_return_code=frun.return_code,
+                            pov_fixed_terminal=fixed_terminal_state,
+                            legal_runs=legal_runs,
+                            fixed_source_text=None,
+                        )
+                        w6_review["fix_legitimacy"] = {
+                            "kind": legitimacy.kind,
+                            "genuine": legitimacy.genuine,
+                            "reasons": list(legitimacy.reasons),
+                            "legal_inputs_checked": True,
+                        }
+                        if legitimacy.fix_validated:
+                            fix_confirmed = True
+                            fix_notes.append(
+                                "fixed build completed normally (rc=0) on the "
+                                "same input and legal regression inputs still parse"
+                            )
+                        else:
+                            fix_confirmed = False
+                            fix_notes.append(
+                                "fixed build exited normally on the PoV but is "
+                                f"NOT a genuine fix ({legitimacy.kind}): "
+                                + "; ".join(legitimacy.reasons)
+                            )
+                    else:
+                        # No legal regression inputs configured: preserve the
+                        # legacy normal-exit confirmation, but record that a
+                        # pseudo-fix could not be ruled out.
+                        fix_confirmed = True
+                        w6_review.setdefault("fix_legitimacy", {})
+                        w6_review["fix_legitimacy"] = {
+                            "kind": "genuine_fix_assumed_legal_regression_not_checked",
+                            "genuine": True,
+                            "reasons": [
+                                "fixed build normal on PoV; legal regression "
+                                "inputs not configured, pseudo-fix not ruled out"
+                            ],
+                            "legal_inputs_checked": False,
+                        }
+                        fix_notes.append(
+                            "fixed build completed normally (rc=0) on the same "
+                            "input (legal regression not configured)"
+                        )
                 else:
                     # ASSERT / UNKNOWN / LOAD_ERROR: nonzero exit, no
                     # recognized fault signature -> the fix attempt FAILED,
@@ -867,6 +1066,7 @@ class ReplayVerifier:
             independent_run_id=independent_run_id,
             record=record,
             generated_evidence=generated_evidence,
+            extra_metadata={"w6_review": w6_review},
         )
 
     # -- section 4-A identity binding --------------------------------------
@@ -935,6 +1135,25 @@ class ReplayVerifier:
         return None
 
     @staticmethod
+    def classify_legacy_provenance(cfg: dict) -> str:
+        """Read-side classification of a discovery replay context (W2).
+
+        Old e2e records built before ReplayJob carried per-source/input hashes
+        cannot prove their identity survived.  This does NOT rewrite history; it
+        labels such a context ``provenance_incomplete`` when the identity fields
+        are absent, ``identity_bound`` when they are present, and
+        ``identity_mismatch``-adjacent problems are left to
+        :meth:`_check_identity_binding`.
+        """
+        has_input = bool(cfg.get("input_sha256"))
+        has_sources = bool(cfg.get("vuln_sources_sha256"))
+        if has_input and has_sources:
+            return "identity_bound"
+        if not cfg:
+            return "unknown"
+        return "provenance_incomplete"
+
+    @staticmethod
     def _check_referenced_evidence(
         candidate: VulnerabilityCandidate,
         context: VerificationContext,
@@ -998,8 +1217,11 @@ class ReplayVerifier:
         source_build_match=None,
         notes="",
         generated_evidence: list[Evidence] | None = None,
+        extra_metadata: dict | None = None,
     ):
         metadata = {"independent_replay": True}
+        if extra_metadata:
+            metadata.update(extra_metadata)
         if generated_evidence:
             # Keep the frozen verifier protocol unchanged.  VerificationAgent
             # validates these DTOs before merging them into AgentResult.evidence,

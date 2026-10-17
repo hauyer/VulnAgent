@@ -19,6 +19,7 @@ cjson-1.7.18:
   link_sources: ["cJSON.c"]
   harness: experiments/research/harness/fuzz_cjson.c
   seed_dir: experiments/research/seeds/json
+  mutator: experiments/research/harness/mutators/json_custom_mutator.cpp
   fuzz_max_len: 65536
   fuzz_budget_seconds: 180
 
@@ -92,6 +93,7 @@ yajl-2.1.0:
     - yajl_tree.c
   harness: experiments/research/harness/fuzz_yajl.c
   seed_dir: experiments/research/seeds/json
+  mutator: experiments/research/harness/mutators/json_custom_mutator.cpp
   fuzz_max_len: 65536
   fuzz_budget_seconds: 180
 

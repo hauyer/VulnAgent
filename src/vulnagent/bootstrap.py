@@ -11,7 +11,7 @@ a reflection-heavy dependency injection framework because explicit
 construction is easier to test, review and reproduce.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -99,11 +99,14 @@ from vulnagent.verification.verifier import (
     MockVerifier,
 )
 from vulnagent.verification.evidence_verifier import EvidenceVerifier
+from vulnagent.verification.replay_verifier import ReplayVerifier
+from vulnagent.verification.replay_backed_verifier import ReplayBackedVerifier
 
 
 MOCK_PROFILE = "mock"
 V03_SOURCE_PROFILE = "v03-source"
-SUPPORTED_PROFILES = frozenset({MOCK_PROFILE, V03_SOURCE_PROFILE})
+RESEARCH_PROFILE = "research"
+SUPPORTED_PROFILES = frozenset({MOCK_PROFILE, V03_SOURCE_PROFILE, RESEARCH_PROFILE})
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -169,7 +172,15 @@ def build_v03_source_capabilities(settings: Settings | None = None) -> Capabilit
         binary_logic_analyzer=LogicAnalyzer(),
         binary_obfuscation_analyzer=ObfuscationAnalyzer(),
         fuzz_engine=ControlledFuzzEngine(),
-        verifier=EvidenceVerifier(),
+        verifier=ReplayBackedVerifier(
+            base=EvidenceVerifier(
+                artifact_root=str(REPOSITORY_ROOT / "artifacts"),
+                enforce_artifact_identity=True,
+            ),
+            replay=ReplayVerifier(
+                work_root=REPOSITORY_ROOT / "artifacts" / "independent_verify",
+            ),
+        ),
         report_generator=StructuredReportGenerator(),
         program_restorer=ProgramRestorationEngine(
             REPOSITORY_ROOT / "artifacts" / "restoration",
@@ -186,6 +197,8 @@ def build_v03_source_capabilities(settings: Settings | None = None) -> Capabilit
 
 def build_tool_registry(
     capabilities: CapabilityBundle,
+    *,
+    experimental_tools: bool = True,
 ) -> ToolRegistry:
     """Build the single provider-neutral logical capability registry."""
 
@@ -301,6 +314,15 @@ def build_tool_registry(
             )
         )
 
+    # Legacy profiles retain their experimental registry for compatibility.
+    # The research service only exposes capabilities it actually composes.
+    if experimental_tools:
+        from .agent_runtime.transcendence_tools import register_transcendence_tools
+        register_transcendence_tools(registry)
+
+        from .agent_runtime.research_tools import register_research_tools
+        register_research_tools(registry)
+
     return registry
 def validate_tool_registry(
     registry: ToolRegistry,
@@ -333,6 +355,7 @@ def build_agent_registry(
     capabilities: CapabilityBundle,
     llm: BaseLLM | None = None,
     binary_reverse_workflow: BinaryReverseWorkflow | None = None,
+    settings: Settings | None = None,
 ) -> AgentRegistry:
     """Build runtime agents from injected capability Protocols.
 
@@ -340,6 +363,9 @@ def build_agent_registry(
     BaseAgent.name.
     """
 
+    reasoning_effort = (
+        settings.llm_reasoning_effort if settings is not None else None
+    )
     registry = AgentRegistry()
 
     registry.register_many(
@@ -348,6 +374,7 @@ def build_agent_registry(
                 PlannerAgent(
                     llm,
                     code_audit_enabled=capabilities.code_audit_enabled,
+                    reasoning_effort=reasoning_effort,
                 ),
 
             AgentRoute.SOURCE_ANALYSIS.value:
@@ -391,7 +418,11 @@ def build_agent_registry(
         )
     if capabilities.code_audit_enabled:
         registry.register(
-            CodeAuditAgent(llm, context_slice_provider=ContextSliceProvider()),
+            CodeAuditAgent(
+                llm,
+                context_slice_provider=ContextSliceProvider(),
+                reasoning_effort=reasoning_effort,
+            ),
             key=AgentRoute.CODE_AUDIT.value,
         )
     if capabilities.code_deobfuscator is not None:
@@ -415,6 +446,11 @@ def build_runtime_policy(
         max_agent_steps=settings.max_agent_steps,
         max_route_repeats=settings.max_route_repeats,
         max_analysis_retries=settings.max_analysis_retries,
+        max_visible_text_chars=settings.output_text_limit_chars,
+        context_compaction_threshold=settings.context_compaction_threshold,
+        context_keep_recent_messages=settings.context_keep_recent_messages,
+        max_fanout_concurrency=settings.max_fanout_concurrency,
+        max_fanout_depth=settings.max_fanout_depth,
     )
 
 
@@ -655,10 +691,46 @@ def build_profile_application(
         return build_mock_application(settings=resolved_settings)
     if profile == V03_SOURCE_PROFILE:
         return build_v03_source_application(settings=resolved_settings)
+    if profile == RESEARCH_PROFILE:
+        return build_research_application(settings=resolved_settings)
     raise ValueError(
         f"Unsupported VULNAGENT_PROFILE {profile!r}; "
         f"expected one of {sorted(SUPPORTED_PROFILES)}"
     )
+
+
+def build_research_application(*, settings: Settings | None = None,
+                               llm: BaseLLM | None = None,
+                               discovery_engine: Any | None = None,
+                               verifier: Any | None = None) -> ApplicationServices:
+    """Use the existing Task/Runtime/Verification/Report graph for research.
+
+    Adapter injection permits full connectivity tests without executing any
+    target. Experimental registry entries are deliberately not advertised as
+    runnable production tools by this profile.
+    """
+    from vulnagent.automation.discovery import AutomationDiscoveryEngine
+    from vulnagent.verification.project_replay import ProjectReplayVerifier
+
+    resolved = (settings if settings is not None else get_settings()).model_copy(
+        update={"vulnagent_profile": RESEARCH_PROFILE}
+    )
+    model = llm if llm is not None else LLMRouter.from_settings(resolved).get(resolved.llm_provider)
+    capabilities = build_v03_source_capabilities(resolved)
+    capabilities = replace(
+        capabilities,
+        fuzz_engine=discovery_engine if discovery_engine is not None else AutomationDiscoveryEngine(
+            workspace_root=Path(resolved.research_workspace_root),
+            fallback=capabilities.fuzz_engine, llm=model,
+        ),
+        verifier=verifier if verifier is not None else ProjectReplayVerifier(
+            fallback=capabilities.verifier,
+            artifact_root=REPOSITORY_ROOT / "artifacts",
+            work_root=REPOSITORY_ROOT / "artifacts" / "independent_verify",
+        ),
+    )
+    return build_application(capabilities, settings=resolved, llm=model,
+                             tool_registry=build_tool_registry(capabilities, experimental_tools=False))
 
 
 def build_mock_services(

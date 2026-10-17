@@ -24,9 +24,34 @@ LINK = [
     "yajl.c", "yajl_alloc.c", "yajl_buf.c", "yajl_encode.c",
     "yajl_gen.c", "yajl_lex.c", "yajl_parser.c", "yajl_tree.c",
 ]
-ARTIFACT = sys.argv[1] if len(sys.argv) > 1 else (
-    "artifacts/holdout/work/yajl-2.1.0/ep-runs/ep1/yajl-2.1.0/"
-    "artifacts-leak-67789bf650a9ba174446028817701222bf0c42d3"
+
+
+def _default_artifact() -> str:
+    """Auto-discover the latest leak artifact under the holdout work dir.
+
+    Never hardcodes a concrete crash fingerprint here; it globs the run
+    artifacts and picks the most recently modified one, so the run-side code
+    stays answer-free (isolation contract, AGENTS.md §14).
+    """
+    work = REPO / "artifacts" / "holdout" / "work" / "yajl-2.1.0"
+    candidates = sorted(
+        work.glob("ep-runs/**/artifacts-leak-*"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        raise SystemExit(
+            "no leak artifact found; pass one explicitly as argv[1] or set "
+            "VULNAGENT_REPLAY_ARTIFACT"
+        )
+    return str(candidates[0].relative_to(REPO))
+
+
+ARTIFACT = (
+    sys.argv[1]
+    if len(sys.argv) > 1
+    else __import__("os").environ.get("VULNAGENT_REPLAY_ARTIFACT")
+    or _default_artifact()
 )
 OUT_DIR = REPO / "artifacts" / "wp8"
 OUT_DIR.mkdir(parents=True, exist_ok=True)

@@ -197,7 +197,7 @@ def test_checkpoint_roundtrip_restores_budget_and_lineage(tmp_path: Path) -> Non
 
     loop = ResearchLoop(
         task_id="longhaul-miniz-3.0.2",
-        budget=Budget(wallclock_s=1500, actions=48, tokens_total=60_000),
+        budget=Budget(wallclock_s=1500, kernel_actions=48, tokens_total=60_000),
     )
     loop.run_id = "run-aaa"
     loop.charge(wallclock_s=300, tokens=1200, actions=3)

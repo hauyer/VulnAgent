@@ -1,0 +1,6 @@
+base: &anchor charlie39
+clone: *anchor
+list:
+  - *anchor
+  - *anchor
+  - *anchor

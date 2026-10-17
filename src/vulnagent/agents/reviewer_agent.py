@@ -2,6 +2,7 @@
 
 from vulnagent.agents.base import BaseAgent
 from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Task
+from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_message_id
 
 
@@ -9,6 +10,7 @@ class ReviewerAgent(BaseAgent):
     """Review verification consistency without changing finding status."""
 
     name = "reviewer"
+    instructions = role_instructions("reviewer")
 
     async def run(self, task: Task, context: AnalysisContext) -> AgentResult:
         evidence_ids = {item.evidence_id for item in context.evidence}

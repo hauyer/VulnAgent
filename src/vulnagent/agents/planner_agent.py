@@ -6,6 +6,8 @@ from typing import Any
 from vulnagent.agents.base import BaseAgent
 from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, TargetType, Task
 from vulnagent.llm.base import BaseLLM
+from vulnagent.llm.effort import ReasoningEffort
+from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_message_id
 
 
@@ -13,15 +15,20 @@ class PlannerAgent(BaseAgent):
     """Describe intended agents and capabilities without executing them."""
 
     name = "planner"
+    instructions = role_instructions("planner")
 
     def __init__(
         self,
         llm: BaseLLM | None = None,
         *,
         code_audit_enabled: bool = False,
+        reasoning_effort: str | ReasoningEffort | None = None,
     ) -> None:
         self.llm = llm
         self.code_audit_enabled = code_audit_enabled
+        # P0-1 graded knob: ``None`` / ``off`` keep the legacy disabled
+        # thinking-switch behavior; any other value drives the adapter.
+        self.reasoning_effort = ReasoningEffort.parse(reasoning_effort)
 
     async def run(self, task: Task, context: AnalysisContext) -> AgentResult:
         analyzer = "binary_analysis" if task.target.target_type is TargetType.BINARY else "source_audit"
@@ -58,10 +65,16 @@ class PlannerAgent(BaseAgent):
         if task.target.metadata.get("fuzz_authorized") and task.target.metadata.get("dynamic_validation"):
             selected_agents.insert(1, "fuzz")
             requested_capabilities.append("fuzz.execute")
-        advisory = await self._advisory(
-            task,
-            selected_agents,
-            requested_capabilities,
+        if task.target.metadata.get("analysis_mode") == "research":
+            selected_agents = ["fuzz", "verification", "reviewer", "report"]
+            requested_capabilities = ["fuzz.execute", "verification.verify", "report.generate"]
+        prepare_without_model = (
+            task.target.metadata.get("analysis_mode") == "research"
+            and task.target.metadata.get("execute") is not True
+            and task.target.metadata.get("generate_harness") is not True
+        )
+        advisory = {} if prepare_without_model else await self._advisory(
+            task, selected_agents, requested_capabilities,
         )
         rationale = str(
             advisory.get("rationale_summary")
@@ -122,16 +135,21 @@ class PlannerAgent(BaseAgent):
             separators=(",", ":"),
         )
         try:
+            # P1-2: the system prompt is the three-layer assembly
+            # (stable prefix + planner role instructions), not a private string.
+            generation_kwargs: dict[str, Any] = {
+                "system_prompt": self.build_system_prompt(),
+                "max_tokens": 256,
+                "temperature": 0.0,
+                "response_format": {"type": "json_object"},
+            }
+            if self.reasoning_effort is None or self.reasoning_effort is ReasoningEffort.OFF:
+                generation_kwargs["thinking"] = {"type": "disabled"}
+            else:
+                generation_kwargs["reasoning_effort"] = self.reasoning_effort
             response = await self.llm.generate(
                 prompt,
-                system_prompt=(
-                    "You are a vulnerability-analysis planning advisor. Return "
-                    "only compact JSON matching the requested public schema."
-                ),
-                max_tokens=256,
-                temperature=0.0,
-                response_format={"type": "json_object"},
-                thinking={"type": "disabled"},
+                **generation_kwargs,
             )
             parsed = json.loads(response)
             if not isinstance(parsed, dict):

@@ -88,7 +88,7 @@ async def test_t2_structured_ask_disables_reasoning_to_emit_json() -> None:
     router.register("deepseek", adapter)
     router.configure_tiers(reasoner="deepseek", default="deepseek")
     loop = ResearchLoop(
-        task_id="t2-thinking", budget=Budget(wallclock_s=30, actions=5, tokens_total=10000)
+        task_id="t2-thinking", budget=Budget(wallclock_s=30, kernel_actions=5, tokens_total=10000)
     )
     driver = ResearchDriver(loop, router=router, target_context="x")
     data = await driver._ask_json(adapter, "produce JSON")

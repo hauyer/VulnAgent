@@ -129,7 +129,7 @@ class TestProgramModelProviderSlice:
 
 class TestDriverProgramMapPrompt:
     def _driver(self, *, pm: ProgramMap | None) -> ResearchDriver:
-        loop = ResearchLoop(task_id="pm", budget=Budget(wallclock_s=100, actions=10))
+        loop = ResearchLoop(task_id="pm", budget=Budget(wallclock_s=100, kernel_actions=10))
         return ResearchDriver(loop, work_dir=Path("."), target_context="t",
                               program_map=pm)
 

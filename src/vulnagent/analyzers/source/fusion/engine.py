@@ -100,11 +100,19 @@ class CandidateNormalizer:
         function = _function_of(candidate)
         taint_source = _taint_source_of(candidate)
 
-        key = "|".join(
+        # Source-snapshot identity is part of the location identity: a flaw at
+        # the same path/line in two different snapshots (e.g. vulnerable vs
+        # fixed build) must never be fused.  When no snapshot is recorded the
+        # prefix is empty, preserving historical behaviour.
+        snapshot_id = location.source_snapshot_id if location else None
+        provenance = location.provenance if location else None
+        snapshot_prefix = f"{snapshot_id}::" if snapshot_id else ""
+
+        key = snapshot_prefix + "|".join(
             part or ""
             for part in (cwe, normalized_location, sink, function, taint_source)
         )
-        loose_key = "|".join(part or "" for part in (cwe, normalized_location, sink))
+        loose_key = snapshot_prefix + "|".join(part or "" for part in (cwe, normalized_location, sink))
         return CandidateFingerprint(
             key=key,
             loose_key=loose_key,
@@ -121,6 +129,8 @@ class CandidateNormalizer:
                 "module_name": location.module_name if location else None,
                 "source_kinds": (candidate.metadata or {}).get("source_kinds"),
                 "rule_id": (candidate.metadata or {}).get("rule_id"),
+                "source_snapshot_id": snapshot_id,
+                "provenance": provenance,
             },
         )
 
@@ -150,8 +160,15 @@ class CandidateFusionEngine:
         strict_keys: dict[str, list[str]] = {}
         for candidate in candidates:
             fingerprint = self._normalizer.fingerprint(candidate, base_path)
-            buckets.setdefault(fingerprint.loose_key, []).append(candidate)
-            strict_keys.setdefault(fingerprint.loose_key, []).append(fingerprint.key)
+            # Locationless candidates must never be fused together: two findings
+            # with no file/line anchor cannot be shown to be the same flaw, so
+            # each gets its own bucket and is flagged unresolved downstream.
+            if fingerprint.normalized_location == "":
+                bucket_key = f"__unresolved__::{candidate.vulnerability_id}"
+            else:
+                bucket_key = fingerprint.loose_key
+            buckets.setdefault(bucket_key, []).append(candidate)
+            strict_keys.setdefault(bucket_key, []).append(fingerprint.key)
 
         fused: list[FusedCandidate] = []
         for key, members in buckets.items():
@@ -166,6 +183,13 @@ class CandidateFusionEngine:
                 for evidence_id in c.evidence_ids:
                     if evidence_id not in evidence_ids:
                         evidence_ids.append(evidence_id)
+            member_provenance = sorted(
+                {
+                    c.location.provenance
+                    for c in members
+                    if c.location is not None and c.location.provenance
+                }
+            )
             fused.append(
                 FusedCandidate(
                     candidate_id=f"fused-{primary.vulnerability_id}",
@@ -186,6 +210,8 @@ class CandidateFusionEngine:
                         "member_producers": sorted(
                             {c.producer or c.source_agent for c in members}
                         ),
+                        "member_provenance": member_provenance,
+                        "unresolved_location": key.startswith("__unresolved__::"),
                     },
                 )
             )

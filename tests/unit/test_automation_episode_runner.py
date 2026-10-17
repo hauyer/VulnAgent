@@ -37,6 +37,19 @@ ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000010
 SUMMARY: AddressSanitizer: heap-buffer-overflow libx.c:42:13
 """
 
+# Pure UBSan report: NO ``ERROR:`` prefix.  libFuzzer exits 1 and the only
+# evidence is the ``path:line:col: runtime error:`` line plus the
+# ``SUMMARY: UndefinedBehaviorSanitizer:`` line.  The old ERROR-only regex
+# left parsed.crashed=False, so _validate_round raised ENV_FAILURE and the
+# crash descriptor was never built (uavs3d v5 regression).
+PURE_UBSAN_LOG = """#2      pulse 0: cov: 12 ft: 35
+stat::number_of_executed_units: 4321
+/work/src/uavs3d/dec-bitstream.c:412:9: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'
+    #0 0x41b2c0 in dec_parse_bits /work/src/uavs3d/dec-bitstream.c:412:9
+    #1 0x41a000 in dec_decode_one /work/src/uavs3d/dec.c:100:5
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /work/src/uavs3d/dec-bitstream.c:412:9 in dec_parse_bits
+"""
+
 
 class FakeRunner:
     def __init__(self, logs: dict[int, str], crashes: list[str], *, round_crashes=None, preexisting=()):
@@ -358,6 +371,38 @@ def test_clean_round_verdict_is_clean_and_crash_round_is_target_crash():
     assert rep.rounds[1].verdict in RunVerdict.TARGET_FAULTS
 
 
+def test_pure_ubsan_exit1_is_target_crash_not_env_failure():
+    """Regression: libFuzzer+UBSan exits 1 with NO ``ERROR:`` prefix.  The old
+    ERROR-only regex left parsed.crashed=False and _validate_round raised
+    ENV_FAILURE, dropping the crash descriptor.  Now the shared sanitizer
+    classifier recognises the UBSan marker so the round survives as a real
+    target fault and the artifact is bound into a CrashRecord."""
+
+    class UbsanExitRunner(FakeRunner):
+        def run_shell(self, inner_cmd, timeout_s=3600):
+            self.commands.append(inner_cmd)
+            m = re.search(r"echo round_(\d+)_exit", inner_cmd)
+            if not m:
+                return ExecResult(0, "", "")
+            index = int(m.group(1))
+            if index == 0:
+                # the container wrote exactly one UBSan artifact this round
+                self._visible_crashes.extend(["crash-ubsan1"])
+            return ExecResult(0, f"round_{index}_exit={1 if index == 0 else 0}\n", "")
+
+    runner = UbsanExitRunner({0: PURE_UBSAN_LOG, 1: SAMPLE_ROUND_LOG}, [])
+    rep = EpisodeRunner(runner, "uavs3d_fuzzer").run_episodes([10, 10])
+    # round 0: the UBSan fault survives as target_crash instead of ENV_FAILURE
+    assert rep.rounds[0].crashed is True
+    assert rep.rounds[0].verdict == RunVerdict.TARGET_CRASH
+    # the crash descriptor WAS generated and bound to the artifact
+    assert len(rep.crashes) == 1
+    assert rep.crashes[0].input_name == "crash-ubsan1"
+    assert rep.crashes[0].root_cause_key  # attributed via the shared classifier
+    # the later clean round is still clean
+    assert rep.rounds[1].verdict == RunVerdict.CLEAN
+
+
 def test_oom_does_not_produce_a_round_result_or_a_crash():
     # marker 137 (OOM-kill) raises before any RoundResult/record is built.
     class OomRunner(FakeRunner):
@@ -421,3 +466,30 @@ def test_cov_binary_identity_is_fixed_not_globbed():
     assert "ls /workspace/build/*_cov" not in cmd  # no wildcard selection
     # missing cov binary/profile writes an explicit unavailable marker
     assert '"status":"unavailable"' in cmd
+
+
+class _ShaRunner(FakeRunner):
+    """FakeRunner that answers sha256sum like a real container would."""
+    def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
+        if "sha256sum" in inner_cmd:
+            self.commands.append(inner_cmd)
+            return ExecResult(0, "5404191a29e334e5428c35e16416cf0367bdae4432d96d62041810fb75728dff  /workspace/crashes/crash-abc\n", "")
+        return super().run_shell(inner_cmd, timeout_s)
+
+
+def test_crash_record_binds_input_sha256_and_stages_pocs():
+    """e2e problem 3: CrashRecord carries the byte SHA-256 and the input is
+    auto-copied into pocs/ by the runner -- no orchestrator step required."""
+    runner = _ShaRunner({0: CRASH_LOG}, ["crash-abc"])
+    rep = EpisodeRunner(runner, "libx_fuzzer").run_episodes([10])
+    assert len(rep.crashes) == 1
+    rec = rep.crashes[0]
+    assert rec.input_sha256 == "5404191a29e334e5428c35e16416cf0367bdae4432d96d62041810fb75728dff"
+    # sha256sum asked for the crash file
+    assert any("sha256sum" in c and "crash-abc" in c for c in runner.commands)
+    # a pocs copy command was emitted, keyed by the sanitized root cause
+    poc_cmds = [c for c in runner.commands if "cp" in c and "/workspace/pocs/" in c]
+    assert poc_cmds
+    assert "5404191a29e334e5428c35e16416cf0367bdae4432d96d62041810fb75728dff.bin" in poc_cmds[0]
+    # the unsafe ClusterFuzz key (spaces/pipes) is sanitized into the dir name
+    assert "|" not in poc_cmds[0] and " ;" not in poc_cmds[0]

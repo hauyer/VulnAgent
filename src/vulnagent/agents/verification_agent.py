@@ -20,7 +20,7 @@ to the independent run's original output.
 """
 
 from vulnagent.agents.base import BaseAgent
-from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Evidence, EvidenceType, Task, VerificationContext, VulnerabilityCandidate, VulnerabilityVerifier
+from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Evidence, EvidenceType, ModuleExecutionError, Task, VerificationContext, VerificationResult, VulnerabilityCandidate, VulnerabilityVerifier
 from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id
 
@@ -78,6 +78,67 @@ def canonicalize_candidates(
     return list(canonicals.values()), merged_count
 
 
+def _collect_generated_evidence(
+    task: Task,
+    findings: list[VulnerabilityCandidate],
+    verifications: list[VerificationResult],
+    existing_evidence: list[Evidence],
+) -> list[Evidence]:
+    """Validate verifier-produced Evidence DTOs before publishing any result.
+
+    A replay-backed verifier keeps the replay metadata under ``replay_metadata``;
+    accepting that existing envelope avoids importing its concrete implementation.
+    Conflicting identities fail the whole stage before the input context changes.
+    """
+    known = {item.evidence_id: item for item in existing_evidence}
+    generated: list[Evidence] = []
+    for finding, verdict in zip(findings, verifications):
+        if (
+            finding.task_id != task.task_id
+            or verdict.task_id != task.task_id
+            or verdict.vulnerability_id != finding.vulnerability_id
+        ):
+            raise ModuleExecutionError("Verification result task/candidate identity mismatch")
+        referenced_ids = set(verdict.evidence_ids)
+        record = verdict.metadata.get("verification_record")
+        if isinstance(record, dict):
+            referenced_ids.update(record.get("verification_evidence_ids") or [])
+        envelopes = [verdict.metadata]
+        replay_metadata = verdict.metadata.get("replay_metadata")
+        if isinstance(replay_metadata, dict):
+            envelopes.append(replay_metadata)
+        candidate_generated_ids: list[str] = []
+        for envelope in envelopes:
+            payload = envelope.get("generated_evidence", [])
+            if not isinstance(payload, list):
+                raise ModuleExecutionError("Verifier generated_evidence must be a list")
+            for raw in payload:
+                try:
+                    item = Evidence.model_validate(raw).model_copy(deep=True)
+                except (TypeError, ValueError) as exc:
+                    raise ModuleExecutionError("Invalid verifier-generated Evidence DTO") from exc
+                if (
+                    item.task_id != task.task_id
+                    or not item.evidence_id.strip()
+                    or item.evidence_id not in referenced_ids
+                    or item.data.get("vulnerability_id", finding.vulnerability_id)
+                    != finding.vulnerability_id
+                ):
+                    raise ModuleExecutionError("Verifier-generated evidence task/candidate/ID mismatch")
+                previous = known.get(item.evidence_id)
+                if previous is not None:
+                    if previous.model_dump(exclude={"created_at"}) != item.model_dump(exclude={"created_at"}):
+                        raise ModuleExecutionError(f"Conflicting verifier evidence ID: {item.evidence_id}")
+                else:
+                    known[item.evidence_id] = item
+                    generated.append(item)
+                candidate_generated_ids.append(item.evidence_id)
+        # ReplayBackedVerifier may retain base-only evidence_ids on UNCERTAIN.
+        # Publish the independently produced logs there as well as in the record.
+        verdict.evidence_ids = list(dict.fromkeys([*verdict.evidence_ids, *candidate_generated_ids]))
+    return generated
+
+
 class VerificationAgent(BaseAgent):
     name = "verification"
     instructions = role_instructions("verification")
@@ -103,9 +164,12 @@ class VerificationAgent(BaseAgent):
         findings, merged_count = canonicalize_candidates(findings)
 
         verification_context = VerificationContext(task_id=task.task_id, evidence=context.evidence)
-        verifications = [await self.verifier.verify(finding, verification_context) for finding in findings]
+        verifications = [
+            (await self.verifier.verify(finding, verification_context)).model_copy(deep=True)
+            for finding in findings
+        ]
         statuses = {item.vulnerability_id: item.status for item in verifications}
-        evidence: list[Evidence] = []
+        evidence = _collect_generated_evidence(task, findings, verifications, context.evidence)
         # Evidence-first: every verified finding receives its own VERIFICATION_RESULT
         # evidence so a verdict can be traced back to its rationale and inputs.
         for finding, verdict in zip(findings, verifications):

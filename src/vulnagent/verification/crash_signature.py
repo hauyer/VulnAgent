@@ -30,8 +30,12 @@ __all__ = [
     "MAX_CRASH_STATE_FRAMES",
     "IGNORED_FUNCTIONS",
     "SYSTEM_LIBRARY_HINTS",
+    "SANITIZER_ASAN",
+    "SANITIZER_UBSAN",
     "normalize_frame",
     "crash_root_cause_key",
+    "detect_sanitizer_fault",
+    "count_sanitizer_traces",
 ]
 
 logger = logging.getLogger(__name__)
@@ -111,6 +115,64 @@ _SAN_HEADER_RE = re.compile(
     r"|MemorySanitizer)\s*:\s*([^\n(]+?)(?:\s+on\s+|\s+thread\b|$)",
     re.IGNORECASE,
 )
+
+# ---------------------------------------------------------------------------
+# Shared sanitizer log classification: ONE truth source for discovery
+# (automation/episode_runner.py) and verification (replay_verifier.py).
+#
+# UBSan never raises a signal.  Under libFuzzer it prints
+# ``path:line:col: runtime error: <check>`` plus a ``SUMMARY:
+# UndefinedBehaviorSanitizer: undefined-behavior ...`` line and then libFuzzer
+# exits with code 1 -- there is NO ``ERROR: AddressSanitizer`` prefix.  Matching
+# only that prefix silently dropped real UBSan findings: the discovery side saw
+# exit 1 without a recognized crash and downgraded the round to ENV_FAILURE, so
+# the crash descriptor was never built and the candidate was lost.
+#
+# A bare nonzero exit WITHOUT any of these markers is NOT a sanitizer fault:
+# it stays an abnormal/environment exit.  The marker check is what prevents
+# turning every nonzero exit into a fake target crash.
+# ---------------------------------------------------------------------------
+
+SANITIZER_ASAN = "asan"
+SANITIZER_UBSAN = "ubsan"
+
+#: Lowercased substrings that prove each sanitizer actually reported a fault.
+#: replay_verifier._detect_ubsan imports :data:`_UBSAN_LOG_MARKERS` so the two
+#: sides can never drift apart again.
+_ASAN_LOG_MARKERS = ("addresssanitizer",)
+_UBSAN_LOG_MARKERS = ("undefinedbehaviorsanitizer", "runtime error:")
+
+
+def detect_sanitizer_fault(text: str) -> str | None:
+    """Return :data:`SANITIZER_ASAN` / :data:`SANITIZER_UBSAN` when the log
+    proves a sanitizer fault, else ``None``.
+
+    The decision is marker-based, never exit-code-based: a nonzero exit with no
+    sanitizer marker returns ``None`` so the caller keeps classifying it as an
+    environment/abnormal exit.  ASan wins when both markers appear (its fatal
+    report is the richer signal).
+    """
+    low = (text or "").lower()
+    if any(marker in low for marker in _ASAN_LOG_MARKERS):
+        return SANITIZER_ASAN
+    if any(marker in low for marker in _UBSAN_LOG_MARKERS):
+        return SANITIZER_UBSAN
+    return None
+
+
+def count_sanitizer_traces(text: str) -> int:
+    """Count distinct sanitizer failure traces in one round log.
+
+    ASan traces start with ``ERROR: AddressSanitizer``; pure UBSan traces start
+    with ``path:line:col: runtime error:``.  Returns 0 when no sanitizer marker
+    is present, so a normal fuzz round never looks multi-fault.
+    """
+    if detect_sanitizer_fault(text) is None:
+        return 0
+    body = text or ""
+    asan = len(re.findall(r"error:\s*addresssanitizer", body, flags=re.IGNORECASE))
+    ubsan = len(re.findall(r"runtime error:", body, flags=re.IGNORECASE))
+    return asan + ubsan
 
 
 def normalize_frame(frame: str) -> str:

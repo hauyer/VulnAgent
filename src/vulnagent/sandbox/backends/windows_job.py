@@ -258,6 +258,9 @@ class WindowsJobBackend(SandboxBackend):
             ],
             "network_isolation_enforced": False,
             "filesystem_isolation_enforced": False,
+            "writable_dirs": [
+                str(Path(d).resolve()) for d in policy.writable_dirs
+            ],
             "degraded": False,
             "fail_closed": True,
         }

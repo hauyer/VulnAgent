@@ -27,14 +27,18 @@ def test_cli_no_execute_writes_outputs(tmp_path: Path):
     assert verdict["stages"]["harness"]["ok"] is True
     assert verdict["stages"]["episodes"]["status"] == "deferred (pass --execute to run docker)"
     assert (out / "conclusion.md").is_file()
-    assert (out / "workspace" / "harness" / "build.sh").is_file()
-    assert (out / "workspace" / "harness" / "build_fixed.sh").is_file()
+    workspace = Path(verdict["artifact_directory"]) / "workspace"
+    assert (workspace / "harness" / "build.sh").is_file()
+    assert (workspace / "harness" / "build_fixed.sh").is_file()
     # Shell scripts must be LF (dash rejects CRLF)
-    sh_bytes = (out / "workspace" / "harness" / "build.sh").read_bytes()
+    sh_bytes = (workspace / "harness" / "build.sh").read_bytes()
     assert b"\r" not in sh_bytes
     # Single canonical source layout: out/workspace/src, not workspace/workspace/src
-    assert (out / "workspace" / "src" / "CMakeLists.txt").is_file()
-    assert not (out / "workspace" / "workspace").exists()
+    assert (workspace / "src" / "CMakeLists.txt").is_file()
+    assert not (workspace / "workspace").exists()
+    assert verdict["task_id"]
+    assert (out / "context.json").is_file()
+    assert (out / "report.json").is_file()
     # No CVE id anywhere in run-side artifacts.
     blob = (out / "verdict.json").read_text(encoding="utf-8") + (out / "conclusion.md").read_text(encoding="utf-8")
     assert "CVE-" not in blob

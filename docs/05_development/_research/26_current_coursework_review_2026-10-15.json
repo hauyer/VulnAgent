@@ -1,0 +1,102 @@
+{
+  "id": "26_current_coursework_review",
+  "date": "2026-10-15",
+  "timezone": "Asia/Shanghai",
+  "head": "2a277c3a318e186d6d541de904816c4c8590c803",
+  "branch": "feature/0day-harness",
+  "git_status_entries_at_start": 480,
+  "review_scope": "Current working tree, read-only code and saved-artifact review; analysis documents only.",
+  "executed_this_turn": {
+    "course_test_sets": false,
+    "benchmarks": false,
+    "pytest": false,
+    "targets": false,
+    "fuzz": false,
+    "containers": false,
+    "models": false
+  },
+  "latest_saved_suite": {
+    "path": "docs/05_development/_research/25_wp_frontier_0day_full_pytest_2026-10-14.txt",
+    "passed": 1854,
+    "skipped": 3,
+    "warnings": 1,
+    "seconds": 736.83,
+    "rerun_this_turn": false
+  },
+  "confirmed_repairs": [
+    "Fixed-build abnormal exit no longer implies fix success.",
+    "Memory candidate gate requires input and sanitizer/stack artifact kinds.",
+    "Coverage profile consumes AST callsite extractor.",
+    "Lifecycle chains have object identity/function fields.",
+    "Resume checks previous identity before writing; atomic checkpoint exists.",
+    "Docker CPU/memory/PID limits are encoded."
+  ],
+  "remaining_findings": [
+    {
+      "priority": "P0",
+      "issue": "Native fact file identity lost before CallSite extraction; dedup omits column/function/snapshot."
+    },
+    {
+      "priority": "P0",
+      "issue": "longhaul always supplies empty callsite; known entry maps skip, missing map bypasses via entry_map_unavailable."
+    },
+    {
+      "priority": "P0",
+      "issue": "Formal source profile uses declarative EvidenceVerifier, not independent replay or artifact-integrity validation."
+    },
+    {
+      "priority": "P1",
+      "issue": "Feedback/frontier/zero-day Driver methods have test callers but no production episode callers; selector lacks input-length state."
+    },
+    {
+      "priority": "P1",
+      "issue": "Crash classification and severity can overstate read overflows; zero_day includes original observation in neighbor stability."
+    },
+    {
+      "priority": "P1",
+      "issue": "Replay signature/location/input/source identities and newly created evidence are incomplete; patch refs only checked for truthiness."
+    },
+    {
+      "priority": "P1",
+      "issue": "Existing archived artifact is reused without revalidating its content hash."
+    },
+    {
+      "priority": "P1",
+      "issue": "Object allocation result/version and propagation completeness still not consumed consistently."
+    },
+    {
+      "priority": "P2",
+      "issue": "Host/container workroot mappings, measured budgets, full build identity and mount policy need convergence."
+    },
+    {
+      "priority": "P2",
+      "issue": "Course ledger counts self-authored provided-trigger case as real open-source independent high severity, contradicting its criteria."
+    }
+  ],
+  "outcome": "Engineering foundation strong; partial integration and controlled reproduction proven; stable autonomous memory-vulnerability discovery not established.",
+  "source_sha256": {
+    "src/vulnagent/bootstrap.py": "b536281ce3e9ad981f471668a753227d1df2116c335bde11741a1c039ef8a0cf",
+    "src/vulnagent/verification/evidence_verifier.py": "ee210e8b9dd6303c242b5f40c31bae6616a6e2d4cdcc011151ceb99b0a3b8738",
+    "src/vulnagent/verification/replay_verifier.py": "029a5af9979bbe003417918d4e127983b32f1260c78a04799596d36f539a13d7",
+    "src/vulnagent/verification/patch_generator.py": "c72949b763fe9909f7f7830a93377e6a35dbbf133a906d72c90cf3d886219d4f",
+    "src/vulnagent/research/program_model.py": "c39141ab4b98f8d83e27c6248b0eefa907ae28c4ebb45e80ca8c44fc53ea2465",
+    "src/vulnagent/research/call_site.py": "8f2956fa7d64db16db93dbaa474096154b250ffb5b933512fa81873d31daf74e",
+    "src/vulnagent/research/coverage_profile.py": "1805b260993ea75f48fbdb9b2103556f62c8919a863f689de8e68623d9b2a9a1",
+    "src/vulnagent/research/experiment_spec.py": "3a090380a3c6a3b31921dbe514ac1f420e514ea9b6a009fe58e6d5669a1faf7e",
+    "src/vulnagent/research/input_recipe.py": "9c20941d377cd572817e2e3a4511e646cc55f7cab71deb1f62f594bd2ac5456d",
+    "src/vulnagent/research/loop_executor.py": "2a7ebee7bd7578ebedef52fb116fb2e3ab8c207d73c45824be638af8b8373ed7",
+    "src/vulnagent/research/driver.py": "4c3b2c0c3d7d2720aadf4fd4c93c5a361f9a1fff8bd46e4d045fc01c53cfe760",
+    "src/vulnagent/research/crash_analysis.py": "968b8889849c68c477439e1fe9f657df12965cb3d59a333661b0a3091760d2b2",
+    "src/vulnagent/research/zero_day.py": "d9982b2c921dad803902ae77472e749dee8cb7a7d96cac4e4380a1044c2eebde",
+    "src/vulnagent/research/patch_diff.py": "8fafecdc3686fe2361f7920d31ca849d43118d585dc641f93d7ba98a0ee284d3",
+    "src/vulnagent/research/harness_entries.py": "78f945cea0a2481379905c9a075f0916fc2f2dbdaf793c3f89e9fa7f03b93024",
+    "src/vulnagent/analyzers/source/lifecycle/lifecycle_facts.py": "d87db7d79cbe715fe0e033191e29c450f38eb275e5d843898e8ed820b7818ab7",
+    "src/vulnagent/analyzers/source/parser/native_parser.py": "79fd99a0a2e58df465488fec66b518dc4a9a9c7235a1463068fc7433d562fc2d",
+    "src/vulnagent/agent_runtime/research_tools.py": "4b706ebe23c89082d7c1b4ed7e5a783974bff47d03c1c84f05539c80a1db9675",
+    "experiments/research/run_longhaul.py": "486deae5f0677613514e1240c53758ed24e039c294ab10a2b200787da11a080e",
+    "experiments/research/run_full_track.py": "5db0afd93b9bb1e5963a6d7c4ca9b52e77b26a92c002445ff06c370c57fd4663",
+    "experiments/research/run_holdout_track.py": "727db314bb37e24c0468d418b1dbb9b06cef6209ef9fd833edc42833f203f12f",
+    "experiments/research/gate5_real_llm_trace.py": "492797a3e4bd397eef9c880169e48d9f37637e2a0988a0dcba284b4a753734ca"
+  },
+  "report": "docs/05_development/VulnAgent_当前作业复核与改进重点_2026-10-15.md"
+}

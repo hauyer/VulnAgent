@@ -1,25 +1,28 @@
-"""Fuzzing effectiveness statistics (FuzzBench-style, standard-library only).
+"""Fuzzing effectiveness statistics (FuzzBench-style) -- THIN FORWARDER.
 
-Compares two sets of repeated fuzzing campaigns (baseline A vs treatment B)
-on the same target/budget using:
+The authoritative, cross-checked statistics implementation lives in
+``src/vulnagent/fuzz/stats_report.py``. This module keeps the historical
+research-CLI / experiment API (``vargha_delaney_a12``, ``mann_whitney_u``,
+``median``, ``compare``, ``load_samples``) for backward compatibility, but all
+numbers are now produced by that single implementation -- there is no second
+hand-rolled z / p algorithm here.
 
-* Vargha-Delaney A12 -- the probability that a random B sample exceeds a
-  random A sample (0.5 == no difference, 1.0 == B always beats A).
-* One-sided Mann-Whitney U p-value (B > A), with tie and continuity
-  corrections, via a normal approximation.
+What the authoritative implementation does (see stats_report.py for the full
+contract):
 
-FuzzBench uses exactly this pair (>=10 independent repetitions per arm) to
-decide whether a fuzzer change gives a *significant* coverage gain rather
-than run-to-run noise. With only a handful of repetitions the test has low
-power; the tool reports the sample counts and warns when they are small.
+* Independent arms: two-sided :func:`scipy.stats.mannwhitneyu` (scipy chooses
+  exact vs. asymptotic and applies tie / continuity corrections) plus the
+  exact Vargha-Delaney A12 = P(B>A) + 0.5 P(B==A).
+* Below n=10 per arm the comparison is exploratory: effect size / p are
+  ``None`` and ``low_power_warning`` is set, never a fake 0.0 effect size.
+* ``compare`` only claims "B better" when the two-sided test is significant
+  AND A12 > 0.5. Direction is never flipped post-hoc: an A12 below 0.5 (e.g.
+  the cJSON v2 paired run at A12=0.20) means the treatment arm is WORSE and is
+  reported as such, not rotated into a win.
 
-Sample extraction accepts:
-  * a longhaul manifest with ``coverage_ft_series`` (per-episode ft);
-  * a single holdout track manifest with ``fuzz.ft`` / ``fuzz.runs``;
-  * a directory, scanned recursively for manifest.json files;
-  * a plain JSON file containing a list of numbers.
-
-No third-party dependencies (no scipy) so the research container can run it.
+Independence: one sample == one independently-seeded campaign's final metric.
+A campaign's per-episode rows are NOT independent repeats; callers must
+collapse a campaign to one number before comparing arms.
 
 Metric caveat (Batch F): the ``ft`` column consumed here is LLVM's *features*
 signal -- a composite coverage measure synthesized from observed edge/feature
@@ -43,6 +46,19 @@ from pathlib import Path
 from typing import Iterable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from vulnagent.fuzz import stats_report as _sr  # noqa: E402
+
+__all__ = [
+    "vargha_delaney_a12",
+    "mann_whitney_u",
+    "median_sorted",
+    "median",
+    "compare",
+    "load_samples",
+    "main",
+]
 
 
 # ---------------------------------------------------------------- statistics
@@ -50,62 +66,51 @@ def vargha_delaney_a12(a: list[float], b: list[float]) -> float:
     """Exact Vargha-Delaney A12: P(B > A) + 0.5 P(B == A).
 
     Ranges from 0 (B always worse) to 1 (B always better), 0.5 no effect.
+    Delegates to the authoritative implementation.
 
     Direction discipline (Batch F): ``a12_b_gt_a`` is ALWAYS "probability that
     a random B sample exceeds a random A sample", with A = baseline and
     B = treatment. A value BELOW 0.5 (e.g. 0.20 in the cjson v2 paired run)
     means the treatment arm is significantly WORSE than baseline -- not
-    better. The paired run's one_sided_p=0.989 corresponds to the
-    pre-registered B>A direction; the old ~0.011 was the opposite tail. Do
-    not flip the test direction after seeing the result.
+    better. Do not flip the test direction after seeing the result.
     """
-    if not a or not b:
-        raise ValueError("both groups must contain at least one sample")
-    greater = 0
-    equal = 0
-    for x in a:
-        for y in b:
-            if y > x:
-                greater += 1
-            elif y == x:
-                equal += 1
-    return (greater + 0.5 * equal) / (len(a) * len(b))
+    return _sr.a12_effect_size(control=list(a), treatment=list(b))
 
 
 def mann_whitney_u(a: list[float], b: list[float]) -> tuple[float, float, float]:
-    """Return (U, z, one-sided p for B > A), tie + continuity corrected.
+    """Return (U_B, descriptive_z, two_sided_p) for the independent groups A, B.
 
-    Uses the normal approximation (adequate for n >= ~8 per arm). Exact rank
-    sums are computed for the pooled sample.
+    ``U_B`` is scipy's Mann-Whitney U for group B (ties counted half). The p
+    value is the AUTHORITATIVE two-sided scipy p (scipy applies tie /
+    continuity corrections and picks exact vs. asymptotic). ``z`` is the
+    tie-corrected normal-approximation statistic reported for display only --
+    significance decisions must use the returned p, not a re-normalisation.
     """
-    n1, n2 = len(a), len(b)
-    if n1 == 0 or n2 == 0:
+    if not a or not b:
         raise ValueError("both groups must contain at least one sample")
-    pooled = sorted([(x, 0) for x in a] + [(y, 1) for y in b])
-    # Average ranks with midranks for ties; ranks are 1-based.
+    u_b, p = _sr._twosided_mwu(control=list(a), treatment=list(b))
+
+    # Descriptive tie-corrected z (not a second significance test).
+    n1, n2 = len(a), len(b)
+    pooled = sorted([(float(x), 0) for x in a] + [(float(y), 1) for y in b])
     ranks: list[float] = [0.0] * len(pooled)
     i = 0
     while i < len(pooled):
         j = i
         while j + 1 < len(pooled) and pooled[j + 1][0] == pooled[i][0]:
             j += 1
-        avg_rank = (i + 1 + j + 1) / 2.0  # mean of ranks i+1..j+1
+        avg_rank = (i + 1 + j + 1) / 2.0
         for k in range(i, j + 1):
             ranks[k] = avg_rank
         i = j + 1
-    rank_sum_b = sum(r for r, (_, g) in zip(ranks, pooled) if g == 1)
     n = n1 + n2
-    u_b = rank_sum_b - n2 * (n2 + 1) / 2.0
-    # Variance with tie correction.
     tie_counts: dict[float, int] = {}
     for x, _ in pooled:
         tie_counts[x] = tie_counts.get(x, 0) + 1
     tie_term = sum(t**3 - t for t in tie_counts.values() if t > 1)
-    var = n1 * n2 / 12.0 * ((n + 1) - tie_term / (n * (n - 1)))
+    var = n1 * n2 / 12.0 * ((n + 1) - tie_term / (n * (n - 1))) if n > 1 else 0.0
     mean_u = n1 * n2 / 2.0
-    # Continuity correction for the upper-tail (B > A).
-    z = (u_b - mean_u - 0.5) / math.sqrt(var) if var > 0 else 0.0
-    p = 1.0 - 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+    z = (u_b - mean_u) / math.sqrt(var) if var > 0 else 0.0
     return u_b, z, p
 
 
@@ -135,41 +140,56 @@ def median(xs: list[float]) -> float:
 
 
 def compare(a: list[float], b: list[float], *, alpha: float = 0.05) -> dict:
-    """Build the full comparison report for two sample groups."""
-    a12 = vargha_delaney_a12(a, b)
-    u, z, p = mann_whitney_u(a, b)
+    """Build the full comparison report for two independent sample groups.
+
+    A = baseline/control, B = treatment. The returned dict keeps the legacy
+    key names for experiment scripts; the numbers are produced by the
+    authoritative scipy-backed implementation.
+    """
+    n_a, n_b = len(a), len(b)
+    med_a = median(a) if a else None
+    med_b = median(b) if b else None
+    report = _sr.compare_arms(control=list(a), treatment=list(b))
+
+    a12 = report.a12
+    u = report.mann_whitney_u
+    p = report.p_value_approx
+    _, z, _ = mann_whitney_u(a, b) if (a and b) else (0.0, 0.0, 1.0)
+
     effect = "negligible"
-    if a12 >= 0.71 or a12 <= 0.29:
-        effect = "large"
-    elif a12 >= 0.64 or a12 <= 0.36:
-        effect = "medium"
-    elif a12 != 0.5:
-        effect = "small"
-    significant = (p < alpha) and (a12 > 0.5)
-    low_power = min(len(a), len(b)) < 10
-    # Direction warning (Batch F): when a12 < 0.5 the treatment arm is on the
-    # losing side. The one-sided p is computed for the pre-registered B>A
-    # direction, so a large p (e.g. 0.989433) with a12=0.20 is consistent
-    # with "B is worse" -- it must NEVER be re-interpreted as "B is better"
-    # after looking at the medians.
-    if a12 < 0.5:
+    if a12 is not None:
+        if a12 >= 0.71 or a12 <= 0.29:
+            effect = "large"
+        elif a12 >= 0.64 or a12 <= 0.36:
+            effect = "medium"
+        elif a12 != 0.5:
+            effect = "small"
+
+    # Pre-registered claim "B is better": two-sided p below alpha AND the
+    # observed effect in the B>A direction. A12<0.5 can never be spun into a
+    # B-better claim.
+    significant = bool(p is not None and p < alpha and a12 is not None and a12 > 0.5)
+    low_power = min(n_a, n_b) < _sr.MIN_PER_ARM or not report.computable
+
+    direction_warning = None
+    if a12 is not None and a12 < 0.5:
         direction_warning = (
             f"a12_b_gt_a={a12:.4f} < 0.5: treatment arm B is WORSE than "
-            f"baseline A (median_b={median(b)} vs median_a={median(a)}). "
-            "The one-sided p was pre-registered for B>A; do not flip the "
-            "direction post-hoc to claim a treatment gain."
+            f"baseline A (median_b={med_b} vs median_a={med_a}). "
+            "The two-sided test must not be re-directed after seeing this to "
+            "claim a treatment gain."
         )
-    else:
-        direction_warning = None
+
     return {
-        "n_a": len(a),
-        "n_b": len(b),
-        "median_a": median(a),
-        "median_b": median(b),
-        "a12_b_gt_a": round(a12, 4),
-        "mann_whitney_u": round(u, 3),
+        "n_a": n_a,
+        "n_b": n_b,
+        "median_a": med_a,
+        "median_b": med_b,
+        "a12_b_gt_a": (round(a12, 4) if a12 is not None else None),
+        "mann_whitney_u": (round(u, 3) if u is not None else None),
         "z": round(z, 4),
-        "one_sided_p": round(p, 6),
+        # Legacy key name: this is now the authoritative two-sided p.
+        "one_sided_p": (round(p, 6) if p is not None else None),
         "effect_size": effect,
         "significant_b_better_at_alpha": significant,
         "low_power_warning": low_power,

@@ -21,6 +21,7 @@ from vulnagent.contracts import (
     VulnerabilityCandidate,
     VulnerabilityLocation,
 )
+from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id, new_vulnerability_id
 
 
@@ -48,6 +49,7 @@ class BinaryAnalysisAgent(BaseAgent):
     """Coordinate a bounded static analyzer and normalize concrete signals."""
 
     name = "binary_analysis"
+    instructions = role_instructions("binary_analysis")
 
     def __init__(
         self,

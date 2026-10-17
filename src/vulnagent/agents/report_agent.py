@@ -2,11 +2,13 @@
 
 from vulnagent.agents.base import BaseAgent
 from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, ReportGenerator, ReportRequest, Task
+from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_message_id
 
 
 class ReportAgent(BaseAgent):
     name = "report"
+    instructions = role_instructions("report")
 
     def __init__(self, generator: ReportGenerator) -> None:
         self.generator = generator

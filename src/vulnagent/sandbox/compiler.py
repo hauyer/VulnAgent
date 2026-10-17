@@ -163,6 +163,93 @@ def compile_libfuzzer_target(
     )
 
 
+def compile_fuzz_target(
+    sources: list[Path],
+    output_path: Path,
+    *,
+    clang: Path | None = None,
+    flags: tuple[str, ...] = ("-fsanitize=fuzzer,address", "-g", "-O1"),
+    timeout: int = 120,
+) -> CompileResult:
+    """Compile multiple C/C++ sources (library + generated harness) into one
+    fuzz binary through the compiler sandbox.
+
+    This is the controlled multi-source entry used by the fuzz layer; the
+    fuzz layer itself never launches a compiler directly. Missing toolchain,
+    missing sources, or a failed build return ``compiled=False`` with an
+    explicit reason — never a silent success.
+
+    Args:
+        sources: target library sources plus the harness source file.
+        output_path: exact output binary path.
+        clang: explicit compiler executable; ``None`` resolves via
+            :func:`locate_clang`.
+        flags: compiler flags; default keeps the fuzzer+ASan instrumented
+            build used by the fuzz harness pipeline.
+        timeout: compile wall-clock timeout in seconds.
+    """
+
+    resolved_clang = clang or locate_clang()
+    if resolved_clang is None:
+        return CompileResult(
+            compiled=False,
+            reason="clang toolchain unavailable; set VULNAGENT_CLANG or install LLVM",
+        )
+
+    resolved_sources = [Path(s).resolve() for s in sources]
+    missing = [str(s) for s in resolved_sources if not s.is_file()]
+    if missing:
+        return CompileResult(
+            compiled=False,
+            reason=f"sources not found: {', '.join(missing)}",
+        )
+
+    output_path = Path(output_path).resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    command = [
+        str(resolved_clang),
+        *flags,
+        *[str(s) for s in resolved_sources],
+        "-o",
+        str(output_path),
+    ]
+    command_hash = hashlib.sha256(
+        " ".join(command).encode("utf-8")
+    ).hexdigest()[:16]
+
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return CompileResult(
+            compiled=False,
+            reason=f"compiler launch failed: {exc}",
+            engine_version=clang_version(resolved_clang),
+        )
+
+    if proc.returncode != 0 or not output_path.is_file():
+        return CompileResult(
+            compiled=False,
+            reason="clang build failed",
+            engine_version=clang_version(resolved_clang),
+            stderr=(proc.stderr or b"").decode(errors="replace")[:4096],
+        )
+
+    _stage_asan_runtime(output_path.parent)
+
+    return CompileResult(
+        compiled=True,
+        binary_path=str(output_path),
+        engine_version=clang_version(resolved_clang),
+        compile_command_hash=command_hash,
+    )
+
+
 def _stage_asan_runtime(build_dir: Path) -> None:
     """Copy the Windows dynamic ASan runtime next to the executable.
 

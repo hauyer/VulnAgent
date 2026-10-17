@@ -51,7 +51,9 @@ class StubExecutor:
 class FixedPolicy:
     """Two inputs; carries no labels."""
 
-    def propose_inputs(self, spec: AgentTargetSpec, *, seed: int) -> list[bytes]:
+    def propose_inputs(
+        self, spec: AgentTargetSpec, *, seed: int, rng: Any | None = None
+    ) -> list[bytes]:
         return [b"CRASH-INPUT", b"clean-input"]
 
 

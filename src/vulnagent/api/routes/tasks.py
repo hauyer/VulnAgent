@@ -33,6 +33,14 @@ _KNOWN_PROTOCOLS = frozenset(
 async def create_task(payload: CreateTaskRequest, request: Request) -> Task:
     if not payload.target_path.strip():
         raise HTTPException(status_code=400, detail="target_path must not be empty")
+    if payload.metadata.get("analysis_mode") == "research":
+        if request.app.state.services.settings.vulnagent_profile != "research":
+            raise HTTPException(status_code=400, detail="research tasks require the research application profile")
+        if payload.metadata.get("execute") is True and not all(
+            payload.metadata.get(name) is True
+            for name in ("local_authorized", "fuzz_authorized", "dynamic_validation")
+        ):
+            raise HTTPException(status_code=403, detail="research execution requires explicit local dynamic authorization")
     if payload.metadata.get("audit_domain") == "software_code":
         normalized_path = payload.target_path.strip().replace("\\", "/")
         if payload.target_type not in {TargetType.SOURCE, TargetType.PROJECT}:

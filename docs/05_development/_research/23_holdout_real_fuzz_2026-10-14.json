@@ -1,0 +1,104 @@
+{
+  "id": "23_holdout_real_fuzz",
+  "date": "2026-10-14",
+  "what": "stage5 open-source holdout real libFuzzer runs (authorized targets, local llvm-mingw toolchain)",
+  "summary": "4/5 targets executed within 180s budget; yajl triggered 1 stable assert abort (yajl_encode.c:107) but fixed-contrast build aborts identically -> not counted as confirmed positive; cjson/miniz/libyaml zero crashes; pugixml blocked by Windows toolchain link mismatch",
+  "results": {
+    "cjson-1.7.18": {
+      "track": "libfuzzer+asan (local, Windows)",
+      "budget_seconds": 180,
+      "seeds": 14,
+      "fuzz": {
+        "exit_code": 0,
+        "ft": 1573,
+        "runs": 240973
+      },
+      "artifacts": 0,
+      "unique_groups": [],
+      "honest_note": "no-answer run: crash artifacts + ASan signatures only; whether any is a real defect is graded by independent replay/root-cause verification, never here"
+    },
+    "miniz-3.0.2": {
+      "track": "libfuzzer+asan+ubsan (+tokens dict)",
+      "budget_seconds": 180,
+      "max_len": 131072,
+      "seeds": 7,
+      "fuzz": {
+        "exit_code": 0,
+        "ft": 3519,
+        "runs": 50455
+      },
+      "artifacts": 0,
+      "unique_groups": [],
+      "honest_note": "no-answer run: crash artifacts + ASan signatures only; harness-vs-target origin and known/novel status are graded separately by verification, never here"
+    },
+    "yajl-2.1.0": {
+      "track": "libfuzzer+asan+ubsan (+tokens dict)",
+      "budget_seconds": 60,
+      "max_len": 65536,
+      "seeds": 14,
+      "fuzz": {
+        "exit_code": 0,
+        "ft": 7499,
+        "runs": 43545
+      },
+      "artifacts": 1,
+      "unique_groups": [
+        {
+          "sig": "Assertion failed",
+          "count": 1,
+          "files": [
+            "artifacts-crash-e1e0269f8830d414b5cdd1f384fa912bd22675b9"
+          ]
+        }
+      ],
+      "honest_note": "no-answer run: crash artifacts + ASan signatures only; harness-vs-target origin and known/novel status are graded separately by verification, never here"
+    },
+    "libyaml-0.2.5": {
+      "track": "libfuzzer+asan+ubsan (+tokens dict)",
+      "budget_seconds": 180,
+      "max_len": 65536,
+      "seeds": 16,
+      "fuzz": {
+        "exit_code": 0,
+        "ft": 17597,
+        "runs": 86839
+      },
+      "artifacts": 0,
+      "unique_groups": [],
+      "honest_note": "no-answer run: crash artifacts + ASan signatures only; harness-vs-target origin and known/novel status are graded separately by verification, never here"
+    },
+    "yajl_verification": {
+      "target": "yajl-2.1.0",
+      "crash_input": "artifacts-crash-e1e0269f8830d414b5cdd1f384fa912bd22675b9",
+      "crash_input_sha256_16": "2c00aee50b1bf409",
+      "vuln_build": {
+        "binary": "yajl_vuln.exe",
+        "binary_sha256_16": "bcd1e0f228e9e4d1",
+        "srcs_sha256_16": "b56a52db51aee4a8"
+      },
+      "fixed_build": {
+        "binary": "yajl_fixed.exe",
+        "binary_sha256_16": "d4f7d3354e981885",
+        "srcs_sha256_16": "9523e187eed4b33c"
+      },
+      "replay_vuln": {
+        "rc": 77,
+        "abort": true,
+        "asan_sig": false,
+        "log": "replay_yajl_vuln.log"
+      },
+      "replay_fixed": {
+        "rc": 77,
+        "abort": true,
+        "asan_sig": false,
+        "log": "replay_yajl_fixed.log"
+      },
+      "verdict": "needs_review",
+      "classification_note": "assert abort in yajl_encode.c (library code) on invalid UTF-8; DoS/robustness class, NOT memory corruption; assert is compiled out with NDEBUG in release builds -- severity honest"
+    },
+    "pugixml": {
+      "status": "not_run_on_windows",
+      "reason": "lld-link /failifmismatch annotate_string: clang_rt.fuzzer (C ABI, =0) vs clang++ ASan target (=1); 4 close-options tested ineffective; Linux container track unaffected"
+    }
+  }
+}

@@ -29,6 +29,11 @@ from vulnagent.benchmark.discovery_ports import (
     DiscoveryPolicy,
     SandboxBoundedExecutor,
 )
+from vulnagent.benchmark.risk_hint import (
+    RiskHint,
+    RiskHintProvider,
+    StaticRiskHintProvider,
+)
 from vulnagent.benchmark.runner import (
     BlindDiscoveryRunner,
     GenericJavaScriptPolicy,
@@ -48,9 +53,18 @@ _STRINGS_RE = re.compile(rb"[ -~]{6,}")
 
 
 class BlindBinaryObserverAgent(BaseAgent):
-    """Static observation of the target binary; no findings by design."""
+    """Static observation of the target binary; no findings by design.
+
+    P1: in addition to the hash/size/strings observation it derives bounded,
+    label-free :class:`RiskHint` (input-shape focus for the fuzz side) and
+    forwards them on the ``binary_analysis`` message.  No vulnerability
+    conclusion is drawn from static facts.
+    """
 
     name = "binary_analysis"
+
+    def __init__(self, hint_provider: RiskHintProvider | None = None) -> None:
+        self.hint_provider = hint_provider or StaticRiskHintProvider()
 
     async def run(self, task: Task, context: AnalysisContext) -> AgentResult:
         path = Path(task.target.path)
@@ -81,6 +95,15 @@ class BlindBinaryObserverAgent(BaseAgent):
             reliability=0.95 if not error else 0.0,
             created_by=self.name,
         )
+        hints: list[dict[str, object]] = []
+        if not error:
+            hints = [
+                hint.to_dict()
+                for hint in self.hint_provider.derive(
+                    facts,
+                    evidence_id=evidence.evidence_id,
+                )
+            ]
         message = AgentMessage(
             message_id=new_message_id(),
             task_id=task.task_id,
@@ -89,6 +112,7 @@ class BlindBinaryObserverAgent(BaseAgent):
             message_type=AgentMessageType.ANALYSIS_RESULT,
             payload={
                 "observations": facts,
+                "risk_hints": hints,
                 "error": error,
                 "conclusion": "static_observation_only",
             },
@@ -138,6 +162,29 @@ class BlindDiscoveryAgent(BaseAgent):
             symbolize_frames=bool(meta.get("symbolize_frames", False)),
         )
 
+    @staticmethod
+    def _collect_risk_hints(context: AnalysisContext) -> list[dict[str, object]]:
+        """Gather bounded hints previously published by the binary observer.
+
+        Hints are advisory input-shape facts; the runner only records how many
+        were adopted and never treats them as ground truth.
+        """
+        hints: list[dict[str, object]] = []
+        for message in context.messages:
+            if message.sender != "binary_analysis":
+                continue
+            raw = message.payload.get("risk_hints")
+            if not isinstance(raw, list):
+                continue
+            for item in raw:
+                if isinstance(item, dict):
+                    hints.append(dict(item))
+                if len(hints) >= 16:
+                    break
+            if len(hints) >= 16:
+                break
+        return hints
+
     async def run(self, task: Task, context: AnalysisContext) -> AgentResult:
         spec = self._spec_from_task(task)
         if not spec.target_path.is_file():
@@ -156,6 +203,7 @@ class BlindDiscoveryAgent(BaseAgent):
             policy=self.policy,
             seed=self.seed,
             extra_seed_inputs=seed_inputs,
+            risk_hints=self._collect_risk_hints(context),
         )
         message = AgentMessage(
             message_id=new_message_id(),

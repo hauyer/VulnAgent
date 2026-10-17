@@ -41,33 +41,23 @@ def _ft(report: dict) -> int | None:
 
 
 def mann_whitney_u(a: list[float], b: list[float]) -> tuple[float, float]:
-    """Two-sided Mann-Whitney U (normal approx). Returns (U, p_approx)."""
-    n1, n2 = len(a), len(b)
-    combined = sorted([(x, 0) for x in a] + [(y, 1) for y in b], key=lambda t: t[0])
-    ranks: list[float] = []
-    i = 0
-    while i < len(combined):
-        j = i
-        while j + 1 < len(combined) and combined[j + 1][0] == combined[i][0]:
-            j += 1
-        avg = (i + 1 + j + 1) / 2.0
-        ranks.extend([avg] * (j - i + 1))
-        i = j + 1
-    sum_r1 = sum(r for r, (_, g) in zip(ranks, combined) if g == 0)
-    u1 = sum_r1 - n1 * (n1 + 1) / 2.0
-    u2 = n1 * n2 - u1
-    U = min(u1, u2)
-    if n1 == 0 or n2 == 0:
-        return U, 1.0
-    mean = n1 * n2 / 2.0
-    var = n1 * n2 * (n1 + n2 + 1) / 12.0
-    if var == 0:
-        return U, 1.0
-    z = (u1 - mean) / (var ** 0.5)
-    # two-sided p via normal CDF approx
-    import math
-    p = 2 * (1 - 0.5 * (1 + math.erf(abs(z) / math.sqrt(2))))
-    return U, max(0.0, min(1.0, p))
+    """Two-sided Mann-Whitney U (thin forwarder to the authoritative stats).
+
+    W8 convergence: the second hand-rolled rank/z implementation was deleted.
+    The authoritative, cross-checked implementation lives in
+    ``src/vulnagent/fuzz/stats_report.py`` and is re-exported through
+    ``experiments/research/fuzz_stats.py``.  This wrapper keeps the historical
+    ``(U, p_approx)`` 2-tuple signature used by this script; ``U`` is scipy's
+    Mann-Whitney U for group B and ``p`` is the authoritative two-sided p
+    (ties / continuity corrected).  Empty groups degrade to ``p=1.0``
+    (unknown, never a fake significant result).
+    """
+    if not a or not b:
+        return 0.0, 1.0
+    from fuzz_stats import mann_whitney_u as _fw  # thin forwarder to stats_report
+
+    u_b, _z, p = _fw(a, b)
+    return float(u_b), float(p)
 
 
 async def run_arm(target: str, episodes: int, seconds: int, use_llm: bool,

@@ -16,6 +16,7 @@ from vulnagent.contracts import (
     Task,
     VulnerabilityCandidate,
 )
+from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id
 
 
@@ -23,6 +24,7 @@ class SourceAuditAgent(BaseAgent):
     """Run source capabilities and normalize their traceable evidence."""
 
     name = "source_audit"
+    instructions = role_instructions("source_audit")
 
     def __init__(self, parser: SourceParser, auditor: SourceAuditor) -> None:
         self.parser = parser

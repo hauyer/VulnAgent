@@ -7,6 +7,8 @@ from vulnagent.analyzers.source.parser import SourceProjectParser
 from vulnagent.bootstrap import build_profile_application
 from vulnagent.settings import Settings
 from vulnagent.verification.evidence_verifier import EvidenceVerifier
+from vulnagent.verification.replay_backed_verifier import ReplayBackedVerifier
+from vulnagent.verification.replay_verifier import ReplayVerifier
 from vulnagent.contracts import Target, TargetType, TaskStatus
 
 
@@ -16,7 +18,13 @@ def test_v03_source_profile_wires_real_source_and_verification() -> None:
     )
     assert isinstance(services.capabilities.source_parser, SourceProjectParser)
     assert isinstance(services.capabilities.source_auditor, MultiLanguageSourceAuditor)
-    assert isinstance(services.capabilities.verifier, EvidenceVerifier)
+    # P0-C: the formal service verifier is the replay-backed composite: rule
+    # layer (EvidenceVerifier) gated by an independent ReplayVerifier second
+    # execution, not a bare evidence-type promotion.
+    verifier = services.capabilities.verifier
+    assert isinstance(verifier, ReplayBackedVerifier)
+    assert isinstance(verifier._base, EvidenceVerifier)
+    assert isinstance(verifier._replay, ReplayVerifier)
 
 
 def test_mock_profile_remains_explicitly_available() -> None:

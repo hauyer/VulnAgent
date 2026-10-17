@@ -37,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--rounds', default='60,60,90,120')
     parser.add_argument('--image', default='research-base:m1')
     parser.add_argument('--fixed-source', default=None)
+    parser.add_argument('--variant-patch', default=None,
+                        help='Optional path to a fix-patch diff; runs variant analysis entry.')
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('-v', '--verbose', action='store_true')
     return parser
@@ -67,7 +69,8 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
                   'generate_harness': args.generate_harness or bool(args.model),
                   'rounds': rounds, 'time_budget_seconds': sum(rounds),
                   'image': args.image,
-                  **({'fixed_source_path': args.fixed_source} if args.fixed_source else {})},
+                  **({'fixed_source_path': args.fixed_source} if args.fixed_source else {}),
+                  **({'variant_patch_path': args.variant_patch} if args.variant_patch else {})},
     ))
     context = await services.orchestrator.run(task.task_id)
     # Export exactly the stored context used by the API, not a parallel ledger.

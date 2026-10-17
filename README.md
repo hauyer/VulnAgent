@@ -4,10 +4,16 @@ VulnAgent 是面向授权软件目标的多智能体漏洞分析课程项目。�
 
 ## 从这里开始
 
+- [最新课程高分指南（2026-10-17）](docs/current/course_high_score_guide_2026-10-17.md)：复审昨晚修改，核对教学池/官方成绩、正式复核与研究回合，给出 R0–R10 开发验收；课程测试仍暂缓。
+
+- [课程达标审查与完整改进方案（2026-10-16）](docs/current/course_readiness_and_top_score_plan_2026-10-16.md)：最新代码/运行证据、课程差距与 W0–W10 开发验收；课程测试继续暂缓。
+
+- [整体整改开发文档（2026-10-16）](docs/current/architecture_repair_plan_2026-10-16.md)：针对模块孤岛、重复编排和产物断链的实施顺序。
+
 - [文档总入口](docs/README.md)：区分现行要求、当前目标和历史记录。
 - [课程考核要求](docs/current/requirements.md)：按用户提供的 2026-10-12《课程考核.pptx》逐项摘录，附页码。
 - [项目目标](docs/current/project_goal.md)：能力闭环和研究边界。
-- [项目现状](docs/current/status.md)：2026-10-15 的审查快照与近期改进顺序。
+- [项目现状](docs/current/status.md)：最新复审摘要与按日期保留的阶段记录。
 - [AGENTS.md](AGENTS.md)：仓库协作、公共协议、证据和授权约束。
 
 此前 README 中的 WP0–WP8、V0.1–V0.6 和课程测试叙述保存在[历史快照](docs/archive/pre_2026-10-15/README.md)。这些记录不能作为当前课程通过证明。

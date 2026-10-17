@@ -41,6 +41,7 @@ from vulnagent.analyzers.source.lifecycle.lifecycle_facts import (
 from vulnagent.analyzers.source.parser.source_project_parser import (
     SourceProjectParser,
 )
+from vulnagent.research.bounded_propagation import extract_bounded_propagation
 
 #: Inference levels for a recorded fact (dev doc section 6.1). The model's
 #: own suggestions must never be promoted to source facts silently.
@@ -100,6 +101,11 @@ class ProgramMap:
     truncated_paths: tuple[str, ...] = ()  # seen but not fully analyzed
     unresolved_paths: tuple[str, ...] = ()  # recognized language, parse failed
     lifecycle_facts: tuple[LifecycleFact, ...] = ()  # WP2 memory lifecycle
+    call_facts: tuple[dict, ...] = ()  # precise call-expression facts from AST
+    propagation_facts: tuple[Any, ...] = ()  # Stage 3 bounded propagation leads
+    #: P1-D: completeness of the propagation digest -- when the fact budget is
+    #: hit, this tells the LLM the digest is partial, not the whole truth.
+    propagation_completeness: dict[str, Any] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     # exact lookup (no name guessing)
@@ -128,6 +134,37 @@ class ProgramMap:
         return tuple(
             fact for fact in self.lifecycle_facts if fact.target == target
         )
+
+    # ------------------------------------------------------------------
+    # Stage 3: bounded propagation digest (leads only, never taint paths)
+    # ------------------------------------------------------------------
+    def propagation_summary(self, max_items: int = 10) -> str:
+        """Bounded digest of intraprocedural propagation leads.
+
+        Empty when no facts were extracted — never invented. Each fact is a
+        clue (assignment origin, call argument, length relation, lifecycle
+        adjacency), explicitly not a data-flow verdict.
+        """
+        if not self.propagation_facts:
+            return "propagation: no bounded propagation facts extracted"
+        heads: list[str] = []
+        for f in self.propagation_facts[:max_items]:
+            try:
+                heads.append(
+                    f"{f.kind}:{f.source}->{f.target}@{f.file}:{f.line}"
+                    f"({f.classification})"
+                )
+            except AttributeError:  # pragma: no cover - defensive
+                continue
+        text = "propagation(leads only, not taint paths): " + "; ".join(heads)
+        comp = self.propagation_completeness or {}
+        if comp.get("truncated"):
+            text += (
+                f" [TRUNCATED: kept {comp.get('kept_facts', '?')}/"
+                f"{comp.get('total_facts', '?')} at limit "
+                f"{comp.get('limit', '?')}]"
+            )
+        return text[:1200]
 
     def lifecycle_summary(self, max_items: int = 12) -> str:
         """Bounded digest of resolvable chains (ALLOC+FREE+ACCESS in one
@@ -334,15 +371,51 @@ class ProgramModelProvider:
             scanned=True,
         )
         lifecycle: list[LifecycleFact] = []
+        call_facts: list[dict] = []
         for rel, meta in native_files.items():
             for fn in meta.get("functions", []):
+                qname = str(fn.get("qualified_name", ""))
                 lifecycle.extend(
                     extract_facts_from_dicts(
                         fn.get("facts", []),
                         rel,
-                        str(fn.get("qualified_name", "")),
+                        qname,
                     )
                 )
+                # Extract precise call-expression facts for exact call-site
+                # location. The FULL native fact is kept for every kind (call,
+                # assignment, condition, index, pointer_dereference,
+                # array_declaration) so bounded propagation (Stage 3) can
+                # consume assignment flows / length relations / argument
+                # origins; downstream code that only reads the call fields
+                # (callee/arguments/file/line) still works.
+                #
+                # P0-A: bind source identity at this conversion boundary. The
+                # raw native fact knows line/column/enclosing-short-name but
+                # NOT which file it lives in; the outer loop knows ``rel``.
+                # Without backfilling here, extract_call_sites reads
+                # fact["file"] -> "unknown" yet still marks every site
+                # "resolved", collapsing distinct call sites.
+                rel_hash = file_hashes.get(rel, "")
+                for fact in fn.get("facts", []):
+                    enriched = dict(fact)
+                    enriched.setdefault("file", rel)
+                    enriched.setdefault("file_hash", rel_hash)
+                    if qname:
+                        enriched.setdefault("qualified_function", qname)
+                    call_facts.append(enriched)
+        _prop_digest = extract_bounded_propagation(
+            ProgramMap(
+                snapshot=snapshot,
+                symbols=tuple(symbols),
+                call_graph={
+                    k: tuple(v) for k, v in result.call_graph.items()
+                },
+                entry_points=tuple(result.metadata.get("entry_points") or []),
+                lifecycle_facts=tuple(lifecycle),
+                call_facts=tuple(call_facts),
+            )
+        )
         return ProgramMap(
             snapshot=snapshot,
             symbols=tuple(symbols),
@@ -355,6 +428,14 @@ class ProgramModelProvider:
             truncated_paths=tuple(sorted(set(truncated))),
             unresolved_paths=tuple(sorted(set(unresolved))),
             lifecycle_facts=tuple(lifecycle),
+            call_facts=tuple(call_facts),
+            propagation_facts=_prop_digest.facts,
+            propagation_completeness={
+                "truncated": _prop_digest.truncated,
+                "total_facts": _prop_digest.total_facts,
+                "kept_facts": _prop_digest.kept_facts,
+                "limit": _prop_digest.limit,
+            },
         )
 
     # ------------------------------------------------------------------

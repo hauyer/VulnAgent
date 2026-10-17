@@ -1,0 +1,149 @@
+﻿........................................................................ [  4%]
+........................................................................ [  8%]
+........................................................................ [ 12%]
+........................................................................ [ 16%]
+...............................................F........................ [ 20%]
+....................................................s................... [ 24%]
+.....................s.....................................s............ [ 28%]
+........................................................................ [ 32%]
+........................................................................ [ 36%]
+........................................................................ [ 40%]
+........................................................................ [ 44%]
+........................................................................ [ 48%]
+........................................................................ [ 52%]
+........................................................................ [ 56%]
+........................................................................ [ 60%]
+........................................................................ [ 64%]
+......................................................................FF [ 68%]
+F....................................................................... [ 72%]
+........................................................................ [ 76%]
+........................................................................ [ 80%]
+......................................................................F. [ 84%]
+........................................................................ [ 88%]
+........................................................................ [ 92%]
+........................................................................ [ 96%]
+...............................................................          [100%]
+================================== FAILURES ===================================
+______________ TestLonghaul.test_crash_stops_early_with_evidence ______________
+
+self = <test_longhaul.TestLonghaul object at 0x000002C7D8B19BD0>
+tmp_path = WindowsPath('D:/课程设计小学期/VulnAgent/.pytest-tmp/test_crash_stops_early_with_ev0')
+
+    def test_crash_stops_early_with_evidence(self, tmp_path: Path) -> None:
+        manifest = asyncio.run(run_longhaul_episodes(
+            target_key="cjson-1.7.18", cfg=TARGET_CFG,
+            total_seconds=300, episode_seconds=30, max_episodes=5,
+            work_root=tmp_path,
+            run_fuzz_fn=_mock_fuzz(1, tmp_path),  # crash on the first episode
+            checkpoint_dir=tmp_path / "ckpt",
+        ))
+        assert manifest["episodes_run"] == 1  # stopped at first crash
+        assert manifest["unique_crashes"] == 1
+>       assert manifest["evidence_package"]["count"] == 1
+E       assert 0 == 1
+
+tests\experiments\test_longhaul.py:76: AssertionError
+________ TestEvidenceLinkage.test_candidate_has_nonempty_evidence_ids _________
+
+self = <test_evidence_linkage.TestEvidenceLinkage object at 0x000002C7DA25A850>
+
+    def test_candidate_has_nonempty_evidence_ids(self) -> None:
+        hyps = [
+            Hypothesis(
+                hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
+                reach_chain=("parse", "strcpy"),
+                falsification="if strcpy uncovered, dies",
+            ),
+        ]
+        out = run_research_loop(
+            hyps, _confirmed_runner,
+            task_id="task-ev-1", target_id="target-x",
+        )
+>       assert len(out.candidates) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = len(())
+E        +    where () = LoopOutput(candidates=(), evidence=(), rounds=3, unresolved=(), insufficient_evidence=('h-1',)).candidates
+
+tests\unit\test_evidence_linkage.py:32: AssertionError
+_____ TestEvidenceLinkage.test_evidence_ids_are_unique_across_candidates ______
+
+self = <test_evidence_linkage.TestEvidenceLinkage object at 0x000002C7DA25A990>
+
+    def test_evidence_ids_are_unique_across_candidates(self) -> None:
+        """Two confirmed candidates in the same task must not share evidence IDs."""
+        hyps = [
+            Hypothesis(
+                hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
+                reach_chain=("parse", "strcpy"),
+                falsification="if strcpy uncovered, dies",
+            ),
+            Hypothesis(
+                hypothesis_id="h-2", cwe="CWE-119", target_sink="memcpy",
+                reach_chain=("parse", "memcpy"),
+                falsification="if memcpy uncovered, dies",
+            ),
+        ]
+        out = run_research_loop(
+            hyps, _confirmed_runner,
+            task_id="task-ev-2", target_id="target-y",
+        )
+>       assert len(out.candidates) == 2
+E       AssertionError: assert 0 == 2
+E        +  where 0 = len(())
+E        +    where () = LoopOutput(candidates=(), evidence=(), rounds=3, unresolved=(), insufficient_evidence=('h-1', 'h-2')).candidates
+
+tests\unit\test_evidence_linkage.py:54: AssertionError
+________ TestEvidenceLinkage.test_evidence_is_bound_to_task_and_target ________
+
+self = <test_evidence_linkage.TestEvidenceLinkage object at 0x000002C7DA29CFC0>
+
+    def test_evidence_is_bound_to_task_and_target(self) -> None:
+        hyps = [
+            Hypothesis(
+                hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
+                reach_chain=("parse", "strcpy"),
+                falsification="if strcpy uncovered, dies",
+            ),
+        ]
+        out = run_research_loop(
+            hyps, _confirmed_runner,
+            task_id="task-ev-3", target_id="target-z",
+        )
+>       assert len(out.evidence) >= 1
+E       AssertionError: assert 0 >= 1
+E        +  where 0 = len(())
+E        +    where () = LoopOutput(candidates=(), evidence=(), rounds=3, unresolved=(), insufficient_evidence=('h-1',)).evidence
+
+tests\unit\test_evidence_linkage.py:73: AssertionError
+_______________ TestReportBuilder.test_report_contains_findings _______________
+
+self = <test_report_builder.TestReportBuilder object at 0x000002C7DA4279D0>
+
+    def test_report_contains_findings(self) -> None:
+        from vulnagent.research.loop_executor import run_auto_loop
+    
+        def runner(seed: str) -> FuzzOutcome:
+            return FuzzOutcome(True, True, source="real",
+                               harness_calls_target=True, fault_consistent=True)
+    
+        out = run_auto_loop(_pm(), runner, task_id="t1", target_id="cjson")
+        report = build_report(out, task_id="t1", target_id="cjson",
+                              target_source_hash="abc123", harness_hash="def456")
+>       assert report.candidate_count >= 1
+E       AssertionError: assert 0 >= 1
+E        +  where 0 = FindingReport(target_id='cjson', task_id='t1', candidate_count=0, findings=(), unresolved=(), audit_notes=('target_source_hash=abc123', 'harness_hash=def456', 'unresolved_hypotheses=0')).candidate_count
+
+tests\unit\test_report_builder.py:38: AssertionError
+============================== warnings summary ===============================
+.venv\Lib\site-packages\starlette\testclient.py:53
+  D:\课程设计小学期\VulnAgent\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/experiments/test_longhaul.py::TestLonghaul::test_crash_stops_early_with_evidence
+FAILED tests/unit/test_evidence_linkage.py::TestEvidenceLinkage::test_candidate_has_nonempty_evidence_ids
+FAILED tests/unit/test_evidence_linkage.py::TestEvidenceLinkage::test_evidence_ids_are_unique_across_candidates
+FAILED tests/unit/test_evidence_linkage.py::TestEvidenceLinkage::test_evidence_is_bound_to_task_and_target
+FAILED tests/unit/test_report_builder.py::TestReportBuilder::test_report_contains_findings
+5 failed, 1783 passed, 3 skipped, 1 warning in 867.24s (0:14:27)

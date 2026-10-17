@@ -262,7 +262,11 @@ async def test_risk_summary_is_none_when_all_findings_rejected() -> None:
     assert risk["counts"]["rejected"] == 2
     assert risk["counts"]["actionable"] == 0
     assert risk["top_risks"] == []
-    assert "均已由验证排除（rejected）" in risk["headline"]
+    # W7 P0-5: when candidates exist but are ALL rejected, the wording must say
+    # "independently re-reviewed / excluded", and the machine-readable
+    # conclusion must distinguish this from a zero-candidate / blocked run.
+    assert "均经独立复核排除（rejected）" in risk["headline"]
+    assert risk["conclusion"] == "all_rejected"
 
 
 async def test_remediation_priority_sources_and_disclaimer() -> None:

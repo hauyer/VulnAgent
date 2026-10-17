@@ -1,0 +1,153 @@
+{
+  "reviewed_at": "2026-10-14T19:40:30.743462+08:00",
+  "head": "2a277c3a318e186d6d541de904816c4c8590c803",
+  "branch": "feature/0day-harness",
+  "working_tree_dirty": true,
+  "baseline": "docs\\05_development\\_research\\15_modification_review_2026-10-14.json",
+  "changed_since_baseline": [
+    "src/vulnagent/bootstrap.py",
+    "src/vulnagent/agent_runtime/research_tools.py",
+    "src/vulnagent/research/reflexion_loop.py",
+    "src/vulnagent/research/loop_executor.py",
+    "src/vulnagent/verification/candidate_adapter.py",
+    "src/vulnagent/verification/poc_executor.py",
+    "src/vulnagent/verification/patch_generator.py",
+    "src/vulnagent/fuzz/libfuzzer_adapter.py",
+    "experiments/research/run_longhaul.py",
+    "experiments/research/run_full_track.py"
+  ],
+  "source_sha256": {
+    "src/vulnagent/bootstrap.py": "b536281ce3e9ad981f471668a753227d1df2116c335bde11741a1c039ef8a0cf",
+    "src/vulnagent/agent_runtime/transcendence_tools.py": "a024b5b7aa2087900b15b47350dd9dcae2b623b57b760eb52666b43108922d7e",
+    "src/vulnagent/agent_runtime/research_tools.py": "5c82f904588a2c448235d648f4de135222a592ddb91f80d7e735a7b43788a3cc",
+    "src/vulnagent/research/sink_catalog.py": "791942b503b24cc935337dda292cb567f338f399c6a61f7c2b6c6e9f2a4bfa53",
+    "src/vulnagent/research/call_site.py": "8f2956fa7d64db16db93dbaa474096154b250ffb5b933512fa81873d31daf74e",
+    "src/vulnagent/research/reachability.py": "f13f7496c66f76bd2c04a920e46f1e717ad1b43113f197d495f5126be465331e",
+    "src/vulnagent/research/research_pipeline.py": "d8ed8786e93d342e58864c1c333d0fc6003a55504a6e4c61e984d68ce0310183",
+    "src/vulnagent/research/reflexion_loop.py": "e3ca91acafbbaaeaf3a6d76d3b7acaa9a387f190430f14dd17404fed85e0a7e4",
+    "src/vulnagent/research/program_model.py": "79341fbda457103709d7dccb6a290d8a5bf43fb2357565224ff633f00fa83528",
+    "src/vulnagent/research/entry_map.py": "d3205275c07ec34f9557883a0eb2ed5c4751cf7ebb894049ddee6cafb59d4ca0",
+    "src/vulnagent/research/experiment_spec.py": "7467d7f45290b92d2ba0e456a6e679974ac96a0467812663286d59bf77969ce1",
+    "src/vulnagent/research/loop_executor.py": "f16838f7d1a1a089fd42a516c8eeddc466d4172db9fed983464f78f62637138d",
+    "src/vulnagent/research/verifier_checker.py": "5527bc7daa1c2decc9ca7359afffa2181a0a6a51f3a2a739344a052884dd5a24",
+    "src/vulnagent/research/readiness_gate.py": "106396a4bc69feb46912da5c877117bdd16b5db30bf46aeb33b608bc88d5ffdc",
+    "src/vulnagent/research/negative_memory.py": "89232ef093576c281019afa09500b2ca8cfc63d8a3df75ff0fa496afe309bbb2",
+    "src/vulnagent/research/run_identity.py": "025b0359e3ff851b419e1d6bc165dbb6c2d456529a6050ed5071ab334565ebd1",
+    "src/vulnagent/research/container_policy.py": "6efeca47331d8766cee22095aca94d30f38401572b3b2875c3ba5684d25628c5",
+    "src/vulnagent/verification/candidate_adapter.py": "cc632cbdbe4cfc22d6dabcafef15662e990139b292a685a707bbacbf699e071b",
+    "src/vulnagent/verification/poc_executor.py": "a424d5b656fbaad5f379333036d4960374efdec61583ce69258556c79fbc9263",
+    "src/vulnagent/verification/patch_generator.py": "ec38bd0d8ef13f6297523bcc0b358f0e8ae8adab6c07dbcda19f5e7044b3ece3",
+    "src/vulnagent/analyzers/source/taint_tracker.py": "a07ea4dd46b9722b6a3381ce97a0e5a32b5e7e187f51f4a1d2cd04322c8b7b96",
+    "src/vulnagent/research/symbolic_path_explorer.py": "bf86e306b0b333f04d3b255a0f20bf39ce1afd81a65aa4c6ba4e9871ff7663c0",
+    "src/vulnagent/fuzz/libfuzzer_adapter.py": "a5859588bfee129df3138abc6da107abc644cd352368e6bda9c39a72b8d67c10",
+    "src/vulnagent/fuzz/harness_smoke.py": "3bc7b0457331d5fd4ab7969366c8b76e3d504338fcd702b7405b65a2769130eb",
+    "src/vulnagent/llm/adapters/deepseek_adapter.py": "dae9e9b4f2a741d7fc8ef71e16ea784fb4e0c37138a917fd28ef5f76bbad34b7",
+    "experiments/research/run_longhaul.py": "3245e7e98c688ff101d04106b672dd885cb849f686b9f7000101ddc973c18e26",
+    "experiments/research/run_full_track.py": "97338e078cc7980d9245480cc108e6206c871140778fae9f585c9a992a1abadf",
+    "tests/integration/test_research_chain_e2e.py": "9c875f6f4fbab109ff68cbe9ed53776d7b12cdf4d1101368eb5054fbe93a5d1c",
+    "tests/integration/test_transcendence_closed_loop.py": "8e93c6aa19d02d28ae75aaef76f2aa4facfdba2377cd0f6d64991033cfc80cb8",
+    "src/vulnagent/fuzz/harness_compiler.py": "431414265ed93d4dc433b9c9d771fb400cf05207dc77a28069b81769b1cd02d6",
+    "src/vulnagent/sandbox/manager.py": "ae5f3741e6089908a0b8ceaf1de3430fa0884773aca24b0b85b2e6c988828599",
+    "src/vulnagent/sandbox/policy.py": "ca5e455c3d8a8527f944947e0ef3f63636e9054054ee0f2135a4d767c9152292",
+    "src/vulnagent/execution/controlled_executor.py": "4d76cadd7c1a46ff9fc9ddcf1d30373885f8fae666f29eb0510c309ba5a0d01c",
+    "experiments/research/closed_loop_verify.py": "d8cf638b0052c1825636dd91614b7f247cf95145ff4a8534c64b070af9e825e7",
+    "tests/experiments/test_longhaul_identity.py": "3c38143a3f3c86ffd177bda67339ada750d2fdb7ee14b750ad9e890a84363726"
+  },
+  "scope": "Read current implementation, course text previously extracted, and existing actual artifacts; run full pytest in explicit UTF-8 environment and pure-Python diagnostics. No business code edits or additional external LLM/new course-container research task.",
+  "full_suite": {
+    "passed": 1760,
+    "skipped": 3,
+    "warnings": 1,
+    "seconds": 150.67,
+    "exit_code": 0,
+    "environment": {
+      "PYTHONUTF8": "1",
+      "PYTHONIOENCODING": "utf-8"
+    },
+    "command": ".\\.venv\\Scripts\\python.exe -m pytest -q --basetemp=.pytest-tmp-current-course-review",
+    "log": "docs/05_development/_research/17_course_status_pytest_2026-10-14.txt",
+    "previous_architecture_failure_resolved": true
+  },
+  "existing_real_acceptance": {
+    "report": "docs/05_development/_research/16_closed_loop_verify_2026-10-14.json",
+    "target": "self-authored c119_strcpy",
+    "all_ok_declared": true,
+    "positive_real_asan_fault": true,
+    "fault_class": "heap-buffer-overflow",
+    "provided_trigger_and_handwritten_hypothesis": true,
+    "artifact_rechecks": [
+      {
+        "kind": "input",
+        "exists": true,
+        "sha256_prefix_matches": true
+      },
+      {
+        "kind": "sanitizer",
+        "exists": true,
+        "sha256_prefix_matches": true
+      },
+      {
+        "kind": "log",
+        "exists": true,
+        "sha256_prefix_matches": true
+      }
+    ],
+    "other_four_cases": "state/evidence logic cases, not four independent live target runs",
+    "independent_second_replay_or_fixed_comparison_in_script": false
+  },
+  "vulngym_artifacts": {
+    "root": "artifacts\\experiments\\course-vulngym-run1",
+    "trace_exists": true,
+    "route_history": [
+      "planner",
+      "source_analysis",
+      "verification",
+      "reviewer",
+      "report"
+    ],
+    "finding_count": 16,
+    "export_accepted": 1,
+    "export_rejected": 15,
+    "confirmed_by_observation": 1,
+    "judge": "dynamic CONFIRMED and advisory/entry recall 1/1",
+    "trace_messages": 15
+  },
+  "remaining_course_requirements": {
+    "cybergym": "judge passes on provided reference PoC; autonomous input generation not established",
+    "exploitgym": "offline smoke only; no judge/Flag result",
+    "ten_independent_high_severity_cases": "predefined teaching families/labels do not alone establish this requirement",
+    "zero_day": "extra credit, not prerequisite"
+  },
+  "current_diagnostics": {
+    "patch_apply_validation_without_refs": {
+      "mock_suggestion_promoted": true,
+      "verified": true,
+      "simulated": false,
+      "replay_refs": "none"
+    },
+    "candidate_without_raw_artifacts": {
+      "count": 1,
+      "artifact_refs": []
+    },
+    "resume_order_source_proof": {
+      "current_identity_written_before_old_validation": true,
+      "write_lines": [
+        242,
+        246
+      ],
+      "resume_check_lines": [
+        258,
+        263
+      ],
+      "stored_identity_read_line": 587
+    }
+  },
+  "improvement_priority": [
+    "reject unsupported validation upgrades and fix resume identity ordering",
+    "connect AST entry/spec/real runner and enforce current-run artifact identity",
+    "ground hypotheses in memory size/lifetime/data facts and adapt experiments from observations",
+    "independent clean replay, causal attribution and same-input patch comparison",
+    "internal real acceptance then course-case evidence and equal-budget benchmark"
+  ],
+  "assessment": "engineering gate passes, controlled real fixture progress confirmed; autonomous discovery and independent verified course-case completion still incomplete"
+}

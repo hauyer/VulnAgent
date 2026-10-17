@@ -106,6 +106,10 @@ def test_template_degradation_when_ollama_down():
     assert '-I"/workspace/src/include"' in art.build_sh
     # coverage build uses profile instrumentation
     assert "fprofile-instr-generate" in art.build_cov_sh
+    # coverage build MUST carry the same include roots as build.sh (regression:
+    # it used to hardcode -I"$SRC" -I"$SRC/include" and miss headers nested
+    # under a subdirectory, e.g. uavs3d's source/decoder/parser.h).
+    assert '-I"/workspace/src/include"' in art.build_cov_sh
     # fixed build replays same input on both binaries
     assert "buildtree-fixed" in art.build_fixed_sh
     # dictionary produced
@@ -233,3 +237,175 @@ def test_template_includes_only_entry_headers_by_include_root():
     assert '#include "lexbor/html/html.h"' in harness
     # the incidental benchmark header must NOT be pulled into the harness
     assert "benchmark.h" not in harness
+
+
+def test_template_skips_os_only_header_entries(caplog):
+    """e2e problem 1b: an entry declared in a Windows-only header
+    (win32thread.h -> windows.h) must be skipped entirely, not included and
+    called -- the Linux container cannot compile/link it."""
+    from vulnagent.automation.harness_gen import _template_harness
+    entries = (
+        EntryFunction(name="uavs3d_decode", header="source/decoder/uavs3d.h",
+                      signature="int uavs3d_decode()", return_type="int"),
+        EntryFunction(name="uavs3d_thread_start", header="source/decore/win32thread.h",
+                      signature="int uavs3d_thread_start(void*)", return_type="int"),
+    )
+    spec = TargetSpec(
+        name="uavs3d", source_url="x", workspace=Path("/tmp/ws"),
+        language="c", build_system="cmake",
+        header_files=("source/decoder/uavs3d.h", "source/decore/win32thread.h"),
+        entry_functions=entries, source_snapshot_id="snap",
+        include_roots=("source",),
+    )
+    with caplog.at_level("WARNING"):
+        harness = _template_harness(spec)
+    # the OS-only header and its entry are gone
+    assert "win32thread.h" not in harness
+    assert "windows.h" not in harness
+    assert "uavs3d_thread_start" not in harness
+    # the real cross-platform entry survives
+    assert "uavs3d_decode" in harness
+    # a warning records WHY the entry was dropped
+    warn = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert any("win32thread.h" in r.getMessage() for r in warn)
+
+
+def test_rejected_llm_harness_logs_the_self_check_reason(caplog):
+    """e2e problem 1a: when the LLM harness is rejected by self-check, the
+    specific rejection reason must reach the logs -- not just a
+    ``generator: template`` marker."""
+    class BadClient(OllamaClient):
+        def is_available(self):
+            return True, "qwen2.5-coder:7b"
+
+        def generate(self, prompt, model):
+            # no LLVMFuzzerTestOneInput -> self-check rejects
+            return "int main(void) { return 0; }\n"
+
+    spec = _spec()
+    gen = HarnessGenerator(spec, client=BadClient())
+    with caplog.at_level("WARNING"):
+        art = gen.generate()
+    assert art.generator == "template"
+    assert art.degraded is True
+    warns = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("self-check" in m or "rejected" in m for m in warns)
+    # the target name is in the log line so the operator knows what degraded
+    assert any(spec.name in m for m in warns)
+
+
+def test_unavailable_model_logs_warning_with_reason(caplog):
+    class DownClient(OllamaClient):
+        def is_available(self):
+            return False, "ollama daemon unreachable at http://localhost:11434"
+
+    spec = _spec()
+    gen = HarnessGenerator(spec, client=DownClient())
+    with caplog.at_level("WARNING"):
+        art = gen.generate()
+    assert art.generator == "template"
+    warns = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("unreachable" in m for m in warns)
+
+
+def test_validate_harness_accepts_data_flow_to_non_hint_named_entry():
+    """JS/regex engines expose ingestion as eval/compile/push-lstring rather
+    than *parse*: the old name-substring validator rejected those harnesses.
+    The new data-flow check only requires the fuzz bytes to reach a known
+    entry, regardless of the entry's name."""
+    entries = (
+        EntryFunction(name="duk_push_lstring", header="src/duktape.h",
+                      signature="void duk_push_lstring(void *ctx, const char *data, unsigned long len)",
+                      return_type="void"),
+        EntryFunction(name="duk_context_create", header="src/duktape.h",
+                      signature="void *duk_context_create(void)", return_type="void*"),
+    )
+    spec = TargetSpec(
+        name="duktape", source_url="x", workspace=Path("/tmp/ws"),
+        language="c", build_system="make",
+        header_files=("src/duktape.h",), entry_functions=entries,
+        source_snapshot_id="snap", include_roots=("src",),
+    )
+    harness = (
+        '#include "duktape.h"\n'
+        "int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {\n"
+        "    void *ctx = duk_context_create();\n"
+        "    duk_push_lstring(ctx, (const char *)data, size);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    ok, why = validate_harness(harness, spec)
+    assert ok, why
+
+
+def test_validate_harness_rejects_memcpy_into_scratch_only():
+    """memcpy-ing the fuzz bytes into a scratch buffer without handing them to
+    any discovered entry must stay rejected -- the harness does nothing."""
+    spec = _spec()
+    harness = (
+        "int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {\n"
+        "    static uint8_t scratch[65536];\n"
+        "    memcpy(scratch, data, size);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    ok, why = validate_harness(harness, spec)
+    assert not ok and "parse" in why
+
+
+def test_validate_harness_ignores_parser_name_in_comments():
+    """A parser name mentioned inside a comment (``// onig_new(data)``) must
+    not count as a data-passing call -- the old substring check was fooled by
+    exactly that on mujs v1."""
+    entries = (
+        EntryFunction(name="onig_new", header="src/oniguruma.h",
+                      signature="int onig_new(void *r, const void *p, const void *e, int o, void *enc, void *syn, void *ei)",
+                      return_type="int"),
+    )
+    spec = TargetSpec(
+        name="oniguruma", source_url="x", workspace=Path("/tmp/ws"),
+        language="c", build_system="cmake",
+        header_files=("src/oniguruma.h",), entry_functions=entries,
+        source_snapshot_id="snap", include_roots=("src",),
+    )
+    harness = (
+        "int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {\n"
+        "    /* NOTE: onig_new(data, size) would be the real call, disabled */\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    ok, why = validate_harness(harness, spec)
+    assert not ok and "parse" in why
+
+
+def test_validate_harness_follows_renamed_fuzz_params():
+    """Models freely rename the fuzzer params (d/s, buf/len). The data-flow
+    check must extract the declared names instead of hard-coding data/size."""
+    spec = _spec()
+    harness = (
+        "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) {\n"
+        "    x_parse((void *)d, s);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    ok, why = validate_harness(harness, spec)
+    assert ok, why
+
+
+def test_template_harness_emits_real_call_skeleton_for_out_param_heavy_entry():
+    """onig_new-style entries (out handle + const input buffer + end pointer +
+    scalar options) must get an actual compilable call skeleton, not just a
+    TODO comment."""
+    from vulnagent.automation.harness_gen import _entry_call
+    ef = EntryFunction(
+        name="onig_new", header="src/oniguruma.h",
+        signature=("int onig_new(OnigRegex*, const OnigUChar* pattern, "
+                   "const OnigUChar* pattern_end, int option, void* enc, "
+                   "void* syntax, void* einfo);"),
+        return_type="int",
+    )
+    call = _entry_call(ef)
+    assert "onig_new(" in call
+    assert "data" in call
+    assert "data + size" in call
+    assert "OnigRegex *onig_new_out0 = (OnigRegex *)0;" in call

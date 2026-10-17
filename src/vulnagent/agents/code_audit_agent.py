@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from vulnagent.agents.base import BaseAgent
-from vulnagent.agents.base import BaseAgent
 from vulnagent.contracts import (
     AgentMessage,
     AgentMessageType,
@@ -20,6 +19,8 @@ from vulnagent.contracts import (
     VulnerabilityCandidate,
 )
 from vulnagent.llm.base import BaseLLM
+from vulnagent.llm.effort import ReasoningEffort
+from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id
 
 
@@ -57,14 +58,19 @@ class CodeAuditAgent(BaseAgent):
     """Review code findings semantically without becoming a verdict authority."""
 
     name = "code_audit"
+    instructions = role_instructions("code_audit")
 
     def __init__(
         self,
         llm: BaseLLM | None = None,
         context_slice_provider: ContextSlicer | None = None,
+        reasoning_effort: str | ReasoningEffort | None = None,
     ) -> None:
         self.llm = llm
         self.context_slice_provider = context_slice_provider
+        # P0-1 graded knob: ``None`` / ``off`` keep the legacy disabled
+        # thinking-switch behavior; any other value drives the adapter.
+        self.reasoning_effort = ReasoningEffort.parse(reasoning_effort)
         try:
             self._system_prompt = _PROMPT_PATH.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
@@ -228,13 +234,19 @@ class CodeAuditAgent(BaseAgent):
             "instruction": "按系统提示中的固定 JSON schema 做防御性候选复核。",
         }
         try:
+            generation_kwargs: dict[str, Any] = {
+                "system_prompt": self._system_prompt,
+                "max_tokens": 700,
+                "temperature": 0.0,
+                "response_format": {"type": "json_object"},
+            }
+            if self.reasoning_effort is None or self.reasoning_effort is ReasoningEffort.OFF:
+                generation_kwargs["thinking"] = {"type": "disabled"}
+            else:
+                generation_kwargs["reasoning_effort"] = self.reasoning_effort
             raw = await self.llm.generate(
                 json.dumps(request, ensure_ascii=False, separators=(",", ":")),
-                system_prompt=self._system_prompt,
-                max_tokens=700,
-                temperature=0.0,
-                response_format={"type": "json_object"},
-                thinking={"type": "disabled"},
+                **generation_kwargs,
             )
             if self._contains_prohibited_content(raw):
                 return {**fallback, "model_status": "safety_filtered"}

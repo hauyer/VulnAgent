@@ -99,3 +99,9 @@ artifacts/holdout/
 artifacts/benchmark/gt_sealed_src/
 artifacts/benchmark/gt_sealed/
 
+# Root-level independent-replay scratch workdirs (one per crash id; contain
+# placeholder target.exe + replay.log). Evidence is persisted to the Evidence
+# store; these disposable workdirs stay local.
+/verify-*/
+.preview/
+

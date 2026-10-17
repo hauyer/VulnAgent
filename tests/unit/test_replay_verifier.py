@@ -105,6 +105,28 @@ ASAN_UAF = (
     "ABORTING\n"
 )
 
+# Real libFuzzer+UBSan output (uavs3d): UBSan catches the null deref at
+# parser.c:1416 BEFORE the SEGV, and libFuzzer's handler exits with code 1
+# (never 139).  There is deliberately NO "SEGV on unknown address" string.
+UBSAN_NULL_CRASH = (
+    "/workspace/src/source/decoder/parser.c:1416:11: runtime error: "
+    "applying zero offset to null pointer\n"
+    "    #0 0x6210ec4529dc in lbac_refill2 "
+    "/workspace/src/source/decoder/parser.c:1416:11\n"
+    "    #1 0x6210ec4529dc in lbac_dec_bin_inline "
+    "/workspace/src/source/decoder/parser.c:1460:21\n"
+    "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior "
+    "/workspace/src/source/decoder/parser.c:1416:11\n"
+)
+
+# A UBSan marker present but with a check phrase we do not explicitly map.
+UBSAN_UNKNOWN_CHECK = (
+    "/workspace/src/source/decoder/parser.c:1:1: runtime error: "
+    "some-unmodeled-ubsan-check: foo bar\n"
+    "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior "
+    "/workspace/src/source/decoder/parser.c:1:1\n"
+)
+
 
 def _verify(
     *,
@@ -130,6 +152,31 @@ class TestDetectSignature:
         assert detect_signature(ASAN_CRASH)[1] == "CWE-122"
         assert detect_signature(ASAN_UAF)[0] == "heap-use-after-free"
         assert detect_signature("clean stderr") is None
+
+    def test_ubsan_null_pointer_maps_to_cwe476(self) -> None:
+        sig = detect_signature(UBSAN_NULL_CRASH)
+        assert sig is not None
+        assert sig[0] == "ubsan-null-pointer"
+        assert sig[1] == "CWE-476"
+
+    def test_ubsan_generic_marker_has_no_cwe(self) -> None:
+        sig = detect_signature(UBSAN_UNKNOWN_CHECK)
+        assert sig is not None
+        assert sig[0] == "ubsan-undefined-behavior"
+        assert sig[1] is None
+
+    def test_ubsan_specific_checks(self) -> None:
+        assert detect_signature(
+            "x.c:1:1: runtime error: signed integer overflow: 1 + 2"
+        ) == ("ubsan-signed-integer-overflow", "CWE-190")
+        assert detect_signature(
+            "x.c:1:1: runtime error: division by zero"
+        ) == ("ubsan-divison-by-zero", "CWE-369")
+
+    def test_asan_signature_still_wins_over_ubsan_marker(self) -> None:
+        # When both sanitizers run, ASan's fatal report is richer and wins.
+        combined = ASAN_CRASH + "\nSUMMARY: UndefinedBehaviorSanitizer: x\n"
+        assert detect_signature(combined)[0] == "heap-buffer-overflow"
 
 
 class TestReplayVerifier:
@@ -236,6 +283,31 @@ class TestReplayVerifier:
         assert result is not None
         assert result.status is VulnerabilityStatus.REJECTED
         assert "NOT reproduced" in result.rationale
+
+    @pytest.mark.parametrize("rc,stderr,terminal", [
+        (137, "Killed", "unknown_signature"),
+        (3, "target returned an unexpected error", "unknown_signature"),
+        (134, "assertion failed", "assert_or_abnormal_exit"),
+        (127, "could not load shared library", "load_error"),
+    ])
+    def test_vulnerable_abnormal_without_signature_is_uncertain(
+        self, tmp_path: Path, rc: int, stderr: str, terminal: str,
+    ) -> None:
+        vuln = tmp_path / "vuln.c"
+        inp = tmp_path / "trigger.bin"
+        vuln.write_text("fixture", encoding="utf-8")
+        inp.write_bytes(b"input")
+        cfg = {**self.CFG, "vuln_sources": [str(vuln)],
+               "fixed_sources": [], "input_path": str(inp)}
+        result = _verify(
+            candidate=_candidate(), cfg=cfg,
+            runs=_Runs({"vuln": RunOutcome(True, False, rc, stderr)}),
+        )
+        assert result.status is VulnerabilityStatus.UNCERTAIN
+        assert result.metadata["failure_classification"] == "env_or_abnormal"
+        assert result.metadata["verification_record"]["fault_reproduced"] is None
+        assert terminal in result.rationale
+        assert f"rc={rc}" in result.rationale
 
     def test_signature_contradicts_cwe_is_rejected(self, tmp_path: Path) -> None:
         """A UAF signature must not confirm a buffer-overflow candidate:
@@ -495,6 +567,90 @@ class TestReplayVerifier:
         replay = result.metadata["replay"]
         assert Path(replay["replay_output_path"]).is_file()
         assert replay["vuln_build_hash"]  # build identity bound
+
+
+class TestUbsanReplay:
+    """libFuzzer+UBSan exits with code 1 (not a signal).  The independent
+    replay must classify such a run as a reproduced fault, cross-check the
+    UBSan null-pointer check against a CWE-476 candidate at the bound
+    callsite, and -- when the fixed build exits normally -- CONFIRM."""
+
+    def _setup(self, tmp_path: Path, *, expected_access: str = "",
+               expected_location: str = "parser.c:1416",
+               cwe: str = "CWE-476"):
+        vuln = tmp_path / "parser.c"
+        fix = tmp_path / "parser-fixed.c"
+        inp = tmp_path / "trigger.bin"
+        vuln.write_text("v", encoding="utf-8")
+        fix.write_text("f", encoding="utf-8")
+        inp.write_bytes(b"\x41" * 64)
+        cfg = {
+            "vuln_sources": [str(vuln)],
+            "fixed_sources": [str(fix)],
+            "input_path": str(inp),
+            # discovery bound a SEGV expectation; the actual UBSan report
+            # must still be recognized and mapped to CWE-476.
+            "expected_signature": "SEGV on unknown address",
+            "expected_access": expected_access,
+            "expected_location": expected_location,
+            "fixed_commit": "uavs3d-fix",
+        }
+        cand = _candidate(cwe=cwe)
+        return cand, cfg
+
+    def test_ubsan_null_pointer_confirms_with_fixed_build(self, tmp_path: Path) -> None:
+        cand, cfg = self._setup(tmp_path)
+        runs = _Runs({
+            "vuln": RunOutcome(True, False, 1, UBSAN_NULL_CRASH),
+            "fixed": RunOutcome(True, False, 0, "clean"),
+        })
+        result = _verify(candidate=cand, cfg=cfg, runs=runs)
+        assert result is not None
+        assert result.status is VulnerabilityStatus.CONFIRMED, result.rationale
+        rec = result.metadata["verification_record"]
+        assert rec["fault_reproduced"] is True
+        assert rec["root_cause_supported"] is True
+        assert rec["fix_validated"] is True
+        replay = result.metadata["replay"]
+        assert replay["replayed_crash"] is True
+        assert replay["signature"] == "ubsan-null-pointer"
+        assert replay["signature_cwe"] == "CWE-476"
+        assert replay["vuln_terminal_state"] == "target_fault_reproduced"
+        assert "failure_classification" not in result.metadata
+
+    def test_rc0_with_runtime_error_text_is_not_a_crash(self, tmp_path: Path) -> None:
+        # UBSan text on an rc=0 run must NOT be misjudged as a reproduced
+        # fault (e.g. halt_on_error=0 merely prints).
+        cand, cfg = self._setup(tmp_path)
+        runs = _Runs({"vuln": RunOutcome(True, False, 0, UBSAN_NULL_CRASH)})
+        result = _verify(candidate=cand, cfg=cfg, runs=runs)
+        assert result is not None
+        # rc=0 -> crash not reproduced -> REJECTED (not UNCERTAIN, not CONFIRMED).
+        assert result.status is VulnerabilityStatus.REJECTED
+        assert "NOT reproduced" in result.rationale
+
+    def test_generic_ubsan_marker_is_reproduced_but_uncorroborated(
+        self, tmp_path: Path
+    ) -> None:
+        # Only the generic UBSan marker (unknown check): replayed=True, but
+        # with cwe=None root cause cannot be corroborated -> UNCERTAIN, and
+        # no fabricated CWE contradiction is raised.
+        cand, cfg = self._setup(tmp_path)
+        runs = _Runs({"vuln": RunOutcome(True, False, 1, UBSAN_UNKNOWN_CHECK)})
+        result = _verify(candidate=cand, cfg=cfg, runs=runs)
+        assert result is not None
+        # fault reproduced, but no CWE to cross-check -> root uncorroborated.
+        rec = result.metadata["verification_record"]
+        assert rec["fault_reproduced"] is True
+        assert rec["root_cause_supported"] is False
+        assert result.status is VulnerabilityStatus.UNCERTAIN
+
+    def test_ubsan_top_frame_parses_location(self) -> None:
+        from vulnagent.verification.replay_verifier import parse_top_frame
+        fn, f, line = parse_top_frame(UBSAN_NULL_CRASH)
+        assert fn == "lbac_refill2"
+        assert f is not None and f.endswith("parser.c")
+        assert line == 1416
 
 
 class TestReferencedEvidenceIdentity:

@@ -1,0 +1,120 @@
+{
+  "reviewed_at": "2026-10-14T12:56:06.353746+00:00",
+  "target": "D:\\课程设计小学期\\VulnAgent\\benchmarks\\course_cases\\c119_strcpy",
+  "authorization": "local self-authored teaching target; authorized dynamic analysis",
+  "cases": [
+    {
+      "case": "positive_fault",
+      "verdict": "confirmed_with_real_evidence",
+      "ok": true,
+      "compile": {
+        "compiled": true,
+        "engine": "clang version 23.1.2 (https://github.com/llvm/llvm-project 85ac560262434c9ccfc0c183ec22d4138ed647fb)",
+        "hash": "4d283a9ae12c664d"
+      },
+      "run": {
+        "return_code": 1,
+        "timed_out": false
+      },
+      "candidate_id": "cand-h-c119",
+      "evidence_ids": [
+        "ev-verify-c119-fuzz_input-467b7e723219",
+        "ev-verify-c119-sanitizer_output-26daba6f4c85",
+        "ev-verify-c119-tool_result-3d807028598b",
+        "ev-verify-c119-crash_log-044e01912c42"
+      ],
+      "evidence_types": [
+        "crash_log",
+        "fuzz_input",
+        "sanitizer_output",
+        "tool_result"
+      ],
+      "artifact_refs": [
+        {
+          "kind": "input",
+          "path": "input-64059f53b7b27882.bin",
+          "hash": "64059f53b7b27882",
+          "note": "",
+          "stored": true
+        },
+        {
+          "kind": "sanitizer",
+          "path": "sanitizer-6cfe73b3943786cc.log",
+          "hash": "6cfe73b3943786cc",
+          "note": "",
+          "stored": true
+        },
+        {
+          "kind": "log",
+          "path": "log-6cfe73b3943786cc.log",
+          "hash": "6cfe73b3943786cc",
+          "note": "",
+          "stored": true
+        }
+      ],
+      "verifier_recheck": {
+        "ok": true,
+        "failures": []
+      },
+      "input_integrity_ok": true,
+      "independent_verification": {
+        "status": "confirmed",
+        "confidence": 0.9,
+        "rationale": "Independent second execution reproduced heap-buffer-overflow (root cause consistent with CWE-119); fixed build confirmed on the same input.",
+        "replay": {
+          "second_execution": true,
+          "replayed_crash": true,
+          "signature": "heap-buffer-overflow",
+          "signature_cwe": "CWE-122",
+          "root_cause_matches": true,
+          "fixed_compared": true,
+          "fix_confirmed": true,
+          "fixed_crashed": false,
+          "fixed_timed_out": false,
+          "vuln_build_hash": "cdbae33ef9d005e9",
+          "fixed_build_hash": "7d27504110e82520",
+          "replay_output_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\closed_loop_verify\\replay\\verify-cb4d6c323ec4\\vuln\\replay.log",
+          "notes": [
+            "fixed build completed normally on the same input"
+          ]
+        },
+        "ok": true
+      }
+    },
+    {
+      "case": "no_observation",
+      "verdict": "not_observed",
+      "ok": true,
+      "reason": "sink not observed within budget; under-observation, not falsified"
+    },
+    {
+      "case": "environment_failure",
+      "verdict": "environment_blocked",
+      "ok": true,
+      "reason": "runner environment failure: RuntimeError: container launch failed: docker daemon unreachable; the run itself failed, this is not a finding"
+    },
+    {
+      "case": "target_api_not_called",
+      "verdict": "untestable",
+      "ok": true,
+      "reason": "harness does not call strcpy; not logged as tested",
+      "experiment_spec_status": "untestable"
+    },
+    {
+      "case": "tampered_evidence",
+      "verdict": "refused_fail_closed",
+      "ok": true,
+      "no_candidate": true,
+      "no_evidence": true,
+      "lead_kept_in_insufficient_evidence": true,
+      "verifier_recheck": {
+        "ok": false,
+        "failures": [
+          "hash mismatch: source-input.bin expected=deadbeef actual=64059f53b7b27882"
+        ]
+      }
+    }
+  ],
+  "all_ok": true,
+  "note": "positive_fault uses the real sandbox compiler + real target run; the other cases exercise the real reflexion/evidence gates."
+}

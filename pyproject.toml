@@ -15,6 +15,10 @@ dependencies = [
   "pydantic-settings>=2.4,<3",
   "httpx>=0.27,<1",
   "PyYAML>=6,<7",
+  # FuzzBench-caliber arm statistics (mannwhitneyu / wilcoxon) are the
+  # authoritative engine in vulnagent.fuzz.stats_report, used on the main
+  # runtime path; a12_effect_size is computed by hand from the same pairs.
+  "scipy>=1.14,<2",
   "langgraph>=0.6,<2",
   "langchain-core>=0.3,<2",
   # NOTE: pinned to 0.25.2 — binding 0.26.x segfaults on Windows/CPython

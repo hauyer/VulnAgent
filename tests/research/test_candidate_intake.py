@@ -2,8 +2,8 @@
 
 Pins the two-stage split:
   * ``suggest_hypotheses`` never emits CONFIRMED;
-  * ``critical_review`` may reject (REJECTED) but never promotes to CONFIRMED,
-    and a rejection requires a citable file:line.
+  * ``critical_review`` produces advisory opinions, never final statuses;
+    a negative opinion requires a citable file:line and preserves the candidate.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from vulnagent.research import candidate_intake
 from vulnagent.research.candidate_intake import (
     REVIEW_NEEDS_VERIFICATION,
     REVIEW_REJECTED_NO_VULN,
+    CandidateHypothesis,
+    CriticalReview,
 )
 from vulnagent.research.run_observation import RunObservation
 
@@ -82,11 +84,12 @@ def test_suggest_returns_empty_when_callsite_not_reached() -> None:
 # -- critical_review ---------------------------------------------------------
 
 
-def test_critical_review_can_reject_with_citable_location() -> None:
+def test_critical_review_can_advise_against_with_citable_location() -> None:
     cand = _candidate(file_path="src/parse.c", line=42)
     review = candidate_intake.critical_review(cand, claim_no_vuln=True)
     assert review.verdict == REVIEW_REJECTED_NO_VULN
     assert review.cited_location == "src/parse.c:42"
+    assert cand.status is VulnerabilityStatus.CANDIDATE
 
 
 def test_critical_review_never_returns_confirmed() -> None:
@@ -113,3 +116,41 @@ def test_review_without_no_vuln_claim_sends_to_verification() -> None:
     review = candidate_intake.critical_review(cand, claim_no_vuln=False)
     assert review.verdict == REVIEW_NEEDS_VERIFICATION
     assert review.cited_location == "src/parse.c:42"
+
+
+@pytest.mark.parametrize("status", [
+    VulnerabilityStatus.CONFIRMED,
+    VulnerabilityStatus.REJECTED,
+    VulnerabilityStatus.UNCERTAIN,
+])
+def test_intake_dtos_refuse_formal_final_statuses(status: VulnerabilityStatus) -> None:
+    """Direct construction cannot bypass the discovery-only status boundary."""
+    with pytest.raises(ValueError, match="CANDIDATE"):
+        CandidateHypothesis(
+            hypothesis_id="h-1", task_id="t-1", vulnerability_type="overflow",
+            location_hint="src/parse.c:42", rationale="fixture", confidence=0.5,
+            status=status.value,
+        )
+    with pytest.raises(ValueError, match="advisory"):
+        CriticalReview(
+            candidate_id="v-1", verdict=status.value,
+            cited_location="src/parse.c:42", reasoning="fixture",
+        )
+
+
+def test_negative_advisory_direct_construction_requires_location() -> None:
+    with pytest.raises(ValueError, match="cited location"):
+        CriticalReview(
+            candidate_id="v-1", verdict=REVIEW_REJECTED_NO_VULN,
+            cited_location="", reasoning="unsupported negative opinion",
+        )
+
+
+@pytest.mark.parametrize("claim_no_vuln", [False, True])
+def test_review_preserves_candidate_and_evidence_identity(claim_no_vuln: bool) -> None:
+    cand = _candidate()
+    snapshot = cand.model_dump(mode="json")
+    review = candidate_intake.critical_review(cand, claim_no_vuln=claim_no_vuln)
+    assert cand.model_dump(mode="json") == snapshot
+    assert review.evidence_refs == ("ev-1",)
+    assert review.candidate_id == cand.vulnerability_id

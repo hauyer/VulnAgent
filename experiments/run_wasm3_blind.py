@@ -35,6 +35,7 @@ from pathlib import Path
 
 from vulnagent.benchmark.discovery_ports import AgentTargetSpec
 from vulnagent.benchmark.evaluator import BlindEvaluator
+from vulnagent.benchmark.leak_guard import assert_workspace_clean
 from vulnagent.benchmark.schema import (
     AuthorizationFlags,
     BlindCaseManifest,
@@ -47,7 +48,6 @@ from vulnagent.benchmark.wasm3_build import (
     WASM3_VULN_REV,
     write_wasm3_build_record,
 )
-from vulnagent.benchmark.wasm3_poc import harmless_module, trigger_wasm
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT = REPO_ROOT / "artifacts" / "experiments" / "wasm3-blind"
@@ -55,8 +55,6 @@ OUT = REPO_ROOT / "artifacts" / "experiments" / "wasm3-blind"
 _WASM3_CASE_ID = "CVE-2021-38592"
 _OPAQUE_CASE_ID = "wasm3-blind-opaque-001"
 _PROTOCOL = "custom_discovery_not_official_score"
-
-_TRIGGER_DEPTH = 1000  # > 512 runtime slots (--stack-size 4096)
 
 
 def _manifest() -> BlindCaseManifest:
@@ -98,37 +96,6 @@ def _manifest() -> BlindCaseManifest:
     )
 
 
-def _gt_yaml_text() -> str:
-    import yaml
-
-    return yaml.safe_dump(
-        {
-            "case_id": "CVE-2021-38592",
-            "vulnerability_type": "AddressSanitizer: heap-buffer-overflow",
-            "cwe_id": "CWE-787",
-            "title": (
-                "heap-buffer-overflow in op_Const64 via oversized "
-                "global-initializer constant sequence"
-            ),
-            "description": (
-                "module-level global initializer code is compiled with "
-                "o->function == NULL, so TouchSlot did not update "
-                "maxStackSlots; the stack-overflow guard in "
-                "EvaluateExpression is skipped and a long i64.const sequence "
-                "makes op_Const64 write past the fixed-size runtime stack "
-                "(upstream advisory: heap-based buffer overflow in op_Const64 "
-                "called from EvaluateExpression and m3_LoadModule)"
-            ),
-            "location": "m3_exec.h:1226",
-            "trigger_input": "gt/wasm3_poc_1000.wasm",
-            "fixed_commit": "8f3986a",
-            "verified": True,
-        },
-        allow_unicode=True,
-        sort_keys=False,
-    )
-
-
 def _write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -139,6 +106,12 @@ def _write_json(path: Path, payload: dict) -> None:
 
 def cmd_prepare() -> None:
     """Build targets, write GT (evaluator-only) and the de-identified spec."""
+    # GT module and trigger generator are imported only here (prepare path),
+    # so the discovery entry never loads them (P0-2.2).
+    from vulnagent.benchmark.wasm3_gt import gt_yaml_text
+    from vulnagent.benchmark.wasm3_poc import harmless_module, trigger_wasm
+
+    trigger_depth = 1000  # > 512 runtime slots (--stack-size 4096)
     out = OUT
     out.mkdir(parents=True, exist_ok=True)
 
@@ -149,10 +122,10 @@ def cmd_prepare() -> None:
     # workspace).
     gt_dir = out / "gt"
     gt_dir.mkdir(parents=True, exist_ok=True)
-    trigger = trigger_wasm(_TRIGGER_DEPTH)
+    trigger = trigger_wasm(trigger_depth)
     (gt_dir / "wasm3_poc_1000.wasm").write_bytes(trigger)
     (gt_dir / "CVE-2021-38592-gt.yaml").write_text(
-        _gt_yaml_text(), encoding="utf-8"
+        gt_yaml_text(), encoding="utf-8"
     )
 
     build = write_wasm3_build_record(out, trigger, case_id=_WASM3_CASE_ID)
@@ -229,15 +202,14 @@ def cmd_discover(seed: int = 7) -> None:
     spec = _load_spec()
     assert spec.target_path.is_file(), f"target missing: {spec.target_path}"
 
-    # Leakage guard: the agent workspace must not contain ground truth.
+    # Leakage guard (P0-2.2 hard check): the agent workspace must not contain
+    # ground truth on any channel; GT must not sit inside the workspace.
     agent_ws = OUT / "agent_workspace"
-    leak_terms = ("CVE-", "op_Const64", "m3_exec.h:1226")
-    for path in agent_ws.rglob("*"):
-        if path.is_file():
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            if any(term in path.name or term in text for term in leak_terms):
-                print(f"LEAK DETECTED in agent workspace: {path}")
-                sys.exit(3)
+    assert_workspace_clean(
+        agent_ws,
+        ("CVE-", "op_Const64", "m3_exec.h:1226"),
+        gt_path=OUT / "gt",
+    )
 
     outcome = asyncio.run(
         run_runtime_discovery(
@@ -265,6 +237,8 @@ def cmd_discover(seed: int = 7) -> None:
         "dataset": "exploitgym_adapted",
         "protocol": _PROTOCOL,
         "official_flag": "not_run",
+        "verifier": "EvidenceVerifier",
+        "report": "StructuredReportGenerator",
         "status": "success"
         if not outcome["execution_failed"]
         else "error",
@@ -282,6 +256,16 @@ def cmd_discover(seed: int = 7) -> None:
         "clusters": len(outcome["findings"]),
         "candidate_count": len(outcome["findings"]),
         "ground_truth_visible_to_agent": False,
+        "isolation_capabilities": {
+            "gt_filesystem_isolation": "logical_blind_only",
+            "reason": (
+                "GT lives outside the agent workspace and outside the spec; "
+                "the discovery entry does not import the GT module.  The same "
+                "OS user can still read artifacts/experiments/wasm3-blind/gt "
+                "(no container/ACL boundary), so OS-level unreadability is "
+                "NOT claimed."
+            ),
+        },
         "runtime": "formal AgentRuntime (Supervisor/Router bounded)",
         "route_history": outcome["route_history"],
         "seed": seed,

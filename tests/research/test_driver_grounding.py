@@ -119,3 +119,33 @@ class TestHypothesizeWithMap:
         )
         rec = asyncio.run(driver.hypothesize())
         assert rec.hypothesis_id.startswith("h-fallback-")
+
+
+class TestDriverInputFeedback:
+    def test_first_input_is_planned(self) -> None:
+        from vulnagent.research.input_recipe import (
+            InputRecipe, capacity_boundaries,
+        )
+        driver = _driver(_JsonLLM("x", "x"), _map())
+        recipe = InputRecipe(recipe_id="r", length_partitions=(15, 16, 17))
+        decision = driver.plan_next_input(
+            recipe, None, lengths=capacity_boundaries(16)
+        )
+        assert decision.mode == "planned_sequence"
+
+    def test_next_input_feedback_driven(self) -> None:
+        from vulnagent.research.input_recipe import (
+            InputRecipe, Observation, capacity_boundaries,
+        )
+        driver = _driver(_JsonLLM("x", "x"), _map())
+        recipe = InputRecipe(recipe_id="r", length_partitions=(15, 16, 17))
+        prior = Observation(
+            input_hash="h1", callsite_reached=True, predicate=False,
+            coverage_delta=5,
+        )
+        decision = driver.plan_next_input(
+            recipe, prior, lengths=capacity_boundaries(16)
+        )
+        assert decision.mode == "feedback_driven"
+        assert decision.length == 16
+        assert decision.parent_hash == "h1"

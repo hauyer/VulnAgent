@@ -443,6 +443,15 @@ class Orchestrator:
                 TaskStatus.REPORTING,
         }[route]
 
+        if route is AgentRoute.FUZZ and context.task.target.metadata.get("analysis_mode") == "research":
+            # The research discovery adapter first prepares/analyzes the
+            # project. Preserve the existing lifecycle rather than inventing
+            # a second CLI-specific state machine or bypassing transitions.
+            if context.task.status is TaskStatus.PLANNING:
+                self._advance(context, TaskStatus.ANALYZING)
+            if context.task.target.metadata.get("execute") is not True:
+                status = TaskStatus.ANALYZING
+
         # 相同生命周期阶段无需重复持久化。
         if status != context.task.status:
             self._advance(

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
@@ -26,6 +27,9 @@ from .router import AgentRoute, AgentRouter, RouteDecision
 from .state import RuntimeState, initial_runtime_state
 from .supervisor import Supervisor
 from .tool_registry import ToolRegistry
+from .compaction import CompactionPolicy, compact_history
+from .output_guard import DISCOVERY_ROUTES, OutputGuard
+from vulnagent.prompts import delegation_spec
 
 EventPublisher = Callable[[DomainEvent], None]
 RouteObserver = Callable[[AgentRoute], None]
@@ -429,6 +433,7 @@ class AgentRuntime:
                 for message in result.messages:
                     ensure_public_trace_payload(message.payload)
                 self._validate_finding_authority(route, result, context)
+                result, truncations = self._guard_output(route, result)
             except Exception as exc:
                 error_message = AgentMessage(
                     message_id=new_message_id(),
@@ -502,7 +507,31 @@ class AgentRuntime:
             self._emit(EventType.AGENT_FINISHED, task.task_id, agent.name, {"route": route.value, "success": True})
             history = [*state["route_history"], route.value]
             completed = [*state["completed_agents"], agent.name]
+            metadata = dict(state["runtime_metadata"])
+            if truncations:
+                metadata["output_truncations"] = [
+                    {
+                        "location": item.location,
+                        "original_chars": item.original_chars,
+                        "truncated_to": item.truncated_to,
+                    }
+                    for item in truncations
+                ]
             messages = [*state["messages"], request, *result.messages]
+            # P1-1: compaction fallback.  Once the graph trace exceeds the
+            # budget, old messages collapse into one pointer-style summary
+            # and the context view is kept consistent with the trace.
+            if len(messages) > self.policy.context_compaction_threshold:
+                messages = compact_history(
+                    messages,
+                    task_id=task.task_id,
+                    policy=CompactionPolicy(
+                        threshold_messages=self.policy.context_compaction_threshold,
+                        keep_recent=self.policy.context_keep_recent_messages,
+                    ),
+                )
+                context.messages = messages
+                metadata["context_compacted"] = True
             return {
                 **state,
                 "current_agent": route.value,
@@ -511,9 +540,22 @@ class AgentRuntime:
                 "route_history": history,
                 "messages": messages,
                 "completed_agents": completed,
+                "runtime_metadata": metadata,
             }
 
         return execute
+
+    def _guard_output(self, route: AgentRoute, result) -> tuple[Any, list]:
+        """Apply the P0-2 structured-output guard to discovery products.
+
+        Discovery agents keep schema-structured results; only their visible
+        free text is bounded.  Truncations are returned for trace metadata.
+        """
+        if route.value not in DISCOVERY_ROUTES:
+            return result, []
+        guard = OutputGuard(max_text_chars=self.policy.max_visible_text_chars)
+        guarded = guard.guard(result)
+        return guarded, list(guard.truncations)
 
     @staticmethod
     def _validate_finding_authority(route: AgentRoute, result, context: AnalysisContext) -> None:
@@ -550,13 +592,22 @@ class AgentRuntime:
             AgentRoute.REPORT: AgentMessageType.REPORT_REQUEST,
         }[route]
         evidence_ids = sorted({evidence_id for finding in context.findings for evidence_id in finding.evidence_ids})
+        # P1-2 layer 3: attach the structured delegation contract (objective /
+        # output format / tools and sources / boundaries) to every request.
+        delegation = delegation_spec(route.value)
+        payload: dict[str, Any] = {
+            "route": route.value,
+            "finding_count": len(context.findings),
+        }
+        if delegation is not None:
+            payload.update(delegation.as_payload())
         return AgentMessage(
             message_id=new_message_id(),
             task_id=task_id,
             sender="supervisor",
             receiver=receiver,
             message_type=message_type,
-            payload={"route": route.value, "finding_count": len(context.findings)},
+            payload=payload,
             evidence_ids=evidence_ids,
         )
 

@@ -14,6 +14,7 @@ from vulnagent.contracts import (
     VulnerabilityCandidate,
     VulnerabilityLocation,
 )
+from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id, new_vulnerability_id
 
 
@@ -21,6 +22,7 @@ class FuzzAgent(BaseAgent):
     """Invoke the fuzz port and turn real crash evidence into candidates."""
 
     name = "fuzz"
+    instructions = role_instructions("fuzz")
 
     def __init__(self, engine: FuzzEngine) -> None:
         self.engine = engine
@@ -34,7 +36,9 @@ class FuzzAgent(BaseAgent):
                 target_id=task.target.target_id,
                 target_path=task.target.path,
                 authorized=authorized,
+                time_budget_seconds=int(task.target.metadata.get("time_budget_seconds", 1)),
                 metadata={
+                    **task.target.metadata,
                     "seed_dir": task.target.metadata.get("seed_dir"),
                     "risk_hints": risk_hints,
                     "guidance_source_finding_ids": source_finding_ids,
@@ -73,7 +77,29 @@ class FuzzAgent(BaseAgent):
             if item.evidence_type is EvidenceType.CRASH_LOG
         ]
         findings: list[VulnerabilityCandidate] = []
-        if result.executed and crash_ids:
+        descriptors = result.metadata.get("crash_candidates")
+        if result.executed and isinstance(descriptors, list):
+            # Provider-neutral descriptors keep each observed input and its
+            # replay identity separate. Final status remains verification's.
+            available = {item.evidence_id for item in evidence}
+            for descriptor in descriptors:
+                if not isinstance(descriptor, dict):
+                    continue
+                refs = [eid for eid in descriptor.get("evidence_ids", []) if eid in available]
+                if not refs:
+                    continue
+                findings.append(VulnerabilityCandidate(
+                    vulnerability_id=descriptor.get("vulnerability_id") or new_vulnerability_id(),
+                    task_id=task.task_id, target_id=task.target.target_id,
+                    title=descriptor.get("title") or "Observed execution fault",
+                    vulnerability_type="fuzz_crash", cwe_id=descriptor.get("cwe_id"),
+                    description="Observed execution anomaly; independent verification is required.",
+                    location=VulnerabilityLocation(**(descriptor.get("location") or {})),
+                    source_agent=self.name, source_type="dynamic", producer=type(self.engine).__name__,
+                    confidence=0.5, evidence_ids=refs,
+                    metadata={**descriptor.get("metadata", {}), "authorized": authorized, "mock": False},
+                ))
+        elif result.executed and crash_ids:
             findings.append(
                 VulnerabilityCandidate(
                     vulnerability_id=new_vulnerability_id(),
@@ -120,6 +146,8 @@ class FuzzAgent(BaseAgent):
         )
         return AgentResult(
             agent_name=self.name,
+            success=result.metadata.get("failed") is not True,
+            error=str(result.metadata.get("reason") or "") if result.metadata.get("failed") else None,
             messages=[message],
             findings=findings,
             evidence=evidence,

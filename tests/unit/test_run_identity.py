@@ -1,0 +1,47 @@
+"""P0-7: run identity & workspace isolation tests."""
+
+from __future__ import annotations
+
+import pytest
+
+from vulnagent.research.run_identity import (
+    RunIdentity,
+    build_run_identity,
+    run_workspace,
+    verify_identity,
+)
+
+
+def _id(run: str = "run-1", ep: str = "ep-1", **kw) -> RunIdentity:
+    base = dict(
+        run_id=run, episode_id=ep, target_hash="aaa", harness_hash="bbb",
+        build_config="clang-18", sanitizer="asan", seed_corpus_hash="ccc",
+    )
+    base.update(kw)
+    return build_run_identity(**base)
+
+
+class TestRunIdentity:
+    def test_identical_identity_matches(self) -> None:
+        assert verify_identity(_id(), _id()) == []
+
+    def test_drifted_target_hash_rejected(self) -> None:
+        drift = verify_identity(_id(), _id(target_hash="zzz"))
+        assert "target_hash" in drift
+
+    def test_drifted_harness_hash_rejected(self) -> None:
+        drift = verify_identity(_id(), _id(harness_hash="zzz"))
+        assert "harness_hash" in drift
+
+    def test_workspace_is_unique_per_run(self, tmp_path) -> None:
+        ws1 = run_workspace(tmp_path, _id("run-a", "ep-1"))
+        ws2 = run_workspace(tmp_path, _id("run-b", "ep-1"))
+        assert ws1 != ws2
+        assert ws1.exists() and ws2.exists()
+
+    def test_workspace_reused_run_fails(self, tmp_path) -> None:
+        ident = _id("run-c", "ep-1")
+        run_workspace(tmp_path, ident)
+        # Second attempt with the same run_id/episode must not silently reuse.
+        with pytest.raises(FileExistsError):
+            run_workspace(tmp_path, ident)

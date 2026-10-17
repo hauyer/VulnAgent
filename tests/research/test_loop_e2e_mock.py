@@ -86,7 +86,7 @@ class DeterministicResearchDriver:
                 predicted_fault="assertion crash",
                 experiment_plan=plan,
                 falsification_criteria=plan.falsification_criteria,
-                budget=Budget(wallclock_s=600, actions=50),
+                budget=Budget(wallclock_s=600, kernel_actions=50),
             )
             self.loop.board.add(hypothesis, round_no=self.loop.round)
             self.loop.journal_entry(

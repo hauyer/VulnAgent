@@ -1,6 +1,8 @@
 """Bounded, provider-neutral agent workflow runtime."""
 
 from .capability_names import CapabilityName
+from .compaction import CompactionPolicy, compact_history, pointer_message
+from .errors import ToolExecutionError
 from .evidence_gap import (
     ActionBinding,
     CandidateGap,
@@ -9,6 +11,9 @@ from .evidence_gap import (
     PlanDecision,
     PlannedAction,
 )
+from .fanout import FanoutBoundError, FanoutManager, FanoutPolicy
+from .feedback import CompactFeedback, FeedbackPolicy
+from .output_guard import DISCOVERY_ROUTES, OutputGuard, TruncationRecord
 from .policies import RuntimePolicy
 from .router import (
     AgentRoute,
@@ -37,16 +42,27 @@ __all__ = [
     "AgentSuite",
     "CapabilityName",
     "CandidateGap",
+    "CompactFeedback",
+    "CompactionPolicy",
+    "DISCOVERY_ROUTES",
     "EvidenceGapKind",
     "EvidenceGapPlanner",
+    "FanoutBoundError",
+    "FanoutManager",
+    "FanoutPolicy",
+    "FeedbackPolicy",
+    "OutputGuard",
     "PlanDecision",
     "PlannedAction",
+    "pointer_message",
     "RouteDecision",
     "RuntimePolicy",
     "RuntimeResult",
     "RuntimeState",
     "Supervisor",
     "ToolEnabledAgent",
+    "ToolExecutionError",
     "ToolRegistry",
     "ToolSpec",
+    "TruncationRecord",
 ]

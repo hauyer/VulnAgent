@@ -1,0 +1,45 @@
+# VulnAgent Docker Compose Deployment
+# ================================
+# 一键启动完整 VulnAgent 栈
+
+version: "3.8"
+
+services:
+  vulnagent-api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - VULNAGENT_ENV=production
+      - DATABASE_URL=sqlite:///data/vulnagent.db
+    volumes:
+      - vulnagent-data:/app/data
+    depends_on:
+      - fuzz-worker-1
+      - fuzz-worker-2
+
+  fuzz-worker-1:
+    build: .
+    command: python -m vulnagent.runtime.worker --worker-id 1
+    environment:
+      - VULNAGENT_ENV=production
+    volumes:
+      - fuzz-corpus-1:/app/corpus
+
+  fuzz-worker-2:
+    build: .
+    command: python -m vulnagent.runtime.worker --worker-id 2
+    environment:
+      - VULNAGENT_ENV=production
+    volumes:
+      - fuzz-corpus-2:/app/corpus
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+volumes:
+  vulnagent-data:
+  fuzz-corpus-1:
+  fuzz-corpus-2:

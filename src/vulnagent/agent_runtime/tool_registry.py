@@ -16,7 +16,8 @@ from inspect import iscoroutinefunction
 import re
 from typing import Any
 
-from .errors import ToolRegistrationError
+from .errors import ToolExecutionError, ToolRegistrationError
+from .feedback import CompactFeedback, FeedbackPolicy
 
 
 ToolCallable = Callable[..., Awaitable[Any]]
@@ -100,8 +101,34 @@ class ToolSpec:
 class ToolRegistry:
     """Resolve logical capabilities without exposing concrete providers."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        feedback_policy: FeedbackPolicy | None = None,
+    ) -> None:
         self._tools: dict[str, ToolSpec] = {}
+        self.feedback_policy = feedback_policy or FeedbackPolicy()
+
+    async def invoke(
+        self,
+        name: str,
+        *args: Any,
+        **kwargs: Any,
+    ) -> CompactFeedback:
+        """Run one logical capability with ACI-style compact feedback.
+
+        Long results are shortened to a head + artifact path; failures raise
+        ``ToolExecutionError`` carrying an actionable recovery hint instead
+        of raw exception text.
+        """
+        tool = self.get(name)
+        try:
+            raw = await tool.adapter(*args, **kwargs)
+        except Exception as exc:
+            raise ToolExecutionError(
+                name,
+                self.feedback_policy.recovery_hint(exc),
+            ) from exc
+        return self.feedback_policy.compact(raw, label=name)
 
     def register(
         self,

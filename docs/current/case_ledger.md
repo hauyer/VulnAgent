@@ -1,5 +1,7 @@
 # VulnAgent 统一案例台账（Unified Case Ledger）
 
+> 本台账逐例内容截至下文所列日期，尚未吸收 10 月 16 日全部新 E2E 和 longhaul 审查。当前达标判断、Harness 合法性及补证任务见[最新审查方案](course_readiness_and_top_score_plan_2026-10-16.md)。旧 counts_as_independent 字段或台账条目数不等于现行课程高危有效数。
+
 建立日期：2026-10-15。分支 `feature/0day-harness`。本台账依据高分指南 §8 建立，目的是把来源、人工贡献、输入身份、独立验证、修复状态和课程 judge 拆成不同维度逐例登记，取代旧账本（[docs/07_review/course_claim_ledger.md](../07_review/course_claim_ledger.md)）中口径冲突的计数。
 
 **维度说明（不可互相合并）：**

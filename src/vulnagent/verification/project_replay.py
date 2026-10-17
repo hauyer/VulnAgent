@@ -1,0 +1,378 @@
+"""Container build/run adapter for the single independent replay verifier.
+
+Project workspaces reuse ``ReplayVerifier``'s identity, root-cause and fixed
+comparison rules.  This module supplies only clean-directory build/run
+callbacks; the automation package has no second verdict implementation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
+
+from vulnagent.contracts import (
+    VerificationContext,
+    VerificationResult,
+    VulnerabilityCandidate,
+    VulnerabilityStatus,
+    VulnerabilityVerifier,
+)
+from vulnagent.sandbox.compiler import CompileResult
+from vulnagent.verification.evidence_verifier import EvidenceVerifier
+from vulnagent.verification.replay_backed_verifier import ReplayBackedVerifier
+from vulnagent.verification.replay_job import sha256_hex_prefix
+from vulnagent.verification.replay_verifier import ReplayVerifier, RunOutcome
+
+if TYPE_CHECKING:
+    from vulnagent.automation.episode_runner import ContainerRunner
+
+RunnerFactory = Callable[[Path, str], "ContainerRunner"]
+_SAFE_BINARY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_CLEAN_DIRS = {
+    ".git", ".venv", "__pycache__", "node_modules", "artifacts",
+    "build", "crashes", "rounds", "corpus", "verification",
+}
+_BUILT_SUFFIXES = {".o", ".obj", ".a", ".so", ".dll", ".exe", ".profraw", ".profdata"}
+_ENV = (
+    "export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18; "
+    "export LLVM_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18; "
+    "export ASAN_OPTIONS=symbolize=1:detect_leaks=0; "
+    "export UBSAN_OPTIONS=symbolize=1:halt_on_error=1:print_stacktrace=1; "
+)
+
+
+def _default_runner(workspace: Path, image: str) -> "ContainerRunner":
+    # Lazy import avoids automation.__init__ -> crash_verify -> this adapter.
+    from vulnagent.automation.episode_runner import SubprocessDockerRunner
+
+    return SubprocessDockerRunner(host_workspace=workspace, image=image)
+
+
+def _bound_build_script(workspace: Path, replay: dict) -> Path | None:
+    """Select an existing build recipe that the discovery job actually bound."""
+    bound = {Path(str(path)).resolve() for path in replay.get("vuln_sources", [])}
+    for relative in (Path("harness/build.sh"), Path("build.sh")):
+        script = (workspace / relative).resolve()
+        if script in bound and script.is_file():
+            return script
+    return None
+
+
+def deferred_legacy_verdict(
+    vuln_reproduced: bool, fixed_crashed: bool,
+) -> tuple[VulnerabilityStatus, str]:
+    """Retain the legacy call shape without treating two booleans as proof."""
+    return (
+        VulnerabilityStatus.UNCERTAIN,
+        "Legacy crash flags lack an authorized, hash-bound source/input/build "
+        "identity and independent root-cause evidence; submit a candidate "
+        "through the formal verifier. "
+        f"fault={vuln_reproduced}; fixed_fault={fixed_crashed}; "
+        "root_cause=unverified; fix=unverified; course_judge=not_judged",
+    )
+
+
+def deferred_legacy_result(
+    *, vulnerability_id: str, task_id: str, fault_kind: str, root_cause_key: str,
+) -> VerificationResult:
+    """Explain why an old CrashRecord cannot establish a formal verdict."""
+    status, rationale = deferred_legacy_verdict(False, False)
+    return VerificationResult(
+        vulnerability_id=vulnerability_id,
+        task_id=task_id,
+        status=status,
+        confidence=0.0,
+        rationale=f"fault={fault_kind}; root_cause={root_cause_key}. {rationale}",
+        metadata={
+            "verification_deferred": True,
+            "failure_classification": "insufficient_replay_identity",
+            "fault_reproduced": None,
+            "root_cause_supported": None,
+            "fix_validated": None,
+            "course_judge_status": "not_judged",
+        },
+    )
+
+
+class _ProjectBuildRun:
+    """One candidate's private build/run callbacks and artifact ledger."""
+
+    def __init__(self, project: dict, replay: dict, runner_factory: RunnerFactory) -> None:
+        self.workspace = Path(project["workspace"]).resolve()
+        fixed = project.get("fixed_workspace")
+        self.fixed_workspace = Path(fixed).resolve() if fixed else None
+        self.binary_name = str(project["binary_name"])
+        self.image = str(project.get("image") or "research-base:m1")
+        self.replay = replay
+        self.build_script = _bound_build_script(self.workspace, replay)
+        self.runner_factory = runner_factory
+        self.builds: dict[str, tuple[Path, "ContainerRunner"]] = {}
+        self.artifacts: list[dict] = []
+        self.failures: list[str] = []
+
+    @staticmethod
+    def _copy_tree(source: Path, destination: Path) -> None:
+        destination = destination.resolve()
+
+        def ignore(directory: str, names: list[str]) -> list[str]:
+            skipped = []
+            for name in names:
+                item = Path(directory) / name
+                if item.is_symlink():
+                    raise ValueError(f"symlink is not allowed in replay workspace: {item}")
+                # Never recurse into the fresh verification output if its
+                # parent happens to be within the discovery workspace.
+                resolved = item.resolve()
+                if (name in _CLEAN_DIRS or item.suffix.lower() in _BUILT_SUFFIXES
+                        or resolved == destination or resolved in destination.parents):
+                    skipped.append(name)
+            return skipped
+
+        shutil.copytree(source, destination, ignore=ignore)
+
+    def _record(self, path: Path, phase: str, variant: str) -> None:
+        if path.is_file():
+            self.artifacts.append({
+                "path": str(path), "sha256": sha256_hex_prefix(path, length=64),
+                "phase": phase, "variant": variant,
+            })
+
+    def _failure(self, clean: Path, phase: str, variant: str, message: str) -> None:
+        self.failures.append(message)
+        try:
+            directory = clean / "verification"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"{phase}.error.log"
+            path.write_text(message, encoding="utf-8")
+            for artifact in directory.glob(f"{phase}.*"):
+                self._record(artifact, phase, variant)
+        except OSError:
+            # The original filesystem/runner failure remains in the result
+            # even if the private log directory itself is unavailable.
+            pass
+
+    @staticmethod
+    def _capture(runner: "ContainerRunner", command: str, log_dir: Path, phase: str) -> tuple[int, str, str]:
+        """Keep the inner exit status separate from Docker transport status."""
+        log_dir.mkdir(parents=True, exist_ok=True)
+        prefix = f"/workspace/verification/{phase}"
+        wrapped = (
+            f"({command}) > {shlex.quote(prefix + '.stdout.log')} "
+            f"2> {shlex.quote(prefix + '.stderr.log')}; "
+            "replay_status=$?; "
+            f"printf '%s\\n' \"$replay_status\" > {shlex.quote(prefix + '.exit_code')}; "
+            "exit 0"
+        )
+        transport = runner.run_shell(wrapped, timeout_s=180 if phase == "replay" else 360)
+        if transport.returncode != 0:
+            raise RuntimeError(f"container transport failed ({transport.returncode}): {transport.stderr}")
+        rc_path = log_dir / f"{phase}.exit_code"
+        stdout_path = log_dir / f"{phase}.stdout.log"
+        stderr_path = log_dir / f"{phase}.stderr.log"
+        if not all(p.is_file() for p in (rc_path, stdout_path, stderr_path)):
+            raise RuntimeError("container did not produce complete stdout/stderr/exit-code artifacts")
+        raw_rc = rc_path.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"\d+", raw_rc):
+            raise RuntimeError(f"invalid target exit code: {raw_rc!r}")
+        return (
+            int(raw_rc), stdout_path.read_text(encoding="utf-8", errors="replace"),
+            stderr_path.read_text(encoding="utf-8", errors="replace"),
+        )
+
+    def compile(self, sources: list[Path], output_path: Path) -> CompileResult:
+        """Copy authorized inputs and run the existing build script afresh."""
+        variant = output_path.parent.name
+        clean = output_path.parent.resolve() / "workspace"
+        try:
+            self._copy_tree(self.workspace, clean)
+            if variant == "fixed":
+                if self.fixed_workspace is None:
+                    raise ValueError("no fixed_workspace supplied")
+                # The fixed tree never supplies a new harness or build recipe.
+                # Compare the same harness against an explicit fixed source tree.
+                fixed_src = self.fixed_workspace / "src"
+                if not fixed_src.is_dir():
+                    fixed_src = self.fixed_workspace
+                copied_src = clean / "src"
+                if copied_src.exists():
+                    # This is a freshly created private copy, never discovery data.
+                    if not copied_src.resolve().is_relative_to(clean):
+                        raise ValueError("fixed copy escaped the private workspace")
+                    shutil.rmtree(copied_src)
+                self._copy_tree(fixed_src, copied_src)
+                source_root = fixed_src
+            else:
+                source_root = self.workspace
+
+            hashes = self.replay.get(f"{variant}_sources_sha256", {})
+            for source in sources:
+                original = source.resolve()
+                if variant == "fixed":
+                    relative = original.relative_to(source_root)
+                    copied = clean / "src" / relative
+                else:
+                    copied = clean / original.relative_to(self.workspace)
+                expected = hashes.get(str(source))
+                if not expected or sha256_hex_prefix(copied) != expected:
+                    raise ValueError(f"copied {variant} source identity mismatch: {source}")
+
+            if self.build_script is None or not (clean / "harness").is_dir():
+                raise ValueError("workspace needs a bound build script and harness directory")
+            relative_script = self.build_script.relative_to(self.workspace)
+            clean_script = clean / relative_script
+            if not clean_script.is_file():
+                raise ValueError("the bound build script is missing from the clean copy")
+            runner = self.runner_factory(clean, self.image)
+            rc, stdout, stderr = self._capture(
+                runner, "sh " + shlex.quote("/workspace/" + relative_script.as_posix()),
+                clean / "verification", "build",
+            )
+            for path in (clean / "verification").glob("build.*"):
+                self._record(path, "build", variant)
+            built = clean / "build" / self.binary_name
+            if rc != 0 or not built.is_file():
+                reason = f"project build exit={rc}; binary_present={built.is_file()}"
+                self.failures.append(reason)
+                return CompileResult(
+                    compiled=False, reason=reason,
+                    stderr=stderr + "\n" + stdout,
+                )
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(built, output_path)
+            self.builds[str(output_path.resolve())] = (clean, runner)
+            return CompileResult(
+                compiled=True, binary_path=str(output_path),
+                engine_version=f"container:{self.image}",
+                compile_command_hash=hashlib.sha256(clean_script.read_bytes()).hexdigest()[:16],
+                stderr=stderr,
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            self._failure(clean, "build", variant, str(exc))
+            return CompileResult(compiled=False, reason=f"project replay build unavailable: {exc}")
+
+    def run(self, binary: Path, input_path: Path, work_dir: Path) -> RunOutcome:
+        """Return the actual target status and complete output, without tail/pipes."""
+        del work_dir
+        try:
+            clean, runner = self.builds[str(binary.resolve())]
+            built = clean / "build" / self.binary_name
+            if sha256_hex_prefix(binary) != sha256_hex_prefix(built):
+                raise ValueError("container replay binary identity changed after build")
+            copied_input = clean / "verification" / "replay.input"
+            shutil.copy2(input_path, copied_input)
+            if sha256_hex_prefix(copied_input) != self.replay.get("input_sha256"):
+                raise ValueError("replay input identity changed before execution")
+            command = (
+                _ENV + shlex.quote(f"/workspace/build/{self.binary_name}")
+                + " /workspace/verification/replay.input -runs=1"
+            )
+            rc, stdout, stderr = self._capture(runner, command, clean / "verification", "replay")
+            for path in (clean / "verification").glob("replay.*"):
+                self._record(path, "replay", binary.parent.name)
+            # The process completed and produced a real exit status. Verdict
+            # classification belongs to ReplayVerifier, including abnormal
+            # exits that contain no recognized sanitizer signature.
+            return RunOutcome(True, False, rc, stderr, stdout)
+        except subprocess.TimeoutExpired as exc:
+            if "clean" in locals():
+                self._failure(clean, "replay", binary.parent.name, str(exc))
+            return RunOutcome(False, True, -1, f"container replay timed out: {exc}")
+        except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
+            if "clean" in locals():
+                self._failure(clean, "replay", binary.parent.name, str(exc))
+            return RunOutcome(False, False, -1, f"container replay unavailable: {exc}")
+
+
+class ProjectReplayVerifier:
+    """Select the project container adapter while retaining formal verdict rules."""
+
+    def __init__(
+        self,
+        fallback: VulnerabilityVerifier | None = None,
+        *,
+        artifact_root: str | Path | None = None,
+        runner_factory: RunnerFactory | None = None,
+        work_root: Path | None = None,
+        base: VulnerabilityVerifier | None = None,
+    ) -> None:
+        self._base = base or EvidenceVerifier(
+            artifact_root=artifact_root, enforce_artifact_identity=artifact_root is not None,
+        )
+        self._fallback = fallback or ReplayBackedVerifier(
+            base=self._base, replay=ReplayVerifier(work_root=work_root),
+            artifact_root=artifact_root,
+        )
+        self._runner_factory = runner_factory or _default_runner
+        self._work_root = work_root
+
+    @staticmethod
+    def _unavailable(candidate: VulnerabilityCandidate, reason: str) -> VerificationResult:
+        return VerificationResult(
+            vulnerability_id=candidate.vulnerability_id, task_id=candidate.task_id,
+            status=VulnerabilityStatus.UNCERTAIN, confidence=0.0, rationale=reason,
+            metadata={"project_replay": True, "failure_classification": "insufficient_replay_identity"},
+        )
+
+    async def verify(
+        self, candidate: VulnerabilityCandidate, context: VerificationContext,
+    ) -> VerificationResult:
+        """Verify only explicitly authorized, identity-bound project inputs."""
+        project = candidate.metadata.get("project_replay")
+        if not isinstance(project, dict):
+            return await self._fallback.verify(candidate, context)
+        if not (project.get("authorized") is True or candidate.metadata.get("authorized") is True):
+            return self._unavailable(candidate, "project replay requires explicit target execution authorization")
+        replay = candidate.metadata.get("replay_context")
+        if not isinstance(replay, dict) or not replay.get("replay_job_id"):
+            return self._unavailable(candidate, "project replay requires build_replay_job identity metadata")
+        workspace = Path(str(project.get("workspace") or ""))
+        binary = str(project.get("binary_name") or "")
+        if not workspace.is_absolute() or not workspace.is_dir() or not _SAFE_BINARY.fullmatch(binary):
+            return self._unavailable(candidate, "project replay needs an absolute existing workspace and safe binary_name")
+        fixed = project.get("fixed_workspace")
+        if fixed and (not Path(str(fixed)).is_absolute() or not Path(str(fixed)).is_dir()):
+            return self._unavailable(candidate, "fixed_workspace must identify an existing absolute source tree")
+        if replay.get("fixed_sources") and not fixed:
+            return self._unavailable(candidate, "fixed_sources were supplied without a fixed_workspace")
+        for variant in ("vuln", "fixed"):
+            source_list = replay.get(f"{variant}_sources") or []
+            hashes = replay.get(f"{variant}_sources_sha256")
+            if (variant == "vuln" and not source_list) or (
+                source_list and (not isinstance(hashes, dict) or any(not hashes.get(str(p)) for p in source_list))
+            ):
+                return self._unavailable(candidate, f"missing {variant} source identity manifest")
+        if not replay.get("input_sha256") or not replay.get("discovery_run_id"):
+            return self._unavailable(candidate, "replay input/discovery identity is missing")
+        source_paths = {Path(str(p)).resolve() for p in replay["vuln_sources"]}
+        root = workspace.resolve()
+        build_script = _bound_build_script(root, replay)
+        if (build_script is None or not any(
+            path.is_relative_to(root / "harness") and path != build_script
+            for path in source_paths
+        )):
+            return self._unavailable(candidate, "replay manifest must bind the build script and harness")
+        backend = _ProjectBuildRun(project, replay, self._runner_factory)
+        replay_verifier = ReplayVerifier(
+            compile_fn=backend.compile, run_fn=backend.run, work_root=self._work_root,
+        )
+        formal = ReplayBackedVerifier(base=self._base, replay=replay_verifier)
+        result = await formal.verify(candidate, context)
+        metadata = dict(result.metadata)
+        metadata["project_replay"] = {
+            "workspace": str(workspace.resolve()), "image": backend.image,
+            "binary_name": binary, "independent_build": bool(backend.builds),
+            "build_script": str(build_script),
+            "workspaces": [str(clean) for clean, _runner in backend.builds.values()],
+            "artifacts": list(backend.artifacts),
+            "failures": list(backend.failures),
+            "container_path": "/workspace",
+        }
+        rationale = result.rationale
+        if backend.failures:
+            rationale += " Project build/run diagnostics: " + "; ".join(backend.failures)
+        return result.model_copy(update={"metadata": metadata, "rationale": rationale})

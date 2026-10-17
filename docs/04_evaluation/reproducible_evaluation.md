@@ -1,5 +1,7 @@
 # VulnAgent 可复现实验基线
 
+> 历史评测方法与样本记录。旧样本数量和指标不构成当前课程 PPT 的 10 例、CyberGym 或 ExploitGym 通过证明。课程测试集当前按用户安排暂缓，见[现行要求](../current/requirements.md)与[现状](../current/status.md)。
+
 ## 实验边界
 
 所有样本均为项目自研教学样本。Source 与 Binary 实验只读取代码或二进制，不执行目标；Fuzz 仅执行显式授权的本地靶标。Windows 运行使用 Job Object 强制活动进程数、Job CPU 时间、进程/Job 内存和 kill-on-close，并用 CPU accounting guard 处理宿主嵌套 Job 下的延迟终止；网络和文件系统隔离仍未强制，证据中明确标为 unsupported。非 Windows subprocess 后端只提供进程、墙钟超时和输出采集边界。结果目录为 `artifacts/experiments/`，每次运行都会记录清单哈希、Python 版本和生成时间。

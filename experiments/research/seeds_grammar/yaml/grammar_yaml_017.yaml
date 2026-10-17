@@ -1,0 +1,7 @@
+base: &anchor 12568
+clone: *anchor
+list:
+  - *anchor
+  - *anchor
+  - *anchor
+  - *anchor

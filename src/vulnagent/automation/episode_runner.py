@@ -26,7 +26,7 @@ import re
 import shlex
 import subprocess
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, Sequence
 
@@ -101,15 +101,32 @@ def build_cov_sets_cmd(cov_binary_name: str) -> str:
         "  cat /workspace/build/cov_sets.json; exit 0; "
         "fi; "
         "llvm-profdata-18 merge \"$PR\" -o /workspace/build/cov.profdata && "
-        "llvm-cov-18 export --format=json -instr-profile=/workspace/build/cov.profdata \"$BIN\" "
+        # LLVM 18's `llvm-cov export` already emits JSON by default; the
+        # `--format=json` flag only exists since LLVM 19 and made export
+        # fail with "Cannot find option named 'json'" on research-base:m1,
+        # which left cov_raw.json empty and coverage stuck "unavailable".
+        "llvm-cov-18 export -instr-profile=/workspace/build/cov.profdata \"$BIN\" "
         "> /workspace/build/cov_raw.json 2>/dev/null && "
         "python3 -c 'import json; d=json.load(open(\"/workspace/build/cov_raw.json\")); "
         "data=d.get(\"data\",[{}])[0]; "
         "fs=[f for f in data.get(\"functions\",[]) if f.get(\"name\")]; "
         "r=[f[\"name\"] for f in fs]; "
-        "o=[f[\"name\"] for f in fs if isinstance(f.get(\"count\",0),(int,float)) and f.get(\"count\",0)>0]; "
-        "sm=data.get(\"summary\",{}); "
-        "out={\"status\":\"ok\",\"reachable\":sorted(set(r)),\"observed\":sorted(set(o)),"
+        # W4: the historical \"reachable\" label was actually the INSTRUMENTED
+        # UNIVERSE (every function the coverage binary compiled in), NOT the
+        # statically entry-reachable set. We now emit both honestly:
+        #   instrumented = all instrumented functions;
+        #   observed     = functions with a measured count>0 THIS run;
+        #   observed_detail[name->filename] lets the caller split target vs
+        #   harness. `reachable` is kept as a BACK-COMPAT alias = instrumented.
+        "o=[f for f in fs if isinstance(f.get(\"count\",0),(int,float)) and f.get(\"count\",0)>0]; "
+        "on=[f[\"name\"] for f in o]; "
+        "detail=[{\"name\":f[\"name\"],\"filename\":(f.get(\"filenames\") or [\"\"])[0]} for f in o]; "
+        # LLVM 18 export puts granular metrics under data[0].totals (the
+        # legacy `summary` key never existed); reading `summary` here made
+        # every functions/regions/lines percent degrade to 0.0.
+        "sm=data.get(\"totals\",{}); "
+        "out={\"status\":\"ok\",\"reachable\":sorted(set(r)),\"instrumented\":sorted(set(r)),"
+        "\"observed\":sorted(set(on)),\"observed_detail\":detail,"
         "\"metrics\":{\"functions\":{\"percent\":sm.get(\"functions\",{}).get(\"percent\",0.0)},"
         "\"regions\":{\"percent\":sm.get(\"regions\",{}).get(\"percent\",0.0)},"
         "\"lines\":{\"percent\":sm.get(\"lines\",{}).get(\"percent\",0.0)}}}; "
@@ -145,6 +162,11 @@ class CovReport:
     cov binary / profraw existed, or ``"error"`` on malformed output. ft (the
     libFuzzer edge/feature count) lives separately on RoundResult and is never
     folded into these function/region/line numbers.
+
+    W4: ``reachable`` is retained for back-compat but IS the instrumented
+    universe, not the statically entry-reachable set. ``instrumented`` is the
+    same universe under its honest name; ``observed_detail`` maps observed
+    function -> source file so target-vs-harness can be split upstream.
     """
 
     status: str
@@ -153,6 +175,8 @@ class CovReport:
     functions_pct: float
     regions_pct: float
     lines_pct: float
+    instrumented: set[str] = field(default_factory=set)
+    observed_detail: dict[str, str] = field(default_factory=dict)
 
 
 def parse_cov_report(text: str) -> CovReport:
@@ -172,6 +196,18 @@ def parse_cov_report(text: str) -> CovReport:
         return CovReport("error", set(), set(), 0.0, 0.0, 0.0)
     reachable_names = {name for name in reachable if isinstance(name, str) and name}
     observed_names = {name for name in observed if isinstance(name, str) and name}
+    # W4: honest universe name. When the blob predates W4, reachable IS the
+    # universe, so fall back to it rather than fabricating an empty universe.
+    instrumented_raw = data.get("instrumented")
+    instrumented_names = (
+        {n for n in instrumented_raw if isinstance(n, str)}
+        if isinstance(instrumented_raw, list) else set(reachable_names)
+    )
+    detail_raw = data.get("observed_detail") or []
+    observed_detail: dict[str, str] = {}
+    for item in detail_raw:
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            observed_detail[item["name"]] = str(item.get("filename", ""))
     metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
 
     def _pct(key: str) -> float:
@@ -185,6 +221,8 @@ def parse_cov_report(text: str) -> CovReport:
         functions_pct=_pct("functions"),
         regions_pct=_pct("regions"),
         lines_pct=_pct("lines"),
+        instrumented=instrumented_names,
+        observed_detail=observed_detail,
     )
 
 _ENV_EXPORT = (
@@ -215,12 +253,19 @@ class RoundResult:
 
 @dataclass(frozen=True, slots=True)
 class CrashRecord:
-    """One crash artifact discovered during the episodes."""
+    """One crash artifact discovered during the episodes.
+
+    ``input_sha256`` binds the record to the exact crash-input bytes: the
+    independent replay must re-feed the identical bytes, and the discovery
+    record is otherwise "identity-free" (only a libFuzzer artifact filename).
+    Empty when the container could not produce the digest.
+    """
 
     input_name: str
     round_index: int
     fault_kind: str
     root_cause_key: str
+    input_sha256: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,7 +328,13 @@ def parse_round_log(text: str) -> RoundResult:
         m = re.search(rf"stat::{name}:\s*(\d+)", text)
         return int(m.group(1)) if m else None
 
-    crashed = bool(re.search(r"ERROR:\s*(AddressSanitizer|UndefinedBehaviorSanitizer)", text))
+    # Crash detection reuses the single truth source in verification.crash_signature:
+    # pure UBSan prints ``path:line:col: runtime error:`` + ``SUMMARY:
+    # UndefinedBehaviorSanitizer:`` and libFuzzer exits 1 with NO ``ERROR:`` prefix,
+    # so the old ``ERROR: (Address|UndefinedBehavior)Sanitizer`` regex missed it and
+    # _validate_round downgraded a real UBSan fault to ENV_FAILURE.  A marker-less
+    # nonzero exit still returns False here and stays an environment failure.
+    crashed = crash_signature.detect_sanitizer_fault(text) is not None
     ignore = "-ignore_crashes=1" in text
     # round_index / secs are stamped by the runner, not parsed from the log.
     return RoundResult(
@@ -406,6 +457,9 @@ class EpisodeRunner:
         observed: set[str] | None = None,
         cov_sets_provider: "object | None" = None,
         cov_binary_name: str | None = None,
+        already_built: bool = False,
+        dict_path: str | None = None,
+        max_len: int | None = None,
     ) -> None:
         self.runner = runner
         if not re.fullmatch(r"[A-Za-z0-9_.+-]+", binary_name):
@@ -422,10 +476,27 @@ class EpisodeRunner:
         #: observed from llvm-cov). When reachable/observed are not injected,
         #: episodes pull the REAL sets through this provider before analyze_gap.
         self.cov_sets_provider = cov_sets_provider
+        #: When True, the caller already ran build.sh and verified the binary
+        #: exists; run_episodes skips the internal run_build() so the caller's
+        #: own build loop (e.g. LLM harness repair) is not duplicated.
+        self.already_built = already_built
+        #: W3-A: container path of the generated libFuzzer dictionary; attached
+        #: as ``-dict=`` only when present (a missing dict never fails the run).
+        self.dict_path = dict_path
+        #: W3-A: per-format max input length for libFuzzer (``-max_len=``).
+        self.max_len = max_len
 
     def _round_cmd(self, index: int, secs: int, ignore: bool) -> str:
         extra = " -ignore_crashes=1" if ignore else ""
         binary = shlex.quote(f"/workspace/build/{self.binary_name}")
+        # W3-A: attach the generated dictionary (if the caller materialized one)
+        # and a format-aware max_len. Both are optional flags; absence is not an
+        # error. The dict path is a fixed container path under /workspace/harness.
+        flags = ""
+        if self.dict_path:
+            flags += f" -dict={shlex.quote(self.dict_path)}"
+        if self.max_len:
+            flags += f" -max_len={int(self.max_len)}"
         # End with the FUZZ COMMAND's own exit code: not-found (127) and any
         # unexpected nonzero status must propagate as a docker failure, NOT be
         # swallowed by a trailing `; echo`. Only the two expected fuzz exits
@@ -437,12 +508,70 @@ class EpisodeRunner:
             f"mkdir -p /workspace/rounds /workspace/crashes /workspace/corpus; "
             f"test -x {binary} || {{ echo episode_error=missing_binary >&2; exit 127; }}; "
             f"{binary} /workspace/corpus/ "
-            f"-max_total_time={secs} -print_final_stats=1 -jobs=1 -workers=1{extra} "
+            f"-max_total_time={secs} -print_final_stats=1 -jobs=1 -workers=1{extra}{flags} "
             f"-artifact_prefix=/workspace/crashes/ "
             f"> /workspace/rounds/round_{index}.log 2>&1; "
             f"rc=$?; echo round_{index}_exit=$rc; "
             f"if [ $rc -eq 1 ] || [ $rc -eq 77 ]; then exit 0; fi; exit $rc"
         )
+
+    @staticmethod
+    def _safe_poc_dir(root_cause_key: str) -> str:
+        """Turn a ClusterFuzz-style root-cause key into a filesystem-safe dir.
+
+        Keys look like ``heap-buffer-overflow | uavs3d_decode ; bitstream`` --
+        pipes, semicolons and spaces are not safe directory characters.
+        """
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", root_cause_key).strip("_.")
+        return safe[:64] or "unsorted"
+
+    def _stage_poc_artifacts(self, input_names: list[str], root_cause_key: str) -> dict[str, str]:
+        """Bind new crash inputs to their byte SHA-256 and copy them into pocs/.
+
+        Runs ``sha256sum`` inside the container and copies each crash input to
+        ``/workspace/pocs/<root_cause>/<sha256>.bin``. Because the workspace is
+        mounted, the poc bytes land on the host automatically -- no orchestrator
+        or human step required. Failures degrade to empty digests rather than
+        killing the episode loop.
+
+        Returns ``{input_name: sha256_hex}``.
+        """
+        sha_by_name: dict[str, str] = {}
+        if not input_names:
+            return sha_by_name
+        quoted = " ".join(shlex.quote(n) for n in input_names)
+        try:
+            res = self.runner.run_shell(
+                f"cd /workspace/crashes && sha256sum {quoted} 2>/dev/null; true",
+                timeout_s=60,
+            )
+            for line in res.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 2:
+                    sha_by_name[Path(parts[1]).name] = parts[0]
+        except Exception as exc:  # defensive: staging must never kill fuzzing
+            logger.warning("sha256sum of crash inputs failed: %s", exc)
+        poc_dir = self._safe_poc_dir(root_cause_key)
+        copies = []
+        for name in input_names:
+            digest = sha_by_name.get(name, "")
+            target = f"/workspace/pocs/{poc_dir}/{digest or name}.bin"
+            copies.append(
+                f"mkdir -p /workspace/pocs/{shlex.quote(poc_dir)} && "
+                f"cp {shlex.quote('/workspace/crashes/' + name)} {shlex.quote(target)}"
+            )
+        if copies:
+            try:
+                self.runner.run_shell("; ".join(copies), timeout_s=60)
+            except Exception as exc:  # defensive
+                logger.warning("pocs copy failed: %s", exc)
+            for name in input_names:
+                digest = sha_by_name.get(name, "")
+                logger.info(
+                    "crash input %s staged to pocs/%s/%s.bin",
+                    name, poc_dir, digest or name,
+                )
+        return sha_by_name
 
     def run_build(self) -> None:
         """Build the fuzz binary inside the container before any episode.
@@ -481,7 +610,8 @@ class EpisodeRunner:
             raise ValueError("episode budgets must be positive integer seconds")
         if total_budget_s is not None and total_budget_s <= 0:
             raise ValueError("total_budget_s must be positive when given")
-        self.run_build()
+        if not self.already_built:
+            self.run_build()
         rounds: list[RoundResult] = []
         observations: list[RoundObservation] = []
         plateau = None
@@ -512,12 +642,17 @@ class EpisodeRunner:
             # A single new input plus one sanitizer failure in this round can
             # be linked to this log. Several inputs or failure traces have no
             # per-input log: retain them without inventing a common root cause.
-            traces = len(re.findall(r"ERROR:\s*(?:AddressSanitizer|UndefinedBehaviorSanitizer)", log_text))
+            traces = crash_signature.count_sanitizer_traces(log_text)
             attributed = len(new_crashes) == 1 and traces == 1 and parsed.crashed
             key = crash_signature.crash_root_cause_key(log_text) if attributed else "unattributed"
             fault = key.split("|", 1)[0].strip() if attributed else "unknown"
+            # Bind each new crash input to its byte SHA-256 and auto-stage a
+            # copy into pocs/; the discovery record otherwise carries only a
+            # libFuzzer artifact name, which the independent replay cannot use.
+            sha_by_name = self._stage_poc_artifacts(sorted(new_crashes), key)
             crashes.extend(
-                CrashRecord(input_name=name, round_index=idx, fault_kind=fault, root_cause_key=key)
+                CrashRecord(input_name=name, round_index=idx, fault_kind=fault,
+                            root_cause_key=key, input_sha256=sha_by_name.get(name, ""))
                 for name in sorted(new_crashes)
             )
             # Missing measurements never become synthetic zero coverage.

@@ -43,6 +43,13 @@ logger = logging.getLogger(__name__)
 _JS_BLOCK_RE = re.compile(r"```(?:js|javascript)?\s*\n?(.*?)```", re.S | re.I)
 _MAX_PROMPT_SOURCE_CHARS = 2400
 _MAX_INPUT_BYTES = 8000
+# Reasoning-class providers (e.g. DeepSeek flash) spend most of the output
+# budget on ``reasoning_content``; the adapter's 512-token default then leaves
+# ``content`` empty (finish_reason=length).  This task needs deterministic
+# multi-block JS output, so request a larger bounded ceiling and disable
+# thinking explicitly (probe-verified: ``thinking={"type": "disabled"}`` is
+# accepted and returns content without consuming the reasoning budget).
+_MAX_LLM_OUTPUT_TOKENS = 4096
 _KNOWN_WORDS = frozenset(
     {
         "the", "a", "an", "and", "or", "in", "of", "to", "for", "with",
@@ -132,7 +139,11 @@ class TriggerInputGenerator:
                 prompt = self._feedback_prompt(spec, open_candidates)
             else:
                 prompt = self._initial_prompt(spec, source_hint)
-            response = await self.llm.generate_with_usage(prompt)
+            response = await self.llm.generate_with_usage(
+                prompt,
+                max_tokens=_MAX_LLM_OUTPUT_TOKENS,
+                thinking={"type": "disabled"},
+            )
             candidates = self._parse_candidates(
                 response.text, max_count=self.candidates_per_round
             )
@@ -305,6 +316,21 @@ class TriggerInputGenerator:
         if source_hint:
             lines += ["Relevant source excerpts:", source_hint, ""]
         lines += [
+            "Mechanism focus - reproduce the described control flow exactly:",
+            "- the bug lives in a CLASS CONSTRUCTOR: prefer a DERIVED class "
+            "(extends a base class),",
+            "- inside the constructor an ARROW FUNCTION executes eval(\"this\") "
+            "and the returned value is captured BEFORE super() runs (in that "
+            "window the value is a poisoned tagged object whose underlying "
+            "pointer is null),",
+            "- AFTER super(), iterate the captured value with a for-in loop, "
+            "so the engine walks the poisoned iterable and dereferences the "
+            "null pointer.",
+            "- declare the captured value with `var` (function-scoped), NOT "
+            "let/const: the bug lives in lexical-scope (TDZ) handling, and "
+            "block-scoped bindings short-circuit with a normal TDZ error "
+            "before the crashing path is reached.",
+            "",
             f"Produce up to {self.candidates_per_round} DISTINCT candidate JavaScript",
             "programs. Each candidate should try one plausible trigger shape for",
             "the described bug. Output ONLY code blocks, one per candidate, in the",

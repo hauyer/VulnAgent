@@ -25,8 +25,9 @@ async def test_authorized_local_crash_reaches_verification(tmp_path: Path) -> No
     services = build_v03_source_application(
         settings=Settings(vulnagent_profile="v03-source")
     )
-    # P0-3: the observed fuzz crash needs an independent second execution to be
-    # CONFIRMED; supply the clean rebuild + same-input replay harness.
+    # An arbitrary SystemExit(7) is an observed abnormal exit, not evidence of
+    # a security defect. Even a confirming replay stub must not rescue a
+    # candidate rejected by the base proof gate.
     install_gated_replay_confirmer(services)
     task = services.task_manager.create_task(
         Target(
@@ -55,7 +56,7 @@ async def test_authorized_local_crash_reaches_verification(tmp_path: Path) -> No
     assert set(crash_finding.evidence_ids).intersection(
         item.evidence_id for item in crash_evidence
     )
-    assert crash_finding.status.value == "confirmed"
+    assert crash_finding.status.value == "uncertain"
     assert any(item.vulnerability_id == crash_finding.vulnerability_id for item in context.verifications)
 
 

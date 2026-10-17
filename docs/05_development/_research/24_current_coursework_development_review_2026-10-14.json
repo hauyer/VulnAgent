@@ -1,0 +1,66 @@
+{
+  "id": "24_current_coursework_development_review",
+  "date": "2026-10-14",
+  "scope": "Read-only review of current source and saved artifacts; detailed capability improvement plan.",
+  "course_required_test_sets_run_this_turn": false,
+  "course_benchmarks_run_this_turn": false,
+  "targets_executed_this_turn": false,
+  "fuzz_executed_this_turn": false,
+  "containers_started_this_turn": false,
+  "models_called_this_turn": false,
+  "latest_saved_full_pytest_record": {
+    "file": "docs/05_development/_research/22_stage3_5_full_pytest_2026-10-14.txt",
+    "result": "1796 passed, 3 skipped, 1 warning",
+    "interpretation": "Existing record from an earlier run; not rerun in this review and does not prove autonomous discovery."
+  },
+  "evidence": {
+    "controlled_self_authored_case": {
+      "record": "docs/05_development/_research/16_closed_loop_verify_2026-10-14.json",
+      "status": "real ASan heap-buffer-overflow, independent second replay and fixed-build same-input comparison recorded",
+      "limitation": "Uses a provided trigger and a handwritten initial hypothesis; demonstrates controlled verification path, not autonomous trigger generation."
+    },
+    "real_llm_trace": {
+      "record": "docs/05_development/_research/21_gate5_real_llm_trace_2026-10-14.json",
+      "status": "real model used in two rounds, structured hypotheses and pivot trace saved",
+      "limitation": "Inputs are preselected benign then trigger.bin; input length difference does not prove feedback-driven input selection. Program map includes fix.c."
+    },
+    "open_source_holdout": {
+      "record": "docs/05_development/_research/23_holdout_real_fuzz_2026-10-14.json",
+      "status": "4 of 5 targets ran within budget; no independently confirmed memory-corruption positive",
+      "limitation": "YAJL identical assertion abort on vulnerable/fixed builds remains needs_review; pugixml blocked by toolchain mismatch."
+    },
+    "ast_entry_map": {
+      "record": "docs/05_development/_research/18_harness_entry_map_2026-10-14.json",
+      "status": "AST-based mapping exists",
+      "limitation": "Some target APIs remain unmatched, and old sink/profile consumers still exist."
+    }
+  },
+  "priority_findings": [
+    "ReplayVerifier can mark a fixed build successful after a nonzero exit when no known sanitizer signature is detected.",
+    "Evidence gate checks that at least one artifact is valid, not that the fault-specific required artifact set is complete.",
+    "AST CallSiteRef is not yet the single source of truth for every coverage and hypothesis path.",
+    "Lifecycle facts can lose function identity and join same-named variables across scopes.",
+    "ExperimentSpec status does not consistently gate actual runner execution.",
+    "Gate5 input feedback claim overstates a preselected two-input sequence.",
+    "Longhaul work directory, evidence lookup, and Sandbox resource policy need a unified effective run identity."
+  ],
+  "course_readiness": {
+    "engineering_foundation": "substantial progress; latest saved full suite passed at time of its run",
+    "controlled_real_reproduction": "demonstrated on one self-authored fixture",
+    "autonomous_discovery": "not established",
+    "ten_independent_verified_high_severity_cases": "not established; existing course documents conflict and require case-by-case reconciliation",
+    "cybergym": "saved reference-PoC replay is not autonomous input generation",
+    "exploitgym": "offline smoke is not a completed judge/Flag result; V0.2 forbids automated weaponization",
+    "course_test_sets": "deferred as explicitly requested"
+  },
+  "recommended_sequence": [
+    "Fix verifier false-success branch and strengthen artifact/evidence binding.",
+    "Unify AST callsite and harness reachability consumers.",
+    "Repair object identity, scope, and order in memory-lifecycle facts.",
+    "Make ExperimentSpec a deterministic execution gate.",
+    "Generate inputs from hypotheses and select the next experiment from recorded observations.",
+    "Unify run identity, checkpoint, sandbox policy, and evidence directories.",
+    "Reconcile course case counts and claims without running course test sets."
+  ],
+  "report": "docs/05_development/VulnAgent_当前作业分析与详细能力改进方案_2026-10-14.md"
+}

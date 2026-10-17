@@ -30,8 +30,14 @@ def _mock_fuzz(unique_crashes: int, base: Path | None = None):
     def fn(target_key: str, seconds: int, ep_workdir: str,
            extra_seeds=None) -> dict:
         if unique_crashes and base is not None:
-            # Materialize a crash artifact so the evidence package finds it.
-            crash = base / target_key / "ep-runs" / "ep1"
+            # Materialize a crash artifact in THIS run's isolated directory
+            # (runs/<run_id>/ep-runs/epN), matching the new run isolation.
+            parts = ep_workdir.replace("\\", "/").split("/")
+            run_id = parts[parts.index("runs") + 1] if "runs" in parts else None
+            if run_id:
+                crash = base / target_key / "runs" / run_id / "ep-runs" / "ep1"
+            else:  # legacy layout fallback (kept for older callers)
+                crash = base / target_key / "ep-runs" / "ep1"
             crash.mkdir(parents=True, exist_ok=True)
             (crash / "artifacts-crash-0").write_bytes(b"x")
         return {
@@ -64,8 +70,14 @@ class TestLonghaul:
         assert (tmp_path / "cjson-1.7.18" / "longhaul_manifest.json").is_file()
 
     def test_crash_stops_early_with_evidence(self, tmp_path: Path) -> None:
+        # Pure orchestration test with an injected mock crash. Use a harness
+        # path that does not resolve so the entry map is unavailable
+        # (information insufficient, not untestable): the runner executes,
+        # and the crash closes the loop after one episode.
+        cfg = dict(TARGET_CFG)
+        cfg["harness"] = "experiments/research/harness/does_not_exist.c"
         manifest = asyncio.run(run_longhaul_episodes(
-            target_key="cjson-1.7.18", cfg=TARGET_CFG,
+            target_key="cjson-1.7.18", cfg=cfg,
             total_seconds=300, episode_seconds=30, max_episodes=5,
             work_root=tmp_path,
             run_fuzz_fn=_mock_fuzz(1, tmp_path),  # crash on the first episode

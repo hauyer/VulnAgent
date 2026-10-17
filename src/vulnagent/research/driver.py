@@ -428,6 +428,11 @@ class ResearchDriver:
             )
         budget_chars = max_tokens * 4
         chunks: list[str] = [pm.summary_text(max_tokens=400)]
+        # Stage 3: bounded propagation leads (parameter origins, assignment
+        # flows, length relations, lifecycle adjacency). Explicitly leads,
+        # not taint paths.
+        if pm.propagation_facts:
+            chunks.append(pm.propagation_summary(max_items=8))
         used = sum(len(c) for c in chunks)
         seen: set[str] = set()
 
@@ -608,7 +613,7 @@ class ResearchDriver:
             predicted_fault="sanitizer crash",
             experiment_plan=plan,
             falsification_criteria=plan.falsification_criteria,
-            budget=Budget(wallclock_s=600, actions=50),
+            budget=Budget(wallclock_s=600, kernel_actions=50),
         )
 
     async def hypothesize(self) -> HypothesisRecord:
@@ -671,12 +676,122 @@ class ResearchDriver:
                 predicted_fault="sanitizer crash",
                 experiment_plan=plan,
                 falsification_criteria=parsed.falsification_criteria,
-                budget=Budget(wallclock_s=600, actions=50),
+                budget=Budget(wallclock_s=600, kernel_actions=50),
                 critic_notes=critic_notes,
             )
         except Exception as exc:  # noqa: BLE001 - any LLM path failure -> fallback
             self._last_llm_error = f"{type(exc).__name__}: {exc}"[:300]
             return self.fallback_hypothesis()
+
+    def plan_next_input(self, recipe, prior_observation, *, lengths):
+        """WP4: select the next input from the prior observation.
+
+        This is the driver's input-selection capability (not a standalone
+        script): the next input either advances an edge because of a recorded
+        observation (feedback-driven) or is the first value of a planned
+        partition. The returned decision carries the explicit causal
+        justification and the parent input hash.
+        """
+        from vulnagent.research.input_recipe import select_next_input
+
+        return select_next_input(recipe, prior_observation, lengths=lengths)
+
+    def next_feedback_input(self, recipe, prior_observation, *, lengths):
+        """P1-A closed loop: Observation -> Decision -> materialized input.
+
+        Returns ``(data_bytes, provenance, decision)``. The provenance records
+        the recipe id, the concrete length, the content hash, the parent input
+        hash, and the mode/justification -- so a later episode can prove that
+        round N+1's input was caused by round N's observation rather than a
+        preselected sequence.
+        """
+        from vulnagent.research.input_recipe import (
+            InputProvenance,
+            InputSource,
+            hash_bytes,
+            materialize,
+            select_next_input,
+        )
+
+        decision = select_next_input(recipe, prior_observation, lengths=lengths)
+        data = materialize(recipe, length=decision.length)
+        source = (
+            InputSource.PREV_MUTATION
+            if decision.mode == "feedback_driven"
+            else InputSource.RECIPE
+        )
+        provenance = InputProvenance(
+            source=source,
+            content_hash=hash_bytes(data),
+            parent_hash=decision.parent_hash,
+            generation_params={
+                "length": decision.length,
+                "mode": decision.mode,
+                "justification": decision.justification,
+            },
+            recipe_id=recipe.recipe_id,
+        )
+        return data, provenance, decision
+
+    def analyze_crash(
+        self, *, stack_frames, target_symbols, fault_signature,
+        neighbors=(), access="unknown", controllable_offset=False,
+        environment_failure=False,
+    ):
+        """Frontier-parity: classify -> root-cause -> exploitability.
+
+        Deterministic pipeline inside the main loop. The crash is first
+        classified (target/harness/env/unknown), then a root cause is
+        attributed from neighboring probes, then exploitability is assessed
+        (no weaponization; never writes CONFIRMED).
+        """
+        from vulnagent.research.crash_analysis import (
+            assess_exploitability,
+            attribute_root_cause,
+            classify_crash,
+        )
+        classification = classify_crash(
+            stack_frames=tuple(stack_frames),
+            target_symbols=tuple(target_symbols),
+            environment_failure=environment_failure,
+            fault_signature=fault_signature,
+        )
+        root_cause = None
+        exploitability = None
+        if classification.kind.value == "target_vuln":
+            root_cause = attribute_root_cause(
+                crash_signature=fault_signature,
+                neighbors=tuple(neighbors),
+                access=access,
+            )
+            exploitability = assess_exploitability(
+                signature=fault_signature, access=access,
+                target_frame=classification.target_frame,
+                controllable_offset=controllable_offset,
+                stable=root_cause.stable,
+            )
+        return classification, root_cause, exploitability
+
+    def enumerate_surface(self, *, entries, reach_map, reachable_map=None):
+        """Frontier-parity: enumerate and rank the attack surface."""
+        from vulnagent.research.attack_surface import enumerate_attack_surface
+
+        return enumerate_attack_surface(
+            entries=tuple(entries), reach_map=reach_map,
+            reachable_map=reachable_map,
+        )
+
+    def run_zero_day(self, **kwargs):
+        """0day upgrade: run the orchestrated zero-day study.
+
+        Delegates to :func:`zero_day.run_zero_day_study`, which composes
+        attack-surface enumeration, syntax inference, patch-diff leads,
+        deep-path inputs, crash classification/root-cause/exploitability and
+        evidence-chain collection — all inside the main loop.
+        """
+        from vulnagent.research.zero_day import run_zero_day_study
+
+        return run_zero_day_study(**kwargs)
 
     async def step(self) -> None:
         """One guarded action with LLM payloads where roles require them."""
@@ -756,8 +871,11 @@ class ResearchDriver:
                 self.loop.journal_entry(
                     active_hypothesis=active_id,
                     last_finding=(
-                        "not_observed: no crash in this run; entry coverage / "
-                        "harness health unchecked — pivoting without claiming "
+                        "not_observed: no crash in this run; next pivot must "
+                        "re-check entry reachability, syntax validity and branch "
+                        "predicates before adjusting input or harness "
+                        "(§6.3 branch 1); boundary/lifecycle conditions stay "
+                        "under limited uncertainty, without claiming "
                         "falsification"
                     ),
                     next_action="pivot",

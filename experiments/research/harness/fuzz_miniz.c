@@ -63,7 +63,8 @@ static int run_inflate(const uint8_t* data, size_t size) {
   if (!out) {
     return 0;
   }
-  size_t out_len = OUT_CAP;
+  mz_ulong out_len = OUT_CAP;  /* mz_ulong is 32-bit on Windows: use the
+                                  library's own type for the length arg */
   mz_uncompress(out, &out_len, data, size);
   free(out);
   return 0;

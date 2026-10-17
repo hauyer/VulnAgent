@@ -1,5 +1,11 @@
 """LLM provider abstractions."""
 from vulnagent.llm.base import BaseLLM, LLMPricing, LLMResponse, LLMUsage
+from vulnagent.llm.effort import (
+    ReasoningEffort,
+    SUPPORTED_VALUES,
+    default_effort_for_route,
+    resolve_effort,
+)
 from vulnagent.llm.mock import MockLLM
 from vulnagent.llm.openai_compatible import (
     DeepSeekAdapter,
@@ -22,6 +28,10 @@ __all__ = [
     "LLMPricing",
     "LLMResponse",
     "LLMUsage",
+    "ReasoningEffort",
+    "SUPPORTED_VALUES",
+    "default_effort_for_route",
+    "resolve_effort",
     "DeepSeekAdapter",
     "GLMAdapter",
     "KimiAdapter",

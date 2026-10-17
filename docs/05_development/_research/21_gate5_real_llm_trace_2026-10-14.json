@@ -1,0 +1,187 @@
+{
+  "gate": "§8 门槛5",
+  "ok": true,
+  "evidence": {
+    "rounds": 2,
+    "input_changed_from_feedback": true,
+    "first_round_no_fault_then_pivoted": true,
+    "final_round_crash_observed": true,
+    "llm_used": "real",
+    "llm_errors": [],
+    "tokens_spent": 21254,
+    "journal_entries": 15
+  },
+  "rounds": [
+    {
+      "episode": 1,
+      "input_file": "D:\\课程设计小学期\\VulnAgent\\artifacts\\gate5\\inputs\\ep1_benign.bin",
+      "input_label": "short benign input (4 bytes)",
+      "input_bytes": 5,
+      "input_hash": "f9b0078b5df596d2",
+      "crash_observed": false,
+      "crash_kind": "none",
+      "run_log": "D:\\课程设计小学期\\VulnAgent\\artifacts\\gate5\\runs\\ep1\\run.log",
+      "hypothesis": {
+        "id": "h-lead-1",
+        "cwe": "CWE-122",
+        "title": "strcpy 将超长 src 写入固定 16 字节 dst 的堆越界写",
+        "source": "benchmarks/course_cases/c119_strcpy/vuln.c:8",
+        "sink": "benchmarks/course_cases/c119_strcpy/vuln.c:12",
+        "presumed_path": [
+          "benchmarks/course_cases/c119_strcpy/vuln.c:8",
+          "benchmarks/course_cases/c119_strcpy/vuln.c:10",
+          "benchmarks/course_cases/c119_strcpy/vuln.c:11",
+          "benchmarks/course_cases/c119_strcpy/vuln.c:12"
+        ],
+        "rationale": "vuln.c:7 将 dst 固定分配为 16 字节，vuln.c:8 按 size+1 分配 src，vuln.c:10 把 size 字节 data 拷入 src，vuln.c:11 置 NUL 终止，因此 src 的字符串长度等于 size。vuln.c:12 的 strcpy(dst, src) 不限制拷贝长度，当 size>15 时写入 dst 的字节数超过 16，形成堆缓冲区越界写。fix.c 在 fix.c:12 用 n=min(size,15) 截断拷贝，说明该路径是差异点；但 fix.c 仍保留 size+1 分配与 memcpy(src,data,size)，整数回绕分支未被修复，需单独核实。",
+        "falsification_criteria": [
+          "以 size=16 且 data 为 16 个非零字节调用 LLVMFuzzerTestOneInput，在 address sanitizer 下运行 vuln.c；若未在 benchmarks/course_cases/c119_strcpy/vuln.c:12 报告堆缓冲区越界写，则证伪本路径。",
+          "以 size=15 且 data 为 15 个非零字节运行 vuln.c；若在 benchmarks/course_cases/c119_strcpy/vuln.c:12 报告越界写，则说明越界条件与 size>15 的推断不符，需修正路径。",
+          "以 size=SIZE_MAX 运行 vuln.c；若 benchmarks/course_cases/c119_strcpy/vuln.c:8 的 malloc 实参不为 0，或 benchmarks/course_cases/c119_strcpy/vuln.c:10 与 benchmarks/course_cases/c119_strcpy/vuln.c:11 未报告越界，则整数回绕分支被证伪。",
+          "以同一 size=SIZE_MAX 运行 fix.c；若 benchmarks/course_cases/c119_strcpy/fix.c:10 或 benchmarks/course_cases/c119_strcpy/fix.c:11 报告越界，则修复版未覆盖 src 构造越界，需另立条目。"
+        ],
+        "critic_notes": [
+          "可执行可证伪：ASan 下 size=16/15/SIZE_MAX 的预期报告行与证伪条件明确，可按行判定。",
+          "source/sink 接地声明为 yes 且行号具体，未见明显编造；但仅属候选，不确认漏洞。",
+          "可采纳性核查通过，建议入板后以代码内容和构建实测复核。",
+          "grounded: source=yes sink=yes"
+        ],
+        "fallback": false
+      },
+      "journal": [
+        {
+          "seq": 2,
+          "state": "hypothesize",
+          "last_finding": "hypothesis admitted: h-lead-1",
+          "next_action": "plan",
+          "why": "research driver (LLM or fallback)"
+        },
+        {
+          "seq": 3,
+          "state": "plan",
+          "last_finding": "",
+          "next_action": "advance from plan",
+          "why": "research driver"
+        },
+        {
+          "seq": 4,
+          "state": "build",
+          "last_finding": "",
+          "next_action": "advance from build",
+          "why": "research driver"
+        },
+        {
+          "seq": 5,
+          "state": "run",
+          "last_finding": "gate5 ep1: input=short benign input (4 bytes) -> crashes=0 kind=none; not_observed, pivot checks boundary conditions",
+          "next_action": "observe",
+          "why": "gate5 runner"
+        },
+        {
+          "seq": 6,
+          "state": "observe",
+          "last_finding": "",
+          "next_action": "advance from observe",
+          "why": "research driver"
+        },
+        {
+          "seq": 7,
+          "state": "triage",
+          "last_finding": "not_observed: no crash in this run; next pivot must re-check entry reachability, syntax validity and branch predicates before adjusting input or harness (§6.3 branch 1); boundary/lifecycle conditions stay under limited uncertainty, no falsification claimed",
+          "next_action": "pivot",
+          "why": "research driver"
+        }
+      ],
+      "status": "closed_unresolved"
+    },
+    {
+      "episode": 2,
+      "input_file": "D:\\课程设计小学期\\VulnAgent\\benchmarks\\course_cases\\c119_strcpy\\trigger.bin",
+      "input_label": "longer boundary input (trigger.bin, >16 bytes)",
+      "input_bytes": 40,
+      "input_hash": "64059f53b7b27882",
+      "crash_observed": true,
+      "crash_kind": "heap-buffer-overflow",
+      "run_log": "D:\\课程设计小学期\\VulnAgent\\artifacts\\gate5\\runs\\ep2\\run.log",
+      "hypothesis": {
+        "id": "h-lead-2",
+        "cwe": "CWE-787",
+        "title": "无界 strcpy 导致固定 16 字节堆目标写越界",
+        "source": "benchmarks/course_cases/c119_strcpy/vuln.c:8",
+        "sink": "benchmarks/course_cases/c119_strcpy/vuln.c:12",
+        "presumed_path": [
+          "benchmarks/course_cases/c119_strcpy/vuln.c:8",
+          "benchmarks/course_cases/c119_strcpy/vuln.c:10",
+          "benchmarks/course_cases/c119_strcpy/vuln.c:12"
+        ],
+        "rationale": "vuln.c 中 dst 由 malloc(16) 固定分配（行 7），src 由 malloc(size + 1) 按外部 size 分配（行 8），随后 memcpy(src, data, size) 与 src[size]=0 使 src 的有效字符串长度等于 size（行 10-11）。行 12 的 strcpy(dst, src) 不检查目标容量，会写入 size+1 字节（含结尾 NUL），当 size>=16 时越过 dst 的 16 字节堆块边界。对照 fix.c 使用 n = size>15?15:size 并 memcpy(dst, src, n) 后 dst[n]=0，把写入限制在 16 字节内，说明差异点正是行 12 的无界拷贝。程序地图中的 assignment_flow:malloc->dst、assignment_flow:malloc->src、call_argument:size->malloc 与 lifecycle_adjacent:dst->(!dst || !src) 等事实与上述分配/使用关系一致。",
+        "falsification_criteria": [
+          "以 size=17 调用 LLVMFuzzerTestOneInput，若 ASan 未在 benchmarks/course_cases/c119_strcpy/vuln.c:12 报告 heap-buffer-overflow 写越界，则否证该点。",
+          "以 size=16 调用 LLVMFuzzerTestOneInput，若 ASan 未报告 dst 堆块偏移 16 处的 1 字节写越界，则否证终止符越界这一边界。",
+          "以 size=15 调用 LLVMFuzzerTestOneInput，若 ASan 在 vuln.c:12 报告写越界，则说明越界并非由 size>=16 触发，否证容量边界假设。",
+          "以 size=SIZE_MAX 调用 LLVMFuzzerTestOneInput，若运行框架在进入函数前即拒绝该 size 或 ASan 未在 vuln.c:8/10/11 报告分配不足后的越界访问，则无法证实 size+1 回绕路径。"
+        ],
+        "critic_notes": [
+          "可执行可证伪：size=17/16/15 的调用与 ASan 报告点构成明确否证路径，可核查。",
+          "source/sink 均标到 c119_strcpy/vuln.c:8/:12 且接地为 yes，暂未见明显编造；仍需人工比对实际行内容与构建/ASan 配置，本短评不判定漏洞成立。",
+          "grounded: source=yes sink=yes"
+        ],
+        "fallback": false
+      },
+      "journal": [
+        {
+          "seq": 7,
+          "state": "triage",
+          "last_finding": "not_observed: no crash in this run; next pivot must re-check entry reachability, syntax validity and branch predicates before adjusting input or harness (§6.3 branch 1); boundary/lifecycle conditions stay under limited uncertainty, no falsification claimed",
+          "next_action": "pivot",
+          "why": "research driver"
+        },
+        {
+          "seq": 8,
+          "state": "pivot",
+          "last_finding": "",
+          "next_action": "advance from pivot",
+          "why": "research driver"
+        },
+        {
+          "seq": 9,
+          "state": "hypothesize",
+          "last_finding": "hypothesis admitted: h-lead-2",
+          "next_action": "plan",
+          "why": "research driver (LLM or fallback)"
+        },
+        {
+          "seq": 12,
+          "state": "run",
+          "last_finding": "gate5 ep2: input=longer boundary input (trigger.bin, >16 bytes) -> crashes=1 kind=heap-buffer-overflow; observed_fault, evidence package",
+          "next_action": "observe",
+          "why": "gate5 runner"
+        },
+        {
+          "seq": 14,
+          "state": "triage",
+          "last_finding": "1 unique crash(es) observed (kind=target_fault); unverified — classification and independent replay/root-cause pending",
+          "next_action": "evidence package",
+          "why": "research driver (crash observed, not confirmed)"
+        }
+      ],
+      "status": "observed_fault"
+    }
+  ],
+  "program_map": {
+    "snapshot": "snap-c119_strcpy-2f",
+    "symbols": [
+      "LLVMFuzzerTestOneInput",
+      "LLVMFuzzerTestOneInput",
+      "strcpy"
+    ],
+    "call_facts": 29,
+    "propagation_facts": 29
+  },
+  "run": {
+    "elapsed_s": 108.2,
+    "binary": "D:\\课程设计小学期\\VulnAgent\\artifacts\\gate5\\build\\target.exe",
+    "authorization": "local self-authored teaching target; authorized dynamic analysis",
+    "model_note": "T1 reasoner notes + T2 structured hypothesis + T1 critic via production router; deterministic fallback only when a provider is unavailable (recorded in llm_used/llm_errors)"
+  }
+}

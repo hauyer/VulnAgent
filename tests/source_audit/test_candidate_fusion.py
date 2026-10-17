@@ -28,6 +28,8 @@ def make_candidate(
     producer: str = "native",
     confidence: float = 0.7,
     evidence_ids: list[str] | None = None,
+    source_snapshot_id: str | None = None,
+    provenance: str | None = None,
 ) -> VulnerabilityCandidate:
     return VulnerabilityCandidate(
         vulnerability_id=vulnerability_id,
@@ -43,6 +45,8 @@ def make_candidate(
             line_start=line,
             line_end=line,
             module_name="app",
+            source_snapshot_id=source_snapshot_id,
+            provenance=provenance,
         ),
         source_agent="source_audit",
         source_type="source",
@@ -209,3 +213,58 @@ def test_fuse_normalizes_absolute_vs_relative_paths(tmp_path) -> None:
     fused = engine.fuse([absolute, relative], base_path=str(target_root))
     assert len(fused) == 1
     assert set(fused[0].source_candidates) == {"n1", "s1"}
+
+
+def test_different_snapshots_are_never_fused() -> None:
+    # Same file/line/sink but observed against two different source snapshots
+    # (e.g. vulnerable build vs fixed build).  These must NOT collapse.
+    engine = CandidateFusionEngine()
+    vuln = make_candidate("n1", source_snapshot_id="build-vuln-44034", producer="native")
+    fix = make_candidate("n2", source_snapshot_id="build-fix-44034", producer="native")
+    fused = engine.fuse([vuln, fix])
+    assert len(fused) == 2
+
+
+def test_no_snapshot_still_fuses_when_location_is_known() -> None:
+    # Backward compatibility: candidates without a recorded snapshot behave
+    # exactly as before (same location => fuse).
+    engine = CandidateFusionEngine()
+    a = make_candidate("n1")
+    b = make_candidate("s1", producer="semgrep")
+    fused = engine.fuse([a, b])
+    assert len(fused) == 1
+
+
+def test_locationless_candidates_are_not_merged_together() -> None:
+    # Two candidates with no file/line anchor cannot be shown to be the same
+    # flaw.  Each must stay its own FusedCandidate and be flagged unresolved.
+    engine = CandidateFusionEngine()
+    drift = VulnerabilityCandidate(
+        vulnerability_id="drift-1",
+        task_id=TASK_ID,
+        title="Crash in opaque module",
+        vulnerability_type="memory_corruption",
+        cwe_id="CWE-119",
+        description="Crash observed but source location not resolved.",
+        target_id="target-1",
+        location=VulnerabilityLocation(module_name="libc.so"),
+        source_agent="fuzz",
+        source_type="fuzz",
+        producer="libfuzzer",
+        confidence=0.5,
+        severity="HIGH",
+        metadata={"sink": "unknown", "source_kinds": ["fuzz"]},
+    )
+    second = drift.model_copy(update={"vulnerability_id": "drift-2"})
+    fused = engine.fuse([drift, second])
+    assert len(fused) == 2
+    assert all(item.metadata["unresolved_location"] is True for item in fused)
+
+
+def test_provenance_is_recorded_on_fused_metadata() -> None:
+    engine = CandidateFusionEngine()
+    direct = make_candidate("n1", provenance="ast", producer="native")
+    hinted = make_candidate("s1", provenance="llm_hint", producer="semgrep")
+    fused = engine.fuse([direct, hinted])
+    assert len(fused) == 1
+    assert set(fused[0].metadata["member_provenance"]) == {"ast", "llm_hint"}

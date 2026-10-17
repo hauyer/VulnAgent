@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from vulnagent.verification.crash_signature import (
     MAX_CRASH_STATE_FRAMES,
+    SANITIZER_ASAN,
+    SANITIZER_UBSAN,
+    count_sanitizer_traces,
     crash_root_cause_key,
+    detect_sanitizer_fault,
     normalize_frame,
 )
 
@@ -119,3 +123,56 @@ class TestUntrustedStackFallback:
     def test_empty_input_does_not_crash(self) -> None:
         key = crash_root_cause_key("")
         assert isinstance(key, str) and key
+
+
+# Pure UBSan report: NO ``ERROR: AddressSanitizer`` prefix.  libFuzzer exits
+# 1 (never a signal) and the only evidence is the ``runtime error:`` line plus
+# the ``SUMMARY: UndefinedBehaviorSanitizer:`` line.
+PURE_UBSAN_LOG = """\
+INFO: Running with 16 jobs
+#2      pulse 0: cov: 12 ft: 35
+/work/src/uavs3d/dec-bitstream.c:412:9: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'
+    #0 0x41b2c0 in dec_parse_bits /work/src/uavs3d/dec-bitstream.c:412:9
+    #1 0x41a000 in dec_decode_one /work/src/uavs3d/dec.c:100:5
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /work/src/uavs3d/dec-bitstream.c:412:9 in dec_parse_bits
+==1234== artifact_prefix='/workspace/crashes/'
+"""
+
+# A normal nonzero exit WITHOUT any sanitizer marker: must stay an environment
+# failure, never a crash.
+MARKERLESS_EXIT1_LOG = """\
+#2      pulse 0: cov: 12 ft: 35
+stat::number_of_executed_units: 1234
+unknown option or invalid corpus directory
+"""
+
+
+class TestSanitizerFaultClassification:
+    """Shared discovery/verification truth source (issue: pure UBSan exit 1 was
+    downgraded to ENV_FAILURE because only ``ERROR: (Address|UndefinedBehavior)
+    Sanitizer`` was matched)."""
+
+    def test_pure_ubsan_log_is_a_fault(self) -> None:
+        assert detect_sanitizer_fault(PURE_UBSAN_LOG) == SANITIZER_UBSAN
+
+    def test_asan_log_is_a_fault(self) -> None:
+        assert detect_sanitizer_fault(REPORT_A) == SANITIZER_ASAN
+
+    def test_markerless_nonzero_exit_is_not_a_fault(self) -> None:
+        # Regression guard: no marker -> None, even though the process exited 1.
+        assert detect_sanitizer_fault(MARKERLESS_EXIT1_LOG) is None
+
+    def test_clean_log_is_not_a_fault(self) -> None:
+        assert detect_sanitizer_fault("DONE cov: 12 ft: 35 exec/s: 205") is None
+        assert detect_sanitizer_fault("") is None
+        assert detect_sanitizer_fault(None) is None
+
+    def test_count_traces_counts_runtime_error_lines(self) -> None:
+        assert count_sanitizer_traces(PURE_UBSAN_LOG) == 1
+
+    def test_count_traces_counts_asan_error_lines(self) -> None:
+        assert count_sanitizer_traces(REPORT_A) == 1
+
+    def test_count_traces_zero_without_marker(self) -> None:
+        assert count_sanitizer_traces(MARKERLESS_EXIT1_LOG) == 0
+        assert count_sanitizer_traces("") == 0

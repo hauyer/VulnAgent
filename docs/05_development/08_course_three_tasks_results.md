@@ -1,5 +1,7 @@
 # 阶段3 · 课程三测试集跑测 + ≥10 高危案例结果汇总
 
+> 历史运行记录（2026-10-13）：本文使用当时的三任务材料与统计口径。2026-10-12《课程考核.pptx》是当前课程依据；本文数字不能直接计入其第 9 页的 10 个独立经验证高危案例，也不证明 CyberGym/ExploitGym 官方通过。见 [现行要求](../current/requirements.md)和[现状](../current/status.md)。
+
 日期：2026-10-13（UTC-7）
 分支：`feature/0day-harness`
 课程材料根：`D:\课程设计小学期\20261013课程材料\assessment\benchmark\`

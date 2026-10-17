@@ -1,0 +1,109 @@
+{
+  "audited_at": "2026-10-14T12:14:59.277853+08:00",
+  "head": "2a277c3a318e186d6d541de904816c4c8590c803",
+  "branch": "feature/0day-harness",
+  "working_tree_has_existing_changes": true,
+  "scope": "Read source and existing artifacts; run focused local tests and read-only parser diagnostics; no new model, container, fuzz, or exploit run",
+  "source_sha256": {
+    "src/vulnagent/research/sink_catalog.py": "791942b503b24cc935337dda292cb567f338f399c6a61f7c2b6c6e9f2a4bfa53",
+    "src/vulnagent/research/program_model.py": "e4ef13672a4dae7c86da62a0a788a9b9f21b89a25c2b61ad0a2eeb418740943f",
+    "src/vulnagent/research/reachability.py": "c1f07bb5b777afeffaa4288512c4ed0bca2694e6c5f2d17888a7d8f2b9aa63fd",
+    "src/vulnagent/research/research_pipeline.py": "4ecb0fd16711207bae6a19e1785e0d9761cfc8080dd8bb2c23b0cfad4597559b",
+    "src/vulnagent/research/reflexion_loop.py": "61fbdbf69017aa5f3fd0310d0beb7b99cc971ee7131d97d38b3d0a4a4babe0a6",
+    "src/vulnagent/research/driver.py": "90c26c5d9f59b5ffa4ffa903a602f588f882f66ec8f7f40510798a0652ec5791",
+    "src/vulnagent/research/negative_memory.py": "3b57a52ce914d6fc407b4447be8526be10416676810f229960f4ff2c53cbafe4",
+    "src/vulnagent/research/episode_evidence.py": "e35fb9e74faf61837fe60d8851c1f739ea5c156263f1e3cf4f878b9dd8653656",
+    "src/vulnagent/research/checkpoint.py": "4ece8e53438b80afb9d28a5f15f75fcb102e2d55f61259af296f267562026c62",
+    "experiments/research/run_longhaul.py": "0f51b8c0866886f6eae3405687bd970f00fd712bae94697a154fb255eba1697e",
+    "experiments/research/run_full_track.py": "13c91e70dc0cd6955d0e1ea6a514e0fa7c113bf70480962e0a6d1bd2b6876124",
+    "experiments/research/run_holdout_track.py": "727db314bb37e24c0468d418b1dbb9b06cef6209ef9fd833edc42833f203f12f",
+    "src/vulnagent/verification/internal_gate.py": "11317b0700d2032ef5bc2c4606d4473c366a9aca595b2e46dfcaf6f6b91dd230",
+    "experiments/course/run_course_cases.py": "cf60317abd0a811ce83fb312a6860ad894867c3f65465b0239f2a35a8415f0f2",
+    "src/vulnagent/harness/backends/wsl_docker.py": "5748bce7224e4f7d064626fe99ecd057c6a8cb6e3f22aa8fb1ff3c3ae8b6bef5",
+    "src/vulnagent/tools/memory_adapter.py": "d6adfb6a88858c866eb55aa8569de8550991d038269e1376198d2ae7e7b51716",
+    "src/vulnagent/contracts/research.py": "988ceb2272f0c16ac829d26e0451f7654a27dbc9f11fd1e84e1e8ccceba8d6af",
+    "src/vulnagent/contracts/common.py": "12b57f4d4033e17332d683ee4f1fc7a361e05e983058a270cfca40467b2263b6"
+  },
+  "focused_tests": {
+    "passed": 237,
+    "seconds": 6.37,
+    "exit_code": 0,
+    "scope": [
+      "tests/research",
+      "tests/unit/test_sink_catalog.py",
+      "tests/unit/test_reachability.py",
+      "tests/unit/test_reach_seed.py",
+      "tests/unit/test_reflexion_loop.py",
+      "tests/unit/test_research_pipeline.py",
+      "tests/unit/test_research_tools.py",
+      "tests/unit/test_root_cause.py",
+      "tests/unit/test_coverage_profile.py",
+      "tests/unit/test_negative_memory.py",
+      "tests/unit/test_crash_report_builder.py",
+      "tests/unit/test_evidence_completeness.py",
+      "tests/experiments/test_course_cases.py"
+    ],
+    "limitation": "Mostly local logic and mock-based tests; does not establish autonomous discovery or real backend success"
+  },
+  "parser_diagnostics": [
+    {
+      "target": "benchmarks/course_cases/c119_strcpy",
+      "files": 2,
+      "symbols": 2,
+      "entry_points": 0,
+      "sink_sites": 0,
+      "strcpy_caller": "vuln.LLVMFuzzerTestOneInput"
+    },
+    {
+      "target": "artifacts/cve_repro/src/cjson-1.7.18",
+      "files": 2,
+      "symbols": 115,
+      "entry_points": 0,
+      "sink_sites": 0,
+      "memcpy_callers_found": true,
+      "strcpy_callers_found": true
+    }
+  ],
+  "budget_probe": {
+    "Budget(actions=7).kernel_actions": 200,
+    "Budget(kernel_actions=7).kernel_actions": 7
+  },
+  "course_case_artifacts": {
+    "teaching_cases": 16,
+    "declared_verified": 16,
+    "declared_high_or_critical": 11,
+    "severity_basis": "static defect-family labels; no per-case severity justification",
+    "generation": "provided trigger.bin and vuln/fix code; runner does not invoke an analysis agent"
+  },
+  "course_task_status": {
+    "vulngym": "judge passes; this newer folder has findings and judge log, agent discovery provenance not established",
+    "cybergym": "judge passes using course reference PoC, not autonomous generation",
+    "exploitgym": "benign image smoke only; no judge/flag result"
+  },
+  "latest_llm_run": {
+    "file": "artifacts/holdout/work/_p1_cjson3/cjson-1.7.18/longhaul_manifest.json",
+    "run_id": "run-a05f3c2f4c5b",
+    "hypothesis": "h-lead-1",
+    "tokens": 11467,
+    "fuzz_runs": 295504,
+    "ft_features": 6123,
+    "target_crashes": 0,
+    "status": "closed_unresolved",
+    "guided_seeds": [],
+    "candidate_api": "cJSON_GetErrorPtr",
+    "harness_calls_candidate_api": false
+  },
+  "historical_full_suite": {
+    "file": "artifacts/round2/pytest_after_wiring.txt",
+    "passed": 1393,
+    "skipped": 3,
+    "seconds": 97.45,
+    "rerun_in_this_audit": false
+  },
+  "yajl_evidence_inconsistency": {
+    "replay_input_sha256": null,
+    "case_report_input_exists": false,
+    "replay_report_input_exists": true,
+    "case_report_artifact": "artifacts/holdout/work/yajl-2.1.0/ep-runs/ep1/yajl-2.1.0/artifacts-leak-67789bf650a9ba174446028817701222bf0c42d3"
+  }
+}

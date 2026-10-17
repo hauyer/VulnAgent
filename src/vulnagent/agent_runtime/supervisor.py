@@ -44,6 +44,11 @@ class Supervisor:
         if current is None:
             return RouteDecision(AgentRoute.PLANNER, "initialize a structured plan")
         if current == AgentRoute.PLANNER.value:
+            if task.target.metadata.get("analysis_mode") == "research":
+                return RouteDecision(
+                    AgentRoute.FUZZ,
+                    "research discovery adapter prepares or executes the admitted project",
+                )
             route = (
                 AgentRoute.PROGRAM_RESTORATION
                 if self._protected_binary(task) and self._available(AgentRoute.PROGRAM_RESTORATION, task)

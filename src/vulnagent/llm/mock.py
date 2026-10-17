@@ -8,7 +8,17 @@ from vulnagent.llm.base import BaseLLM
 
 
 class MockLLM(BaseLLM):
+    """Deterministic fake that records the latest options for assertions.
+
+    ``last_options`` keeps the exact ``**kwargs`` of the most recent call so
+    the P0-1 reasoning-effort passthrough can be verified without a network.
+    """
+
+    def __init__(self) -> None:
+        self.last_options: dict[str, Any] = {}
+
     async def generate(self, prompt: str, **kwargs: Any) -> str:
+        self.last_options = dict(kwargs)
         if kwargs.get("response_format") == {"type": "json_object"}:
             return json.dumps(
                 {

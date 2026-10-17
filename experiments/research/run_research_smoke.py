@@ -102,7 +102,7 @@ class KernelSmokeDriver:
                 predicted_fault="sanitizer crash",
                 experiment_plan=plan,
                 falsification_criteria=plan.falsification_criteria,
-                budget=Budget(wallclock_s=self.seconds + 60, actions=30),
+                budget=Budget(wallclock_s=self.seconds + 60, kernel_actions=30),
             )
             self.loop.board.add(hypothesis, round_no=self.loop.round)
             self.loop.journal_entry(
@@ -222,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
 
     loop = ResearchLoop(
         task_id=f"kernel-smoke-{args.target}",
-        budget=Budget(wallclock_s=args.seconds + 120, actions=50),
+        budget=Budget(wallclock_s=args.seconds + 120, kernel_actions=50),
     )
     driver = KernelSmokeDriver(
         loop, target_key=args.target, cfg=targets[args.target],

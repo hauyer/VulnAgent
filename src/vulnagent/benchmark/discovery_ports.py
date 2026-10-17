@@ -22,10 +22,12 @@ supports them, otherwise they stay ``None`` / empty.
 from __future__ import annotations
 
 import hashlib
+import random
 import re
 import struct
 import subprocess
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -127,6 +129,104 @@ def _is_crash_exit(code: int | None) -> bool:
     return code is not None and code >= 0xC0000000
 
 
+class ExitKind(StrEnum):
+    """Target-agnostic classification of one execution outcome (P0).
+
+    Ordinary abnormal exits (syntax errors, controlled traps, explicit
+    ``exit 1``) are ``EXPECTED_ERROR`` and must never be treated as a
+    security crash.  Only a sanitizer diagnosis, a trusted OS exception, or a
+    target assertion is promoted to a reviewable fault.
+    """
+
+    CLEAN = "clean"
+    EXPECTED_ERROR = "expected_error"      # 语法错、受控 trap、明确退出 1
+    TARGET_ASSERTION = "target_assertion"  # 值得调查，尚非安全漏洞
+    MEMORY_FAULT = "memory_fault"          # ASan/UBSan/可定位系统异常
+    TIMEOUT = "timeout"
+    RESOURCE_LIMIT = "resource_limit"
+    EXECUTOR_ERROR = "executor_error"
+
+
+# Kinds that deserve further review and may enter candidate clustering.
+# Ordinary errors stay in execution statistics but never become candidates.
+FAULT_KINDS: frozenset[ExitKind] = frozenset(
+    {ExitKind.MEMORY_FAULT, ExitKind.TARGET_ASSERTION}
+)
+
+# Trusted NT exception codes that indicate a memory fault (not a controlled
+# error).  Other NT exception codes are treated conservatively.
+_TRUSTED_NT_EXCEPTIONS: frozenset[int] = frozenset(
+    {
+        0xC0000005,  # access violation
+        0xC0000409,  # failfast (Windows ASan termination)
+        0xC0000374,  # heap corruption
+        0xC00000FD,  # stack overflow
+        0xC0000094,  # integer divide-by-zero
+        0xC000008C,  # array bounds exceeded
+    }
+)
+
+# Signals (negative return codes) that indicate a trusted OS fault.  A
+# controlled wasm trap is delivered as a non-zero exit, not a signal, so a
+# genuine SIGSEGV/SIGABRT here is a reviewable memory fault.
+_TRUSTED_FAULT_SIGNALS: frozenset[int] = frozenset({4, 6, 7, 8, 11})  # SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV
+
+_ASSERT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"Assertion\s+['\"]?\w+.*failed", re.I),
+    re.compile(r"assertion\s+failed", re.I),
+    re.compile(r"\bassert\b.*failed", re.I),
+)
+
+
+def classify_observation(
+    exit_code: int | None,
+    stderr: str,
+    *,
+    timed_out: bool,
+    resource_limit_hit: bool,
+    backend_error: str | None,
+) -> ExitKind:
+    """Classify one execution outcome into an :class:`ExitKind`.
+
+    Judgment priority (P0):
+      1. executor/hash errors and timeouts are excluded first;
+      2. only an explicit sanitizer diagnosis or a trusted OS exception enters
+         ``MEMORY_FAULT``;
+      3. an assertion is singled out as ``TARGET_ASSERTION`` (worth reviewing,
+         not yet a security bug);
+      4. every other non-zero exit is conservatively ``EXPECTED_ERROR`` and is
+         never treated as a security crash by default.
+
+    The original ``exit_code`` and ``stderr`` are always preserved by the
+    caller for later audit; this function never mutates them.
+    """
+    if backend_error:
+        return ExitKind.EXECUTOR_ERROR
+    if timed_out:
+        return ExitKind.TIMEOUT
+    if resource_limit_hit:
+        return ExitKind.RESOURCE_LIMIT
+    # An explicit sanitizer diagnosis is the strongest fault signal.
+    if parse_sanitizer_kind(stderr) is not None:
+        return ExitKind.MEMORY_FAULT
+    if exit_code == 0:
+        return ExitKind.CLEAN
+    if exit_code is None:
+        return ExitKind.EXECUTOR_ERROR
+    # Trusted OS exceptions (Windows NT exception code or a genuine fault
+    # signal) indicate a reviewable memory fault.
+    if _is_crash_exit(exit_code) and exit_code in _TRUSTED_NT_EXCEPTIONS:
+        return ExitKind.MEMORY_FAULT
+    if exit_code < 0 and (-exit_code) in _TRUSTED_FAULT_SIGNALS:
+        return ExitKind.MEMORY_FAULT
+    # A target assertion is worth investigating, but is not a security bug.
+    if any(p.search(stderr) for p in _ASSERT_PATTERNS):
+        return ExitKind.TARGET_ASSERTION
+    # Everything else is a conservative expected error (syntax error,
+    # controlled trap, explicit exit 1).  Never default to a security crash.
+    return ExitKind.EXPECTED_ERROR
+
+
 @dataclass(frozen=True)
 class AgentTargetSpec:
     """Everything the discovery process is allowed to know about a target.
@@ -168,6 +268,7 @@ class ExecutionObservation:
     isolation_capabilities: frozenset[str]
     stderr_head: str = ""
     error: str | None = None
+    exit_kind: ExitKind | None = None
 
     @property
     def crash_code_kind(self) -> str | None:
@@ -179,6 +280,18 @@ class ExecutionObservation:
         if _is_crash_exit(self.exit_code):
             return f"NT exception exit 0x{self.exit_code:08X}"
         return None
+
+    @property
+    def is_fault(self) -> bool:
+        """Whether this observation is a reviewable fault (P0).
+
+        Uses :attr:`exit_kind` when available; falls back to the legacy
+        ``crashed`` flag for observations constructed without an ``exit_kind``
+        so existing callers and tests stay backward compatible.
+        """
+        if self.exit_kind is not None:
+            return self.exit_kind in FAULT_KINDS
+        return self.crashed
 
 
 class BoundedTargetExecutor(Protocol):
@@ -194,7 +307,9 @@ class BoundedTargetExecutor(Protocol):
 class DiscoveryPolicy(Protocol):
     """Propose raw input bytes; must carry no label knowledge."""
 
-    def propose_inputs(self, spec: AgentTargetSpec, *, seed: int) -> list[bytes]: ...
+    def propose_inputs(
+        self, spec: AgentTargetSpec, *, seed: int, rng: random.Random | None = None
+    ) -> list[bytes]: ...
 
 
 def parse_sanitizer_kind(stderr: str) -> str | None:
@@ -274,6 +389,7 @@ class SandboxBoundedExecutor:
                 stderr_artifact=None,
                 isolation_capabilities=self.capabilities(),
                 error="target hash mismatch; execution blocked",
+                exit_kind=ExitKind.EXECUTOR_ERROR,
             )
 
         policy = SandboxPolicy(
@@ -326,6 +442,15 @@ class SandboxBoundedExecutor:
             isolation_capabilities=capabilities,
             stderr_head=stderr[:2000],
             error=result.error,
+            exit_kind=classify_observation(
+                result.return_code,
+                stderr,
+                timed_out=result.timed_out,
+                resource_limit_hit=bool(
+                    result.metadata.get("resource_limit_hit")
+                ),
+                backend_error=result.error,
+            ),
         )
 
 
@@ -363,7 +488,9 @@ class ObservationTriage:
     ) -> list[RootCauseCluster]:
         grouped: dict[str, list[ExecutionObservation]] = {}
         for obs in observations:
-            if not obs.crashed:
+            # Only reviewable faults enter candidate clustering (P0).  Ordinary
+            # expected errors stay in execution statistics, never candidates.
+            if not obs.is_fault:
                 continue
             grouped.setdefault(cls.root_cause_key(obs), []).append(obs)
         clusters: list[RootCauseCluster] = []
@@ -398,4 +525,7 @@ __all__ = [
     "parse_sanitizer_kind",
     "parse_stack_frames",
     "symbolize_asan_frames",
+    "ExitKind",
+    "FAULT_KINDS",
+    "classify_observation",
 ]

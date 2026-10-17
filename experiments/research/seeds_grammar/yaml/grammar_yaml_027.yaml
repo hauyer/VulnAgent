@@ -1,0 +1,5 @@
+base: &anchor quebec34
+clone: *anchor
+list:
+  - *anchor
+  - *anchor

@@ -28,8 +28,9 @@ class FakeRunner:
 
 
 def test_decide_verdict_matrix():
-    assert decide_verdict(False, False)[0] == VulnerabilityStatus.REJECTED
-    assert decide_verdict(True, False)[0] == VulnerabilityStatus.CONFIRMED
+    # Two flags contain no source/input identity or corroborated root cause.
+    assert decide_verdict(False, False)[0] == VulnerabilityStatus.UNCERTAIN
+    assert decide_verdict(True, False)[0] == VulnerabilityStatus.UNCERTAIN
     assert decide_verdict(True, True)[0] == VulnerabilityStatus.UNCERTAIN
 
 
@@ -40,22 +41,25 @@ def _crashes():
 
 
 def test_verifier_emits_contract_verification_result():
-    rep = CrashVerifier(FakeRunner(vuln_fault=True, fixed_fault=False), "libx_fuzzer").verify(_crashes())
-    assert rep.confirmed == 1
+    runner = FakeRunner(vuln_fault=True, fixed_fault=False)
+    rep = CrashVerifier(runner, "libx_fuzzer").verify(_crashes())
+    assert rep.uncertain == 1
     v = rep.results[0].verification
-    assert v.status == VulnerabilityStatus.CONFIRMED
+    assert v.status == VulnerabilityStatus.UNCERTAIN
     # four-tuple recorded in rationale
     for part in ("fault=", "root_cause=", "fix=", "course_judge="):
         assert part in v.rationale
-    # ReplayJob bound to the input bytes (hash obtained inside container).
+    # The compatibility envelope is explicitly unverified/non-executable.
     assert rep.results[0].replay_job.input_path.endswith("crash-abc")
-    # evidence ledger entries exist
-    assert len(rep.evidence) >= 2
+    assert not rep.results[0].replay_job.input_sha256
+    assert v.metadata["verification_deferred"] is True
+    assert rep.evidence == ()
+    assert runner.commands == []
 
 
-def test_verifier_rejects_unreproducible_and_uncertain_when_fixed_still_faults():
+def test_identity_free_records_never_receive_a_terminal_verdict():
     rep = CrashVerifier(FakeRunner(vuln_fault=False, fixed_fault=False), "libx_fuzzer").verify(_crashes())
-    assert rep.rejected == 1
+    assert rep.uncertain == 1
 
     rep2 = CrashVerifier(FakeRunner(vuln_fault=True, fixed_fault=True), "libx_fuzzer").verify(_crashes())
     assert rep2.uncertain == 1

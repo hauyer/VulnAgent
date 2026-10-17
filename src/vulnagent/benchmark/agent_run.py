@@ -7,7 +7,8 @@ directly.  The registered agent set is:
 * ``planner``            - deterministic structured plan (no LLM advisory).
 * ``binary_analysis``    - BlindBinaryObserverAgent: static observation only.
 * ``fuzz``               - BlindDiscoveryAgent: the bounded discovery loop.
-* ``verification``       - VerificationAgent over an injectable verifier.
+* ``verification``       - VerificationAgent over the real EvidenceVerifier
+  (P0-2.2: benchmark runs never default to the mock verifier).
 * ``reviewer`` / ``report`` - V0.2 independent review + report nodes.
 
 Only the de-identified AgentTargetSpec facts enter the Task metadata; the
@@ -42,8 +43,19 @@ from vulnagent.contracts import (
     Task,
     VulnerabilityVerifier,
 )
-from vulnagent.report.generator import MockReportGenerator
-from vulnagent.verification.verifier import MockVerifier
+from vulnagent.report.generator import StructuredReportGenerator
+from vulnagent.verification.evidence_verifier import EvidenceVerifier
+
+
+def default_verifier() -> VulnerabilityVerifier:
+    """Real evidence-driven verifier for benchmark runs (P0-2.2).
+
+    Benchmark experiments must run the actual ``EvidenceVerifier`` instead of
+    the mock, so a candidate can only reach ``CONFIRMED`` / ``REJECTED`` /
+    ``UNCERTAIN`` through the independent evidence-driven boundary.  The mock
+    remains available only for explicit test injection.
+    """
+    return EvidenceVerifier()
 
 
 class NoopSourceAgent(BaseAgent):
@@ -109,10 +121,10 @@ async def run_runtime_discovery(
                 policy=policy,
             ),
             "verification": VerificationAgent(
-                verifier or MockVerifier()
+                verifier or default_verifier()
             ),
             "reviewer": ReviewerAgent(),
-            "report": ReportAgent(MockReportGenerator()),
+            "report": ReportAgent(StructuredReportGenerator()),
         }
     )
 
