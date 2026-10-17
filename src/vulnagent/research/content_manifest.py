@@ -1,0 +1,280 @@
+"""R9: complete content manifest that includes UNTRACKED files.
+
+Problem this module solves (course_high_score_guide_2026-10-17, R9.1 / P1-F):
+``code_tree_hash`` previously came from ``git diff HEAD``, which only covers
+*tracked* working-tree changes. A new untracked source file (e.g. a freshly
+added harness adapter) left NO fingerprint in the run identity, so a second
+person could not rebuild the exact code that produced a run.
+
+A manifest here is the full tree identity:
+
+* every allowed file under ``root`` -> ``{path, sha256, size}``,
+* each file classified as ``tracked`` / ``untracked`` / ``unknown`` (when git
+  is unavailable), and large/generated directories recorded as IGNORED rules
+  rather than silently walked,
+* ``tree_hash`` = sha256 over the canonical (path, size, sha256) list, so any
+  content change (tracked or not) changes the fingerprint.
+
+This module is pure: no business imports, no network, no state.  Secrets are
+not parsed -- file contents are hashed, never stored.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+__all__ = [
+    "DEFAULT_IGNORE_DIRS",
+    "DEFAULT_IGNORE_SUFFIXES",
+    "build_content_manifest",
+    "write_content_manifest",
+    "verify_content_manifest",
+    "git_diff_head_changed_paths",
+    "sha256_file",
+]
+
+logger = logging.getLogger(__name__)
+
+#: Directories that carry no reproducible-source identity and are skipped.
+#: The names are RECORDED in the manifest's ``ignore_rules`` -- skipping a
+#: directory silently would itself be an unverifiable claim.
+DEFAULT_IGNORE_DIRS: tuple[str, ...] = (
+    ".git",
+    ".venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+    "__pycache__",
+    "artifacts",
+    "build",
+    "dist",
+    "htmlcov",
+    ".coverage_tmp",
+)
+
+#: File suffixes skipped as generated/ephemeral.
+DEFAULT_IGNORE_SUFFIXES: tuple[str, ...] = (
+    ".pyc",
+    ".pyo",
+    ".log",
+)
+
+
+def sha256_file(path: Path, *, chunk_size: int = 1 << 20) -> str:
+    """Streaming sha256 hex digest of a file (binary-safe)."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _run_git(root: Path, args: list[str]) -> tuple[bool, str]:
+    """Best-effort git invocation. Returns (ok, stdout). Never raises."""
+    try:
+        res = subprocess.run(
+            ["git", *args],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.info("git %s unavailable: %s", args[0], exc)
+        return False, ""
+    if res.returncode != 0:
+        return False, ""
+    return True, res.stdout
+
+
+def git_diff_head_changed_paths(root: str | Path) -> set[str]:
+    """Tracked working-tree changes vs HEAD (the OLD, incomplete identity).
+
+    This is the deliberately narrow view: ``git diff HEAD --name-only`` lists
+    only files git already tracks.  It is kept so tests (and reports) can show
+    that it MISSES untracked files, which is exactly what
+    :func:`build_content_manifest` closes.
+    """
+    ok, out = _run_git(Path(root), ["diff", "HEAD", "--name-only"])
+    if not ok:
+        return set()
+    return {line.strip().replace("\\", "/") for line in out.splitlines() if line.strip()}
+
+
+def _git_tracked_and_untracked(root: Path) -> tuple[set[str], set[str], bool]:
+    """Return (tracked_paths, untracked_paths, git_ok) with posix relpaths.
+
+    When git is not installed / not a repo, callers get ``git_ok=False`` and
+    every file is classified ``unknown`` -- the manifest itself is still a
+    complete tree identity.
+    """
+    ok_ls, ls_out = _run_git(root, ["ls-files"])
+    ok_st, st_out = _run_git(root, ["status", "--porcelain"])
+    if not ok_ls:
+        return set(), set(), False
+    tracked = {line.strip().replace("\\", "/") for line in ls_out.splitlines() if line.strip()}
+    untracked: set[str] = set()
+    if ok_st:
+        for line in st_out.splitlines():
+            if line.startswith("?? "):
+                untracked.add(line[3:].strip().replace("\\", "/"))
+    return tracked, untracked, True
+
+
+def _iter_allowed_files(
+    root: Path,
+    ignore_dirs: set[str],
+    ignore_suffixes: tuple[str, ...],
+) -> Iterable[Path]:
+    for path in sorted(root.rglob("*")):
+        rel_parts = path.relative_to(root).parts
+        # Ignore rules apply FIRST: a symlink/unreadable artifact inside an
+        # ignored directory must never be opened, and its existence does not
+        # abort the whole tree walk.
+        if any(part in ignore_dirs for part in rel_parts[:-1]):
+            continue
+        if path.name.endswith(ignore_suffixes):
+            continue
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            continue
+        yield path
+
+
+def build_content_manifest(
+    root: str | Path,
+    *,
+    extra_ignore_rules: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build the complete content manifest for ``root``.
+
+    Returns a JSON-serializable dict::
+
+        {
+          "root": "<absolute path>",
+          "generated_at": "<ISO-8601 UTC>",
+          "git_available": bool,
+          "ignore_rules": {"dirs": [...], "suffixes": [...], "extra": [...]},
+          "files": [{"path": "src/x.py", "sha256": "...", "size": 1234,
+                     "status": "tracked" | "untracked" | "unknown"}, ...],
+          "counts": {"tracked": n, "untracked": n, "unknown": n, "total": n},
+          "tree_hash": "<sha256 over canonical file list>",
+        }
+
+    When git is unavailable (not a repo / no binary) every file gets status
+    ``unknown`` and ``git_available=False`` -- the manifest itself is still a
+    complete, reproducible tree identity.
+    """
+    root_path = Path(root).resolve()
+    if not root_path.is_dir():
+        raise NotADirectoryError(f"content manifest root is not a directory: {root_path}")
+
+    ignore_dirs = set(DEFAULT_IGNORE_DIRS)
+    ignore_suffixes = tuple(DEFAULT_IGNORE_SUFFIXES)
+    extra_rules = list(extra_ignore_rules or [])
+
+    tracked, untracked, git_available = _git_tracked_and_untracked(root_path)
+
+    files: list[dict[str, Any]] = []
+    counts = {"tracked": 0, "untracked": 0, "unknown": 0}
+    for path in _iter_allowed_files(root_path, ignore_dirs, ignore_suffixes):
+        rel = path.relative_to(root_path).as_posix()
+        if git_available and rel in tracked:
+            status = "tracked"
+        elif git_available and rel in untracked:
+            status = "untracked"
+        else:
+            status = "unknown"
+        counts[status] += 1
+        files.append({
+            "path": rel,
+            "sha256": sha256_file(path),
+            "size": path.stat().st_size,
+            "status": status,
+        })
+
+    tree_hash = hashlib.sha256(
+        json.dumps(
+            [[f["path"], f["size"], f["sha256"]] for f in files],
+            sort_keys=False,
+            ensure_ascii=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+    return {
+        "root": str(root_path),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "git_available": git_available,
+        "ignore_rules": {
+            "dirs": sorted(ignore_dirs),
+            "suffixes": list(ignore_suffixes),
+            "extra": extra_rules,
+        },
+        "files": files,
+        "counts": {**counts, "total": len(files)},
+        "tree_hash": tree_hash,
+    }
+
+
+def write_content_manifest(
+    root: str | Path,
+    out_path: str | Path,
+    *,
+    extra_ignore_rules: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build and persist the manifest (UTF-8, no BOM). Returns the manifest."""
+    manifest = build_content_manifest(root, extra_ignore_rules=extra_ignore_rules)
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+        newline="\n",
+    )
+    return manifest
+
+
+def verify_content_manifest(manifest: dict[str, Any], root: str | Path) -> list[str]:
+    """Re-hash ``root`` and diff against the recorded manifest.
+
+    Returns a list of problems (empty == the recorded tree matches disk now).
+    Catches: missing files, size/sha256 drift, tree_hash mismatch, files
+    present now but absent from the manifest.
+    """
+    problems: list[str] = []
+    current = build_content_manifest(root)
+    recorded = {f["path"]: f for f in manifest.get("files", [])}
+    now = {f["path"]: f for f in current["files"]}
+
+    for rel, rec in recorded.items():
+        if rel not in now:
+            problems.append(f"missing on disk: {rel}")
+            continue
+        cur = now[rel]
+        if cur["size"] != rec["size"]:
+            problems.append(f"size drift: {rel} ({rec['size']} -> {cur['size']})")
+        elif cur["sha256"] != rec["sha256"]:
+            problems.append(f"content drift: {rel}")
+    for rel in now:
+        if rel not in recorded:
+            problems.append(f"new file not in manifest: {rel}")
+
+    if current["tree_hash"] != manifest.get("tree_hash"):
+        problems.append(
+            f"tree_hash mismatch: recorded {manifest.get('tree_hash')} "
+            f"vs current {current['tree_hash']}"
+        )
+    return problems

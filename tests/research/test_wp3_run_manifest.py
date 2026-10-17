@@ -372,3 +372,32 @@ def test_course_experiment_prepare_fails_on_existing_root(tmp_path) -> None:
     # explicit wipe is allowed
     prepared = CourseExperiment(root).prepare(wipe_existing=True)
     assert prepared == root
+
+
+# ---------------------------------------------------------------------------
+# R9: run identity extension (content manifest ref, target/model identity)
+# ---------------------------------------------------------------------------
+
+
+def test_run_identity_r9_fields_default_empty_and_written(tmp_path) -> None:
+    from vulnagent.research.run_identity import (
+        build_research_run_record,
+        write_run_identity_json,
+    )
+
+    rec = build_research_run_record(
+        run_id="r9", target_hash="t", harness_hash="h",
+        build_config="c", sanitizer="s", seed_corpus_hash="",
+    )
+    # backward-compatible defaults
+    assert rec.code_manifest_path == ""
+    assert rec.target_commit_known is True
+    assert rec.model_digest == ""
+    assert rec.model_params == {}
+
+    path = write_run_identity_json(tmp_path / "id.json", rec)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    # new fields are present in the persisted record (empty values included)
+    assert data["code_manifest_tree_hash"] == ""
+    assert data["target_archive_path"] == ""
+    assert data["model_template"] == ""

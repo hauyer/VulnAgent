@@ -188,7 +188,15 @@ def compare(a: list[float], b: list[float], *, alpha: float = 0.05) -> dict:
         "a12_b_gt_a": (round(a12, 4) if a12 is not None else None),
         "mann_whitney_u": (round(u, 3) if u is not None else None),
         "z": round(z, 4),
-        # Legacy key name: this is now the authoritative two-sided p.
+        # R9.4 migration semantics (DO NOT reinterpret this key):
+        # The historical key name "one_sided_p" is kept only because
+        # seed_loop_evolve.py and archived paired_comparison.json consume it.
+        # Its CURRENT value is the authoritative scipy TWO-SIDED
+        # mannwhitneyu/wilcoxon p -- never a one-sided upper-tail value.
+        # Older artifacts that carried a true one-sided tail (e.g. the
+        # 2026-10-15 v2_routesAB value 0.989433) must be read as history under
+        # the OLD formula; any new run writing this key emits the two-sided p.
+        # A12<0.5 with p<alpha must NOT be rotated into a "B better" claim.
         "one_sided_p": (round(p, 6) if p is not None else None),
         "effect_size": effect,
         "significant_b_better_at_alpha": significant,

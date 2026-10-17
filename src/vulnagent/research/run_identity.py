@@ -30,6 +30,8 @@ __all__ = [
     "verify_identity",
     "write_run_identity_json",
     "collect_code_identity",
+    "collect_target_identity",
+    "collect_model_identity",
 ]
 
 logger = logging.getLogger(__name__)
@@ -71,6 +73,22 @@ class RunIdentity:
     model_generation_enabled: bool = False
     network_enabled: bool = False
     authorization_source: str = ""
+    # --- R9 reproducibility extension (all optional, never fabricated) ---
+    # Reference to the complete content manifest (incl. untracked files);
+    # code_tree_hash above is the legacy git-diff-HEAD fingerprint.
+    code_manifest_path: str = ""
+    code_manifest_tree_hash: str = ""
+    # Target source identity: when the target has no known git commit we keep
+    # the downloaded source archive path plus a full tree hash and mark
+    # target_commit_known=False.
+    target_archive_path: str = ""
+    target_commit_known: bool = True
+    # Model identity beyond the bare tag: digest (sha256 modelfile digest or
+    # "unknown"), sampling params, prompt/template identity and call path.
+    model_digest: str = ""
+    model_params: dict = field(default_factory=dict)
+    model_template: str = ""
+    model_invocation: str = ""
 
 
 def build_run_identity(
@@ -173,6 +191,100 @@ def collect_code_identity(repo_root: str | Path) -> dict:
     return out
 
 
+def collect_target_identity(
+    target_dir: str | Path,
+    *,
+    source_archive: str | Path | None = None,
+) -> dict:
+    """R9.2: identity of the TARGET source tree under study.
+
+    Returns::
+
+        {"commit": "<sha>" | "",
+         "commit_known": bool,          # False == no git / no checkout
+         "archive_path": "<tarball>" | "",
+         "tree_hash": "<full content tree sha256>" | ""}
+
+    When a real git checkout exists we record the pinned commit.  When the
+    target was downloaded as a tarball / has no git history we keep the
+    source archive path plus a complete content tree hash (untracked files
+    included) and explicitly flag ``commit_known=False`` -- a missing commit
+    is recorded honestly, never faked from a guessed upstream tag.
+    """
+    out = {"commit": "", "commit_known": False,
+           "archive_path": str(source_archive or ""), "tree_hash": ""}
+    root = Path(target_dir)
+    if not root.is_dir():
+        return out
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True,
+            text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        # No git binary / target dir unreadable: treat as "no known commit".
+        logger.info("target commit probe unavailable: %s", exc)
+        commit = None
+    if commit is not None and commit.returncode == 0 and commit.stdout.strip():
+        out["commit"] = commit.stdout.strip()
+        out["commit_known"] = True
+        return out
+    # No known commit: keep the archive + full tree hash of what we actually
+    # built and ran (via the untracked-aware content manifest).
+    try:
+        from .content_manifest import build_content_manifest
+
+        out["tree_hash"] = build_content_manifest(root)["tree_hash"]
+    except Exception as exc:  # never abort a run over identity probing
+        logger.info("target tree hash unavailable: %s", exc)
+        out["tree_hash"] = f"unavailable:{type(exc).__name__}"
+    return out
+
+
+def collect_model_identity(
+    tag: str,
+    *,
+    provider: str = "",
+    params: dict | None = None,
+    template: str = "",
+    invocation: str = "",
+) -> dict:
+    """R9.2: identity of the MODEL that produced decisions in this run.
+
+    Records the model ``tag`` (e.g. ``qwen2.5:7b-instruct-q4_K_M``), a best
+    effort content ``digest`` (parsed from ``ollama show --modelfile``'s
+    ``FROM sha256:...`` line), sampling ``params``, the prompt/template
+    identity (``template``) and the code path used (``invocation``).
+
+    The digest is NEVER fabricated: when ollama is absent, the tag is unknown
+    locally, or the modelfile has no pinned digest, the digest is the literal
+    string ``"unknown"``.
+    """
+    digest = "unknown"
+    try:
+        res = subprocess.run(
+            ["ollama", "show", tag, "--modelfile"],
+            capture_output=True, text=True, timeout=20,
+        )
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("FROM sha256:"):
+                    digest = stripped.split("FROM", 1)[1].strip()
+                    break
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.info("model digest probe unavailable: %s", exc)
+        digest = "unknown"
+    return {
+        "tag": tag,
+        "digest": digest,
+        "provider": provider,
+        "params": dict(params or {}),
+        "template": template,
+        "invocation": invocation,
+    }
+
+
 def build_research_run_record(
     *,
     run_id: str,
@@ -197,11 +309,24 @@ def build_research_run_record(
     network_enabled: bool = False,
     authorization_source: str = "",
     repo_root: str | Path | None = None,
+    code_manifest_path: str = "",
+    code_manifest_tree_hash: str = "",
+    target_archive_path: str = "",
+    target_commit_known: bool = True,
+    model_digest: str = "",
+    model_params: dict | None = None,
+    model_template: str = "",
+    model_invocation: str = "",
 ) -> RunIdentity:
     """Assemble the full W0 run identity for a research discovery run.
 
     ``repo_root`` triggers :func:`collect_code_identity`; pass ``None`` (or an
     unreadable path) to leave code identity as unavailable.
+
+    R9 fields (``code_manifest_*``, ``target_archive_path``,
+    ``target_commit_known``, ``model_*``) default to empty/unset so existing
+    callers keep producing the same records; they are filled by callers that
+    ran the content manifest / target / model identity probes.
     """
     code = collect_code_identity(repo_root) if repo_root else {
         "commit": "", "dirty": False, "tree_hash": "",
@@ -233,6 +358,14 @@ def build_research_run_record(
         model_generation_enabled=model_generation_enabled,
         network_enabled=network_enabled,
         authorization_source=authorization_source,
+        code_manifest_path=code_manifest_path,
+        code_manifest_tree_hash=code_manifest_tree_hash,
+        target_archive_path=target_archive_path,
+        target_commit_known=target_commit_known,
+        model_digest=model_digest,
+        model_params=dict(model_params or {}),
+        model_template=model_template,
+        model_invocation=model_invocation,
     )
 
 
