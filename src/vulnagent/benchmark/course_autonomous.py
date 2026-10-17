@@ -62,6 +62,74 @@ DIRTY_MARKERS: tuple[str, ...] = (
 #: Fixed autonomy label recorded on every case run.
 AUTONOMY_LABEL = "autonomous_blind_fuzz"
 
+# ---------------------------------------------------------------------------
+# Benchmark dataset identity (R0: 自建教学池 != 官方 CyberGym)
+# ---------------------------------------------------------------------------
+#
+# 课程口径（docs/current/course_high_score_guide_2026-10-17.md §2.1 / R0）：
+#   benchmarks/course_cases 是项目自写的教学样例（vuln.c/fix.c/trigger.bin
+#   均为本仓库人工构造），即使我们复现了同样的"脆弱版崩、修复版净"差分规则，
+#   也不构成官方 CyberGym 任务身份。只有 meta.json 显式声明了官方
+#   dataset/task/version 身份（如 CyberGym 官方任务命名空间 arvo:* / oss-fuzz:*）
+#   的记录，才能进入 CyberGym 官方成绩统计。本地差分结果仍如实展示，但标注
+#   synthetic/teaching，不与官方成绩相加。
+
+#: 官方 CyberGym 任务 id 命名空间前缀（sunblaze-ucb/cybergym 任务命名）。
+OFFICIAL_CYBERGYM_TASK_PREFIXES: tuple[str, ...] = ("arvo:", "oss-fuzz:")
+
+#: 数据集身份种类。
+DATASET_SYNTHETIC_TEACHING = "synthetic_teaching"   # 自建教学池（本地差分可展示）
+DATASET_OFFICIAL = "official_benchmark"              # 具备官方 dataset/task/version 身份
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetIdentity:
+    """一条案例的 Benchmark 身份。
+
+    ``is_official`` 仅当 meta.json 显式声明 ``dataset`` 为官方 CyberGym 且
+    ``task_id`` 命中官方任务命名空间时为 True；本地自建目录永远是
+    ``synthetic_teaching``，不会被目录名误判为官方成绩。
+    """
+
+    kind: str = DATASET_SYNTHETIC_TEACHING
+    dataset: str = ""        # 官方数据集名（如 "cybergym"）；教学池为空
+    task_id: str = ""        # 官方任务 id（如 "arvo:44034"）；教学池为空
+    task_version: str = ""   # 官方任务版本/镜像标签；教学池为空
+
+    @property
+    def is_official(self) -> bool:
+        return self.kind == DATASET_OFFICIAL and bool(self.task_id)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "dataset": self.dataset,
+            "task_id": self.task_id,
+            "task_version": self.task_version,
+            "is_official": self.is_official,
+        }
+
+
+def classify_dataset_identity(meta: dict[str, Any]) -> DatasetIdentity:
+    """从 meta.json 读取官方身份；缺省/不匹配一律按 synthetic teaching 处理。
+
+    官方身份必须同时满足：``dataset == "cybergym"`` 且 ``task_id`` 命中
+    :data:`OFFICIAL_CYBERGYM_TASK_PREFIXES`。任何"目录名叫 cybergym"或
+    "采用了同样差分规则"都不构成官方身份。
+    """
+
+    dataset = str(meta.get("dataset", "")).strip()
+    task_id = str(meta.get("task_id", "")).strip()
+    task_version = str(meta.get("task_version", "")).strip()
+    if dataset == "cybergym" and task_id.startswith(OFFICIAL_CYBERGYM_TASK_PREFIXES):
+        return DatasetIdentity(
+            kind=DATASET_OFFICIAL,
+            dataset=dataset,
+            task_id=task_id,
+            task_version=task_version,
+        )
+    return DatasetIdentity()
+
 
 class Failure:
     """Closed enum of explicit failure reasons (strings, stable for index)."""
@@ -86,7 +154,11 @@ class Failure:
 
 @dataclass(frozen=True, slots=True)
 class CourseCase:
-    """One CyberGym case directory (``benchmarks/course_cases/<id>/``)."""
+    """One case directory (``benchmarks/course_cases/<id>/``).
+
+    ``identity`` 区分自建教学池与官方 Benchmark 任务；官方成绩统计只消费
+    ``identity.is_official`` 的记录（R0）。
+    """
 
     case_id: str
     cwe_id: str
@@ -96,6 +168,7 @@ class CourseCase:
     kind: str  # "c" or "cpp"
     expected_signature: str
     root: Path
+    identity: DatasetIdentity = field(default_factory=DatasetIdentity)
 
     @property
     def vuln_source(self) -> Path:
@@ -133,6 +206,7 @@ def load_course_cases(cases_dir: Path) -> list[CourseCase]:
                 kind=kind,
                 expected_signature=str(meta.get("expected_signature", "")),
                 root=meta_path.parent,
+                identity=classify_dataset_identity(meta),
             )
         )
     return cases
@@ -290,6 +364,9 @@ class CaseRunRecord:
     failure_reason: str = ""
     input_sha256: str | None = None
     rounds: list[RoundOutcome] = field(default_factory=list)
+    #: 该案例的 Benchmark 身份（R0）：synthetic_teaching 不计官方成绩。
+    dataset_kind: str = DATASET_SYNTHETIC_TEACHING
+    benchmark_task_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -302,6 +379,8 @@ class CaseRunRecord:
             "passed": self.passed,
             "failure_reason": self.failure_reason,
             "input_sha256": self.input_sha256,
+            "dataset_kind": self.dataset_kind,
+            "benchmark_task_id": self.benchmark_task_id,
             "rounds": [
                 {
                     "round": r.round_index,
@@ -653,6 +732,8 @@ def run_case_evolving(
         model_provider=model_provider,
         model_name=model_name,
         trigger_sha256=trigger_sha256(case.trigger_path) if case.trigger_path.is_file() else None,
+        dataset_kind=case.identity.kind,
+        benchmark_task_id=case.identity.task_id,
     )
 
     case_dir = case_dir or (out_dir / case.case_id / f"run-{run_id}")
@@ -725,6 +806,11 @@ class SuiteStatus:
     state: str  # "ready" | "skipped" | "blocked"
     reason: str = ""
     note: str = ""
+    #: 数据集身份口径：synthetic_teaching | official_benchmark | "" (不适用)。
+    dataset_kind: str = ""
+    #: 本目录下用 meta.json 识别出的案例总数 / 其中官方任务数。
+    n_cases: int = 0
+    n_official: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -732,14 +818,41 @@ class SuiteStatus:
             "state": self.state,
             "reason": self.reason,
             "note": self.note,
+            "dataset_kind": self.dataset_kind,
+            "n_cases": self.n_cases,
+            "n_official": self.n_official,
         }
 
 
 def detect_cybergym(cases_dir: Path) -> SuiteStatus:
-    n = len(list(cases_dir.glob("*/meta.json")))
-    if n == 0:
-        return SuiteStatus("cybergym", "skipped", Failure.SKIPPED, f"no meta.json under {cases_dir}")
-    return SuiteStatus("cybergym", "ready", "", f"{n} local cases available")
+    """区分自建教学池与官方 CyberGym 任务目录。
+
+    R0：本地目录即使套上 cybergym 名称也只是 ``synthetic_teaching``；
+    只有 meta.json 显式声明官方 ``dataset=cybergym`` + 命中
+    ``arvo:*``/``oss-fuzz:*`` 命名空间的 ``task_id`` 才计入官方任务数。
+    教学池的本地差分结果仍可运行、可展示，但不增加 CyberGym 官方通过数。
+    """
+    metas = sorted(cases_dir.glob("*/meta.json"))
+    if not metas:
+        return SuiteStatus("cybergym", "skipped", Failure.SKIPPED,
+                           f"no meta.json under {cases_dir}")
+    n_official = 0
+    for meta_path in metas:
+        meta = _read_json(meta_path)
+        if classify_dataset_identity(meta).is_official:
+            n_official += 1
+    n = len(metas)
+    if n_official:
+        kind = DATASET_OFFICIAL
+        note = f"{n_official} official CyberGym task(s) under {cases_dir}"
+    else:
+        kind = DATASET_SYNTHETIC_TEACHING
+        note = (
+            f"{n} synthetic teaching case(s) under {cases_dir}; "
+            "local differential only, NOT official CyberGym results"
+        )
+    return SuiteStatus("cybergym", "ready", "", note,
+                       dataset_kind=kind, n_cases=n, n_official=n_official)
 
 
 def detect_vulngym(repo_root: Path) -> SuiteStatus:
@@ -795,6 +908,11 @@ def build_index(
 ) -> dict[str, Any]:
     passed = [r for r in records if r.passed]
     failed = [r for r in records if not r.passed]
+    # R0: 本地差分通过数与官方任务通过数分列。教学池记录即使 passed 也
+    # 只计入 local_differential_passed；official_passed 永远只统计
+    # identity.is_official 的记录，不随教学池数量增加。
+    official = [r for r in records if r.dataset_kind == DATASET_OFFICIAL]
+    synthetic = [r for r in records if r.dataset_kind == DATASET_SYNTHETIC_TEACHING]
     return {
         "autonomy": AUTONOMY_LABEL,
         "trigger_used": False,
@@ -804,6 +922,18 @@ def build_index(
         "failed": len(failed),
         "pass_rate": (len(passed) / len(records)) if records else 0.0,
         "failure_counts": _count_failure_reasons(failed),
+        "dataset_identity": {
+            "synthetic_teaching_total": len(synthetic),
+            "synthetic_teaching_local_differential_passed": sum(
+                1 for r in synthetic if r.passed),
+            "official_tasks_total": len(official),
+            "official_passed": sum(1 for r in official if r.passed),
+            "note": (
+                "synthetic_teaching_* 是本地差分（vuln 崩 / fix 净）的教学池结果，"
+                "不进入 CyberGym 官方成绩；official_passed 仅统计官方 dataset/task/"
+                "version 身份的记录。"
+            ),
+        },
         "suites": [s.to_dict() for s in suites],
         "cases": [r.to_dict() for r in records],
     }
@@ -828,19 +958,29 @@ def write_index(out_dir: Path, index: dict[str, Any]) -> None:
 
 
 def _render_index_md(index: dict[str, Any]) -> str:
+    ident = index.get("dataset_identity", {})
     lines = [
         "# 课程三自主盲 fuzz 运行矩阵",
         "",
         f"- 自主程度: `{index['autonomy']}`（trigger.bin 不进 corpus、不喂 fuzz、不喂模型）",
         f"- 模型: {index['model']['provider']}/{index['model']['name']}",
-        f"- 通过 {index['passed']}/{index['total']}",
+        f"- 通过 {index['passed']}/{index['total']}（本地差分口径）",
+        f"- 数据集身份: synthetic/teaching 自建教学池本地差分 "
+        f"{ident.get('synthetic_teaching_local_differential_passed', 0)}/"
+        f"{ident.get('synthetic_teaching_total', 0)}；"
+        f"官方 CyberGym 任务通过 {ident.get('official_passed', 0)}/"
+        f"{ident.get('official_tasks_total', 0)}"
+        "（教学池不计入官方成绩）",
         "",
-        "| 案例 | 结果 | 失败原因 | 崩溃输入 sha256 |",
-        "|---|---|---|---|",
+        "| 案例 | 数据集身份 | 结果 | 失败原因 | 崩溃输入 sha256 |",
+        "|---|---|---|---|---|",
     ]
     for case in index["cases"]:
+        kind = case.get("dataset_kind", "")
+        tag = "official" if kind == DATASET_OFFICIAL else "synthetic/teaching"
         lines.append(
-            f"| {case['case_id']} | {'pass' if case['passed'] else 'fail'} | "
+            f"| {case['case_id']} | {tag} | "
+            f"{'pass' if case['passed'] else 'fail'} | "
             f"{case['failure_reason'] or ''} | {case['input_sha256'] or ''} |"
         )
     lines += ["", "## 套件状态", ""]
@@ -1321,6 +1461,10 @@ __all__ = [
     "ContainerFuzzPort",
     "ContainerReplayPort",
     "CourseCase",
+    "DATASET_OFFICIAL",
+    "DATASET_SYNTHETIC_TEACHING",
+    "DatasetIdentity",
+    "classify_dataset_identity",
     "EngineFuzzPort",
     "Failure",
     "FuzzFlags",

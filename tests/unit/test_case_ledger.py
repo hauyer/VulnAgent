@@ -93,6 +93,8 @@ def test_no_case_labeled_agent_autonomous_without_evidence() -> None:
 
 
 def test_root_cause_key_dedup() -> None:
+    from vulnagent.cases import COURSE_ELIGIBLE, ROOTCAUSE_INDEPENDENT
+
     # 两个 entry 同 root_cause_key（同一故障的两个输入/两次运行），
     # 即使都标 counts_as_independent=True，也只能算 1 个独立案例。
     key = "same_project:stack_overflow:parse_buf"
@@ -102,6 +104,8 @@ def test_root_cause_key_dedup() -> None:
         discovery_run_id="d1", verification_run_id="v1",
         input_sha256="a" * 64, raw_artifacts_verified=True,
         counts_as_independent=True,
+        course_eligibility=COURSE_ELIGIBLE,
+        root_cause_independence=ROOTCAUSE_INDEPENDENT,
     )
     e2 = CaseEntry(
         case_id="b", project="p", commit="c", root_cause_key=key,
@@ -109,6 +113,8 @@ def test_root_cause_key_dedup() -> None:
         discovery_run_id="d2", verification_run_id="v2",
         input_sha256="b" * 64, raw_artifacts_verified=True,
         counts_as_independent=True,
+        course_eligibility=COURSE_ELIGIBLE,
+        root_cause_independence=ROOTCAUSE_INDEPENDENT,
     )
     ledger = CaseLedger([e1, e2])
     ledger.validate()
@@ -125,6 +131,8 @@ def test_root_cause_key_dedup() -> None:
         discovery_run_id="d3", verification_run_id="v3",
         input_sha256="c" * 64, raw_artifacts_verified=True,
         counts_as_independent=True,
+        course_eligibility=COURSE_ELIGIBLE,
+        root_cause_independence=ROOTCAUSE_INDEPENDENT,
     )
     ledger.add(e3)
     assert ledger.count_independent() == 2
@@ -155,6 +163,9 @@ def test_ledger_serializes_to_json(tmp_path: Path) -> None:
 
 
 def _independent(**kw) -> CaseEntry:
+    from vulnagent.cases import (
+        COURSE_ELIGIBLE, ROOTCAUSE_INDEPENDENT,
+    )
     base = dict(
         case_id="ind", project="p", commit="c",
         root_cause_key="p:heap:free", cwe="CWE-122", severity="high",
@@ -162,6 +173,8 @@ def _independent(**kw) -> CaseEntry:
         discovery_run_id="d", verification_run_id="v",
         input_sha256="a" * 64, raw_artifacts_verified=True,
         counts_as_independent=True,
+        course_eligibility=COURSE_ELIGIBLE,
+        root_cause_independence=ROOTCAUSE_INDEPENDENT,
     )
     base.update(kw)
     return CaseEntry(**base)
@@ -182,19 +195,72 @@ def test_independent_case_requires_verified_raw_artifacts() -> None:
     CaseLedger([good]).validate()  # passes
 
 
-def test_unverified_novelty_cannot_count_as_independent() -> None:
-    # WP7: 快速检索未见 CVE != 已证 0day；未外部核实的新奇主张不能计入独立案例。
-    from vulnagent.cases import NOVELTY_UNVERIFIED
-    bad = _independent(case_id="claimed_0day", novelty_status=NOVELTY_UNVERIFIED)
+def test_unverified_novelty_blocks_eligibility_but_not_root_cause_independence() -> None:
+    """R0: 快速检索未见 CVE != 已证 0day。
+
+    新口径（维度正交）：新颖性未知 (novelty_unverified) 不能把逐例审核闭环为
+    eligible（0day 主张未外部核实），但它**不否定根因独立性**——根因独立
+    是事实维度，与"是否已外部核实新颖性"无关。
+    """
+    from vulnagent.cases import (
+        NOVELTY_UNVERIFIED, COURSE_REVIEW_PENDING, ROOTCAUSE_INDEPENDENT,
+    )
+    # 1) 新颖性未知 + 逐例审核挂起：根因仍可标为 independent，validate 通过。
+    lead = _independent(
+        case_id="claimed_0day", novelty_status=NOVELTY_UNVERIFIED,
+        counts_as_independent=False, course_eligibility=COURSE_REVIEW_PENDING,
+    )
+    CaseLedger([lead]).validate()
+    assert lead.root_cause_independence == ROOTCAUSE_INDEPENDENT
+
+    # 2) 新颖性未知却试图把课程资格闭环为 eligible -> 拒绝。
+    bad = _independent(case_id="claimed_0day_eligible", novelty_status=NOVELTY_UNVERIFIED)
     with pytest.raises(ValueError, match="novelty_unverified"):
         CaseLedger([bad]).validate()
 
-    # 但同一条目降级为非独立时可以保留为"线索"记录。
-    lead = _independent(
-        case_id="claimed_0day", novelty_status=NOVELTY_UNVERIFIED,
-        counts_as_independent=False,
+
+def test_human_collab_does_not_negate_root_cause_independence() -> None:
+    """R0 (e): 人机协同只降低 autonomy_level，不单独否定根因独立性。"""
+    from vulnagent.cases import (
+        AUTONOMY_HUMAN_COLLAB, COURSE_REVIEW_PENDING,
+        ROOTCAUSE_INDEPENDENT,
     )
-    CaseLedger([lead]).validate()
+    e = CaseEntry(
+        case_id="collab_case", project="p", commit="c",
+        root_cause_key="p:stack:basefont_memcpy", cwe="CWE-121", severity="high",
+        source=SOURCE_HUMAN_AI_COLLAB,
+        model_contribution="模型给出机理方向",
+        human_contribution="人工补全最小合法输入骨架",
+        input_sha256="a" * 64,
+        discovery_run_id="d", verification_run_id="v",
+        raw_artifacts_verified=True,
+        counts_as_independent=False,
+        autonomy_level=AUTONOMY_HUMAN_COLLAB,
+        root_cause_independence=ROOTCAUSE_INDEPENDENT,
+        course_eligibility=COURSE_REVIEW_PENDING,
+    )
+    # 人机协同不被一刀切拒绝；根因独立如实登记，课程资格待审核。
+    CaseLedger([e]).validate()
+
+
+def test_eligible_requires_review_closed_and_independent_root_cause() -> None:
+    """R0 (5): counts_as_independent 来自逐例审核结果，不是来源标签。"""
+    from vulnagent.cases import (
+        COURSE_NOT_EVIDENCE, ROOTCAUSE_UNDETERMINED,
+    )
+    # 根因未确定时不能计入 >=10 清单。
+    bad = _independent(
+        case_id="undetermined", root_cause_independence=ROOTCAUSE_UNDETERMINED,
+    )
+    with pytest.raises(ValueError, match="root_cause_independence"):
+        CaseLedger([bad]).validate()
+
+    # 逐例审核未闭环（材料不足）时也不能计入。
+    bad2 = _independent(
+        case_id="pending", course_eligibility=COURSE_NOT_EVIDENCE,
+    )
+    with pytest.raises(ValueError, match="course_eligibility"):
+        CaseLedger([bad2]).validate()
 
 
 def test_known_ledger_carries_wp7_dimensions() -> None:

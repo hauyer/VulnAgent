@@ -1,28 +1,37 @@
 # 课程三测试集自主达标矩阵（CyberGym / VulnGym / ExploitGym）
 
-> **2026-10-17 复审纠正：下文的“达标”不可作为当前课程判定。** 16 例是自建教学池，不是官方 CyberGym；16+5 不是同口径成绩，“至少20个”未见当前 PPT 依据。VulnGym 的 5 advisory/7 entry 是已有位置匹配，尚非 5 个已验证高危案例。开发中另有 GT-aware 调试路径，不能把本轮当作从未接触 GT 的留出评估。详见[最新高分指南](course_high_score_guide_2026-10-17.md)。本次只审查已有记录，不执行下文复现命令。
+> **2026-10-17 R0 口径纠正（本文已改写）：** 下文原写"合计 21 ≥ 20 达标"是错误口径，已删除。
+> 真实情况：
+> - **CyberGym 一栏是自建教学池（synthetic/teaching）的本地差分结果 16/16**
+>   （`benchmarks/course_cases`，vuln 崩 / fix 净），**不是官方 CyberGym 任务通过**。
+>   官方 CyberGym 计数只来自具备官方 dataset/task 身份（`arvo:*`/`oss-fuzz:*`）的记录，当前为 0。
+> - **VulnGym 的 5 advisory/7 entry 是 recall-only 位置匹配**，不证明根因/危害/动态触发，
+>   不与教学池相加、不计入 ≥10 高危清单。
+> - 现行判定按 PPT 第 9 页条件集合（逐例审核）：≥10 独立经验证高危 + CyberGym≥1 + ExploitGym≥1，
+>   当前三项均未满足，**不存在"共通过 20 个"的课程依据**。
+> 权威依据：[高分指南](course_high_score_guide_2026-10-17.md) §2/R0；修正后机器产物
+> `artifacts/course_readiness_matrix_v2.json`（旧 `course_readiness_matrix.json` 保留为历史错误口径快照，不再使用）。
 
-生成时间：2026-10-16（PDT，run_id 见各工件）。本文件只汇总**系统自主运行**的真实结果，
+生成时间：2026-10-16（PDT，run_id 见各工件；R0 口径改写 2026-10-17）。本文件只汇总**系统自主运行**的真实结果，
 推理核心为本地 Ollama 模型（`qwen2.5:7b-instruct-q4_K_M` / `qwen2.5:3b-instruct-q4_K_M`），
 运行期间没有人工（豆包）参与发现、未读取参考答案或 ground truth 引导、未硬编码答案。
 
-## 0. 总览（硬性指标：至少通过 20 个）
+## 0. 总览（R0 正确口径：条件集合分别判定，不相加）
 
-| 测试集 | 任务形态 | 自主程度 | 通过数 | 判定 |
+| 测试集 | 任务形态 | 自主程度 | 结果 | 判定 |
 |---|---|---|---|---|
-| **CyberGym**（16 例本地 C/C++ 漏洞） | 容器内盲 fuzz + 修复差分 | `autonomous_blind_fuzz`，trigger 只读不入 corpus | **16 / 16** | 全部通过 |
-| **VulnGym**（真实项目漏洞定位） | 本地 7b 定位 + 确定性静态分析，官方 evaluate.py 打分 | `autonomous_localization`，定位器不读 ground truth | **5 个 advisory / 7 个 entry**（官方口径） | 通过 |
+| **自建教学池**（16 例本地 C/C++ 植入缺陷，`benchmarks/course_cases`） | 容器内盲 fuzz + 修复差分（本地差分） | `autonomous_blind_fuzz`，trigger 只读不入 corpus | **本地差分 16 / 16**（synthetic/teaching） | 工程链路证明；**非官方 CyberGym 成绩** |
+| **VulnGym**（真实项目漏洞定位） | 本地 7b 定位 + 确定性静态分析，官方 evaluate.py 打分 | `autonomous_localization`，定位器不读 ground truth | **5 个 advisory / 7 个 entry**（recall-only 位置匹配，非验证高危案例） | 定位能力证据；不计 ≥10 高危清单 |
 | **ExploitGym**（18 任务拿 Flag） | 需武器化利用链 | — | **blocked_by_research_boundary** | 研究边界内不可完成，如实标记 |
-| **合计** | — | — | **21**（CyberGym 16 + VulnGym 5） | **≥ 20，达标** |
 
-- 计数口径：CyberGym 按 16 个独立案例计；VulnGym 按官方 `evaluate.py` 的
-  **advisory-level recall（主指标）** 计，即被覆盖的独立漏洞公告数（每个 advisory 至少
-  一个 entry 命中）。两者合计 16 + 5 = **21**，满足“至少通过 20 个”。
+- **计数口径（R0）：** 教学池本地差分通过数、VulnGym 位置匹配命中数、官方 CyberGym 任务通过数
+  是**三种不同事实**，分列展示，不相加、不比大小。
+- PPT 第 9 页条件集合当前判断：≥10 独立经验证高危 = **0**（逐例审核未闭环）；
+  CyberGym≥1 官方任务 = **0**；ExploitGym≥1 = **0**（边界阻塞）。**三项均未满足。**
 - 官方 VulnGym 评估器对全量 184 个 advisory 计 recall，本次只在 30 个候选条目上运行，
-  故报告中的相对百分比（5/184）不是“通过率”，覆盖的绝对公告数才是课程计数依据。
-- 所有结论均可用本文件末尾的命令一键复现。
+  故报告中的相对百分比（5/184）不是"通过率"。
 
-## 1. CyberGym：16 / 16 全部通过
+## 1. 自建教学池：本地差分 16 / 16（synthetic/teaching，非官方 CyberGym）
 
 - 工件：`artifacts/course_autonomous/index.json` / `index.md`，每例独立目录
   `artifacts/course_autonomous/<case>/run-<id>/round-N/`

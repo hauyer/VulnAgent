@@ -8,6 +8,14 @@
 - 来源：教学样例 / 描述已知复现 / 参考复现 / 人机协同 / Agent 自主产出。
 - 验证：观察到故障 / 独立复现 / 修复通过 / 课程通过——是四个不同事实，不能合成一个"完成"标记。
 - CWE 是弱点分类，不自动等于高危；一个崩溃不自动证明任意代码执行（RCE）。
+- **R0（2026-10-17）每例六维独立登记**：source（来源）/ autonomy（自主程度）/
+  root-cause independence（根因独立）/ severity（严重性）/ novelty（新颖性）/
+  course eligibility（课程资格）。**人机协同只降低 autonomy，不单独否定根因独立；
+  新颖性未知只阻断 0day 主张，也不单独否定根因独立。** 自建教学池标
+  synthetic/teaching（course_eligibility=not_eligible_synthetic_teaching），
+  其 16/16 本地差分可展示但不进入官方 CyberGym 成绩；官方计数只来自具备
+  `arvo:*`/`oss-fuzz:*` 官方任务身份且课程 judge 通过的记录。PPT ≥10 分子=逐例审核
+  课程有效案例数（同根因多次运行去重），不由标题关键词或手填 passed 决定。
 
 ## 案例总表
 

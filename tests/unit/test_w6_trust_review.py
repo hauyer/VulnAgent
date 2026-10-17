@@ -224,7 +224,9 @@ class TestDedup:
                        source="agent_autonomous",
                        discovery_run_id="run-d1", verification_run_id="run-v1",
                        counts_as_independent=True, raw_artifacts_verified=True,
-                       input_sha256="abc")
+                       input_sha256="abc",
+                       course_eligibility="eligible",
+                       root_cause_independence="independent")
         # same root cause, second run/log -- must NOT add a second case
         e2 = CaseEntry(case_id="a2", project="p", commit="c",
                        root_cause_key=e1.root_cause_key,
@@ -232,7 +234,9 @@ class TestDedup:
                        source="agent_autonomous",
                        discovery_run_id="run-d2", verification_run_id="run-v2",
                        counts_as_independent=True, raw_artifacts_verified=True,
-                       input_sha256="def")
+                       input_sha256="def",
+                       course_eligibility="eligible",
+                       root_cause_independence="independent")
         ledger = CaseLedger([e1, e2])
         ledger.validate()
         assert ledger.count_independent() == 1  # repeated run does not add

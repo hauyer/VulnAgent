@@ -111,12 +111,16 @@ VulnGym 数据在 `vendor/VulnGym/`（codeload 离线拉取）。
 ```
 
 关键 run 身份：
-- CyberGym：`artifacts/course_autonomous/index.json`，passed=16/failed=0，
-  `autonomy=autonomous_blind_fuzz`、`trigger_used=false`、model=ollama/qwen2.5:7b。
+- 自建教学池本地差分：`artifacts/course_autonomous/index.json`，passed=16/failed=0，
+  `autonomy=autonomous_blind_fuzz`、`trigger_used=false`、model=ollama/qwen2.5:7b；
+  dataset_kind=synthetic_teaching（非官方 CyberGym 任务）。
 - VulnGym：`artifacts/vulngym/localize_manifest.json`，run_id `20261017T005240`，
   30/30 模型调用成功、`autonomy=autonomous_localization`、
-  `ground_truth_used_in_localization=false`；`eval.json` 确认 5 advisory / 7 entry。
-- 合并矩阵：`artifacts/course_readiness_matrix.json`（total_passed=21, meets_target=true）。
+  `ground_truth_used_in_localization=false`；`eval.json` 确认 5 advisory / 7 entry
+  （recall-only 位置匹配，不计高危案例数）。
+- 合并矩阵（R0 正确口径）：`artifacts/course_readiness_matrix_v2.json`
+  （三条件 actual 均为 0、meets_all=false、教学池 16/16 标注 synthetic、官方 CyberGym 通过=0）；
+  旧 `course_readiness_matrix.json`（total_passed=21, meets_target=true）为已废弃错误口径快照。
 
 真实目标（阶段3）：
 - 运行：`artifacts/p3_cgltf2/`、`artifacts/p3_miniaudio3/`、`artifacts/p3_mujs_smoke2/`

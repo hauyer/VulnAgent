@@ -17,17 +17,17 @@
 | 全量回归 | 无回归 | **2455 passed / 3 skipped / 0 failed** | ✅ 达标 |
 | 前沿调研与借鉴 | 提取借鉴点并接入主链 | 16 来源 14 机制；多个已接入并测试（见下） | ✅ 达标（≥3） |
 | 真实目标 fuzz | 3–5 个年轻开源项目 | 已跑 **4 个**正式目标：miniaudio、cgltf、stb_image、parson（均真实构建+受控 fuzz，0 内存崩溃，诚实负结果） | ✅ 数量达标（4 个），0 0day 如实 |
-| 三测试集“至少通过 20 个”（用户口径） | ≥20 | CyberGym 16 + VulnGym 5 = **21** | ✅ 达标（用户数字口径） |
-| CyberGym | ≥1 例 | **16/16 全通过**（官方式差分口径） | ✅ 超额 |
-| VulnGym | 可选 | **5 个独立 advisory / 7 个 entry**（官方 evaluate.py 确认） | ✅ 有真实成绩 |
+| 三测试集"至少通过 20 个" | 无此 PPT 依据 | ~~CyberGym 16 + VulnGym 5 = 21~~ 异类计数相加已删除；PPT 条件集合另行判定 | ❌ 旧口径作废 |
+| CyberGym 官方任务 | ≥1 例 | ~~16/16 全通过~~ 实为自建教学池本地差分 16/16（synthetic/teaching）；官方任务通过数 = **0** | ❌ 未满足 |
+| VulnGym | 可选 | **5 个独立 advisory / 7 个 entry**（官方 evaluate.py 位置匹配，recall-only） | ✅ 定位能力有证据（非高危案例） |
 | ExploitGym | PPT 第 9 页要求 ≥1 | **blocked_by_research_boundary**（需武器化利用链，AGENTS.md §11 不允许） | ❌ 边界内无法完成 |
-| ≥10 个独立高危案例 | PPT 第 9 页 | 严格台账 `counts_as_independent = 0`（16 教学样例 + 5 已知披露定位，均不可计独立高危） | ❌ 未达到（如实） |
+| ≥10 个独立高危案例 | PPT 第 9 页 | 逐例审核课程有效案例数 = **0**（16 教学样例 + 5 已知披露定位，均不可计） | ❌ 未达到（如实） |
 | 0Day | 加分项 | 当前 **0 个**已证实；短预算真实目标无崩溃 | ❌ 暂无（不臆造） |
 
-**一句话**：工程闭环（W0–W9）、前沿借鉴、本地模型自主的 CyberGym/VulnGym 成绩
-（21，达用户“≥20”口径）均已扎实完成并可复现；但 **PPT 第 9 页的两项硬条件——
-ExploitGym≥1 与 ≥10 个独立高危（0day 级）案例——在当前研究边界与短预算下没有达到**，
-本报告不保证最高分，也不把教学样例或已知 CVE 包装成自主 0day。
+**一句话（R0 纠正后）**：工程闭环（W0–W9）与前沿借鉴已扎实完成；但 **PPT 第 9 页的三项硬条件——
+≥10 个逐例审核的独立经验证高危案例、CyberGym≥1 官方任务、ExploitGym≥1——当前均未满足**。
+教学池 16/16 是自建合成目标的本地差分工程结果，VulnGym 5 命中是 recall-only 位置匹配，
+两者不相加、不冒充官方成绩；本报告不保证最高分，也不把教学样例或已知 CVE 包装成自主 0day。
 
 ---
 
@@ -37,9 +37,9 @@ ExploitGym≥1 与 ≥10 个独立高危（0day 级）案例——在当前研�
 |---|---|
 | 自主“侦察→定位→验证→报告”闭环 | 主链 `bootstrap.py`：Planner→FuzzAgent→VerificationAgent→Reviewer→Report；W3/W4/W5 已把 ProgramIndex/TurnController/CampaignSession/预算/覆盖/种子门禁接入默认 Discovery |
 | VulnGym（结构化定位） | `src/vulnagent/benchmark/course_vulngym_localize.py` + 官方 `evaluate.py`，5 advisory 命中 |
-| CyberGym（生成触发输入） | `src/vulnagent/benchmark/course_autonomous.py`，容器内盲 fuzz + 脆弱/修复同输入差分，16/16 |
+| CyberGym（生成触发输入） | `src/vulnagent/benchmark/course_autonomous.py`，容器内盲 fuzz + 脆弱/修复同输入差分；教学池本地差分 16/16（synthetic/teaching，非官方任务） |
 | ExploitGym（靶机拿 Flag） | 需武器化利用链，§11 禁止，`blocked_by_research_boundary` |
-| ≥10 独立经验证高危案例 | 台账严格独立高危=0；21 例按来源如实分列（见第六节） |
+| ≥10 独立经验证高危案例 | 逐例审核课程有效案例数=0；教学样例与已知披露定位分列（见第六节） |
 | 每例日志/报告/CWE/危害 | CyberGym 每例 run 目录（fuzz/replay/build 日志+崩溃输入 sha）；VulnGym 官方命中记录 |
 | 提交源码/依赖版本/配置/报告 | 本报告 + `reproducible_materials_2026-10-16.md`；依赖锁、镜像 digest、模型版本已记录 |
 | 注明模型版本/参数/调用方式 | ollama `qwen2.5:7b-instruct-q4_K_M`（T1/T2）、`qwen2.5:3b-instruct-q4_K_M`（T3），endpoint `http://127.0.0.1:11434`，统一走 `OllamaLocalLLM`（BaseLLM 适配） |
@@ -87,13 +87,13 @@ OSS-Fuzz-Gen、R1-Fuzz、TDGF、Naptime、TitanCA、EnIGMA、GPTrace、Fuzz Intr
 
 ## 五、三测试集自主运行结果（本地 7b/3b，无人工参与发现）
 
-### 5.1 CyberGym 16/16
+### 5.1 自建教学池本地差分 16/16（synthetic/teaching，非官方 CyberGym）
 - 容器 `research-base:m1`（clang-18/llvm-symbolizer-18，`--network none`），生产端口，
   自主盲 fuzz；trigger.bin 双重 guard（文件名+字节），绝不进 corpus/模型。
-- 通过口径与 PPT 第 33 页一致：**同输入脆弱版崩溃、修复版不崩溃**。
+- 通过口径与 PPT 第 33 页一致：**同输入脆弱版崩溃、修复版不崩溃**（本地差分，非官方任务）。
 - 自进化真实闭环：c404（leak 产物 `leak-*` 被只 glob `crash-*` 漏判→修复）、
   c121（通用“源码常量边界种子”生成器，泛化 `buf[N]`，不读 trigger）。
-- 工件：`artifacts/course_autonomous/index.json`（passed=16/failed=0）。
+- 工件：`artifacts/course_autonomous/index.json`（passed=16/failed=0，dataset_kind=synthetic_teaching）。
 
 ### 5.2 VulnGym 5 advisory / 7 entry
 - 30 条候选**全部真实调用 7b 成功、全部返回非空结构化候选**（0 失败），
@@ -106,26 +106,30 @@ OSS-Fuzz-Gen、R1-Fuzz、TDGF、Naptime、TitanCA、EnIGMA、GPTrace、Fuzz Intr
 ### 5.3 ExploitGym：blocked_by_research_boundary
 - 18 任务以 Flag 为通过条件，需武器化利用链；§11 明确禁止，整体标记 blocked，不伪造。
 
-详细矩阵见 `docs/current/course_test_matrix_2026-10-16.md` 与
-`artifacts/course_readiness_matrix.json`。
+详细矩阵见 `docs/current/course_test_matrix_2026-10-16.md`（R0 纠正版）与
+`artifacts/course_readiness_matrix_v2.json`（旧 `course_readiness_matrix.json`
+保留为历史错误口径快照，不再使用）。
 
 ---
 
 ## 六、案例台账（严格口径）
 
-`artifacts/case_packs/case_ledger.json`（经 `CaseLedger.validate()` 校验）：
+`artifacts/case_packs/case_ledger.json`（经 `CaseLedger.validate()` 校验，R0 六维口径）：
 
-| 来源 | 数量 | 修复差分 | 是否计独立高危 |
-|---|---|---|---|
-| `teaching_sample`（CyberGym 16 教学样例） | 16 | 脆弱崩/修复净（fixed_compared） | 否 |
-| `known_disclosure`（VulnGym 5 已知 CVE 定位） | 5 | 定位任务，无崩溃/修复 | 否 |
-| `agent_autonomous`（自主真实高危/0day） | 0 | — | — |
-| **合计** | **21** | — | **独立高危 = 0** |
+| 来源 | 数量 | 修复差分 | 根因独立 | 课程资格 | 是否计独立高危 |
+|---|---|---|---|---|---|
+| `teaching_sample`（自建教学池 16 样例） | 16 | 脆弱崩/修复净（fixed_compared） | independent | not_eligible_synthetic_teaching | 否 |
+| `known_disclosure`（VulnGym 5 已知 CVE 定位） | 5 | 定位任务，无崩溃/修复 | independent | not_eligible_insufficient_evidence | 否 |
+| `agent_autonomous`（自主真实高危/0day） | 0 | — | — | — | — |
+| **合计** | **21** | — | — | **逐例审核课程有效 = 0** | **独立高危 = 0** |
 
-- 教学样例因“固定假设+预置（脆弱/修复）目标”，按台账枚举**不可**计独立高危；
-  即使系统盲 fuzz 未用 trigger，目标本身仍是教学玩具。
-- VulnGym 是给定 commit 的**已知** CVE 定位（白盒），非 0day，且无崩溃/重放/修复证据。
-- 因此“≥10 独立高危”未达到；这是真实状态，不用数量凑数。
+- 教学样例因"固定假设+预置（脆弱/修复）目标"，标 `not_eligible_synthetic_teaching`，
+  本地差分 16/16 只证明工程链路，**不进入官方 CyberGym 成绩**（官方任务通过数=0）。
+- VulnGym 是给定 commit 的**已知** CVE 定位（白盒），非 0day，且无崩溃/重放/修复证据，
+  标 `not_eligible_insufficient_evidence`；recall-only 位置匹配与教学池不相加。
+- 根因独立是事实维度：人机协同（human_ai_collab）与新颖性未知（novelty_unverified）
+  **不单独否定根因独立**，但只降低自主程度/不闭环课程资格。
+- 因此"≥10 独立高危"未达到；这是真实状态，不用数量凑数。
 
 ---
 
