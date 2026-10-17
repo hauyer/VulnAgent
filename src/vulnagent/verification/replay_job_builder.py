@@ -68,6 +68,8 @@ def build_replay_job(
     harness_version: int = -1,
     harness_dir: str = "",
     harness_files: Iterable[str] = (),
+    legal_inputs: Iterable[str] = (),
+    legal_inputs_expected_behavior: Iterable[str] = (),
 ) -> ReplayJob:
     """Build the immutable, hash-bound replay job for one discovery candidate.
 
@@ -113,6 +115,28 @@ def build_replay_job(
             hf_path = Path(hf)
             harness_files_sha[hf_path.name] = sha256_hex_prefix(hf_path)
 
+    # -- R3 / P0-D: bind every legal regression sample's identity.  A missing
+    # sample file raises here (fail closed) instead of recording an empty digest
+    # the independent rebuild could not reject.
+    legal_inputs_list = list(legal_inputs)
+    behavior_list = list(legal_inputs_expected_behavior)
+    legal_identity: list[dict[str, str]] = []
+    for idx, li_path in enumerate(legal_inputs_list):
+        p = Path(li_path)
+        if not p.is_file():
+            raise FileNotFoundError(
+                f"build_replay_job: legal regression sample missing: {p}")
+        behavior = (
+            behavior_list[idx] if idx < len(behavior_list)
+            else "clean_exit_with_output"
+        )
+        legal_identity.append({
+            "path": str(p),
+            "sha256": sha256_hex_prefix(p),
+            "expected_behavior": str(behavior),
+            "source": "legal_regression",
+        })
+
     job = ReplayJob(
         replay_job_id=new_replay_job_id(),
         discovery_run_id=discovery_run_id,
@@ -134,6 +158,7 @@ def build_replay_job(
         harness_version=harness_version,
         harness_dir=str(Path(harness_dir)) if harness_dir else "",
         harness_files_sha256=harness_files_sha,
+        legal_inputs=legal_identity,
     )
     logger.info(
         "built ReplayJob %s for %s run=%s input=%s(%s) sources=%d",

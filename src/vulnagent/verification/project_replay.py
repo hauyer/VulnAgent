@@ -390,14 +390,79 @@ class _ProjectBuildRun:
             self._failure(clean, "build", variant, str(exc))
             return CompileResult(compiled=False, reason=f"project replay build unavailable: {exc}")
 
+    @staticmethod
+    def _legal_sample_index(work_dir) -> int | None:
+        """Detect a legal-regression run from the ReplayVerifier's work dir.
+
+        The base verifier runs each legal sample in
+        ``work/fixed/legal/sample-{idx}/``; the PoV replay runs directly in
+        ``work/fixed``.  Returns the sample index, or None for the PoV replay.
+        """
+        try:
+            parts = Path(work_dir).resolve().parts
+        except (OSError, ValueError):
+            return None
+        for i, part in enumerate(parts):
+            if part == "legal" and i + 1 < len(parts):
+                m = re.fullmatch(r"sample-(\d+)", parts[i + 1])
+                if m:
+                    return int(m.group(1))
+        return None
+
+    def _run_legal_sample(
+        self, clean: Path, runner: "ContainerRunner",
+        input_path: Path, sample_idx: int, binary: Path,
+    ) -> RunOutcome:
+        """Run ONE identity-bound legal regression sample on the fixed build.
+
+        R3 / P0-D: the sample is copied into the isolated verification view and
+        its recorded sha256 is re-checked BEFORE running.  A missing / tampered /
+        mismatched sample raises (fail closed -> the fix is never credited).
+        Each sample uses its OWN log phase, so the PoV ``replay.*`` log is never
+        overwritten.
+        """
+        identity = self.replay.get("legal_inputs_identity") or []
+        if not isinstance(identity, list) or sample_idx >= len(identity):
+            raise ValueError(
+                f"legal sample {sample_idx} has no identity manifest entry")
+        entry = identity[sample_idx]
+        expected_sha = str(entry.get("sha256") or "")
+        if not expected_sha:
+            raise ValueError(
+                f"legal sample {sample_idx} identity manifest lacks sha256")
+        legal_input_host = (
+            clean / "verification" / f"legal-sample-{sample_idx}.input"
+        )
+        shutil.copy2(input_path, legal_input_host)
+        if not _hash_prefix_matches(sha256_hex_prefix(legal_input_host), expected_sha):
+            raise ValueError(
+                f"legal sample {sample_idx} sha256 mismatch before execution")
+        command = (
+            _ENV + shlex.quote(f"/workspace/build/{self.binary_name}")
+            + f" /workspace/verification/legal-sample-{sample_idx}.input -runs=1"
+        )
+        phase = f"legal-sample-{sample_idx}"
+        rc, stdout, stderr = self._capture(
+            runner, command, clean / "verification", phase,
+        )
+        for path in (clean / "verification").glob(f"{phase}.*"):
+            self._record(path, phase, binary.parent.name)
+        return RunOutcome(True, False, rc, stderr, stdout)
+
     def run(self, binary: Path, input_path: Path, work_dir: Path) -> RunOutcome:
         """Return the actual target status and complete output, without tail/pipes."""
-        del work_dir
         try:
             clean, runner = self.builds[str(binary.resolve())]
             built = clean / "build" / self.binary_name
             if sha256_hex_prefix(binary) != sha256_hex_prefix(built):
                 raise ValueError("container replay binary identity changed after build")
+            # R3 / P0-D: a legal-regression sample run gets its own identity
+            # manifest + independent log path; the PoV replay keeps the
+            # ``input_sha256`` binding and the shared ``replay.*`` log.
+            sample_idx = self._legal_sample_index(work_dir)
+            if sample_idx is not None:
+                return self._run_legal_sample(
+                    clean, runner, input_path, sample_idx, binary)
             copied_input = clean / "verification" / "replay.input"
             shutil.copy2(input_path, copied_input)
             if sha256_hex_prefix(copied_input) != self.replay.get("input_sha256"):

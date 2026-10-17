@@ -136,6 +136,13 @@ class ReplayJob:
     #: snapshot is mapped into the clean execution view.
     harness_files_sha256: dict[str, str] = field(default_factory=dict)
 
+    #: R3 / P0-D: legal regression samples with FULL identity.  Each entry is a
+    #: dict ``{"path","sha256","expected_behavior","source"}``.  The independent
+    #: fixed rebuild copies each sample into its own confined workspace view and
+    #: re-checks the recorded sha256 BEFORE running it; a missing / escaped /
+    #: hash-mismatched sample fails closed (the fix is never credited).
+    legal_inputs: list[dict[str, str]] = field(default_factory=list)
+
     def to_replay_context_dict(self) -> dict:
         """Serialize onto the existing ``candidate.metadata["replay_context"]``
         hook.
@@ -170,4 +177,18 @@ class ReplayJob:
             "harness_version": self.harness_version,
             "harness_dir": self.harness_dir,
             "harness_files_sha256": dict(self.harness_files_sha256),
+            # -- R3 / P0-D legal regression samples -------------------------
+            # ``legal_inputs`` is the path list the base ReplayVerifier resolves
+            # to run on the fixed build; ``legal_inputs_identity`` is the parallel
+            # manifest (sha256 / expected behavior / source) the isolated
+            # ProjectReplay workspace re-checks before running each sample.
+            "legal_inputs": [li.get("path", "") for li in self.legal_inputs],
+            "legal_inputs_identity": [
+                {
+                    "sha256": li.get("sha256", ""),
+                    "expected_behavior": li.get("expected_behavior", ""),
+                    "source": li.get("source", ""),
+                }
+                for li in self.legal_inputs
+            ],
         }

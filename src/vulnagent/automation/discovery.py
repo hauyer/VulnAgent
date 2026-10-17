@@ -732,6 +732,63 @@ class AutomationDiscoveryEngine:
                                "cov_binary": cov_binary_name}
             record("build", stages["build"])
 
+            # R3 / P0-C: the no-model / template-degraded path builds the harness
+            # INSIDE run_episodes, so the pre-episodes W1 smoke + blocking-
+            # diagnostics gate never ran.  Run the SAME legality checks here on
+            # the built binary so EVERY generation path (lifecycle template / LLM
+            # / no-model fallback / compile repair) is held to the same bar.  A
+            # smoke that cannot run is recorded with a STRUCTURED reason, never
+            # silently left SMOKE_UNKNOWN.
+            if not client.is_available()[0]:
+                smoke_rc: int | None = None
+                smoke_units: int | None = None
+                smoke_log = ""
+                smoke_unavailable_reason = ""
+                try:
+                    smoke_res = runner.run_shell(
+                        f'/workspace/build/{binary_name} /workspace/corpus/bootstrap '
+                        f'-runs=1 -max_len=4096',
+                        timeout_s=90,
+                    )
+                    smoke_log = (smoke_res.stdout or "") + (smoke_res.stderr or "")
+                    smoke_rc = smoke_res.returncode
+                    smoke_units = _parse_libfuzzer_units(smoke_log)
+                    smoke_state = classify_smoke(
+                        smoke_log,
+                        executed_units=smoke_units if smoke_units is not None else 0,
+                        exit_code=smoke_rc,
+                    )
+                except Exception as exc:
+                    smoke_state = SMOKE_UNKNOWN
+                    smoke_unavailable_reason = f"no-model smoke run failed: {exc}"
+                    logger.warning("no-model smoke run failed: %s", exc)
+                # Recompute blocking diagnostics from whatever build log we can
+                # read back from disk (the no-model path built inside episodes).
+                try:
+                    build_log_disk = workspace / f"build-v{active_version}.log"
+                    if build_log_disk.is_file():
+                        build_log_text = build_log_disk.read_text(
+                            encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
+                bad_harness_diags = blocking_harness_diagnostics(
+                    build_log_text, f"{spec.name}_fuzzer.c")
+                stages["harness_validity"] = {
+                    "build_valid": harness_validity.build_valid,
+                    "preconditions_ok": harness_validity.preconditions_ok,
+                    "input_reached_entry": harness_validity.input_reached_entry,
+                    "lifecycle_profile": harness_validity.lifecycle_profile,
+                    "reasons": list(harness_validity.reasons),
+                    "blocking_harness_diagnostics": bad_harness_diags,
+                    "smoke": smoke_state,
+                    "smoke_exit_code": smoke_rc,
+                    "smoke_executed_units": smoke_units,
+                    "smoke_tail_display": (smoke_log or "")[-2048:],
+                    "gate_path": "no_model_post_episodes",
+                    "smoke_unavailable_reason": smoke_unavailable_reason,
+                }
+                record("harness_validity", stages["harness_validity"])
+
             # --- Closed loop (4): seed-value gate on round-0 ft ---
             # W4.3: the gate compares the SAME build / existing corpus baseline
             # (round-0 ft) against the accumulated ft, not a fixed baseline=0.
