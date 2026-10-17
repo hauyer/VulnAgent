@@ -17,6 +17,10 @@ class ReviewerAgent(BaseAgent):
         verification_by_id = {item.vulnerability_id: item for item in context.verifications}
         notes: list[str] = []
         seen: set[str] = set()
+        # R7: track root-cause dedup keys so repeated runs / multi-input
+        # observations of the SAME defect are flagged (the reviewer never sets
+        # status -- it only reports consistency).
+        root_cause_seen: dict[str, str] = {}
         for finding in context.findings:
             if finding.vulnerability_id in seen:
                 notes.append(f"duplicate finding: {finding.vulnerability_id}")
@@ -32,6 +36,22 @@ class ReviewerAgent(BaseAgent):
                 notes.append(f"invalid confidence: {finding.vulnerability_id}")
             if not finding.title or not finding.description or not finding.source_agent:
                 notes.append(f"missing required field: {finding.vulnerability_id}")
+            # R7: severity must be evidence-based; a finding without the sealed
+            # assessment did not go through the structured grading boundary.
+            if not isinstance(finding.metadata.get("severity_assessment"), dict):
+                notes.append(f"severity not evidence-assessed: {finding.vulnerability_id}")
+            rci = finding.metadata.get("root_cause_identity")
+            if isinstance(rci, dict):
+                key = rci.get("dedup_key", "")
+                if key:
+                    prior = root_cause_seen.get(key)
+                    if prior and prior != finding.vulnerability_id:
+                        notes.append(
+                            f"shared root cause {key!r}: {finding.vulnerability_id} "
+                            f"shares a root-cause identity with {prior}"
+                        )
+                    else:
+                        root_cause_seen[key] = finding.vulnerability_id
         message = AgentMessage(
             message_id=new_message_id(),
             task_id=task.task_id,

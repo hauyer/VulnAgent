@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from vulnagent.contracts import AnalysisContext, Evidence, EvidenceType, ReportRequest, ReportResult, VerificationResult, VulnerabilityCandidate, VulnerabilityStatus
+from vulnagent.cases.case_pack import build_case_pack_from_context
 from vulnagent.evidence.graph import build_evidence_graph
 from vulnagent.report.remediation import DISCLAIMER, guidance_for, normalize_cwe, remediation_priority
 from vulnagent.report.severity import SEVERITY_ORDER, severity_cn, severity_label, severity_label_from_rank, severity_rank
@@ -83,6 +84,9 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         if verification is not None:
             related_ids.update(verification.evidence_ids)
         missing_evidence_ids.update(evidence_id for evidence_id in related_ids if evidence_id not in evidence_by_id)
+        related_evidence = [
+            evidence_by_id[i] for i in sorted(related_ids) if i in evidence_by_id
+        ]
 
         effective_status = _effective_status(finding, verification)
         rank = severity_rank(finding.severity)
@@ -92,8 +96,13 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         findings.append({
             "finding": finding.model_dump(mode="json"),
             "verification": verification.model_dump(mode="json") if verification else None,
-            "evidence": [evidence_by_id[evidence_id].model_dump(mode="json") for evidence_id in sorted(related_ids) if evidence_id in evidence_by_id],
+            "evidence": [item.model_dump(mode="json") for item in related_evidence],
             "severity": _severity_block(finding.severity),
+            # R7: project the evidence-based severity assessment sealed by the
+            # verification boundary (never re-grade from title/CWE here).
+            "severity_assessment": _severity_assessment_block(finding),
+            # R7: per-finding case-pack integrity built from formal context.
+            "case_pack": _case_pack_block(finding, verification, related_evidence, request.task),
             "reasoning": _reasoning_block(finding, verification, effective_status, evidence_by_id),
             "remediation": _remediation_block(finding, effective_status, rank),
         })
@@ -120,11 +129,20 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
             "findings_by_status": statuses,
             "findings_by_severity": _build_severity_distribution(request.findings),
             "severity_ordered_finding_ids": _build_severity_ordered_ids(request.findings),
+            # R7: independent root causes (multi-dimensional dedup, not stack hash)
+            # and how many per-finding case packs cleared the integrity gate.
+            "independent_root_cause_count": _independent_root_cause_count(request.findings),
+            "case_pack_complete_count": sum(
+                1 for f in request.findings
+                if (f.metadata.get("root_cause_identity")
+                    and f.metadata.get("severity_assessment", {}).get("grade") not in (
+                        None, "", "unknown"))
+            ),
         },
         "findings": findings,
         "cwe_classification": _build_cwe_classification(request.findings),
         "evidence_timeline": _build_evidence_timeline(request.evidence, request.findings, request.verifications),
-        "risk_summary": _build_risk_summary(request.findings, effective_status_by_finding, severity_by_finding, request.evidence),
+        "risk_summary": _build_risk_summary(request.findings, effective_status_by_finding, severity_by_finding, request.evidence, request.task),
         "binary_protection_analysis": _build_binary_protection_analysis(request.evidence),
         "software_code_security": _build_software_code_security(
             request.findings,
@@ -390,6 +408,66 @@ def _severity_block(value: str | None) -> dict[str, Any]:
     }
 
 
+def _severity_assessment_block(finding: VulnerabilityCandidate) -> dict[str, Any]:
+    """Project the evidence-based severity assessment sealed upstream.
+
+    The report never re-grades: it reads ``finding.metadata["severity_assessment"]``
+    produced by the verification boundary.  When absent (e.g. a candidate that
+    never reached the structured verifier), the grade is reported as
+    ``unassessed`` rather than inferred from the title/CWE.
+    """
+    sa = finding.metadata.get("severity_assessment")
+    if not isinstance(sa, dict):
+        return {
+            "grade": "unassessed",
+            "evidence_based": False,
+            "rationale": ["severity not evidence-assessed by the verification boundary"],
+            "facts": {},
+        }
+    return {
+        "grade": sa.get("grade", "unknown"),
+        "evidence_based": bool(sa.get("evidence_based", False)),
+        "rationale": list(sa.get("rationale", [])),
+        "facts": sa.get("facts", {}) or {},
+    }
+
+
+def _case_pack_block(
+    finding: VulnerabilityCandidate,
+    verification: VerificationResult | None,
+    evidence: list[Evidence],
+    task: Any,
+) -> dict[str, Any]:
+    """Build the per-finding case pack from formal context and project integrity.
+
+    This is a projection of the same formal objects the rest of the report uses;
+    it does not re-judge the vulnerability.
+    """
+    pack = build_case_pack_from_context(
+        finding, verification, evidence, task=task
+    )
+    integ = pack.integrity
+    return {
+        "case_id": pack.case_id,
+        "complete": pack.complete,
+        "integrity": integ.as_dict() if integ is not None else None,
+        "dimensions": {d.key: d.status for d in pack.dimensions},
+    }
+
+
+def _independent_root_cause_count(findings: list[VulnerabilityCandidate]) -> int:
+    """Count distinct root causes via the multi-dimensional dedup key sealed on
+    each finding.  The discovery-side stack hash is only the initial bucket;
+    grouping here uses the verification-boundary ``root_cause_identity.dedup_key``.
+    """
+    keys = set()
+    for f in findings:
+        rci = f.metadata.get("root_cause_identity")
+        if isinstance(rci, dict) and rci.get("dedup_key"):
+            keys.add(rci["dedup_key"])
+    return len(keys)
+
+
 def _reasoning_block(
     finding: VulnerabilityCandidate,
     verification: VerificationResult | None,
@@ -591,6 +669,7 @@ def _build_risk_summary(
     effective_status_by_finding: dict[str, str],
     severity_by_finding: dict[str, int],
     evidence: list[Evidence] | None = None,
+    task: Any = None,
 ) -> dict[str, Any]:
     by_status = {status.value: 0 for status in VulnerabilityStatus}
     for finding in findings:
@@ -603,6 +682,40 @@ def _build_risk_summary(
     actionable = total - rejected
 
     exec_state, exec_reasons = _derive_research_execution_state(evidence or [])
+
+    # R7: terminal-state consistency.  A task that ended FAILED must report the
+    # failure -- it must not be re-worded as "reporting" or as a completed
+    # analysis.  The four branches (evidence missing / environment blocked /
+    # no candidate in scope / explicitly rejected) are expressed below; here we
+    # only add the explicit task-failure branch that overrides the "has findings"
+    # wording.
+    task_status = getattr(task, "status", None)
+    task_status_v = getattr(task_status, "value", task_status)
+    task_error = getattr(task, "error", None) or ""
+    if task_status_v == "failed":
+        err = task_error or "task ended in failed state"
+        headline = (
+            f"本次分析任务以失败终止（{err}）：已产生的 {total} 项候选仅为中间产物，"
+            "不能据此判定目标安全或存在漏洞；需修复后重新分析。"
+        )
+        return {
+            "overall_level": "NONE",
+            "overall_level_rank": 0,
+            "overall_level_cn": "无",
+            "headline": headline,
+            "conclusion": "task_failed",
+            "execution_state": exec_state,
+            "execution_reasons": [err, *exec_reasons],
+            "counts": {
+                "total": total,
+                "confirmed": confirmed,
+                "rejected": rejected,
+                "pending": pending,
+                "actionable": actionable,
+                "by_status": by_status,
+            },
+            "top_risks": [],
+        }
 
     actionable_findings = [
         finding

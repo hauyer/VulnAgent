@@ -174,6 +174,18 @@ class VerificationAgent(BaseAgent):
         # evidence so a verdict can be traced back to its rationale and inputs.
         for finding, verdict in zip(findings, verifications):
             finding.status = statuses[finding.vulnerability_id]
+            # R7: propagate the evidence-based severity assessment and the
+            # multi-dimensional root-cause identity sealed by the verification
+            # boundary onto the candidate metadata, so the report projects ONE
+            # auditable conclusion instead of re-grading from title/CWE.  This
+            # never changes the public vulnerability status (set above from the
+            # independent verdict only).
+            sev_assessment = verdict.metadata.get("severity_assessment")
+            if isinstance(sev_assessment, dict):
+                finding.metadata["severity_assessment"] = dict(sev_assessment)
+            root_cause = verdict.metadata.get("root_cause_identity")
+            if isinstance(root_cause, dict):
+                finding.metadata["root_cause_identity"] = dict(root_cause)
             # Section 4-A: record the independent replay run id and the raw
             # replay log path inside this evidence so a report walks from the
             # verdict back to the independent run's original output.
@@ -198,6 +210,13 @@ class VerificationAgent(BaseAgent):
                     "duplicate_ids": finding.metadata.get("duplicate_ids", []),
                     "independent_run_id": verdict.metadata.get("independent_run_id", ""),
                     "replay_output_path": replay_output_path or "",
+                    # R7: carry the evidence-based grade on the verdict evidence so
+                    # the projection can trace it back to the independent run.
+                    "severity_grade": (
+                        sev_assessment.get("grade")
+                        if isinstance(sev_assessment, dict)
+                        else None
+                    ),
                 },
                 reliability=0.5,
                 created_by=self.name,

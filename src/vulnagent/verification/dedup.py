@@ -21,8 +21,15 @@ observations of the same key collapse to one case.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Iterable
 
-__all__ = ["RootCauseIdentity", "root_cause_key", "same_root_cause"]
+__all__ = [
+    "RootCauseIdentity",
+    "root_cause_key",
+    "same_root_cause",
+    "cluster_causes",
+    "independent_root_cause_count",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,3 +117,38 @@ def same_root_cause(a: RootCauseIdentity, b: RootCauseIdentity) -> bool:
         or _norm(a.access_class) == _norm(b.access_class)
     )
     return loc_match and cwe_match and access_match
+
+
+def cluster_causes(
+    identities: Iterable[RootCauseIdentity],
+) -> list[list[RootCauseIdentity]]:
+    """Group observations into clusters of the SAME underlying root cause.
+
+    The stack hash / crash signature is only the *initial bucket*; this clustering
+    applies the full multi-dimensional identity (source snapshot + file/function +
+    access class + CWE family + patch scope).  Two observations that land in the
+    same stack bucket but differ in location / mechanism / object are NOT fused.
+
+    Returns a list of clusters; the length is the number of independent root
+    causes observed in this batch.
+    """
+    clusters: list[list[RootCauseIdentity]] = []
+    for ident in identities:
+        placed = False
+        for cluster in clusters:
+            # Compare against the cluster representative; transitivity is safe
+            # because same_root_cause is an equivalence on these dimensions.
+            if same_root_cause(ident, cluster[0]):
+                cluster.append(ident)
+                placed = True
+                break
+        if not placed:
+            clusters.append([ident])
+    return clusters
+
+
+def independent_root_cause_count(
+    identities: Iterable[RootCauseIdentity],
+) -> int:
+    """Number of distinct root causes in a batch (stack-hash bucketing aside)."""
+    return len(cluster_causes(identities))

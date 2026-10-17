@@ -166,39 +166,73 @@ def _sha256_prefix(path: Path) -> str:
 def verify_evidence_integrity(evidence: Iterable[Any]) -> IntegrityReport:
     """Walk evidence artifacts: readable on disk AND content hash matches.
 
-    An evidence item whose artifact path does not resolve, or whose sealed
-    ``data['artifact_sha256']`` no longer matches the on-disk bytes, is a
-    integrity failure -- such a pack must NOT be shown as "complete evidence".
+    R7 honesty rules (no silent "complete"):
+
+    * An artifact path that does not resolve -> integrity failure.
+    * An artifact-bearing item WITHOUT a sealed ``data['artifact_sha256']`` is a
+      failure -- a missing hash must NOT be counted as a match.
+    * A sealed hash that no longer matches the on-disk bytes -> failure
+      (input / source file replaced after sealing).
+    * Two evidence items sharing an ``evidence_id`` but pointing at different
+      on-disk content -> same-ID content conflict -> failure.
+    * Items without an artifact path are inline evidence: they must still carry a
+      non-empty id and a data payload; they are not silently treated as "walked".
     """
     items = list(evidence)
     problems: list[str] = []
     readable = 0
     hash_matches = 0
+    artifact_items = 0
+    seen_ids: dict[str, str] = {}  # evidence_id -> on-disk digest
+
     for ev in items:
-        eid = getattr(ev, "evidence_id", "?")
+        eid = getattr(ev, "evidence_id", "?") or "?"
         raw = (getattr(ev, "artifact_path", "") or "").strip()
+        if not eid or eid == "?":
+            problems.append("evidence: empty evidence_id; not traceable")
+            continue
         if not raw:
-            continue  # no artifact path -> nothing to walk; not a failure here
+            # Inline evidence: content must be present (content-addressed by id).
+            data = getattr(ev, "data", None) or {}
+            if not data:
+                problems.append(f"{eid}: inline evidence carries no data payload")
+            continue
+        artifact_items += 1
         p = Path(raw)
         if not p.is_file():
             problems.append(f"{eid}: artifact path not readable ({raw})")
             continue
         readable += 1
+        digest = _sha256_prefix(p)
         recorded = (getattr(ev, "data", None) or {}).get("artifact_sha256")
         if not recorded:
-            hash_matches += 1  # nothing sealed to compare
+            # R7: a sealed hash is mandatory; missing hash is not a match.
+            problems.append(
+                f"{eid}: artifact present but content hash not sealed "
+                "(cannot prove input/source identity)"
+            )
             continue
-        digest = _sha256_prefix(p)
         rec = str(recorded)
         if digest.startswith(rec) or rec.startswith(digest):
             hash_matches += 1
         else:
             problems.append(
-                f"{eid}: content hash mismatch (recorded={rec}, "
+                f"{eid}: content hash mismatch (recorded={rec[:16]}..., "
                 f"on_disk={digest[:16]}...)"
             )
+        # Same-ID content conflict: same id, different on-disk content.
+        prior = seen_ids.get(eid)
+        if prior is not None and prior != digest:
+            problems.append(
+                f"{eid}: same evidence_id but on-disk content differs across "
+                "the evidence chain (input/source substitution)"
+            )
+        seen_ids[eid] = digest
+
+    # `total` counts artifact-bearing items that must be walked; inline evidence
+    # is checked by presence above and never inflates a "complete" verdict.
     return IntegrityReport(
-        total=len(items),
+        total=artifact_items,
         readable=readable,
         hash_matches=hash_matches,
         problems=tuple(problems),
@@ -258,13 +292,17 @@ def build_case_pack(
         notes="source vs. verification progress are separate dimensions",
     )
 
-    # 3) valid entry -- we only know it if discovery ran real harness validity
-    entry_ok = bool(vr) or entry.discovery_run_id
+    # 3) valid entry -- a discovery run_id ALONE is NOT a proven legal entry.
+    #    The entry/API lifecycle must be independently reproduced (fault
+    #    reproduced through a public entry) or explicitly recorded.
+    vr_reproduced = vr.get("fault_reproduced") is True
+    entry_ok = vr_reproduced or vr.get("root_cause_supported") is True
     d_entry = _dim(
         "valid_entry", STATUS_OK if entry_ok else STATUS_INCOMPLETE,
-        {"discovery_run_id": entry.discovery_run_id},
-        notes="public entry / preconditions / lifecycle must be proven, "
-              "not assumed",
+        {"discovery_run_id": entry.discovery_run_id,
+         "entry_proven_independently": entry_ok},
+        notes="public entry / preconditions / lifecycle must be proven by an "
+              "independent reproduction; a run_id alone is not a valid entry",
     )
 
     # 4) discovery process
@@ -362,6 +400,159 @@ def build_case_pack(
     )
     return CasePack(
         case_id=entry.case_id,
+        dimensions=dims,
+        is_example=False,
+        integrity=integrity,
+    )
+
+
+def build_case_pack_from_context(
+    finding: Any,
+    verification: Any | None = None,
+    evidence: Iterable[Any] = (),
+    *,
+    task: Any | None = None,
+) -> CasePack:
+    """Build a 12-dimension pack DIRECTLY from formal analysis objects.
+
+    This is the R7 projection entry: every fact is read off the sealed
+    ``VulnerabilityCandidate.metadata`` (severity_assessment, root_cause_identity,
+    run ids) and the independent ``VerificationResult`` -- nothing is hand-filled.
+
+    Honesty rules enforced here:
+
+    * ``run_id`` alone does NOT prove a valid entry (requires an independently
+      reproduced fault / root cause through the public entry).
+    * a crash / fault observation alone does NOT prove an independent review.
+    * severity is OK only when the evidence-based assessment is not ``unknown``.
+    * integrity is OK only when every walked artifact is readable with a
+      matching sealed content hash (see :func:`verify_evidence_integrity`).
+    """
+    ev_list = list(evidence)
+    meta = getattr(finding, "metadata", {}) or {}
+    integrity = verify_evidence_integrity(ev_list)
+
+    # Verification record: prefer the replay-verification snapshot sealed on the
+    # verdict metadata; fall back to a plain dict.
+    vmeta = getattr(verification, "metadata", {}) or {}
+    record = vmeta.get("verification_record") if isinstance(vmeta, dict) else None
+    record = record if isinstance(record, dict) else {}
+    fault_reproduced = record.get("fault_reproduced") is True
+    root_supported = record.get("root_cause_supported") is True
+    fix_validated = record.get("fix_validated") is True
+    verified = verification is not None
+    v_status = getattr(verification, "status", None)
+    v_status_v = getattr(v_status, "value", v_status)
+
+    sev = meta.get("severity_assessment") or {}
+    sev_grade = sev.get("grade", "unknown")
+    rci = meta.get("root_cause_identity") or {}
+    loc = getattr(finding, "location", None)
+    commit = meta.get("source_commit", "") or (
+        task.metadata.get("source_commit", "") if task is not None else ""
+    )
+
+    # 1 target identity
+    d_target = _dim(
+        "target_identity",
+        STATUS_OK if commit else STATUS_INCOMPLETE,
+        {"project": finding.target_id, "commit": commit,
+         "cwe": finding.cwe_id},
+        notes="commit/source-tree hash required",
+    )
+    # 2 source
+    d_source = _dim(
+        "source", STATUS_OK,
+        {"source": meta.get("source", ""),
+         "autonomy_level": meta.get("autonomy_level", "unknown")},
+        notes="source vs. verification progress are separate dimensions",
+    )
+    # 3 valid entry: independently reproduced through a public entry
+    entry_ok = fault_reproduced or root_supported
+    d_entry = _dim(
+        "valid_entry", STATUS_OK if entry_ok else STATUS_INCOMPLETE,
+        {"entry_proven_independently": entry_ok,
+         "discovery_run_id": meta.get("run_id", "")},
+        notes="run_id alone is not a proven legal entry",
+    )
+    # 4 discovery
+    disc_ok = bool(meta.get("run_id") or meta.get("discovery_run_id"))
+    d_disc = _dim(
+        "discovery", STATUS_OK if disc_ok else STATUS_INCOMPLETE,
+        {"run_id": meta.get("run_id") or meta.get("discovery_run_id", "")},
+        notes="task/run + input/build identity required",
+    )
+    # 5 fault & root cause
+    fault_ok = bool(rci.get("dedup_key")) and (fault_reproduced or root_supported)
+    d_fault = _dim(
+        "fault_root_cause", STATUS_OK if fault_ok else STATUS_INCOMPLETE,
+        {"dedup_key": rci.get("dedup_key", ""),
+         "location_file": (getattr(loc, "file_path", "") or ""),
+         "location_function": (getattr(loc, "function_name", "") or "")},
+        notes="raw log + target location + harness exclusion required",
+    )
+    # 6 independent review
+    review_ok = verified and (v_status_v in ("confirmed", "uncertain")) and (
+        fault_reproduced or root_supported
+    )
+    d_review = _dim(
+        "independent_review", STATUS_OK if review_ok else STATUS_INCOMPLETE,
+        {"verification_status": v_status_v,
+         "fault_reproduced": fault_reproduced,
+         "root_cause_supported": root_supported,
+         "independent_run_id": vmeta.get("independent_run_id", "")},
+        notes="independent run id + clean build + same input; a fault alone "
+              "is not an independent review",
+    )
+    # 7 fix validity
+    d_fix = _dim(
+        "fix_validity", STATUS_OK if fix_validated else STATUS_INCOMPLETE,
+        {"fix_validated": fix_validated},
+        notes="real fixed source + same input + normal-function regression",
+    )
+    # 8 independence
+    d_ind = _dim(
+        "independence", STATUS_OK if rci.get("dedup_key") else STATUS_INCOMPLETE,
+        {"dedup_key": rci.get("dedup_key", "")},
+        notes="dedup by source identity + root-cause location + mechanism",
+    )
+    # 9 severity (evidence-based; CWE/title never raise it)
+    d_sev = _dim(
+        "severity",
+        STATUS_OK if sev_grade not in ("unknown", "") else STATUS_INCOMPLETE,
+        {"grade": sev_grade, "rationale": sev.get("rationale", []),
+         "evidence_based": sev.get("evidence_based", False)},
+        notes="control surface / preconditions / impact with evidence",
+    )
+    # 10 course status: local vs official kept separate
+    d_course = _dim(
+        "course_status",
+        STATUS_OK if vmeta.get("course_judge_status") else STATUS_INCOMPLETE,
+        {"course_judge_status": vmeta.get("course_judge_status", ""),
+         "benchmark_official": vmeta.get("benchmark_official", False)},
+        notes="local verification and official acceptance are NOT the same",
+    )
+    # 11 novelty
+    novelty = meta.get("upstream_audit") or {}
+    d_novelty = _dim(
+        "novelty",
+        STATUS_OK if novelty.get("match_state") else STATUS_INCOMPLETE,
+        {"match_state": novelty.get("match_state", "")},
+        notes="search scope/date + historical match; empty OSV != 0day",
+    )
+    # 12 integrity
+    d_integrity = _dim(
+        "integrity", STATUS_OK if integrity.ok else STATUS_INCOMPLETE,
+        integrity.as_dict(),
+        notes="content hash + readable path + identity consistency",
+    )
+
+    dims = (
+        d_target, d_source, d_entry, d_disc, d_fault, d_review,
+        d_fix, d_ind, d_sev, d_course, d_novelty, d_integrity,
+    )
+    return CasePack(
+        case_id=finding.vulnerability_id,
         dimensions=dims,
         is_example=False,
         integrity=integrity,

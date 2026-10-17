@@ -52,6 +52,16 @@ from vulnagent.contracts import (
     VulnerabilityStatus,
 )
 from vulnagent.verification.independence import EvidenceIndependenceEvaluator
+from vulnagent.verification.severity_assessment import (
+    ENTRY_DECLARED,
+    ENTRY_DYNAMIC_HIT,
+    ENTRY_NONE,
+    ENTRY_STATIC_REACHABLE,
+    SeverityFacts,
+    access_class_from_cwe,
+    assess_severity_structured,
+)
+from vulnagent.verification.dedup import root_cause_key
 
 # Evidence kinds that alone prove a reachable runtime fault.
 _STRONG_RUNTIME = frozenset(
@@ -554,6 +564,8 @@ class EvidenceVerifier:
         extra: dict,
     ) -> VerificationResult:
         """Build a structured verdict without mutating the candidate."""
+        facts = _severity_facts_from(candidate, extra)
+        assessment = assess_severity_structured(facts, cwe_id=candidate.cwe_id)
         metadata = {
             "verifier": "EvidenceVerifier",
             "rule_version": _RULE_VERSION,
@@ -561,6 +573,10 @@ class EvidenceVerifier:
             "evidence_counts": dict(counts),
             "unresolved_evidence_ids": unresolved,
             "confidence_band": _confidence_band(confidence),
+            # R7: evidence-based severity + multi-dimensional root-cause identity.
+            # Additive only; never alters the verdict status below.
+            "severity_assessment": assessment.as_dict(),
+            "root_cause_identity": _root_cause_identity_from(candidate),
             **extra,
         }
         return VerificationResult(
@@ -590,3 +606,92 @@ def _confidence_band(confidence: float) -> str:
     if confidence >= 0.4:
         return "medium"
     return "low"
+
+
+# --------------------------------------------------------------------------- #
+# R7: structured severity + root-cause identity attached to EVERY verdict.
+#
+# This is ADDITIVE metadata: it never changes status / confidence / rationale /
+# evidence_ids.  The grade is derived from the same three evidence layers the
+# verdict already evaluated (observed_fault / root_cause_supported /
+# security_impact_supported) -- never from the candidate title or CWE string.
+# ReplayBackedVerifier spreads `**base_result.metadata`, so the assessment
+# transparently reaches the formal replay-path verdict too.
+# --------------------------------------------------------------------------- #
+def _severity_facts_from(
+    candidate: VulnerabilityCandidate, extra: dict
+) -> SeverityFacts:
+    layers = extra.get("layers") or {}
+    observed = bool(layers.get("observed_fault"))
+    root_ok = bool(layers.get("root_cause_supported"))
+    impact_layer = bool(layers.get("security_impact_supported"))
+
+    if observed:
+        entry_layer = ENTRY_DYNAMIC_HIT
+    elif root_ok:
+        entry_layer = ENTRY_STATIC_REACHABLE
+    elif impact_layer:
+        entry_layer = ENTRY_DECLARED
+    else:
+        entry_layer = ENTRY_NONE
+
+    # Operation primitive: prefer an observed/expected access recorded by the
+    # discovery/replay side, then fall back to the CWE family hint.
+    meta = candidate.metadata or {}
+    access = (
+        meta.get("observed_access")
+        or meta.get("expected_access")
+        or access_class_from_cwe(candidate.cwe_id)
+        or ""
+    )
+
+    impact = "crash_only" if observed else "unknown"
+    # A dynamically observed fault reached the entry through fuzzed input;
+    # static-only candidates do NOT get input control assumed.
+    input_controlled = bool(observed)
+    basis: list[str] = []
+    if observed:
+        basis.append("observed_fault layer: runtime proof evidence present")
+    if root_ok:
+        basis.append("root_cause_supported layer: >=2 independent probative sources")
+    if impact_layer:
+        basis.append("security_impact_supported layer: taint/data-flow/call-path")
+    return SeverityFacts(
+        entry_layer=entry_layer,
+        input_controlled=input_controlled,
+        access_class=access,
+        impact=impact,
+        reachability="unknown",
+        basis=tuple(basis),
+    )
+
+
+def _root_cause_identity_from(candidate: VulnerabilityCandidate) -> dict:
+    loc = candidate.location
+    file_path = (loc.file_path if loc else None) or ""
+    function = (loc.function_name if loc else None) or ""
+    access = (candidate.metadata or {}).get("observed_access") \
+        or (candidate.metadata or {}).get("expected_access") \
+        or access_class_from_cwe(candidate.cwe_id)
+    project = candidate.target_id
+    commit = (candidate.metadata or {}).get("source_commit", "") or ""
+    key = root_cause_key(
+        project=project,
+        commit=commit,
+        location_file=file_path,
+        location_function=function,
+        access_class=access,
+        cwe_family=candidate.cwe_id,
+    )
+    return {
+        "project": project,
+        "commit": commit,
+        "location_file": file_path,
+        "location_function": function,
+        "access_class": access,
+        "cwe_family": candidate.cwe_id,
+        "dedup_key": key,
+        # The discovery-side crash signature (stack hash) is only the initial
+        # bucket; this multi-dimensional key is the independent-root-cause id.
+        "initial_bucket": (candidate.metadata or {}).get("root_cause_key", ""),
+    }
