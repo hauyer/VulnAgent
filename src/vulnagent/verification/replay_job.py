@@ -121,6 +121,21 @@ class ReplayJob:
     #: mechanism signal (this access class and/or ``expected_location``).
     expected_access: str = ""
 
+    # -- R1 / P0-A: versioned harness identity -----------------------------
+    #: Which immutable ``harness-v{N}/`` snapshot this job rebuilds.  ``-1``
+    #: marks a legacy job that bound the old ``harness/build.sh`` promoted view
+    #: directly (pre-versioning); versioned discovery jobs always set this.
+    harness_version: int = -1
+    #: Absolute path to the immutable ``harness-v{N}/`` snapshot directory on
+    #: the discovery side.  The independent replay materialises THIS snapshot
+    #: (never the drifted promoted ``workspace/harness/`` view) into its clean
+    #: workspace before building.
+    harness_dir: str = ""
+    #: Per-file sha256 (prefix) of every file inside the bound harness
+    #: snapshot, keyed by file name.  The verifier re-checks these after the
+    #: snapshot is mapped into the clean execution view.
+    harness_files_sha256: dict[str, str] = field(default_factory=dict)
+
     def to_replay_context_dict(self) -> dict:
         """Serialize onto the existing ``candidate.metadata["replay_context"]``
         hook.
@@ -151,4 +166,8 @@ class ReplayJob:
             # -- section 4-D identity + root-cause corroboration fields -----
             "fixed_sources_sha256": dict(self.fixed_sources_sha256),
             "expected_access": self.expected_access or "",
+            # -- R1 / P0-A versioned harness identity -----------------------
+            "harness_version": self.harness_version,
+            "harness_dir": self.harness_dir,
+            "harness_files_sha256": dict(self.harness_files_sha256),
         }

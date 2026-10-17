@@ -211,6 +211,11 @@ class TestReplayVerifier:
             "vuln": RunOutcome(True, False, 1, ASAN_CRASH),
             "fixed": RunOutcome(True, False, 0, "clean"),
         })
+        # R3 / P0-D: a genuine fix must ALSO keep normal functionality -- supply
+        # a legal regression sample that exits cleanly with real output.
+        legal = tmp_path / "legal.bin"
+        legal.write_bytes(b"legal-input")
+        cfg = {**cfg, "legal_inputs": [str(legal)]}
         compiles = _Compiles()
         result = _verify(candidate=cand, cfg=cfg, compiles=compiles, runs=runs)
 
@@ -252,6 +257,9 @@ class TestReplayVerifier:
         cfg = {**self.CFG,
                "vuln_sources": [str(vuln)], "fixed_sources": [str(fix)],
                "input_path": str(inp)}
+        legal = tmp_path / "legal.bin"
+        legal.write_bytes(b"legal-input")
+        cfg = {**cfg, "legal_inputs": [str(legal)]}
         runs = _Runs({
             "vuln": RunOutcome(True, False, 1, ASAN_CRASH),
             "fixed": RunOutcome(True, False, 0, "clean"),
@@ -600,6 +608,9 @@ class TestUbsanReplay:
 
     def test_ubsan_null_pointer_confirms_with_fixed_build(self, tmp_path: Path) -> None:
         cand, cfg = self._setup(tmp_path)
+        legal = tmp_path / "legal.bin"
+        legal.write_bytes(b"legal-input")
+        cfg = {**cfg, "legal_inputs": [str(legal)]}
         runs = _Runs({
             "vuln": RunOutcome(True, False, 1, UBSAN_NULL_CRASH),
             "fixed": RunOutcome(True, False, 0, "clean"),

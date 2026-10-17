@@ -103,11 +103,12 @@ def _project(tmp_path, *, with_fixed=False, build_layout="root"):
     project = {"workspace": str(root), "binary_name": "project_fuzzer", "image": "research-base:m1", "authorized": True}
     if with_fixed:
         project["fixed_workspace"] = str(fixed)
+    ctx = job.to_replay_context_dict()
     candidate = VulnerabilityCandidate(
         task_id="t", vulnerability_id="v", target_id="target", title="fixture candidate",
         vulnerability_type="heap-buffer-overflow", cwe_id="CWE-122", description="test only",
         source_agent="fake-discovery", confidence=0.5,
-        metadata={"project_replay": project, "replay_context": job.to_replay_context_dict()},
+        metadata={"project_replay": project, "replay_context": ctx},
     )
     return root, candidate
 
@@ -148,8 +149,11 @@ def test_explicit_fixed_sources_use_same_harness_and_formal_rules(tmp_path):
     root, candidate = _project(tmp_path, with_fixed=True)
     factory = _RunnerFactory()
     result = _verify(tmp_path, candidate, factory)
-    assert result.status is VulnerabilityStatus.CONFIRMED
-    assert result.metadata["verification_record"]["fix_validated"] is True
+    # R3 / P0-D: fixed exits normally on the PoV but no legal regression sample
+    # was wired through the isolated rebuild, so the fix is NOT credited (the
+    # isolated-rebuild machinery below is still fully exercised).
+    assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert result.metadata["verification_record"]["fix_validated"] is None
     fixed_copy = factory.roots[1]
     assert (fixed_copy / "src" / "parser.c").read_text() == "/* explicit fixed source fixture */"
     assert (fixed_copy / "harness" / "project_fuzzer.c").read_bytes() == (root / "harness" / "project_fuzzer.c").read_bytes()
@@ -184,16 +188,21 @@ def test_production_harness_layout_with_default_evidence_verifier(tmp_path):
         artifact_root=tmp_path, runner_factory=factory, work_root=tmp_path / "independent",
     )
     result = asyncio.run(verifier.verify(candidate, VerificationContext(task_id="t", evidence=[evidence])))
-    assert result.status is VulnerabilityStatus.CONFIRMED
+    # R3 / P0-D: no legal regression sample wired -> fault reproduced but fix
+    # NOT credited; the isolated rebuild + evidence handoff below still hold.
+    assert result.status is VulnerabilityStatus.UNCERTAIN
     assert result.metadata["stage"] == "runtime_proof"
     assert result.metadata["verification_record"]["fault_reproduced"] is True
-    assert result.metadata["verification_record"]["fix_validated"] is True
+    assert result.metadata["verification_record"]["fix_validated"] is None
     assert result.metadata["project_replay"]["build_script"] == str(root / "harness/build.sh")
     build_commands = [command for command in factory.commands if "build.sh" in command]
     assert len(build_commands) == 2
     assert all("sh /workspace/harness/build.sh" in command for command in build_commands)
     assert "discovery-crash" in result.evidence_ids
-    assert any(eid.startswith("verify-") for eid in result.evidence_ids)
+    # The independent replay ran (vuln + fixed rebuilds); its raw logs are
+    # surfaced in the replay metadata even though the verdict stays UNCERTAIN
+    # (no legal regression evidence credited the fix).
+    assert result.metadata.get("independent_run_id")
 
 
 def test_fixed_abnormal_exit_without_asan_is_not_clean(tmp_path):

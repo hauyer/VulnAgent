@@ -65,6 +65,9 @@ def build_replay_job(
     expected_access: str = "",
     discovery_log_path: str = "",
     build_flags: str = DEFAULT_REPLAY_BUILD_FLAGS,
+    harness_version: int = -1,
+    harness_dir: str = "",
+    harness_files: Iterable[str] = (),
 ) -> ReplayJob:
     """Build the immutable, hash-bound replay job for one discovery candidate.
 
@@ -94,6 +97,22 @@ def build_replay_job(
     # instead of producing a job whose fixed comparison cannot be trusted.
     fixed_sources_sha = {src: sha256_hex_prefix(src) for src in fixed}
 
+    # -- R1 / P0-A: bind the immutable harness-v{N} snapshot identity. -------
+    # The independent replay maps this exact snapshot into its clean workspace;
+    # a missing snapshot file raises here (fail closed) instead of recording an
+    # empty digest the verifier could not reject.  Legacy callers that do not
+    # pass a harness_dir leave harness_version=-1 and the verifier falls back
+    # to the old promoted-view binding (see project_replay).
+    harness_files_sha: dict[str, str] = {}
+    if harness_dir:
+        snap_root = Path(harness_dir)
+        if not snap_root.is_dir():
+            raise FileNotFoundError(
+                f"build_replay_job: harness snapshot dir does not exist: {snap_root}")
+        for hf in harness_files:
+            hf_path = Path(hf)
+            harness_files_sha[hf_path.name] = sha256_hex_prefix(hf_path)
+
     job = ReplayJob(
         replay_job_id=new_replay_job_id(),
         discovery_run_id=discovery_run_id,
@@ -112,6 +131,9 @@ def build_replay_job(
         discovery_log_path=discovery_log_path,
         fixed_sources_sha256=fixed_sources_sha,
         expected_access=expected_access or "",
+        harness_version=harness_version,
+        harness_dir=str(Path(harness_dir)) if harness_dir else "",
+        harness_files_sha256=harness_files_sha,
     )
     logger.info(
         "built ReplayJob %s for %s run=%s input=%s(%s) sources=%d",

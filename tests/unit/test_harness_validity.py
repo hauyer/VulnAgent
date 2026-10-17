@@ -130,12 +130,16 @@ class TestCrashAttribution:
         out = attribute_crash(crash_log=REAL_TARGET_CRASH_LOG, validity=v, smoke=SMOKE_OK)
         assert out == "harness_invalid"
 
-    def test_seed_crash_with_valid_static_harness_is_harness_invalid(self):
+    def test_seed_crash_with_valid_static_harness_is_preserved_uncertain(self):
+        # R3 / P0-C: the harness is well-formed (preconditions_ok, reached a
+        # legal public entry) but the benign seed crashed.  On a legal public
+        # API this can be a REAL target fault on normal input; do NOT drop it as
+        # harness_invalid.  Keep it as a pending candidate for independent review.
         v = static_harness_validity(
             VALID_LIFECYCLE_HARNESS, known_entries=frozenset({"js_dostring"}), lifecycle_profile="mujs",
         )
         out = attribute_crash(crash_log=REAL_TARGET_CRASH_LOG, validity=v, smoke=SMOKE_CRASH_ON_SEED)
-        assert out == "harness_invalid"
+        assert out == "precondition_unknown"
 
     def test_valid_harness_target_fault_is_not_dismissed(self):
         v = static_harness_validity(

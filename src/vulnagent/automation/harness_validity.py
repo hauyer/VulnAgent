@@ -203,7 +203,12 @@ def blocking_harness_diagnostics(build_log: str, harness_filename: str) -> list[
     return bad
 
 
-def classify_smoke(smoke_log: str, *, executed_units: int | None = None) -> str:
+def classify_smoke(
+    smoke_log: str,
+    *,
+    executed_units: int | None = None,
+    exit_code: int | None = None,
+) -> str:
     """Classify the post-build smoke run (built binary on the bootstrap seed).
 
     Semantics:
@@ -217,9 +222,9 @@ def classify_smoke(smoke_log: str, *, executed_units: int | None = None) -> str:
       really entered the public functionality, not just ``main`` returning 0);
     * anything unmeasurable -> ``smoke_unknown`` (never fabricated as ok).
     """
-    if not smoke_log:
+    if not smoke_log and exit_code is None:
         return SMOKE_UNKNOWN
-    fault = crash_signature.detect_sanitizer_fault(smoke_log)
+    fault = crash_signature.detect_sanitizer_fault(smoke_log or "")
     if fault == crash_signature.SANITIZER_ASAN:
         # ASan aborts the process: the harness could not survive a benign seed.
         return SMOKE_CRASH_ON_SEED
@@ -253,7 +258,14 @@ def attribute_crash(
     if not validity.preconditions_ok:
         return "harness_invalid"
     if smoke == SMOKE_CRASH_ON_SEED:
-        return "harness_invalid"
+        # R3 / P0-C: the harness itself is well-formed (preconditions_ok -- it
+        # correctly obtained handles and reached a public entry) but the
+        # benign seed still crashed.  On a legal public API this can be a REAL
+        # target fault on normal input, not a harness lifecycle defect.  Do NOT
+        # drop the crash as harness_invalid; keep it as a pending candidate for
+        # independent review.  Only a provably ill-formed harness (preconditions
+        # not ok) is dismissed above.
+        return "precondition_unknown"
     if crash_signature.detect_sanitizer_fault(crash_log) is not None:
         return "target_fault"
     return "precondition_unknown"

@@ -912,21 +912,31 @@ class ReplayVerifier:
                     legal_inputs = self._paths(cfg.get("legal_inputs"))
                     legal_runs = []
                     if legal_inputs:
-                        for li in legal_inputs:
+                        for li_idx, li in enumerate(legal_inputs):
                             if not li.is_file():
                                 continue
-                            lr = self._run(fixed_bin, li, work / "fixed")
+                            # R3 / P0-D: each legal sample gets its OWN work
+                            # dir so its log never overwrites the PoV replay.log.
+                            legal_work = work / "fixed" / "legal" / f"sample-{li_idx}"
+                            lr = self._run(fixed_bin, li, legal_work)
                             legal_runs.append({
                                 "return_code": lr.return_code,
                                 "stdout": lr.stdout or "",
                                 "stderr": lr.stderr or "",
                             })
+                    # R3 / P0-D: hand the fixed source text to the pseudo-fix
+                    # scanner so a direct early-return patch is detected even
+                    # when legal runs happen to exit cleanly.
+                    fixed_source_text = "\n".join(
+                        p.read_text(encoding="utf-8", errors="replace")
+                        for p in fixed_sources if p.is_file()
+                    ) or None
                     if legal_runs:
                         legitimacy = evaluate_fix_legitimacy(
                             pov_fixed_return_code=frun.return_code,
                             pov_fixed_terminal=fixed_terminal_state,
                             legal_runs=legal_runs,
-                            fixed_source_text=None,
+                            fixed_source_text=fixed_source_text,
                         )
                         w6_review["fix_legitimacy"] = {
                             "kind": legitimacy.kind,
@@ -948,23 +958,32 @@ class ReplayVerifier:
                                 + "; ".join(legitimacy.reasons)
                             )
                     else:
-                        # No legal regression inputs configured: preserve the
-                        # legacy normal-exit confirmation, but record that a
-                        # pseudo-fix could not be ruled out.
-                        fix_confirmed = True
+                        # R3 / P0-D: NO legal regression samples were supplied.
+                        # "fixed exits normally on the PoV" only proves the same
+                        # input no longer crashes; it does NOT prove the patch
+                        # preserved normal functionality (a direct early return or
+                        # a reject-all guard exits 0 on the PoV too).  We MUST NOT
+                        # fabricate genuine=True / fix_confirmed=True here -- the
+                        # four-tuple keeps "normal functionality maintained" as
+                        # unknown and the verdict stays UNCERTAIN (故障重现、修复
+                        # 未验证) until a real legal regression run is supplied.
+                        fix_confirmed = None
                         w6_review.setdefault("fix_legitimacy", {})
                         w6_review["fix_legitimacy"] = {
-                            "kind": "genuine_fix_assumed_legal_regression_not_checked",
-                            "genuine": True,
+                            "kind": "genuine_not_assumed_legal_regression_missing",
+                            "genuine": False,
                             "reasons": [
-                                "fixed build normal on PoV; legal regression "
-                                "inputs not configured, pseudo-fix not ruled out"
+                                "fixed build normal on the PoV, but NO legal "
+                                "regression sample was supplied; a direct return "
+                                "or reject-all pseudo-fix cannot be ruled out, so "
+                                "the fix is NOT credited as genuine"
                             ],
                             "legal_inputs_checked": False,
                         }
                         fix_notes.append(
-                            "fixed build completed normally (rc=0) on the same "
-                            "input (legal regression not configured)"
+                            "fixed build exited normally (rc=0) on the same "
+                            "input, but no legal regression evidence was provided; "
+                            "normal functionality UNVERIFIED, fix not credited"
                         )
                 else:
                     # ASSERT / UNKNOWN / LOAD_ERROR: nonzero exit, no
@@ -987,6 +1006,17 @@ class ReplayVerifier:
         elif not fixed_compared:
             fix_validated = None
             missing_fix = "no fixed_sources provided in the replay job"
+        elif fixed_terminal_state == TERMINAL_NORMAL and fix_confirmed is None:
+            # R3 / P0-D: the fixed build exits normally on the PoV but no legal
+            # regression evidence proved normal functionality is maintained.
+            # We neither confirm the fix (genuine) nor disprove it: keep it
+            # UNCERTAIN rather than False.
+            fix_validated = None
+            missing_fix = (
+                "fixed build exits normally on the PoV, but normal "
+                "functionality was NOT verified (no legal regression sample); "
+                "a direct-return / reject-all pseudo-fix cannot be ruled out"
+            )
         else:
             fix_validated = False
             if fixed_terminal_state == TERMINAL_ENV_FAILURE:

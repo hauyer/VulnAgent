@@ -209,6 +209,70 @@ def _write_harness_manifest(workspace: Path, active_version: int,
     return p
 
 
+# Names (relative to the run workspace) whose on-disk artifacts MUST be sealed
+# against the active harness version before a closed-loop improvement starts
+# overwriting them.  R2 / P0-B.
+_RUN_ARTIFACT_DIRS = ("rounds", "crashes", "build")
+
+
+def _seal_run_artifacts(workspace: Path, version: int) -> None:
+    """Seal ep1's rounds/crashes/build into immutable ``*-v{version}`` copies.
+
+    Called IMMEDIATELY after ep1 ends and BEFORE any harness-improvement attempt
+    builds/runs a candidate.  The sealed copies are never deleted by the
+    improvement branch; a later re-run overwrites the live ``workspace/`` dirs
+    but cannot touch these.  Idempotent (re-sealing overwrites the snapshot).
+    """
+    for name in _RUN_ARTIFACT_DIRS:
+        src = workspace / name
+        if not src.is_dir():
+            continue
+        dst = workspace / f"{name}-v{version}"
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+
+
+def _restore_run_artifacts(workspace: Path, version: int) -> None:
+    """Restore the ACTIVE ``workspace/{rounds,crashes,build}`` view from the
+    sealed ``*-v{version}`` snapshot.
+
+    Used when an improvement is rejected / errored / cancelled: the active view
+    must become exactly ep1 again -- never ep1's logs next to the new binary.
+    The sealed snapshot is the single source of truth, so the live view cannot
+    drift.  A missing sealed dir is treated as empty.
+    """
+    for name in _RUN_ARTIFACT_DIRS:
+        active = workspace / name
+        if active.exists():
+            shutil.rmtree(active)
+        sealed = workspace / f"{name}-v{version}"
+        if sealed.is_dir():
+            shutil.copytree(sealed, active)
+
+
+def _parse_libfuzzer_units(smoke_log: str) -> int | None:
+    """Parse libFuzzer's ``stat::number_of_executed_units: N`` line.
+
+    Returns the real executed-unit count, or None if libFuzzer did not report
+    one (e.g. aborted before the stats line).  R3 / P0-C: the executed-unit
+    count must come from the actual run, never be hard-coded.
+    """
+    if not smoke_log:
+        return None
+    marker = "number_of_executed_units:"
+    for line in smoke_log.splitlines():
+        idx = line.find(marker)
+        if idx != -1:
+            tail = line[idx + len(marker):].strip().split()
+            if tail:
+                try:
+                    return int(tail[0])
+                except ValueError:
+                    return None
+    return None
+
+
 class AutomationDiscoveryEngine:
     """Use existing intake/harness/episode modules behind one discovery port."""
 
@@ -563,18 +627,32 @@ class AutomationDiscoveryEngine:
                 )
                 bad_harness_diags = blocking_harness_diagnostics(
                     build_log_text, f"{spec.name}_fuzzer.c")
+                # R3 / P0-C: the harness's OWN fatal build diagnostics
+                # (incompatible-pointer-types / implicit-function-declaration /
+                # pointer-integer mismatch) are a Harness defect that MUST block
+                # dynamic execution rather than merely being logged. Third-party
+                # library warnings are NOT in BLOCKING_DIAGNOSTICS and do not
+                # fail the build.
                 smoke_state = "smoke_unknown"
+                smoke_rc: int | None = None
+                smoke_units: int | None = None
                 try:
+                    # R3 / P0-C: do NOT pipe through `tail` -- that would hide
+                    # the real exit code. Run the binary directly, capture its
+                    # return code and full log; the tail is display-only.
                     smoke_res = runner.run_shell(
                         f'/workspace/build/{binary_name} /workspace/corpus/bootstrap '
-                        f'-runs=1 -max_len=4096 2>&1 | tail -25',
+                        f'-runs=1 -max_len=4096',
                         timeout_s=90,
                     )
                     smoke_log = (smoke_res.stdout or "") + (smoke_res.stderr or "")
-                    # -runs=1 either completed the seed (units=1) or aborted
-                    # inside it; classify_smoke distinguishes a hard ASan
-                    # abort (harness defect) from completed UBSan noise.
-                    smoke_state = classify_smoke(smoke_log, executed_units=1)
+                    smoke_rc = smoke_res.returncode
+                    smoke_units = _parse_libfuzzer_units(smoke_log)
+                    smoke_state = classify_smoke(
+                        smoke_log,
+                        executed_units=smoke_units if smoke_units is not None else 0,
+                        exit_code=smoke_rc,
+                    )
                 except Exception as exc:
                     logger.warning("w1 smoke run failed: %s", exc)
                 stages["harness_validity"] = {
@@ -585,6 +663,9 @@ class AutomationDiscoveryEngine:
                     "reasons": list(harness_validity.reasons),
                     "blocking_harness_diagnostics": bad_harness_diags,
                     "smoke": smoke_state,
+                    "smoke_exit_code": smoke_rc,
+                    "smoke_executed_units": smoke_units,
+                    "smoke_tail_display": (smoke_log or "")[-2048:],
                 }
                 record("harness_validity", stages["harness_validity"])
 
@@ -640,6 +721,11 @@ class AutomationDiscoveryEngine:
                                  "binary": binary_name, "reason": str(exc)})
                 return finish(reason=f"{exc.failure_kind}: {exc}", failed=True)
             executed = True
+            # R2/P0-B: capture ep1 (the first, authoritative episode block) so a
+            # later harness improvement can neither delete its findings nor replace
+            # them with ep2.  ep1's artifacts are sealed before any improvement.
+            ep1 = episode
+            ep1_version = active_version
             # W5: book the first episode block against the shared Task ledger.
             task_budget.book_stage("run", wall_seconds=float(episode.spent_seconds))
             stages["build"] = {"ok": True, "status": "built", "binary": binary_name,
@@ -690,76 +776,68 @@ class AutomationDiscoveryEngine:
                     }
 
             # --- Closed loop (2b): low coverage -> ask LLM to improve the harness ---
+            # R2/P0-B: ep1's rounds/crashes/build are SEALED before any candidate
+            # build/run; a rejected/errored/cancelled candidate restores the active
+            # view to ep1 from that seal (never deleting it, never mixing the new
+            # binary with old logs); promotion flips only the active version pointer.
+            imp_accepted = False
+            ep2 = None
             if (client.is_available()[0] and episode.coverage_status == "ok"
                     and episode.gap_ratio < 0.3 and episode.rounds
                     and (strat_decision is None or strat_decision.should_switch_mutator)):
-                try:
-                    reachable_set, observed_set = parse_cov_sets_json(provider())
-                    uncovered = reachable_set - observed_set
-                    if uncovered:
-                        top_uncovered = sorted(uncovered)[:40]
-                        prompt = (
-                            "The current libFuzzer harness reaches only part of the "
-                            "statically reachable surface. The following public "
-                            "functions are reachable but not triggered: "
-                            f"{', '.join(top_uncovered)}. Adjust "
-                            "LLVMFuzzerTestOneInput so the input bytes branch into "
-                            "these entry points. Output the COMPLETE C harness, no "
-                            "prose, no markdown fences."
-                        )
-                        new_text = extract_harness_candidate(client.generate(prompt, ""))
-                        ok, why = validate_harness(new_text, spec)
-                        if not ok:
-                            stages["harness_coverage_improvement"] = {
-                                "rounds_attempted": 1, "before_ft": None,
-                                "after_ft": None, "accepted": False,
-                                "reason": "llm_harness_rejected", "detail": why,
-                            }
-                        elif ok:
-                            before_ft = max((r.ft or 0) for r in episode.rounds)
-                            # W2: the candidate harness improvement is built as a
-                            # NEW immutable harness-v{N+1} snapshot in an isolated
-                            # improvements/ dir.  The active harness/ and corpus are
-                            # only repointed when the closed-loop ft gate ACCEPTS it;
-                            # a rejected candidate keeps its reason and never pollutes
-                            # the active version or earlier findings.
-                            imp_version = active_version + 1
-                            improved_files = dict(files)
-                            improved_files[f"{spec.name}_fuzzer.c"] = new_text
-                            imp_dir, imp_hashes = _write_harness_snapshot(
-                                workspace, imp_version, improved_files)
-                            imp_record = {
-                                "dir": str(imp_dir),
-                                "harness_sha256": imp_hashes.get(f"{spec.name}_fuzzer.c", ""),
-                            }
-                            improvements_dir = workspace / "improvements" / f"imp-{run_id}-v{imp_version}"
-                            improvements_dir.mkdir(parents=True, exist_ok=True)
-                            prev_active_dir = Path(harness_versions[active_version]["dir"])
+                reachable_set, observed_set = parse_cov_sets_json(provider())
+                uncovered = reachable_set - observed_set
+                if uncovered:
+                    top_uncovered = sorted(uncovered)[:40]
+                    prompt = (
+                        "The current libFuzzer harness reaches only part of the "
+                        "statically reachable surface. The following public "
+                        "functions are reachable but not triggered: "
+                        f"{', '.join(top_uncovered)}. Adjust "
+                        "LLVMFuzzerTestOneInput so the input bytes branch into "
+                        "these entry points. Output the COMPLETE C harness, no "
+                        "prose, no markdown fences."
+                    )
+                    new_text = extract_harness_candidate(client.generate(prompt, ""))
+                    ok, why = validate_harness(new_text, spec)
+                    if not ok:
+                        stages["harness_coverage_improvement"] = {
+                            "rounds_attempted": 1, "before_ft": None,
+                            "after_ft": None, "accepted": False,
+                            "reason": "llm_harness_rejected", "detail": why,
+                        }
+                    else:
+                        before_ft = max((r.ft or 0) for r in episode.rounds)
+                        imp_version = active_version + 1
+                        improved_files = dict(files)
+                        improved_files[f"{spec.name}_fuzzer.c"] = new_text
+                        imp_dir, imp_hashes = _write_harness_snapshot(
+                            workspace, imp_version, improved_files)
+                        imp_record = {
+                            "dir": str(imp_dir),
+                            "harness_sha256": imp_hashes.get(f"{spec.name}_fuzzer.c", ""),
+                        }
+                        improvements_dir = workspace / "improvements" / f"imp-{run_id}-v{imp_version}"
+                        improvements_dir.mkdir(parents=True, exist_ok=True)
+                        prev_active_dir = Path(harness_versions[active_version]["dir"])
+                        # R2: seal ep1 NOW, before the candidate is built/run.
+                        _seal_run_artifacts(workspace, ep1_version)
+                        imp_build_started = True
+                        reason = ""
+                        try:
                             _materialize_container_harness(workspace, imp_dir)
                             res2 = runner.run_shell("sh /workspace/harness/build.sh", timeout_s=1800)
                             log2 = (res2.stdout or "") + "\n" + (res2.stderr or "")
                             (workspace / f"build-v{imp_version}.log").write_text(
                                 log2, encoding="utf-8", errors="replace")
                             gate2 = gate_harness_build(build_returncode=res2.returncode, build_log=log2)
-                            ep2 = None
                             after_ft = None
-                            if gate2.accepted:
-                                # Preserve ep1 immutable logs before the re-run
-                                # overwrites rounds/ and crashes/.
-                                for d in ("rounds", "crashes"):
-                                    src = workspace / d
-                                    if src.exists():
-                                        dst = workspace / f"{d}-v{active_version}"
-                                        if dst.exists():
-                                            shutil.rmtree(dst)
-                                        src.rename(dst)
+                            if not gate2.accepted:
+                                reason = "build_failed"
+                            else:
                                 # W5/P0-4: the follow-up episode block may ONLY
                                 # spend what the first block left over on the
-                                # SHARED Task budget. Reserve before running;
-                                # settle (with the measured spend) after -- a
-                                # retry / improvement never gets the full Task
-                                # budget again, and a failed/cancelled run
-                                # still books what it burned.
+                                # SHARED Task budget.
                                 remain_s = task_budget.reserve(
                                     "run_improve", float(request.time_budget_seconds))
                                 try:
@@ -771,52 +849,54 @@ class AutomationDiscoveryEngine:
                                             already_built=True,
                                             dict_path=dict_container_path, max_len=max_len,
                                         ).run_episodes(budgets, total_budget_s=remain_s)
-                                except Exception as exc:  # gate failure = rejected
+                                except Exception as exc:  # run error = rejected
                                     logger.warning("improved-harness episode run failed: %s", exc)
                                     ep2 = None
+                                    reason = "run_error"
                                 finally:
                                     task_budget.settle(
                                         "run_improve",
                                         wall_seconds=float(ep2.spent_seconds) if ep2 is not None else 0.0,
                                     )
-                                if ep2 is not None:
+                                if ep2 is not None and reason == "":
                                     after_ft = max((r.ft or 0) for r in ep2.rounds)
-                            accepted = after_ft is not None and after_ft > before_ft
-                            if accepted:
+                                    reason = "no_gain" if after_ft <= before_ft else "accepted"
+                            imp_accepted = reason == "accepted"
+                            if imp_accepted:
+                                # Promotion: flip only the active version pointer.
+                                # ep1's sealed materials are kept as history.
                                 harness_versions[imp_version] = imp_record
                                 active_version = imp_version
                                 _write_harness_manifest(workspace, active_version, harness_versions)
                                 episode = ep2
-                                reason = "accepted"
-                            else:
-                                # Rejected (rebuild failed / no gain / run error):
-                                # roll the harness back to the previous active
-                                # version and restore ep1's rounds/crashes.
-                                _materialize_container_harness(workspace, prev_active_dir)
-                                for d in ("rounds", "crashes"):
-                                    p = workspace / d
-                                    if p.exists():
-                                        shutil.rmtree(p)
-                                    old = workspace / f"{d}-v{active_version}"
-                                    if old.exists():
-                                        old.rename(p)
-                                reason = "accepted" if False else (
-                                    "rebuild_failed" if not gate2.accepted
-                                    else ("run_error" if ep2 is None else "no_gain"))
                             (improvements_dir / "decision.json").write_text(
-                                json.dumps({"accepted": accepted, "before_ft": before_ft,
+                                json.dumps({"accepted": imp_accepted, "before_ft": before_ft,
                                             "after_ft": after_ft, "reason": reason,
                                             "candidate_version": imp_version},
                                            ensure_ascii=False, indent=2),
                                 encoding="utf-8", newline="\n")
                             stages["harness_coverage_improvement"] = {
                                 "rounds_attempted": 1, "before_ft": before_ft,
-                                "after_ft": after_ft, "accepted": accepted,
+                                "after_ft": after_ft, "accepted": imp_accepted,
                                 "reason": reason, "candidate_version": imp_version,
                             }
-                except Exception as exc:  # coverage improvement must never kill fuzzing
-                    logger.warning("harness coverage improvement failed: %s", exc)
-                    stages["harness_coverage_improvement"] = {"rounds_attempted": 0, "error": str(exc)}
+                        except Exception as exc:  # cancelled / unexpected
+                            logger.warning("harness coverage improvement failed: %s", exc)
+                            reason = "cancelled"
+                            stages["harness_coverage_improvement"] = {
+                                "rounds_attempted": 1, "before_ft": before_ft,
+                                "after_ft": None, "accepted": False,
+                                "reason": "cancelled", "error": str(exc),
+                                "candidate_version": imp_version,
+                            }
+                        finally:
+                            # R2: on reject/error/cancel the active view is rebuilt
+                            # from the ep1 seal.  We NEVER delete ep1's sealed copies
+                            # and NEVER leave ep1 logs next to the new binary.
+                            if imp_build_started and not imp_accepted:
+                                _materialize_container_harness(workspace, prev_active_dir)
+                                _restore_run_artifacts(workspace, ep1_version)
+
 
             # --- W4/W3: three-layer coverage, shared corpus bookkeeping and the
             # inter-turn decision component. This READS the Observation of the
@@ -1004,9 +1084,26 @@ class AutomationDiscoveryEngine:
             # are reported once. Falls back to root_cause_key grouping if the
             # stack cannot be parsed. The existing ClusterFuzz root_cause_key is
             # PRESERVED on every record; this is an additional dedup layer.
+            # R2/P0-B: every crash is bound to the version/dir that produced it.
+            # ep1 crashes are always included (a later accepted improvement MERGES
+            # them with ep2 instead of replacing the episode); rejected/errored/
+            # cancelled improvements leave ep1 as the only source.
+            crash_dir_map: dict[str, tuple[Path, Path]] = {}
+            for c in ep1.crashes:
+                crash_dir_map[c.input_name] = (
+                    workspace / f"rounds-v{ep1_version}", workspace / f"crashes-v{ep1_version}")
+            if imp_accepted and ep2 is not None:
+                for c in ep2.crashes:
+                    crash_dir_map[c.input_name] = (workspace / "rounds", workspace / "crashes")
+            all_crashes = list(crash_dir_map.keys())
+            crashes_by_name = {c.input_name: c for c in ep1.crashes}
+            if imp_accepted and ep2 is not None:
+                crashes_by_name.update({c.input_name: c for c in ep2.crashes})
+
             fp_by_name: dict[str, str] = {}
-            for crash in episode.crashes:
-                lp = workspace / "rounds" / f"round_{crash.round_index}.log"
+            for crash in crashes_by_name.values():
+                rdir, _cdir = crash_dir_map[crash.input_name]
+                lp = rdir / f"round_{crash.round_index}.log"
                 log_text = lp.read_text(encoding="utf-8", errors="replace") if lp.is_file() else ""
                 try:
                     frames = _extract_stack_frames(log_text)
@@ -1016,8 +1113,9 @@ class AutomationDiscoveryEngine:
                 except Exception:
                     fp_by_name[crash.input_name] = crash.root_cause_key
             groups: dict[str, list] = {}
-            for crash in episode.crashes:
-                fp = fp_by_name.get(crash.input_name, crash.root_cause_key)
+            for name in all_crashes:
+                crash = crashes_by_name[name]
+                fp = fp_by_name.get(name, crash.root_cause_key)
                 groups.setdefault(fp, []).append(crash)
             representatives: list = []
             related_map: dict[str, list] = {}
@@ -1029,7 +1127,7 @@ class AutomationDiscoveryEngine:
                     for c in c_sorted[1:]
                 ]
             stages["crash_clustering"] = {
-                "total": len(episode.crashes), "clusters": len(groups),
+                "total": len(all_crashes), "clusters": len(groups),
                 "representatives": [c.input_name for c in representatives],
             }
 
@@ -1039,12 +1137,20 @@ class AutomationDiscoveryEngine:
             active_harness_dir = Path(harness_versions[active_version]["dir"])
             sources = _source_files(workspace / "src") + [str((active_harness_dir / f"{spec.name}_fuzzer.c").resolve()),
                                                           str((active_harness_dir / "build.sh").resolve())]
+            # R1/P0-A: bind the immutable harness-v{N} snapshot identity.  The
+            # independent replay selects the harness/build by version id +
+            # per-file hash + a confined path, never by guessing the
+            # re-materialized promoted workspace/harness/ view.
+            harness_snapshot_files = [
+                str(p.resolve()) for p in sorted(active_harness_dir.iterdir()) if p.is_file()
+            ]
             fixed_root = Path(metadata["fixed_source_path"]).resolve() if metadata.get("fixed_source_path") else None
             fixed_sources = _source_files(fixed_root / "src" if (fixed_root / "src").is_dir() else fixed_root) if fixed_root else []
             hand_off: list[dict] = []
             for index, crash in enumerate(representatives):
-                input_path = workspace / "crashes" / crash.input_name
-                log_path = workspace / "rounds" / f"round_{crash.round_index}.log"
+                rdir, cdir = crash_dir_map[crash.input_name]
+                input_path = cdir / crash.input_name
+                log_path = rdir / f"round_{crash.round_index}.log"
                 if not input_path.is_file() or not log_path.is_file():
                     record(f"incomplete-{index}", {"status": "insufficient_evidence", "input": crash.input_name})
                     continue
@@ -1056,6 +1162,12 @@ class AutomationDiscoveryEngine:
                 # independent VerificationAgent owns confirmation.
                 attribution = attribute_crash(
                     crash_log=log, validity=harness_validity, smoke=smoke_state)
+                # R3 / P0-C: harness-OWNED fatal build diagnostics (the harness's
+                # own incompatible-pointer-types / implicit-function-declaration /
+                # pointer-integer mismatch) block promotion outright -- they are a
+                # harness defect, never a target fault, regardless of smoke.
+                if bad_harness_diags:
+                    attribution = "harness_invalid"
                 if attribution == "harness_invalid":
                     record(f"harness-rejected-{index}", {
                         "status": "harness_invalid", "input": crash.input_name,
@@ -1142,8 +1254,18 @@ class AutomationDiscoveryEngine:
                                                input_path=str(input_path), expected_signature=signature[0],
                                                expected_location=location, expected_access=parse_access_class(log) or "",
                                                discovery_log_path=str(log_path),
-                                               build_flags="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined,fuzzer")
+                                               build_flags="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined,fuzzer",
+                                               harness_version=active_version,
+                                               harness_dir=str(active_harness_dir.resolve()),
+                                               harness_files=harness_snapshot_files)
                         candidate_metadata["replay_context"] = job.to_replay_context_dict()
+                        # R3 / P0-C: hand the FORMAL verifier the harness
+                        # validity, real smoke result and discovery-side
+                        # attribution.  Unknown stays UNCERTAIN -- nothing here
+                        # defaults preconditions to True.
+                        candidate_metadata["replay_context"]["harness_validity"] = (
+                            stages.get("harness_validity", {}))
+                        candidate_metadata["replay_context"]["w1_attribution"] = attribution
                         candidate_metadata["project_replay"] = {"workspace": str(workspace),
                             "binary_name": binary_name, "image": str(metadata.get("image") or "research-base:m1"),
                             "authorized": True, "fixed_workspace": str(fixed_root)}

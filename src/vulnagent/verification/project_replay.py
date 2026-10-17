@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -63,6 +64,92 @@ def _bound_build_script(workspace: Path, replay: dict) -> Path | None:
     return None
 
 
+def _hash_prefix_matches(on_disk: str, recorded: str) -> bool:
+    """Tolerate a full 64-char digest on either side of a shorter prefix."""
+    on_disk = str(on_disk).strip()
+    recorded = str(recorded).strip()
+    if not recorded:
+        return True
+    if len(recorded) >= len(on_disk):
+        return on_disk == recorded
+    return on_disk.startswith(recorded)
+
+
+@dataclass(frozen=True, slots=True)
+class _HarnessBinding:
+    """The immutable ``harness-v{N}/`` snapshot a versioned replay job rebuilds.
+
+    This is the ONLY identity the independent build trusts: the discovery
+    workspace's promoted ``harness/`` view may have been re-pointed by a later
+    improvement, so it is discarded and rebuilt from this hash-bound snapshot.
+    """
+
+    version: int
+    #: discovery-side absolute snapshot dir (``.../workspace/harness-v{N}``).
+    snapshot_dir: Path
+    #: snapshot dir relative to the discovery workspace (``harness-v{N}``).
+    snapshot_rel: Path
+    #: recorded per-file sha256, keyed by file name inside the snapshot.
+    files_sha256: dict[str, str]
+    #: discovery-side bound build.sh (identity reference).
+    build_script: Path
+
+
+def _resolve_harness_binding(
+    workspace: Path, replay: dict,
+) -> tuple[_HarnessBinding | None, str | None]:
+    """Resolve the versioned harness binding from the replay manifest.
+
+    Returns ``(binding, None)`` for a well-formed versioned job,
+    ``(None, None)`` for a legacy promoted-view job (no harness identity was
+    bound), and ``(None, reason)`` when a versioned manifest is present but
+    broken (wrong version, escaped path, missing file, hash mismatch).  A broken
+    versioned manifest is refused -- never papered over with the old alias.
+    """
+    version = replay.get("harness_version")
+    harness_dir = replay.get("harness_dir")
+    files_sha = replay.get("harness_files_sha256")
+    if version in (None, -1) and not harness_dir:
+        return None, None  # legacy job bound the old promoted view directly
+
+    try:
+        version = int(version)
+    except (TypeError, ValueError):
+        return None, "harness_version must be an integer"
+    if version < 0:
+        return None, "harness_version must be >= 0 for a versioned harness job"
+    if not isinstance(files_sha, dict) or not files_sha:
+        return None, "a versioned replay job must carry a non-empty harness_files_sha256 manifest"
+
+    root = workspace.resolve()
+    snap = Path(str(harness_dir)).resolve()
+    try:
+        rel = snap.relative_to(root)
+    except ValueError:
+        return None, f"harness_dir {snap} escapes the discovery workspace {root}"
+    if rel.name != f"harness-v{version}":
+        return None, f"harness_dir '{rel}' does not match harness-v{version}"
+    if not snap.is_dir():
+        return None, f"immutable harness snapshot missing: {snap}"
+    build_script = snap / "build.sh"
+    if not build_script.is_file():
+        return None, f"bound harness snapshot has no build.sh: {snap}"
+
+    for name, expected in files_sha.items():
+        p = snap / name
+        if not p.is_file():
+            return None, f"bound harness snapshot file missing: {name}"
+        if not _hash_prefix_matches(sha256_hex_prefix(p), expected):
+            return None, f"bound harness file '{name}' sha256 mismatch"
+    return (
+        _HarnessBinding(
+            version=version, snapshot_dir=snap, snapshot_rel=rel,
+            files_sha256=dict(files_sha), build_script=build_script,
+        ),
+        None,
+    )
+
+
 def deferred_legacy_verdict(
     vuln_reproduced: bool, fixed_crashed: bool,
 ) -> tuple[VulnerabilityStatus, str]:
@@ -102,18 +189,52 @@ def deferred_legacy_result(
 class _ProjectBuildRun:
     """One candidate's private build/run callbacks and artifact ledger."""
 
-    def __init__(self, project: dict, replay: dict, runner_factory: RunnerFactory) -> None:
+    def __init__(self, project: dict, replay: dict, runner_factory: RunnerFactory,
+                 harness_binding: _HarnessBinding | None = None) -> None:
         self.workspace = Path(project["workspace"]).resolve()
         fixed = project.get("fixed_workspace")
         self.fixed_workspace = Path(fixed).resolve() if fixed else None
         self.binary_name = str(project["binary_name"])
         self.image = str(project.get("image") or "research-base:m1")
         self.replay = replay
-        self.build_script = _bound_build_script(self.workspace, replay)
+        # Versioned jobs rebuild from the hash-bound harness-v{N} snapshot;
+        # legacy jobs fall back to the promoted-view build script discovery
+        # bound in vuln_sources.
+        self.harness_binding = harness_binding
+        self.build_script = (
+            harness_binding.build_script if harness_binding is not None
+            else _bound_build_script(self.workspace, replay)
+        )
         self.runner_factory = runner_factory
         self.builds: dict[str, tuple[Path, "ContainerRunner"]] = {}
         self.artifacts: list[dict] = []
         self.failures: list[str] = []
+
+    def _materialize_bound_harness(self, clean: Path) -> None:
+        """Map the immutable harness-v{N} snapshot into ``clean/harness``.
+
+        P0-A: the discovery workspace's promoted ``harness/`` view may have been
+        re-pointed by a later improvement, so we never trust it. We delete it and
+        copy the hash-bound snapshot into place, then re-verify every byte.  The
+        fixed variant therefore rebuilds against the SAME harness version as the
+        vulnerable variant.
+        """
+        binding = self.harness_binding
+        assert binding is not None  # only called in versioned mode
+        snap_in_clean = clean / binding.snapshot_rel
+        if not snap_in_clean.is_dir():
+            raise ValueError(
+                f"bound harness snapshot '{binding.snapshot_rel}' missing from clean copy")
+        promoted = clean / "harness"
+        if promoted.exists():
+            shutil.rmtree(promoted)
+        shutil.copytree(snap_in_clean, promoted)
+        for name, expected in binding.files_sha256.items():
+            p = promoted / name
+            if not p.is_file():
+                raise ValueError(f"re-materialized harness file missing: {name}")
+            if not _hash_prefix_matches(sha256_hex_prefix(p), expected):
+                raise ValueError(f"re-materialized harness file '{name}' sha256 mismatch")
 
     @staticmethod
     def _copy_tree(source: Path, destination: Path) -> None:
@@ -221,15 +342,29 @@ class _ProjectBuildRun:
                 if not expected or sha256_hex_prefix(copied) != expected:
                     raise ValueError(f"copied {variant} source identity mismatch: {source}")
 
+            # P0-A: for a versioned job, map the hash-bound harness-v{N} snapshot
+            # into the execution view (discarding any drifted promoted view)
+            # BEFORE building.  This runs for BOTH the vuln and the fixed variant
+            # so the fixed comparison rebuilds against the SAME harness version.
+            if self.harness_binding is not None:
+                self._materialize_bound_harness(clean)
+
             if self.build_script is None or not (clean / "harness").is_dir():
                 raise ValueError("workspace needs a bound build script and harness directory")
-            relative_script = self.build_script.relative_to(self.workspace)
-            clean_script = clean / relative_script
+            if self.harness_binding is not None:
+                # The executed recipe is the re-materialized (hash-verified)
+                # execution view; the discovery-side harness-v{N}/build.sh remains
+                # the identity reference recorded on the result metadata.
+                executed_relative = Path("harness") / "build.sh"
+                clean_script = clean / executed_relative
+            else:
+                executed_relative = self.build_script.relative_to(self.workspace)
+                clean_script = clean / executed_relative
             if not clean_script.is_file():
                 raise ValueError("the bound build script is missing from the clean copy")
             runner = self.runner_factory(clean, self.image)
             rc, stdout, stderr = self._capture(
-                runner, "sh " + shlex.quote("/workspace/" + relative_script.as_posix()),
+                runner, "sh " + shlex.quote("/workspace/" + executed_relative.as_posix()),
                 clean / "verification", "build",
             )
             for path in (clean / "verification").glob("build.*"):
@@ -348,15 +483,29 @@ class ProjectReplayVerifier:
                 return self._unavailable(candidate, f"missing {variant} source identity manifest")
         if not replay.get("input_sha256") or not replay.get("discovery_run_id"):
             return self._unavailable(candidate, "replay input/discovery identity is missing")
-        source_paths = {Path(str(p)).resolve() for p in replay["vuln_sources"]}
         root = workspace.resolve()
-        build_script = _bound_build_script(root, replay)
-        if (build_script is None or not any(
-            path.is_relative_to(root / "harness") and path != build_script
-            for path in source_paths
-        )):
-            return self._unavailable(candidate, "replay manifest must bind the build script and harness")
-        backend = _ProjectBuildRun(project, replay, self._runner_factory)
+        # P0-A: resolve the bound harness identity.  A versioned job carries
+        # harness_version + harness_dir + harness_files_sha256; we select the
+        # harness/build by that manifest (version id + file hash + confined
+        # path), never by guessing the old promoted-view directory.  A broken
+        # versioned manifest is refused outright.
+        harness_binding, harness_err = _resolve_harness_binding(root, replay)
+        if harness_err:
+            return self._unavailable(
+                candidate, f"versioned harness binding invalid: {harness_err}")
+        if harness_binding is not None:
+            build_script = harness_binding.build_script
+        else:
+            # Legacy promoted-view job: keep the original contract.
+            source_paths = {Path(str(p)).resolve() for p in replay["vuln_sources"]}
+            build_script = _bound_build_script(root, replay)
+            if (build_script is None or not any(
+                path.is_relative_to(root / "harness") and path != build_script
+                for path in source_paths
+            )):
+                return self._unavailable(candidate, "replay manifest must bind the build script and harness")
+        backend = _ProjectBuildRun(project, replay, self._runner_factory,
+                                   harness_binding=harness_binding)
         replay_verifier = ReplayVerifier(
             compile_fn=backend.compile, run_fn=backend.run, work_root=self._work_root,
         )
@@ -367,6 +516,7 @@ class ProjectReplayVerifier:
             "workspace": str(workspace.resolve()), "image": backend.image,
             "binary_name": binary, "independent_build": bool(backend.builds),
             "build_script": str(build_script),
+            "harness_version": harness_binding.version if harness_binding else -1,
             "workspaces": [str(clean) for clean, _runner in backend.builds.values()],
             "artifacts": list(backend.artifacts),
             "failures": list(backend.failures),
