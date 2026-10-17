@@ -21,9 +21,23 @@ from __future__ import annotations
 
 from vulnagent.research.call_site import extract_call_sites
 from vulnagent.research.hypothesis import Hypothesis
+from vulnagent.research.localized_candidates import (
+    CandidateBudget,
+    DangerSiteFact,
+    EntryFact,
+    LocalizationFacts,
+    LocalizedCandidate,
+    build_static_candidates,
+    select_top_k,
+)
 from vulnagent.research.program_model import ProgramMap
 
-__all__ = ["generate_hypotheses", "reorder_by_feedback"]
+__all__ = [
+    "generate_hypotheses",
+    "reorder_by_feedback",
+    "build_localization_facts",
+    "localize_ranked_candidates",
+]
 
 #: The dangerous call surface the discovery layer cares about. Kept in sync
 #: with the sink catalog; this is a *lead surface*, not a vuln verdict.
@@ -110,3 +124,78 @@ def _cwe_for(sink: str) -> str:
         "free": "CWE-415", "malloc": "CWE-190",
     }
     return table.get(sink, "CWE-unknown")
+
+
+# ---------------------------------------------------------------------------
+# R8: evidence-bound, budgeted localization candidates (the convergent layer
+# that feeds the R4 hypothesis queue instead of an unbounded cartesian product).
+# ---------------------------------------------------------------------------
+
+
+def build_localization_facts(
+    pm: ProgramMap,
+    *,
+    covered: set[str] | None = None,
+    context_hints: set[str] | None = None,
+) -> LocalizationFacts:
+    """Adapt a :class:`ProgramMap` into the R8 convergence facts.
+
+    Entry points come from ``pm.entry_points``; dangerous call sites come from
+    the stable call-site extraction. Reachability is recomputed over the real
+    static call graph -- never assumed.
+    """
+
+    covered = covered or set()
+    entries: list[EntryFact] = []
+    for ep in pm.entry_points:
+        name = ep.get("name") or ep.get("qualified_name") or ep.get("symbol")
+        if isinstance(name, str) and name:
+            entries.append(
+                EntryFact(
+                    name=name,
+                    file=str(ep.get("file", "")),
+                    line=int(ep.get("line") or 0),
+                )
+            )
+    sites: list[DangerSiteFact] = []
+    for cs in extract_call_sites(pm, DANGEROUS):
+        sites.append(
+            DangerSiteFact(
+                site_id=cs.site_id,
+                enclosing=cs.enclosing_symbol,
+                callee=cs.resolved_callee,
+                file=cs.file,
+                line=cs.line or 0,
+            )
+        )
+    return LocalizationFacts(
+        call_graph={k: tuple(v) for k, v in pm.call_graph.items()},
+        entries=tuple(entries),
+        sites=tuple(sites),
+        covered=frozenset(covered),
+        context_hints=frozenset(context_hints or ()),
+    )
+
+
+def localize_ranked_candidates(
+    pm: ProgramMap,
+    *,
+    covered: set[str] | None = None,
+    context_hints: set[str] | None = None,
+    budget: CandidateBudget | None = None,
+) -> tuple[list[LocalizedCandidate], object]:
+    """R8 entry point: evidence-bound, Top-K-capped localization candidates.
+
+    Returns ``(kept_candidates, selection_report)``. Pairs no external entry can
+    reach are dropped and counted; the kept set is capped at ``budget.top_k``
+    and is directly projectable onto the R4 hypothesis queue via
+    :meth:`LocalizedCandidate.to_hypothesis`.
+    """
+
+    budget = budget or CandidateBudget()
+    facts = build_localization_facts(pm, covered=covered, context_hints=context_hints)
+    generated, dropped = build_static_candidates(facts)
+    kept, report = select_top_k(
+        generated, budget, dropped_unreachable=dropped
+    )
+    return kept, report

@@ -1,0 +1,21 @@
+{
+  "baseline_id": "vulngym-llm-localization-2026-10-17",
+  "kept_not_deleted": true,
+  "source_artifacts": [
+    "artifacts/vulngym/findings.jsonl",
+    "artifacts/vulngym/eval.json",
+    "artifacts/vulngym/localize_manifest.json"
+  ],
+  "evidence_doc": "docs/current/course_high_score_guide_2026-10-17.md section 5.3",
+  "summary": {
+    "entries_attempted": 30,
+    "total_candidates_emitted": 27960,
+    "by_origin": {"samefile": 13574, "crossfile": 9640, "funccluster": 4666, "llm": 80},
+    "gt_matching_lines_by_origin": {"funccluster": 38, "crossfile": 10, "samefile": 7, "llm": 0},
+    "llm_candidates": 80,
+    "llm_gt_matches": 0,
+    "note": "Historical LLM localization arm matched 0 of 80 ground-truth lines. This failure is PRESERVED, not deleted. R8 must explain: cross-validation drops hallucinated picks, reachability drops entry x sink pairs with no call chain, and Top-K ranking concentrates audit effort on evidence-backed pairs instead of enlarging the cartesian product."
+  },
+  "dataset_identity": "development_set_gt_aware",
+  "holdout_frozen": false
+}
