@@ -22,7 +22,10 @@ from ..research.crash_cluster import cluster
 from ..research.coverage_profile import build_profile
 from ..research.experiment_spec import build_experiment_spec
 from ..research.entry_map import build_entry_map
-from ..research.hypothesis_generator import generate_hypotheses
+from ..research.hypothesis_generator import (
+    generate_hypotheses,
+    localize_ranked_candidates,
+)
 from ..research.loop_executor import run_auto_loop
 from ..research.patch_contrast import PatchContrastRunner
 from ..research.readiness_gate import assess_readiness
@@ -139,9 +142,56 @@ async def _verify_evidence_refs(refs: list[dict], root: str) -> dict:
     return {"ok": result.ok, "failures": list(result.failures)}
 
 
-async def _generate_hypotheses(program_map: Any, covered: list | None = None) -> dict:
+async def _generate_hypotheses(
+    program_map: Any,
+    covered: list | None = None,
+    llm_picks: list | None = None,
+    top_k: int = 10,
+) -> dict:
+    # Legacy per-call-site hypothesis queue (old key retained for consumers).
     hyps = generate_hypotheses(program_map, covered=set(covered or []))
-    return {"hypotheses": [{"id": h.hypothesis_id, "cwe": h.cwe, "sink": h.target_sink} for h in hyps]}
+    legacy = [{"id": h.hypothesis_id, "cwe": h.cwe, "sink": h.target_sink}
+              for h in hyps]
+
+    # R8 convergent layer: reachability-filtered, Top-K-capped, evidence-bound
+    # candidates. Optional model picks are cross-validated against program facts.
+    kept, report = localize_ranked_candidates(
+        program_map, covered=set(covered or []),
+        llm_picks=llm_picks,
+    )
+    return {
+        # old key / shape preserved
+        "hypotheses": legacy,
+        # new: convergent, causally-grounded candidate set
+        "localized_candidates": [
+            {
+                "candidate_id": c.candidate_id,
+                "entry": c.entry.name,
+                "sink": c.sink.callee,
+                "enclosing": c.sink.enclosing,
+                "location": (
+                    f"{c.sink.file}:{c.sink.line}" if c.sink.file else c.sink.enclosing
+                ),
+                "propagation_path": list(c.propagation_path),
+                "reachability": c.reachability,
+                "control_conditions": list(c.control_conditions),
+                "ranking_score": c.ranking_score,
+                "components": dict(c.components),
+                "origin": c.origin,
+                "rationale": c.rationale,
+            }
+            for c in kept
+        ],
+        "selection_report": {
+            "total_generated": report.total_generated,
+            "dropped_unreachable": report.dropped_unreachable,
+            "rejected_invalid": report.rejected_invalid,
+            "kept": report.kept,
+            "top_k": report.top_k,
+            "review_effort": report.review_effort,
+            "truncated_to_quota": report.truncated_to_quota,
+        },
+    }
 
 
 async def _run_auto_loop(program_map: Any, fuzz_runner: Any = None, **kw) -> dict:
@@ -169,6 +219,7 @@ async def _run_auto_loop(program_map: Any, fuzz_runner: Any = None, **kw) -> dic
         "evidence_count": len(out.evidence),
         "unresolved": list(out.unresolved),
         "insufficient_evidence": list(out.insufficient_evidence),
+        "localization": out.localization,
     }
 
 

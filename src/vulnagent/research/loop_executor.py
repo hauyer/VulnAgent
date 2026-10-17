@@ -21,6 +21,7 @@ import hashlib
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from vulnagent.contracts import (
     Evidence,
@@ -35,6 +36,7 @@ from vulnagent.research.hypothesis import Hypothesis
 from vulnagent.research.negative_memory import NegativeMemory
 from vulnagent.research.hypothesis_generator import (
     generate_hypotheses,
+    localize_ranked_candidates,
     reorder_by_feedback,
 )
 from vulnagent.research.program_model import ProgramMap
@@ -69,6 +71,10 @@ class LoopOutput:
     #: WP3: the single formal turn controller's trace of every action / reason
     #: / observation / next_uses. Empty for callers that do not need it.
     turn_events: tuple[TurnEvent, ...] = ()
+    #: R8: the convergent localization selection report (dropped unreachable,
+    #: rejected invalid, kept, review effort, Top-K truncation). Empty for the
+    #: compatibility ``run_research_loop`` path that is handed hypotheses.
+    localization: dict[str, Any] = field(default_factory=dict)
 
 
 def _sha256_16(path: Path) -> str:
@@ -330,10 +336,48 @@ def run_auto_loop(
 ) -> LoopOutput:
     """End-to-end auto loop: generate hypotheses from the program map, run
     the reflexion loop, and return frozen candidates + evidence.
+
+    R8: the hypothesis queue is now the convergent, reachability-filtered,
+    Top-K-capped candidate set (``localize_ranked_candidates``), not the raw
+    per-call-site enumeration. Pairs no external entry can reach are dropped and
+    recorded in ``LoopOutput.localization``.
     """
-    hypotheses = generate_hypotheses(pm, covered=covered)
-    return run_research_loop(
+    kept, report = localize_ranked_candidates(pm, covered=covered)
+    hypotheses = [c.to_hypothesis(task_id=task_id) for c in kept]
+    out = run_research_loop(
         hypotheses, fuzz_runner,
         task_id=task_id, target_id=target_id, max_rounds=max_rounds,
         evidence_dir=evidence_dir,
+    )
+    return LoopOutput(
+        candidates=out.candidates,
+        evidence=out.evidence,
+        rounds=out.rounds,
+        unresolved=out.unresolved,
+        insufficient_evidence=out.insufficient_evidence,
+        turn_events=out.turn_events,
+        localization={
+            "total_generated": report.total_generated,
+            "dropped_unreachable": report.dropped_unreachable,
+            "rejected_invalid": report.rejected_invalid,
+            "kept": report.kept,
+            "top_k": report.top_k,
+            "review_effort": report.review_effort,
+            "truncated_to_quota": report.truncated_to_quota,
+            "candidates": [
+                {
+                    "entry": c.entry.name,
+                    "sink": c.sink.callee,
+                    "enclosing": c.sink.enclosing,
+                    "location": f"{c.sink.file}:{c.sink.line}" if c.sink.file else c.sink.enclosing,
+                    "propagation_path": list(c.propagation_path),
+                    "reachability": c.reachability,
+                    "control_conditions": list(c.control_conditions),
+                    "ranking_score": c.ranking_score,
+                    "origin": c.origin,
+                    "rationale": c.rationale,
+                }
+                for c in kept
+            ],
+        },
     )

@@ -29,6 +29,7 @@ from vulnagent.research.localized_candidates import (
     LocalizedCandidate,
     build_static_candidates,
     select_top_k,
+    validate_llm_picks,
 )
 from vulnagent.research.program_model import ProgramMap
 
@@ -183,19 +184,29 @@ def localize_ranked_candidates(
     covered: set[str] | None = None,
     context_hints: set[str] | None = None,
     budget: CandidateBudget | None = None,
+    llm_picks: list[dict] | None = None,
 ) -> tuple[list[LocalizedCandidate], object]:
     """R8 entry point: evidence-bound, Top-K-capped localization candidates.
 
     Returns ``(kept_candidates, selection_report)``. Pairs no external entry can
-    reach are dropped and counted; the kept set is capped at ``budget.top_k``
-    and is directly projectable onto the R4 hypothesis queue via
+    reach are dropped and counted; optional ``llm_picks`` are cross-validated
+    against program facts (hallucinated files/entries rejected regardless of
+    confidence) and merged. The kept set is capped at ``budget.top_k`` and is
+    directly projectable onto the R4 hypothesis queue via
     :meth:`LocalizedCandidate.to_hypothesis`.
     """
 
     budget = budget or CandidateBudget()
     facts = build_localization_facts(pm, covered=covered, context_hints=context_hints)
     generated, dropped = build_static_candidates(facts)
+    rejected = 0
+    if llm_picks:
+        validated = validate_llm_picks(llm_picks, facts)
+        rejected = len(validated.unknown)
+        merged = list(generated) + list(validated.accepted)
+        merged.sort(key=lambda c: c.ranking_score, reverse=True)
+        generated = merged
     kept, report = select_top_k(
-        generated, budget, dropped_unreachable=dropped
+        generated, budget, dropped_unreachable=dropped, rejected_invalid=rejected
     )
     return kept, report

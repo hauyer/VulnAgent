@@ -60,6 +60,13 @@ REACH_REACHABLE = "reachable"
 REACH_UNREACHABLE = "unreachable"
 REACH_UNKNOWN = "unknown"
 
+#: Dangerous callee -> coarse CWE lead (same table as hypothesis_generator).
+_CWE_FOR_CALLEE = {
+    "strcpy": "CWE-120", "strcat": "CWE-120", "sprintf": "CWE-120",
+    "memcpy": "CWE-119", "memmove": "CWE-119",
+    "free": "CWE-415", "malloc": "CWE-190",
+}
+
 #: danger weight per dangerous callee (0..1); unknown callee -> mid weight.
 _DANGER_WEIGHT: dict[str, float] = {
     s.name: min(1.0, 0.45 + 0.1 * i) for i, s in enumerate(DANGEROUS_SINKS)
@@ -260,7 +267,7 @@ class LocalizedCandidate:
         chain = self.propagation_path or (self.entry.name, self.sink.enclosing)
         return Hypothesis(
             hypothesis_id=f"h-r8-{self.candidate_id}",
-            cwe="CWE-unknown",
+            cwe=_CWE_FOR_CALLEE.get(self.sink.callee, "CWE-unknown"),
             target_sink=self.sink.callee,
             reach_chain=chain,
             needed_seed_features=(),
