@@ -1,0 +1,39 @@
+{
+  "agent": "planner",
+  "context_manifest_id": "04d558e98dc3634b2f88bac7b8312afc2901f51b4208d850bac6a866032f2b91",
+  "data_policy": "remote_allowed",
+  "downstream_consumer": "PlannerAgent.plan_message",
+  "evidence_uncertainty": "medium",
+  "input_characters": 532,
+  "input_sha256": "2848287e0c803e553fb862235114d5f3e86e88cd6820edc2f2a6fc268d7e3a38",
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "output_token_budget": 256,
+  "prompt_text_persisted": false,
+  "purpose": "planner_advisory",
+  "reasoning_effort": "off",
+  "required_capabilities": [
+    "structured_json"
+  ],
+  "response_format": "json_object",
+  "run_id": "ac70f693e1154500b8ee",
+  "schema": "agent_model_context/1",
+  "schema_version": 1,
+  "source_evidence_refs": [
+    "evidence-57f6ffdf-7b82-4edf-9d40-e8b82f0cf2d9"
+  ],
+  "source_excerpt_text_persisted": false,
+  "sources": [
+    {
+      "allowed_agents_count": 5,
+      "capability_count": 2,
+      "file_format": "ollama-model",
+      "kind": "bounded_task_plan_request",
+      "language": "LLM",
+      "target_type": "archive"
+    }
+  ],
+  "target_id": "target-19b1b2f9-0cd7-40bf-92b0-f35e536ec0c6",
+  "task_id": "task-0134522b-054f-426e-83c5-0c6eb6087093",
+  "temperature": 0.0
+}

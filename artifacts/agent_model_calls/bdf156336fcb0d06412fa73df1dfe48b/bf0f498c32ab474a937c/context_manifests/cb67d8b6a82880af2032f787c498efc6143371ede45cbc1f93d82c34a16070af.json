@@ -1,0 +1,39 @@
+{
+  "agent": "planner",
+  "context_manifest_id": "cb67d8b6a82880af2032f787c498efc6143371ede45cbc1f93d82c34a16070af",
+  "data_policy": "remote_allowed",
+  "downstream_consumer": "PlannerAgent.plan_message",
+  "evidence_uncertainty": "medium",
+  "input_characters": 508,
+  "input_sha256": "8857db97665a62abaeeec64def28c44444b18d58b750ad6284625558165d1599",
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "output_token_budget": 256,
+  "prompt_text_persisted": false,
+  "purpose": "planner_advisory",
+  "reasoning_effort": "off",
+  "required_capabilities": [
+    "structured_json"
+  ],
+  "response_format": "json_object",
+  "run_id": "bf0f498c32ab474a937c",
+  "schema": "agent_model_context/1",
+  "schema_version": 1,
+  "source_evidence_refs": [
+    "evidence-81be1237-c86d-4f82-a02c-41d1e20810b7"
+  ],
+  "source_excerpt_text_persisted": false,
+  "sources": [
+    {
+      "allowed_agents_count": 4,
+      "capability_count": 2,
+      "file_format": "",
+      "kind": "bounded_task_plan_request",
+      "language": "",
+      "target_type": "project"
+    }
+  ],
+  "target_id": "target-17fce574-ab85-48e0-8ce4-66d9c45e37bc",
+  "task_id": "task-4f3697f9-203e-43b3-892e-39664af43bd7",
+  "temperature": 0.0
+}

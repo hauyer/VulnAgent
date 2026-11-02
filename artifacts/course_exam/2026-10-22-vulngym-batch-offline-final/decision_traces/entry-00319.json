@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00319",
+    "report_id": "GHSA-JM6W-M3J8-898G",
+    "project": "nltk",
+    "vuln_title": "NLTK WordNet Browser HTTP Server 未授权 Shutdown 端点导致拒绝服务",
+    "category": "业务逻辑/BL-AUTHZ-MISSING(授权缺失)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "9d7c3043c1f72ec4bbc1a03f326594f4ead98eddd9a61a2b2b2505700b844292",
+      "bytes": 2902336
+    },
+    "static_scan": {
+      "n_files": 277,
+      "top": [
+        {
+          "file": "nltk/corpus/reader/wordnet.py",
+          "score": 230,
+          "n_sink": 12,
+          "hint_tier": true
+        },
+        {
+          "file": "nltk/app/wordnet_app.py",
+          "score": 225,
+          "n_sink": 11,
+          "hint_tier": true
+        },
+        {
+          "file": "nltk/sem/logic.py",
+          "score": 215,
+          "n_sink": 2,
+          "hint_tier": false
+        },
+        {
+          "file": "nltk/app/chartparser_app.py",
+          "score": 193,
+          "n_sink": 8,
+          "hint_tier": true
+        },
+        {
+          "file": "nltk/draw/util.py",
+          "score": 164,
+          "n_sink": 1,
+          "hint_tier": false
+        },
+        {
+          "file": "nltk/sem/boxer.py",
+          "score": 162,
+          "n_sink": 6,
+          "hint_tier": false
+        },
+        {
+          "file": "nltk/probability.py",
+          "score": 159,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "nltk/downloader.py",
+          "score": 145,
+          "n_sink": 8,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

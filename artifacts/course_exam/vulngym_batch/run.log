@@ -1,0 +1,70 @@
+﻿.\.venv\Scripts\python.exe : 2026-10-18 15:41:07,267 INFO __main__: selected 71 candidate advisories
+所在位置 行:1 字符: 79
++ ... lm\models"; .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-10-18 15:4...date advisories:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-10-18 15:41:07,271 INFO __main__: === localizing entry-00062 (GHSA-C6XV-RCVW-V685) ===
+2026-10-18 15:44:10,153 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 15:44:10,950 INFO __main__: === localizing entry-00066 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 15:44:42,998 WARNING __main__: tarball fetch failed for https://github.com/langchain-ai/langchain@b7d1831f9d
+: [WinError 10054] 远程主机强迫关闭了一个现有的连接。; trying git
+2026-10-18 15:48:54,863 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 15:48:56,444 INFO __main__: === localizing entry-00067 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 15:51:12,705 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 15:51:13,782 INFO __main__: === localizing entry-00068 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 15:53:37,890 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 15:53:39,323 INFO __main__: === localizing entry-00071 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 15:54:11,197 WARNING __main__: tarball fetch failed for https://github.com/langflow-ai/langflow@908c141d97: 
+[WinError 10054] 远程主机强迫关闭了一个现有的连接。; trying git
+2026-10-18 15:56:01,946 ERROR __main__: snapshot fetch failed entry-00071: git shallow fetch failed: git -C D:\课程设计小学期\
+VulnAgent\artifacts\course_exam\vulngym_batch\source_cache\langflow-ai__langflow__908c141d9721\extracted\git_clone chec
+kout FETCH_HEAD -- :: fatal: cannot create directory at 'src/frontend/src/pages/SettingsPage/pages/GeneralPage/componen
+ts/ProfilePictureForm/components/profilePictureChooserComponent': Filename too long
+
+2026-10-18 15:56:01,955 INFO __main__: === localizing entry-00072 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 15:56:24,425 WARNING __main__: tarball fetch failed for https://github.com/langflow-ai/langflow@908c141d97: 
+<urlopen error [WinError 10060] 由于连接方在一段时间后没有正确答复或连接的主机没有反应，连接尝试失败。>; trying git
+2026-10-18 15:57:28,732 ERROR __main__: snapshot fetch failed entry-00072: git shallow fetch failed: git -C D:\课程设计小学期\
+VulnAgent\artifacts\course_exam\vulngym_batch\source_cache\langflow-ai__langflow__908c141d9721\extracted\git_clone chec
+kout FETCH_HEAD -- :: fatal: cannot create directory at 'src/frontend/src/pages/SettingsPage/pages/GeneralPage/componen
+ts/ProfilePictureForm/components/profilePictureChooserComponent': Filename too long
+
+2026-10-18 15:57:28,778 INFO __main__: === localizing entry-00073 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 15:57:50,924 WARNING __main__: tarball fetch failed for https://github.com/langflow-ai/langflow@908c141d97: 
+<urlopen error [WinError 10060] 由于连接方在一段时间后没有正确答复或连接的主机没有反应，连接尝试失败。>; trying git
+2026-10-18 16:02:52,779 ERROR __main__: snapshot fetch failed entry-00073: git shallow fetch failed: git -C D:\课程设计小学期\
+VulnAgent\artifacts\course_exam\vulngym_batch\source_cache\langflow-ai__langflow__908c141d9721\extracted\git_clone fetc
+h --depth 1 origin 908c141d972118286d682124ce53ced16a4140ea :: error: RPC failed; curl 56 schannel: server closed abrup
+tly (missing close_notify)
+error: 449 bytes of body are still expected
+fetch-pack: unexpected disconnect while reading sideband packet
+fatal: early EOF
+fatal: fetch-pack: invalid index-pack output
+
+2026-10-18 16:02:52,785 INFO __main__: === localizing entry-00097 (GHSA-R277-3XC5-C79V) ===
+2026-10-18 16:03:24,631 WARNING __main__: tarball fetch failed for https://github.com/Significant-Gravitas/AutoGPT@f0c2
+503608: [WinError 10054] 远程主机强迫关闭了一个现有的连接。; trying git
+2026-10-18 16:04:30,494 ERROR __main__: snapshot fetch failed entry-00097: git shallow fetch failed: git -C D:\课程设计小学期\
+VulnAgent\artifacts\course_exam\vulngym_batch\source_cache\Significant-Gravitas__AutoGPT__f0c25036082a\extracted\git_cl
+one checkout FETCH_HEAD -- :: error: unable to create file autogpt_platform/frontend/src/app/(no-navbar)/onboarding/5-r
+un/components/AgentOnboardingCredentials/AgentOnboardingCredentials.tsx: Filename too long
+error: unable to create file autogpt_platform/frontend/src/app/(platform)/build/components/BuilderActions/components/Cr
+o
+2026-10-18 16:04:30,497 INFO __main__: === localizing entry-00098 (GHSA-R277-3XC5-C79V) ===
+2026-10-18 16:04:52,199 WARNING __main__: tarball fetch failed for https://github.com/Significant-Gravitas/AutoGPT@f0c2
+503608: <urlopen error [WinError 10060] 由于连接方在一段时间后没有正确答复或连接的主机没有反应，连接尝试失败。>; trying git
+2026-10-18 16:05:34,025 ERROR __main__: snapshot fetch failed entry-00098: git shallow fetch failed: git -C D:\课程设计小学期\
+VulnAgent\artifacts\course_exam\vulngym_batch\source_cache\Significant-Gravitas__AutoGPT__f0c25036082a\extracted\git_cl
+one checkout FETCH_HEAD -- :: error: unable to create file autogpt_platform/frontend/src/app/(no-navbar)/onboarding/5-r
+un/components/AgentOnboardingCredentials/AgentOnboardingCredentials.tsx: Filename too long
+error: unable to create file autogpt_platform/frontend/src/app/(platform)/build/components/BuilderActions/components/Cr
+o
+2026-10-18 16:05:34,031 INFO __main__: === localizing entry-00101 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 16:05:55,083 WARNING __main__: tarball fetch failed for https://github.com/mlflow/mlflow@ba41980d60: <urlope
+n error [WinError 10060] 由于连接方在一段时间后没有正确答复或连接的主机没有反应，连接尝试失败。>; trying git
+2026-10-18 16:14:06,930 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 16:14:08,231 INFO __main__: === localizing entry-00102 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 16:14:46,345 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 16:14:47,085 INFO __main__: === localizing entry-00150 (GHSA-9379-MWVR-7WXX) ===

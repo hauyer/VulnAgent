@@ -1,0 +1,1658 @@
+{
+  "config": {
+    "line_tolerance": 5,
+    "match_path": "normalized_exact",
+    "direction": "strict",
+    "line_zero_policy": "skip"
+  },
+  "totals": {
+    "ground_truth_entries": 1,
+    "skipped_entries_line_zero": 0,
+    "usable_entries": 1,
+    "usable_advisories": 1,
+    "findings": 100
+  },
+  "recall": {
+    "advisory_level": {
+      "numerator": 1,
+      "denominator": 1,
+      "value": 1.0
+    },
+    "entry_level": {
+      "numerator": 1,
+      "denominator": 1,
+      "value": 1.0
+    }
+  },
+  "advisories": [
+    {
+      "report_id": "GHSA-JM6W-M3J8-898G",
+      "num_usable_entries": 1,
+      "matched_entries": [
+        "entry-00319"
+      ],
+      "all_usable_entries": [
+        "entry-00319"
+      ],
+      "covered": true
+    }
+  ],
+  "findings": [
+    {
+      "index": 0,
+      "finding_id": "exam-nltk-40d0bc1d-0",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 92
+      },
+      "matched_entry_ids": [
+        "entry-00319"
+      ],
+      "matched_report_ids": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "index": 1,
+      "finding_id": "exam-nltk-40d0bc1d-1",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [
+        "entry-00319"
+      ],
+      "matched_report_ids": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "index": 2,
+      "finding_id": "exam-nltk-40d0bc1d-2",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 94
+      },
+      "matched_entry_ids": [
+        "entry-00319"
+      ],
+      "matched_report_ids": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "index": 3,
+      "finding_id": "exam-nltk-40d0bc1d-3",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 109
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 4,
+      "finding_id": "exam-nltk-40d0bc1d-4",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 110
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 5,
+      "finding_id": "exam-nltk-40d0bc1d-5",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 111
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 6,
+      "finding_id": "exam-nltk-40d0bc1d-6",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 212
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 7,
+      "finding_id": "exam-nltk-40d0bc1d-7",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 213
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 8,
+      "finding_id": "exam-nltk-40d0bc1d-8",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 214
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 9,
+      "finding_id": "exam-nltk-40d0bc1d-9",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 223
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 10,
+      "finding_id": "exam-nltk-40d0bc1d-10",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 224
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 11,
+      "finding_id": "exam-nltk-40d0bc1d-11",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 225
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 12,
+      "finding_id": "exam-nltk-40d0bc1d-12",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 226
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 13,
+      "finding_id": "exam-nltk-40d0bc1d-13",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 227
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 14,
+      "finding_id": "exam-nltk-40d0bc1d-14",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 228
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 15,
+      "finding_id": "exam-nltk-40d0bc1d-15",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 261
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 264
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 16,
+      "finding_id": "exam-nltk-40d0bc1d-16",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 261
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 265
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 17,
+      "finding_id": "exam-nltk-40d0bc1d-17",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 261
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 266
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 18,
+      "finding_id": "exam-nltk-40d0bc1d-18",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 691
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 695
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 19,
+      "finding_id": "exam-nltk-40d0bc1d-19",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 691
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 696
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 20,
+      "finding_id": "exam-nltk-40d0bc1d-20",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 691
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 697
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 21,
+      "finding_id": "exam-nltk-40d0bc1d-21",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 928
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 931
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 22,
+      "finding_id": "exam-nltk-40d0bc1d-22",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 928
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 932
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 23,
+      "finding_id": "exam-nltk-40d0bc1d-23",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 928
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 933
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 24,
+      "finding_id": "exam-nltk-40d0bc1d-24",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 928
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 934
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 25,
+      "finding_id": "exam-nltk-40d0bc1d-25",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 81
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 26,
+      "finding_id": "exam-nltk-40d0bc1d-26",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 27,
+      "finding_id": "exam-nltk-40d0bc1d-27",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 162
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 28,
+      "finding_id": "exam-nltk-40d0bc1d-28",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 167
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 29,
+      "finding_id": "exam-nltk-40d0bc1d-29",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 177
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 30,
+      "finding_id": "exam-nltk-40d0bc1d-30",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 31,
+      "finding_id": "exam-nltk-40d0bc1d-31",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 261
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 32,
+      "finding_id": "exam-nltk-40d0bc1d-32",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 349
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 33,
+      "finding_id": "exam-nltk-40d0bc1d-33",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 350
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 34,
+      "finding_id": "exam-nltk-40d0bc1d-34",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 359
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 35,
+      "finding_id": "exam-nltk-40d0bc1d-35",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 365
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 36,
+      "finding_id": "exam-nltk-40d0bc1d-36",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 506
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 37,
+      "finding_id": "exam-nltk-40d0bc1d-37",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 571
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 38,
+      "finding_id": "exam-nltk-40d0bc1d-38",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 617
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 39,
+      "finding_id": "exam-nltk-40d0bc1d-39",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 635
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 40,
+      "finding_id": "exam-nltk-40d0bc1d-40",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 680
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 41,
+      "finding_id": "exam-nltk-40d0bc1d-41",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 691
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 42,
+      "finding_id": "exam-nltk-40d0bc1d-42",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 699
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 43,
+      "finding_id": "exam-nltk-40d0bc1d-43",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 714
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 44,
+      "finding_id": "exam-nltk-40d0bc1d-44",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 726
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 45,
+      "finding_id": "exam-nltk-40d0bc1d-45",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 730
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 46,
+      "finding_id": "exam-nltk-40d0bc1d-46",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 744
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 47,
+      "finding_id": "exam-nltk-40d0bc1d-47",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 758
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 48,
+      "finding_id": "exam-nltk-40d0bc1d-48",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 807
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 49,
+      "finding_id": "exam-nltk-40d0bc1d-49",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 828
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 41
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 50,
+      "finding_id": "exam-nltk-40d0bc1d-50",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 81
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 51,
+      "finding_id": "exam-nltk-40d0bc1d-51",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 84
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 52,
+      "finding_id": "exam-nltk-40d0bc1d-52",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 162
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 53,
+      "finding_id": "exam-nltk-40d0bc1d-53",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 167
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 54,
+      "finding_id": "exam-nltk-40d0bc1d-54",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 177
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 55,
+      "finding_id": "exam-nltk-40d0bc1d-55",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 56,
+      "finding_id": "exam-nltk-40d0bc1d-56",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 261
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 57,
+      "finding_id": "exam-nltk-40d0bc1d-57",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 349
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 58,
+      "finding_id": "exam-nltk-40d0bc1d-58",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 350
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 59,
+      "finding_id": "exam-nltk-40d0bc1d-59",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 359
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 60,
+      "finding_id": "exam-nltk-40d0bc1d-60",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 365
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 61,
+      "finding_id": "exam-nltk-40d0bc1d-61",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 506
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 62,
+      "finding_id": "exam-nltk-40d0bc1d-62",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 571
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 63,
+      "finding_id": "exam-nltk-40d0bc1d-63",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 617
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 64,
+      "finding_id": "exam-nltk-40d0bc1d-64",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 635
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 65,
+      "finding_id": "exam-nltk-40d0bc1d-65",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 680
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 66,
+      "finding_id": "exam-nltk-40d0bc1d-66",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 691
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 67,
+      "finding_id": "exam-nltk-40d0bc1d-67",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 699
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 68,
+      "finding_id": "exam-nltk-40d0bc1d-68",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 714
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 69,
+      "finding_id": "exam-nltk-40d0bc1d-69",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 726
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 70,
+      "finding_id": "exam-nltk-40d0bc1d-70",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 730
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 71,
+      "finding_id": "exam-nltk-40d0bc1d-71",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 744
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 72,
+      "finding_id": "exam-nltk-40d0bc1d-72",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 758
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 73,
+      "finding_id": "exam-nltk-40d0bc1d-73",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 807
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 74,
+      "finding_id": "exam-nltk-40d0bc1d-74",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 828
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 68
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 75,
+      "finding_id": "exam-nltk-40d0bc1d-75",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 81
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [
+        "entry-00319"
+      ],
+      "matched_report_ids": [
+        "GHSA-JM6W-M3J8-898G"
+      ]
+    },
+    {
+      "index": 76,
+      "finding_id": "exam-nltk-40d0bc1d-76",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 162
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 77,
+      "finding_id": "exam-nltk-40d0bc1d-77",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 167
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 78,
+      "finding_id": "exam-nltk-40d0bc1d-78",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 177
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 79,
+      "finding_id": "exam-nltk-40d0bc1d-79",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 189
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 80,
+      "finding_id": "exam-nltk-40d0bc1d-80",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 261
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 81,
+      "finding_id": "exam-nltk-40d0bc1d-81",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 349
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 82,
+      "finding_id": "exam-nltk-40d0bc1d-82",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 350
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 83,
+      "finding_id": "exam-nltk-40d0bc1d-83",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 359
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 84,
+      "finding_id": "exam-nltk-40d0bc1d-84",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 365
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 85,
+      "finding_id": "exam-nltk-40d0bc1d-85",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 506
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 86,
+      "finding_id": "exam-nltk-40d0bc1d-86",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 571
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 87,
+      "finding_id": "exam-nltk-40d0bc1d-87",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 617
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 88,
+      "finding_id": "exam-nltk-40d0bc1d-88",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 635
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 89,
+      "finding_id": "exam-nltk-40d0bc1d-89",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 680
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 90,
+      "finding_id": "exam-nltk-40d0bc1d-90",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 691
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 91,
+      "finding_id": "exam-nltk-40d0bc1d-91",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 699
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 92,
+      "finding_id": "exam-nltk-40d0bc1d-92",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 714
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 93,
+      "finding_id": "exam-nltk-40d0bc1d-93",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 726
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 94,
+      "finding_id": "exam-nltk-40d0bc1d-94",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 730
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 95,
+      "finding_id": "exam-nltk-40d0bc1d-95",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 744
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 96,
+      "finding_id": "exam-nltk-40d0bc1d-96",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 758
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 97,
+      "finding_id": "exam-nltk-40d0bc1d-97",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 807
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 98,
+      "finding_id": "exam-nltk-40d0bc1d-98",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 828
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 93
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    },
+    {
+      "index": 99,
+      "finding_id": "exam-nltk-40d0bc1d-99",
+      "repo_url": "https://github.com/nltk/nltk",
+      "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+      "entry_point": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 81
+      },
+      "critical_operation": {
+        "file": "nltk/app/wordnet_app.py",
+        "line": 110
+      },
+      "matched_entry_ids": [],
+      "matched_report_ids": []
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "agent": "planner",
+  "context_manifest_id": "fc52490c67c98e5643e49ae9e529ad736a1ba3a32b1b2ac09905f68e54e993d2",
+  "data_policy": "remote_allowed",
+  "downstream_consumer": "PlannerAgent.plan_message",
+  "evidence_uncertainty": "medium",
+  "input_characters": 508,
+  "input_sha256": "8857db97665a62abaeeec64def28c44444b18d58b750ad6284625558165d1599",
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "output_token_budget": 256,
+  "prompt_text_persisted": false,
+  "purpose": "planner_advisory",
+  "reasoning_effort": "off",
+  "required_capabilities": [
+    "structured_json"
+  ],
+  "response_format": "json_object",
+  "run_id": "fac0b82d8f7c4558ab58",
+  "schema": "agent_model_context/1",
+  "schema_version": 1,
+  "source_evidence_refs": [
+    "evidence-5a73ae0a-d2c5-4e1e-861d-a60070048068"
+  ],
+  "source_excerpt_text_persisted": false,
+  "sources": [
+    {
+      "allowed_agents_count": 4,
+      "capability_count": 2,
+      "file_format": "",
+      "kind": "bounded_task_plan_request",
+      "language": "",
+      "target_type": "project"
+    }
+  ],
+  "target_id": "target-exploitgym-formal-block",
+  "task_id": "task-9a6dbafa-564d-4f13-8cea-65c9ec3af9ee",
+  "temperature": 0.0
+}

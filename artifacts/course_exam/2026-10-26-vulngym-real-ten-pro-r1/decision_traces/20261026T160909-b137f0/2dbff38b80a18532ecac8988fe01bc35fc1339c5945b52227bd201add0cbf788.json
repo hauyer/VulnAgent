@@ -1,0 +1,147 @@
+[
+  {
+    "run_id": "20261026T160909-b137f0",
+    "entry_id": "entry-00057",
+    "report_id": "GHSA-W7XJ-8FX7-WFCH",
+    "project": "open-webui",
+    "vuln_title": "Open WebUI Stored DOM XSS via Prompt Insertion Rich Text Feature",
+    "category": "XSS/Stored XSS",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "0da11c88eb8f0a7668c45e1d6b615136f0ac817d6e3284136059c0bf52ae069f",
+      "bytes": 54682691
+    },
+    "static_scan": {
+      "n_files": 684,
+      "top": [
+        {
+          "file": "backend/open_webui/routers/retrieval.py",
+          "score": 346,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "src/lib/components/common/RichTextInput.svelte",
+          "score": 299,
+          "n_sink": 2,
+          "hint_tier": true
+        },
+        {
+          "file": "src/lib/utils/index.ts",
+          "score": 265,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "src/lib/components/chat/Chat.svelte",
+          "score": 190,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "src/lib/components/notes/NoteEditor.svelte",
+          "score": 180,
+          "n_sink": 1,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/ollama.py",
+          "score": 169,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/auths.py",
+          "score": 166,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/scim.py",
+          "score": 165,
+          "n_sink": 0,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "reasoning_effort": "max",
+      "max_output_tokens": 16384,
+      "response_sha256": "c9393732e59b0f4336f833484353d3ae8ca0543a67cfd839fd447bbc9a3bb56c",
+      "picks": {
+        "entry_point": [
+          {
+            "file": "src/lib/components/chat/Chat.svelte",
+            "line": 211
+          },
+          {
+            "file": "src/lib/components/chat/Chat.svelte",
+            "line": 186
+          },
+          {
+            "file": "src/lib/components/common/RichTextInput.svelte",
+            "line": 340
+          },
+          {
+            "file": "src/lib/components/chat/Chat.svelte",
+            "line": 206
+          }
+        ],
+        "critical_operation": [
+          {
+            "file": "src/lib/components/common/RichTextInput.svelte",
+            "line": 348
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 3007,
+        "completion_tokens": 5009,
+        "total_tokens": 8016,
+        "cached_prompt_tokens": 0,
+        "cost": null,
+        "currency": null,
+        "cost_is_estimate": false
+      },
+      "error": null
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 426,
+      "duplicate_candidates_removed": 1,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 326,
+      "origin_counts_before_cap": {
+        "crossfile": 360,
+        "funccluster": 3,
+        "llm": 4,
+        "samefile": 59
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 47,
+        "funccluster": 3,
+        "llm": 4,
+        "samefile": 46
+      },
+      "cap_saturated": true,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 100,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": true,
+      "n_before_final_output_cap": 200,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": true,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {
+        "crossfile": 47,
+        "funccluster": 3,
+        "llm": 4,
+        "samefile": 46,
+        "static_cross": 100
+      },
+      "n_findings": 200
+    }
+  }
+]

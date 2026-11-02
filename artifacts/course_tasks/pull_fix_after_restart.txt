@@ -1,0 +1,29 @@
+﻿44034-fix: Pulling from n132/arvo
+1d4f1ec73e21: Pulling fs layer
+566b558edb7a: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+64fd4a5f7459: Pulling fs layer
+adb374876f61: Pulling fs layer
+a4a7148366bd: Pulling fs layer
+7f311ddb944b: Pulling fs layer
+cbb5b68117ca: Pulling fs layer
+1d4f1ec73e21: Already exists
+64fd4a5f7459: Already exists
+4f4fb700ef54: Already exists
+7f311ddb944b: Already exists
+a4a7148366bd: Already exists
+cbb5b68117ca: Already exists
+566b558edb7a: Already exists
+adb374876f61: Download complete
+adb374876f61: Pull complete
+7f311ddb944b: Pull complete
+a4a7148366bd: Pull complete
+4f4fb700ef54: Pull complete
+566b558edb7a: Pull complete
+64fd4a5f7459: Pull complete
+1d4f1ec73e21: Pull complete
+1d4f1ec73e21: Pull complete
+cbb5b68117ca: Pull complete
+Digest: sha256:5d428e8feb3ad8041c136d345e32b852a765d61485cc253b49818378732a9aa9
+Status: Downloaded newer image for docker.1ms.run/n132/arvo:44034-fix
+docker.1ms.run/n132/arvo:44034-fix

@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00171",
+    "report_id": "GHSA-GQ3W-7JJ3-X7GR",
+    "project": "mlflow",
+    "vuln_title": "MLflow Basic Auth 硬编码默认凭据导致管理员认证绕过（CVE-2026-2635）",
+    "category": "业务逻辑/BL-INSECURE-DEFAULT(不安全默认配置)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "b9c37bc6dc33cf74",
+      "bytes": 459441032
+    },
+    "static_scan": {
+      "n_files": 970,
+      "top": [
+        {
+          "file": "mlflow/server/handlers.py",
+          "score": 468,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/pyfunc/__init__.py",
+          "score": 446,
+          "n_sink": 111,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/tracking/client.py",
+          "score": 383,
+          "n_sink": 48,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/java/client/src/main/java/com/databricks/api/proto/mlflow/DatabricksArtifacts.java",
+          "score": 353,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/utils/search_utils.py",
+          "score": 325,
+          "n_sink": 1,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/server/auth/__init__.py",
+          "score": 270,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/models/model.py",
+          "score": 266,
+          "n_sink": 64,
+          "hint_tier": false
+        },
+        {
+          "file": "mlflow/tensorflow/__init__.py",
+          "score": 259,
+          "n_sink": 70,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 3201
+    }
+  }
+]

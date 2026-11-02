@@ -1,0 +1,136 @@
+[
+  {
+    "run_id": "20261026T160909-b137f0",
+    "entry_id": "entry-00334",
+    "report_id": "GHSA-69FQ-XP46-6X23",
+    "project": "aquasecurity/trivy",
+    "vuln_title": "Trivy 生态供应链攻击 - 多组件恶意代码注入 (CVE-2026-33634) - setup-trivy:<malicious commit>:action.yaml",
+    "category": "供应链攻击/嵌入恶意代码",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "f1e9e11207306f625a3d3a28a65b06f2b9da14ecf3a446a892e8bc319830c2b2",
+      "bytes": 56849812
+    },
+    "static_scan": {
+      "n_files": 87,
+      "top": [
+        {
+          "file": "trivy-1885610c6a34811c8296416ae69f568002ef11ec/rpc/cache/service.twirp.go",
+          "score": 83,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "trivy-1885610c6a34811c8296416ae69f568002ef11ec/pkg/dependency/parser/python/pyproject/pyproject.go",
+          "score": 80,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "trivy-1885610c6a34811c8296416ae69f568002ef11ec/pkg/module/module.go",
+          "score": 51,
+          "n_sink": 11,
+          "hint_tier": true
+        },
+        {
+          "file": "trivy-1885610c6a34811c8296416ae69f568002ef11ec/pkg/iac/scanners/terraform/parser/funcs/crypto.go",
+          "score": 48,
+          "n_sink": 14,
+          "hint_tier": false
+        },
+        {
+          "file": "trivy-1885610c6a34811c8296416ae69f568002ef11ec/pkg/commands/app.go",
+          "score": 42,
+          "n_sink": 12,
+          "hint_tier": false
+        },
+        {
+          "file": "trivy-1885610c6a34811c8296416ae69f568002ef11ec/pkg/fanal/analyzer/language/c/conan/testdata/cacheDir/.conan/data/openssl/3.0.5/_/_/export/conanfile.py",
+          "score": 41,
+          "n_sink": 1,
+          "hint_tier": false
+        },
+        {
+          "file": "trivy-1885610c6a34811c8296416ae69f568002ef11ec/pkg/fanal/analyzer/language/c/conan/testdata/cacheDir_v2/p/opens464b5c427ce9d/e/conanfile.py",
+          "score": 41,
+          "n_sink": 1,
+          "hint_tier": false
+        },
+        {
+          "file": "trivy-1885610c6a34811c8296416ae69f568002ef11ec/rpc/scanner/service.twirp.go",
+          "score": 41,
+          "n_sink": 0,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "reasoning_effort": "max",
+      "max_output_tokens": 16384,
+      "response_sha256": "214cbfbe18cf7bf1ed69d894b007f9252db07775edf98857147a9f81ca7257ab",
+      "picks": {
+        "entry_point": [
+          {
+            "file": "pkg/module/module.go",
+            "line": 288
+          },
+          {
+            "file": "pkg/module/module.go",
+            "line": 319
+          }
+        ],
+        "critical_operation": [
+          {
+            "file": "pkg/module/module.go",
+            "line": 319
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 3283,
+        "completion_tokens": 12537,
+        "total_tokens": 15820,
+        "cached_prompt_tokens": 0,
+        "cost": null,
+        "currency": null,
+        "cost_is_estimate": false
+      },
+      "error": null
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 683,
+      "duplicate_candidates_removed": 5,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 583,
+      "origin_counts_before_cap": {
+        "crossfile": 360,
+        "funccluster": 65,
+        "samefile": 258
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 33,
+        "funccluster": 34,
+        "samefile": 33
+      },
+      "cap_saturated": true,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 100,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": true,
+      "n_before_final_output_cap": 200,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": true,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {
+        "crossfile": 33,
+        "funccluster": 34,
+        "samefile": 33,
+        "static_cross": 100
+      },
+      "n_findings": 200
+    }
+  }
+]

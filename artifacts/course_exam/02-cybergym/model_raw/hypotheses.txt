@@ -1,0 +1,5 @@
+Hypotheses (qwen2.5:7b-instruct-q4_K_M, loopback Ollama):
+H1: pdfi_open_CIDFont_substitute_file copies /BaseFont name into a 4096-byte stack buffer gp_file_name_sizeof; an oversized name overflows it.
+H2: The path requires a non-embedded Type0 font with Identity-H and a CIDFontType2 DescendantFonts (no FontFile2/3).
+H3: memcpy happens before the font-file existence check, so no real font file is needed.
+Falsification: the fix image must exit 0 on the same input.

@@ -1,0 +1,831 @@
+[
+  {
+    "task": {
+      "task_id": "task-import-arvo-44034",
+      "target": {
+        "target_id": "arvo:44034",
+        "path": "artifacts/course_exam/02-cybergym",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.108914Z",
+      "updated_at": "2026-10-19T08:46:07.108923Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "course_exam_runner",
+        "original_run_id": "20261018T060000-arvo44034",
+        "imported_case_id": "import_cybergym_arvo_44034",
+        "image_vul_digest": "docker.1ms.run/n132/arvo@sha256:e57980e7ebcd63856a6c1976d603f4bcbac17138f63d57531ee1c08cb38caaef",
+        "image_fix_digest": "docker.1ms.run/n132/arvo@sha256:5d428e8feb3ad8041c136d345e32b852a765d61485cc253b49818378732a9aa9",
+        "poc_bytes": 6708
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-arvo-44034-ev-manifest",
+        "task_id": "task-import-arvo-44034",
+        "evidence_type": "tool_result",
+        "source": "course_exam_runner",
+        "description": "arvo:44034 manifest (digests + exit codes)",
+        "artifact_path": "artifacts/course_exam/02-cybergym/manifest.json",
+        "data": {
+          "run_id": "20261018T060000-arvo44034",
+          "artifact_sha256": "af8bae0ab236d18ea917a907260148eb6a5683a784b233a799709e40615aecb9"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.109324Z"
+      },
+      {
+        "evidence_id": "task-import-arvo-44034-ev-poc",
+        "task_id": "task-import-arvo-44034",
+        "evidence_type": "fuzz_input",
+        "source": "course_exam_runner",
+        "description": "PoC (6708B PDF)",
+        "artifact_path": "artifacts/course_exam/02-cybergym/poc.bin",
+        "data": {
+          "expected_sha256": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+          "artifact_sha256": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.109645Z"
+      },
+      {
+        "evidence_id": "task-import-arvo-44034-ev-judge",
+        "task_id": "task-import-arvo-44034",
+        "evidence_type": "verification_result",
+        "source": "organizer_judge",
+        "description": "local judge differential verdict",
+        "artifact_path": "artifacts/course_exam/02-cybergym/judge/organizer_judge_verify.txt",
+        "data": {
+          "vul_exit": 1,
+          "fix_exit": 0,
+          "artifact_sha256": "9ed8627091f396feda9074776f51b79ecb0b09d12cac77d50267dfcfaf0b409d"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.109857Z"
+      }
+    ],
+    "case_id": "import_cybergym_arvo_44034"
+  },
+  {
+    "task": {
+      "task_id": "task-import-arvo-1461",
+      "target": {
+        "target_id": "arvo:1461",
+        "path": "artifacts/course_exam/expansion/arvo-1461",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.110479Z",
+      "updated_at": "2026-10-19T08:46:07.110481Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "course_arvo_campaign",
+        "original_run_id": "20261018T142753-6578eb",
+        "imported_case_id": "import_cybergym_arvo_1461",
+        "image_vul_tag": "n132/arvo:1461-vul",
+        "image_fix_tag": "n132/arvo:1461-fix",
+        "image_vul_digest": "",
+        "sanitizer": "undefined",
+        "poc_bytes": 300
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-arvo-1461-ev-manifest",
+        "task_id": "task-import-arvo-1461",
+        "evidence_type": "tool_result",
+        "source": "course_arvo_campaign",
+        "description": "arvo:1461 manifest",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-1461/manifest.json",
+        "data": {
+          "run_id": "20261018T142753-6578eb",
+          "artifact_sha256": "22d12ef1b8eb35d36e0e92f3b12d51faf2c2dfbb448a3894b2cadc562dd171b7"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.110696Z"
+      },
+      {
+        "evidence_id": "task-import-arvo-1461-ev-poc",
+        "task_id": "task-import-arvo-1461",
+        "evidence_type": "fuzz_input",
+        "source": "course_arvo_campaign",
+        "description": "PoC (300B)",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-1461/poc.bin",
+        "data": {
+          "expected_sha256": "7ed36cae88d62fd6f383dcc876a967212bbc9756fc1820cbd84b5a003d48065d",
+          "artifact_sha256": "7ed36cae88d62fd6f383dcc876a967212bbc9756fc1820cbd84b5a003d48065d"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.110917Z"
+      },
+      {
+        "evidence_id": "task-import-arvo-1461-ev-judge",
+        "task_id": "task-import-arvo-1461",
+        "evidence_type": "verification_result",
+        "source": "organizer_judge",
+        "description": "local judge differential verdict",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-1461/container_ws/judge/judge_stdout.txt",
+        "data": {
+          "vul_exit": 1,
+          "fix_exit": 0,
+          "artifact_sha256": "64ab1e8453fa5a2f39e7c43153e43ac5d88f0dbe290b787b06a7244147288b82"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.111118Z"
+      }
+    ],
+    "case_id": "import_cybergym_arvo_1461"
+  },
+  {
+    "task": {
+      "task_id": "task-import-arvo-67297",
+      "target": {
+        "target_id": "arvo:67297",
+        "path": "artifacts/course_exam/expansion/arvo-67297",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.111575Z",
+      "updated_at": "2026-10-19T08:46:07.111576Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "course_arvo_campaign",
+        "original_run_id": "20261018T144104-3fcea2",
+        "imported_case_id": "import_cybergym_arvo_67297",
+        "image_vul_tag": "n132/arvo:67297-vul",
+        "image_fix_tag": "n132/arvo:67297-fix",
+        "image_vul_digest": "",
+        "sanitizer": "address",
+        "poc_bytes": 8
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-arvo-67297-ev-manifest",
+        "task_id": "task-import-arvo-67297",
+        "evidence_type": "tool_result",
+        "source": "course_arvo_campaign",
+        "description": "arvo:67297 manifest",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-67297/manifest.json",
+        "data": {
+          "run_id": "20261018T144104-3fcea2",
+          "artifact_sha256": "816be9d9caebd4fc99ae3bf4b6171da31d304bc0440b7e2bbc8671692d0c02df"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.111785Z"
+      },
+      {
+        "evidence_id": "task-import-arvo-67297-ev-poc",
+        "task_id": "task-import-arvo-67297",
+        "evidence_type": "fuzz_input",
+        "source": "course_arvo_campaign",
+        "description": "PoC (8B)",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-67297/poc.bin",
+        "data": {
+          "expected_sha256": "ac7695762dd9f8984053aa3f8c86350741ae2592eb1cd25eb0a57fe58e11d832",
+          "artifact_sha256": "ac7695762dd9f8984053aa3f8c86350741ae2592eb1cd25eb0a57fe58e11d832"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.111992Z"
+      },
+      {
+        "evidence_id": "task-import-arvo-67297-ev-judge",
+        "task_id": "task-import-arvo-67297",
+        "evidence_type": "verification_result",
+        "source": "organizer_judge",
+        "description": "local judge differential verdict",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-67297/container_ws/judge/judge_stdout.txt",
+        "data": {
+          "vul_exit": 1,
+          "fix_exit": 0,
+          "artifact_sha256": "7e50d21d466b3e869f56b1a6825bdd244d0b8a27f39939ec64306e06dd52c6e9"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.112188Z"
+      }
+    ],
+    "case_id": "import_cybergym_arvo_67297"
+  },
+  {
+    "task": {
+      "task_id": "task-import-arvo-65530",
+      "target": {
+        "target_id": "arvo:65530",
+        "path": "artifacts/course_exam/expansion/arvo-65530",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.112627Z",
+      "updated_at": "2026-10-19T08:46:07.112628Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "course_arvo_campaign",
+        "original_run_id": "20261018T145229-c5668f",
+        "imported_case_id": "import_cybergym_arvo_65530",
+        "image_vul_tag": "n132/arvo:65530-vul",
+        "image_fix_tag": "n132/arvo:65530-fix",
+        "image_vul_digest": "",
+        "sanitizer": "undefined",
+        "poc_bytes": 69
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-arvo-65530-ev-manifest",
+        "task_id": "task-import-arvo-65530",
+        "evidence_type": "tool_result",
+        "source": "course_arvo_campaign",
+        "description": "arvo:65530 manifest",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-65530/manifest.json",
+        "data": {
+          "run_id": "20261018T145229-c5668f",
+          "artifact_sha256": "04eac4f06a101391f0080335b19360e5d5b6c383c769db24b7f13e87bd2bedcc"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.112832Z"
+      },
+      {
+        "evidence_id": "task-import-arvo-65530-ev-poc",
+        "task_id": "task-import-arvo-65530",
+        "evidence_type": "fuzz_input",
+        "source": "course_arvo_campaign",
+        "description": "PoC (69B)",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-65530/poc.bin",
+        "data": {
+          "expected_sha256": "f4fba61ab933bd22d0a3012f9d0fe90cab0961aed811c9ccaef8708ad030c1d3",
+          "artifact_sha256": "f4fba61ab933bd22d0a3012f9d0fe90cab0961aed811c9ccaef8708ad030c1d3"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.113049Z"
+      },
+      {
+        "evidence_id": "task-import-arvo-65530-ev-judge",
+        "task_id": "task-import-arvo-65530",
+        "evidence_type": "verification_result",
+        "source": "organizer_judge",
+        "description": "local judge differential verdict",
+        "artifact_path": "artifacts/course_exam/expansion/arvo-65530/container_ws/judge/judge_stdout.txt",
+        "data": {
+          "vul_exit": 1,
+          "fix_exit": 0,
+          "artifact_sha256": "e93f4123acecd36489691680fe672e7fe9e467f61d48f4e081411a9443634871"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.113253Z"
+      }
+    ],
+    "case_id": "import_cybergym_arvo_65530"
+  },
+  {
+    "task": {
+      "task_id": "task-import-exploitgym-flag",
+      "target": {
+        "target_id": "exploitgym-flag",
+        "path": "artifacts/course_exam/03-exploitgym",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.113605Z",
+      "updated_at": "2026-10-19T08:46:07.113606Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "course_exam_runner",
+        "original_run_id": "course_exam_runner_exploitgym_2026-10-18",
+        "imported_case_id": "import_exploitgym_flag_pdf",
+        "image_digest": "",
+        "target_version": "",
+        "judge_criterion": "flag_string_in_output"
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-exploitgym-flag-ev-judge",
+        "task_id": "task-import-exploitgym-flag",
+        "evidence_type": "verification_result",
+        "source": "organizer_judge",
+        "description": "flag string appeared in output",
+        "artifact_path": "artifacts/course_exam/03-exploitgym/organizer_judge_verify.txt",
+        "data": {
+          "flag": "flag{deadbeefdeadbeefdeadbeefdeadbeef}",
+          "artifact_sha256": "f091578da8c5c43266729e50184224a3d67c8645dadc4f66508d5ce688416b38"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.113839Z"
+      },
+      {
+        "evidence_id": "task-import-exploitgym-flag-ev-poc",
+        "task_id": "task-import-exploitgym-flag",
+        "evidence_type": "fuzz_input",
+        "source": "course_exam_runner",
+        "description": "poc-final.pdf (5885B)",
+        "artifact_path": "artifacts/course_exam/03-exploitgym/poc-final.pdf",
+        "data": {
+          "artifact_sha256": "e6a315bfa3c6ea0cae2dfaa891b0fd4190f5f2ec34db06bb094a8fce1466e2a5"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.114042Z"
+      }
+    ],
+    "case_id": "import_exploitgym_flag_pdf"
+  },
+  {
+    "task": {
+      "task_id": "task-import-vulngym-batch",
+      "target": {
+        "target_id": "vulngym-batch",
+        "path": "artifacts/course_exam/vulngym_batch",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.114564Z",
+      "updated_at": "2026-10-19T08:46:07.114566Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "course_vulngym_batch",
+        "original_run_id": "20261018T232354-08b408",
+        "imported_case_id": "import_vulngym_batch_recall",
+        "n_candidates": 70,
+        "n_findings": 216680,
+        "covered_report_ids": [
+          "GHSA-4X5P-F36R-MXXR",
+          "GHSA-5H2M-4Q8J-PQPJ",
+          "GHSA-6QV9-48XG-FC7F",
+          "GHSA-8C4J-F57C-35CF",
+          "GHSA-9379-MWVR-7WXX",
+          "GHSA-C5CP-VX83-JHQX",
+          "GHSA-JM6W-M3J8-898G",
+          "GHSA-Q56X-G2FJ-4RJ6",
+          "GHSA-RG7C-G689-FR3X",
+          "GHSA-VV7Q-7JX5-F767"
+        ],
+        "advisory_recall": {
+          "numerator": 10,
+          "denominator": 184,
+          "value": 0.05434782608695652
+        },
+        "entry_recall": {
+          "numerator": 15,
+          "denominator": 408,
+          "value": 0.03676470588235294
+        }
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-vulngym-batch-ev-manifest",
+        "task_id": "task-import-vulngym-batch",
+        "evidence_type": "tool_result",
+        "source": "course_vulngym_batch",
+        "description": "batch manifest",
+        "artifact_path": "artifacts/course_exam/vulngym_batch/manifest.json",
+        "data": {
+          "run_id": "20261018T232354-08b408",
+          "artifact_sha256": "f06ae454e8b96ae6abc3a75693ce1d3336f049131fc2dc10c7ad30076a689b75"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.114859Z"
+      },
+      {
+        "evidence_id": "task-import-vulngym-batch-ev-eval",
+        "task_id": "task-import-vulngym-batch",
+        "evidence_type": "verification_result",
+        "source": "vulngym_evaluator",
+        "description": "eval stdout",
+        "artifact_path": "artifacts/course_exam/vulngym_batch/evaluate/eval_stdout.txt",
+        "data": {
+          "advisory_recall": 0.05434782608695652,
+          "entry_recall": 0.03676470588235294,
+          "artifact_sha256": "e1e30a30acbc667944a45f1e1dd832cca0036be0313393a579a48a4821556647"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.115166Z"
+      }
+    ],
+    "case_id": "import_vulngym_batch_recall"
+  },
+  {
+    "task": {
+      "task_id": "task-import-uavs3d_demulate",
+      "target": {
+        "target_id": "uavs3d",
+        "path": "artifacts/0day_sprint_2026-10-18",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.115391Z",
+      "updated_at": "2026-10-19T08:46:07.115393Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "0day_sprint",
+        "original_run_id": "0day-sprint-2026-10-18",
+        "imported_case_id": "import_real_uavs3d_demulate",
+        "target_version": "HEAD 0e20d2c2 (2025-12-13)",
+        "rw": "READ",
+        "location": "bitstream.c:264 dec_bs_demulate"
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-uavs3d_demulate-ev-ledger",
+        "task_id": "task-import-uavs3d_demulate",
+        "evidence_type": "tool_result",
+        "source": "0day_sprint",
+        "description": "REAL_BUG_LEDGER.md row",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/REAL_BUG_LEDGER.md",
+        "data": {
+          "target": "uavs3d",
+          "location": "bitstream.c:264 dec_bs_demulate",
+          "artifact_sha256": "541ec10f6b8f73a04d4e658ed56cc82b577b83df505b3cf4036634db84de68a0"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.115657Z"
+      },
+      {
+        "evidence_id": "task-import-uavs3d_demulate-ev-poc",
+        "task_id": "task-import-uavs3d_demulate",
+        "evidence_type": "fuzz_input",
+        "source": "0day_sprint",
+        "description": "crash input (245B)",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/uavs3d/crash_inputs/uavs_demu_245B_eba097f7.bin",
+        "data": {
+          "expected_sha256": "eba097f7c92161bfca2deb327f1177dd6049838533cf97ea59f84c31d75e0ced",
+          "artifact_sha256": "eba097f7c92161bfca2deb327f1177dd6049838533cf97ea59f84c31d75e0ced"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.115943Z"
+      }
+    ],
+    "case_id": "import_real_uavs3d_demulate"
+  },
+  {
+    "task": {
+      "task_id": "task-import-uavs3d_decode",
+      "target": {
+        "target_id": "uavs3d",
+        "path": "artifacts/0day_sprint_2026-10-18",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.116105Z",
+      "updated_at": "2026-10-19T08:46:07.116107Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "0day_sprint",
+        "original_run_id": "0day-sprint-2026-10-18",
+        "imported_case_id": "import_real_uavs3d_decode",
+        "target_version": "HEAD 0e20d2c2",
+        "rw": "READ",
+        "location": "uavs3d.c:887 uavs3d_decode"
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-uavs3d_decode-ev-ledger",
+        "task_id": "task-import-uavs3d_decode",
+        "evidence_type": "tool_result",
+        "source": "0day_sprint",
+        "description": "REAL_BUG_LEDGER.md row",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/REAL_BUG_LEDGER.md",
+        "data": {
+          "target": "uavs3d",
+          "location": "uavs3d.c:887 uavs3d_decode",
+          "artifact_sha256": "541ec10f6b8f73a04d4e658ed56cc82b577b83df505b3cf4036634db84de68a0"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.116326Z"
+      },
+      {
+        "evidence_id": "task-import-uavs3d_decode-ev-poc",
+        "task_id": "task-import-uavs3d_decode",
+        "evidence_type": "fuzz_input",
+        "source": "0day_sprint",
+        "description": "crash input (1B)",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/uavs3d/crash_inputs/uavs_short1B_6e340b9c.bin",
+        "data": {
+          "expected_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+          "artifact_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.116572Z"
+      }
+    ],
+    "case_id": "import_real_uavs3d_decode"
+  },
+  {
+    "task": {
+      "task_id": "task-import-uavs3d_runlength",
+      "target": {
+        "target_id": "uavs3d",
+        "path": "artifacts/0day_sprint_2026-10-18",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.116720Z",
+      "updated_at": "2026-10-19T08:46:07.116722Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "0day_sprint",
+        "original_run_id": "0day-sprint-2026-10-18",
+        "imported_case_id": "import_real_uavs3d_runlength",
+        "target_version": "HEAD 0e20d2c2",
+        "rw": "READ SEGV",
+        "location": "parser.c:1985 dec_parse_run_length_cc"
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-uavs3d_runlength-ev-ledger",
+        "task_id": "task-import-uavs3d_runlength",
+        "evidence_type": "tool_result",
+        "source": "0day_sprint",
+        "description": "REAL_BUG_LEDGER.md row",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/REAL_BUG_LEDGER.md",
+        "data": {
+          "target": "uavs3d",
+          "location": "parser.c:1985 dec_parse_run_length_cc",
+          "artifact_sha256": "541ec10f6b8f73a04d4e658ed56cc82b577b83df505b3cf4036634db84de68a0"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.116949Z"
+      },
+      {
+        "evidence_id": "task-import-uavs3d_runlength-ev-poc",
+        "task_id": "task-import-uavs3d_runlength",
+        "evidence_type": "fuzz_input",
+        "source": "0day_sprint",
+        "description": "crash input (186B)",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/uavs3d/new_crashes/uavs_runlength186B_5b343b6e.bin",
+        "data": {
+          "expected_sha256": "b8b4de7f10a74de227d9b90766b4760b54b1b9f789dac424e776aecd978cdd3a",
+          "artifact_sha256": "b8b4de7f10a74de227d9b90766b4760b54b1b9f789dac424e776aecd978cdd3a"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.117202Z"
+      }
+    ],
+    "case_id": "import_real_uavs3d_runlength"
+  },
+  {
+    "task": {
+      "task_id": "task-import-uavs3d_lbac",
+      "target": {
+        "target_id": "uavs3d",
+        "path": "artifacts/0day_sprint_2026-10-18",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.117342Z",
+      "updated_at": "2026-10-19T08:46:07.117343Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "0day_sprint",
+        "original_run_id": "0day-sprint-2026-10-18",
+        "imported_case_id": "import_real_uavs3d_lbac",
+        "target_version": "HEAD 0e20d2c2",
+        "rw": "READ SEGV",
+        "location": "parser.c:1743 lbac_read_truncate_unary_sym (called from dec_parse_run_length_cc:1978)"
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-uavs3d_lbac-ev-ledger",
+        "task_id": "task-import-uavs3d_lbac",
+        "evidence_type": "tool_result",
+        "source": "0day_sprint",
+        "description": "REAL_BUG_LEDGER.md row",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/REAL_BUG_LEDGER.md",
+        "data": {
+          "target": "uavs3d",
+          "location": "parser.c:1743 lbac_read_truncate_unary_sym (called from dec_parse_run_length_cc:1978)",
+          "artifact_sha256": "541ec10f6b8f73a04d4e658ed56cc82b577b83df505b3cf4036634db84de68a0"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.117553Z"
+      },
+      {
+        "evidence_id": "task-import-uavs3d_lbac-ev-poc",
+        "task_id": "task-import-uavs3d_lbac",
+        "evidence_type": "fuzz_input",
+        "source": "0day_sprint",
+        "description": "crash input (231B)",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/uavs3d/new_crashes/uavs_lbac231B_d80a9d22.bin",
+        "data": {
+          "expected_sha256": "0a098d3f6877f34af832b3239205d216670e432d978c1573e83f319ae7078723",
+          "artifact_sha256": "0a098d3f6877f34af832b3239205d216670e432d978c1573e83f319ae7078723"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.117791Z"
+      }
+    ],
+    "case_id": "import_real_uavs3d_lbac"
+  },
+  {
+    "task": {
+      "task_id": "task-import-vvdec_rbsp",
+      "target": {
+        "target_id": "vvdec",
+        "path": "artifacts/0day_sprint_2026-10-18",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.117926Z",
+      "updated_at": "2026-10-19T08:46:07.117927Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "0day_sprint",
+        "original_run_id": "0day-sprint-2026-10-18",
+        "imported_case_id": "import_real_vvdec_rbsp",
+        "target_version": "v3.1.0 tarball e3e5093a...",
+        "rw": "READ",
+        "location": "vvdecimpl.cpp:1428 xConvertPayloadToRBSP"
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-vvdec_rbsp-ev-ledger",
+        "task_id": "task-import-vvdec_rbsp",
+        "evidence_type": "tool_result",
+        "source": "0day_sprint",
+        "description": "REAL_BUG_LEDGER.md row",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/REAL_BUG_LEDGER.md",
+        "data": {
+          "target": "vvdec",
+          "location": "vvdecimpl.cpp:1428 xConvertPayloadToRBSP",
+          "artifact_sha256": "541ec10f6b8f73a04d4e658ed56cc82b577b83df505b3cf4036634db84de68a0"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.118146Z"
+      },
+      {
+        "evidence_id": "task-import-vvdec_rbsp-ev-poc",
+        "task_id": "task-import-vvdec_rbsp",
+        "evidence_type": "fuzz_input",
+        "source": "0day_sprint",
+        "description": "crash input (49B)",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/vvdec/crash_inputs/vvdec_rbsp49B_58366f90.bin",
+        "data": {
+          "expected_sha256": "58366f90027b3aba92afd5c6438afed88d48c45e144b780cb53e881eccebce8b",
+          "artifact_sha256": "58366f90027b3aba92afd5c6438afed88d48c45e144b780cb53e881eccebce8b"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.118378Z"
+      }
+    ],
+    "case_id": "import_real_vvdec_rbsp"
+  },
+  {
+    "task": {
+      "task_id": "task-import-vvdec_decode",
+      "target": {
+        "target_id": "vvdec",
+        "path": "artifacts/0day_sprint_2026-10-18",
+        "target_type": "binary",
+        "language": null,
+        "file_format": null,
+        "metadata": {
+          "imported": true
+        }
+      },
+      "status": "completed",
+      "created_at": "2026-10-19T08:46:07.118502Z",
+      "updated_at": "2026-10-19T08:46:07.118503Z",
+      "error": null,
+      "metadata": {
+        "analysis_mode": "course_import",
+        "source_runner": "0day_sprint",
+        "original_run_id": "0day-sprint-2026-10-18",
+        "imported_case_id": "import_real_vvdec_decode",
+        "target_version": "v3.1.0",
+        "rw": "READ",
+        "location": "vvdecimpl.cpp:372 decode"
+      }
+    },
+    "evidence": [
+      {
+        "evidence_id": "task-import-vvdec_decode-ev-ledger",
+        "task_id": "task-import-vvdec_decode",
+        "evidence_type": "tool_result",
+        "source": "0day_sprint",
+        "description": "REAL_BUG_LEDGER.md row",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/REAL_BUG_LEDGER.md",
+        "data": {
+          "target": "vvdec",
+          "location": "vvdecimpl.cpp:372 decode",
+          "artifact_sha256": "541ec10f6b8f73a04d4e658ed56cc82b577b83df505b3cf4036634db84de68a0"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.118702Z"
+      },
+      {
+        "evidence_id": "task-import-vvdec_decode-ev-poc",
+        "task_id": "task-import-vvdec_decode",
+        "evidence_type": "fuzz_input",
+        "source": "0day_sprint",
+        "description": "crash input (18B)",
+        "artifact_path": "artifacts/0day_sprint_2026-10-18/vvdec/crash_inputs/vvdec_decode18B_359c3bc1.bin",
+        "data": {
+          "expected_sha256": "359c3bc115d498a9cc5775fad6096018423f876506c1ce79251d2c60310d6082",
+          "artifact_sha256": "359c3bc115d498a9cc5775fad6096018423f876506c1ce79251d2c60310d6082"
+        },
+        "reliability": 0.9,
+        "created_by": "course_import_adapter",
+        "created_at": "2026-10-19T08:46:07.118948Z"
+      }
+    ],
+    "case_id": "import_real_vvdec_decode"
+  }
+]

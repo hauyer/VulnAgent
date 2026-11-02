@@ -1,0 +1,27 @@
+﻿task: vulngym-nltk-wordnet-shutdown  (['CVE-2026-33231', 'GHSA-JM6W-M3J8-898G'])
+target: https://github.com/nltk/nltk @ 40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e
+
+PHASE 2 — recall scoring against VulnGym ground truth
+  scope: GHSA-JM6W-M3J8-898G (single-advisory, per-task grading)
+VulnGym evaluation
+==================
+policy: line_tolerance=±5 | path=normalized_exact | direction=strict | line=0 policy=skip
+
+ground truth:  1 advisories / 1 entries (skipped 0 entries with line=0)
+findings:      400 reported by the tool
+
+Advisory-level recall (primary): 1 / 1 = 100.00%
+Entry-level recall    (secondary): 1 / 1 = 100.00%
+
+note: 395 of 400 findings did not match any ground-truth entry under this policy.
+
+per-advisory detail
+-------------------
+  [HIT ] GHSA-JM6W-M3J8-898G  1/1 entries  matched=[entry-00319]
+
+wrote JSON report → C:\Users\17875\AppData\Local\Temp\vulngym-znourkwd\report.json
+
+============================================================
+dynamic oracle : NOT RUN
+advisory recall: 100.00%
+============================================================

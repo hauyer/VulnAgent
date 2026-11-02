@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00314",
+    "report_id": "GHSA-8X34-9Q3V-H7G8",
+    "project": "apache/airflow",
+    "vuln_title": "Apache Airflow HITL Execution API Missing Resource-Level Authorization (IDOR) — CVE-2026-30911 - hitl.py",
+    "category": "业务逻辑/BL-AUTHZ-MISSING(授权缺失)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "ecb24b0bbbfb45f45a3ab07c76b221d2caa084b0a85295202049fcf3a650ab25",
+      "bytes": 66899480
+    },
+    "static_scan": {
+      "n_files": 1961,
+      "top": [
+        {
+          "file": "providers/fab/src/airflow/providers/fab/auth_manager/security_manager/override.py",
+          "score": 891,
+          "n_sink": 254,
+          "hint_tier": false
+        },
+        {
+          "file": "providers/hashicorp/src/airflow/providers/hashicorp/_internal_client/vault_client.py",
+          "score": 427,
+          "n_sink": 134,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/api_fastapi/auth/managers/base_auth_manager.py",
+          "score": 401,
+          "n_sink": 111,
+          "hint_tier": false
+        },
+        {
+          "file": "providers/fab/src/airflow/providers/fab/auth_manager/fab_auth_manager.py",
+          "score": 376,
+          "n_sink": 83,
+          "hint_tier": true
+        },
+        {
+          "file": "airflow-core/src/airflow/ui/openapi-gen/requests/types.gen.ts",
+          "score": 360,
+          "n_sink": 114,
+          "hint_tier": false
+        },
+        {
+          "file": "airflow-core/src/airflow/ui/openapi-gen/requests/services.gen.ts",
+          "score": 357,
+          "n_sink": 113,
+          "hint_tier": false
+        },
+        {
+          "file": "providers/amazon/src/airflow/providers/amazon/aws/auth_manager/aws_auth_manager.py",
+          "score": 324,
+          "n_sink": 69,
+          "hint_tier": true
+        },
+        {
+          "file": "airflow-core/src/airflow/api_fastapi/execution_api/routes/hitl.py",
+          "score": 294,
+          "n_sink": 4,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

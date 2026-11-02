@@ -1,0 +1,8 @@
+﻿docker : Error response from daemon: unknown: failed to resolve reference "docker.m.daocloud.io/n132/arvo:44034-vul": u
+nexpected status from HEAD request to https://docker.m.daocloud.io/v2/n132/arvo/manifests/44034-vul: 403 Forbidden
+所在位置 行:1 字符: 51
++ ... rse_tasks"; docker pull docker.m.daocloud.io/n132/arvo:44034-vul > "$ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Error response ...: 403 Forbidden:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

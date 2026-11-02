@@ -1,0 +1,114 @@
+[
+  {
+    "run_id": "20261026T160909-b137f0",
+    "entry_id": "entry-00400",
+    "report_id": "GHSA-5R8F-96GM-5J6G",
+    "project": "openclaw",
+    "vuln_title": "openclaw chat.send 未校验 admin scope 导致 write-scope 用户可触发 /reset (GHSA-5r8f-96gm-5j6g)",
+    "category": "业务逻辑/BL-PRIV-ESC(特权提升)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "80f43b91759021305327cb0fd76773dd935c55c02acd99b21d238ab1429dc100",
+      "bytes": 36318590
+    },
+    "static_scan": {
+      "n_files": 2661,
+      "top": [
+        {
+          "file": "extensions/openshell/src/backend.e2e.test.ts",
+          "score": 101,
+          "n_sink": 1,
+          "hint_tier": true
+        },
+        {
+          "file": "extensions/telegram/src/send.ts",
+          "score": 87,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "src/agents/session-write-lock.ts",
+          "score": 76,
+          "n_sink": 1,
+          "hint_tier": true
+        },
+        {
+          "file": "extensions/line/src/send.ts",
+          "score": 70,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "src/agents/agent-scope.ts",
+          "score": 70,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "extensions/discord/src/send.shared.ts",
+          "score": 67,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "extensions/zalouser/src/zalo-js.ts",
+          "score": 67,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "extensions/slack/src/send.ts",
+          "score": 65,
+          "n_sink": 1,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "reasoning_effort": "max",
+      "max_output_tokens": 16384,
+      "response_sha256": null,
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "usage": null,
+      "error": "LLMProviderError: deepseek request failed: RemoteProtocolError"
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 437,
+      "duplicate_candidates_removed": 2,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 337,
+      "origin_counts_before_cap": {
+        "crossfile": 360,
+        "funccluster": 8,
+        "samefile": 69
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 46,
+        "funccluster": 8,
+        "samefile": 46
+      },
+      "cap_saturated": true,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 100,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": true,
+      "n_before_final_output_cap": 200,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": true,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {
+        "crossfile": 46,
+        "funccluster": 8,
+        "samefile": 46,
+        "static_cross": 100
+      },
+      "n_findings": 200
+    }
+  }
+]

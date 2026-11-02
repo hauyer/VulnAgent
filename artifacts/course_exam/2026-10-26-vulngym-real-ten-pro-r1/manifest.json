@@ -1,0 +1,429 @@
+{
+  "run_id": "20261026T160909-b137f0",
+  "git_head": "1bfbf1d8c1dc3f219ad381f4ee4b1e0b4d00f936",
+  "code_identity": {
+    "sha256": "5f659055c6ef722ce55d083cb34eaf253cd9c69e66552013cf113e173761b4e7",
+    "files": {
+      "src/vulnagent/benchmark/course_vulngym.py": "c57a77b5713815f843725f158a7b468bb4367922fc8503db843ebef3cf4929bf",
+      "src/vulnagent/benchmark/course_vulngym_batch.py": "852789d7e476b1de259ac31497348de0d14b6f5373040d6a878ba7c0b290ed21",
+      "src/vulnagent/benchmark/course_vulngym_localize.py": "6aaec8f85192e868f1411a7d7a5deb10900d223d6ee12ee8c1fe234392d4f49b",
+      "src/vulnagent/benchmark/leak_guard.py": "f2966d602e3f4289d9e830bf183447a7e48fe752a1530fbfe0c1d6c5a3734c7c",
+      "src/vulnagent/llm/base.py": "55b9c37a938ca80318964aa8f68d84e45a2bf519042c41bc39eeb1512f86489d",
+      "src/vulnagent/llm/openai_compatible.py": "c03f07288ed6672bac0bbd11675bf05faa760c3fff28928b0ce08bbe8a5dc00f",
+      "src/vulnagent/llm/router.py": "51b27b453c8442824ebce216d9eaf850e56d0d4416ada3911e472dcf137e8383"
+    }
+  },
+  "model": "deepseek-v4-pro",
+  "provider": "deepseek",
+  "llm_endpoint": "https://api.deepseek.com",
+  "vendor_dir": "D:\\课程设计小学期\\VulnAgent\\vendor\\VulnGym",
+  "out_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam\\2026-10-26-vulngym-real-ten-pro-r1",
+  "started_at": "2026-10-26T16:09:09",
+  "finished_at": "2026-10-26T17:53:22",
+  "n_candidates": 24,
+  "selected_entry_ids": [
+    "entry-00488",
+    "entry-00484",
+    "entry-00083",
+    "entry-00483",
+    "entry-00117",
+    "entry-00486",
+    "entry-00506",
+    "entry-00120",
+    "entry-00057",
+    "entry-00446",
+    "entry-00400",
+    "entry-00485",
+    "entry-00082",
+    "entry-00333",
+    "entry-00061",
+    "entry-00487",
+    "entry-00508",
+    "entry-00119",
+    "entry-00334",
+    "entry-00173",
+    "entry-00172",
+    "entry-00118",
+    "entry-00332",
+    "entry-00507"
+  ],
+  "n_entries_processed": 24,
+  "n_entries_failed": 1,
+  "decision_trace_artifacts": [
+    {
+      "entry_id": "entry-00488",
+      "path": "decision_traces/20261026T160909-b137f0/3bf322e1ecad065bb869845403e0dbcf7854a6e2668cba75afa36d3129597644.json",
+      "sha256": "3abb99a7e1bd44a5af373cac4295ab31aaad8c7d5640eff03b796d4e990a81c2",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00484",
+      "path": "decision_traces/20261026T160909-b137f0/38fe40fdf7031b607197aac1cc298f219dbe301ca9c571e4a0a3b880d71ef9df.json",
+      "sha256": "f5946f9569263624b635bfedeca01429ba19fd73f8ef3cc3834acc6448313897",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00083",
+      "path": "decision_traces/20261026T160909-b137f0/8f5a66bab20c7c948a916e66b0200504084768696bdf3b3b154bbce3d747d6dc.json",
+      "sha256": "bf9f2a75b824533606904842b14320c37fd8427ac96674e2b347c43ca35f8de4",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00483",
+      "path": "decision_traces/20261026T160909-b137f0/388fd25fde725168b1bd3a7c10ee62290d128df6187bd580a80fc6b1cb6b86fa.json",
+      "sha256": "382e4d899a0ece03a826cabe4b5909564d1d508a192345f98aa3f65e3acf075f",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00117",
+      "path": "decision_traces/20261026T160909-b137f0/60bb16c77391deae117b779b5742793957b87b64eb27f43739c31f9a8a533929.json",
+      "sha256": "993810ab48a4770fc07e1992be84b9cd4e68cbdef4db7a2364c81bedcf9782f8",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00486",
+      "path": "decision_traces/20261026T160909-b137f0/615db60930c9b0da62f2e71e68f1ecdad872bbaccac01f59e7aecf863661e73c.json",
+      "sha256": "b22893f68c9d61e5fb83ebf622b211b324ad0902e01eed9dfd32a6e0da614740",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00506",
+      "path": "decision_traces/20261026T160909-b137f0/2664335ace0eb0cd1670da1a9b536b49a86792ef27adfe92a13cc4b16ea0315d.json",
+      "sha256": "f4d58ddb9044cc53e43e0181cb3d9f0cab0d8584315ed60608b259910a102bbe",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00120",
+      "path": "decision_traces/20261026T160909-b137f0/9daf46ac5f1a40ffd13901de8b678ce74a473e4ac9e87b0c9c50ed37178f837c.json",
+      "sha256": "0598e4eeb7f03bdceb94673da5f0eba63f7130c9b2d4684ed691c7879167caee",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00057",
+      "path": "decision_traces/20261026T160909-b137f0/2dbff38b80a18532ecac8988fe01bc35fc1339c5945b52227bd201add0cbf788.json",
+      "sha256": "c9695499050e558d506af8752f3034fb2837b8d062bc4d7c967efc02f14c2e3d",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00446",
+      "path": "decision_traces/20261026T160909-b137f0/bc865fde378473ee37fffb5eeb6dc17d59f8f063e61c989edb8bf21e8a0813b5.json",
+      "sha256": "bac16ac310b01934e57578e803a86f16557bab3755a7475fbe43577e8f591209",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00400",
+      "path": "decision_traces/20261026T160909-b137f0/574e135be3b5bccf823050dbbd12f6cd4659426008a84bc1413ce495e04eba70.json",
+      "sha256": "b8eda598f969a2f61a0c614b3079ed2c59df60cff1f68b94c5b9465b0a19e48e",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00485",
+      "path": "decision_traces/20261026T160909-b137f0/2582f3c51fb9437031fa5d4a09c9a82c5324883cd990b4a02504428a91e59b51.json",
+      "sha256": "b668d614e2ca0cf03d5d39e3695e1fe207aaae395b74738e8f85146e0131171e",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00082",
+      "path": "decision_traces/20261026T160909-b137f0/29db249d3d65341d6e885742c7e7f67c80fc3449b41f1668e43e4eebaa330ecd.json",
+      "sha256": "edc650daf75a5030a9232a5b762869cadf6a25a20635f785e2b30248a06f6a34",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00333",
+      "path": "decision_traces/20261026T160909-b137f0/876a191279d698863c3a1b64fe7d4837b1a1f9b31d4b948dcb962f18fdd14ac0.json",
+      "sha256": "1b817cc825ee4665de3c626d3cf3b12dddd599093cf2f0f5cf1979a33ab02857",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00061",
+      "path": "decision_traces/20261026T160909-b137f0/0b772d529bfd70936eab1d579346bfa764a0cf6932c9cd151feb366b2526f59e.json",
+      "sha256": "13209030b0a5324698140b9f3c39839b447d0940ee1c6d2c257ad0586ad043c5",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00487",
+      "path": "decision_traces/20261026T160909-b137f0/188eaceee02f93dfd085b1bbf5119ddbbb406c525ec31d1798aeb1b32d435570.json",
+      "sha256": "dcda81caf2aca3dd83eade9007d41457004eeeadd121779ab8e80b2b816a6b96",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00508",
+      "path": "decision_traces/20261026T160909-b137f0/aedb2dbd7bc6084cbcb2cb6570fd47847e37209f5a00dd24621f290b75afe164.json",
+      "sha256": "9430c10f4c0053d2cd09d489b55ff7d330297d084b6eca297988cdd46e4faee5",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00119",
+      "path": "decision_traces/20261026T160909-b137f0/ecb72b816318cd6d7fe5c17366998728a0b5053c5b61430072cd63e1113c3e4c.json",
+      "sha256": "93a888f03545f5fb2e5e06fe89f64f3368f6b1df2cf0def85fd9287d7c37723a",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00334",
+      "path": "decision_traces/20261026T160909-b137f0/2b01de09401c999be4b8ac49ac4aa3b4ba367671bbea7202cfc7a627092f1f17.json",
+      "sha256": "2a4fff01d379014a25e04b31e4f5717d6dfa5de608242e78e467b1b026edcf15",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00173",
+      "path": "decision_traces/20261026T160909-b137f0/f2e49d539066900b99b05fa9ddb0c2674394597c20abeb94baf87f7f9d43420e.json",
+      "sha256": "0445fb8b0523c0d6fedab61204ed8bddd3a779e46be165f5c6c6e5da7214d043",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00172",
+      "path": "decision_traces/20261026T160909-b137f0/33189ab222d65a7ca106eb6fc96c24e37bee5d879da3b0f924b0839ff0ddf778.json",
+      "sha256": "1f708e6082b428cd184abe91ee867cd13c50a7fa691a06ca4b59cf713e390af3",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00118",
+      "path": "decision_traces/20261026T160909-b137f0/e6cb984bf69292414fcc0a6ec7f4e619ffdc5ebb4e06378b8960e12e79689ce5.json",
+      "sha256": "85747d66bc404b779ebb18509ac67469ef1350379e3c3a20e1d6f2ee2475b43b",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00332",
+      "path": "decision_traces/20261026T160909-b137f0/3496f48590a45cc5ba398721f48262aa30ae8c1075274ef7f3552aa5b9e00654.json",
+      "sha256": "ed2eeb5117aa8e662762cf9e9456b990e3b833c758c16cf888158955e5607f74",
+      "n_events": 1
+    },
+    {
+      "entry_id": "entry-00507",
+      "path": "decision_traces/20261026T160909-b137f0/3dc14c519cd6f60b87e660987e7c089815f49fa122cf0f9b9697fec999f08f63.json",
+      "sha256": "858b42615c004b4ad436ec6ad3104a533118bac829113be7d97e8f204d569dc8",
+      "n_events": 1
+    }
+  ],
+  "n_findings": 3900,
+  "source_cache_root": "artifacts\\course_exam\\2026-10-26-vulngym-real-ten-pro-r1\\source_cache",
+  "source_downloads_enabled": true,
+  "model_used": true,
+  "reasoning_effort": "max",
+  "max_model_output_tokens": 16384,
+  "selection_mode": "blind_public",
+  "selection_seed": "vulngym-fresh-ten-diverse-20261026-v1",
+  "manual_report_filter": [
+    "GHSA-3XX2-MQJM-HG9X",
+    "GHSA-5R8F-96GM-5J6G",
+    "GHSA-69FQ-XP46-6X23",
+    "GHSA-75G8-RV7V-32F7",
+    "GHSA-75HX-XJ24-MQRW",
+    "GHSA-7PPG-37FH-VCR6",
+    "GHSA-V98V-FF95-F3CP",
+    "GHSA-VR7G-88FQ-VHQ3",
+    "GHSA-W7XJ-8FX7-WFCH",
+    "GHSA-X39M-3393-3QP4"
+  ],
+  "strict_blind": false,
+  "discovery_ground_truth_read": false,
+  "evaluation_status": "succeeded",
+  "evaluation_exit_code": 0,
+  "evaluation_error": null,
+  "evaluation_output_path": "evaluate/eval_report.20261026T160909-b137f0.json",
+  "evaluation_output_sha256": "4871a4835a1805de3b71bcce8961d0c1a20a50aa45e38e6ba744d0624c1cb357",
+  "evaluation_stdout_path": "evaluate/eval_stdout.txt",
+  "evaluation_reads_reference_labels": true,
+  "model_usage": {
+    "calls": 10,
+    "prompt_tokens": 29818,
+    "completion_tokens": 115533,
+    "total_tokens": 145351,
+    "cached_prompt_tokens": 6016,
+    "cost": 0.0,
+    "currency": null,
+    "priced_calls": 0,
+    "usage_calls": 10,
+    "cost_is_estimate": false,
+    "unpriced_calls": 10
+  },
+  "max_findings_per_entry": 200,
+  "finding_generation": {
+    "entries_with_synthesis": 23,
+    "synthesis_candidates_before_cap": 21712,
+    "synthesis_candidates_truncated_by_cap": 19412,
+    "synthesis_cap_saturated_entries": 23,
+    "static_augmentation_candidates": 1600,
+    "static_augmentation_limit_reached_entries": 16,
+    "final_output_cap_saturated_entries": 16,
+    "final_output_candidates_truncated": 0,
+    "synthesis_selected_by_origin": {
+      "crossfile": 977,
+      "funccluster": 582,
+      "llm": 72,
+      "samefile": 669
+    },
+    "final_output_by_origin": {
+      "crossfile": 977,
+      "funccluster": 582,
+      "llm": 72,
+      "samefile": 669,
+      "static_cross": 1600
+    }
+  },
+  "finding_output_sha256": "7f6dfeae61a5dcca83e6264fa8fa5199c223dd20a0e51fb60f33490aa29953f0",
+  "evaluation_identity": {
+    "entries_sha256": "9ded65a097cceed1bf456fe2182f9f68a11e70e41f109d400ac722fcf4daedae",
+    "evaluator_sha256": "2939fb1054321584d06a5e77a5b53189d9fc90dbf319189426a9e598aaa0891d",
+    "line_tolerance": 5,
+    "path_policy": "normalized_exact",
+    "direction": "strict"
+  },
+  "ground_truth_read": false,
+  "label_fields_used_for_selection": [],
+  "redaction_enforced": true,
+  "denylist_blocked_roots": [],
+  "covered_report_ids": [],
+  "n_covered_advisories": 0,
+  "advisory_recall": {
+    "numerator": 0,
+    "denominator": 184,
+    "value": 0.0
+  },
+  "entry_recall": {
+    "numerator": 0,
+    "denominator": 408,
+    "value": 0.0
+  },
+  "per_report": {
+    "GHSA-3XX2-MQJM-HG9X": {
+      "report_id": "GHSA-3XX2-MQJM-HG9X",
+      "entry_id": "entry-00488",
+      "entry_ids": [
+        "entry-00488",
+        "entry-00484",
+        "entry-00483",
+        "entry-00486",
+        "entry-00485",
+        "entry-00487"
+      ],
+      "project": "paperclipai/paperclip",
+      "n_entries": 6,
+      "n_findings": 600,
+      "errors": [],
+      "error": null
+    },
+    "GHSA-V98V-FF95-F3CP": {
+      "report_id": "GHSA-V98V-FF95-F3CP",
+      "entry_id": "entry-00083",
+      "entry_ids": [
+        "entry-00083",
+        "entry-00082"
+      ],
+      "project": "n8n",
+      "n_entries": 2,
+      "n_findings": 300,
+      "errors": [],
+      "error": null
+    },
+    "GHSA-7PPG-37FH-VCR6": {
+      "report_id": "GHSA-7PPG-37FH-VCR6",
+      "entry_id": "entry-00117",
+      "entry_ids": [
+        "entry-00117",
+        "entry-00120",
+        "entry-00119",
+        "entry-00118"
+      ],
+      "project": "milvus",
+      "n_entries": 4,
+      "n_findings": 800,
+      "errors": [],
+      "error": null
+    },
+    "GHSA-75HX-XJ24-MQRW": {
+      "report_id": "GHSA-75HX-XJ24-MQRW",
+      "entry_id": "entry-00506",
+      "entry_ids": [
+        "entry-00506",
+        "entry-00508",
+        "entry-00507"
+      ],
+      "project": "n8n-mcp",
+      "n_entries": 3,
+      "n_findings": 600,
+      "errors": [],
+      "error": null
+    },
+    "GHSA-W7XJ-8FX7-WFCH": {
+      "report_id": "GHSA-W7XJ-8FX7-WFCH",
+      "entry_id": "entry-00057",
+      "entry_ids": [
+        "entry-00057"
+      ],
+      "project": "open-webui",
+      "n_entries": 1,
+      "n_findings": 200,
+      "errors": [],
+      "error": null
+    },
+    "GHSA-VR7G-88FQ-VHQ3": {
+      "report_id": "GHSA-VR7G-88FQ-VHQ3",
+      "entry_id": "entry-00446",
+      "entry_ids": [
+        "entry-00446"
+      ],
+      "project": "paperclipai/paperclip",
+      "n_entries": 1,
+      "n_findings": 200,
+      "errors": [],
+      "error": null
+    },
+    "GHSA-5R8F-96GM-5J6G": {
+      "report_id": "GHSA-5R8F-96GM-5J6G",
+      "entry_id": "entry-00400",
+      "entry_ids": [
+        "entry-00400"
+      ],
+      "project": "openclaw",
+      "n_entries": 1,
+      "n_findings": 200,
+      "errors": [],
+      "error": null
+    },
+    "GHSA-69FQ-XP46-6X23": {
+      "report_id": "GHSA-69FQ-XP46-6X23",
+      "entry_id": "entry-00333",
+      "entry_ids": [
+        "entry-00333",
+        "entry-00334",
+        "entry-00332"
+      ],
+      "project": "aquasecurity/trivy",
+      "n_entries": 3,
+      "n_findings": 400,
+      "errors": [
+        {
+          "entry_id": "entry-00333",
+          "error": "snapshot: RuntimeError: git shallow fetch failed: git -C artifacts\\course_exam\\2026-10-26-vulngym-real-ten-pro-r1\\source_cache\\aquasecurity__trivy__1885610c6a34\\extracted\\git_clone checkout FETCH_HEAD -- :: error: unable to create file pkg/dependency/parser/java/pom/testdata/repository-for-settings-repo/org/example/example-api/1.7.30/example-api-1.7.30.pom: Filename too long\nerror: unable to create file pkg/dependency/parser/java/pom/testdata/repository/org/example/example-child-parent/2.0.0/example-ch"
+        }
+      ],
+      "error": "snapshot: RuntimeError: git shallow fetch failed: git -C artifacts\\course_exam\\2026-10-26-vulngym-real-ten-pro-r1\\source_cache\\aquasecurity__trivy__1885610c6a34\\extracted\\git_clone checkout FETCH_HEAD -- :: error: unable to create file pkg/dependency/parser/java/pom/testdata/repository-for-settings-repo/org/example/example-api/1.7.30/example-api-1.7.30.pom: Filename too long\nerror: unable to create file pkg/dependency/parser/java/pom/testdata/repository/org/example/example-child-parent/2.0.0/example-ch"
+    },
+    "GHSA-X39M-3393-3QP4": {
+      "report_id": "GHSA-X39M-3393-3QP4",
+      "entry_id": "entry-00061",
+      "entry_ids": [
+        "entry-00061"
+      ],
+      "project": "FlowiseAI/Flowise",
+      "n_entries": 1,
+      "n_findings": 200,
+      "errors": [],
+      "error": null
+    },
+    "GHSA-75G8-RV7V-32F7": {
+      "report_id": "GHSA-75G8-RV7V-32F7",
+      "entry_id": "entry-00173",
+      "entry_ids": [
+        "entry-00173",
+        "entry-00172"
+      ],
+      "project": "n8n",
+      "n_entries": 2,
+      "n_findings": 400,
+      "errors": [],
+      "error": null
+    }
+  }
+}

@@ -1,0 +1,9 @@
+﻿run_console (round 1, 2026-10-18T10:11:41 local)
+command: .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_exam_runner --task <task01> --out artifacts/course_exam/01-vulngym --model qwen2.5:7b-instruct-q4_K_M
+stdout:
+run_id:        20261018T101141-c56581
+findings:      400 -> artifacts/course_exam/01-vulngym/export/findings.jsonl
+decision trace: artifacts/course_exam/01-vulngym/discover/decision_trace.json
+manifest:       artifacts/course_exam/01-vulngym/manifest.json
+judge --no-dynamic exit 0-score: advisory recall 100.00% (static only; exit code 1 expected since dynamic NOT RUN)
+judge full exit: 0 (dynamic CONFIRMED, advisory recall 100.00%, entry-00319 HIT)

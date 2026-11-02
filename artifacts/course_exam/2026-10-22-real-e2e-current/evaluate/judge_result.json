@@ -1,0 +1,20 @@
+{
+  "stage": "evaluate",
+  "status": "success",
+  "exit_code": 0,
+  "dynamic_oracle": "CONFIRMED",
+  "advisory_recall": "100.00%",
+  "no_dynamic": false,
+  "python_utf8_mode": true,
+  "judge_sha256": "32da40a920077dbb706aff22508772406ae81a9a7f89e4c01a2eff762dc80deb",
+  "findings_sha256": "94401900a8f165e3049acea64892a0f8b52aca365059c4aad5091bbf9b083958",
+  "cmd": [
+    "D:\\flask\\miniconda\\python.exe",
+    "-X",
+    "utf8",
+    "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym\\judge.py",
+    "--findings",
+    "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam\\2026-10-22-real-e2e-current\\export\\findings.jsonl",
+    "-v"
+  ]
+}

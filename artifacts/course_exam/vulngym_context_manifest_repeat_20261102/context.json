@@ -1,0 +1,3146 @@
+{
+  "task": {
+    "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+    "target": {
+      "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+      "path": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+      "target_type": "project",
+      "language": null,
+      "file_format": null,
+      "metadata": {
+        "analysis_mode": "course_task",
+        "course_execution_authorized": true,
+        "course_task": {
+          "dataset": "vulngym",
+          "task_key": "01-vulngym",
+          "task_dir": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+          "output_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs",
+          "retest_authorization": "user_authorized_context_manifest_once"
+        }
+      }
+    },
+    "status": "completed",
+    "created_at": "2026-11-02T09:38:28.490759Z",
+    "updated_at": "2026-11-02T09:39:52.062313Z",
+    "error": null,
+    "metadata": {
+      "termination": {
+        "termination_reason": "workflow complete",
+        "termination_code": null,
+        "termination_detail": null,
+        "step_limit_reached": false,
+        "execution_failed": false,
+        "fallback_used": false,
+        "analysis_retries": 0,
+        "analysis_retry_exhausted": false,
+        "agent_steps_executed": 5,
+        "route_history": [
+          "planner",
+          "course_task",
+          "verification",
+          "reviewer",
+          "report"
+        ]
+      }
+    }
+  },
+  "messages": [
+    {
+      "message_id": "message-2bda7ff4-bb59-46ba-83be-f5095f98b414",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "supervisor",
+      "receiver": "planner",
+      "message_type": "task",
+      "payload": {
+        "route": "planner",
+        "finding_count": 0,
+        "delegation_objective": "Produce a bounded analysis plan (agents + capabilities + stop conditions).",
+        "delegation_output_format": "Structured plan message payload (selected_agents, requested_capabilities, stop_conditions).",
+        "delegation_tools_and_sources": [
+          "task target metadata"
+        ],
+        "delegation_boundaries": "Do not execute capabilities; the deterministic supervisor remains route authority."
+      },
+      "evidence_ids": [],
+      "created_at": "2026-11-02T09:38:38.174682Z"
+    },
+    {
+      "message_id": "message-edaad548-b327-477e-a251-162be06161bb",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "planner",
+      "receiver": "supervisor",
+      "message_type": "plan",
+      "payload": {
+        "selected_agents": [
+          "source_audit",
+          "code_audit",
+          "verification",
+          "reviewer",
+          "report"
+        ],
+        "rationale_summary": "Use source_audit for target type project.",
+        "priorities": {
+          "source_audit": 1,
+          "code_audit": 2,
+          "verification": 3,
+          "reviewer": 4,
+          "report": 5
+        },
+        "requested_capabilities": [
+          "source.parse",
+          "source.audit"
+        ],
+        "stop_conditions": [
+          "report_generated",
+          "max_agent_steps_reached"
+        ],
+        "metadata": {
+          "dynamic": true,
+          "llm_advisory": {
+            "used": true,
+            "status": "fallback",
+            "provider": "DeepSeekAdapter",
+            "error_type": "invalid_structured_output",
+            "risk_focus": [],
+            "model_call_ref": {
+              "call_id": "378403b1e9c64fa8b1a2d81f9c8516f2",
+              "record_sha256": "6c60fd6d7c4ea1161996d9f9335d089c484aa1b3ec6cfc4252e5c3918ebf31ec",
+              "path": "model_calls.jsonl",
+              "line": 1,
+              "artifact_path": "model_calls/378403b1e9c64fa8b1a2d81f9c8516f2.json",
+              "artifact_sha256": "f46a2aec34dd48c528d54347b8498bf4bd73f647f20bcee870c3564b86c4bfdc"
+            },
+            "model_observability_status": "invalid_structured_output"
+          },
+          "routing_authority": "deterministic_supervisor"
+        }
+      },
+      "evidence_ids": [
+        "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+        "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+        "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+        "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+        "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac"
+      ],
+      "created_at": "2026-11-02T09:38:42.615356Z"
+    },
+    {
+      "message_id": "message-b720b366-e014-4538-a11f-284318cd8b9b",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "supervisor",
+      "receiver": "course_task",
+      "message_type": "request_analysis",
+      "payload": {
+        "route": "course_task",
+        "finding_count": 0,
+        "delegation_objective": "Execute one explicitly authorized local course task through its dataset adapter.",
+        "delegation_output_format": "CourseTaskExecutionResult + TOOL_RESULT Evidence; no vulnerability status.",
+        "delegation_tools_and_sources": [
+          "course task adapter",
+          "local task materials",
+          "official evaluator"
+        ],
+        "delegation_boundaries": "Honor one-shot history and local-only dependencies; course evaluation never confirms a vulnerability."
+      },
+      "evidence_ids": [],
+      "created_at": "2026-11-02T09:38:42.653051Z"
+    },
+    {
+      "message_id": "message-9bf14410-f8fd-49c6-8203-6191aa087c43",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "course_task",
+      "receiver": null,
+      "message_type": "tool_result",
+      "payload": {
+        "course_task_result": {
+          "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+          "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+          "dataset": "vulngym",
+          "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+          "run_id": "20261102T173842-c65ce8",
+          "execution_state": "completed",
+          "evaluation_state": "scored",
+          "evaluator": "vendor/VulnGym/examples/evaluate.py",
+          "model_provider": "deepseek",
+          "model": "deepseek-flash",
+          "reason_code": null,
+          "summary": {
+            "finding_count": 2,
+            "finding_limit": 400,
+            "candidate_generation_budget": 360,
+            "route_recovery_budget": 40,
+            "finding_limit_reached": false,
+            "candidate_generation_limit_reached": true,
+            "route_recovery_limit_reached": false,
+            "pre_relation_candidate_count": 360,
+            "endpoint_relation": {
+              "schema_version": 1,
+              "status": "available",
+              "parser": "source_project_python_callgraph",
+              "route_parser_languages": [
+                "python"
+              ],
+              "sink_parser_languages": [
+                "python"
+              ],
+              "typescript_adapter": {
+                "status": "not_used"
+              },
+              "route_sink_generation": {
+                "status": "disabled",
+                "candidate_mode": "disabled",
+                "candidate_limit": 40,
+                "generated_candidate_count": 0,
+                "generated_candidate_counts_by_origin": {
+                  "typescript_route_sink_recovery": 0,
+                  "python_route_sink_recovery": 0,
+                  "typescript_route_sink_empty_pool_fallback": 0,
+                  "python_route_sink_empty_pool_fallback": 0
+                },
+                "search": {
+                  "python": {
+                    "route_count_available": 0,
+                    "routes_considered": 0,
+                    "relation_pairs_examined": 0,
+                    "search_truncated": false,
+                    "identity_mismatch_count": 0
+                  },
+                  "typescript": {}
+                }
+              },
+              "source_file_counts_by_extension": {
+                ".py": 369
+              },
+              "unsupported_source_file_count": 0,
+              "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+              "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+              "project_identity": "https://github.com/nltk/nltk",
+              "route_entry_count": 2,
+              "ast_sink_call_count": 378,
+              "parse_unavailable_files": [],
+              "source_parse_errors": 0,
+              "source_truncated_files": 0,
+              "input_candidate_count": 360,
+              "resolved_candidate_count": 2,
+              "exploration_candidate_count": 354,
+              "counts": {
+                "resolved": 2,
+                "unknown_route": 344,
+                "unsupported_route_language": 0,
+                "unknown_sink": 2,
+                "unsupported_sink_language": 0,
+                "unknown_call_path": 8,
+                "source_identity_mismatch": 0,
+                "parse_unavailable": 0,
+                "duplicate_resolved_pair": 4,
+                "python_recovered_route_sink_candidates": 0,
+                "recovered_route_sink_candidates": 0,
+                "fallback_route_sink_candidates": 0
+              },
+              "generated_candidate_count": 0,
+              "candidate_recovery_budget": 40,
+              "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+              "pre_relation_findings_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+              "exploration_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+              "evidence_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl"
+            },
+            "revision_ok": true,
+            "leak_clean": true,
+            "ground_truth_read": true,
+            "discovery_ground_truth_read": false,
+            "evaluation_ground_truth_read": true,
+            "official_evaluator": "scored",
+            "course_task_reservation": {
+              "dataset": "vulngym",
+              "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+              "run_id": "20261102T173842-c65ce8",
+              "parent_run_id": "20261102T144218-3a048e",
+              "reserved_at": "2026-11-02T09:38:42.681125+00:00",
+              "identity_sha256": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+              "authorization": "user_authorized_context_manifest_once",
+              "state": "retest_consumed_before_execution"
+            },
+            "model_call_observability": {
+              "state": "complete",
+              "call_id": "8427653d16604a43bab68626a0c932ce",
+              "call_status": "provider_error",
+              "max_output_tokens": 4096,
+              "finish_reason": "length",
+              "error_category": "empty_final_content",
+              "provider_response_received": true,
+              "content_is_final": false,
+              "usage_status": "available",
+              "usage": {
+                "prompt_tokens": 1595,
+                "completion_tokens": 4096,
+                "total_tokens": 5691,
+                "cached_prompt_tokens": 1408,
+                "cost": 0.004979748,
+                "currency": "USD",
+                "cost_is_estimate": true
+              },
+              "duration_ms": 26090,
+              "request_id": null,
+              "validation_status": "provider_error",
+              "fallback_action": "deterministic_synthesis_and_static_augmentation",
+              "not_requested_reason": null,
+              "evidence_artifact_ids": [
+                "course:model_call_index:ba6a89f9842f5562",
+                "course:model_call_record:abdcd055d76acec7",
+                "course:model_context_manifest:2a1179122e30a813"
+              ],
+              "errors": []
+            },
+            "evaluation": {
+              "selected_entry_count": 1,
+              "totals": {
+                "ground_truth_entries": 1,
+                "skipped_entries_line_zero": 0,
+                "usable_entries": 1,
+                "usable_advisories": 1,
+                "findings": 2
+              },
+              "recall": {
+                "advisory_level": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "entry_level": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                }
+              },
+              "candidate_pair_precision": {
+                "status": "available",
+                "numerator": 1,
+                "denominator": 2,
+                "value": 0.5,
+                "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates"
+              }
+            }
+          },
+          "artifacts": [
+            {
+              "artifact_id": "course:course_run_manifest:c7def0ea7b0fcc15",
+              "sha256": "c7def0ea7b0fcc155899cd10794f6c3222033fa64c82991d102be715d3e39936",
+              "media_type": "application/json",
+              "size_bytes": 11115,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:decision_trace:6031248973d2751e",
+              "sha256": "6031248973d2751e3d06a3aa7db2fd4aabe5a0414a468ff750d3ff8a32e7e2e3",
+              "media_type": "application/json",
+              "size_bytes": 12596,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\decision_trace.json",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:localization_candidates:b4da6f3efacc62b6",
+              "sha256": "b4da6f3efacc62b6a9178240ea9325c5236758fc33c04981f0295a08ae7bc1fa",
+              "media_type": "application/json",
+              "size_bytes": 2192,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\export\\findings.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:model_call_index:ba6a89f9842f5562",
+              "sha256": "ba6a89f9842f556274c1d57a8598b0ca053b66d94ccd639edd20910bd3333d1a",
+              "media_type": "application/x-ndjson",
+              "size_bytes": 1532,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:model_call_record:abdcd055d76acec7",
+              "sha256": "abdcd055d76acec71bc2ceb0439e5f3bdf7a58490c7c425f62a6eefa517b9b42",
+              "media_type": "application/json",
+              "size_bytes": 1795,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls\\8427653d16604a43bab68626a0c932ce.json",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:model_context_manifest:2a1179122e30a813",
+              "sha256": "2a1179122e30a813b02a24e3b95f59a23bc72d6e1ec541cdcc761f91d27b1572",
+              "media_type": "application/json",
+              "size_bytes": 67326,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\context_manifests\\5e74c11ffd0cf3d2029b21a344c3b2729bd0ea39634ea6461b4d58826a950098.json",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:pre_relation_candidates:76ae6e13e497c127",
+              "sha256": "76ae6e13e497c127478b632b76c50c3a1d89b9bcadb4b9829cc65d67318e9421",
+              "media_type": "application/json",
+              "size_bytes": 110897,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:endpoint_exploration:566bbb4653787627",
+              "sha256": "566bbb4653787627a34fa44cd346240b50755b3b42169e9cdd22178417265ee6",
+              "media_type": "application/json",
+              "size_bytes": 103964,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:endpoint_relation_evidence:78f557bdb6f5352f",
+              "sha256": "78f557bdb6f5352f36d5814668ee0aef9b9aa61c9c70d7a6f78ad1a8b665c4e6",
+              "media_type": "application/json",
+              "size_bytes": 1889,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:official_vulngym_evaluation:ba13df8cdbfb247b",
+              "sha256": "ba13df8cdbfb247b5c00277160eb5f61a3a6101bc86f83e91453070a7a11e5f9",
+              "media_type": "application/json",
+              "size_bytes": 2564,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\evaluation\\official_evaluation.json",
+              "producer": "vulngym_official_evaluator"
+            }
+          ]
+        }
+      },
+      "evidence_ids": [
+        "evidence-a7421bdf-e27e-4941-b122-611f03097914"
+      ],
+      "created_at": "2026-11-02T09:39:51.857558Z"
+    },
+    {
+      "message_id": "message-ee5de737-fdd5-4930-8e57-3d4b1e31c828",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "supervisor",
+      "receiver": "verification",
+      "message_type": "request_verification",
+      "payload": {
+        "route": "verification",
+        "finding_count": 0,
+        "delegation_objective": "Independently verify candidates against stored evidence.",
+        "delegation_output_format": "VerificationResult with CONFIRMED / REJECTED / UNCERTAIN.",
+        "delegation_tools_and_sources": [
+          "verification.verify",
+          "evidence store"
+        ],
+        "delegation_boundaries": "Final-status writer only; must not run new discovery."
+      },
+      "evidence_ids": [],
+      "created_at": "2026-11-02T09:39:51.905193Z"
+    },
+    {
+      "message_id": "message-1219bba1-a28e-4738-a771-8df6529db703",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "verification",
+      "receiver": "reviewer",
+      "message_type": "verification_result",
+      "payload": {
+        "statuses": {},
+        "request_additional_analysis": false,
+        "merged": 0
+      },
+      "evidence_ids": [],
+      "created_at": "2026-11-02T09:39:51.920862Z"
+    },
+    {
+      "message_id": "message-73f6d92e-ea95-40ee-8c92-3581033169e8",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "supervisor",
+      "receiver": "reviewer",
+      "message_type": "review_request",
+      "payload": {
+        "route": "reviewer",
+        "finding_count": 0,
+        "delegation_objective": "Second-review high-risk or conflicting verification results.",
+        "delegation_output_format": "ReviewResult annotations on existing findings.",
+        "delegation_tools_and_sources": [
+          "verification results",
+          "evidence store"
+        ],
+        "delegation_boundaries": "Do not unilaterally change verification verdicts."
+      },
+      "evidence_ids": [],
+      "created_at": "2026-11-02T09:39:51.959632Z"
+    },
+    {
+      "message_id": "message-f08da904-3baf-49d1-a119-ca4abf6909fb",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "reviewer",
+      "receiver": "report",
+      "message_type": "review_result",
+      "payload": {
+        "reviewed": 0,
+        "review_passed": true,
+        "review_notes": [],
+        "advisory_notes": []
+      },
+      "evidence_ids": [
+        "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+        "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+        "evidence-646b5035-f16a-4f91-ada6-a5d8ddd6340a",
+        "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+        "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+        "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+        "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3"
+      ],
+      "created_at": "2026-11-02T09:39:51.976664Z"
+    },
+    {
+      "message_id": "message-06a4fa3a-cb3b-46e4-9727-9fde063eba07",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "supervisor",
+      "receiver": "report",
+      "message_type": "report_request",
+      "payload": {
+        "route": "report",
+        "finding_count": 0,
+        "delegation_objective": "Generate the structured final report.",
+        "delegation_output_format": "ReportResult consuming Task, Findings, VerificationResult and Evidence.",
+        "delegation_tools_and_sources": [
+          "report.generate",
+          "context findings/evidence"
+        ],
+        "delegation_boundaries": "Report only; no new analysis or verdicts."
+      },
+      "evidence_ids": [],
+      "created_at": "2026-11-02T09:39:52.014126Z"
+    },
+    {
+      "message_id": "message-444ae93f-c509-4724-ace0-96e9af75b033",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "sender": "report",
+      "receiver": null,
+      "message_type": "report_result",
+      "payload": {
+        "report": {
+          "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+          "content": {
+            "compliance_notice": "仅用于安全审计与防御研究，仅限教学实验使用",
+            "task": {
+              "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+              "target": {
+                "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+                "path": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+                "target_type": "project",
+                "language": null,
+                "file_format": null,
+                "metadata": {
+                  "analysis_mode": "course_task",
+                  "course_execution_authorized": true,
+                  "course_task": {
+                    "dataset": "vulngym",
+                    "task_key": "01-vulngym",
+                    "task_dir": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+                    "output_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs",
+                    "retest_authorization": "user_authorized_context_manifest_once"
+                  }
+                }
+              },
+              "status": "reporting",
+              "created_at": "2026-11-02T09:38:28.490759Z",
+              "updated_at": "2026-11-02T09:39:51.998212Z",
+              "error": null,
+              "metadata": {}
+            },
+            "summary": {
+              "finding_count": 0,
+              "evidence_count": 7,
+              "verification_count": 0,
+              "findings_by_status": {
+                "candidate": 0,
+                "verifying": 0,
+                "confirmed": 0,
+                "rejected": 0,
+                "uncertain": 0
+              },
+              "findings_by_severity": {
+                "CRITICAL": 0,
+                "HIGH": 0,
+                "MEDIUM": 0,
+                "LOW": 0,
+                "INFO": 0,
+                "UNKNOWN": 0
+              },
+              "severity_ordered_finding_ids": [],
+              "independent_root_cause_count": 0,
+              "case_pack_complete_count": 0
+            },
+            "findings": [],
+            "cwe_classification": {
+              "groups": []
+            },
+            "evidence_timeline": [
+              {
+                "evidence_id": "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+                "timestamp": "2026-11-02T09:38:38.187446Z",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "created_by": "llm.agent_observability",
+                "reliability": 0.8,
+                "description": "Agent model observation: model_context_sources",
+                "linked_finding_ids": [],
+                "linked_verification_ids": []
+              },
+              {
+                "evidence_id": "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+                "timestamp": "2026-11-02T09:38:38.207557Z",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "created_by": "llm.agent_observability",
+                "reliability": 0.8,
+                "description": "Agent model observation: model_context_manifest",
+                "linked_finding_ids": [],
+                "linked_verification_ids": []
+              },
+              {
+                "evidence_id": "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+                "timestamp": "2026-11-02T09:38:38.224067Z",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "created_by": "llm.agent_observability",
+                "reliability": 0.8,
+                "description": "Agent model observation: model_call_started",
+                "linked_finding_ids": [],
+                "linked_verification_ids": []
+              },
+              {
+                "evidence_id": "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+                "timestamp": "2026-11-02T09:38:42.581768Z",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "created_by": "llm.agent_observability",
+                "reliability": 0.8,
+                "description": "Agent model observation: model_call",
+                "linked_finding_ids": [],
+                "linked_verification_ids": []
+              },
+              {
+                "evidence_id": "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+                "timestamp": "2026-11-02T09:38:42.596940Z",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "created_by": "llm.agent_observability",
+                "reliability": 0.8,
+                "description": "Agent model observation: model_call_consumed",
+                "linked_finding_ids": [],
+                "linked_verification_ids": []
+              },
+              {
+                "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+                "timestamp": "2026-11-02T09:39:51.857456Z",
+                "evidence_type": "tool_result",
+                "source": "course_task_execution",
+                "created_by": "course_task",
+                "reliability": 0.95,
+                "description": "Normalized course runner/evaluator outcome. This records the course task result and does not confirm a vulnerability.",
+                "linked_finding_ids": [],
+                "linked_verification_ids": []
+              },
+              {
+                "evidence_id": "evidence-646b5035-f16a-4f91-ada6-a5d8ddd6340a",
+                "timestamp": "2026-11-02T09:39:51.921923Z",
+                "evidence_type": "tool_result",
+                "source": "agent_runtime.verification_result_checkpoint",
+                "created_by": "verification",
+                "reliability": 1.0,
+                "description": "Identity-bound receipt for a completed VerificationAgent result; it can continue report routing without rerunning the verifier.",
+                "linked_finding_ids": [],
+                "linked_verification_ids": []
+              }
+            ],
+            "risk_summary": {
+              "overall_level": "NONE",
+              "overall_level_rank": 0,
+              "overall_level_cn": "无",
+              "headline": "本次分析共 0 项发现，未产生需要修复的风险项；执行范围与证据完整性见下文说明。",
+              "conclusion": "no_candidate_unknown_state",
+              "termination_reason": "completed",
+              "termination_reasons": [],
+              "execution_state": "unknown",
+              "execution_reasons": [],
+              "counts": {
+                "total": 0,
+                "confirmed": 0,
+                "rejected": 0,
+                "pending": 0,
+                "actionable": 0,
+                "by_status": {
+                  "candidate": 0,
+                  "verifying": 0,
+                  "confirmed": 0,
+                  "rejected": 0,
+                  "uncertain": 0
+                }
+              },
+              "top_risks": []
+            },
+            "binary_protection_analysis": null,
+            "software_code_security": {
+              "title": "大模型服务代码安全审计",
+              "finding_count": 0,
+              "risk_level_distribution": {
+                "CRITICAL": 0,
+                "HIGH": 0,
+                "MEDIUM": 0,
+                "LOW": 0,
+                "INFO": 0,
+                "UNKNOWN": 0
+              },
+              "vulnerability_type_distribution": {},
+              "dossiers": [],
+              "compliance_notice": "仅用于安全审计与防御研究，仅限教学实验使用"
+            },
+            "evidence": [
+              {
+                "evidence_id": "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "description": "Agent model observation: model_context_sources",
+                "artifact_path": null,
+                "data": {
+                  "stage": "model_context_sources",
+                  "run_id": "7e322ad0a14c42e28527",
+                  "agent": "planner",
+                  "purpose": "planner_advisory",
+                  "input_sha256": "3cb4ead5af5a396ffde0219f740f47c76b46ee73ce9e99d79f7bd5e238306fc6",
+                  "sources": [
+                    {
+                      "kind": "bounded_task_plan_request",
+                      "target_type": "project",
+                      "language": "",
+                      "file_format": "",
+                      "allowed_agents_count": 5,
+                      "capability_count": 2
+                    }
+                  ],
+                  "source_evidence_refs": []
+                },
+                "reliability": 0.8,
+                "created_by": "llm.agent_observability",
+                "created_at": "2026-11-02T09:38:38.187446Z"
+              },
+              {
+                "evidence_id": "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "description": "Agent model observation: model_context_manifest",
+                "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\agent_model_calls\\58d9a42a2e27a22416891e82d3762a18\\7e322ad0a14c42e28527\\context_manifests\\906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6.json",
+                "data": {
+                  "stage": "model_context_manifest",
+                  "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+                  "path": "context_manifests/906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6.json",
+                  "sha256": "034d707cb343009e91b53793adab08c66bb2709bfea6467b104fed41f8d97f94",
+                  "run_id": "7e322ad0a14c42e28527",
+                  "agent": "planner",
+                  "purpose": "planner_advisory",
+                  "source_evidence_refs": [
+                    "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3"
+                  ]
+                },
+                "reliability": 0.8,
+                "created_by": "llm.agent_observability",
+                "created_at": "2026-11-02T09:38:38.207557Z"
+              },
+              {
+                "evidence_id": "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "description": "Agent model observation: model_call_started",
+                "artifact_path": null,
+                "data": {
+                  "stage": "model_call_started",
+                  "call_id": "378403b1e9c64fa8b1a2d81f9c8516f2",
+                  "run_id": "7e322ad0a14c42e28527",
+                  "agent": "planner",
+                  "purpose": "planner_advisory",
+                  "provider": "deepseek",
+                  "model": "deepseek-flash",
+                  "status": "request_started",
+                  "started_at": "2026-11-02T09:38:38.223971+00:00",
+                  "input_sha256": "3cb4ead5af5a396ffde0219f740f47c76b46ee73ce9e99d79f7bd5e238306fc6",
+                  "input_characters": 521,
+                  "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+                  "provider_outcome": "unknown_until_call_recorded"
+                },
+                "reliability": 0.8,
+                "created_by": "llm.agent_observability",
+                "created_at": "2026-11-02T09:38:38.224067Z"
+              },
+              {
+                "evidence_id": "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "description": "Agent model observation: model_call",
+                "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\agent_model_calls\\58d9a42a2e27a22416891e82d3762a18\\7e322ad0a14c42e28527\\model_calls\\378403b1e9c64fa8b1a2d81f9c8516f2.json",
+                "data": {
+                  "stage": "model_call",
+                  "call_id": "378403b1e9c64fa8b1a2d81f9c8516f2",
+                  "record_sha256": "6c60fd6d7c4ea1161996d9f9335d089c484aa1b3ec6cfc4252e5c3918ebf31ec",
+                  "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+                  "purpose": "planner_advisory",
+                  "status": "invalid_structured_output",
+                  "provider": "deepseek",
+                  "model": "deepseek-flash",
+                  "route_role": "primary",
+                  "route_degradation": "none",
+                  "provider_response_received": true,
+                  "content_is_final": true,
+                  "usage_status": "available",
+                  "validation_status": "invalid"
+                },
+                "reliability": 0.8,
+                "created_by": "llm.agent_observability",
+                "created_at": "2026-11-02T09:38:42.581768Z"
+              },
+              {
+                "evidence_id": "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "evidence_type": "model_reasoning_summary",
+                "source": "llm.agent_observability",
+                "description": "Agent model observation: model_call_consumed",
+                "artifact_path": null,
+                "data": {
+                  "stage": "model_call_consumed",
+                  "call_ids": [
+                    "378403b1e9c64fa8b1a2d81f9c8516f2"
+                  ],
+                  "model_call_evidence_ids": [
+                    "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d"
+                  ],
+                  "context_manifest_ids": [
+                    "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6"
+                  ],
+                  "purpose": "planner_advisory",
+                  "downstream_consumer": "PlannerAgent.plan_message",
+                  "consumer_status": "deterministic_fallback",
+                  "result_source": "deterministic_fallback",
+                  "output_sha256": "c00fe185abdb92cb5f096c89804d5ae575ba3f98b46ffb5cee9d500002663e00"
+                },
+                "reliability": 0.8,
+                "created_by": "llm.agent_observability",
+                "created_at": "2026-11-02T09:38:42.596940Z"
+              },
+              {
+                "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "evidence_type": "tool_result",
+                "source": "course_task_execution",
+                "description": "Normalized course runner/evaluator outcome. This records the course task result and does not confirm a vulnerability.",
+                "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+                "data": {
+                  "course_task_result": {
+                    "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                    "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+                    "dataset": "vulngym",
+                    "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                    "run_id": "20261102T173842-c65ce8",
+                    "execution_state": "completed",
+                    "evaluation_state": "scored",
+                    "evaluator": "vendor/VulnGym/examples/evaluate.py",
+                    "model_provider": "deepseek",
+                    "model": "deepseek-flash",
+                    "reason_code": null,
+                    "summary": {
+                      "finding_count": 2,
+                      "finding_limit": 400,
+                      "candidate_generation_budget": 360,
+                      "route_recovery_budget": 40,
+                      "finding_limit_reached": false,
+                      "candidate_generation_limit_reached": true,
+                      "route_recovery_limit_reached": false,
+                      "pre_relation_candidate_count": 360,
+                      "endpoint_relation": {
+                        "schema_version": 1,
+                        "status": "available",
+                        "parser": "source_project_python_callgraph",
+                        "route_parser_languages": [
+                          "python"
+                        ],
+                        "sink_parser_languages": [
+                          "python"
+                        ],
+                        "typescript_adapter": {
+                          "status": "not_used"
+                        },
+                        "route_sink_generation": {
+                          "status": "disabled",
+                          "candidate_mode": "disabled",
+                          "candidate_limit": 40,
+                          "generated_candidate_count": 0,
+                          "generated_candidate_counts_by_origin": {
+                            "typescript_route_sink_recovery": 0,
+                            "python_route_sink_recovery": 0,
+                            "typescript_route_sink_empty_pool_fallback": 0,
+                            "python_route_sink_empty_pool_fallback": 0
+                          },
+                          "search": {
+                            "python": {
+                              "route_count_available": 0,
+                              "routes_considered": 0,
+                              "relation_pairs_examined": 0,
+                              "search_truncated": false,
+                              "identity_mismatch_count": 0
+                            },
+                            "typescript": {}
+                          }
+                        },
+                        "source_file_counts_by_extension": {
+                          ".py": 369
+                        },
+                        "unsupported_source_file_count": 0,
+                        "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+                        "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+                        "project_identity": "https://github.com/nltk/nltk",
+                        "route_entry_count": 2,
+                        "ast_sink_call_count": 378,
+                        "parse_unavailable_files": [],
+                        "source_parse_errors": 0,
+                        "source_truncated_files": 0,
+                        "input_candidate_count": 360,
+                        "resolved_candidate_count": 2,
+                        "exploration_candidate_count": 354,
+                        "counts": {
+                          "resolved": 2,
+                          "unknown_route": 344,
+                          "unsupported_route_language": 0,
+                          "unknown_sink": 2,
+                          "unsupported_sink_language": 0,
+                          "unknown_call_path": 8,
+                          "source_identity_mismatch": 0,
+                          "parse_unavailable": 0,
+                          "duplicate_resolved_pair": 4,
+                          "python_recovered_route_sink_candidates": 0,
+                          "recovered_route_sink_candidates": 0,
+                          "fallback_route_sink_candidates": 0
+                        },
+                        "generated_candidate_count": 0,
+                        "candidate_recovery_budget": 40,
+                        "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+                        "pre_relation_findings_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+                        "exploration_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+                        "evidence_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl"
+                      },
+                      "revision_ok": true,
+                      "leak_clean": true,
+                      "ground_truth_read": true,
+                      "discovery_ground_truth_read": false,
+                      "evaluation_ground_truth_read": true,
+                      "official_evaluator": "scored",
+                      "course_task_reservation": {
+                        "dataset": "vulngym",
+                        "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                        "run_id": "20261102T173842-c65ce8",
+                        "parent_run_id": "20261102T144218-3a048e",
+                        "reserved_at": "2026-11-02T09:38:42.681125+00:00",
+                        "identity_sha256": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                        "authorization": "user_authorized_context_manifest_once",
+                        "state": "retest_consumed_before_execution"
+                      },
+                      "model_call_observability": {
+                        "state": "complete",
+                        "call_id": "8427653d16604a43bab68626a0c932ce",
+                        "call_status": "provider_error",
+                        "max_output_tokens": 4096,
+                        "finish_reason": "length",
+                        "error_category": "empty_final_content",
+                        "provider_response_received": true,
+                        "content_is_final": false,
+                        "usage_status": "available",
+                        "usage": {
+                          "prompt_tokens": 1595,
+                          "completion_tokens": 4096,
+                          "total_tokens": 5691,
+                          "cached_prompt_tokens": 1408,
+                          "cost": 0.004979748,
+                          "currency": "USD",
+                          "cost_is_estimate": true
+                        },
+                        "duration_ms": 26090,
+                        "request_id": null,
+                        "validation_status": "provider_error",
+                        "fallback_action": "deterministic_synthesis_and_static_augmentation",
+                        "not_requested_reason": null,
+                        "evidence_artifact_ids": [
+                          "course:model_call_index:ba6a89f9842f5562",
+                          "course:model_call_record:abdcd055d76acec7",
+                          "course:model_context_manifest:2a1179122e30a813"
+                        ],
+                        "errors": []
+                      },
+                      "evaluation": {
+                        "selected_entry_count": 1,
+                        "totals": {
+                          "ground_truth_entries": 1,
+                          "skipped_entries_line_zero": 0,
+                          "usable_entries": 1,
+                          "usable_advisories": 1,
+                          "findings": 2
+                        },
+                        "recall": {
+                          "advisory_level": {
+                            "numerator": 1,
+                            "denominator": 1,
+                            "value": 1.0
+                          },
+                          "entry_level": {
+                            "numerator": 1,
+                            "denominator": 1,
+                            "value": 1.0
+                          }
+                        },
+                        "candidate_pair_precision": {
+                          "status": "available",
+                          "numerator": 1,
+                          "denominator": 2,
+                          "value": 0.5,
+                          "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates"
+                        }
+                      }
+                    },
+                    "artifacts": [
+                      {
+                        "artifact_id": "course:course_run_manifest:c7def0ea7b0fcc15",
+                        "sha256": "c7def0ea7b0fcc155899cd10794f6c3222033fa64c82991d102be715d3e39936",
+                        "media_type": "application/json",
+                        "size_bytes": 11115,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:decision_trace:6031248973d2751e",
+                        "sha256": "6031248973d2751e3d06a3aa7db2fd4aabe5a0414a468ff750d3ff8a32e7e2e3",
+                        "media_type": "application/json",
+                        "size_bytes": 12596,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\decision_trace.json",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:localization_candidates:b4da6f3efacc62b6",
+                        "sha256": "b4da6f3efacc62b6a9178240ea9325c5236758fc33c04981f0295a08ae7bc1fa",
+                        "media_type": "application/json",
+                        "size_bytes": 2192,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\export\\findings.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:model_call_index:ba6a89f9842f5562",
+                        "sha256": "ba6a89f9842f556274c1d57a8598b0ca053b66d94ccd639edd20910bd3333d1a",
+                        "media_type": "application/x-ndjson",
+                        "size_bytes": 1532,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:model_call_record:abdcd055d76acec7",
+                        "sha256": "abdcd055d76acec71bc2ceb0439e5f3bdf7a58490c7c425f62a6eefa517b9b42",
+                        "media_type": "application/json",
+                        "size_bytes": 1795,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls\\8427653d16604a43bab68626a0c932ce.json",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:model_context_manifest:2a1179122e30a813",
+                        "sha256": "2a1179122e30a813b02a24e3b95f59a23bc72d6e1ec541cdcc761f91d27b1572",
+                        "media_type": "application/json",
+                        "size_bytes": 67326,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\context_manifests\\5e74c11ffd0cf3d2029b21a344c3b2729bd0ea39634ea6461b4d58826a950098.json",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:pre_relation_candidates:76ae6e13e497c127",
+                        "sha256": "76ae6e13e497c127478b632b76c50c3a1d89b9bcadb4b9829cc65d67318e9421",
+                        "media_type": "application/json",
+                        "size_bytes": 110897,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:endpoint_exploration:566bbb4653787627",
+                        "sha256": "566bbb4653787627a34fa44cd346240b50755b3b42169e9cdd22178417265ee6",
+                        "media_type": "application/json",
+                        "size_bytes": 103964,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:endpoint_relation_evidence:78f557bdb6f5352f",
+                        "sha256": "78f557bdb6f5352f36d5814668ee0aef9b9aa61c9c70d7a6f78ad1a8b665c4e6",
+                        "media_type": "application/json",
+                        "size_bytes": 1889,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:official_vulngym_evaluation:ba13df8cdbfb247b",
+                        "sha256": "ba13df8cdbfb247b5c00277160eb5f61a3a6101bc86f83e91453070a7a11e5f9",
+                        "media_type": "application/json",
+                        "size_bytes": 2564,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\evaluation\\official_evaluation.json",
+                        "producer": "vulngym_official_evaluator"
+                      }
+                    ]
+                  }
+                },
+                "reliability": 0.95,
+                "created_by": "course_task",
+                "created_at": "2026-11-02T09:39:51.857456Z"
+              },
+              {
+                "evidence_id": "evidence-646b5035-f16a-4f91-ada6-a5d8ddd6340a",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "evidence_type": "tool_result",
+                "source": "agent_runtime.verification_result_checkpoint",
+                "description": "Identity-bound receipt for a completed VerificationAgent result; it can continue report routing without rerunning the verifier.",
+                "artifact_path": null,
+                "data": {
+                  "schema": "verification-agent-result-checkpoint/1",
+                  "stage": "verification_result_checkpoint",
+                  "status": "available",
+                  "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                  "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+                  "run_id": "7e322ad0a14c42e28527",
+                  "request_id": "message-ee5de737-fdd5-4930-8e57-3d4b1e31c828",
+                  "input_candidate_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                  "result_sha256": "030d63938ad46dbb14d5a6fde9eea0c770a9cb97e468073f853071b1e9efe168",
+                  "result_payload": {
+                    "schema": "verification-agent-result-checkpoint/1",
+                    "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                    "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+                    "run_id": "7e322ad0a14c42e28527",
+                    "request_id": "message-ee5de737-fdd5-4930-8e57-3d4b1e31c828",
+                    "input_candidate_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                    "input_evidence_refs": [
+                      {
+                        "evidence_id": "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+                        "sha256": "81419793855af66764631b39008252b33e5cc75937ea04e3445b83460abe4213"
+                      },
+                      {
+                        "evidence_id": "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+                        "sha256": "2735d6da2559a7ecac4b1835e49d4b3b1fc8457729a678432779643cce9861b1"
+                      },
+                      {
+                        "evidence_id": "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+                        "sha256": "2a0e871bf7dba8c774e1b6d1e3160565daebefe86eee7204c4b7da6998ecf130"
+                      },
+                      {
+                        "evidence_id": "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+                        "sha256": "f4102988d9b32d489fc48a059d2949bd11f92868da696ac1fe54035d68b3e879"
+                      },
+                      {
+                        "evidence_id": "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+                        "sha256": "d76f8380b0fd888964562732349e51eb7f43d541ebb07bdb108f83d0db8767e3"
+                      },
+                      {
+                        "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+                        "sha256": "055956497878ec76ddbceebd690dda648af1c19692da55e886f6521c319cdf26"
+                      }
+                    ],
+                    "result": {
+                      "agent_name": "verification",
+                      "success": true,
+                      "messages": [
+                        {
+                          "message_id": "message-1219bba1-a28e-4738-a771-8df6529db703",
+                          "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                          "sender": "verification",
+                          "receiver": "reviewer",
+                          "message_type": "verification_result",
+                          "payload": {
+                            "statuses": {},
+                            "request_additional_analysis": false,
+                            "merged": 0
+                          },
+                          "evidence_ids": [],
+                          "created_at": "2026-11-02T09:39:51.920862Z"
+                        }
+                      ],
+                      "findings": [],
+                      "verifications": [],
+                      "reports": [],
+                      "artifacts": [],
+                      "error": null
+                    },
+                    "evidence_refs": []
+                  }
+                },
+                "reliability": 1.0,
+                "created_by": "verification",
+                "created_at": "2026-11-02T09:39:51.921923Z"
+              }
+            ],
+            "verifications": [],
+            "evidence_graph": {
+              "nodes": [],
+              "edges": []
+            },
+            "course_evaluation": {
+              "runs": [
+                {
+                  "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+                  "result": {
+                    "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                    "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+                    "dataset": "vulngym",
+                    "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                    "run_id": "20261102T173842-c65ce8",
+                    "execution_state": "completed",
+                    "evaluation_state": "scored",
+                    "evaluator": "vendor/VulnGym/examples/evaluate.py",
+                    "model_provider": "deepseek",
+                    "model": "deepseek-flash",
+                    "reason_code": null,
+                    "summary": {
+                      "finding_count": 2,
+                      "finding_limit": 400,
+                      "candidate_generation_budget": 360,
+                      "route_recovery_budget": 40,
+                      "finding_limit_reached": false,
+                      "candidate_generation_limit_reached": true,
+                      "route_recovery_limit_reached": false,
+                      "pre_relation_candidate_count": 360,
+                      "endpoint_relation": {
+                        "schema_version": 1,
+                        "status": "available",
+                        "parser": "source_project_python_callgraph",
+                        "route_parser_languages": [
+                          "python"
+                        ],
+                        "sink_parser_languages": [
+                          "python"
+                        ],
+                        "typescript_adapter": {
+                          "status": "not_used"
+                        },
+                        "route_sink_generation": {
+                          "status": "disabled",
+                          "candidate_mode": "disabled",
+                          "candidate_limit": 40,
+                          "generated_candidate_count": 0,
+                          "generated_candidate_counts_by_origin": {
+                            "typescript_route_sink_recovery": 0,
+                            "python_route_sink_recovery": 0,
+                            "typescript_route_sink_empty_pool_fallback": 0,
+                            "python_route_sink_empty_pool_fallback": 0
+                          },
+                          "search": {
+                            "python": {
+                              "route_count_available": 0,
+                              "routes_considered": 0,
+                              "relation_pairs_examined": 0,
+                              "search_truncated": false,
+                              "identity_mismatch_count": 0
+                            },
+                            "typescript": {}
+                          }
+                        },
+                        "source_file_counts_by_extension": {
+                          ".py": 369
+                        },
+                        "unsupported_source_file_count": 0,
+                        "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+                        "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+                        "project_identity": "https://github.com/nltk/nltk",
+                        "route_entry_count": 2,
+                        "ast_sink_call_count": 378,
+                        "parse_unavailable_files": [],
+                        "source_parse_errors": 0,
+                        "source_truncated_files": 0,
+                        "input_candidate_count": 360,
+                        "resolved_candidate_count": 2,
+                        "exploration_candidate_count": 354,
+                        "counts": {
+                          "resolved": 2,
+                          "unknown_route": 344,
+                          "unsupported_route_language": 0,
+                          "unknown_sink": 2,
+                          "unsupported_sink_language": 0,
+                          "unknown_call_path": 8,
+                          "source_identity_mismatch": 0,
+                          "parse_unavailable": 0,
+                          "duplicate_resolved_pair": 4,
+                          "python_recovered_route_sink_candidates": 0,
+                          "recovered_route_sink_candidates": 0,
+                          "fallback_route_sink_candidates": 0
+                        },
+                        "generated_candidate_count": 0,
+                        "candidate_recovery_budget": 40,
+                        "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+                        "pre_relation_findings_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+                        "exploration_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+                        "evidence_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl"
+                      },
+                      "revision_ok": true,
+                      "leak_clean": true,
+                      "ground_truth_read": true,
+                      "discovery_ground_truth_read": false,
+                      "evaluation_ground_truth_read": true,
+                      "official_evaluator": "scored",
+                      "course_task_reservation": {
+                        "dataset": "vulngym",
+                        "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                        "run_id": "20261102T173842-c65ce8",
+                        "parent_run_id": "20261102T144218-3a048e",
+                        "reserved_at": "2026-11-02T09:38:42.681125+00:00",
+                        "identity_sha256": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                        "authorization": "user_authorized_context_manifest_once",
+                        "state": "retest_consumed_before_execution"
+                      },
+                      "model_call_observability": {
+                        "state": "complete",
+                        "call_id": "8427653d16604a43bab68626a0c932ce",
+                        "call_status": "provider_error",
+                        "max_output_tokens": 4096,
+                        "finish_reason": "length",
+                        "error_category": "empty_final_content",
+                        "provider_response_received": true,
+                        "content_is_final": false,
+                        "usage_status": "available",
+                        "usage": {
+                          "prompt_tokens": 1595,
+                          "completion_tokens": 4096,
+                          "total_tokens": 5691,
+                          "cached_prompt_tokens": 1408,
+                          "cost": 0.004979748,
+                          "currency": "USD",
+                          "cost_is_estimate": true
+                        },
+                        "duration_ms": 26090,
+                        "request_id": null,
+                        "validation_status": "provider_error",
+                        "fallback_action": "deterministic_synthesis_and_static_augmentation",
+                        "not_requested_reason": null,
+                        "evidence_artifact_ids": [
+                          "course:model_call_index:ba6a89f9842f5562",
+                          "course:model_call_record:abdcd055d76acec7",
+                          "course:model_context_manifest:2a1179122e30a813"
+                        ],
+                        "errors": []
+                      },
+                      "evaluation": {
+                        "selected_entry_count": 1,
+                        "totals": {
+                          "ground_truth_entries": 1,
+                          "skipped_entries_line_zero": 0,
+                          "usable_entries": 1,
+                          "usable_advisories": 1,
+                          "findings": 2
+                        },
+                        "recall": {
+                          "advisory_level": {
+                            "numerator": 1,
+                            "denominator": 1,
+                            "value": 1.0
+                          },
+                          "entry_level": {
+                            "numerator": 1,
+                            "denominator": 1,
+                            "value": 1.0
+                          }
+                        },
+                        "candidate_pair_precision": {
+                          "status": "available",
+                          "numerator": 1,
+                          "denominator": 2,
+                          "value": 0.5,
+                          "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates"
+                        }
+                      }
+                    },
+                    "artifacts": [
+                      {
+                        "artifact_id": "course:course_run_manifest:c7def0ea7b0fcc15",
+                        "sha256": "c7def0ea7b0fcc155899cd10794f6c3222033fa64c82991d102be715d3e39936",
+                        "media_type": "application/json",
+                        "size_bytes": 11115,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:decision_trace:6031248973d2751e",
+                        "sha256": "6031248973d2751e3d06a3aa7db2fd4aabe5a0414a468ff750d3ff8a32e7e2e3",
+                        "media_type": "application/json",
+                        "size_bytes": 12596,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\decision_trace.json",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:localization_candidates:b4da6f3efacc62b6",
+                        "sha256": "b4da6f3efacc62b6a9178240ea9325c5236758fc33c04981f0295a08ae7bc1fa",
+                        "media_type": "application/json",
+                        "size_bytes": 2192,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\export\\findings.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:model_call_index:ba6a89f9842f5562",
+                        "sha256": "ba6a89f9842f556274c1d57a8598b0ca053b66d94ccd639edd20910bd3333d1a",
+                        "media_type": "application/x-ndjson",
+                        "size_bytes": 1532,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:model_call_record:abdcd055d76acec7",
+                        "sha256": "abdcd055d76acec71bc2ceb0439e5f3bdf7a58490c7c425f62a6eefa517b9b42",
+                        "media_type": "application/json",
+                        "size_bytes": 1795,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls\\8427653d16604a43bab68626a0c932ce.json",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:model_context_manifest:2a1179122e30a813",
+                        "sha256": "2a1179122e30a813b02a24e3b95f59a23bc72d6e1ec541cdcc761f91d27b1572",
+                        "media_type": "application/json",
+                        "size_bytes": 67326,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\context_manifests\\5e74c11ffd0cf3d2029b21a344c3b2729bd0ea39634ea6461b4d58826a950098.json",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:pre_relation_candidates:76ae6e13e497c127",
+                        "sha256": "76ae6e13e497c127478b632b76c50c3a1d89b9bcadb4b9829cc65d67318e9421",
+                        "media_type": "application/json",
+                        "size_bytes": 110897,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:endpoint_exploration:566bbb4653787627",
+                        "sha256": "566bbb4653787627a34fa44cd346240b50755b3b42169e9cdd22178417265ee6",
+                        "media_type": "application/json",
+                        "size_bytes": 103964,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:endpoint_relation_evidence:78f557bdb6f5352f",
+                        "sha256": "78f557bdb6f5352f36d5814668ee0aef9b9aa61c9c70d7a6f78ad1a8b665c4e6",
+                        "media_type": "application/json",
+                        "size_bytes": 1889,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl",
+                        "producer": "course_exam_runner"
+                      },
+                      {
+                        "artifact_id": "course:official_vulngym_evaluation:ba13df8cdbfb247b",
+                        "sha256": "ba13df8cdbfb247b5c00277160eb5f61a3a6101bc86f83e91453070a7a11e5f9",
+                        "media_type": "application/json",
+                        "size_bytes": 2564,
+                        "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\evaluation\\official_evaluation.json",
+                        "producer": "vulngym_official_evaluator"
+                      }
+                    ]
+                  }
+                }
+              ],
+              "authority": "course_evaluator_only",
+              "vulnerability_status_effect": "none"
+            },
+            "mock": false,
+            "coverage": {
+              "status": "unavailable",
+              "reason": "no coverage_layers evidence in shared context",
+              "identity": {
+                "source_hash": "unknown",
+                "binary_hash": "unknown",
+                "profile_hash": "unknown",
+                "harness_hash": "unknown",
+                "corpus_id": "unknown",
+                "corpus_hash": "unknown"
+              },
+              "counts": {
+                "instrumented_universe": null,
+                "static_reachable": null,
+                "dynamic_observed": null,
+                "target_observed": null,
+                "harness_observed": null,
+                "dep_observed": null
+              },
+              "target_coverage_rate": null,
+              "target_effectively_tested": null
+            },
+            "research_activity": {
+              "schema": "research-activity/1",
+              "operations": [],
+              "operation_count": 0,
+              "unresolved_operation_count": 0,
+              "task_identity_mismatch_count": 0,
+              "legacy_event_count_without_operation_id": 0,
+              "truncated": false
+            },
+            "limitations": {
+              "missing_evidence_ids": [],
+              "evidence_complete": true,
+              "unverified_finding_ids": []
+            }
+          },
+          "artifact_uri": "memory://reports/task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+          "metadata": {
+            "generator": "structured",
+            "version": "v0.4",
+            "input_mode": "real"
+          }
+        }
+      },
+      "evidence_ids": [],
+      "created_at": "2026-11-02T09:39:52.029605Z"
+    }
+  ],
+  "findings": [],
+  "evidence": [
+    {
+      "evidence_id": "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "evidence_type": "model_reasoning_summary",
+      "source": "llm.agent_observability",
+      "description": "Agent model observation: model_context_sources",
+      "artifact_path": null,
+      "data": {
+        "stage": "model_context_sources",
+        "run_id": "7e322ad0a14c42e28527",
+        "agent": "planner",
+        "purpose": "planner_advisory",
+        "input_sha256": "3cb4ead5af5a396ffde0219f740f47c76b46ee73ce9e99d79f7bd5e238306fc6",
+        "sources": [
+          {
+            "kind": "bounded_task_plan_request",
+            "target_type": "project",
+            "language": "",
+            "file_format": "",
+            "allowed_agents_count": 5,
+            "capability_count": 2
+          }
+        ],
+        "source_evidence_refs": []
+      },
+      "reliability": 0.8,
+      "created_by": "llm.agent_observability",
+      "created_at": "2026-11-02T09:38:38.187446Z"
+    },
+    {
+      "evidence_id": "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "evidence_type": "model_reasoning_summary",
+      "source": "llm.agent_observability",
+      "description": "Agent model observation: model_context_manifest",
+      "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\agent_model_calls\\58d9a42a2e27a22416891e82d3762a18\\7e322ad0a14c42e28527\\context_manifests\\906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6.json",
+      "data": {
+        "stage": "model_context_manifest",
+        "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+        "path": "context_manifests/906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6.json",
+        "sha256": "034d707cb343009e91b53793adab08c66bb2709bfea6467b104fed41f8d97f94",
+        "run_id": "7e322ad0a14c42e28527",
+        "agent": "planner",
+        "purpose": "planner_advisory",
+        "source_evidence_refs": [
+          "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3"
+        ]
+      },
+      "reliability": 0.8,
+      "created_by": "llm.agent_observability",
+      "created_at": "2026-11-02T09:38:38.207557Z"
+    },
+    {
+      "evidence_id": "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "evidence_type": "model_reasoning_summary",
+      "source": "llm.agent_observability",
+      "description": "Agent model observation: model_call_started",
+      "artifact_path": null,
+      "data": {
+        "stage": "model_call_started",
+        "call_id": "378403b1e9c64fa8b1a2d81f9c8516f2",
+        "run_id": "7e322ad0a14c42e28527",
+        "agent": "planner",
+        "purpose": "planner_advisory",
+        "provider": "deepseek",
+        "model": "deepseek-flash",
+        "status": "request_started",
+        "started_at": "2026-11-02T09:38:38.223971+00:00",
+        "input_sha256": "3cb4ead5af5a396ffde0219f740f47c76b46ee73ce9e99d79f7bd5e238306fc6",
+        "input_characters": 521,
+        "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+        "provider_outcome": "unknown_until_call_recorded"
+      },
+      "reliability": 0.8,
+      "created_by": "llm.agent_observability",
+      "created_at": "2026-11-02T09:38:38.224067Z"
+    },
+    {
+      "evidence_id": "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "evidence_type": "model_reasoning_summary",
+      "source": "llm.agent_observability",
+      "description": "Agent model observation: model_call",
+      "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\agent_model_calls\\58d9a42a2e27a22416891e82d3762a18\\7e322ad0a14c42e28527\\model_calls\\378403b1e9c64fa8b1a2d81f9c8516f2.json",
+      "data": {
+        "stage": "model_call",
+        "call_id": "378403b1e9c64fa8b1a2d81f9c8516f2",
+        "record_sha256": "6c60fd6d7c4ea1161996d9f9335d089c484aa1b3ec6cfc4252e5c3918ebf31ec",
+        "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+        "purpose": "planner_advisory",
+        "status": "invalid_structured_output",
+        "provider": "deepseek",
+        "model": "deepseek-flash",
+        "route_role": "primary",
+        "route_degradation": "none",
+        "provider_response_received": true,
+        "content_is_final": true,
+        "usage_status": "available",
+        "validation_status": "invalid"
+      },
+      "reliability": 0.8,
+      "created_by": "llm.agent_observability",
+      "created_at": "2026-11-02T09:38:42.581768Z"
+    },
+    {
+      "evidence_id": "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "evidence_type": "model_reasoning_summary",
+      "source": "llm.agent_observability",
+      "description": "Agent model observation: model_call_consumed",
+      "artifact_path": null,
+      "data": {
+        "stage": "model_call_consumed",
+        "call_ids": [
+          "378403b1e9c64fa8b1a2d81f9c8516f2"
+        ],
+        "model_call_evidence_ids": [
+          "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d"
+        ],
+        "context_manifest_ids": [
+          "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6"
+        ],
+        "purpose": "planner_advisory",
+        "downstream_consumer": "PlannerAgent.plan_message",
+        "consumer_status": "deterministic_fallback",
+        "result_source": "deterministic_fallback",
+        "output_sha256": "c00fe185abdb92cb5f096c89804d5ae575ba3f98b46ffb5cee9d500002663e00"
+      },
+      "reliability": 0.8,
+      "created_by": "llm.agent_observability",
+      "created_at": "2026-11-02T09:38:42.596940Z"
+    },
+    {
+      "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "evidence_type": "tool_result",
+      "source": "course_task_execution",
+      "description": "Normalized course runner/evaluator outcome. This records the course task result and does not confirm a vulnerability.",
+      "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+      "data": {
+        "course_task_result": {
+          "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+          "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+          "dataset": "vulngym",
+          "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+          "run_id": "20261102T173842-c65ce8",
+          "execution_state": "completed",
+          "evaluation_state": "scored",
+          "evaluator": "vendor/VulnGym/examples/evaluate.py",
+          "model_provider": "deepseek",
+          "model": "deepseek-flash",
+          "reason_code": null,
+          "summary": {
+            "finding_count": 2,
+            "finding_limit": 400,
+            "candidate_generation_budget": 360,
+            "route_recovery_budget": 40,
+            "finding_limit_reached": false,
+            "candidate_generation_limit_reached": true,
+            "route_recovery_limit_reached": false,
+            "pre_relation_candidate_count": 360,
+            "endpoint_relation": {
+              "schema_version": 1,
+              "status": "available",
+              "parser": "source_project_python_callgraph",
+              "route_parser_languages": [
+                "python"
+              ],
+              "sink_parser_languages": [
+                "python"
+              ],
+              "typescript_adapter": {
+                "status": "not_used"
+              },
+              "route_sink_generation": {
+                "status": "disabled",
+                "candidate_mode": "disabled",
+                "candidate_limit": 40,
+                "generated_candidate_count": 0,
+                "generated_candidate_counts_by_origin": {
+                  "typescript_route_sink_recovery": 0,
+                  "python_route_sink_recovery": 0,
+                  "typescript_route_sink_empty_pool_fallback": 0,
+                  "python_route_sink_empty_pool_fallback": 0
+                },
+                "search": {
+                  "python": {
+                    "route_count_available": 0,
+                    "routes_considered": 0,
+                    "relation_pairs_examined": 0,
+                    "search_truncated": false,
+                    "identity_mismatch_count": 0
+                  },
+                  "typescript": {}
+                }
+              },
+              "source_file_counts_by_extension": {
+                ".py": 369
+              },
+              "unsupported_source_file_count": 0,
+              "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+              "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+              "project_identity": "https://github.com/nltk/nltk",
+              "route_entry_count": 2,
+              "ast_sink_call_count": 378,
+              "parse_unavailable_files": [],
+              "source_parse_errors": 0,
+              "source_truncated_files": 0,
+              "input_candidate_count": 360,
+              "resolved_candidate_count": 2,
+              "exploration_candidate_count": 354,
+              "counts": {
+                "resolved": 2,
+                "unknown_route": 344,
+                "unsupported_route_language": 0,
+                "unknown_sink": 2,
+                "unsupported_sink_language": 0,
+                "unknown_call_path": 8,
+                "source_identity_mismatch": 0,
+                "parse_unavailable": 0,
+                "duplicate_resolved_pair": 4,
+                "python_recovered_route_sink_candidates": 0,
+                "recovered_route_sink_candidates": 0,
+                "fallback_route_sink_candidates": 0
+              },
+              "generated_candidate_count": 0,
+              "candidate_recovery_budget": 40,
+              "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+              "pre_relation_findings_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+              "exploration_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+              "evidence_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl"
+            },
+            "revision_ok": true,
+            "leak_clean": true,
+            "ground_truth_read": true,
+            "discovery_ground_truth_read": false,
+            "evaluation_ground_truth_read": true,
+            "official_evaluator": "scored",
+            "course_task_reservation": {
+              "dataset": "vulngym",
+              "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+              "run_id": "20261102T173842-c65ce8",
+              "parent_run_id": "20261102T144218-3a048e",
+              "reserved_at": "2026-11-02T09:38:42.681125+00:00",
+              "identity_sha256": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+              "authorization": "user_authorized_context_manifest_once",
+              "state": "retest_consumed_before_execution"
+            },
+            "model_call_observability": {
+              "state": "complete",
+              "call_id": "8427653d16604a43bab68626a0c932ce",
+              "call_status": "provider_error",
+              "max_output_tokens": 4096,
+              "finish_reason": "length",
+              "error_category": "empty_final_content",
+              "provider_response_received": true,
+              "content_is_final": false,
+              "usage_status": "available",
+              "usage": {
+                "prompt_tokens": 1595,
+                "completion_tokens": 4096,
+                "total_tokens": 5691,
+                "cached_prompt_tokens": 1408,
+                "cost": 0.004979748,
+                "currency": "USD",
+                "cost_is_estimate": true
+              },
+              "duration_ms": 26090,
+              "request_id": null,
+              "validation_status": "provider_error",
+              "fallback_action": "deterministic_synthesis_and_static_augmentation",
+              "not_requested_reason": null,
+              "evidence_artifact_ids": [
+                "course:model_call_index:ba6a89f9842f5562",
+                "course:model_call_record:abdcd055d76acec7",
+                "course:model_context_manifest:2a1179122e30a813"
+              ],
+              "errors": []
+            },
+            "evaluation": {
+              "selected_entry_count": 1,
+              "totals": {
+                "ground_truth_entries": 1,
+                "skipped_entries_line_zero": 0,
+                "usable_entries": 1,
+                "usable_advisories": 1,
+                "findings": 2
+              },
+              "recall": {
+                "advisory_level": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "entry_level": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                }
+              },
+              "candidate_pair_precision": {
+                "status": "available",
+                "numerator": 1,
+                "denominator": 2,
+                "value": 0.5,
+                "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates"
+              }
+            }
+          },
+          "artifacts": [
+            {
+              "artifact_id": "course:course_run_manifest:c7def0ea7b0fcc15",
+              "sha256": "c7def0ea7b0fcc155899cd10794f6c3222033fa64c82991d102be715d3e39936",
+              "media_type": "application/json",
+              "size_bytes": 11115,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:decision_trace:6031248973d2751e",
+              "sha256": "6031248973d2751e3d06a3aa7db2fd4aabe5a0414a468ff750d3ff8a32e7e2e3",
+              "media_type": "application/json",
+              "size_bytes": 12596,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\decision_trace.json",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:localization_candidates:b4da6f3efacc62b6",
+              "sha256": "b4da6f3efacc62b6a9178240ea9325c5236758fc33c04981f0295a08ae7bc1fa",
+              "media_type": "application/json",
+              "size_bytes": 2192,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\export\\findings.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:model_call_index:ba6a89f9842f5562",
+              "sha256": "ba6a89f9842f556274c1d57a8598b0ca053b66d94ccd639edd20910bd3333d1a",
+              "media_type": "application/x-ndjson",
+              "size_bytes": 1532,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:model_call_record:abdcd055d76acec7",
+              "sha256": "abdcd055d76acec71bc2ceb0439e5f3bdf7a58490c7c425f62a6eefa517b9b42",
+              "media_type": "application/json",
+              "size_bytes": 1795,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls\\8427653d16604a43bab68626a0c932ce.json",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:model_context_manifest:2a1179122e30a813",
+              "sha256": "2a1179122e30a813b02a24e3b95f59a23bc72d6e1ec541cdcc761f91d27b1572",
+              "media_type": "application/json",
+              "size_bytes": 67326,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\context_manifests\\5e74c11ffd0cf3d2029b21a344c3b2729bd0ea39634ea6461b4d58826a950098.json",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:pre_relation_candidates:76ae6e13e497c127",
+              "sha256": "76ae6e13e497c127478b632b76c50c3a1d89b9bcadb4b9829cc65d67318e9421",
+              "media_type": "application/json",
+              "size_bytes": 110897,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:endpoint_exploration:566bbb4653787627",
+              "sha256": "566bbb4653787627a34fa44cd346240b50755b3b42169e9cdd22178417265ee6",
+              "media_type": "application/json",
+              "size_bytes": 103964,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:endpoint_relation_evidence:78f557bdb6f5352f",
+              "sha256": "78f557bdb6f5352f36d5814668ee0aef9b9aa61c9c70d7a6f78ad1a8b665c4e6",
+              "media_type": "application/json",
+              "size_bytes": 1889,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl",
+              "producer": "course_exam_runner"
+            },
+            {
+              "artifact_id": "course:official_vulngym_evaluation:ba13df8cdbfb247b",
+              "sha256": "ba13df8cdbfb247b5c00277160eb5f61a3a6101bc86f83e91453070a7a11e5f9",
+              "media_type": "application/json",
+              "size_bytes": 2564,
+              "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\evaluation\\official_evaluation.json",
+              "producer": "vulngym_official_evaluator"
+            }
+          ]
+        }
+      },
+      "reliability": 0.95,
+      "created_by": "course_task",
+      "created_at": "2026-11-02T09:39:51.857456Z"
+    },
+    {
+      "evidence_id": "evidence-646b5035-f16a-4f91-ada6-a5d8ddd6340a",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "evidence_type": "tool_result",
+      "source": "agent_runtime.verification_result_checkpoint",
+      "description": "Identity-bound receipt for a completed VerificationAgent result; it can continue report routing without rerunning the verifier.",
+      "artifact_path": null,
+      "data": {
+        "schema": "verification-agent-result-checkpoint/1",
+        "stage": "verification_result_checkpoint",
+        "status": "available",
+        "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+        "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+        "run_id": "7e322ad0a14c42e28527",
+        "request_id": "message-ee5de737-fdd5-4930-8e57-3d4b1e31c828",
+        "input_candidate_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "result_sha256": "030d63938ad46dbb14d5a6fde9eea0c770a9cb97e468073f853071b1e9efe168",
+        "result_payload": {
+          "schema": "verification-agent-result-checkpoint/1",
+          "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+          "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+          "run_id": "7e322ad0a14c42e28527",
+          "request_id": "message-ee5de737-fdd5-4930-8e57-3d4b1e31c828",
+          "input_candidate_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "input_evidence_refs": [
+            {
+              "evidence_id": "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+              "sha256": "81419793855af66764631b39008252b33e5cc75937ea04e3445b83460abe4213"
+            },
+            {
+              "evidence_id": "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+              "sha256": "2735d6da2559a7ecac4b1835e49d4b3b1fc8457729a678432779643cce9861b1"
+            },
+            {
+              "evidence_id": "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+              "sha256": "2a0e871bf7dba8c774e1b6d1e3160565daebefe86eee7204c4b7da6998ecf130"
+            },
+            {
+              "evidence_id": "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+              "sha256": "f4102988d9b32d489fc48a059d2949bd11f92868da696ac1fe54035d68b3e879"
+            },
+            {
+              "evidence_id": "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+              "sha256": "d76f8380b0fd888964562732349e51eb7f43d541ebb07bdb108f83d0db8767e3"
+            },
+            {
+              "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+              "sha256": "055956497878ec76ddbceebd690dda648af1c19692da55e886f6521c319cdf26"
+            }
+          ],
+          "result": {
+            "agent_name": "verification",
+            "success": true,
+            "messages": [
+              {
+                "message_id": "message-1219bba1-a28e-4738-a771-8df6529db703",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "sender": "verification",
+                "receiver": "reviewer",
+                "message_type": "verification_result",
+                "payload": {
+                  "statuses": {},
+                  "request_additional_analysis": false,
+                  "merged": 0
+                },
+                "evidence_ids": [],
+                "created_at": "2026-11-02T09:39:51.920862Z"
+              }
+            ],
+            "findings": [],
+            "verifications": [],
+            "reports": [],
+            "artifacts": [],
+            "error": null
+          },
+          "evidence_refs": []
+        }
+      },
+      "reliability": 1.0,
+      "created_by": "verification",
+      "created_at": "2026-11-02T09:39:51.921923Z"
+    }
+  ],
+  "verifications": [],
+  "reports": [
+    {
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "content": {
+        "compliance_notice": "仅用于安全审计与防御研究，仅限教学实验使用",
+        "task": {
+          "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+          "target": {
+            "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+            "path": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+            "target_type": "project",
+            "language": null,
+            "file_format": null,
+            "metadata": {
+              "analysis_mode": "course_task",
+              "course_execution_authorized": true,
+              "course_task": {
+                "dataset": "vulngym",
+                "task_key": "01-vulngym",
+                "task_dir": "D:\\课程设计小学期\\20261013课程材料\\assessment\\benchmark\\tasks\\01-vulngym",
+                "output_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs",
+                "retest_authorization": "user_authorized_context_manifest_once"
+              }
+            }
+          },
+          "status": "completed",
+          "created_at": "2026-11-02T09:38:28.490759Z",
+          "updated_at": "2026-11-02T09:39:52.062313Z",
+          "error": null,
+          "metadata": {
+            "termination": {
+              "termination_reason": "workflow complete",
+              "termination_code": null,
+              "termination_detail": null,
+              "step_limit_reached": false,
+              "execution_failed": false,
+              "fallback_used": false,
+              "analysis_retries": 0,
+              "analysis_retry_exhausted": false,
+              "agent_steps_executed": 5,
+              "route_history": [
+                "planner",
+                "course_task",
+                "verification",
+                "reviewer",
+                "report"
+              ]
+            }
+          }
+        },
+        "summary": {
+          "finding_count": 0,
+          "evidence_count": 7,
+          "verification_count": 0,
+          "findings_by_status": {
+            "candidate": 0,
+            "verifying": 0,
+            "confirmed": 0,
+            "rejected": 0,
+            "uncertain": 0
+          },
+          "findings_by_severity": {
+            "CRITICAL": 0,
+            "HIGH": 0,
+            "MEDIUM": 0,
+            "LOW": 0,
+            "INFO": 0,
+            "UNKNOWN": 0
+          },
+          "severity_ordered_finding_ids": [],
+          "independent_root_cause_count": 0,
+          "case_pack_complete_count": 0
+        },
+        "findings": [],
+        "cwe_classification": {
+          "groups": []
+        },
+        "evidence_timeline": [
+          {
+            "evidence_id": "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+            "timestamp": "2026-11-02T09:38:38.187446Z",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "created_by": "llm.agent_observability",
+            "reliability": 0.8,
+            "description": "Agent model observation: model_context_sources",
+            "linked_finding_ids": [],
+            "linked_verification_ids": []
+          },
+          {
+            "evidence_id": "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+            "timestamp": "2026-11-02T09:38:38.207557Z",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "created_by": "llm.agent_observability",
+            "reliability": 0.8,
+            "description": "Agent model observation: model_context_manifest",
+            "linked_finding_ids": [],
+            "linked_verification_ids": []
+          },
+          {
+            "evidence_id": "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+            "timestamp": "2026-11-02T09:38:38.224067Z",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "created_by": "llm.agent_observability",
+            "reliability": 0.8,
+            "description": "Agent model observation: model_call_started",
+            "linked_finding_ids": [],
+            "linked_verification_ids": []
+          },
+          {
+            "evidence_id": "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+            "timestamp": "2026-11-02T09:38:42.581768Z",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "created_by": "llm.agent_observability",
+            "reliability": 0.8,
+            "description": "Agent model observation: model_call",
+            "linked_finding_ids": [],
+            "linked_verification_ids": []
+          },
+          {
+            "evidence_id": "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+            "timestamp": "2026-11-02T09:38:42.596940Z",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "created_by": "llm.agent_observability",
+            "reliability": 0.8,
+            "description": "Agent model observation: model_call_consumed",
+            "linked_finding_ids": [],
+            "linked_verification_ids": []
+          },
+          {
+            "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+            "timestamp": "2026-11-02T09:39:51.857456Z",
+            "evidence_type": "tool_result",
+            "source": "course_task_execution",
+            "created_by": "course_task",
+            "reliability": 0.95,
+            "description": "Normalized course runner/evaluator outcome. This records the course task result and does not confirm a vulnerability.",
+            "linked_finding_ids": [],
+            "linked_verification_ids": []
+          },
+          {
+            "evidence_id": "evidence-646b5035-f16a-4f91-ada6-a5d8ddd6340a",
+            "timestamp": "2026-11-02T09:39:51.921923Z",
+            "evidence_type": "tool_result",
+            "source": "agent_runtime.verification_result_checkpoint",
+            "created_by": "verification",
+            "reliability": 1.0,
+            "description": "Identity-bound receipt for a completed VerificationAgent result; it can continue report routing without rerunning the verifier.",
+            "linked_finding_ids": [],
+            "linked_verification_ids": []
+          }
+        ],
+        "risk_summary": {
+          "overall_level": "NONE",
+          "overall_level_rank": 0,
+          "overall_level_cn": "无",
+          "headline": "本次分析共 0 项发现，未产生需要修复的风险项；执行范围与证据完整性见下文说明。",
+          "conclusion": "no_candidate_unknown_state",
+          "termination_reason": "completed",
+          "termination_reasons": [],
+          "execution_state": "unknown",
+          "execution_reasons": [],
+          "counts": {
+            "total": 0,
+            "confirmed": 0,
+            "rejected": 0,
+            "pending": 0,
+            "actionable": 0,
+            "by_status": {
+              "candidate": 0,
+              "verifying": 0,
+              "confirmed": 0,
+              "rejected": 0,
+              "uncertain": 0
+            }
+          },
+          "top_risks": []
+        },
+        "binary_protection_analysis": null,
+        "software_code_security": {
+          "title": "大模型服务代码安全审计",
+          "finding_count": 0,
+          "risk_level_distribution": {
+            "CRITICAL": 0,
+            "HIGH": 0,
+            "MEDIUM": 0,
+            "LOW": 0,
+            "INFO": 0,
+            "UNKNOWN": 0
+          },
+          "vulnerability_type_distribution": {},
+          "dossiers": [],
+          "compliance_notice": "仅用于安全审计与防御研究，仅限教学实验使用"
+        },
+        "evidence": [
+          {
+            "evidence_id": "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+            "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "description": "Agent model observation: model_context_sources",
+            "artifact_path": null,
+            "data": {
+              "stage": "model_context_sources",
+              "run_id": "7e322ad0a14c42e28527",
+              "agent": "planner",
+              "purpose": "planner_advisory",
+              "input_sha256": "3cb4ead5af5a396ffde0219f740f47c76b46ee73ce9e99d79f7bd5e238306fc6",
+              "sources": [
+                {
+                  "kind": "bounded_task_plan_request",
+                  "target_type": "project",
+                  "language": "",
+                  "file_format": "",
+                  "allowed_agents_count": 5,
+                  "capability_count": 2
+                }
+              ],
+              "source_evidence_refs": []
+            },
+            "reliability": 0.8,
+            "created_by": "llm.agent_observability",
+            "created_at": "2026-11-02T09:38:38.187446Z"
+          },
+          {
+            "evidence_id": "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+            "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "description": "Agent model observation: model_context_manifest",
+            "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\agent_model_calls\\58d9a42a2e27a22416891e82d3762a18\\7e322ad0a14c42e28527\\context_manifests\\906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6.json",
+            "data": {
+              "stage": "model_context_manifest",
+              "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+              "path": "context_manifests/906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6.json",
+              "sha256": "034d707cb343009e91b53793adab08c66bb2709bfea6467b104fed41f8d97f94",
+              "run_id": "7e322ad0a14c42e28527",
+              "agent": "planner",
+              "purpose": "planner_advisory",
+              "source_evidence_refs": [
+                "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3"
+              ]
+            },
+            "reliability": 0.8,
+            "created_by": "llm.agent_observability",
+            "created_at": "2026-11-02T09:38:38.207557Z"
+          },
+          {
+            "evidence_id": "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+            "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "description": "Agent model observation: model_call_started",
+            "artifact_path": null,
+            "data": {
+              "stage": "model_call_started",
+              "call_id": "378403b1e9c64fa8b1a2d81f9c8516f2",
+              "run_id": "7e322ad0a14c42e28527",
+              "agent": "planner",
+              "purpose": "planner_advisory",
+              "provider": "deepseek",
+              "model": "deepseek-flash",
+              "status": "request_started",
+              "started_at": "2026-11-02T09:38:38.223971+00:00",
+              "input_sha256": "3cb4ead5af5a396ffde0219f740f47c76b46ee73ce9e99d79f7bd5e238306fc6",
+              "input_characters": 521,
+              "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+              "provider_outcome": "unknown_until_call_recorded"
+            },
+            "reliability": 0.8,
+            "created_by": "llm.agent_observability",
+            "created_at": "2026-11-02T09:38:38.224067Z"
+          },
+          {
+            "evidence_id": "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+            "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "description": "Agent model observation: model_call",
+            "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\agent_model_calls\\58d9a42a2e27a22416891e82d3762a18\\7e322ad0a14c42e28527\\model_calls\\378403b1e9c64fa8b1a2d81f9c8516f2.json",
+            "data": {
+              "stage": "model_call",
+              "call_id": "378403b1e9c64fa8b1a2d81f9c8516f2",
+              "record_sha256": "6c60fd6d7c4ea1161996d9f9335d089c484aa1b3ec6cfc4252e5c3918ebf31ec",
+              "context_manifest_id": "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6",
+              "purpose": "planner_advisory",
+              "status": "invalid_structured_output",
+              "provider": "deepseek",
+              "model": "deepseek-flash",
+              "route_role": "primary",
+              "route_degradation": "none",
+              "provider_response_received": true,
+              "content_is_final": true,
+              "usage_status": "available",
+              "validation_status": "invalid"
+            },
+            "reliability": 0.8,
+            "created_by": "llm.agent_observability",
+            "created_at": "2026-11-02T09:38:42.581768Z"
+          },
+          {
+            "evidence_id": "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+            "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+            "evidence_type": "model_reasoning_summary",
+            "source": "llm.agent_observability",
+            "description": "Agent model observation: model_call_consumed",
+            "artifact_path": null,
+            "data": {
+              "stage": "model_call_consumed",
+              "call_ids": [
+                "378403b1e9c64fa8b1a2d81f9c8516f2"
+              ],
+              "model_call_evidence_ids": [
+                "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d"
+              ],
+              "context_manifest_ids": [
+                "906665f77f9ea24bd29ebaf9409c6a279995a44e68b6355714fb2c6ab0405ba6"
+              ],
+              "purpose": "planner_advisory",
+              "downstream_consumer": "PlannerAgent.plan_message",
+              "consumer_status": "deterministic_fallback",
+              "result_source": "deterministic_fallback",
+              "output_sha256": "c00fe185abdb92cb5f096c89804d5ae575ba3f98b46ffb5cee9d500002663e00"
+            },
+            "reliability": 0.8,
+            "created_by": "llm.agent_observability",
+            "created_at": "2026-11-02T09:38:42.596940Z"
+          },
+          {
+            "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+            "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+            "evidence_type": "tool_result",
+            "source": "course_task_execution",
+            "description": "Normalized course runner/evaluator outcome. This records the course task result and does not confirm a vulnerability.",
+            "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+            "data": {
+              "course_task_result": {
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+                "dataset": "vulngym",
+                "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                "run_id": "20261102T173842-c65ce8",
+                "execution_state": "completed",
+                "evaluation_state": "scored",
+                "evaluator": "vendor/VulnGym/examples/evaluate.py",
+                "model_provider": "deepseek",
+                "model": "deepseek-flash",
+                "reason_code": null,
+                "summary": {
+                  "finding_count": 2,
+                  "finding_limit": 400,
+                  "candidate_generation_budget": 360,
+                  "route_recovery_budget": 40,
+                  "finding_limit_reached": false,
+                  "candidate_generation_limit_reached": true,
+                  "route_recovery_limit_reached": false,
+                  "pre_relation_candidate_count": 360,
+                  "endpoint_relation": {
+                    "schema_version": 1,
+                    "status": "available",
+                    "parser": "source_project_python_callgraph",
+                    "route_parser_languages": [
+                      "python"
+                    ],
+                    "sink_parser_languages": [
+                      "python"
+                    ],
+                    "typescript_adapter": {
+                      "status": "not_used"
+                    },
+                    "route_sink_generation": {
+                      "status": "disabled",
+                      "candidate_mode": "disabled",
+                      "candidate_limit": 40,
+                      "generated_candidate_count": 0,
+                      "generated_candidate_counts_by_origin": {
+                        "typescript_route_sink_recovery": 0,
+                        "python_route_sink_recovery": 0,
+                        "typescript_route_sink_empty_pool_fallback": 0,
+                        "python_route_sink_empty_pool_fallback": 0
+                      },
+                      "search": {
+                        "python": {
+                          "route_count_available": 0,
+                          "routes_considered": 0,
+                          "relation_pairs_examined": 0,
+                          "search_truncated": false,
+                          "identity_mismatch_count": 0
+                        },
+                        "typescript": {}
+                      }
+                    },
+                    "source_file_counts_by_extension": {
+                      ".py": 369
+                    },
+                    "unsupported_source_file_count": 0,
+                    "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+                    "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+                    "project_identity": "https://github.com/nltk/nltk",
+                    "route_entry_count": 2,
+                    "ast_sink_call_count": 378,
+                    "parse_unavailable_files": [],
+                    "source_parse_errors": 0,
+                    "source_truncated_files": 0,
+                    "input_candidate_count": 360,
+                    "resolved_candidate_count": 2,
+                    "exploration_candidate_count": 354,
+                    "counts": {
+                      "resolved": 2,
+                      "unknown_route": 344,
+                      "unsupported_route_language": 0,
+                      "unknown_sink": 2,
+                      "unsupported_sink_language": 0,
+                      "unknown_call_path": 8,
+                      "source_identity_mismatch": 0,
+                      "parse_unavailable": 0,
+                      "duplicate_resolved_pair": 4,
+                      "python_recovered_route_sink_candidates": 0,
+                      "recovered_route_sink_candidates": 0,
+                      "fallback_route_sink_candidates": 0
+                    },
+                    "generated_candidate_count": 0,
+                    "candidate_recovery_budget": 40,
+                    "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+                    "pre_relation_findings_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+                    "exploration_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+                    "evidence_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl"
+                  },
+                  "revision_ok": true,
+                  "leak_clean": true,
+                  "ground_truth_read": true,
+                  "discovery_ground_truth_read": false,
+                  "evaluation_ground_truth_read": true,
+                  "official_evaluator": "scored",
+                  "course_task_reservation": {
+                    "dataset": "vulngym",
+                    "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                    "run_id": "20261102T173842-c65ce8",
+                    "parent_run_id": "20261102T144218-3a048e",
+                    "reserved_at": "2026-11-02T09:38:42.681125+00:00",
+                    "identity_sha256": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                    "authorization": "user_authorized_context_manifest_once",
+                    "state": "retest_consumed_before_execution"
+                  },
+                  "model_call_observability": {
+                    "state": "complete",
+                    "call_id": "8427653d16604a43bab68626a0c932ce",
+                    "call_status": "provider_error",
+                    "max_output_tokens": 4096,
+                    "finish_reason": "length",
+                    "error_category": "empty_final_content",
+                    "provider_response_received": true,
+                    "content_is_final": false,
+                    "usage_status": "available",
+                    "usage": {
+                      "prompt_tokens": 1595,
+                      "completion_tokens": 4096,
+                      "total_tokens": 5691,
+                      "cached_prompt_tokens": 1408,
+                      "cost": 0.004979748,
+                      "currency": "USD",
+                      "cost_is_estimate": true
+                    },
+                    "duration_ms": 26090,
+                    "request_id": null,
+                    "validation_status": "provider_error",
+                    "fallback_action": "deterministic_synthesis_and_static_augmentation",
+                    "not_requested_reason": null,
+                    "evidence_artifact_ids": [
+                      "course:model_call_index:ba6a89f9842f5562",
+                      "course:model_call_record:abdcd055d76acec7",
+                      "course:model_context_manifest:2a1179122e30a813"
+                    ],
+                    "errors": []
+                  },
+                  "evaluation": {
+                    "selected_entry_count": 1,
+                    "totals": {
+                      "ground_truth_entries": 1,
+                      "skipped_entries_line_zero": 0,
+                      "usable_entries": 1,
+                      "usable_advisories": 1,
+                      "findings": 2
+                    },
+                    "recall": {
+                      "advisory_level": {
+                        "numerator": 1,
+                        "denominator": 1,
+                        "value": 1.0
+                      },
+                      "entry_level": {
+                        "numerator": 1,
+                        "denominator": 1,
+                        "value": 1.0
+                      }
+                    },
+                    "candidate_pair_precision": {
+                      "status": "available",
+                      "numerator": 1,
+                      "denominator": 2,
+                      "value": 0.5,
+                      "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates"
+                    }
+                  }
+                },
+                "artifacts": [
+                  {
+                    "artifact_id": "course:course_run_manifest:c7def0ea7b0fcc15",
+                    "sha256": "c7def0ea7b0fcc155899cd10794f6c3222033fa64c82991d102be715d3e39936",
+                    "media_type": "application/json",
+                    "size_bytes": 11115,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:decision_trace:6031248973d2751e",
+                    "sha256": "6031248973d2751e3d06a3aa7db2fd4aabe5a0414a468ff750d3ff8a32e7e2e3",
+                    "media_type": "application/json",
+                    "size_bytes": 12596,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\decision_trace.json",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:localization_candidates:b4da6f3efacc62b6",
+                    "sha256": "b4da6f3efacc62b6a9178240ea9325c5236758fc33c04981f0295a08ae7bc1fa",
+                    "media_type": "application/json",
+                    "size_bytes": 2192,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\export\\findings.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:model_call_index:ba6a89f9842f5562",
+                    "sha256": "ba6a89f9842f556274c1d57a8598b0ca053b66d94ccd639edd20910bd3333d1a",
+                    "media_type": "application/x-ndjson",
+                    "size_bytes": 1532,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:model_call_record:abdcd055d76acec7",
+                    "sha256": "abdcd055d76acec71bc2ceb0439e5f3bdf7a58490c7c425f62a6eefa517b9b42",
+                    "media_type": "application/json",
+                    "size_bytes": 1795,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls\\8427653d16604a43bab68626a0c932ce.json",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:model_context_manifest:2a1179122e30a813",
+                    "sha256": "2a1179122e30a813b02a24e3b95f59a23bc72d6e1ec541cdcc761f91d27b1572",
+                    "media_type": "application/json",
+                    "size_bytes": 67326,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\context_manifests\\5e74c11ffd0cf3d2029b21a344c3b2729bd0ea39634ea6461b4d58826a950098.json",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:pre_relation_candidates:76ae6e13e497c127",
+                    "sha256": "76ae6e13e497c127478b632b76c50c3a1d89b9bcadb4b9829cc65d67318e9421",
+                    "media_type": "application/json",
+                    "size_bytes": 110897,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:endpoint_exploration:566bbb4653787627",
+                    "sha256": "566bbb4653787627a34fa44cd346240b50755b3b42169e9cdd22178417265ee6",
+                    "media_type": "application/json",
+                    "size_bytes": 103964,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:endpoint_relation_evidence:78f557bdb6f5352f",
+                    "sha256": "78f557bdb6f5352f36d5814668ee0aef9b9aa61c9c70d7a6f78ad1a8b665c4e6",
+                    "media_type": "application/json",
+                    "size_bytes": 1889,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:official_vulngym_evaluation:ba13df8cdbfb247b",
+                    "sha256": "ba13df8cdbfb247b5c00277160eb5f61a3a6101bc86f83e91453070a7a11e5f9",
+                    "media_type": "application/json",
+                    "size_bytes": 2564,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\evaluation\\official_evaluation.json",
+                    "producer": "vulngym_official_evaluator"
+                  }
+                ]
+              }
+            },
+            "reliability": 0.95,
+            "created_by": "course_task",
+            "created_at": "2026-11-02T09:39:51.857456Z"
+          },
+          {
+            "evidence_id": "evidence-646b5035-f16a-4f91-ada6-a5d8ddd6340a",
+            "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+            "evidence_type": "tool_result",
+            "source": "agent_runtime.verification_result_checkpoint",
+            "description": "Identity-bound receipt for a completed VerificationAgent result; it can continue report routing without rerunning the verifier.",
+            "artifact_path": null,
+            "data": {
+              "schema": "verification-agent-result-checkpoint/1",
+              "stage": "verification_result_checkpoint",
+              "status": "available",
+              "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+              "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+              "run_id": "7e322ad0a14c42e28527",
+              "request_id": "message-ee5de737-fdd5-4930-8e57-3d4b1e31c828",
+              "input_candidate_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "result_sha256": "030d63938ad46dbb14d5a6fde9eea0c770a9cb97e468073f853071b1e9efe168",
+              "result_payload": {
+                "schema": "verification-agent-result-checkpoint/1",
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+                "run_id": "7e322ad0a14c42e28527",
+                "request_id": "message-ee5de737-fdd5-4930-8e57-3d4b1e31c828",
+                "input_candidate_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                "input_evidence_refs": [
+                  {
+                    "evidence_id": "evidence-ea35ce7c-4d0b-4779-b918-db32e87d20c3",
+                    "sha256": "81419793855af66764631b39008252b33e5cc75937ea04e3445b83460abe4213"
+                  },
+                  {
+                    "evidence_id": "evidence-175782ba-dbff-4cc0-9326-92f27ddeaeb4",
+                    "sha256": "2735d6da2559a7ecac4b1835e49d4b3b1fc8457729a678432779643cce9861b1"
+                  },
+                  {
+                    "evidence_id": "evidence-e5ba58d3-2b1a-43d2-b2f4-f4cdd1e465a1",
+                    "sha256": "2a0e871bf7dba8c774e1b6d1e3160565daebefe86eee7204c4b7da6998ecf130"
+                  },
+                  {
+                    "evidence_id": "evidence-dd3f3f6b-f3c9-486e-8187-fb1c6b5b010d",
+                    "sha256": "f4102988d9b32d489fc48a059d2949bd11f92868da696ac1fe54035d68b3e879"
+                  },
+                  {
+                    "evidence_id": "evidence-23e0d08c-0f10-4a3a-b59c-b76c7991a3ac",
+                    "sha256": "d76f8380b0fd888964562732349e51eb7f43d541ebb07bdb108f83d0db8767e3"
+                  },
+                  {
+                    "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+                    "sha256": "055956497878ec76ddbceebd690dda648af1c19692da55e886f6521c319cdf26"
+                  }
+                ],
+                "result": {
+                  "agent_name": "verification",
+                  "success": true,
+                  "messages": [
+                    {
+                      "message_id": "message-1219bba1-a28e-4738-a771-8df6529db703",
+                      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                      "sender": "verification",
+                      "receiver": "reviewer",
+                      "message_type": "verification_result",
+                      "payload": {
+                        "statuses": {},
+                        "request_additional_analysis": false,
+                        "merged": 0
+                      },
+                      "evidence_ids": [],
+                      "created_at": "2026-11-02T09:39:51.920862Z"
+                    }
+                  ],
+                  "findings": [],
+                  "verifications": [],
+                  "reports": [],
+                  "artifacts": [],
+                  "error": null
+                },
+                "evidence_refs": []
+              }
+            },
+            "reliability": 1.0,
+            "created_by": "verification",
+            "created_at": "2026-11-02T09:39:51.921923Z"
+          }
+        ],
+        "verifications": [],
+        "evidence_graph": {
+          "nodes": [],
+          "edges": []
+        },
+        "course_evaluation": {
+          "runs": [
+            {
+              "evidence_id": "evidence-a7421bdf-e27e-4941-b122-611f03097914",
+              "result": {
+                "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+                "target_id": "target-72f64c55-c942-42f0-a4ca-1670502b4995",
+                "dataset": "vulngym",
+                "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                "run_id": "20261102T173842-c65ce8",
+                "execution_state": "completed",
+                "evaluation_state": "scored",
+                "evaluator": "vendor/VulnGym/examples/evaluate.py",
+                "model_provider": "deepseek",
+                "model": "deepseek-flash",
+                "reason_code": null,
+                "summary": {
+                  "finding_count": 2,
+                  "finding_limit": 400,
+                  "candidate_generation_budget": 360,
+                  "route_recovery_budget": 40,
+                  "finding_limit_reached": false,
+                  "candidate_generation_limit_reached": true,
+                  "route_recovery_limit_reached": false,
+                  "pre_relation_candidate_count": 360,
+                  "endpoint_relation": {
+                    "schema_version": 1,
+                    "status": "available",
+                    "parser": "source_project_python_callgraph",
+                    "route_parser_languages": [
+                      "python"
+                    ],
+                    "sink_parser_languages": [
+                      "python"
+                    ],
+                    "typescript_adapter": {
+                      "status": "not_used"
+                    },
+                    "route_sink_generation": {
+                      "status": "disabled",
+                      "candidate_mode": "disabled",
+                      "candidate_limit": 40,
+                      "generated_candidate_count": 0,
+                      "generated_candidate_counts_by_origin": {
+                        "typescript_route_sink_recovery": 0,
+                        "python_route_sink_recovery": 0,
+                        "typescript_route_sink_empty_pool_fallback": 0,
+                        "python_route_sink_empty_pool_fallback": 0
+                      },
+                      "search": {
+                        "python": {
+                          "route_count_available": 0,
+                          "routes_considered": 0,
+                          "relation_pairs_examined": 0,
+                          "search_truncated": false,
+                          "identity_mismatch_count": 0
+                        },
+                        "typescript": {}
+                      }
+                    },
+                    "source_file_counts_by_extension": {
+                      ".py": 369
+                    },
+                    "unsupported_source_file_count": 0,
+                    "source_snapshot_id": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+                    "source_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+                    "project_identity": "https://github.com/nltk/nltk",
+                    "route_entry_count": 2,
+                    "ast_sink_call_count": 378,
+                    "parse_unavailable_files": [],
+                    "source_parse_errors": 0,
+                    "source_truncated_files": 0,
+                    "input_candidate_count": 360,
+                    "resolved_candidate_count": 2,
+                    "exploration_candidate_count": 354,
+                    "counts": {
+                      "resolved": 2,
+                      "unknown_route": 344,
+                      "unsupported_route_language": 0,
+                      "unknown_sink": 2,
+                      "unsupported_sink_language": 0,
+                      "unknown_call_path": 8,
+                      "source_identity_mismatch": 0,
+                      "parse_unavailable": 0,
+                      "duplicate_resolved_pair": 4,
+                      "python_recovered_route_sink_candidates": 0,
+                      "recovered_route_sink_candidates": 0,
+                      "fallback_route_sink_candidates": 0
+                    },
+                    "generated_candidate_count": 0,
+                    "candidate_recovery_budget": 40,
+                    "source_tree_sha256": "3240616ca732735b903ab372aa93606af7b386f0ee5153e716bf053f9fa1f3c6",
+                    "pre_relation_findings_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+                    "exploration_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+                    "evidence_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl"
+                  },
+                  "revision_ok": true,
+                  "leak_clean": true,
+                  "ground_truth_read": true,
+                  "discovery_ground_truth_read": false,
+                  "evaluation_ground_truth_read": true,
+                  "official_evaluator": "scored",
+                  "course_task_reservation": {
+                    "dataset": "vulngym",
+                    "task_key": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                    "run_id": "20261102T173842-c65ce8",
+                    "parent_run_id": "20261102T144218-3a048e",
+                    "reserved_at": "2026-11-02T09:38:42.681125+00:00",
+                    "identity_sha256": "5fc6b9c91d343782c37d5302d5691b0a505a1b915538452c9f664bcece81f30b",
+                    "authorization": "user_authorized_context_manifest_once",
+                    "state": "retest_consumed_before_execution"
+                  },
+                  "model_call_observability": {
+                    "state": "complete",
+                    "call_id": "8427653d16604a43bab68626a0c932ce",
+                    "call_status": "provider_error",
+                    "max_output_tokens": 4096,
+                    "finish_reason": "length",
+                    "error_category": "empty_final_content",
+                    "provider_response_received": true,
+                    "content_is_final": false,
+                    "usage_status": "available",
+                    "usage": {
+                      "prompt_tokens": 1595,
+                      "completion_tokens": 4096,
+                      "total_tokens": 5691,
+                      "cached_prompt_tokens": 1408,
+                      "cost": 0.004979748,
+                      "currency": "USD",
+                      "cost_is_estimate": true
+                    },
+                    "duration_ms": 26090,
+                    "request_id": null,
+                    "validation_status": "provider_error",
+                    "fallback_action": "deterministic_synthesis_and_static_augmentation",
+                    "not_requested_reason": null,
+                    "evidence_artifact_ids": [
+                      "course:model_call_index:ba6a89f9842f5562",
+                      "course:model_call_record:abdcd055d76acec7",
+                      "course:model_context_manifest:2a1179122e30a813"
+                    ],
+                    "errors": []
+                  },
+                  "evaluation": {
+                    "selected_entry_count": 1,
+                    "totals": {
+                      "ground_truth_entries": 1,
+                      "skipped_entries_line_zero": 0,
+                      "usable_entries": 1,
+                      "usable_advisories": 1,
+                      "findings": 2
+                    },
+                    "recall": {
+                      "advisory_level": {
+                        "numerator": 1,
+                        "denominator": 1,
+                        "value": 1.0
+                      },
+                      "entry_level": {
+                        "numerator": 1,
+                        "denominator": 1,
+                        "value": 1.0
+                      }
+                    },
+                    "candidate_pair_precision": {
+                      "status": "available",
+                      "numerator": 1,
+                      "denominator": 2,
+                      "value": 0.5,
+                      "definition": "reported candidates matched by the official evaluator to at least one selected usable entry, divided by all reported candidates"
+                    }
+                  }
+                },
+                "artifacts": [
+                  {
+                    "artifact_id": "course:course_run_manifest:c7def0ea7b0fcc15",
+                    "sha256": "c7def0ea7b0fcc155899cd10794f6c3222033fa64c82991d102be715d3e39936",
+                    "media_type": "application/json",
+                    "size_bytes": 11115,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\manifest.json",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:decision_trace:6031248973d2751e",
+                    "sha256": "6031248973d2751e3d06a3aa7db2fd4aabe5a0414a468ff750d3ff8a32e7e2e3",
+                    "media_type": "application/json",
+                    "size_bytes": 12596,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\decision_trace.json",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:localization_candidates:b4da6f3efacc62b6",
+                    "sha256": "b4da6f3efacc62b6a9178240ea9325c5236758fc33c04981f0295a08ae7bc1fa",
+                    "media_type": "application/json",
+                    "size_bytes": 2192,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\export\\findings.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:model_call_index:ba6a89f9842f5562",
+                    "sha256": "ba6a89f9842f556274c1d57a8598b0ca053b66d94ccd639edd20910bd3333d1a",
+                    "media_type": "application/x-ndjson",
+                    "size_bytes": 1532,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:model_call_record:abdcd055d76acec7",
+                    "sha256": "abdcd055d76acec71bc2ceb0439e5f3bdf7a58490c7c425f62a6eefa517b9b42",
+                    "media_type": "application/json",
+                    "size_bytes": 1795,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\model_calls\\8427653d16604a43bab68626a0c932ce.json",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:model_context_manifest:2a1179122e30a813",
+                    "sha256": "2a1179122e30a813b02a24e3b95f59a23bc72d6e1ec541cdcc761f91d27b1572",
+                    "media_type": "application/json",
+                    "size_bytes": 67326,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\context_manifests\\5e74c11ffd0cf3d2029b21a344c3b2729bd0ea39634ea6461b4d58826a950098.json",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:pre_relation_candidates:76ae6e13e497c127",
+                    "sha256": "76ae6e13e497c127478b632b76c50c3a1d89b9bcadb4b9829cc65d67318e9421",
+                    "media_type": "application/json",
+                    "size_bytes": 110897,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\pre_relation_findings.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:endpoint_exploration:566bbb4653787627",
+                    "sha256": "566bbb4653787627a34fa44cd346240b50755b3b42169e9cdd22178417265ee6",
+                    "media_type": "application/json",
+                    "size_bytes": 103964,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_exploration.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:endpoint_relation_evidence:78f557bdb6f5352f",
+                    "sha256": "78f557bdb6f5352f36d5814668ee0aef9b9aa61c9c70d7a6f78ad1a8b665c4e6",
+                    "media_type": "application/json",
+                    "size_bytes": 1889,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\discover\\endpoint_relation_evidence.jsonl",
+                    "producer": "course_exam_runner"
+                  },
+                  {
+                    "artifact_id": "course:official_vulngym_evaluation:ba13df8cdbfb247b",
+                    "sha256": "ba13df8cdbfb247b5c00277160eb5f61a3a6101bc86f83e91453070a7a11e5f9",
+                    "media_type": "application/json",
+                    "size_bytes": 2564,
+                    "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_runs\\task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b\\vulngym\\evaluation\\official_evaluation.json",
+                    "producer": "vulngym_official_evaluator"
+                  }
+                ]
+              }
+            }
+          ],
+          "authority": "course_evaluator_only",
+          "vulnerability_status_effect": "none"
+        },
+        "mock": false,
+        "coverage": {
+          "status": "unavailable",
+          "reason": "no coverage_layers evidence in shared context",
+          "identity": {
+            "source_hash": "unknown",
+            "binary_hash": "unknown",
+            "profile_hash": "unknown",
+            "harness_hash": "unknown",
+            "corpus_id": "unknown",
+            "corpus_hash": "unknown"
+          },
+          "counts": {
+            "instrumented_universe": null,
+            "static_reachable": null,
+            "dynamic_observed": null,
+            "target_observed": null,
+            "harness_observed": null,
+            "dep_observed": null
+          },
+          "target_coverage_rate": null,
+          "target_effectively_tested": null
+        },
+        "research_activity": {
+          "schema": "research-activity/1",
+          "operations": [],
+          "operation_count": 0,
+          "unresolved_operation_count": 0,
+          "task_identity_mismatch_count": 0,
+          "legacy_event_count_without_operation_id": 0,
+          "truncated": false
+        },
+        "limitations": {
+          "missing_evidence_ids": [],
+          "evidence_complete": true,
+          "unverified_finding_ids": []
+        }
+      },
+      "artifact_uri": "memory://reports/task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "metadata": {
+        "generator": "structured",
+        "version": "v0.4",
+        "input_mode": "real"
+      }
+    }
+  ],
+  "artifacts": [
+    "memory://reports/task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b"
+  ],
+  "metadata": {
+    "task_execution": {
+      "schema": "task-execution/2",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "run_id": "7e322ad0a14c42e28527",
+      "budget_source": "unspecified",
+      "requested_budget_seconds": null,
+      "started_at": "2026-11-02T09:38:28.524433+00:00",
+      "deadline_at": null
+    },
+    "checkpoint_identity": {
+      "schema": "task-checkpoint-identity/1",
+      "task_spec_hash": "eb1f003cea4dc46b31964cf398581bc5e2ac731712dd1ba49c97f49d206bb8e3",
+      "target_tree_hash": "6fd105ec4d4529b8da8045b8689e2dd2d68725a25b29cd2e2d6b1ea5a33e9d2a",
+      "code_tree_hash": "03fd2cadae8396e7e5a8a54219d3d7f7dfef68e0d0c4a2324995c438ef54f67c",
+      "runtime_global_hash": "3e9237b4dc49b4744dc1daf8f3631181cb2ab64e0cd65ec9055d6270d883bb87",
+      "runtime_global_complete": true,
+      "agent_components": {
+        "binary_analysis": {
+          "digest": "0093da7bbcd8f76aa69606acd7e50616e0008d54244e625cff48699c3c68bda2",
+          "complete": true
+        },
+        "code_audit": {
+          "digest": "0a60d01d52716b4b61e37f5f72a0c477e9f1a524cd848d26906b4ce2ea09353c",
+          "complete": true
+        },
+        "code_deobfuscation": {
+          "digest": "a2bda4e5767c2615fa78c4586f9ebc8284a2bc4330a253e478a0f38abe9bd63b",
+          "complete": true
+        },
+        "course_task": {
+          "digest": "867c8858bd46418721d9bfd10e658bd8e59bd16cc2f9873191a6e3ba23a3b735",
+          "complete": false
+        },
+        "fuzz": {
+          "digest": "ed0c87564cdab10c424f173d3723c3ceef717ff6766697d847a8b9ddd33d4214",
+          "complete": true
+        },
+        "planner": {
+          "digest": "4e2a07ae772afb1f3411c3998ac08752bbff9ed8d84a7a2d27af148b78993b12",
+          "complete": true
+        },
+        "program_restoration": {
+          "digest": "f592b2d7dd4d716a1ce2ad4bbb472bcd436e82cf6448e65f9a38bb65ffc87e94",
+          "complete": true
+        },
+        "report": {
+          "digest": "86187cad5a94e2df0acb4eb78f2208a180be34bd4ee13fa72f625bb8fdeb9720",
+          "complete": true
+        },
+        "reviewer": {
+          "digest": "baa768bfbd2f30882aaf1b0c46a5d47bdd4f553949d5e38e4045901c9661d9bf",
+          "complete": true
+        },
+        "source_analysis": {
+          "digest": "24f7468eb45c9d0e479c13a308b9d98f110f94d74ca0b88ddbef0a85ae6e77a2",
+          "complete": true
+        },
+        "verification": {
+          "digest": "ba1bbecb2121e722b03d3d24acf726f85f0b11c5771e7b4f477a17cfcefda78d",
+          "complete": true
+        }
+      },
+      "tool_components": {
+        "source.parse": {
+          "owner": "P2",
+          "digest": "546a1fe356690557a25db135626ee8c7595eb395dc47d527e5d26bd35c4fe78f",
+          "complete": true
+        },
+        "source.audit": {
+          "owner": "P3",
+          "digest": "3ee70e2752f5c6decc3bdf0f808aa95ec84b3c498f3a72b2aa58ad221f249bda",
+          "complete": true
+        },
+        "source.scan.semgrep": {
+          "owner": "P3",
+          "digest": "19e993a50b0b32ffda33986c2589af9c6a89d11a50aaf7558fe0d1f1f0692974",
+          "complete": true
+        },
+        "source.scan.bandit": {
+          "owner": "P3",
+          "digest": "12de778974dcb9b7a6d9c1ad61ed6e3ffbb08bd0eda4524b40a6ff9cb7a5b663",
+          "complete": true
+        },
+        "binary.inspect": {
+          "owner": "P4",
+          "digest": "d4e9c72f24f7e7246466594d17e3cf969e8a036a66d7d5079cab034d61689ad0",
+          "complete": true
+        },
+        "binary.logic": {
+          "owner": "P5",
+          "digest": "290a53545d456d137edf4e77aa355ab7411ffaa8a402ef13b34fb618ce87482e",
+          "complete": true
+        },
+        "binary.obfuscation": {
+          "owner": "P5",
+          "digest": "33518d4eb748d2f63b308a87b36b3b615bd304abdc2b54717bc22a6875b5a5d2",
+          "complete": true
+        },
+        "fuzz.execute": {
+          "owner": "P6",
+          "digest": "63710f74b92fa47a5161815e8db31a9cb69894dafa9df6d98a47171efd94d077",
+          "complete": true
+        },
+        "verification.verify": {
+          "owner": "P7",
+          "digest": "bb8736fb7fa159de56737f5e5f4064b9f5277db6d5e2ae1e4dbd9d39883af141",
+          "complete": true
+        },
+        "report.generate": {
+          "owner": "P9",
+          "digest": "1b868333335ba59bb3cd741363d65945c3208a34379323ff8130a4d874a808b4",
+          "complete": true
+        },
+        "binary.restore": {
+          "owner": "P4",
+          "digest": "fdac403caf81ee9f1ebadbbcc30ac5a82fe620a9a4e78b60de499fd5906655b5",
+          "complete": true
+        },
+        "binary.deobfuscate": {
+          "owner": "P5",
+          "digest": "2bfdb13c9ceaa00179afe6f80c936836c53c0d166e212d30edca6e41f03f7c67",
+          "complete": true
+        }
+      },
+      "problems": [],
+      "identity_hash": "89b91c7d85c51449e54f582c5e8a68216f5dbee97b4e6eb45cf1e1e2c9b762e4"
+    },
+    "runtime_checkpoint": {
+      "schema": "agent-runtime-stage/1",
+      "run_id": "7e322ad0a14c42e28527",
+      "identity_hash": "89b91c7d85c51449e54f582c5e8a68216f5dbee97b4e6eb45cf1e1e2c9b762e4",
+      "task_id": "task-861fbc8f-be95-4e02-aa51-f8bad3bfe26b",
+      "phase": "ready",
+      "route": "report",
+      "current_agent": "report",
+      "step_count": 5,
+      "route_history": [
+        "planner",
+        "course_task",
+        "verification",
+        "reviewer",
+        "report"
+      ],
+      "pending_actions": [],
+      "completed_agents": [
+        "planner",
+        "course_task",
+        "verification",
+        "reviewer",
+        "report"
+      ],
+      "runtime_metadata": {}
+    },
+    "termination": {
+      "termination_reason": "workflow complete",
+      "termination_code": null,
+      "termination_detail": null,
+      "step_limit_reached": false,
+      "execution_failed": false,
+      "fallback_used": false,
+      "analysis_retries": 0,
+      "analysis_retry_exhausted": false,
+      "agent_steps_executed": 5,
+      "route_history": [
+        "planner",
+        "course_task",
+        "verification",
+        "reviewer",
+        "report"
+      ]
+    },
+    "terminal_state": "completed"
+  }
+}

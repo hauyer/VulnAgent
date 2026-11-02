@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00376",
+    "report_id": "GHSA-JJP7-G2JW-WH3J",
+    "project": "open-webui",
+    "vuln_title": "Open WebUI process_files_batch 缺少归属校验导致越权文件覆写（RAG 投毒）(CVE-2026-28788)",
+    "category": "业务逻辑/BL-AUTHZ-BROKEN(授权逻辑错误)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "efbf9fa38846a1ae1352e7030b1ba7089ce8db55e50e9b19c792e981bf35e9d8",
+      "bytes": 51382452
+    },
+    "static_scan": {
+      "n_files": 263,
+      "top": [
+        {
+          "file": "backend/open_webui/utils/oauth.py",
+          "score": 647,
+          "n_sink": 203,
+          "hint_tier": false
+        },
+        {
+          "file": "backend/open_webui/main.py",
+          "score": 456,
+          "n_sink": 100,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/auths.py",
+          "score": 350,
+          "n_sink": 66,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/configs.py",
+          "score": 332,
+          "n_sink": 64,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/chats.py",
+          "score": 319,
+          "n_sink": 42,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/ollama.py",
+          "score": 310,
+          "n_sink": 42,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/config.py",
+          "score": 296,
+          "n_sink": 88,
+          "hint_tier": false
+        },
+        {
+          "file": "backend/open_webui/routers/openai.py",
+          "score": 294,
+          "n_sink": 35,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

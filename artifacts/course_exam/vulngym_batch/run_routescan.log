@@ -1,0 +1,14 @@
+﻿.\.venv\Scripts\python.exe : 2026-10-18 21:18:35,223 INFO __main__: selected 70 candidate advisories
+所在位置 行:1 字符: 633
++ ... M736-CF3C"; .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-10-18 21:1...date advisories:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-10-18 21:18:35,228 INFO __main__: === localizing entry-00062 (GHSA-C6XV-RCVW-V685) ===
+2026-10-18 21:21:08,049 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:21:11,629 INFO __main__: === localizing entry-00066 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 21:23:50,089 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:23:55,851 INFO __main__: === localizing entry-00067 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 21:26:07,777 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 21:26:18,978 INFO __main__: === localizing entry-00068 (GHSA-6QV9-48XG-FC7F) ===

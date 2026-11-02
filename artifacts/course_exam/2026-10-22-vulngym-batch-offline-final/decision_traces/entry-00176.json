@@ -1,0 +1,10 @@
+[
+  {
+    "entry_id": "entry-00176",
+    "report_id": "GHSA-MMGG-M5J7-F83H",
+    "project": "n8n",
+    "vuln_title": "n8n Python Code 节点 __objclass__ 沙箱逃逸 (CVE-2026-27494)",
+    "category": "沙箱逃逸/Python 沙箱绕过",
+    "snapshot_error": "FileNotFoundError: offline source cache miss for n8n-io/n8n@3af9095245be3aaad6bc16622f379f79c6c6068f"
+  }
+]

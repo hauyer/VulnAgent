@@ -1,0 +1,159 @@
+{
+  "context_identity": {
+    "commit": "1ae1638ed972bcc913611ae9268a972d0ae127ec",
+    "entry_id": "entry-00065",
+    "repo_url": "https://github.com/FlowiseAI/Flowise",
+    "report_id": "GHSA-FJH6-8679-9PCH",
+    "run_id": "20261027T124132-ffaa14",
+    "snapshot_method": "codeload_tarball",
+    "snapshot_sha256": "8a322952bebc1564d447000c89ff27e17f553c6d881ff093b445e43535ce2a19"
+  },
+  "context_manifest_id": "fa1a240a2928a135a7cf6af6107e8936918aed4ee75025dcd7d9593277b90013",
+  "files_considered": 6,
+  "files_omitted": [
+    {
+      "file": "packages/components/nodes/tools/GoogleDocs/core.ts",
+      "reason": "prompt_character_budget"
+    },
+    {
+      "file": "packages/ui/src/views/docstore/DocStoreAPIDialog.jsx",
+      "reason": "prompt_character_budget"
+    }
+  ],
+  "files_selected": [
+    {
+      "file": "packages/components/nodes/chatmodels/ChatGoogleGenerativeAI/FlowiseChatGoogleGenerativeAI.ts",
+      "included_line_ranges": [
+        {
+          "end_line": 832,
+          "start_line": 816
+        },
+        {
+          "end_line": 962,
+          "start_line": 946
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 1885,
+      "rank": 1,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 47,
+        "sink_line_count": 0,
+        "source_line_count": 2
+      },
+      "sha256": "ae49b6474e3c363f78007dc190be4eae4ea569e559316694069956f927aa7984",
+      "shown_line_count": 34,
+      "status": "read",
+      "total_lines": 1052
+    },
+    {
+      "file": "packages/ui/src/views/chatflows/APICodeDialog.jsx",
+      "included_line_ranges": [
+        {
+          "end_line": 300,
+          "start_line": 284
+        },
+        {
+          "end_line": 344,
+          "start_line": 328
+        },
+        {
+          "end_line": 428,
+          "start_line": 407
+        },
+        {
+          "end_line": 480,
+          "start_line": 459
+        },
+        {
+          "end_line": 524,
+          "start_line": 508
+        },
+        {
+          "end_line": 576,
+          "start_line": 560
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 4324,
+      "rank": 2,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": false,
+        "score": 44,
+        "sink_line_count": 8,
+        "source_line_count": 14
+      },
+      "sha256": "f39b5b460817f1191bb1e1772b99a878c2af3a0bfb9181a3dd5e390d9b03bbae",
+      "shown_line_count": 112,
+      "status": "read",
+      "total_lines": 961
+    },
+    {
+      "file": "packages/ui/src/views/chatmessage/audio-recording.js",
+      "included_line_ranges": [
+        {
+          "end_line": 173,
+          "start_line": 157
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 802,
+      "rank": 4,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": false,
+        "score": 27,
+        "sink_line_count": 1,
+        "source_line_count": 18
+      },
+      "sha256": "73f36f964d50c35ebaba197731d6376ba3e40d43e78a38054ba7034c7056ab42",
+      "shown_line_count": 17,
+      "status": "read",
+      "total_lines": 344
+    },
+    {
+      "file": "packages/ui/src/views/vectorstore/VectorStoreDialog.jsx",
+      "included_line_ranges": [
+        {
+          "end_line": 119,
+          "start_line": 103
+        },
+        {
+          "end_line": 194,
+          "start_line": 173
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 1732,
+      "rank": 5,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": false,
+        "score": 21,
+        "sink_line_count": 3,
+        "source_line_count": 6
+      },
+      "sha256": "d7ff285105298ec57f36666f2c6c4929855eb9e93f96cd2e736bd7affcd9cd58",
+      "shown_line_count": 39,
+      "status": "read",
+      "total_lines": 666
+    }
+  ],
+  "input_token_budget": null,
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "max_files": 6,
+  "max_user_prompt_characters": 9000,
+  "prompt_template_version": "course_vulngym_localization/2",
+  "public_input_sha256": "f58932410ec95fd1438c9d82fbe208072ac0c129a35d7a458604abceaa641265",
+  "ranked_files_not_considered": 163,
+  "schema": "vulngym_localization_context/1",
+  "schema_version": 1,
+  "source_excerpt_text_persisted": false,
+  "system_prompt_sha256": "11c6d9220739ec67cbb0e9f7e9338998a5c05deb5a2d2005c49e958edea5a169",
+  "user_prompt_characters": 8904,
+  "user_prompt_sha256": "18c484e51f829ffe3f27cf6c44adb0207797ccbecc483cc582d5441bcde6560e"
+}

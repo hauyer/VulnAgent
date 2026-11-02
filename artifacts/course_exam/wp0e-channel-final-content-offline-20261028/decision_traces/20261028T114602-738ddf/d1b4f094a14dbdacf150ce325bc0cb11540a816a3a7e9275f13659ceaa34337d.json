@@ -1,0 +1,304 @@
+[
+  {
+    "run_id": "20261028T114602-738ddf",
+    "entry_id": "entry-00437",
+    "report_id": "GHSA-265W-RF2W-CJH4",
+    "project": "paperclipai/paperclip",
+    "vuln_title": "OS Command Injection via adapterConfig.workspaceStrategy.provisionCommand in PATCH /agents/:id",
+    "category": "业务逻辑/BL-AGENT-CAPABILITY(AI/Agent能力边界绕过)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9",
+      "bytes": 4580226
+    },
+    "static_scan": {
+      "n_files": 100,
+      "top": [
+        {
+          "file": "server/src/routes/issues.ts",
+          "score": 196,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/routes/agents.ts",
+          "score": 195,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "server/src/routes/access.ts",
+          "score": 131,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "cli/src/commands/client/issue.ts",
+          "score": 60,
+          "n_sink": 10,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/routes/companies.ts",
+          "score": 60,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "cli/src/commands/client/approval.ts",
+          "score": 57,
+          "n_sink": 9,
+          "hint_tier": false
+        },
+        {
+          "file": "cli/src/commands/client/company.ts",
+          "score": 54,
+          "n_sink": 8,
+          "hint_tier": false
+        },
+        {
+          "file": "cli/src/commands/client/plugin.ts",
+          "score": 54,
+          "n_sink": 8,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "reasoning_effort": "high",
+      "max_output_tokens": 4096,
+      "call_id": "c01895d7c6614f19adffc26f91ba12d0",
+      "call_status": "reasoning_only_response",
+      "request_attempted": true,
+      "provider_response_received": true,
+      "provider_final_content_received": false,
+      "location_range_parsing": {
+        "status": "unavailable_reasoning_only",
+        "range_values_seen": 0,
+        "range_values_scorable": 0
+      },
+      "call_refs": [
+        {
+          "call_id": "c01895d7c6614f19adffc26f91ba12d0",
+          "record_sha256": "37125abf56d4af336b7fd25be564334608a83b03b28e57754b4974ae6d9c3cb4",
+          "path": "model_calls.jsonl",
+          "line": 1,
+          "artifact_path": "model_calls/c01895d7c6614f19adffc26f91ba12d0.json",
+          "artifact_sha256": "4b6c0f856d7ce5ff7464542a5519764148b434268057ed517a8190e54f0a691a"
+        }
+      ],
+      "context_manifest_id": "1b0ef68c4cb337868b138ba8fd425dfc3b2edf6e5db430ef8271467cbc50c185",
+      "context_manifest_ref": {
+        "context_manifest_id": "1b0ef68c4cb337868b138ba8fd425dfc3b2edf6e5db430ef8271467cbc50c185",
+        "path": "context_manifests/1b0ef68c4cb337868b138ba8fd425dfc3b2edf6e5db430ef8271467cbc50c185.json",
+        "sha256": "a77293d7e1f1680f2b54c58febc2c3efa575af56ddfb2e2e14e917bf87a228dd"
+      },
+      "context_manifest_error": null,
+      "call_persistence_error": null,
+      "input_sha256": "b1d5231f493d13a9f8c1e0cf71be2d31e21d541384eb69de816d2c339f0e7756",
+      "response_sha256": null,
+      "response_chars": 0,
+      "parse_status": "reasoning_only_response",
+      "parse_issues": [
+        "provider_final_content_missing"
+      ],
+      "fallback_action": "deterministic_synthesis_and_static_augmentation",
+      "downstream_consumer": "synthesize_findings",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "usage": {
+        "prompt_tokens": 2089,
+        "completion_tokens": 4096,
+        "total_tokens": 6185,
+        "cached_prompt_tokens": 0,
+        "cost": 0.0055419,
+        "currency": "USD",
+        "cost_is_estimate": true
+      },
+      "error": "provider_final_content_missing"
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 461,
+      "duplicate_candidates_removed": 1,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 361,
+      "origin_counts_before_cap": {
+        "crossfile": 360,
+        "funccluster": 34,
+        "samefile": 67
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 33,
+        "funccluster": 34,
+        "samefile": 33
+      },
+      "cap_saturated": true,
+      "n_before_endpoint_relation": 200,
+      "n_after_endpoint_relation": 0,
+      "endpoint_relation": {
+        "schema_version": 1,
+        "status": "available",
+        "parser": "python_and_typescript_ast",
+        "route_parser_languages": [
+          "python",
+          "typescript"
+        ],
+        "sink_parser_languages": [
+          "python",
+          "typescript"
+        ],
+        "typescript_adapter": {
+          "status": "available",
+          "parser": "typescript_compiler_ast",
+          "inventory_file_count": 1120,
+          "inventory_files_skipped_by_cap": 0,
+          "inventory_missing_hash_count": 0,
+          "files_seen": 1120,
+          "files_parsed": 1120,
+          "files_skipped_by_budget": 0,
+          "file_status_counts": {
+            "parsed": 1120
+          },
+          "parse_error_count": 0,
+          "identity_error_count": 0,
+          "unsupported_route_count": 10,
+          "route_count": 285,
+          "sink_call_count": 653,
+          "ast_node_count": 6125,
+          "node_version": "v24.15.0",
+          "typescript_version": "5.9.3",
+          "typescript_module_sha256": "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
+          "resolved_candidate_count": 0,
+          "exploration_candidate_count": 200,
+          "counts": {
+            "typescript_route_not_resolved": 159,
+            "typescript_sink_not_ast_confirmed": 41
+          },
+          "coverage_complete": true
+        },
+        "source_file_counts_by_extension": {
+          ".cjs": 1,
+          ".js": 1,
+          ".mjs": 14,
+          ".ts": 895,
+          ".tsx": 224
+        },
+        "unsupported_source_file_count": 15,
+        "source_snapshot_id": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9",
+        "source_commit": "50cd76d8a3f2fc06d1a5af63840abd3d7a1bcd02",
+        "project_identity": "https://github.com/paperclipai/paperclip",
+        "route_entry_count": 285,
+        "ast_sink_call_count": 653,
+        "parse_unavailable_files": [],
+        "source_parse_errors": 0,
+        "source_truncated_files": 0,
+        "input_candidate_count": 200,
+        "resolved_candidate_count": 0,
+        "exploration_candidate_count": 200,
+        "counts": {
+          "resolved": 0,
+          "unknown_route": 159,
+          "unsupported_route_language": 0,
+          "unknown_sink": 41,
+          "unsupported_sink_language": 0,
+          "unknown_call_path": 0,
+          "source_identity_mismatch": 0,
+          "parse_unavailable": 0,
+          "duplicate_resolved_pair": 0
+        }
+      },
+      "endpoint_relation_evidence_count": 0,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 0,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": true,
+      "n_before_final_output_cap": 0,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": false,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {},
+      "n_findings": 0
+    },
+    "endpoint_relation": {
+      "schema_version": 1,
+      "status": "available",
+      "parser": "python_and_typescript_ast",
+      "route_parser_languages": [
+        "python",
+        "typescript"
+      ],
+      "sink_parser_languages": [
+        "python",
+        "typescript"
+      ],
+      "typescript_adapter": {
+        "status": "available",
+        "parser": "typescript_compiler_ast",
+        "inventory_file_count": 1120,
+        "inventory_files_skipped_by_cap": 0,
+        "inventory_missing_hash_count": 0,
+        "files_seen": 1120,
+        "files_parsed": 1120,
+        "files_skipped_by_budget": 0,
+        "file_status_counts": {
+          "parsed": 1120
+        },
+        "parse_error_count": 0,
+        "identity_error_count": 0,
+        "unsupported_route_count": 10,
+        "route_count": 285,
+        "sink_call_count": 653,
+        "ast_node_count": 6125,
+        "node_version": "v24.15.0",
+        "typescript_version": "5.9.3",
+        "typescript_module_sha256": "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
+        "resolved_candidate_count": 0,
+        "exploration_candidate_count": 200,
+        "counts": {
+          "typescript_route_not_resolved": 159,
+          "typescript_sink_not_ast_confirmed": 41
+        },
+        "coverage_complete": true
+      },
+      "source_file_counts_by_extension": {
+        ".cjs": 1,
+        ".js": 1,
+        ".mjs": 14,
+        ".ts": 895,
+        ".tsx": 224
+      },
+      "unsupported_source_file_count": 15,
+      "source_snapshot_id": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9",
+      "source_commit": "50cd76d8a3f2fc06d1a5af63840abd3d7a1bcd02",
+      "project_identity": "https://github.com/paperclipai/paperclip",
+      "route_entry_count": 285,
+      "ast_sink_call_count": 653,
+      "parse_unavailable_files": [],
+      "source_parse_errors": 0,
+      "source_truncated_files": 0,
+      "input_candidate_count": 200,
+      "resolved_candidate_count": 0,
+      "exploration_candidate_count": 200,
+      "counts": {
+        "resolved": 0,
+        "unknown_route": 159,
+        "unsupported_route_language": 0,
+        "unknown_sink": 41,
+        "unsupported_sink_language": 0,
+        "unknown_call_path": 0,
+        "source_identity_mismatch": 0,
+        "parse_unavailable": 0,
+        "duplicate_resolved_pair": 0
+      },
+      "output_candidate_count": 0,
+      "evidence": [],
+      "exploration_count": 200,
+      "exploration_artifact": "endpoint_exploration.jsonl"
+    }
+  }
+]

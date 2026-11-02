@@ -1,0 +1,43 @@
+[
+  {
+    "bundle_id": "poc-15da050e-c524-46b6-8530-7c1cbdcbc977",
+    "task_id": "task-535221e6-bccc-4ed6-b41a-ee4bd8f672ca",
+    "vulnerability_id": "vulnerability-761ae6ba-fddf-44ee-9350-aef9fcbbc788",
+    "title": "Potential command injection",
+    "vulnerability_type": "command_injection",
+    "cwe_id": "CWE-78",
+    "target_type": "source",
+    "target_path": "D:\\课程设计小学期\\VulnAgent\\benchmarks\\source\\py-cmd-001-vulnerable\\app.py",
+    "target_sha256": "e70db183bb9a3e67f67ce4f990e6c3f712fd9bb5a3da2e5c8c8d84664194bb4e",
+    "verification_status": "confirmed",
+    "verification_confidence": 0.86,
+    "verification_rationale": "Layer root_cause_supported: multiple probative evidence kinds (code_snippet, source_location, taint_path) from 3 independent analysis sources at/above the reliability threshold agree on a usable candidate location. Security-impact layer additionally supported by taint/data-flow/call-path to the localized sink.",
+    "evidence_ids": [
+      "evidence-7f37f963-31f0-447a-987c-df93917635b4",
+      "evidence-965a77d1-888c-45ef-8d56-67b98c634890",
+      "evidence-a01e0203-346f-41f7-bde3-1eb3d896edb5",
+      "evidence-b510c00e-fb86-4207-b93e-81c15b6641f5"
+    ],
+    "code_kind": "evidence_replay",
+    "language": "python",
+    "filename": "poc_replay.py",
+    "code": "#!/usr/bin/env python3\n\"\"\"Read-only controlled PoC: replay verified evidence without executing the target.\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\nimport hashlib\nimport json\nfrom pathlib import Path\n\nMANIFEST = json.loads('{\"cwe_id\": \"CWE-78\", \"evidence_ids\": [\"evidence-7f37f963-31f0-447a-987c-df93917635b4\", \"evidence-965a77d1-888c-45ef-8d56-67b98c634890\", \"evidence-a01e0203-346f-41f7-bde3-1eb3d896edb5\", \"evidence-b510c00e-fb86-4207-b93e-81c15b6641f5\"], \"line_end\": 8, \"line_start\": 8, \"mode\": \"controlled_evidence_replay\", \"source_window_sha256\": \"f371ee6bef1ebb936f5381fd58119eed9d43756dcbf16ed16cabf48061e1d3f8\", \"target\": \"D:\\\\\\\\课程设计小学期\\\\\\\\VulnAgent\\\\\\\\benchmarks\\\\\\\\source\\\\\\\\py-cmd-001-vulnerable\\\\\\\\app.py\", \"target_sha256\": \"e70db183bb9a3e67f67ce4f990e6c3f712fd9bb5a3da2e5c8c8d84664194bb4e\", \"target_type\": \"source\", \"verification_confidence\": 0.86, \"verification_status\": \"confirmed\", \"vulnerability_id\": \"vulnerability-761ae6ba-fddf-44ee-9350-aef9fcbbc788\", \"vulnerability_type\": \"command_injection\"}')\nMAX_BYTES = 67108864\n\n\ndef sha256_file(path: Path) -> str:\n    digest = hashlib.sha256()\n    with path.open(\"rb\") as handle:\n        while chunk := handle.read(1024 * 1024):\n            digest.update(chunk)\n    return digest.hexdigest()\n\n\ndef main() -> int:\n    parser = argparse.ArgumentParser(description=\"VulnAgent controlled evidence replay\")\n    parser.add_argument(\"--target\", default=MANIFEST[\"target\"])\n    args = parser.parse_args()\n    target = Path(args.target).expanduser().resolve()\n    if not target.is_file():\n        print(json.dumps({\"ok\": False, \"error\": \"local target file not found\"}, ensure_ascii=False))\n        return 2\n    if target.stat().st_size > MAX_BYTES:\n        print(json.dumps({\"ok\": False, \"error\": \"target exceeds controlled size limit\"}, ensure_ascii=False))\n        return 2\n\n    observed_sha256 = sha256_file(target)\n    checks = {\"target_sha256\": observed_sha256 == MANIFEST[\"target_sha256\"]}\n    data = target.read_bytes()\n    if MANIFEST[\"target_type\"] in (\"source\", \"project\"):\n        lines = data.splitlines(keepends=True)\n        start = MANIFEST[\"line_start\"]\n        end = MANIFEST[\"line_end\"]\n        window = b\"\".join(lines[start - 1:end])\n        checks[\"source_window_sha256\"] = hashlib.sha256(window).hexdigest() == MANIFEST[\"source_window_sha256\"]\n    else:\n        expected = MANIFEST[\"expected_file_format\"]\n        observed = \"PE\" if data.startswith(b\"MZ\") else \"ELF\" if data.startswith(b\"\\x7fELF\") else \"UNKNOWN\"\n        checks[\"binary_format\"] = observed == expected and expected in (\"PE\", \"ELF\")\n\n    result = {\n        \"ok\": all(checks.values()),\n        \"mode\": MANIFEST[\"mode\"],\n        \"vulnerability_id\": MANIFEST[\"vulnerability_id\"],\n        \"verification_status\": MANIFEST[\"verification_status\"],\n        \"evidence_ids\": MANIFEST[\"evidence_ids\"],\n        \"checks\": checks,\n        \"safety\": {\"target_executed\": False, \"network_used\": False, \"commands_run\": False},\n    }\n    print(json.dumps(result, ensure_ascii=False, indent=2))\n    return 0 if result[\"ok\"] else 1\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n",
+    "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\controlled-poc\\poc-15da050e-c524-46b6-8530-7c1cbdcbc977\\poc_replay.py",
+    "artifact_uri": "/api/tasks/task-535221e6-bccc-4ed6-b41a-ee4bd8f672ca/poc/poc-15da050e-c524-46b6-8530-7c1cbdcbc977/code",
+    "created_at": "2026-09-26T10:04:12.855343+00:00",
+    "safety_profile": {
+      "local_only": true,
+      "target_execution": false,
+      "network_access": false,
+      "command_execution": false,
+      "privilege_escalation": false,
+      "persistence": false,
+      "evasion": false
+    },
+    "checks": [
+      "same local artifact SHA-256",
+      "confirmed verification snapshot",
+      "verified source evidence window SHA-256"
+    ]
+  }
+]

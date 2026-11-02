@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00462",
+    "report_id": "GHSA-Q56X-G2FJ-4RJ6",
+    "project": "onnx",
+    "vuln_title": "ONNX save_external_data TOCTOU/SymlinkFollowing/PathTraversal 任意文件覆盖 - external_data_helper.py",
+    "category": "文件操作安全/TOCTOU / 符号链接跟随 / 路径穿越",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "5a51c9cf0d0cd448",
+      "bytes": 13174341
+    },
+    "static_scan": {
+      "n_files": 300,
+      "top": [
+        {
+          "file": "onnx/external_data_helper.py",
+          "score": 317,
+          "n_sink": 34,
+          "hint_tier": true
+        },
+        {
+          "file": "onnx/model_container.py",
+          "score": 103,
+          "n_sink": 25,
+          "hint_tier": false
+        },
+        {
+          "file": "onnx/__init__.py",
+          "score": 89,
+          "n_sink": 23,
+          "hint_tier": false
+        },
+        {
+          "file": "onnx/helper.py",
+          "score": 68,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "setup.py",
+          "score": 61,
+          "n_sink": 15,
+          "hint_tier": false
+        },
+        {
+          "file": "onnx/utils.py",
+          "score": 52,
+          "n_sink": 9,
+          "hint_tier": false
+        },
+        {
+          "file": "onnx/numpy_helper.py",
+          "score": 45,
+          "n_sink": 3,
+          "hint_tier": true
+        },
+        {
+          "file": "onnx/reference/reference_evaluator.py",
+          "score": 45,
+          "n_sink": 5,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 3201
+    }
+  }
+]

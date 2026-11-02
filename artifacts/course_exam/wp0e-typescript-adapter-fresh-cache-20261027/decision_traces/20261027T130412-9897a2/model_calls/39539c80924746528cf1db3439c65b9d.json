@@ -1,0 +1,53 @@
+{
+  "attempt": 1,
+  "call_id": "39539c80924746528cf1db3439c65b9d",
+  "context_manifest_id": "9b50d345e36d6943131d0bb605238832be35501b2cee053aad99744cc690c875",
+  "downstream_consumer": "synthesize_findings",
+  "duration_ms": 27484,
+  "ended_at": "2026-10-27T05:05:02.762714+00:00",
+  "entry_id": "entry-00442",
+  "error_category": null,
+  "fallback_action": "deterministic_synthesis_and_static_augmentation",
+  "input_chars": 6626,
+  "input_sha256": "5244e5be4eb78081d577a4dbe426f3a3c30168d2a3470d2c9bf32661e62b43d5",
+  "max_output_tokens": 4096,
+  "model": "deepseek-flash",
+  "output_chars": 17943,
+  "output_sha256": "4107d81602dda352f77d2cda56371b00be588b68f06ef79b1f64b13e874c6c32",
+  "provider": "deepseek",
+  "provider_attempts": [
+    {
+      "attempt": 1,
+      "duration_ms": 26137,
+      "ended_at": "2026-10-27T05:05:02.760586+00:00",
+      "error_category": null,
+      "request_id": null,
+      "retry_delay_ms": null,
+      "started_at": "2026-10-27T05:04:36.623020+00:00",
+      "status": "response_received",
+      "status_code": 200
+    }
+  ],
+  "purpose": "vulngym_localization",
+  "reasoning_effort": "high",
+  "record_sha256": "2524ef29905239ce981f592366117403d2f00f8529b7030ceb77a64e6ea7976b",
+  "request_id": null,
+  "response_format": null,
+  "run_id": "20261027T130412-9897a2",
+  "schema_version": 1,
+  "started_at": "2026-10-27T05:04:35.278474+00:00",
+  "status": "invalid_json",
+  "task_id": "vulngym:entry-00442",
+  "temperature": 0.0,
+  "usage": {
+    "cached_prompt_tokens": 0,
+    "completion_tokens": 4096,
+    "cost": 0.0027543,
+    "cost_is_estimate": true,
+    "currency": "USD",
+    "prompt_tokens": 1978,
+    "total_tokens": 6074
+  },
+  "usage_status": "available",
+  "validation_status": "invalid_json"
+}

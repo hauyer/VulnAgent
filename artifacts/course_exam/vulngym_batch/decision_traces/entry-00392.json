@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00392",
+    "report_id": "GHSA-VV7Q-7JX5-F767",
+    "project": "fastmcp",
+    "vuln_title": "fastmcp OpenAPIProvider 路径参数未编码导致 SSRF + 路径穿越 (CVE-2026-32871) - components.py",
+    "category": "SSRF/路径穿越辅助 SSRF",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "4c0fd7a03659e404",
+      "bytes": 17441832
+    },
+    "static_scan": {
+      "n_files": 201,
+      "top": [
+        {
+          "file": "src/fastmcp/server/auth/oauth_proxy/proxy.py",
+          "score": 304,
+          "n_sink": 77,
+          "hint_tier": false
+        },
+        {
+          "file": "src/fastmcp/server/providers/openapi/components.py",
+          "score": 278,
+          "n_sink": 24,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/utilities/components.py",
+          "score": 181,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/server/auth/oauth_proxy/models.py",
+          "score": 155,
+          "n_sink": 49,
+          "hint_tier": false
+        },
+        {
+          "file": "src/fastmcp/server/auth/auth.py",
+          "score": 136,
+          "n_sink": 34,
+          "hint_tier": false
+        },
+        {
+          "file": "src/fastmcp/utilities/openapi/director.py",
+          "score": 125,
+          "n_sink": 21,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/server/providers/fastmcp_provider.py",
+          "score": 121,
+          "n_sink": 3,
+          "hint_tier": true
+        },
+        {
+          "file": "src/fastmcp/server/server.py",
+          "score": 117,
+          "n_sink": 11,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 3201
+    }
+  }
+]

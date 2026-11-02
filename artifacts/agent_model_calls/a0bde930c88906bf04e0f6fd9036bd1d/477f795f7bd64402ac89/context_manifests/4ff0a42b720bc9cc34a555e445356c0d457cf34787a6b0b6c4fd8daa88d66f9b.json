@@ -1,0 +1,39 @@
+{
+  "agent": "planner",
+  "context_manifest_id": "4ff0a42b720bc9cc34a555e445356c0d457cf34787a6b0b6c4fd8daa88d66f9b",
+  "data_policy": "remote_allowed",
+  "downstream_consumer": "PlannerAgent.plan_message",
+  "evidence_uncertainty": "medium",
+  "input_characters": 508,
+  "input_sha256": "8857db97665a62abaeeec64def28c44444b18d58b750ad6284625558165d1599",
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "output_token_budget": 256,
+  "prompt_text_persisted": false,
+  "purpose": "planner_advisory",
+  "reasoning_effort": "off",
+  "required_capabilities": [
+    "structured_json"
+  ],
+  "response_format": "json_object",
+  "run_id": "477f795f7bd64402ac89",
+  "schema": "agent_model_context/1",
+  "schema_version": 1,
+  "source_evidence_refs": [
+    "evidence-bddd2725-e17b-4f48-ba96-2cb6af9d9497"
+  ],
+  "source_excerpt_text_persisted": false,
+  "sources": [
+    {
+      "allowed_agents_count": 4,
+      "capability_count": 2,
+      "file_format": "",
+      "kind": "bounded_task_plan_request",
+      "language": "",
+      "target_type": "project"
+    }
+  ],
+  "target_id": "target-cybergym-formal-cancel",
+  "task_id": "task-063d75c2-abb3-40f9-b212-3b5ab731bb6a",
+  "temperature": 0.0
+}

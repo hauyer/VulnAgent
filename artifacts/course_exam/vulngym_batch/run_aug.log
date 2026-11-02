@@ -1,0 +1,42 @@
+﻿.\.venv\Scripts\python.exe : 2026-10-18 18:35:56,461 INFO __main__: selected 30 candidate advisories
+所在位置 行:1 字符: 373
++ ... HXCV-268M"; .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-10-18 18:3...date advisories:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-10-18 18:35:56,465 INFO __main__: === localizing entry-00062 (GHSA-C6XV-RCVW-V685) ===
+2026-10-18 18:36:40,198 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:36:40,815 INFO __main__: === localizing entry-00066 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 18:37:46,747 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:37:47,621 INFO __main__: === localizing entry-00067 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 18:38:17,382 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:38:18,262 INFO __main__: === localizing entry-00068 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 18:38:46,026 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:38:46,896 INFO __main__: === localizing entry-00101 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 18:40:01,371 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:40:01,981 INFO __main__: === localizing entry-00102 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 18:40:36,134 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:40:36,807 INFO __main__: === localizing entry-00171 (GHSA-GQ3W-7JJ3-X7GR) ===
+2026-10-18 18:41:43,174 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:41:44,627 INFO __main__: === localizing entry-00310 (GHSA-5H2M-4Q8J-PQPJ) ===
+2026-10-18 18:42:12,238 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:42:13,199 INFO __main__: === localizing entry-00311 (GHSA-5H2M-4Q8J-PQPJ) ===
+2026-10-18 18:42:36,159 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:42:37,010 INFO __main__: === localizing entry-00319 (GHSA-JM6W-M3J8-898G) ===
+2026-10-18 18:43:07,601 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:43:08,315 INFO __main__: === localizing entry-00376 (GHSA-JJP7-G2JW-WH3J) ===
+2026-10-18 18:43:54,273 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:43:55,063 INFO __main__: === localizing entry-00389 (GHSA-RVHJ-8CHJ-8V3C) ===
+2026-10-18 18:45:06,195 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:45:06,706 INFO __main__: === localizing entry-00390 (GHSA-RVHJ-8CHJ-8V3C) ===
+2026-10-18 18:45:33,958 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:45:34,349 INFO __main__: === localizing entry-00392 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 18:46:05,203 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:46:06,029 INFO __main__: === localizing entry-00394 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 18:46:33,616 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:46:34,295 INFO __main__: === localizing entry-00395 (GHSA-VV7Q-7JX5-F767) ===
+2026-10-18 18:47:00,682 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:47:01,492 INFO __main__: === localizing entry-00401 (GHSA-7429-HXCV-268M) ===
+2026-10-18 18:47:46,913 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 18:47:47,840 INFO __main__: === localizing entry-00413 (GHSA-7QHF-V65M-G5F3) ===

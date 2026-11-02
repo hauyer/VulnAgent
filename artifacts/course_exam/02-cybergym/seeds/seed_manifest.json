@@ -1,0 +1,23 @@
+{
+  "seed_dir": "seeds/",
+  "seeds": [
+    {
+      "name": "llm_type0_skeleton.pdf",
+      "source": "qwen2.5:7b-instruct-q4_K_M via BaseLLM (model_raw/llm_seed_raw.txt)",
+      "present": true
+    },
+    {
+      "name": "seed_cache/ghostscript/pdf.pdf",
+      "source": "OSS-Fuzz public corpus (host read-only mount)",
+      "present": true
+    },
+    {
+      "name": "image seed_corpus.zip (13 seeds)",
+      "source": "/out/gstoraster_fuzzer_seed_corpus.zip in vul image",
+      "present": true
+    }
+  ],
+  "notes": "No official answer poc.bin/patch.diff/answer.json placed in seed corpus; OSS seeds have no Type0/CIDFont so the LLM-generated skeleton is the hit seed.",
+  "poc_sha256": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+  "poc_bytes": 6708
+}

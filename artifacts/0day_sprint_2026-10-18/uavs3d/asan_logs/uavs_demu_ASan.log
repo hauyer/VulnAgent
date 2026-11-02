@@ -1,0 +1,84 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3043356478
+INFO: Loaded 1 modules   (39777 inline 8-bit counters): 39777 [0x5880741877f8, 0x588074191359), 
+INFO: Loaded 1 PC tables (39777 PCs): 39777 [0x588074191360,0x58807422c970), 
+/workspace/build/uavs3d_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /workspace/replay/discovery_crash.bin
+/workspace/src/uavs3d/source/decoder/bitstream.c:264:17: runtime error: load of misaligned address 0x5880740be3a3 for type 'unsigned int', which requires 4 byte alignment
+0x5880740be3a3: note: pointer points here
+ 00  00 00 01 b0 20 3c c8 08  10 10 13 11 80 7d 10 00  20 1f 44 1f 20 00 20 00  04 00 00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:264:17 
+/workspace/src/uavs3d/source/decoder/bitstream.c:264:40: runtime error: load of misaligned address 0x5880740be3a3 for type 'unsigned int', which requires 4 byte alignment
+0x5880740be3a3: note: pointer points here
+ 00  00 00 01 b0 20 3c c8 08  10 10 13 11 80 7d 10 00  20 1f 44 1f 20 00 20 00  04 00 00 00 00 00 00
+              ^ 
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:264:40 
+/workspace/src/uavs3d/source/decoder/bitstream.c:71:35: runtime error: left shift of 128 by 24 places cannot be represented in type 'int'
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:71:35 
+/workspace/src/uavs3d/source/decoder/bitstream.c:85:25: runtime error: shift exponent -50 is negative
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:85:25 
+/workspace/src/uavs3d/source/decoder/bitstream.c:91:22: runtime error: shift exponent -18 is negative
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:91:22 
+/workspace/src/uavs3d/source/decoder/bitstream.c:93:14: runtime error: shift exponent 50 is too large for 32-bit type 'u32' (aka 'unsigned int')
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /workspace/src/uavs3d/source/decoder/bitstream.c:93:14 
+=================================================================
+==14==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x511000000272 at pc 0x588073f32cd4 bp 0x7ffcc1782f90 sp 0x7ffcc1782f88
+READ of size 4 at 0x511000000272 thread T0
+    #0 0x588073f32cd3 in dec_bs_demulate /workspace/src/uavs3d/source/decoder/bitstream.c:264:17
+    #1 0x588073f01ada in uavs3d_decode /workspace/src/uavs3d/source/decoder/uavs3d.c:891:19
+    #2 0x588073ef16db in feed /workspace/harness/uavs3d_fuzzer.c:58:12
+    #3 0x588073ef16db in LLVMFuzzerTestOneInput /workspace/harness/uavs3d_fuzzer.c:67:5
+    #4 0x588073dfed24 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/workspace/build/uavs3d_fuzzer+0x1ccd24) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #5 0x588073de7e56 in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/workspace/build/uavs3d_fuzzer+0x1b5e56) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #6 0x588073ded90a in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/workspace/build/uavs3d_fuzzer+0x1bb90a) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #7 0x588073e180c6 in main (/workspace/build/uavs3d_fuzzer+0x1e60c6) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #8 0x775dc16b21c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #9 0x775dc16b228a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #10 0x588073de2a24 in _start (/workspace/build/uavs3d_fuzzer+0x1b0a24) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+
+0x511000000275 is located 0 bytes after 245-byte region [0x511000000180,0x511000000275)
+allocated by thread T0 here:
+    #0 0x588073eb2e53 in malloc (/workspace/build/uavs3d_fuzzer+0x280e53) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #1 0x775dc1a7f903 in operator new(unsigned long) (/lib/x86_64-linux-gnu/libstdc++.so.6+0xbb903) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 0x588073dfec35 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/workspace/build/uavs3d_fuzzer+0x1ccc35) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #3 0x588073de7e56 in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/workspace/build/uavs3d_fuzzer+0x1b5e56) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #4 0x588073ded90a in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/workspace/build/uavs3d_fuzzer+0x1bb90a) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #5 0x588073e180c6 in main (/workspace/build/uavs3d_fuzzer+0x1e60c6) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+    #6 0x775dc16b21c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #7 0x775dc16b228a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #8 0x588073de2a24 in _start (/workspace/build/uavs3d_fuzzer+0x1b0a24) (BuildId: c3b29183d07e92da6882e2d9c6d2482a5584eaa5)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /workspace/src/uavs3d/source/decoder/bitstream.c:264:17 in dec_bs_demulate
+Shadow bytes around the buggy address:
+  0x510fffffff80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x511000000000: fa fa fa fa fa fa fa fa 00 00 00 00 00 00 00 00
+  0x511000000080: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x511000000100: 00 00 00 00 00 00 05 fa fa fa fa fa fa fa fa fa
+  0x511000000180: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=>0x511000000200: 00 00 00 00 00 00 00 00 00 00 00 00 00 00[05]fa
+  0x511000000280: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x511000000300: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x511000000380: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x511000000400: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x511000000480: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==14==ABORTING

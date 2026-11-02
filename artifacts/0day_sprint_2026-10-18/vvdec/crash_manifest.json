@@ -1,0 +1,56 @@
+{
+  "manifest_version": "1.0",
+  "sprint_date": "2026-10-18",
+  "target": "VVdeC v3.1.0 (Fraunhofer H.266/VVC software decoder)",
+  "upstream_repo": "https://github.com/fraunhoferhhi/vvdec",
+  "source_identity": {
+    "kind": "release tarball",
+    "url": "https://github.com/fraunhoferhhi/vvdec/archive/refs/tags/v3.1.0.tar.gz",
+    "source_sha256": "e3e5093acfdcbfd2159f3d0166d451d7ccabd293ed30f3762b481c9c6c0a7512",
+    "release": "v3.1.0"
+  },
+  "build_identity": {
+    "compiler": "clang 18.1.3",
+    "sanitizers": "address,undefined",
+    "flags": "-g -O1 -fsanitize=address,undefined -fsanitize=fuzzer-no-link -fprofile-instr-generate -fcoverage-mapping",
+    "binary_relative_path": "workspace/build/vvdec_fuzzer",
+    "binary_sha256": "624d335baa659ea36b30407ca6e7f631bb1e45b07723753b723306b6f25502cc",
+    "build_id": "d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d"
+  },
+  "environment": {
+    "image": "research-base:m1 (Ubuntu 24.04)",
+    "network": "none during build/replay",
+    "replayed_at": "2026-10-18"
+  },
+  "crashes": [
+    {
+      "id": "vvdec_rbsp",
+      "input_file": "crash_inputs/vvdec_rbsp49B_58366f90.bin",
+      "input_size_bytes": 49,
+      "input_sha256": "58366f90027b3aba92afd5c6438afed88d48c45e144b780cb53e881eccebce8b",
+      "asan_log": "asan_logs/vvdec_rbsp_ASan.log",
+      "bug_class": "heap-buffer-overflow READ",
+      "read_size": 1,
+      "location": "source/Lib/vvdec/vvdecimpl.cpp:1428:12 in vvdec::VVDecImpl::xConvertPayloadToRBSP",
+      "call_chain": ["xConvertPayloadToRBSP vvdecimpl.cpp:1428", "decode vvdecimpl.cpp:374", "vvdec_decode vvdec.cpp:294"],
+      "overflow_relation": "1 byte before a 1-byte heap region (backward underflow: cabac_zero_word strip while(it_write[-1]==0x00) walks back past begin() with no lower bound)",
+      "root_cause_hypothesis": "When VCL NAL payload ends in 00 00 03, copy loop breaks early with it_write not at true end; trailing cabac_zero_word strip loops backward without comparing it_write > begin().",
+      "severity_basis": "over-read READ only. LOW."
+    },
+    {
+      "id": "vvdec_decode",
+      "input_file": "crash_inputs/vvdec_decode18B_359c3bc1.bin",
+      "input_size_bytes": 18,
+      "input_sha256": "359c3bc115d498a9cc5775fad6096018423f876506c1ce79251d2c60310d6082",
+      "asan_log": "asan_logs/vvdec_decode_ASan.log",
+      "bug_class": "heap-buffer-overflow READ",
+      "read_size": 1,
+      "location": "source/Lib/vvdec/vvdecimpl.cpp:372:58 in vvdec::VVDecImpl::decode",
+      "call_chain": ["decode vvdecimpl.cpp:372", "vvdec_decode vvdec.cpp:294"],
+      "overflow_relation": "0 bytes after 18-byte heap region (guards on numNaluBytes>0 but reads naluData[1] unconditionally)",
+      "root_cause_hypothesis": "decode() checks if(numNaluBytes) then reads naluData[1]; a NAL with exactly 1 payload byte reads one byte past the boundary.",
+      "severity_basis": "over-read READ only. LOW."
+    }
+  ],
+  "note": "Local bounds-guarded build (vvdec_fuzzer_fixed) existed from 2026-10-15 and was hand-written, NOT an upstream commit. Novelty judged against upstream HEAD in novelty_audit.md."
+}

@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00072",
+    "report_id": "GHSA-C5CP-VX83-JHQX",
+    "project": "langflow",
+    "vuln_title": "Langflow monitor API 三端点缺少身份认证 (CVE-2026-21445) - monitor.py",
+    "category": "业务逻辑/BL-AUTHZ-MISSING(授权缺失)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "a74b9230821f853b",
+      "bytes": 333272807
+    },
+    "static_scan": {
+      "n_files": 513,
+      "top": [
+        {
+          "file": "src/backend/base/langflow/api/v1/monitor.py",
+          "score": 309,
+          "n_sink": 10,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/login.py",
+          "score": 238,
+          "n_sink": 44,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/flows.py",
+          "score": 170,
+          "n_sink": 17,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/endpoints.py",
+          "score": 169,
+          "n_sink": 15,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/store.py",
+          "score": 163,
+          "n_sink": 15,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/api_key.py",
+          "score": 159,
+          "n_sink": 17,
+          "hint_tier": true
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/files.py",
+          "score": 140,
+          "n_sink": 9,
+          "hint_tier": false
+        },
+        {
+          "file": "src/backend/base/langflow/api/v1/folders.py",
+          "score": 139,
+          "n_sink": 9,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 3201
+    }
+  }
+]

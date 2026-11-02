@@ -1,0 +1,8 @@
+{
+  "stage": "verify",
+  "status": "success",
+  "count": 16,
+  "confirmed_by_observation": 1,
+  "behavior_absent": 0,
+  "env_unavailable": 0
+}

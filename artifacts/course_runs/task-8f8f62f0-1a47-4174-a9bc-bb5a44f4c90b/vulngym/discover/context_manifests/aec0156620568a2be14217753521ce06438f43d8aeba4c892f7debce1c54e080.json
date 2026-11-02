@@ -1,0 +1,99 @@
+{
+  "context_identity": {
+    "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+    "entry_id": "exam-nltk-40d0bc1d",
+    "repo_url": "https://github.com/nltk/nltk",
+    "run_id": "20261102T123123-b342e3",
+    "source_snapshot_method": "course_exam_workspace"
+  },
+  "context_manifest_id": "aec0156620568a2be14217753521ce06438f43d8aeba4c892f7debce1c54e080",
+  "files_considered": 3,
+  "files_omitted": [
+    {
+      "file": "nltk/app/chartparser_app.py",
+      "reason": "prompt_character_budget"
+    }
+  ],
+  "files_selected": [
+    {
+      "file": "nltk/app/wordnet_app.py",
+      "included_line_ranges": [
+        {
+          "end_line": 49,
+          "start_line": 33
+        },
+        {
+          "end_line": 76,
+          "start_line": 60
+        },
+        {
+          "end_line": 118,
+          "start_line": 85
+        },
+        {
+          "end_line": 235,
+          "start_line": 205
+        },
+        {
+          "end_line": 273,
+          "start_line": 257
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 4859,
+      "rank": 1,
+      "selection": {
+        "entry_surface": true,
+        "hint_tier": true,
+        "score": 100,
+        "sink_line_count": 11,
+        "source_line_count": 49
+      },
+      "sha256": "f4fa4adcef89df0d861793a38e16d39c963825f17cbf1205d4682f9e5b9a4f23",
+      "shown_line_count": 116,
+      "status": "read",
+      "total_lines": 1002
+    },
+    {
+      "file": "nltk/app/concordance_app.py",
+      "included_line_ranges": [
+        {
+          "end_line": 167,
+          "start_line": 123
+        },
+        {
+          "end_line": 271,
+          "start_line": 246
+        }
+      ],
+      "line_window_truncated": true,
+      "prompt_characters": 3076,
+      "rank": 3,
+      "selection": {
+        "entry_surface": false,
+        "hint_tier": true,
+        "score": 65,
+        "sink_line_count": 0,
+        "source_line_count": 53
+      },
+      "sha256": "e27866b8bac61f932ef5398ad4975529c6e2b86faba9335d81df778f430097a1",
+      "shown_line_count": 71,
+      "status": "read",
+      "total_lines": 709
+    }
+  ],
+  "input_token_budget": null,
+  "input_token_estimate": null,
+  "input_token_estimation_status": "unknown",
+  "max_files": 3,
+  "max_user_prompt_characters": 9000,
+  "prompt_template_version": "course_vulngym_localization/2",
+  "public_input_sha256": "4bacccf512609a2b329f06acffcd7c0842d37c1e530da5aca326410375a8ef3a",
+  "ranked_files_not_considered": 274,
+  "schema": "vulngym_localization_context/1",
+  "schema_version": 1,
+  "source_excerpt_text_persisted": false,
+  "system_prompt_sha256": "11c6d9220739ec67cbb0e9f7e9338998a5c05deb5a2d2005c49e958edea5a169",
+  "user_prompt_characters": 8016,
+  "user_prompt_sha256": "6fad20d49e61301bca1e24790e42eedb068458e1324114465611e729b16dce7b"
+}

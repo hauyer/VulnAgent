@@ -1,0 +1,114 @@
+[
+  {
+    "run_id": "20261026T160909-b137f0",
+    "entry_id": "entry-00446",
+    "report_id": "GHSA-VR7G-88FQ-VHQ3",
+    "project": "paperclipai/paperclip",
+    "vuln_title": "Paperclip AI cleanupCommand OS Command Injection RCE (GHSA-vr7g-88fq-vhq3)",
+    "category": "命令注入/OS命令注入",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9",
+      "bytes": 4580226
+    },
+    "static_scan": {
+      "n_files": 100,
+      "top": [
+        {
+          "file": "server/src/routes/issues.ts",
+          "score": 196,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/routes/agents.ts",
+          "score": 150,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/routes/access.ts",
+          "score": 131,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "cli/src/commands/client/issue.ts",
+          "score": 60,
+          "n_sink": 10,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/routes/companies.ts",
+          "score": 60,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "cli/src/commands/client/approval.ts",
+          "score": 57,
+          "n_sink": 9,
+          "hint_tier": false
+        },
+        {
+          "file": "cli/src/commands/client/company.ts",
+          "score": 54,
+          "n_sink": 8,
+          "hint_tier": false
+        },
+        {
+          "file": "cli/src/commands/client/plugin.ts",
+          "score": 54,
+          "n_sink": 8,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "reasoning_effort": "max",
+      "max_output_tokens": 16384,
+      "response_sha256": null,
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "usage": null,
+      "error": "LLMProviderError: deepseek request failed: RemoteProtocolError"
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 464,
+      "duplicate_candidates_removed": 1,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 364,
+      "origin_counts_before_cap": {
+        "crossfile": 360,
+        "funccluster": 31,
+        "samefile": 73
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 35,
+        "funccluster": 31,
+        "samefile": 34
+      },
+      "cap_saturated": true,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 100,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": true,
+      "n_before_final_output_cap": 200,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": true,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {
+        "crossfile": 35,
+        "funccluster": 31,
+        "samefile": 34,
+        "static_cross": 100
+      },
+      "n_findings": 200
+    }
+  }
+]

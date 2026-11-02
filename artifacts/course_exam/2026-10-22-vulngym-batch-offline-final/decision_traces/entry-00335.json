@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00335",
+    "report_id": "GHSA-V7V2-M736-CF3C",
+    "project": "NVIDIA NeMo Framework",
+    "vuln_title": "NVIDIA NeMo Framework torch.load 反序列化远程代码执行漏洞 - hf.py",
+    "category": "注入与反序列化/不安全反序列化",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "5cd3de0f695a3128c8df947f43760a1ce7a09fe1f28b59a62d3173d57af6f902",
+      "bytes": 50718955
+    },
+    "static_scan": {
+      "n_files": 1314,
+      "top": [
+        {
+          "file": "nemo/collections/tts/modules/audio_codec_modules.py",
+          "score": 207,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "nemo/lightning/megatron_parallel.py",
+          "score": 199,
+          "n_sink": 34,
+          "hint_tier": false
+        },
+        {
+          "file": "nemo/lightning/io/hf.py",
+          "score": 186,
+          "n_sink": 2,
+          "hint_tier": true
+        },
+        {
+          "file": "nemo/collections/asr/parts/utils/streaming_utils.py",
+          "score": 124,
+          "n_sink": 3,
+          "hint_tier": false
+        },
+        {
+          "file": "nemo/collections/tts/models/magpietts.py",
+          "score": 110,
+          "n_sink": 5,
+          "hint_tier": false
+        },
+        {
+          "file": "nemo/utils/app_state.py",
+          "score": 102,
+          "n_sink": 0,
+          "hint_tier": false
+        },
+        {
+          "file": "nemo/collections/asr/parts/submodules/rnnt_greedy_decoding.py",
+          "score": 98,
+          "n_sink": 8,
+          "hint_tier": false
+        },
+        {
+          "file": "nemo/collections/asr/modules/rnnt.py",
+          "score": 93,
+          "n_sink": 0,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]

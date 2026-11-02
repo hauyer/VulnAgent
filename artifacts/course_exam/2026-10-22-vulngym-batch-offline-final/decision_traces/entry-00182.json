@@ -1,0 +1,10 @@
+[
+  {
+    "entry_id": "entry-00182",
+    "report_id": "GHSA-VPCF-GVG4-6QWR",
+    "project": "n8n",
+    "vuln_title": "n8n Expression Sandbox Escape leads to RCE (CVE-2026-27577) - constants.py",
+    "category": "代码注入/表达式沙箱逃逸",
+    "snapshot_error": "FileNotFoundError: offline source cache miss for n8n-io/n8n@8e81f3e31398b04fd6f8cc27cf844980cd382117"
+  }
+]

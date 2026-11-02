@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00098",
+    "report_id": "GHSA-R277-3XC5-C79V",
+    "project": "AutoGPT",
+    "vuln_title": "AutoGPT BlockInstallationBlock 禁用绕过导致远程代码执行 - routes.py",
+    "category": "业务逻辑/BL-AGENT-CAPABILITY(AI/Agent能力边界绕过)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "683b3bd94de84450",
+      "bytes": 158690504
+    },
+    "static_scan": {
+      "n_files": 1233,
+      "top": [
+        {
+          "file": "autogpt_platform/frontend/public/gtag.js",
+          "score": 372,
+          "n_sink": 3,
+          "hint_tier": false
+        },
+        {
+          "file": "autogpt_platform/backend/backend/api/features/store/routes.py",
+          "score": 284,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/api/features/chat/routes.py",
+          "score": 262,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/api/features/executions/review/routes.py",
+          "score": 261,
+          "n_sink": 1,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/api/features/builder/routes.py",
+          "score": 260,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/api/external/v1/routes.py",
+          "score": 254,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/api/features/otto/routes.py",
+          "score": 247,
+          "n_sink": 0,
+          "hint_tier": true
+        },
+        {
+          "file": "autogpt_platform/backend/backend/blocks/google/sheets.py",
+          "score": 144,
+          "n_sink": 5,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": "OllamaLocalError: Unable to communicate with local Ollama"
+    },
+    "synthesize": {
+      "n_findings": 2052
+    }
+  }
+]

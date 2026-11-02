@@ -1,0 +1,1910 @@
+total advisories: 184
+first element: {"report_id": "GHSA-25GX-X37C-7PPH", "num_usable_entries": 2, "matched_entries": [], "all_usable_entries": ["entry-00222", "entry-00223"], "covered": false}
+scan hits: 184
+[
+ {
+  "report_id": "GHSA-25GX-X37C-7PPH",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00222",
+   "entry-00223"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-265W-RF2W-CJH4",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00437"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-2CH6-X3G4-7759",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00251",
+   "entry-00252"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-2CQ5-MF3V-MX44",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00505"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-2F4C-VRJQ-RCGV",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00275"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-2P9H-RQJW-GM92",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00189",
+   "entry-00190",
+   "entry-00191"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-2X8M-83VC-6WV4",
+  "num_usable_entries": 12,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00469",
+   "entry-00470",
+   "entry-00471",
+   "entry-00472",
+   "entry-00473",
+   "entry-00474",
+   "entry-00475",
+   "entry-00476",
+   "entry-00479",
+   "entry-00480",
+   "entry-00481",
+   "entry-00482"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-33RQ-M5X2-FVGF",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00142"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-345P-7CG4-V4C7",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00114",
+   "entry-00115"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-3C6H-G97W-FG78",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00232"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-3CW3-5VXW-G2H3",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00393"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-3M3Q-X3GJ-F79X",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00135",
+   "entry-00136",
+   "entry-00137"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-3PRP-9GF7-4RXX",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00489",
+   "entry-00490",
+   "entry-00491"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-3W6X-GV34-MQPF",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00368",
+   "entry-00369",
+   "entry-00370"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-3XX2-MQJM-HG9X",
+  "num_usable_entries": 6,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00483",
+   "entry-00484",
+   "entry-00485",
+   "entry-00486",
+   "entry-00487",
+   "entry-00488"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-474H-PRJG-MMW3",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00227",
+   "entry-00228"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-47WQ-CJ9Q-WPMP",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00447",
+   "entry-00448",
+   "entry-00449"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-48M6-CH88-55MJ",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00465",
+   "entry-00466"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-4HG8-92X6-H2F3",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00145"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-4JPM-CGX2-8H37",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00429"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-4JPW-HJ22-2XMC",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00291"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-4M3H-WP5W-5HQH",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00313"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-4RJ2-GPMH-QQ5X",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00143",
+   "entry-00144"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-4W7M-58CG-CMFF",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00292",
+   "entry-00293"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-4X5P-F36R-MXXR",
+  "num_usable_entries": 2,
+  "matched_entries": [
+   "entry-00102"
+  ],
+  "all_usable_entries": [
+   "entry-00101",
+   "entry-00102"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-525J-HQQ2-66R4",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00498",
+   "entry-00499"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-58JC-RCG5-95F3",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00084",
+   "entry-00085",
+   "entry-00086"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-58QR-RCGV-642V",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00349",
+   "entry-00350"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-5F53-522J-J454",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00264",
+   "entry-00265",
+   "entry-00266",
+   "entry-00267"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-5FW2-MWHH-9947",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00492"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-5H2M-4Q8J-PQPJ",
+  "num_usable_entries": 2,
+  "matched_entries": [
+   "entry-00310",
+   "entry-00311"
+  ],
+  "all_usable_entries": [
+   "entry-00310",
+   "entry-00311"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-5H2W-QMFP-GGP6",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00398",
+   "entry-00399"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-5R8F-96GM-5J6G",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00400"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-5V6X-RFC3-7QFR",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00208",
+   "entry-00209"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-5WJ5-87VQ-39XM",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00424"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-5XRP-6693-JJX9",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00099",
+   "entry-00100"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-63F5-HHC7-CX6P",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00312"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-64QX-VPXX-MVQF",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00122",
+   "entry-00123",
+   "entry-00124"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-65H8-27JH-Q8WV",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00364",
+   "entry-00365"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-69FQ-XP46-6X23",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00332",
+   "entry-00333",
+   "entry-00334"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-6CQR-8CFR-67F8",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00511",
+   "entry-00512"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-6F7G-V4PP-R667",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00477",
+   "entry-00478"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-6QV9-48XG-FC7F",
+  "num_usable_entries": 3,
+  "matched_entries": [
+   "entry-00068"
+  ],
+  "all_usable_entries": [
+   "entry-00066",
+   "entry-00067",
+   "entry-00068"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-6XG4-82HV-CP6F",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00450",
+   "entry-00451"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-736R-JWJ6-4W23",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00496",
+   "entry-00497"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-7429-HXCV-268M",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00401"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-75G8-RV7V-32F7",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00172",
+   "entry-00173"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-75HX-XJ24-MQRW",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00506",
+   "entry-00507",
+   "entry-00508"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-78H3-63C4-5FQC",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00080",
+   "entry-00081"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-7FF8-XJH3-MGH6",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00245",
+   "entry-00246",
+   "entry-00247",
+   "entry-00248"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-7GRX-3XCX-2XV5",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00324"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-7JP6-R74R-995Q",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00500"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-7PPG-37FH-VCR6",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00117",
+   "entry-00118",
+   "entry-00119",
+   "entry-00120"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-7QHF-V65M-G5F3",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00413",
+   "entry-00414",
+   "entry-00415",
+   "entry-00416"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-7XMQ-G46G-F8PV",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00194",
+   "entry-00195",
+   "entry-00196",
+   "entry-00197"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-825Q-W924-XHGX",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00103"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-82QX-6VJ7-P8M2",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00493",
+   "entry-00494",
+   "entry-00495"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-8C4J-F57C-35CF",
+  "num_usable_entries": 3,
+  "matched_entries": [
+   "entry-00372",
+   "entry-00373",
+   "entry-00374"
+  ],
+  "all_usable_entries": [
+   "entry-00372",
+   "entry-00373",
+   "entry-00374"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-8X34-9Q3V-H7G8",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00314",
+   "entry-00315",
+   "entry-00316"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-9379-MWVR-7WXX",
+  "num_usable_entries": 8,
+  "matched_entries": [
+   "entry-00154"
+  ],
+  "all_usable_entries": [
+   "entry-00150",
+   "entry-00151",
+   "entry-00152",
+   "entry-00153",
+   "entry-00154",
+   "entry-00155",
+   "entry-00156",
+   "entry-00157"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-94PW-C6M8-P9P9",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00387",
+   "entry-00388"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-98C2-4CR3-4JC3",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00358"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-98HH-7GHG-X6RQ",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00396",
+   "entry-00397"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-9F72-QCPW-2HXC",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00215"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-9G95-QF3F-GGRW",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00107",
+   "entry-00108",
+   "entry-00109"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-9HJH-FR4F-GXC4",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00377"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-9P38-94JF-HGJJ",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00233"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-9P3R-HH9G-5CMG",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00410"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-9P93-7J67-5PC2",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00375"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-C545-X2RH-82FC",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00355"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-C5CP-VX83-JHQX",
+  "num_usable_entries": 3,
+  "matched_entries": [
+   "entry-00072"
+  ],
+  "all_usable_entries": [
+   "entry-00071",
+   "entry-00072",
+   "entry-00073"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-C6XV-RCVW-V685",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00062"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-CCJ6-79J6-CQ5Q",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00271",
+   "entry-00272",
+   "entry-00273",
+   "entry-00274"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-CWC3-P92J-G7QM",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00269",
+   "entry-00270"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-F275-5H5C-5WG5",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00385",
+   "entry-00386"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-F6HC-C5JR-878P",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00436"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-F6MR-38G8-39RG",
+  "num_usable_entries": 6,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00074",
+   "entry-00075",
+   "entry-00076",
+   "entry-00077",
+   "entry-00078",
+   "entry-00079"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-F7WW-2725-QVW2",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00210",
+   "entry-00211"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-FJH6-8679-9PCH",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00065"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-FQW4-MPH7-2VR8",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00379",
+   "entry-00380"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-FVCW-9W9R-PXC7",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00277",
+   "entry-00278"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-FXCW-H3QJ-8M8P",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00356",
+   "entry-00357"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-G2J9-7RJ2-GM6C",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00320",
+   "entry-00321"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-G374-MGGX-P6XC",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00458"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-G55J-C2V4-PJCG",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00116"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-G5CG-8X5W-7JPM",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00406"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-G75X-8QQM-2VXP",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00240"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-GFVG-QV54-R4PC",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00104",
+   "entry-00105",
+   "entry-00106"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-GG9V-MGCP-V6M7",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00459"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-GJM7-HW8F-73RQ",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00411",
+   "entry-00412"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-GP3Q-WPQ4-5C5H",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00283",
+   "entry-00284",
+   "entry-00285"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-GQ3W-7JJ3-X7GR",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00171"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-GV46-4XFQ-JV58",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00207"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-H3F9-MJWJ-W476",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00146"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-H5HG-H7RR-GPF3",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00417",
+   "entry-00418"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-H6GW-8F77-MMMP",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00276"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-H9G4-589H-68XV",
+  "num_usable_entries": 10,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00158",
+   "entry-00159",
+   "entry-00160",
+   "entry-00161",
+   "entry-00162",
+   "entry-00163",
+   "entry-00164",
+   "entry-00165",
+   "entry-00166",
+   "entry-00167"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-H9XM-J4QG-FVPG",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00229",
+   "entry-00230"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-HF68-49FM-59CQ",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00371"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-HV53-3329-VMRM",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00112",
+   "entry-00113"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-HV93-R4J3-Q65F",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00125",
+   "entry-00126"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-J4P8-H8MH-RH8Q",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00090",
+   "entry-00091"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-J8G8-J7FC-43V6",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00262",
+   "entry-00263"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-JJ82-76V6-933R",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00249",
+   "entry-00250"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-JJHC-V7C2-5HH6",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00419"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-JJP7-G2JW-WH3J",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00376"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-JJPJ-P2WH-QF23",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00174",
+   "entry-00175"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-JM6W-M3J8-898G",
+  "num_usable_entries": 1,
+  "matched_entries": [
+   "entry-00319"
+  ],
+  "all_usable_entries": [
+   "entry-00319"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-JQPF-VJ28-9V7R",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00318"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-JR6X-2Q95-FH2G",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00199",
+   "entry-00200",
+   "entry-00201",
+   "entry-00202"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-JV6R-27WW-4GW4",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00216",
+   "entry-00217",
+   "entry-00218"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-M3MH-3MPG-37HW",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00381",
+   "entry-00382"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-M4JW-WGMF-889X",
+  "num_usable_entries": 11,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00338",
+   "entry-00339",
+   "entry-00340",
+   "entry-00341",
+   "entry-00342",
+   "entry-00343",
+   "entry-00344",
+   "entry-00345",
+   "entry-00346",
+   "entry-00347",
+   "entry-00348"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MHJQ-8C7M-3F7P",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00058"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MJ4P-RC52-M843",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00301",
+   "entry-00302"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MMGG-M5J7-F83H",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00176"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MP5H-M6QJ-6292",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00130",
+   "entry-00131",
+   "entry-00132",
+   "entry-00133"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MQ4R-H2GH-QV7X",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00268"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MQPW-46FH-299H",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00147"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MR32-VWC2-5J6H",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00127",
+   "entry-00128"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MWXV-35WR-4VVJ",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00219",
+   "entry-00220",
+   "entry-00221"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-MXRG-77HM-89HV",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00359",
+   "entry-00360",
+   "entry-00361"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-P4X4-2R7F-WJXG",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00402",
+   "entry-00403",
+   "entry-00404",
+   "entry-00405"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-PCHC-86F6-8758",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00134"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-PFV5-RPCW-X34X",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00322",
+   "entry-00323"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-PH9W-R52H-28P7",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00325",
+   "entry-00326"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-PJ5X-38RW-6FPH",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00231"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-Q2HG-643C-GW8H",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00464"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-Q2QC-744P-66R2",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00513"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-Q399-23R3-HFX4",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00198"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-Q56X-G2FJ-4RJ6",
+  "num_usable_entries": 2,
+  "matched_entries": [
+   "entry-00462"
+  ],
+  "all_usable_entries": [
+   "entry-00462",
+   "entry-00463"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-QC36-X95H-7J53",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00296"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-QCC4-P59M-P54M",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00290"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-QJ22-XQJR-V83V",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00212"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-QM2M-28PF-HGJW",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00378"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-QPQ4-PW7F-PP8W",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00110",
+   "entry-00111"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-QWMF-95R9-GX9X",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00328",
+   "entry-00329",
+   "entry-00330",
+   "entry-00331"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-R277-3XC5-C79V",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00097",
+   "entry-00098"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-R54R-WMMQ-MH84",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00226"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-R5H9-VJQC-HQ3R",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00140",
+   "entry-00141"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-R65X-2HQR-J5HF",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00213",
+   "entry-00214"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-R7VR-GR74-94P8",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00297",
+   "entry-00298",
+   "entry-00299",
+   "entry-00300"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-RF6X-R45M-XV3W",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00317"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-RG7C-G689-FR3X",
+  "num_usable_entries": 6,
+  "matched_entries": [
+   "entry-00431",
+   "entry-00432"
+  ],
+  "all_usable_entries": [
+   "entry-00430",
+   "entry-00431",
+   "entry-00432",
+   "entry-00433",
+   "entry-00434",
+   "entry-00435"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-RQ6G-PX6M-C248",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00148"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-RQPP-RJJ8-7WV8",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00308",
+   "entry-00309"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-RV39-79C4-7459",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00121"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-RVHJ-8CHJ-8V3C",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00389",
+   "entry-00390"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-RW39-5899-8MXP",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00295"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-V3QC-WRWX-J3PW",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00407",
+   "entry-00408"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-V4PR-FM98-W9PG",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00087"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-V5W9-PRXF-W882",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00063",
+   "entry-00064"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-V773-R54F-Q32W",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00149"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-V7V2-M736-CF3C",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00335",
+   "entry-00336",
+   "entry-00337"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-V865-P3GQ-HW6M",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00224",
+   "entry-00225"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-V98V-FF95-F3CP",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00082",
+   "entry-00083"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-VJQW-W5JR-G9W5",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00509",
+   "entry-00510"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-VMHQ-CQM9-6P7Q",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00303"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-VPCF-GVG4-6QWR",
+  "num_usable_entries": 6,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00177",
+   "entry-00178",
+   "entry-00179",
+   "entry-00180",
+   "entry-00181",
+   "entry-00182"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-VPJ2-69HF-RPPW",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00187",
+   "entry-00188"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-VR7G-88FQ-VHQ3",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00446"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-VV7Q-7JX5-F767",
+  "num_usable_entries": 4,
+  "matched_entries": [
+   "entry-00391",
+   "entry-00392"
+  ],
+  "all_usable_entries": [
+   "entry-00391",
+   "entry-00392",
+   "entry-00394",
+   "entry-00395"
+  ],
+  "covered": true
+ },
+ {
+  "report_id": "GHSA-VVJH-F6P9-5VCF",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00256",
+   "entry-00257"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-W235-X559-36MG",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00168",
+   "entry-00169",
+   "entry-00170"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-W7J5-J98M-W679",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00241",
+   "entry-00242",
+   "entry-00243",
+   "entry-00244"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-W7XJ-8FX7-WFCH",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00057"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-WCXR-59V9-RXR8",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00304",
+   "entry-00305",
+   "entry-00306",
+   "entry-00307"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-WQ58-2PVG-5H4F",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00362",
+   "entry-00363"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-WR92-6W3G-2HWC",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00327"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-WVHQ-WP8G-C7VQ",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00258",
+   "entry-00259",
+   "entry-00260",
+   "entry-00261"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-WXX7-MCGF-J869",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00183",
+   "entry-00184"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-X2FF-J5C2-GGPR",
+  "num_usable_entries": 3,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00253",
+   "entry-00254",
+   "entry-00255"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-X2MW-7J39-93XQ",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00185",
+   "entry-00186"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-X39M-3393-3QP4",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00061"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-X82F-27X3-Q89C",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00192",
+   "entry-00193"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XC7W-V5X6-CC87",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00129"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XF99-J42Q-5W5P",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00294"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XFQJ-R5QW-8G4J",
+  "num_usable_entries": 6,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00438",
+   "entry-00439",
+   "entry-00440",
+   "entry-00441",
+   "entry-00442",
+   "entry-00443"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XH72-V6V9-MWHC",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00501",
+   "entry-00502",
+   "entry-00503",
+   "entry-00504"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XHMJ-RG95-44HV",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00467",
+   "entry-00468"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XJ9W-5R6Q-X6V4",
+  "num_usable_entries": 1,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00409"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XP9R-PRPG-373R",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00383",
+   "entry-00384"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XVH5-5QG4-X9QP",
+  "num_usable_entries": 2,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00351",
+   "entry-00352"
+  ],
+  "covered": false
+ },
+ {
+  "report_id": "GHSA-XW77-45GV-P728",
+  "num_usable_entries": 4,
+  "matched_entries": [],
+  "all_usable_entries": [
+   "entry-00286",
+   "entry-00287",
+   "entry-00288",
+   "entry-00289"
+  ],
+  "covered": false
+ }
+]

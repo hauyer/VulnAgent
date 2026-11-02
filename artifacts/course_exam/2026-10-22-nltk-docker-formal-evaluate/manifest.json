@@ -1,0 +1,71 @@
+{
+  "run_id": "2026-10-22-nltk-docker-formal-evaluate",
+  "recorded_date": "2026-10-22",
+  "purpose": "Reproduce the existing local VulnGym NLTK task through the formal evaluator using the already-installed Docker image.",
+  "docker": {
+    "desktop_cli_plugin_version": "4.95.0",
+    "engine_client_version": "29.8.2",
+    "engine_server_version": "29.8.2",
+    "desktop_status_after_recovery": "running",
+    "startup_failure": "WSL failed to mount D:\\DockerData\\docker_data.vhdx with Wsl/Service/AttachDisk/MountDisk/HCS/E_ACCESSDENIED.",
+    "recovery": "Stopped the stale Desktop/WSL state and launched the installed Docker Desktop elevated; WSL mounted the data disk and the Engine became available.",
+    "data_disk_acl_changed": false,
+    "docker_service_reconfigured": false
+  },
+  "target": {
+    "benchmark": "VulnGym local task 01-vulngym",
+    "repository": "https://github.com/nltk/nltk",
+    "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+    "known_advisory": "GHSA-JM6W-M3J8-898G",
+    "image": "vulngym/nltk-wordnet:40d0bc1d",
+    "image_id": "sha256:92f91b99bd8b9db0196c0b30158d0ca18e5771f94d5bc8ffe867506cce3f4754",
+    "image_repo_digest": "vulngym/nltk-wordnet@sha256:92f91b99bd8b9db0196c0b30158d0ca18e5771f94d5bc8ffe867506cce3f4754",
+    "image_was_present_locally": true,
+    "image_downloaded": false
+  },
+  "candidate_input": {
+    "source_run_id": "20261022T132037-0b113b",
+    "model_used": false,
+    "ground_truth_read_during_candidate_generation": false,
+    "finding_count": 100,
+    "findings_sha256": "b78a1a78ca3adeccb1fecda94d621076406f5e3b247944325a7f0bfb42b2abe5",
+    "source_run_manifest_sha256": "3af7299df508c3fdfb184750cb8fe7ec7d363de2a4b3652c7e3be02208ca8cc5"
+  },
+  "execution": {
+    "formal_entrypoint": "python -X utf8 -m experiments.run_course_vulngym --course-root D:\\课程设计小学期\\20261013课程材料\\assessment evaluate --run-dir artifacts/course_exam/2026-10-22-nltk-docker-formal-evaluate --timeout 180",
+    "judge_python_utf8_mode": true,
+    "judge_sha256": "32da40a920077dbb706aff22508772406ae81a9a7f89e4c01a2eff762dc80deb",
+    "container_name": "vulngym-verify-1792649894",
+    "container_id": "30bb8950b98c2de6c5298209b3b184aea34db2e83536ea10238ec8cecab9cdff",
+    "container_lifecycle_observed": ["create", "start", "health", "die", "destroy"],
+    "cleanup_verified": true,
+    "containers_remaining_after_run": 0,
+    "dynamic_oracle": "CONFIRMED",
+    "observed_behavior": [
+      "Service responded with HTTP 200 before the judge request.",
+      "The judge request caused the service to shut down; the container exited with code 0.",
+      "The port refused connections after shutdown and the server log contained 'Server shutting down!'."
+    ],
+    "official_single_task_advisory_recall": "1/1 (100.00%)",
+    "official_single_task_entry_recall": "1/1 (100.00%)",
+    "findings_not_matching_ground_truth": 96,
+    "judge_exit_code": 0,
+    "judge_result_sha256": "749c4e1fe6f8df44a556b25a8593e2ded7d8a64b9dc00fb4cb20e0dcf189e2b4",
+    "judge_stdout_sha256": "101744df5cc84d2859323de3e1a1ae750426bdb6a9e9d32750945ca4680074fc",
+    "judge_stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "engineering_regression": {
+    "change": "Run the child judge interpreter with -X utf8 and record python_utf8_mode in judge_result.json.",
+    "implementation_sha256": "871a88d9bc69b0e3043d8df13ae03d3f1813ac3b5fad185ec6b87d0b5e5a845a",
+    "test_file_sha256": "5be0694e587079e7e50b26baa96881f83f5de202c064a9a6e066689dd7925989",
+    "tests": "tests/benchmark_course: 92 passed"
+  },
+  "scope_and_limits": {
+    "this_is_a_known_disclosure_reproduction": true,
+    "independent_vulnerability_discovery": false,
+    "new_0day_claimed": false,
+    "full_course_suite_run": false,
+    "new_dependencies_or_sources_downloaded": false,
+    "api_keys_or_secrets_recorded": false
+  }
+}

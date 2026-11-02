@@ -1,0 +1,10 @@
+=== uavs3d/test contents ===
+total 36
+drwxr-xr-x 2 root root  4096 Oct 18 06:22 .
+drwxr-xr-x 6 root root  4096 Oct 18 06:22 ..
+-rw-r--r-- 1 root root 17887 Oct 18 06:22 utest.c
+-rw-r--r-- 1 root root  4234 Oct 18 06:22 utest.h
+--- all files under test/ ---
+uavs3d/test/utest.c
+uavs3d/test/utest.h
+DONE

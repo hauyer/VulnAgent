@@ -1,0 +1,22 @@
+﻿.\.venv\Scripts\python.exe : 2026-10-18 16:45:09,465 INFO __main__: selected 31 candidate advisories
+所在位置 行:1 字符: 393
++ ... 643C-GW8H"; .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-10-18 16:4...date advisories:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-10-18 16:45:09,469 INFO __main__: === localizing entry-00062 (GHSA-C6XV-RCVW-V685) ===
+2026-10-18 16:46:58,463 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 16:46:58,668 INFO __main__: === localizing entry-00066 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 16:48:41,807 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 16:48:41,944 INFO __main__: === localizing entry-00067 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 16:50:29,807 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 16:50:30,006 INFO __main__: === localizing entry-00068 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 16:52:22,447 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 16:52:22,654 INFO __main__: === localizing entry-00101 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 16:53:56,201 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 16:53:56,356 INFO __main__: === localizing entry-00102 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 16:54:19,194 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 16:54:19,346 INFO __main__: === localizing entry-00171 (GHSA-GQ3W-7JJ3-X7GR) ===
+2026-10-18 16:54:20,907 INFO httpx: HTTP Request: GET https://codeload.github.com/mlflow/mlflow/tar.gz/83b9416cf1cf1321
+6406c81842a5c98c5b1f06fc "HTTP/1.1 200 OK"

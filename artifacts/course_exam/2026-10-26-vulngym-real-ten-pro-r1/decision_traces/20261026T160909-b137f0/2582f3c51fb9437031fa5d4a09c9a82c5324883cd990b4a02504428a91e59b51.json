@@ -1,0 +1,113 @@
+[
+  {
+    "run_id": "20261026T160909-b137f0",
+    "entry_id": "entry-00485",
+    "report_id": "GHSA-3XX2-MQJM-HG9X",
+    "project": "paperclipai/paperclip",
+    "vuln_title": "@paperclipai/server IDOR 允许跨租户 Agent API Key 越权操作（创建/枚举/吊销） - agents.ts",
+    "category": "业务逻辑/BL-AUTHZ-BROKEN(授权逻辑错误)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "036883f852238937bfdb96307e19fb2fa4e574bb45b28240a1e846512e0211ad",
+      "bytes": 4055860
+    },
+    "static_scan": {
+      "n_files": 234,
+      "top": [
+        {
+          "file": "server/src/routes/access.ts",
+          "score": 228,
+          "n_sink": 66,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/routes/agents.ts",
+          "score": 222,
+          "n_sink": 9,
+          "hint_tier": true
+        },
+        {
+          "file": "server/src/services/feedback.ts",
+          "score": 180,
+          "n_sink": 54,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/__tests__/feedback-service.test.ts",
+          "score": 117,
+          "n_sink": 33,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/index.ts",
+          "score": 108,
+          "n_sink": 30,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/auth/better-auth.ts",
+          "score": 90,
+          "n_sink": 24,
+          "hint_tier": false
+        },
+        {
+          "file": "scripts/paperclip-commit-metrics.ts",
+          "score": 87,
+          "n_sink": 27,
+          "hint_tier": false
+        },
+        {
+          "file": "packages/adapters/openclaw-gateway/src/server/execute.ts",
+          "score": 84,
+          "n_sink": 22,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "reasoning_effort": "max",
+      "max_output_tokens": 16384,
+      "response_sha256": null,
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "usage": null,
+      "error": "LLMProviderError: deepseek request failed: RemoteProtocolError"
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 659,
+      "duplicate_candidates_removed": 39,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 559,
+      "origin_counts_before_cap": {
+        "crossfile": 360,
+        "funccluster": 183,
+        "samefile": 116
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 33,
+        "funccluster": 34,
+        "samefile": 33
+      },
+      "cap_saturated": true,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 0,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": false,
+      "n_before_final_output_cap": 100,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": false,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {
+        "crossfile": 33,
+        "funccluster": 34,
+        "samefile": 33
+      },
+      "n_findings": 100
+    }
+  }
+]

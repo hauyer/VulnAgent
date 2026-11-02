@@ -1,0 +1,38 @@
+{
+  "run_id": "20261022T131543-ef9ba0",
+  "model": "qwen2.5:7b-instruct-q4_K_M",
+  "llm_endpoint": "http://127.0.0.1:11434",
+  "vendor_dir": "D:\\课程设计小学期\\VulnAgent\\vendor\\VulnGym",
+  "out_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam\\2026-10-22-nltk-batch-offline-cap",
+  "started_at": "2026-10-22T13:15:51",
+  "n_candidates": 1,
+  "n_entries_processed": 1,
+  "n_findings": 100,
+  "source_cache_root": "artifacts\\course_exam\\vulngym_batch\\source_cache",
+  "source_downloads_enabled": false,
+  "model_used": false,
+  "max_findings_per_entry": 100,
+  "ground_truth_read": false,
+  "redaction_enforced": true,
+  "denylist_blocked_roots": [],
+  "covered_report_ids": [],
+  "n_covered_advisories": 0,
+  "advisory_recall": {
+    "numerator": 0,
+    "denominator": 184,
+    "value": 0.0
+  },
+  "entry_recall": {
+    "numerator": 0,
+    "denominator": 408,
+    "value": 0.0
+  },
+  "per_report": {
+    "GHSA-JM6W-M3J8-898G": {
+      "entry_id": "entry-00319",
+      "project": "nltk",
+      "n_findings": 100,
+      "error": null
+    }
+  }
+}

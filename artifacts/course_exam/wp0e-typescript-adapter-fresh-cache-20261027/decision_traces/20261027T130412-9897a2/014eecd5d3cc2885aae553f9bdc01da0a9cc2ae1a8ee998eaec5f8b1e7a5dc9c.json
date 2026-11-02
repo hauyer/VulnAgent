@@ -1,0 +1,301 @@
+[
+  {
+    "run_id": "20261027T130412-9897a2",
+    "entry_id": "entry-00442",
+    "report_id": "GHSA-XFQJ-R5QW-8G4J",
+    "project": "paperclip",
+    "vuln_title": "@paperclipai/server 多个 API 端点缺失身份认证 (GHSA-xfqj-r5qw-8g4j) - access.ts",
+    "category": "业务逻辑/BL-AUTHZ-MISSING(授权缺失)",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9",
+      "bytes": 4580226
+    },
+    "static_scan": {
+      "n_files": 282,
+      "top": [
+        {
+          "file": "server/src/routes/access.ts",
+          "score": 390,
+          "n_sink": 65,
+          "hint_tier": true
+        },
+        {
+          "file": "ui/src/api/access.ts",
+          "score": 192,
+          "n_sink": 3,
+          "hint_tier": true
+        },
+        {
+          "file": "server/src/services/feedback.ts",
+          "score": 180,
+          "n_sink": 54,
+          "hint_tier": false
+        },
+        {
+          "file": "ui/src/lib/optimistic-issue-comments.test.ts",
+          "score": 120,
+          "n_sink": 38,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/__tests__/feedback-service.test.ts",
+          "score": 117,
+          "n_sink": 33,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/index.ts",
+          "score": 105,
+          "n_sink": 29,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/routes/issues.ts",
+          "score": 99,
+          "n_sink": 23,
+          "hint_tier": false
+        },
+        {
+          "file": "server/src/auth/better-auth.ts",
+          "score": 90,
+          "n_sink": 24,
+          "hint_tier": false
+        }
+      ]
+    },
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "reasoning_effort": "high",
+      "max_output_tokens": 4096,
+      "call_id": "39539c80924746528cf1db3439c65b9d",
+      "call_status": "invalid_json",
+      "request_attempted": true,
+      "provider_response_received": true,
+      "location_range_parsing": {
+        "status": "invalid_response",
+        "range_values_seen": 0,
+        "range_values_scorable": 0
+      },
+      "call_refs": [
+        {
+          "call_id": "39539c80924746528cf1db3439c65b9d",
+          "record_sha256": "2524ef29905239ce981f592366117403d2f00f8529b7030ceb77a64e6ea7976b",
+          "path": "model_calls.jsonl",
+          "line": 1,
+          "artifact_path": "model_calls/39539c80924746528cf1db3439c65b9d.json",
+          "artifact_sha256": "0a0c7aac1710e843829b763f10107c2efe4aebe273d504b9c64c149f10cc8154"
+        }
+      ],
+      "context_manifest_id": "9b50d345e36d6943131d0bb605238832be35501b2cee053aad99744cc690c875",
+      "context_manifest_ref": {
+        "context_manifest_id": "9b50d345e36d6943131d0bb605238832be35501b2cee053aad99744cc690c875",
+        "path": "context_manifests/9b50d345e36d6943131d0bb605238832be35501b2cee053aad99744cc690c875.json",
+        "sha256": "1b5d09fe89646964a050d03efc4d32cee3b00ff20ca00603a2875b0364b25ab8"
+      },
+      "context_manifest_error": null,
+      "call_persistence_error": null,
+      "input_sha256": "5244e5be4eb78081d577a4dbe426f3a3c30168d2a3470d2c9bf32661e62b43d5",
+      "response_sha256": "4107d81602dda352f77d2cda56371b00be588b68f06ef79b1f64b13e874c6c32",
+      "response_chars": 17943,
+      "parse_status": "invalid_json",
+      "parse_issues": [
+        "json_decode_failed"
+      ],
+      "fallback_action": "deterministic_synthesis_and_static_augmentation",
+      "downstream_consumer": "synthesize_findings",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "usage": {
+        "prompt_tokens": 1978,
+        "completion_tokens": 4096,
+        "total_tokens": 6074,
+        "cached_prompt_tokens": 0,
+        "cost": 0.0027543,
+        "currency": "USD",
+        "cost_is_estimate": true
+      },
+      "error": null
+    },
+    "synthesize": {
+      "unique_candidates_before_cap": 1269,
+      "duplicate_candidates_removed": 94,
+      "candidate_count_after_cap": 100,
+      "candidate_cap": 100,
+      "candidates_truncated_by_cap": 1169,
+      "origin_counts_before_cap": {
+        "crossfile": 360,
+        "funccluster": 384,
+        "samefile": 525
+      },
+      "origin_counts_after_cap": {
+        "crossfile": 33,
+        "funccluster": 34,
+        "samefile": 33
+      },
+      "cap_saturated": true,
+      "n_before_endpoint_relation": 100,
+      "n_after_endpoint_relation": 0,
+      "endpoint_relation": {
+        "schema_version": 1,
+        "status": "available",
+        "parser": "python_and_typescript_ast",
+        "route_parser_languages": [
+          "python",
+          "typescript"
+        ],
+        "sink_parser_languages": [
+          "python",
+          "typescript"
+        ],
+        "typescript_adapter": {
+          "status": "available",
+          "parser": "typescript_compiler_ast",
+          "inventory_file_count": 1120,
+          "inventory_files_skipped_by_cap": 0,
+          "inventory_missing_hash_count": 0,
+          "files_seen": 1120,
+          "files_parsed": 1120,
+          "files_skipped_by_budget": 0,
+          "file_status_counts": {
+            "parsed": 1120
+          },
+          "parse_error_count": 0,
+          "identity_error_count": 0,
+          "unsupported_route_count": 10,
+          "route_count": 285,
+          "sink_call_count": 1545,
+          "ast_node_count": 6125,
+          "node_version": "v24.15.0",
+          "typescript_version": "5.9.3",
+          "typescript_module_sha256": "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
+          "resolved_candidate_count": 0,
+          "exploration_candidate_count": 100,
+          "counts": {
+            "typescript_route_not_resolved": 100
+          },
+          "coverage_complete": true
+        },
+        "source_file_counts_by_extension": {
+          ".cjs": 1,
+          ".js": 1,
+          ".mjs": 14,
+          ".ts": 895,
+          ".tsx": 224
+        },
+        "unsupported_source_file_count": 15,
+        "source_snapshot_id": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9",
+        "source_commit": "50cd76d8a3f2fc06d1a5af63840abd3d7a1bcd02",
+        "project_identity": "https://github.com/paperclipai/paperclip",
+        "route_entry_count": 285,
+        "ast_sink_call_count": 1545,
+        "parse_unavailable_files": [],
+        "source_parse_errors": 0,
+        "source_truncated_files": 0,
+        "input_candidate_count": 100,
+        "resolved_candidate_count": 0,
+        "exploration_candidate_count": 100,
+        "counts": {
+          "resolved": 0,
+          "unknown_route": 100,
+          "unsupported_route_language": 0,
+          "unknown_sink": 0,
+          "unsupported_sink_language": 0,
+          "unknown_call_path": 0,
+          "source_identity_mismatch": 0,
+          "parse_unavailable": 0,
+          "duplicate_resolved_pair": 0
+        }
+      },
+      "endpoint_relation_evidence_count": 0,
+      "n_before_static_augmentation": 100,
+      "n_added_by_static_augmentation": 0,
+      "static_augmentation_candidate_limit": 100,
+      "static_augmentation_limit_reached": false,
+      "n_before_final_output_cap": 0,
+      "final_output_cap": 200,
+      "final_output_cap_saturated": false,
+      "final_output_candidates_truncated": 0,
+      "final_output_by_origin": {},
+      "n_findings": 0
+    },
+    "endpoint_relation": {
+      "schema_version": 1,
+      "status": "available",
+      "parser": "python_and_typescript_ast",
+      "route_parser_languages": [
+        "python",
+        "typescript"
+      ],
+      "sink_parser_languages": [
+        "python",
+        "typescript"
+      ],
+      "typescript_adapter": {
+        "status": "available",
+        "parser": "typescript_compiler_ast",
+        "inventory_file_count": 1120,
+        "inventory_files_skipped_by_cap": 0,
+        "inventory_missing_hash_count": 0,
+        "files_seen": 1120,
+        "files_parsed": 1120,
+        "files_skipped_by_budget": 0,
+        "file_status_counts": {
+          "parsed": 1120
+        },
+        "parse_error_count": 0,
+        "identity_error_count": 0,
+        "unsupported_route_count": 10,
+        "route_count": 285,
+        "sink_call_count": 1545,
+        "ast_node_count": 6125,
+        "node_version": "v24.15.0",
+        "typescript_version": "5.9.3",
+        "typescript_module_sha256": "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
+        "resolved_candidate_count": 0,
+        "exploration_candidate_count": 100,
+        "counts": {
+          "typescript_route_not_resolved": 100
+        },
+        "coverage_complete": true
+      },
+      "source_file_counts_by_extension": {
+        ".cjs": 1,
+        ".js": 1,
+        ".mjs": 14,
+        ".ts": 895,
+        ".tsx": 224
+      },
+      "unsupported_source_file_count": 15,
+      "source_snapshot_id": "e1970fccf699c7818b4a314f2335db9bda223172c9fc8c10311c98a31e5971b9",
+      "source_commit": "50cd76d8a3f2fc06d1a5af63840abd3d7a1bcd02",
+      "project_identity": "https://github.com/paperclipai/paperclip",
+      "route_entry_count": 285,
+      "ast_sink_call_count": 1545,
+      "parse_unavailable_files": [],
+      "source_parse_errors": 0,
+      "source_truncated_files": 0,
+      "input_candidate_count": 100,
+      "resolved_candidate_count": 0,
+      "exploration_candidate_count": 100,
+      "counts": {
+        "resolved": 0,
+        "unknown_route": 100,
+        "unsupported_route_language": 0,
+        "unknown_sink": 0,
+        "unsupported_sink_language": 0,
+        "unknown_call_path": 0,
+        "source_identity_mismatch": 0,
+        "parse_unavailable": 0,
+        "duplicate_resolved_pair": 0
+      },
+      "output_candidate_count": 0,
+      "evidence": [],
+      "exploration_count": 100,
+      "exploration_artifact": "endpoint_exploration.jsonl"
+    }
+  }
+]

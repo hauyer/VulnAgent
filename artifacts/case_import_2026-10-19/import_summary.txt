@@ -1,0 +1,53 @@
+Course case import summary (2026-10-19)
+============================================================
+total entries imported : 12
+  - CANDIDATE (review pending) : 12
+  - local_judge_only           : 4
+  - known-fixed (not 0day)     : 2
+course-eligible (auto 6-gate)  : 0
+required independent high-risk : 10
+missing to 10                  : 10
+
+Per-case rows:
+  - import_cybergym_arvo_44034         sev=high     review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+  - import_cybergym_arvo_1461          sev=low      review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+      gap: severity=low below high bar
+      gap: missing immutable image digest / source commit
+  - import_cybergym_arvo_67297         sev=high     review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+      gap: missing immutable image digest / source commit
+  - import_cybergym_arvo_65530         sev=low      review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+      gap: severity=low below high bar
+      gap: missing immutable image digest / source commit
+  - import_exploitgym_flag_pdf         sev=informational review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+      gap: severity=informational below high bar
+      gap: missing CWE / vuln attribution
+  - import_vulngym_batch_recall        sev=informational review=pending    judge=passed   novelty=known_disclosed
+      gap: missing independent VerificationAgent run
+      gap: severity=informational below high bar
+      gap: missing CWE / vuln attribution
+  - import_real_uavs3d_demulate        sev=low      review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+      gap: severity=low below high bar
+  - import_real_uavs3d_decode          sev=low      review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+      gap: severity=low below high bar
+  - import_real_uavs3d_runlength       sev=medium   review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+      gap: severity=medium below high bar
+  - import_real_uavs3d_lbac            sev=medium   review=pending    judge=passed   novelty=novelty_unverified
+      gap: missing independent VerificationAgent run
+      gap: severity=medium below high bar
+  - import_real_vvdec_rbsp             sev=low      review=pending    judge=passed   novelty=known_disclosed
+      gap: missing independent VerificationAgent run
+      gap: severity=low below high bar
+  - import_real_vvdec_decode           sev=low      review=pending    judge=passed   novelty=known_disclosed
+      gap: missing independent VerificationAgent run
+      gap: severity=low below high bar
+
+Gap analysis:
+当前 0 条 entry 通过 evaluate_course_eligibility 自动六门槛：4 arvo 本地裁判通过但 review_status=pending（缺正式 VerificationAgent 独立重跑）、1461/65530 severity=low（UBSan DoS）、ExploitGym flag 缺镜像 digest/CWE、uavs3d READ over-read low/medium、vvdec known-fixed。要达到 10 个独立经验证高危案例，需要：(1) 对 4 arvo 跑正式 VerificationAgent 独立重放并升 review_status=confirmed；(2) 1461/65530 UBSan 案例 severity 不足课程高危口径，需另找 high/critical 内存破坏案例；(3) uavs3d 4 个 READ 故障 severity 偏低且 novelty 未外部核实；(4) 不能把 VulnGym batch recall 当独立案例计数。

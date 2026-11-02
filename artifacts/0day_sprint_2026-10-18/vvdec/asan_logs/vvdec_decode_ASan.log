@@ -1,0 +1,71 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 475299245
+INFO: Loaded 1 modules   (113701 inline 8-bit counters): 113701 [0x56509056a540, 0x565090586165), 
+INFO: Loaded 1 PC tables (113701 PCs): 113701 [0x565090586168,0x5650907423b8), 
+/workspace/build/vvdec_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /workspace/crashes/crash-13e1d0ba5c871064ae77e85dc18b5df0d5330e00
+
+WARNING: In function "static int vvdec::VVDecImpl::xReadNalUnitHeader(InputNALUnit &)" in /workspace/src/buildtree/source/Lib/vvdec/vvdecimpl.cpp:1450: forbidden_zero_bit shall be equal to 0.
+WARNING CONDITION: nalu.m_forbiddenZeroBit != 0
+
+WARNING: In function "static int vvdec::VVDecImpl::xReadNalUnitHeader(InputNALUnit &)" in /workspace/src/buildtree/source/Lib/vvdec/vvdecimpl.cpp:1453: nuh_reserved_zero_bit shall be equal to 0.
+WARNING CONDITION: nalu.m_forbiddenZeroBit != 0
+=================================================================
+==20==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x5030000002c2 at pc 0x56508fa6aeef bp 0x7ffcf2c7e770 sp 0x7ffcf2c7e768
+READ of size 1 at 0x5030000002c2 thread T0
+    #0 0x56508fa6aeee in vvdec::VVDecImpl::decode(vvdecAccessUnit&, vvdecFrame**) /workspace/src/buildtree/source/Lib/vvdec/vvdecimpl.cpp:372:58
+    #1 0x56508fa5c95e in auto vvdec::VVDecImpl::catchExceptions<int (vvdec::VVDecImpl::*)(vvdecAccessUnit&, vvdecFrame**), vvdecAccessUnit, vvdecFrame**>(int (vvdec::VVDecImpl::*)(vvdecAccessUnit&, vvdecFrame**), vvdecAccessUnit, vvdecFrame**) /workspace/src/buildtree/source/Lib/vvdec/vvdecimpl.h:249:12
+    #2 0x56508fa5c4c4 in vvdec_decode /workspace/src/buildtree/source/Lib/vvdec/vvdec.cpp:294:13
+    #3 0x56508fa574db in LLVMFuzzerTestOneInput /workspace/harness/vvdec_fuzzer.cpp:53:9
+    #4 0x56508f9626c4 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/workspace/build/vvdec_fuzzer+0x58b6c4) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #5 0x56508f94b7f6 in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/workspace/build/vvdec_fuzzer+0x5747f6) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #6 0x56508f9512aa in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/workspace/build/vvdec_fuzzer+0x57a2aa) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #7 0x56508f97ba66 in main (/workspace/build/vvdec_fuzzer+0x5a4a66) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #8 0x751fe2bb41c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #9 0x751fe2bb428a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #10 0x56508f9463c4 in _start (/workspace/build/vvdec_fuzzer+0x56f3c4) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+
+0x5030000002c2 is located 0 bytes after 18-byte region [0x5030000002b0,0x5030000002c2)
+allocated by thread T0 here:
+    #0 0x56508fa54f11 in operator new[](unsigned long) (/workspace/build/vvdec_fuzzer+0x67df11) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #1 0x56508f9625d5 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/workspace/build/vvdec_fuzzer+0x58b5d5) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #2 0x56508f94b7f6 in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/workspace/build/vvdec_fuzzer+0x5747f6) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #3 0x56508f9512aa in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/workspace/build/vvdec_fuzzer+0x57a2aa) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #4 0x56508f97ba66 in main (/workspace/build/vvdec_fuzzer+0x5a4a66) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+    #5 0x751fe2bb41c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #6 0x751fe2bb428a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: a4a7992a8e66555c8141ab2a08a8465ff6e0ea65)
+    #7 0x56508f9463c4 in _start (/workspace/build/vvdec_fuzzer+0x56f3c4) (BuildId: d9385bc770ad7a9dd7e0547e583a0cbb01c9db1d)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /workspace/src/buildtree/source/Lib/vvdec/vvdecimpl.cpp:372:58 in vvdec::VVDecImpl::decode(vvdecAccessUnit&, vvdecFrame**)
+Shadow bytes around the buggy address:
+  0x503000000000: fa fa 00 00 00 fa fa fa fd fd fd fd fa fa fd fd
+  0x503000000080: fd fd fa fa fd fd fd fd fa fa fd fd fd fd fa fa
+  0x503000000100: 00 00 00 fa fa fa 00 00 00 06 fa fa 00 00 00 06
+  0x503000000180: fa fa 00 00 00 00 fa fa 00 00 00 06 fa fa 00 00
+  0x503000000200: 00 fa fa fa 00 00 00 00 fa fa 00 00 00 00 fa fa
+=>0x503000000280: 00 00 02 fa fa fa 00 00[02]fa fa fa 00 00 00 00
+  0x503000000300: fa fa 00 00 00 00 fa fa 00 00 00 00 fa fa fa fa
+  0x503000000380: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x503000000400: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x503000000480: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x503000000500: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==20==ABORTING

@@ -1,0 +1,32 @@
+﻿.\.venv\Scripts\python.exe : 2026-10-18 19:07:29,813 INFO __main__: selected 70 candidate advisories
+所在位置 行:1 字符: 633
++ ... M736-CF3C"; .\.venv\Scripts\python.exe -m vulnagent.benchmark.course_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026-10-18 19:0...date advisories:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026-10-18 19:07:29,818 INFO __main__: === localizing entry-00062 (GHSA-C6XV-RCVW-V685) ===
+2026-10-18 19:08:15,056 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:08:16,273 INFO __main__: === localizing entry-00066 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 19:09:25,988 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:09:27,856 INFO __main__: === localizing entry-00067 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 19:09:57,642 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:09:59,612 INFO __main__: === localizing entry-00068 (GHSA-6QV9-48XG-FC7F) ===
+2026-10-18 19:10:28,644 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:10:30,562 INFO __main__: === localizing entry-00071 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 19:10:32,482 INFO httpx: HTTP Request: GET https://codeload.github.com/langflow-ai/langflow/tar.gz/908c141d9
+72118286d682124ce53ced16a4140ea "HTTP/1.1 200 OK"
+2026-10-18 19:13:21,651 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:13:22,342 INFO __main__: === localizing entry-00072 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 19:14:00,560 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:14:01,197 INFO __main__: === localizing entry-00073 (GHSA-C5CP-VX83-JHQX) ===
+2026-10-18 19:14:40,603 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:14:41,270 INFO __main__: === localizing entry-00097 (GHSA-R277-3XC5-C79V) ===
+2026-10-18 19:14:42,759 INFO httpx: HTTP Request: GET https://codeload.github.com/Significant-Gravitas/AutoGPT/tar.gz/f
+0c25036082a5e53650ae7230bcfcf9309bbb5d5 "HTTP/1.1 200 OK"
+2026-10-18 19:17:36,441 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:17:37,047 INFO __main__: === localizing entry-00098 (GHSA-R277-3XC5-C79V) ===
+2026-10-18 19:19:30,189 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:19:30,588 INFO __main__: === localizing entry-00101 (GHSA-4X5P-F36R-MXXR) ===
+2026-10-18 19:20:38,887 INFO httpx: HTTP Request: POST http://127.0.0.1:11434/api/chat "HTTP/1.1 200 OK"
+2026-10-18 19:20:40,278 INFO __main__: === localizing entry-00102 (GHSA-4X5P-F36R-MXXR) ===

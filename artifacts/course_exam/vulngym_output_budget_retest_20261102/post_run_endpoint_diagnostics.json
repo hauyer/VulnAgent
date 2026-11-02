@@ -1,0 +1,488 @@
+{
+  "case_scope": {
+    "eligibility_note": "diagnostic only: formal CourseTask has no blind case-selection receipt; this run is not eligible as a fresh sample",
+    "fresh_case_eligible": false,
+    "repeat_parent_run_id": "20261102T173842-c65ce8",
+    "repeated_case": true,
+    "repetition_status": "known_repeat",
+    "sampling_representativeness": "not_assessed",
+    "selected_entry_count": 1,
+    "selected_entry_ids": [
+      "entry-00319"
+    ],
+    "selection_mode": "course_task_nonblind"
+  },
+  "endpoint_metrics": {
+    "critical_operation_recall": {
+      "denominator": 1,
+      "numerator": 1,
+      "value": 1.0
+    },
+    "entry_point_recall": {
+      "denominator": 1,
+      "numerator": 1,
+      "value": 1.0
+    },
+    "independent_two_endpoint_hit_recall": {
+      "definition": "both endpoint roles match somewhere, possibly in different findings",
+      "denominator": 1,
+      "numerator": 1,
+      "value": 1.0
+    },
+    "pair_precision": {
+      "definition": "reported findings matched to at least one selected ground-truth entry",
+      "denominator": 2,
+      "numerator": 1,
+      "value": 0.5
+    },
+    "same_finding_pair_recall": {
+      "denominator": 1,
+      "numerator": 1,
+      "value": 1.0
+    }
+  },
+  "evaluation_status": "succeeded",
+  "execution_route": "formal_course_task",
+  "identities": {
+    "code_identity_sha256": "a7fc44164d8eac27eaadec03e417510838664729867b79e042f9f997f021f602",
+    "entries_sha256": "9ded65a097cceed1bf456fe2182f9f68a11e70e41f109d400ac722fcf4daedae",
+    "evaluator_sha256": "2939fb1054321584d06a5e77a5b53189d9fc90dbf319189426a9e598aaa0891d",
+    "findings_sha256": "33d2270bca01765eed60c9ee090dfc9cf58967bc0193ba41b791c825932ae579",
+    "line_tolerance": 5,
+    "manifest_sha256": "33b2041a488958b58c6eca7edd0f2d1183fdc60cf4052286386bb4e505acbbc3",
+    "official_evaluation_sha256": "ae1d673e08c422c3626925581e3ae0fa6717cdac5b2cb28876e28b0659902d4f",
+    "pre_relation_candidates_sha256": "948501b132795bf96f153c44300fe6839fe5d1b6d114c7c4bbb2cab4165f6bcc",
+    "recomputed_evaluation_report_sha256": "22423d1c9ac5b603853abdad57142280cecb3376e033ac579c5e14186eb82152",
+    "target_commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+    "target_repo_url": "https://github.com/nltk/nltk",
+    "task_export_evidence_sha256": "28f83f61ff242e2d348d302093aaa3abaeabb6940672f634caef727aa5c808c9",
+    "task_export_manifest_sha256": "603f841bd5f505fe9237f8d7058dba2801127fa232070a22c1b19c8a06e21652"
+  },
+  "interpretation": "Post-run diagnostic only. Official labels were read after discovery and the sealed official report was independently recomputed. Same-run candidate ablation and this possibly repeated single task do not establish fresh-case quality or causal benefit.",
+  "official_selected_case_metrics": {
+    "advisories": [
+      {
+        "all_usable_entries": [
+          "entry-00319"
+        ],
+        "covered": true,
+        "matched_entries": [
+          "entry-00319"
+        ],
+        "num_usable_entries": 1,
+        "report_id": "GHSA-JM6W-M3J8-898G"
+      }
+    ],
+    "config": {
+      "direction": "strict",
+      "line_tolerance": 5,
+      "line_zero_policy": "skip",
+      "match_path": "normalized_exact"
+    },
+    "findings": [
+      {
+        "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+        "critical_operation": {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 93
+        },
+        "entry_point": {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84
+        },
+        "finding_id": "exam-nltk-40d0bc1d-0",
+        "index": 0,
+        "matched_entry_ids": [
+          "entry-00319"
+        ],
+        "matched_report_ids": [
+          "GHSA-JM6W-M3J8-898G"
+        ],
+        "repo_url": "https://github.com/nltk/nltk"
+      },
+      {
+        "commit": "40d0bc1d484a3458d6a63ecb5ba4957ab16ba14e",
+        "critical_operation": {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 110
+        },
+        "entry_point": {
+          "file": "nltk/app/wordnet_app.py",
+          "line": 84
+        },
+        "finding_id": "exam-nltk-40d0bc1d-5",
+        "index": 1,
+        "matched_entry_ids": [],
+        "matched_report_ids": [],
+        "repo_url": "https://github.com/nltk/nltk"
+      }
+    ],
+    "recall": {
+      "advisory_level": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "entry_level": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      }
+    },
+    "totals": {
+      "findings": 2,
+      "ground_truth_entries": 1,
+      "skipped_entries_line_zero": 0,
+      "usable_advisories": 1,
+      "usable_entries": 1
+    }
+  },
+  "operational_metrics": {
+    "candidate_generation": {
+      "candidate_generation_budget": 360,
+      "candidate_generation_limit_reached": true,
+      "final_finding_count": 2,
+      "finding_limit_reached": false,
+      "pre_relation_candidate_count": 360,
+      "route_recovery_budget": 40,
+      "route_recovery_limit_reached": false
+    },
+    "endpoint_relation": {
+      "counts": {
+        "duplicate_resolved_pair": 6,
+        "fallback_route_sink_candidates": 0,
+        "parse_unavailable": 0,
+        "python_recovered_route_sink_candidates": 0,
+        "recovered_route_sink_candidates": 0,
+        "resolved": 2,
+        "source_identity_mismatch": 0,
+        "unknown_call_path": 8,
+        "unknown_route": 342,
+        "unknown_sink": 2,
+        "unsupported_route_language": 0,
+        "unsupported_sink_language": 0
+      },
+      "exploration_candidate_count": 352,
+      "generated_candidate_count": 0,
+      "resolved_candidate_count": 2,
+      "route_sink_generation": {
+        "candidate_limit": 40,
+        "candidate_mode": "disabled",
+        "generated_candidate_count": 0,
+        "generated_candidate_counts_by_origin": {
+          "python_route_sink_empty_pool_fallback": 0,
+          "python_route_sink_recovery": 0,
+          "typescript_route_sink_empty_pool_fallback": 0,
+          "typescript_route_sink_recovery": 0
+        },
+        "search": {
+          "python": {
+            "identity_mismatch_count": 0,
+            "relation_pairs_examined": 0,
+            "route_count_available": 0,
+            "routes_considered": 0,
+            "search_truncated": false
+          },
+          "typescript": {}
+        },
+        "status": "disabled"
+      },
+      "status": "available"
+    },
+    "model_call": {
+      "call_status": "valid_with_picks",
+      "duration_ms": 28970,
+      "fallback_action": "deterministic_synthesis_and_static_augmentation",
+      "final_content_received": true,
+      "max_output_tokens": 8192,
+      "model": "deepseek-flash",
+      "provider": "deepseek",
+      "provider_response_received": true,
+      "usage": {
+        "cached_prompt_tokens": 1408,
+        "completion_tokens": 4628,
+        "cost": 0.0028090739999999995,
+        "cost_is_estimate": true,
+        "currency": "USD",
+        "prompt_tokens": 1595,
+        "total_tokens": 6223
+      },
+      "usage_status": "available"
+    }
+  },
+  "run_id": "20261102T184625-c2e6f2",
+  "same_run_relation_stage_ablation": {
+    "candidate_count_reduction": 358,
+    "candidate_reduction_rate": 0.9944444444444445,
+    "causal_interpretation": "descriptive same-run comparison only; candidate rows do not identify an independent source case, and this single possibly repeated task does not estimate fresh-case benefit",
+    "controls": [
+      "same CourseTask target repo/commit and official selected entries",
+      "same-run pre-relation candidate ArtifactRef",
+      "same completed execution and endpoint-relation stage"
+    ],
+    "empty_pool_fallback_by_origin": {
+      "python_route_sink_empty_pool_fallback": {
+        "candidate_count": 0,
+        "metrics": {
+          "critical_operation_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "entry_point_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "independent_two_endpoint_hit_recall": {
+            "definition": "both endpoint roles match somewhere, possibly in different findings",
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "pair_precision": {
+            "definition": "reported findings matched to at least one selected ground-truth entry",
+            "denominator": 0,
+            "numerator": 0,
+            "value": null
+          },
+          "same_finding_pair_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          }
+        }
+      },
+      "typescript_route_sink_empty_pool_fallback": {
+        "candidate_count": 0,
+        "metrics": {
+          "critical_operation_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "entry_point_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "independent_two_endpoint_hit_recall": {
+            "definition": "both endpoint roles match somewhere, possibly in different findings",
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "pair_precision": {
+            "definition": "reported findings matched to at least one selected ground-truth entry",
+            "denominator": 0,
+            "numerator": 0,
+            "value": null
+          },
+          "same_finding_pair_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          }
+        }
+      }
+    },
+    "empty_pool_fallback_candidate_metrics": {
+      "critical_operation_recall": {
+        "denominator": 1,
+        "numerator": 0,
+        "value": 0.0
+      },
+      "entry_point_recall": {
+        "denominator": 1,
+        "numerator": 0,
+        "value": 0.0
+      },
+      "independent_two_endpoint_hit_recall": {
+        "definition": "both endpoint roles match somewhere, possibly in different findings",
+        "denominator": 1,
+        "numerator": 0,
+        "value": 0.0
+      },
+      "pair_precision": {
+        "definition": "reported findings matched to at least one selected ground-truth entry",
+        "denominator": 0,
+        "numerator": 0,
+        "value": null
+      },
+      "same_finding_pair_recall": {
+        "denominator": 1,
+        "numerator": 0,
+        "value": 0.0
+      }
+    },
+    "intervention": "endpoint_relation_filter_and_canonicalization_after_candidate_recovery",
+    "post_minus_pre_rate_delta": {
+      "critical_operation_recall": 0.0,
+      "entry_point_recall": 0.0,
+      "independent_two_endpoint_hit_recall": 0.0,
+      "pair_precision": 0.48333333333333334,
+      "same_finding_pair_recall": 0.0
+    },
+    "post_relation_candidate_count": 2,
+    "post_relation_metrics": {
+      "critical_operation_recall": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "entry_point_recall": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "independent_two_endpoint_hit_recall": {
+        "definition": "both endpoint roles match somewhere, possibly in different findings",
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "pair_precision": {
+        "definition": "reported findings matched to at least one selected ground-truth entry",
+        "denominator": 2,
+        "numerator": 1,
+        "value": 0.5
+      },
+      "same_finding_pair_recall": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      }
+    },
+    "pre_relation_candidate_count": 360,
+    "pre_relation_empty_pool_fallback_candidate_count": 0,
+    "pre_relation_metrics": {
+      "critical_operation_recall": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "entry_point_recall": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "independent_two_endpoint_hit_recall": {
+        "definition": "both endpoint roles match somewhere, possibly in different findings",
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      },
+      "pair_precision": {
+        "definition": "reported findings matched to at least one selected ground-truth entry",
+        "denominator": 360,
+        "numerator": 6,
+        "value": 0.016666666666666666
+      },
+      "same_finding_pair_recall": {
+        "denominator": 1,
+        "numerator": 1,
+        "value": 1.0
+      }
+    },
+    "pre_relation_route_recovery_candidate_count": 0,
+    "route_recovery_by_origin": {
+      "python_route_sink_recovery": {
+        "candidate_count": 0,
+        "metrics": {
+          "critical_operation_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "entry_point_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "independent_two_endpoint_hit_recall": {
+            "definition": "both endpoint roles match somewhere, possibly in different findings",
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "pair_precision": {
+            "definition": "reported findings matched to at least one selected ground-truth entry",
+            "denominator": 0,
+            "numerator": 0,
+            "value": null
+          },
+          "same_finding_pair_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          }
+        }
+      },
+      "typescript_route_sink_recovery": {
+        "candidate_count": 0,
+        "metrics": {
+          "critical_operation_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "entry_point_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "independent_two_endpoint_hit_recall": {
+            "definition": "both endpoint roles match somewhere, possibly in different findings",
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          },
+          "pair_precision": {
+            "definition": "reported findings matched to at least one selected ground-truth entry",
+            "denominator": 0,
+            "numerator": 0,
+            "value": null
+          },
+          "same_finding_pair_recall": {
+            "denominator": 1,
+            "numerator": 0,
+            "value": 0.0
+          }
+        }
+      }
+    },
+    "route_recovery_candidate_metrics": {
+      "critical_operation_recall": {
+        "denominator": 1,
+        "numerator": 0,
+        "value": 0.0
+      },
+      "entry_point_recall": {
+        "denominator": 1,
+        "numerator": 0,
+        "value": 0.0
+      },
+      "independent_two_endpoint_hit_recall": {
+        "definition": "both endpoint roles match somewhere, possibly in different findings",
+        "denominator": 1,
+        "numerator": 0,
+        "value": 0.0
+      },
+      "pair_precision": {
+        "definition": "reported findings matched to at least one selected ground-truth entry",
+        "denominator": 0,
+        "numerator": 0,
+        "value": null
+      },
+      "same_finding_pair_recall": {
+        "denominator": 1,
+        "numerator": 0,
+        "value": 0.0
+      }
+    },
+    "status": "available_same_run_candidate_ablation"
+  },
+  "schema": "vulnagent.vulngym-endpoint-metrics/1",
+  "target_id": "target-fdcae9fd-447b-465b-acd4-0650360a2618",
+  "task_id": "task-986d8921-b429-468f-b6fe-ed349a3fa9eb"
+}

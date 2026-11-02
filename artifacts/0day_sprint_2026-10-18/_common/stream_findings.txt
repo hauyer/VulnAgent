@@ -1,0 +1,19 @@
+=== clone uavs3d ===
+uavs3d cloned
+--- uavs3d repo bitstream files ---
+--- uavs3d top dirs ---
+CMakeLists.txt
+COPYING
+README.md
+build
+source
+test
+version.bat
+version.sh
+--- uavs3d test/example dirs ---
+uavs3d/test
+=== clone vvdec v3.2.0 ===
+vvdec cloned
+--- vvdec bitstream files ---
+--- vvdec test dir ---
+DONE

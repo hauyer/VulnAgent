@@ -1,0 +1,79 @@
+[
+  {
+    "entry_id": "entry-00062",
+    "report_id": "GHSA-C6XV-RCVW-V685",
+    "project": "open-webui",
+    "vuln_title": "Open WebUI SSRF via /api/v1/retrieval/process/web 缺失云元数据端点拦截 (CVE-2025-65958)",
+    "category": "注入/服务端请求伪造",
+    "snapshot": {
+      "method": "codeload_tarball",
+      "sha256": "3e630176e0a7668107471ad4665c0bc8809aa21523d89b8b413600cfdddc01c0",
+      "bytes": 54718939
+    },
+    "static_scan": {
+      "n_files": 339,
+      "top": [
+        {
+          "file": "backend/open_webui/routers/retrieval.py",
+          "score": 893,
+          "n_sink": 5,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/images.py",
+          "score": 354,
+          "n_sink": 22,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/audio.py",
+          "score": 344,
+          "n_sink": 30,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/openai.py",
+          "score": 319,
+          "n_sink": 26,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/ollama.py",
+          "score": 318,
+          "n_sink": 32,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/routers/auths.py",
+          "score": 252,
+          "n_sink": 5,
+          "hint_tier": true
+        },
+        {
+          "file": "backend/open_webui/utils/oauth.py",
+          "score": 244,
+          "n_sink": 65,
+          "hint_tier": false
+        },
+        {
+          "file": "backend/open_webui/main.py",
+          "score": 233,
+          "n_sink": 17,
+          "hint_tier": true
+        }
+      ]
+    },
+    "model": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "raw": "",
+      "picks": {
+        "entry_point": [],
+        "critical_operation": []
+      },
+      "error": null
+    },
+    "synthesize": {
+      "n_findings": 100
+    }
+  }
+]
