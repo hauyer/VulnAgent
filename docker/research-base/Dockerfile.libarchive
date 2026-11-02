@@ -1,0 +1,34 @@
+# Target-specific development dependencies for the local libarchive fuzz image.
+# Build from the already provisioned local image; no target or model is fetched.
+#
+#   docker build -f docker/research-base/Dockerfile.libarchive \
+#     -t research-base:libarchive-2026-10-23-deps docker/research-base
+#   docker run --rm --network none research-base:libarchive-2026-10-23-deps --check
+#
+# The baseline image already provides the compiler, sanitizer runtimes, and
+# compression/XML development libraries. These packages restore the optional
+# crypto and ACL build paths used by libarchive's Ubuntu CI matrix. Installed
+# package versions and APT index hashes are retained in the image so each run
+# can identify the build environment. Package copyright notices remain under
+# /usr/share/doc/<package>/copyright.
+ARG LIBARCHIVE_BASE_IMAGE=research-base:libarchive-2026-10-21
+FROM ${LIBARCHIVE_BASE_IMAGE}
+ARG LIBARCHIVE_BASE_IMAGE
+
+LABEL org.vulnagent.profile="libarchive-research"
+LABEL org.vulnagent.base-image="${LIBARCHIVE_BASE_IMAGE}"
+
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        libssl-dev libacl1-dev libattr1-dev nettle-dev libmbedtls-dev; \
+    mkdir -p /opt/vulnagent-provenance; \
+    { \
+        echo 'Supplemental libarchive crypto/ACL build dependencies:'; \
+        dpkg-query -W libssl-dev libacl1-dev libattr1-dev nettle-dev libmbedtls-dev; \
+        echo; \
+        echo 'APT package index SHA-256:'; \
+        find /var/lib/apt/lists -maxdepth 1 -type f -name '*Packages*' -print0 \
+            | sort -z | xargs -0 -r sha256sum; \
+    } > /opt/vulnagent-provenance/libarchive-crypto-acl-dependencies.txt; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb

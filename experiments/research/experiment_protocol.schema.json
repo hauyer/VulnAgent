@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vulnagent.local/schemas/experiment_protocol_v1.json",
+  "title": "VulnAgent Internal Research Experiment Protocol",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "experiment_id",
+    "registered_at",
+    "fresh_case_required",
+    "protocol",
+    "case_ledger",
+    "runs"
+  ],
+  "properties": {
+    "schema_version": { "const": "vulnagent.experiment/1" },
+    "experiment_id": { "type": "string", "minLength": 1 },
+    "registered_at": { "type": "string", "format": "date-time" },
+    "fresh_case_required": { "type": "boolean" },
+    "protocol": { "$ref": "#/$defs/protocol" },
+    "case_ledger": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/caseLedgerEntry" }
+    },
+    "runs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/run" }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "protocol": { "properties": { "design": { "const": "paired" } } }
+        }
+      },
+      "then": {
+        "properties": {
+          "runs": { "items": { "required": ["pair_id"] } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "fresh_case_required": { "const": true } } },
+      "then": {
+        "properties": {
+          "case_ledger": {
+            "items": {
+              "if": { "properties": { "selected": { "const": true } } },
+              "then": {
+                "properties": {
+                  "prior_status": { "const": "unseen" },
+                  "authorization_status": { "const": "authorized" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "protocol": {
+      "type": "object",
+      "required": [
+        "design",
+        "arms",
+        "primary_metric",
+        "planned_repeats_per_arm",
+        "controlled_fields"
+      ],
+      "properties": {
+        "design": { "enum": ["independent", "paired"] },
+        "arms": {
+          "type": "object",
+          "required": ["control", "treatment"],
+          "properties": {
+            "control": { "type": "string", "minLength": 1 },
+            "treatment": { "type": "string", "minLength": 1 }
+          }
+        },
+        "primary_metric": {
+          "type": "object",
+          "required": ["name", "direction"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "unit": { "type": "string" },
+            "direction": { "enum": ["maximize", "minimize"] }
+          }
+        },
+        "planned_repeats_per_arm": { "type": "integer", "minimum": 1 },
+        "controlled_fields": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "variant_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "treatment_delivery_gate": {
+          "type": "object",
+          "required": ["arm", "required_metrics"],
+          "properties": {
+            "arm": { "type": "string", "minLength": 1 },
+            "required_metrics": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "caseLedgerEntry": {
+      "type": "object",
+      "required": [
+        "case_id",
+        "prior_status",
+        "authorization_status",
+        "selected",
+        "post_status"
+      ],
+      "properties": {
+        "case_id": { "type": "string", "minLength": 1 },
+        "prior_status": { "enum": ["unseen", "consumed", "unknown"] },
+        "authorization_status": { "enum": ["authorized", "unauthorized", "pending"] },
+        "selected": { "type": "boolean" },
+        "post_status": { "enum": ["selected", "consumed", "excluded"] }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "run_id",
+        "arm",
+        "case_id",
+        "status",
+        "identity",
+        "budget",
+        "metrics",
+        "artifact_sha256"
+      ],
+      "properties": {
+        "run_id": { "type": "string", "minLength": 1 },
+        "arm": { "type": "string", "minLength": 1 },
+        "case_id": { "type": "string", "minLength": 1 },
+        "pair_id": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["planned", "running", "completed", "failed", "skipped"] },
+        "failure_class": { "type": ["string", "null"] },
+        "identity": { "type": "object" },
+        "budget": { "type": "object" },
+        "metrics": { "type": "object" },
+        "artifact_sha256": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "completed" } } },
+          "then": { "properties": { "artifact_sha256": { "minProperties": 1 } } }
+        }
+      ]
+    }
+  }
+}

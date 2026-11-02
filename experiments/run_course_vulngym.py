@@ -364,7 +364,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         return 0
 
     service_base = f"http://127.0.0.1:{args.port}"
-    triggers = list(args.trigger) or ["SHUTDOWN THE SERVER"]
+    triggers = list(args.trigger or []) or ["SHUTDOWN THE SERVER"]
     adapter = CourseVerificationAdapter(
         probe=_probe(args),
         env=DockerEnvHandle(args.container) if not args.no_docker else None,
@@ -523,7 +523,11 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         print(f"judge script not found: {judge_py}")
         return 2
 
-    cmd = [sys.executable, str(judge_py), "--findings", str(findings_path), "-v"]
+    # The course judge can print Unicode output. Windows' active code page may
+    # not encode it, so force UTF-8 in the child interpreter as well as when
+    # the parent captures its output.
+    cmd = [sys.executable, "-X", "utf8", str(judge_py),
+           "--findings", str(findings_path), "-v"]
     if args.no_dynamic:
         cmd.append("--no-dynamic")
 
@@ -556,6 +560,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "dynamic_oracle": dynamic,
         "advisory_recall": recall,
         "no_dynamic": args.no_dynamic,
+        "python_utf8_mode": True,
         "judge_sha256": sha256_of(judge_py),
         "findings_sha256": sha256_of(findings_path),
         "cmd": [str(item) for item in cmd],

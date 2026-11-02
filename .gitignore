@@ -45,6 +45,9 @@ artifacts/review-annotations.json
 artifacts/*.db
 artifacts/*.db-shm
 artifacts/*.db-wal
+artifacts/research/research_memo.sqlite3
+artifacts/research/research_memo.sqlite3-shm
+artifacts/research/research_memo.sqlite3-wal
 
 # Local/open-research sample packs may contain compiled or redistribution-
 # restricted material. Keep manifests, licenses and self-authored fixtures in
@@ -104,4 +107,14 @@ artifacts/benchmark/gt_sealed/
 # store; these disposable workdirs stay local.
 /verify-*/
 .preview/
+
+# Local verification and test scratch output (keep on disk, exclude generated workspaces).
+/artifacts/independent_verify/
+/artifacts/local_scratch/
+
+# Locally extracted upstream trees used while reviewing VulnGym source caches.
+# Keep the user's existing files on disk, but do not traverse or add these
+# generated copies to the repository (some upstream paths exceed Windows limits).
+artifacts/course_exam/vulngym_batch/source_cache/
+artifacts/course_exam/.course-task-history.sqlite3
 

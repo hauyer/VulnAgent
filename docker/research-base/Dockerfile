@@ -3,7 +3,7 @@
 # Build (M0 acceptance):
 #   docker build -t research-base:m0 -f docker/research-base/Dockerfile docker/research-base
 # Self-check (must be all green):
-#   docker run --rm --network none research-base:m0 /opt/vatools/selfcheck.py
+#   docker run --rm --network none research-base:m0 --check
 #
 # NOTE: CodeQL/Ghidra downloads and Fuzz Introspector pins are completed
 # during M1; the M0 image carries the toolchain + kernel supervisor only.

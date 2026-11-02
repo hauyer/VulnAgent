@@ -7,12 +7,12 @@
 # Build:
 #   docker build -t research-base:m1 -f docker/research-base/Dockerfile.m3 docker/research-base
 # Self-check:
-#   docker run --rm --network none research-base:m1 /opt/vatools/selfcheck.py
+#   docker run --rm --network none research-base:m1 --check
 FROM research-base:m0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     afl++ libclang-rt-17-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# afl-fuzz must exist after this layer (self-check asserts it).
+# The build-time check below asserts that AFL++ binaries exist in this layer.
 RUN test -x /usr/bin/afl-fuzz && test -x /usr/bin/afl-clang-fast
