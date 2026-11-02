@@ -137,8 +137,9 @@ class TestLibfuzzerCmd:
             _plan(),
             binary="/b/f", seed_corpus_dir="/s", working_corpus_dir="/w", crash_dir="/c",
         )
-        for flag in ("-handle_segv=1", "-handle_abort=1", "-handle_bus=1", "-detect_leaks=0"):
+        for flag in ("-handle_segv=1", "-handle_abrt=1", "-handle_bus=1", "-detect_leaks=0"):
             assert flag in cmd
+        assert "-handle_abort=1" not in cmd
 
     def test_chunk_time_used(self) -> None:
         cmd = build_libfuzzer_cmd(
@@ -147,6 +148,22 @@ class TestLibfuzzerCmd:
             chunk_seconds=1800,
         )
         assert "-max_total_time=1800" in cmd
+
+    def test_explicit_chunk_seed_is_forwarded(self) -> None:
+        cmd = build_libfuzzer_cmd(
+            _plan(random_seed=123),
+            binary="/b/f", seed_corpus_dir="/s", working_corpus_dir="/w", crash_dir="/c",
+            seed=456,
+        )
+        assert "-seed=456" in cmd
+
+    @pytest.mark.parametrize("seed", [True, -1, 0x80000000, 1.5])
+    def test_invalid_seed_is_rejected(self, seed) -> None:
+        with pytest.raises(ValueError, match="seed"):
+            build_libfuzzer_cmd(
+                _plan(), binary="/b/f", seed_corpus_dir="/s",
+                working_corpus_dir="/w", crash_dir="/c", seed=seed,
+            )
 
 
 class TestMergeMinimize:
@@ -199,6 +216,11 @@ class TestPlanChunks:
         with pytest.raises(ValueError):
             LonghaulPlan(total_seconds=100, chunk_seconds=200)
 
+    @pytest.mark.parametrize("seed", [True, -1, 0x80000000, 1.5])
+    def test_plan_validation_rejects_invalid_seed(self, seed) -> None:
+        with pytest.raises(ValueError, match="random_seed"):
+            LonghaulPlan(total_seconds=100, chunk_seconds=100, random_seed=seed)
+
 
 # ---------------------------------------------------------------------------
 # Final stats / crash enumeration
@@ -220,6 +242,22 @@ class TestStats:
         assert s.corpus_bytes == 1200
         assert s.edges == 120
         assert s.features == 45
+        assert s.executed_units_source == "final_stats"
+        assert s.executed_units_complete is True
+
+    def test_progress_counter_is_preserved_but_marked_incomplete(self) -> None:
+        s = parse_final_stats(
+            "#12345: cov: 98 ft: 245 corp: 11/1200b exec/s: 44 rss: 8Mb\n"
+        )
+        assert s.executed_units == 12345
+        assert s.executed_units_source == "progress_counter"
+        assert s.executed_units_complete is False
+
+    def test_done_marker_is_an_exact_unit_count(self) -> None:
+        s = parse_final_stats("#54321 DONE cov: 98 ft: 245\n")
+        assert s.executed_units == 54321
+        assert s.executed_units_source == "done_marker"
+        assert s.executed_units_complete is True
 
     def test_missing_stats_degrade_to_none(self) -> None:
         s = parse_final_stats("")

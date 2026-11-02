@@ -15,15 +15,24 @@ Two layers:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from vulnagent.automation.discovery import AutomationDiscoveryEngine
+from vulnagent.automation.discovery import _COVERAGE_FRESH_RESERVE_S
 from vulnagent.automation.episode_runner import ExecResult
 from vulnagent.bootstrap import build_research_application
 from vulnagent.contracts import FuzzRequest, VulnerabilityStatus
+from vulnagent.llm.base import BaseLLM
+from vulnagent.llm.mock import MockLLM
+from vulnagent.llm.policy import ModelPurpose
+from vulnagent.fuzz.mock import MockFuzzEngine
+from vulnagent.settings import Settings
 
 
 CRASH_LOG = (
@@ -37,9 +46,31 @@ class _BaseRunner:
         self.ws = Path(workspace)
         self.round_cmds: list[str] = []
 
+    def checkpoint_identity(self) -> dict[str, object]:
+        return {"adapter": "architecture-fake-runner/1", "image": "test-image"}
+
     def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
+        if inner_cmd == "sh /workspace/harness/build.sh":
+            return ExecResult(0, "BUILD_OK\n", "")
+        if inner_cmd.startswith("test -x /workspace/build/"):
+            return ExecResult(0, "", "")
+        if "-runs=1 -max_len=4096" in inner_cmd:
+            return ExecResult(
+                0, "DONE cov: 10 ft: 20\nstat::number_of_executed_units: 1\n", "",
+            )
+        # F2: coverage command is a single compound line with both llvm-cov
+        # and sha256sum (binary/profdata identity). Dispatch it before the
+        # bare crash sha256sum branch.
+        if "cov_sets" in inner_cmd or "llvm-cov" in inner_cmd:
+            return ExecResult(
+                0,
+                '{"status":"ok","observed":[],"observed_detail":[],'
+                '"reachable":[]}',
+                "",
+            )
         if "sha256sum" in inner_cmd:
-            return ExecResult(0, "ab12cd34  /workspace/crashes/crash-abc\n", "")
+            digest = hashlib.sha256(b"\x00\x29\x16").hexdigest()
+            return ExecResult(0, f"{digest}  /workspace/crashes/crash-abc\n", "")
         m = re.search(r"round_(\d+)\.log", inner_cmd)
         if m:
             self.round_cmds.append(inner_cmd)
@@ -53,11 +84,11 @@ class _BaseRunner:
     def _round_log(self) -> str:
         return "DONE cov: 10 ft: 20\n"
 
-    def list_crash_files(self):
+    def list_crash_files(self, timeout_s: float = 60):
         d = self.ws / "crashes"
         return [p.name for p in d.glob("crash-*")] if d.is_dir() else []
 
-    def read_file(self, path: str):
+    def read_file(self, path: str, timeout_s: float = 60):
         p = self.ws / "rounds" / Path(path).name
         return p.read_text(encoding="utf-8") if p.is_file() else ""
 
@@ -79,6 +110,20 @@ class MockVerifier:
             status=VulnerabilityStatus.CONFIRMED,
             rationale="mock: vuln crashes, fixed does not",
             confidence=0.9,
+        )
+
+
+class _HarnessLLM(BaseLLM):
+    """Small valid harness response for tests of the pre-build Longhaul gate."""
+
+    async def generate(self, prompt: str, **kwargs) -> str:
+        return (
+            "#include <stddef.h>\n#include <stdint.h>\n"
+            "#include \"libx.h\"\n"
+            "int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {\n"
+            "    x_parse(NULL, data, (int)size);\n"
+            "    return 0;\n"
+            "}\n"
         )
 
 
@@ -104,23 +149,40 @@ def _make_fixed(tmp_path: Path) -> Path:
     return fixed
 
 
-def _engine(tmp_path: Path, verifier: MockVerifier, runner_cls):
+def _engine(tmp_path: Path, verifier: MockVerifier, runner_cls, *, llm=None):
     return AutomationDiscoveryEngine(
         workspace_root=tmp_path / "ws", fallback=SimpleNamespace(run=lambda r: None),
-        llm=None, runner_factory=lambda ws, img: runner_cls(ws, img),
+        llm=llm, runner_factory=lambda ws, img: runner_cls(ws, img),
         verifier=verifier,
     )
 
 
-def _run(engine: AutomationDiscoveryEngine, target: Path, fixed: Path | None):
+def _run(
+    engine: AutomationDiscoveryEngine,
+    target: Path,
+    fixed: Path | None,
+    *,
+    time_budget_seconds: int = 600,
+    longhaul_threshold: int | None = None,
+    extra_metadata: dict | None = None,
+):
     metadata = {"analysis_mode": "research", "execute": True,
                 "local_authorized": True, "dynamic_validation": True,
                 "rounds": [10], "image": "research-base:m1", "duration_s": 10}
+    if longhaul_threshold is not None:
+        metadata["longhaul_threshold"] = longhaul_threshold
+        metadata["chunk_seconds"] = min(600, time_budget_seconds)
+    if extra_metadata:
+        metadata.update(extra_metadata)
     if fixed is not None:
         metadata["fixed_source_path"] = str(fixed)
     request = FuzzRequest(
         task_id="t-w345", target_id="libx",
-        target_path=str(target), authorized=True, time_budget_seconds=300,
+        # The episode adapter holds a 300s post-action/readback reserve before
+        # launching a fuzz round, so leave enough budget for that gate plus the
+        # 10s test round.
+        target_path=str(target), authorized=True,
+        time_budget_seconds=time_budget_seconds,
         metadata=metadata,
     )
     loop = asyncio.new_event_loop()
@@ -146,6 +208,67 @@ def test_research_app_wires_automation_discovery_engine(tmp_path: Path):
     # the capability the FuzzAgent actually calls -- not a parallel Mock engine.
     assert svc.capabilities.fuzz_engine.__class__.__name__ == "_FakeEngine"
     assert svc.capabilities.verifier.__class__.__name__ == "_FakeVerifier"
+
+
+def test_research_app_binds_primary_llm_to_injected_discovery_engine(
+    tmp_path: Path,
+):
+    settings = Settings(
+        _env_file=None,
+        vulnagent_profile="research",
+        llm_provider="mock",
+        storage_backend="memory",
+        research_workspace_root=str(tmp_path / "research-workspaces"),
+    )
+    selected_model = MockLLM()
+    engine = AutomationDiscoveryEngine(
+        workspace_root=tmp_path / "engine-workspace",
+        fallback=MockFuzzEngine(),
+    )
+
+    app = build_research_application(
+        settings=settings,
+        llm=selected_model,
+        discovery_engine=engine,
+    )
+
+    assert app.llm is selected_model
+    assert engine.llm is selected_model
+
+    # An engine deliberately constructed with its own primary adapter remains
+    # supported when the application caller does not override it.
+    custom_model = MockLLM()
+    custom_engine = AutomationDiscoveryEngine(
+        workspace_root=tmp_path / "custom-engine-workspace",
+        fallback=MockFuzzEngine(),
+        llm=custom_model,
+    )
+    build_research_application(
+        settings=settings,
+        discovery_engine=custom_engine,
+    )
+    assert custom_engine.llm is custom_model
+
+
+def test_research_app_wires_configured_local_critic_into_discovery(tmp_path: Path):
+    svc = build_research_application(settings=Settings(
+        _env_file=None,
+        research_workspace_root=str(tmp_path / "research-workspaces"),
+        research_assistant_enabled=False,
+        research_critic_enabled=True,
+        research_assistant_model="qwen2.5:7b-instruct-q4_K_M",
+        research_action_effort="medium",
+    ))
+
+    engine = svc.capabilities.fuzz_engine
+    assert isinstance(engine, AutomationDiscoveryEngine)
+    assert engine.critic_llm is not None
+    assert engine.critic_llm.model == "qwen2.5:7b-instruct-q4_K_M"
+    assert engine.critic_enabled is True
+    assert svc.model_policy is engine.model_policy
+    assert engine.model_policy.profile(ModelPurpose.ACTION_SELECT)["effort"] == (
+        "medium"
+    )
 
 
 def test_crash_path_hands_candidate_to_verifier_and_writes_facts(tmp_path: Path):
@@ -214,3 +337,65 @@ def test_dict_and_seed_corpus_reach_the_fuzz_command(tmp_path: Path):
     ws = next((tmp_path / "ws").rglob("program_index.json")).parent
     corpus_files = list((ws / "corpus").glob("seed-*"))
     assert (ws / "corpus" / "bootstrap").is_file()
+
+
+@pytest.mark.parametrize(
+    ("budget_seconds", "expected_chunks", "fuzz_units"),
+    [
+        (1200, 2, 40),
+        (1600, 3, 60),
+    ],
+)
+def test_longhaul_reserves_coverage_and_projects_chunk_outcome(
+    tmp_path: Path, budget_seconds: int, expected_chunks: int,
+    fuzz_units: int,
+):
+    class ChunkRunner(_BaseRunner):
+        def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
+            match = re.search(r"> /workspace/rounds/chunk_(\d+)\.log", inner_cmd)
+            if match:
+                index = int(match.group(1))
+                (self.ws / "rounds").mkdir(parents=True, exist_ok=True)
+                (self.ws / "rounds" / f"chunk_{index}.log").write_text(
+                    "#20 DONE cov: 10 ft: 20\n"
+                    "stat::number_of_executed_units: 20\n",
+                    encoding="utf-8",
+                )
+                return ExecResult(0, f"chunk_{index}_exit=0\n", "")
+            return super().run_shell(inner_cmd, timeout_s=timeout_s)
+
+    engine = _engine(tmp_path, MockVerifier(), ChunkRunner, llm=_HarnessLLM())
+    result = _run(
+        engine, _make_target(tmp_path), None,
+        time_budget_seconds=budget_seconds, longhaul_threshold=1,
+        extra_metadata={"generate_harness": True},
+    )
+
+    stages = result.metadata["stages"]
+    # A fresh coverage measurement requests the measured cold-build, replay,
+    # and export budget (2280s). When that reserve cannot fit, Longhaul may
+    # use the remaining balance and source coverage stays unprotected.
+    assert stages["coverage_budget_reserve"]["requested_seconds"] == (
+        _COVERAGE_FRESH_RESERVE_S
+    )
+    assert stages["coverage_budget_reserve"]["protected_seconds"] == 0.0
+    assert stages["coverage_budget_reserve"]["released_seconds"] == 0.0
+    assert stages["longhaul"]["status"] == "executed"
+    assert len(stages["longhaul"]["chunks"]) == expected_chunks
+    assert all(chunk["status"] == "clean" for chunk in stages["longhaul"]["chunks"])
+
+    workspace = next((tmp_path / "ws").rglob("campaign_summary.json")).parent
+    episodes = json.loads((workspace.parent / "episodes.json").read_text(encoding="utf-8"))
+    campaign = json.loads((workspace / "campaign_summary.json").read_text(encoding="utf-8"))
+    metrics = campaign["execution_metrics"]["longhaul"]
+    # The top-level rounds list is only the preflight smoke; chunk outcomes
+    # are separately recorded in the Longhaul stage and campaign ledger.
+    assert len(episodes["rounds"]) == 1
+    assert episodes["rounds"][0]["verdict"] == "clean"
+    assert episodes["coverage_status"] == "unavailable"
+    assert metrics["attempted_chunks"] == expected_chunks
+    assert metrics["deferred_chunks"] == 0
+    assert metrics["observed_fuzz_units"] == fuzz_units
+    assert metrics["fuzz_units_complete"] is True
+    assert result.executed is True
+    assert result.metadata["failed"] is False

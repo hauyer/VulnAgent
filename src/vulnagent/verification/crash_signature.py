@@ -24,7 +24,9 @@ public contracts.
 from __future__ import annotations
 
 import logging
+import hashlib
 import re
+from dataclasses import dataclass
 
 __all__ = [
     "MAX_CRASH_STATE_FRAMES",
@@ -33,6 +35,9 @@ __all__ = [
     "SANITIZER_ASAN",
     "SANITIZER_UBSAN",
     "normalize_frame",
+    "CrashLogIdentity",
+    "classify_crash_log",
+    "valid_crash_fingerprint",
     "crash_root_cause_key",
     "detect_sanitizer_fault",
     "count_sanitizer_traces",
@@ -238,45 +243,107 @@ def _assemble(fault: str, frames: tuple[str, ...]) -> str:
     return f"{fault} | {body}" if fault else body
 
 
-def crash_root_cause_key(stderr_or_stack: str, *, fault_kind: str = "") -> str:
-    """Compute the ClusterFuzz-style root-cause dedup key for a crash log.
+@dataclass(frozen=True, slots=True)
+class CrashLogIdentity:
+    """Canonical stack-derived identity for one crash log.
+
+    ``root_cause_key`` is a readable exact stack signature. ``event_fingerprint``
+    identifies a crash event even when several input files were emitted from one
+    round and cannot safely be attributed individually. Neither value confirms a
+    vulnerability; callers must preserve attribution status separately.
+    """
+
+    fault_kind: str
+    frames: tuple[str, ...]
+    root_cause_key: str
+    root_cause_fingerprint: str
+    event_fingerprint: str
+    identity_status: str
+
+
+def _fingerprint(namespace: str, value: str) -> str:
+    digest = hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()
+    return f"{namespace}:{digest[:24]}"
+
+
+def valid_crash_fingerprint(value: str, kind: str) -> bool:
+    """Check the versioned fingerprint namespace and bounded digest shape."""
+    namespace = {
+        "root_cause": "crash-root-v1",
+        "crash_event": "crash-event-v1",
+    }.get(kind)
+    return bool(
+        namespace
+        and re.fullmatch(rf"{re.escape(namespace)}:[0-9a-f]{{24}}", value or "")
+    )
+
+
+def classify_crash_log(
+    stderr_or_stack: str,
+    *,
+    fault_kind: str = "",
+    security_flag: str | None = None,
+) -> CrashLogIdentity:
+    """Extract one canonical stack identity for discovery and verification.
 
     Args:
         stderr_or_stack: sanitizer stderr / symbolized stack trace.
-        fault_kind: the sanitizer bucket, e.g. ``heap-buffer-overflow`` or
-            ``READ of size 8``. Inferred from the sanitizer header when empty.
+        fault_kind: sanitizer bucket, inferred from the header when empty.
+        security_flag: optional triage label included in the event fingerprint.
 
-    Returns:
-        ``fault_kind | frame1 ; frame2 ; frame3`` with at most
-        :data:`MAX_CRASH_STATE_FRAMES` normalized business frames. When the
-        stack is untrusted (OOM / timeout) or carries no business frame, the
-        key falls back to ``fault_kind | <target>``.
+    The readable root-cause key and both fingerprints use this same normalized
+    frame sequence. Empty/untrusted stacks retain the legacy target fallback in
+    the readable key, while their fingerprints remain empty so callers cannot
+    accidentally merge unrelated unattributed failures.
     """
     text = stderr_or_stack or ""
     fault = (fault_kind or "").strip() or _infer_fault_kind(text)
 
-    if _UNTRUSTED_RE.search(text):
-        target = _extract_target_name(text)
-        logger.debug("untrusted stack (OOM/timeout); falling back to target %r", target)
-        return _assemble(fault, (target,))
-
     frames: list[str] = []
-    for raw_line in text.splitlines():
-        func = _extract_function(raw_line)
-        if func is None:
-            continue
-        token = normalize_frame(func)
-        if token in _EMPTY_TOKENS or token in IGNORED_FUNCTIONS:
-            continue
-        if any(hint in raw_line for hint in SYSTEM_LIBRARY_HINTS):
-            continue
-        frames.append(token)
-        if len(frames) >= MAX_CRASH_STATE_FRAMES:
-            break
+    untrusted = bool(_UNTRUSTED_RE.search(text))
+    if not untrusted:
+        for raw_line in text.splitlines():
+            func = _extract_function(raw_line)
+            if func is None:
+                continue
+            token = normalize_frame(func)
+            if token in _EMPTY_TOKENS or token in IGNORED_FUNCTIONS:
+                continue
+            if any(hint in raw_line for hint in SYSTEM_LIBRARY_HINTS):
+                continue
+            frames.append(token)
+            if len(frames) >= MAX_CRASH_STATE_FRAMES:
+                break
 
-    if not frames:
+    if frames:
+        frame_tuple = tuple(frames)
+        root_key = _assemble(fault, frame_tuple)
+        root_fingerprint = _fingerprint("crash-root-v1", root_key)
+        event_material = "\0".join((fault, *frame_tuple, security_flag or ""))
+        event_fingerprint = _fingerprint("crash-event-v1", event_material)
+        status = "attributed_frames"
+    else:
         target = _extract_target_name(text)
-        logger.debug("no business frame found; falling back to target %r", target)
-        frames = [target]
+        if untrusted:
+            logger.debug("untrusted stack (OOM/timeout); falling back to target %r", target)
+        else:
+            logger.debug("no business frame found; falling back to target %r", target)
+        frame_tuple = ()
+        root_key = _assemble(fault, (target,))
+        root_fingerprint = ""
+        event_fingerprint = ""
+        status = "unattributed_stack"
 
-    return _assemble(fault, tuple(frames))
+    return CrashLogIdentity(
+        fault_kind=fault,
+        frames=frame_tuple,
+        root_cause_key=root_key,
+        root_cause_fingerprint=root_fingerprint,
+        event_fingerprint=event_fingerprint,
+        identity_status=status,
+    )
+
+
+def crash_root_cause_key(stderr_or_stack: str, *, fault_kind: str = "") -> str:
+    """Compute the readable root-cause key using the shared crash classifier."""
+    return classify_crash_log(stderr_or_stack, fault_kind=fault_kind).root_cause_key

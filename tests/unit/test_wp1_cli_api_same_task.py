@@ -75,8 +75,14 @@ def test_wp1_cli_prepare_only_task_is_read_identically_via_api(tmp_path: Path):
 
     verdict = json.loads((output / 'verdict.json').read_text(encoding='utf-8'))
     report = json.loads((output / 'report.json').read_text(encoding='utf-8'))
+    export_manifest = json.loads(
+        (output / 'export_manifest.json').read_text(encoding='utf-8')
+    )
     task_id = verdict['task_id']
     assert task_id
+    assert export_manifest['schema'] == 'vulnagent-cli-export/1'
+    assert export_manifest['identity']['task_id'] == task_id
+    assert 'evidence.json' in export_manifest['files']
 
     # --- Prepare-only discipline: no container, no model, no dynamic claim. ---
     assert runner_invocations == []

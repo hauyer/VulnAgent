@@ -1,0 +1,166 @@
+{
+  "reviewed_on": "2026-10-19",
+  "timezone": "Asia/Shanghai",
+  "branch": "feature/0day-harness",
+  "head": "1bfbf1d8c1dc3f219ad381f4ee4b1e0b4d00f936",
+  "workspace": "D:/课程设计小学期/VulnAgent",
+  "git_status_path_count_before_review_docs": 310,
+  "review_type": "source_and_saved_records_only",
+  "tests_run_this_review": false,
+  "targets_models_containers_run_this_review": false,
+  "course_benchmarks_deferred": true,
+  "guide": "docs/current/reflection_review_and_stage_g_plan_2026-10-19.md",
+  "claimed_2907_passed_4_failed": "self_reported_in_reflection_without_located_matching_raw_full_log",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "622ed3ebc41386a4a804bba4a95d70ee48e655e69fe81db0e90cba939ba8b6ee",
+      "bytes": 18424
+    },
+    {
+      "path": "docs/current/reflection_gap_assessment_2026-10-19.md",
+      "sha256": "46a6be460651fdd702e8ccd9f2bdc9dc42297640e12fb9848c75ae0749c9e134",
+      "bytes": 9253
+    },
+    {
+      "path": "src/vulnagent/bootstrap.py",
+      "sha256": "c97a55b2e6a8b4a02908427ab1cfca96e13193919581cc08484c2e4e5d7c400f",
+      "bytes": 26843
+    },
+    {
+      "path": "src/vulnagent/automation/discovery.py",
+      "sha256": "7e9d0275f08b33488863cf4003f40508091c9379223dfb3a3e6c6c3aa8f165b3",
+      "bytes": 171301
+    },
+    {
+      "path": "src/vulnagent/automation/episode_runner.py",
+      "sha256": "0065265f9d558f63ef92b390011874d6693836e89e32911f9d170d55678197d2",
+      "bytes": 42144
+    },
+    {
+      "path": "src/vulnagent/automation/longhaul_campaign.py",
+      "sha256": "a4a6c92cf09e9b3ada63f435b30b6a393eec51d9708e3fef2938fb1f4a5de44e",
+      "bytes": 29660
+    },
+    {
+      "path": "src/vulnagent/automation/cli.py",
+      "sha256": "70a85e273e467e8d6d9eab5d465373c54b3ff0bf0887ededc97ea4ea21af2286",
+      "bytes": 10451
+    },
+    {
+      "path": "src/vulnagent/agents/verification_agent.py",
+      "sha256": "5a78a7490e77b80b824b7f810c6e71bd1b2365fc9a75f5370c610a4ed0feaac1",
+      "bytes": 12424
+    },
+    {
+      "path": "src/vulnagent/research/turn_policy.py",
+      "sha256": "bef723f58de03c3c7bf91fa907dd3e6b5ad8fb0e71800770490c811da98937db",
+      "bytes": 19454
+    },
+    {
+      "path": "src/vulnagent/research/turn_loop.py",
+      "sha256": "3b4877f6bda1c89e432ab0c21ffc63108da2574530e1a1356b1bf99b1d185642",
+      "bytes": 23277
+    },
+    {
+      "path": "src/vulnagent/research/hypothesis_state.py",
+      "sha256": "ac069bdc2a60baebbb0bbb3107e6f0765cdb45ada2af228c7b52bb9f42646b55",
+      "bytes": 10264
+    },
+    {
+      "path": "src/vulnagent/research/program_facts.py",
+      "sha256": "d62c867f1d69ead9a0ad50e70b525d3b1abb918148a1a146519a1e3405f4cf83",
+      "bytes": 11356
+    },
+    {
+      "path": "src/vulnagent/research/callsite_status.py",
+      "sha256": "4db423f1dee6d840f26de11e8a2e5cc25af1f8a6afced6b5ac15b6e1f8b459b7",
+      "bytes": 6598
+    },
+    {
+      "path": "src/vulnagent/research/coverage_layers.py",
+      "sha256": "973cbe83c5eb18f95ff5c21fcbcf5a4177748d299b386e3164f3485ee9c07099",
+      "bytes": 19717
+    },
+    {
+      "path": "src/vulnagent/research/experiment_spec.py",
+      "sha256": "934aaf66950bd53720602b2c7906a9f4ab901f8c3b48228da6328745028ee340",
+      "bytes": 12305
+    },
+    {
+      "path": "src/vulnagent/verification/replay_job_builder.py",
+      "sha256": "59d22a4eeace576e166e6f0ecb3f934dae2b06c211b915265682ca0b83014581",
+      "bytes": 11822
+    },
+    {
+      "path": "src/vulnagent/verification/replay_verifier.py",
+      "sha256": "e6c09219758fe7e20bce0d5702ee04f36274d03a36465a36851dc6dfae3c7f16",
+      "bytes": 78957
+    },
+    {
+      "path": "src/vulnagent/verification/replay_backed_verifier.py",
+      "sha256": "19b6e5e4a2cc6288534cccfa393408590ea6f63da5b9cbe558d117d2297483d0",
+      "bytes": 12452
+    },
+    {
+      "path": "src/vulnagent/verification/behavior_regression.py",
+      "sha256": "ad750c546e602d5d6bec1eb4acf3a87d01a1480322230ae79d6790df3ddc8645",
+      "bytes": 11610
+    },
+    {
+      "path": "src/vulnagent/verification/project_replay.py",
+      "sha256": "011a38db1a752a3d539d9009e248c7fecbf4d7a6394f0858c9f54b4c59d69a7e",
+      "bytes": 31291
+    },
+    {
+      "path": "src/vulnagent/core/orchestrator.py",
+      "sha256": "09f96ffddd557b98ee0f7eb7edd8bbd893273b647fed69a62a623e4da74871c8",
+      "bytes": 19975
+    },
+    {
+      "path": "src/vulnagent/report/generator.py",
+      "sha256": "ffdd6d35fa506bf2b6e7d50ef90045e24ce5dbebfe7ffb581799f81cb625a89c",
+      "bytes": 47844
+    },
+    {
+      "path": "src/vulnagent/report/html.py",
+      "sha256": "115e0d8754d6ddbef58970f4ad5393b7f2be9a24658ba17040b62a4a068ba0a8",
+      "bytes": 23124
+    },
+    {
+      "path": "src/vulnagent/report/pdf.py",
+      "sha256": "121b048ea2b1ae8d1303758d155c06afe70716d3830470d3b3ecc7eaa5fd3988",
+      "bytes": 19226
+    },
+    {
+      "path": "src/vulnagent/cases/case_pack.py",
+      "sha256": "dbb5f73b26c8e81ad379cdeb9b4b3c55bcbb605854d25238b3563809a8747c9c",
+      "bytes": 31151
+    },
+    {
+      "path": "src/vulnagent/cases/course_import_service.py",
+      "sha256": "d563aa6bfbb22589ed7a7f0de72086096e9f39a8db1bb9174d25d6e634f45f89",
+      "bytes": 12125
+    },
+    {
+      "path": "experiments/course/import_existing_cases_to_ledger.py",
+      "sha256": "2ac4bbe0af44131581e7425eff1f7b1e7747c35b4688d71867a58021e7f59a4f",
+      "bytes": 4783
+    },
+    {
+      "path": "tests/integration/test_replay_evidence_persistence.py",
+      "sha256": "6601942bf5bb70926cf995cc851351d3dfc3b1756d8b97e42041cf30e583f249",
+      "bytes": 9745
+    },
+    {
+      "path": "tests/integration/test_replay_job_formal_e2e.py",
+      "sha256": "91620e1f5dd22842498ebdbc017cf258df17a42a99fd69b2fc119bb24b0401a8",
+      "bytes": 10031
+    },
+    {
+      "path": "tests/integration/test_research_service_connectivity.py",
+      "sha256": "726458ed1cb3aec666c0a28393a9870843bd15f9edb22db5effdb6b139cd51a7",
+      "bytes": 8056
+    }
+  ]
+}

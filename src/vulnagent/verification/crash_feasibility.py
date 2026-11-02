@@ -132,19 +132,30 @@ def classify_crash_feasibility(
         reached = bool(harness_validity.get("input_reached_entry", True))
         build_ok = bool(harness_validity.get("build_valid", True))
         smoke = str(harness_validity.get("smoke", "") or "")
-        harness_valid = pre and reached and build_ok
+        # Stage D: structural defects are PROVEN harness misuse.  A smoke
+        # crash-on-seed on an otherwise well-formed harness is NOT proven
+        # misuse -- it may be a real target fault on benign input -- so it
+        # stays "unknown" rather than being attributed to the harness.
         if not build_ok:
             reasons.append("harness did not build validly")
-        if not pre:
+            harness_valid = False
+        elif not pre:
             reasons.append(
                 "harness violates object preconditions (NULL handle / "
                 "internal-API cast)"
             )
-        if not reached:
-            reasons.append("fuzz input never reaches a public entry")
-        if smoke == "harness_crash_on_seed":
-            reasons.append("harness crashed on the bootstrap seed itself")
             harness_valid = False
+        elif not reached:
+            reasons.append("fuzz input never reaches a public entry")
+            harness_valid = False
+        else:
+            harness_valid = True
+        if smoke == "harness_crash_on_seed":
+            reasons.append(
+                "well-formed harness crashed on the bootstrap seed; "
+                "validity unknown (not proven harness misuse)"
+            )
+            harness_valid = None
 
     # 3) No sanitizer fault at all: a nonzero exit is a non-fault abnormal
     #    exit (assert / loader / unknown), not a reproduced vulnerability.

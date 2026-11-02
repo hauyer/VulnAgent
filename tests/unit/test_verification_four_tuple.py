@@ -97,6 +97,16 @@ def _make_cfg(tmp_path, **overrides):
         "fixed_commit": "demo-fix",
         "discovery_run_id": "discovery-run-abc",
         "expected_location": "vuln.c:42:vulnerable_func",
+        # Stage D: valid sourced harness + declared behavior oracle on fix.
+        "harness_validity": {
+            "build_valid": True,
+            "preconditions_ok": True,
+            "input_reached_entry": True,
+            "smoke": "smoke_ok",
+        },
+        "behavior_oracles": [
+            {"oracle_type": "exit_code", "allowed_codes": [0]},
+        ],
     }
     cfg.update(overrides)
     return cfg
@@ -113,6 +123,18 @@ def _run_verify(candidate, cfg, runs, compiles=None, work_root=None):
 
 
 class TestFourTuple:
+    def test_fault_and_fix_without_root_cause_observation_is_not_confirmed(self):
+        record = VerificationRecord(
+            candidate_id="candidate-root-unknown",
+            discovery_run_id="discovery-run",
+            verification_run_id="verification-run",
+            fault_reproduced=True,
+            root_cause_supported=None,
+            fix_validated=True,
+        )
+
+        assert record.verdict_label() == "root_cause_unavailable"
+
     def test_fault_reproduced_fix_still_crashes_not_confirmed(self, tmp_path):
         cfg = _make_cfg(tmp_path)
         runs = _Runs({
@@ -178,6 +200,9 @@ class TestFourTuple:
         # Identity binding fails -> UNCERTAIN, input_identity_mismatch.
         assert result.status is VulnerabilityStatus.UNCERTAIN
         assert result.metadata["failure_classification"] == "input_identity_mismatch"
+        record = result.metadata["verification_record"]
+        assert record["fault_reproduced"] is None
+        assert record["verdict_label"] == "verification_unavailable"
 
     def test_verification_evidence_independent(self, tmp_path):
         discovery_ids = ["ev-discovery-1", "ev-discovery-2"]

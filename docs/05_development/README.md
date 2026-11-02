@@ -12,5 +12,6 @@
 | 课程与案例旧统计 | `08_course_three_tasks_results.md`、`*课程考核证据账本*`、`case_packages/` | 历史记录；与现行 PPT 第 9 页的“独立、经验证、高危”要求分别核对。 |
 | 研究证据 | `_research/` | 原始分析、旧测试日志和 JSON 快照；不能自动外推到新的未提交工作区。 |
 | 专项操作说明 | `software_code_audit_local_guide.md`、`exploitgym_blind_protocol.md`、`git_workflow.md` | 与当前代码、授权范围和课程要求逐项核对后使用。 |
+| 历史能力清点 | [`wp0_call_inventory.md`](wp0_call_inventory.md)、[`llvm_cov_reachable_gap_2026-10-15.md`](llvm_cov_reachable_gap_2026-10-15.md) | 旧阶段调用关系与覆盖缺口记录；反映当时发现，不替代当前源码审查。 |
 
 用户当前安排是先升级能力与推理闭环，课程要求的测试集与 Benchmark 放后面。本次整理不运行这些测试，也不调整本目录中的未提交开发笔记。

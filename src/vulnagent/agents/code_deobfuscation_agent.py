@@ -17,6 +17,7 @@ from vulnagent.contracts import (
     Task,
 )
 from vulnagent.utils.ids import new_evidence_id, new_message_id
+from vulnagent.utils.task_progress import persist_task_progress
 
 
 class DeobfuscationCapability(Protocol):
@@ -50,11 +51,6 @@ class CodeDeobfuscationAgent(BaseAgent):
             recovery = await self.engine.restore(analysis)
             recovery["status"] = "completed"
 
-        semantic = (
-            await self.enhancer.enhance(recovery)
-            if self.enhancer is not None
-            else {"used": False, "status": "not_configured", "annotations": []}
-        )
         deterministic = Evidence(
             evidence_id=new_evidence_id(),
             task_id=task.task_id,
@@ -65,7 +61,27 @@ class CodeDeobfuscationAgent(BaseAgent):
             reliability=0.82,
             created_by=self.name,
         )
+        persist_task_progress(deterministic)
+        call_evidence: list[Evidence] = []
+        if self.enhancer is None:
+            semantic = {
+                "used": False,
+                "status": "not_configured",
+                "annotations": [],
+            }
+        else:
+            enhance_for_task = getattr(self.enhancer, "enhance_for_task", None)
+            if callable(enhance_for_task):
+                semantic, call_evidence = await enhance_for_task(
+                    recovery,
+                    task=task,
+                    context=context,
+                    source_evidence_ids=(deterministic.evidence_id,),
+                )
+            else:
+                semantic = await self.enhancer.enhance(recovery)
         evidence = [deterministic]
+        evidence.extend(call_evidence)
         if semantic.get("used"):
             evidence.append(Evidence(
                 evidence_id=new_evidence_id(),

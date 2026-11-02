@@ -40,12 +40,151 @@ __all__ = [
     "blocking_harness_diagnostics",
     "classify_smoke",
     "attribute_crash",
+    # Stage D: mandatory sourced validity classification.
+    "HARNESS_VALID",
+    "HARNESS_INVALID",
+    "HARNESS_VALIDITY_UNKNOWN",
+    "VALIDITY_SOURCES",
+    "NormalizedValidity",
+    "normalize_harness_validity",
+    # Type-origin tri-state (AUD-01).
+    "TYPE_ORIGIN_CLEAN",
+    "TYPE_ORIGIN_CONFUSED",
+    "TYPE_ORIGIN_UNDETERMINED",
 ]
 
 #: Smoke outcomes.
 SMOKE_OK = "smoke_ok"
 SMOKE_CRASH_ON_SEED = "harness_crash_on_seed"
 SMOKE_UNKNOWN = "smoke_unknown"
+
+# --------------------------------------------------------------------------- #
+# Stage D: mandatory, sourced harness-validity classification.
+#
+# The discovery side hands verification a plain dict (it flows through
+# replay_context -> JSON), so the classification lives here as a normalizer:
+#
+#   * ``valid``   -- the harness builds, satisfies object preconditions, routes
+#                    input to a public entry, AND a benign seed survived.
+#   * ``invalid`` -- PROVEN harness misuse (NULL handle into an object API,
+#                    input never reaching a public entry, harness build invalid).
+#                    Its crash is rejected as a target candidate; the target's
+#                    own clues are preserved in metadata but the target itself is
+#                    never declared bug-free.
+#   * ``unknown`` -- anything else, INCLUDING a well-formed harness that crashed
+#                    on the bootstrap seed (which may be a real target fault on
+#                    benign input) and any incomplete/legacy evidence.  Missing
+#                    fields must NOT be defaulted to valid: unknown can never be
+#                    promoted to CONFIRMED.
+#
+# Backward compatibility: old dicts produced before this stage keep all their
+# keys; the normalizer derives the classification from them without crashing.
+# --------------------------------------------------------------------------- #
+HARNESS_VALID = "valid"
+HARNESS_INVALID = "invalid"
+HARNESS_VALIDITY_UNKNOWN = "unknown"
+
+#: Type-origin tri-state. ``confused`` is PROVEN misuse (fuzz bytes treated as
+#: a non-byte container object); ``undetermined`` means a suspicious cast whose
+#: source cannot be resolved (e.g. an opaque constructor call), so it must
+#: neither reject the crash nor be counted as legal.
+TYPE_ORIGIN_CLEAN = "clean"
+TYPE_ORIGIN_CONFUSED = "confused"
+TYPE_ORIGIN_UNDETERMINED = "undetermined"
+
+#: Which evidence produced the classification.
+VALIDITY_SOURCES = frozenset({
+    "smoke", "static_gate", "bootstrap_seed", "runtime", "unknown",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizedValidity:
+    """Mandatory sourced validity read by the independent verifier."""
+
+    state: str  # HARNESS_VALID / HARNESS_INVALID / HARNESS_VALIDITY_UNKNOWN
+    source: str  # one of VALIDITY_SOURCES
+    reasons: tuple[str, ...] = ()
+
+    def to_metadata(self) -> dict:
+        return {
+            "state": self.state,
+            "source": self.source,
+            "reasons": list(self.reasons),
+        }
+
+
+def normalize_harness_validity(raw) -> "NormalizedValidity | None":
+    """Normalize a discovery-side harness-validity dict (or legacy record).
+
+    Returns ``None`` when no evidence was wired at all (the caller decides the
+    legacy fall-through), otherwise a :class:`NormalizedValidity`.  Missing or
+    ambiguous fields ALWAYS derive to ``unknown`` -- never to ``valid``.
+    """
+    if not isinstance(raw, dict):
+        return None
+
+    # Explicit stage-D field wins when present.
+    explicit = str(raw.get("validity") or "").strip().lower()
+    if explicit in (HARNESS_VALID, HARNESS_INVALID, HARNESS_VALIDITY_UNKNOWN):
+        source = str(raw.get("validity_source") or "unknown").strip().lower()
+        if source not in VALIDITY_SOURCES:
+            source = "unknown"
+        return NormalizedValidity(
+            explicit, source, tuple(str(r) for r in (raw.get("reasons") or ())))
+
+    # Type-origin (AUD-01) is produced by the static gate before the legacy
+    # boolean dimensions: a proven type confusion is INVALID, while an
+    # unresolved one stays UNKNOWN (it must never promote to VALID).
+    type_origin = str(raw.get("type_origin") or "").strip().lower()
+    raw_reasons = tuple(str(r) for r in (raw.get("reasons") or ()))
+    if type_origin == TYPE_ORIGIN_CONFUSED:
+        return NormalizedValidity(
+            HARNESS_INVALID, "static_gate",
+            raw_reasons or ("type_confusion",),
+        )
+    if type_origin == TYPE_ORIGIN_UNDETERMINED:
+        return NormalizedValidity(
+            HARNESS_VALIDITY_UNKNOWN, "static_gate",
+            raw_reasons or ("type_origin_undetermined",),
+        )
+
+    # Legacy boolean dimensions.  Key presence matters: an absent key is NOT
+    # evidence of validity.
+    pre = raw.get("preconditions_ok")
+    reached = raw.get("input_reached_entry")
+    build = raw.get("build_valid")
+    smoke = str(raw.get("smoke") or "")
+
+    if pre is False or reached is False or build is False:
+        why: list[str] = []
+        if pre is False:
+            why.append("harness_violates_object_preconditions")
+        if reached is False:
+            why.append("input_never_reaches_public_entry")
+        if build is False:
+            why.append("harness_build_invalid")
+        return NormalizedValidity(HARNESS_INVALID, "static_gate", tuple(why))
+
+    if smoke == SMOKE_CRASH_ON_SEED:
+        # The harness is structurally well-formed (it obtained handles and
+        # reached a public entry) yet died on the benign bootstrap seed.  Per
+        # :func:`attribute_crash` that is NOT proven harness misuse -- it may
+        # be a real target fault on normal input.  It stays unknown: the
+        # independent verifier neither confirms nor dismisses it.
+        return NormalizedValidity(
+            HARNESS_VALIDITY_UNKNOWN, "bootstrap_seed",
+            ("harness_crashed_on_bootstrap_seed",),
+        )
+
+    if (pre is True and reached is True and build is True
+            and smoke == SMOKE_OK):
+        return NormalizedValidity(HARNESS_VALID, "smoke", ())
+
+    return NormalizedValidity(
+        HARNESS_VALIDITY_UNKNOWN, "unknown",
+        ("incomplete harness-validity evidence",),
+    )
 
 #: A handle-typed first argument cast from integer 0 -- the signature of a
 #: harness that calls an object API with an uninitialized handle. The old
@@ -87,6 +226,8 @@ class HarnessValidity:
     ``input_reached_entry``: the fuzz bytes (directly or via a memcpy buffer)
         reach a function ingest discovered -- an empty harness fails this.
     ``lifecycle_profile``: which mined lifecycle was applied, "" otherwise.
+    ``type_origin``: AUD-01 tri-state on whether fuzz bytes are treated as a
+        non-byte container object (clean / confused / undetermined).
     ``reasons``: machine-readable findings, kept on the stage record.
     """
 
@@ -94,6 +235,7 @@ class HarnessValidity:
     preconditions_ok: bool
     input_reached_entry: bool
     lifecycle_profile: str = ""
+    type_origin: str = TYPE_ORIGIN_CLEAN
     reasons: tuple[str, ...] = field(default_factory=tuple)
 
     @property
@@ -223,6 +365,295 @@ def _input_reaches_known_entry(
     return False
 
 
+def _strip_comments(text: str) -> str:
+    """Remove C/C++ comments so a commented-out cast is never inspected."""
+    stripped = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", stripped)
+
+
+#: Qualifiers dropped when reducing a cast/parameter type to its base name.
+_TYPE_QUALIFIERS = frozenset({
+    "const", "volatile", "restrict", "static", "extern", "register",
+    "struct", "union", "enum", "signed", "unsigned", "_Atomic",
+})
+
+#: Base type names that denote raw bytes.
+_BYTE_BASE_TYPES = frozenset({"void", "char", "uint8_t", "int8_t", "u8", "s8", "byte"})
+
+#: A byte-container type name may be spelled with these fragments
+#: (``xmlChar``/``UChar``/``byte_t``) and still mean "raw bytes".
+_BYTE_CONTAINER_MARKERS = ("char", "byte", "octet")
+
+#: A parenthesised pointer-cast type, e.g. ``(SomeInternal *)``.
+_CAST_TYPE_RE = re.compile(
+    r"(?:(?:const|volatile|restrict)\s+)*(?:struct\s+|union\s+|enum\s+)?"
+    r"[A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)*\s*\*+\s*"
+)
+
+_CAST_VALUE_RE = re.compile(
+    r"\(\s*(?:(?:const|volatile|restrict)\s+)*(?:struct\s+|union\s+|enum\s+)?"
+    r"[A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)*\s*\*+\s*\)"
+)
+
+#: ``p = data;`` / ``p = (char *)data + n;`` -- a one-hop byte alias.
+_ALIAS_ASSIGN_RE = re.compile(
+    r"\b([A-Za-z_]\w*)\s*=\s*(?:\(\s*[A-Za-z_][\w\s*]*\s*\)\s*)?"
+    r"(?:&\s*)?([A-Za-z_]\w*)"
+)
+
+_ALIAS_RESERVED = frozenset({"return", "if", "while", "for", "switch", "sizeof"})
+
+
+def _type_tokens(type_text: str) -> list[str]:
+    return [
+        token for token in re.findall(r"[A-Za-z_]\w*", type_text)
+        if token not in _TYPE_QUALIFIERS
+    ]
+
+
+def _type_is_byte_container(type_text: str) -> bool:
+    """True when the type denotes raw bytes rather than a target object.
+
+    Byte containers are ``void``/``char``/``uint8_t``/``int8_t`` and typedefs
+    whose name says bytes (``xmlChar``/``byte_t``). Unknown/structured types
+    are NOT byte containers: treating fuzz bytes as one is type confusion.
+    """
+    tokens = _type_tokens(type_text)
+    if not tokens:
+        return True
+    # Parameter text carries the declarator name (``const uint8_t *data``), so
+    # match per token instead of on the joined string.
+    lowered = [token.lower() for token in tokens]
+    if any(token in _BYTE_BASE_TYPES for token in lowered):
+        return True
+    return any(marker in token for token in lowered for marker in _BYTE_CONTAINER_MARKERS)
+
+
+def _type_label(type_text: str) -> str:
+    tokens = _type_tokens(type_text)
+    return tokens[0] if tokens else type_text.strip()
+
+
+def _is_nonbyte_pointer(type_text: str) -> bool:
+    return "*" in type_text and not _type_is_byte_container(type_text)
+
+
+def _fuzz_byte_params(text: str) -> set[str]:
+    """Fuzz parameters that carry bytes (pointer or byte-typed), excluding the
+    scalar size/count parameter. Used so a scalar alias is never mistaken for a
+    byte buffer when following assignments."""
+    m = re.search(r"LLVMFuzzerTestOneInput\s*\(([^()]*)\)", text)
+    if not m:
+        return set()
+    names: set[str] = set()
+    for decl in m.group(1).split(","):
+        tokens = re.findall(r"[A-Za-z_]\w*", decl)
+        name = ""
+        for token in reversed(tokens):
+            if token not in _FUZZ_PARAM_TYPE_WORDS:
+                name = token
+                break
+        if not name:
+            continue
+        if "*" in decl or _type_is_byte_container(decl):
+            names.add(name)
+    return names
+
+
+def _fuzz_aliases(text: str, sources: set[str]) -> set[str]:
+    """Identifiers assigned (directly or through a cast) from a byte source."""
+    aliases: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for m in _ALIAS_ASSIGN_RE.finditer(text):
+            lhs, rhs = m.group(1), m.group(2)
+            if lhs in sources or lhs in aliases or lhs in _ALIAS_RESERVED:
+                continue
+            if rhs in sources or rhs in aliases:
+                aliases.add(lhs)
+                changed = True
+    return aliases
+
+
+def _pointer_casts(text: str):
+    """Yield ``(type_text, operand, looks_like_call)`` for every explicit
+    pointer cast such as ``(SomeInternal *)data``."""
+    i = 0
+    length = len(text)
+    while i < length:
+        if text[i] != "(":
+            i += 1
+            continue
+        depth = 1
+        j = i + 1
+        while j < length and depth:
+            if text[j] == "(":
+                depth += 1
+            elif text[j] == ")":
+                depth -= 1
+            j += 1
+        if depth:
+            return
+        inner = text[i + 1: j - 1]
+        if "*" not in inner or not _CAST_TYPE_RE.fullmatch(inner):
+            # Not a cast type: step INTO the group so a cast nested inside a
+            # call argument (``parse((char *)data)``) is still inspected.
+            i += 1
+            continue
+        k = j
+        while k < length and text[k].isspace():
+            k += 1
+        if k < length and text[k] == "&":
+            k += 1
+            while k < length and text[k].isspace():
+                k += 1
+        if k < length and text[k] == "(":
+            depth = 1
+            m = k + 1
+            while m < length and depth:
+                if text[m] == "(":
+                    depth += 1
+                elif text[m] == ")":
+                    depth -= 1
+                m += 1
+            operand = text[k + 1: m - 1]
+            is_call = False
+            end = m
+        else:
+            m = re.match(r"[A-Za-z_]\w*", text[k:])
+            if not m:
+                i = j
+                continue
+            operand = m.group(0)
+            end = k + m.end()
+            p = end
+            while p < length and text[p].isspace():
+                p += 1
+            is_call = p < length and text[p] == "("
+            if is_call:
+                # Follow the call's own arguments: ``load_context(data)`` may
+                # wrap the fuzz bytes, and the operand must keep that evidence.
+                depth = 1
+                q = p + 1
+                while q < length and depth:
+                    if text[q] == "(":
+                        depth += 1
+                    elif text[q] == ")":
+                        depth -= 1
+                    q += 1
+                operand = text[k: q]
+                end = q
+        yield inner.strip(), operand, is_call
+        i = max(end, j)
+
+
+def _entry_param_types(signature: str) -> list[str]:
+    if "(" not in signature:
+        return []
+    inner = signature.split("(", 1)[1].rsplit(")", 1)[0]
+    return [part.strip() for part in _split_top_level_args(inner) if part.strip()]
+
+
+def _fuzzer_body(text: str) -> str:
+    """Inside ``LLVMFuzzerTestOneInput`` only: an ``extern`` prototype such as
+    ``void x_parse(SomeCtx *data);`` must not be mistaken for a call."""
+    m = re.search(r"LLVMFuzzerTestOneInput\s*\(", text)
+    if not m:
+        return text
+    brace = text.find("{", m.end())
+    return text[brace + 1:] if brace != -1 else text
+
+
+def _iter_entry_calls(text: str, entries: frozenset[str]):
+    """Yield ``(entry_name, raw_argument_list)`` for calls to known entries."""
+    if not entries:
+        return
+    alt = "|".join(sorted(re.escape(name) for name in entries))
+    for m in re.finditer(rf"\b({alt})\s*\(", text):
+        depth = 1
+        i = m.end()
+        while i < len(text) and depth:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+            i += 1
+        if depth:
+            continue
+        yield m.group(1), text[m.end(): i - 1]
+
+
+def _mentions_source(expression: str, sources: set[str]) -> bool:
+    return any(re.search(rf"\b{re.escape(s)}\b", expression) for s in sources)
+
+
+def _arg_is_opaque_call(argument: str) -> bool:
+    """True when the argument is a call (e.g. ``init_context(data)``): its
+    return value may be a legitimately constructed object, not the raw bytes."""
+    without_casts = _CAST_VALUE_RE.sub(" ", argument)
+    return re.search(r"\b[A-Za-z_]\w*\s*\(", without_casts) is not None
+
+
+def _type_origin_confusions(
+    text: str,
+    fuzz_sources: set[str],
+    known_entries: frozenset[str],
+    entry_signatures: dict[str, str],
+) -> tuple[str, tuple[str, ...]]:
+    """AUD-01: does the harness treat fuzz bytes as a non-byte container?
+
+    Returns ``(state, reasons)`` where state is one of
+    :data:`TYPE_ORIGIN_CLEAN` / :data:`TYPE_ORIGIN_CONFUSED` /
+    :data:`TYPE_ORIGIN_UNDETERMINED`.
+
+    * an explicit cast of a fuzz-derived expression to a non-byte type is
+      PROVEN confusion;
+    * a fuzz-derived argument passed to an entry parameter declared as a
+      non-byte pointer (the real uavs3d v6 shape) is PROVEN confusion;
+    * a non-byte cast of an opaque call result may be a legitimate constructor,
+      so it stays UNDETERMINED rather than being rejected outright.
+    """
+    if not fuzz_sources:
+        return TYPE_ORIGIN_CLEAN, ()
+    confused: set[str] = set()
+    undetermined: set[str] = set()
+
+    for type_text, operand, is_call in _pointer_casts(text):
+        if _type_is_byte_container(type_text):
+            continue
+        if not _mentions_source(operand, fuzz_sources):
+            continue
+        (undetermined if is_call else confused).add(_type_label(type_text))
+
+    for entry_name, arguments in _iter_entry_calls(_fuzzer_body(text), known_entries):
+        signature = entry_signatures.get(entry_name)
+        if not signature:
+            continue
+        parameters = _entry_param_types(signature)
+        for index, argument in enumerate(_split_top_level_args(arguments)):
+            if index >= len(parameters):
+                break
+            parameter = parameters[index]
+            if not _is_nonbyte_pointer(parameter):
+                continue
+            if _arg_is_opaque_call(argument):
+                continue
+            if _mentions_source(argument, fuzz_sources):
+                confused.add(_type_label(parameter))
+
+    reasons = tuple(f"type_confusion:{name}" for name in sorted(confused))
+    reasons += tuple(
+        f"type_origin_undetermined:{name}"
+        for name in sorted(undetermined - confused)
+    )
+    if confused:
+        return TYPE_ORIGIN_CONFUSED, reasons
+    if undetermined:
+        return TYPE_ORIGIN_UNDETERMINED, reasons
+    return TYPE_ORIGIN_CLEAN, ()
+
+
 def static_harness_validity(
     harness_c: str,
     *,
@@ -230,11 +661,13 @@ def static_harness_validity(
     lifecycle_profile: str = "",
     build_valid: bool = True,
     non_void_entries: frozenset[str] = frozenset(),
+    entry_signatures: dict[str, str] | None = None,
 ) -> HarnessValidity:
     """Static pre-flight check: parameter types / object lifecycle / input
     actually arriving at a public entry (the fuzzing pre-static-3-check from
     the W1 research notes). Runs before any docker build."""
     reasons: list[str] = []
+    type_origin = TYPE_ORIGIN_CLEAN
 
     if "LLVMFuzzerTestOneInput" not in harness_c:
         reasons.append("missing_llvmfuzzer_entry")
@@ -246,6 +679,28 @@ def static_harness_validity(
             reasons.append(f"null_handle_to_object_api:{','.join(sorted(set(null_handles)))}")
         else:
             preconditions_ok = True
+
+        # AUD-01: follow the fuzz bytes to their first use and reject a harness
+        # that hands them to a non-byte container object. Only the harness text
+        # is available here (discovery passes entry names); the entry signatures
+        # -- when supplied -- let an uncast call be checked against the declared
+        # parameter type (the real uavs3d v6 shape).
+        stripped = _strip_comments(harness_c)
+        fuzz_params = _fuzz_param_names(stripped) or {"data", "size"}
+        byte_params = _fuzz_byte_params(stripped)
+        if not byte_params:
+            byte_params = fuzz_params - {"size", "len", "length", "n", "s"}
+        if not byte_params:
+            byte_params = fuzz_params
+        derived_buffers = _memcpy_buffers_from_input(stripped, fuzz_params)
+        fuzz_sources = byte_params | derived_buffers
+        fuzz_sources |= _fuzz_aliases(stripped, fuzz_sources)
+        type_origin, type_reasons = _type_origin_confusions(
+            stripped, fuzz_sources, known_entries, entry_signatures or {},
+        )
+        reasons.extend(type_reasons)
+        if type_origin == TYPE_ORIGIN_CONFUSED:
+            preconditions_ok = False
 
     input_reached = _input_reaches_known_entry(
         harness_c, known_entries, non_void_entries=non_void_entries,
@@ -261,6 +716,7 @@ def static_harness_validity(
         preconditions_ok=preconditions_ok,
         input_reached_entry=input_reached,
         lifecycle_profile=lifecycle_profile,
+        type_origin=type_origin,
         reasons=tuple(reasons),
     )
 
@@ -340,6 +796,10 @@ def attribute_crash(
     """
     if not validity.preconditions_ok:
         return "harness_invalid"
+    if validity.type_origin == TYPE_ORIGIN_UNDETERMINED:
+        # AUD-01: a suspicious non-byte cast whose source could not be resolved
+        # is neither proven harness misuse nor a trusted target fault.
+        return "precondition_unknown"
     if smoke == SMOKE_CRASH_ON_SEED:
         # R3 / P0-C: the harness itself is well-formed (preconditions_ok -- it
         # correctly obtained handles and reached a public entry) but the

@@ -58,6 +58,7 @@ def minimize_crash_command(
     binary_name: str,
     crash_input_path: str,
     runs: int = 2000,
+    output_path: str = _MINIMIZED_PATH,
 ) -> str:
     """Build the inner-shell command that minimizes one crash input.
 
@@ -66,6 +67,8 @@ def minimize_crash_command(
         crash_input_path: absolute in-container path of the large crash input,
             e.g. ``/workspace/crashes/crash-abc123``.
         runs: libFuzzer ``-runs`` budget for the minimization pass.
+        output_path: unique path for this crash's minimized artifact. The
+            default preserves the historical path for standalone callers.
 
     Returns:
         The shell command string to hand to ``runner.run_shell``. The binary
@@ -76,16 +79,18 @@ def minimize_crash_command(
         raise ValueError("runs must be positive")
     _check_safe_path(binary_name, "binary_name")
     _check_safe_path(crash_input_path, "crash_input_path")
+    _check_safe_path(output_path, "output_path")
 
     binary = shlex.quote(f"/workspace/build/{binary_name}")
     crash = shlex.quote(crash_input_path)
+    output = shlex.quote(output_path)
     return (
         f"{_ENV_EXPORT}"
         f"mkdir -p /workspace/pocs && "
         f"cp {crash} /workspace/pocs/minimize_work.bin && "
         f"{binary} /workspace/pocs/minimize_work.bin "
         f"-minimize_crash=1 -runs={int(runs)} -max_total_time=120 "
-        f"-exact_artifact_path={_MINIMIZED_PATH} 2>&1 | tail -30"
+        f"-exact_artifact_path={output} 2>&1 | tail -30"
     )
 
 
@@ -96,6 +101,7 @@ def minimize_crash(
     crash_input_name: str,
     runs: int = 2000,
     timeout_s: int = 240,
+    output_path: str = _MINIMIZED_PATH,
 ) -> tuple[bool, str]:
     """Run the minimization pass and verify the minimized artifact exists.
 
@@ -106,6 +112,8 @@ def minimize_crash(
             e.g. ``crash-abc123``.
         runs: libFuzzer ``-runs`` budget for the minimization pass.
         timeout_s: wall-time budget handed to ``runner.run_shell``.
+        output_path: unique artifact path for this crash. The default keeps
+            compatibility with older standalone callers.
 
     Returns:
         ``(True, "minimized")`` only when the minimization command exits 0 AND a
@@ -119,7 +127,8 @@ def minimize_crash(
             f"/workspace/crashes/{crash_input_name}", "crash_input_name"
         )
         cmd = minimize_crash_command(
-            binary_name=binary_name, crash_input_path=crash_path, runs=runs
+            binary_name=binary_name, crash_input_path=crash_path, runs=runs,
+            output_path=output_path,
         )
         res = runner.run_shell(cmd, timeout_s=timeout_s)
     except ValueError:
@@ -137,7 +146,7 @@ def minimize_crash(
     # A zero exit from the piped command only tells us libFuzzer finished; the
     # artifact itself must exist and be non-empty. `test -s` is the evidence.
     try:
-        check = runner.run_shell(f"test -s {shlex.quote(_MINIMIZED_PATH)}", timeout_s=30)
+        check = runner.run_shell(f"test -s {shlex.quote(output_path)}", timeout_s=30)
     except Exception as exc:
         logger.warning("minimized.bin existence check failed: %s", exc)
         return False, f"check_error: {exc}"

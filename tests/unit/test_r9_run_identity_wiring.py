@@ -36,13 +36,16 @@ def test_executed_records_r9_identity(tmp_path):
     assert manifest["tree_hash"] == ident["code_manifest_tree_hash"]
     assert manifest["counts"]["total"] >= 1
 
-    # Target identity: the tmp target is NOT a git checkout -> commit unknown,
-    # flagged honestly rather than fabricated.
-    assert ident["target_commit_known"] is False
+    # The temporary target lives under the project repository. The repository
+    # commit is recorded separately from the exact target content snapshot.
+    assert ident["target_commit_known"] is True
+    assert ident["target_repo_root"]
+    assert ident["target_dirty"] is True
+    assert ident["target_tree_hash"] == manifest["tree_hash"]
 
-    # Model identity: ollama is not available in CI -> digest is the literal
-    # "unknown", but the tag/provider/template/invocation are still recorded.
-    assert ident["model_digest"] == "unknown"
+    # FakeLLM is not a local Ollama model and exposes no immutable content
+    # digest; identity records that limitation without probing Ollama.
+    assert ident["model_digest"] == "unavailable:provider_does_not_expose_local_digest"
     assert ident["model_template"]
     assert ident["model_invocation"] == \
         "automation.discovery.AutomationDiscoveryEngine.run"

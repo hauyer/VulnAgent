@@ -10,6 +10,7 @@ def make_candidate(
     location: VulnerabilityLocation | None = None,
     evidence_ids: list[str] | None = None,
     vulnerability_type: str = "command_injection",
+    metadata: dict | None = None,
 ) -> VulnerabilityCandidate:
     return VulnerabilityCandidate(
         vulnerability_id=vulnerability_id,
@@ -24,6 +25,7 @@ def make_candidate(
         confidence=0.6,
         severity="HIGH",
         evidence_ids=evidence_ids or [],
+        metadata=metadata or {},
     )
 
 
@@ -32,8 +34,11 @@ def reliable_loc(file_path: str = "a.c") -> VulnerabilityLocation:
 
 
 def test_exact_duplicates_merge_into_canonical_with_fused_evidence() -> None:
-    a = make_candidate("v1", location=reliable_loc(), evidence_ids=["e1"])
-    b = make_candidate("v2", location=reliable_loc(), evidence_ids=["e2"])
+    root = {"function": "parse", "access": "write", "sink": "memcpy"}
+    a = make_candidate("v1", location=reliable_loc(), evidence_ids=["e1"],
+                       metadata={"root_cause_identity": root})
+    b = make_candidate("v2", location=reliable_loc(), evidence_ids=["e2"],
+                       metadata={"root_cause_identity": root})
     result, merged = canonicalize_candidates([a, b])
 
     assert merged == 1
@@ -44,15 +49,29 @@ def test_exact_duplicates_merge_into_canonical_with_fused_evidence() -> None:
 
 
 def test_three_duplicates_fuse_and_trace_all_ids() -> None:
-    a = make_candidate("v1", location=reliable_loc(), evidence_ids=["e1"])
-    b = make_candidate("v2", location=reliable_loc(), evidence_ids=["e2"])
-    c = make_candidate("v3", location=reliable_loc(), evidence_ids=["e3"])
+    root = {"function": "parse", "access": "write", "sink": "memcpy"}
+    a = make_candidate("v1", location=reliable_loc(), evidence_ids=["e1"],
+                       metadata={"root_cause_identity": root})
+    b = make_candidate("v2", location=reliable_loc(), evidence_ids=["e2"],
+                       metadata={"root_cause_identity": root})
+    c = make_candidate("v3", location=reliable_loc(), evidence_ids=["e3"],
+                       metadata={"root_cause_identity": root})
     result, merged = canonicalize_candidates([a, b, c])
 
     assert merged == 2
     assert len(result) == 1
     assert result[0].evidence_ids == ["e1", "e2", "e3"]
     assert result[0].metadata["duplicate_ids"] == ["v2", "v3"]
+
+
+def test_same_location_without_root_cause_identity_stays_independent() -> None:
+    a = make_candidate("v1", location=reliable_loc(), evidence_ids=["e1"])
+    b = make_candidate("v2", location=reliable_loc(), evidence_ids=["e2"])
+
+    result, merged = canonicalize_candidates([a, b])
+
+    assert merged == 0
+    assert {item.vulnerability_id for item in result} == {"v1", "v2"}
 
 
 def test_none_location_candidates_are_never_merged() -> None:

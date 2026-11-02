@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from vulnagent.settings import Settings
 
 
@@ -31,3 +33,21 @@ class TestResearchSettings:
         settings = Settings()
         assert settings.reasoner_provider == "deepseek"
         assert settings.research_budget_tokens == 100_000
+
+    def test_vulngym_reasoning_output_budget_is_bounded(self) -> None:
+        assert Settings(_env_file=None).vulngym_model_max_output_tokens == 8_192
+        settings = Settings(
+            _env_file=None, vulngym_model_max_output_tokens=6_144,
+        )
+        assert settings.vulngym_model_max_output_tokens == 6_144
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, vulngym_model_max_output_tokens=128)
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, vulngym_model_max_output_tokens=32_769)
+
+    def test_vulngym_output_budget_accepts_environment_override(
+        self, monkeypatch,
+    ) -> None:
+        monkeypatch.setenv("VULNGYM_MODEL_MAX_OUTPUT_TOKENS", "8192")
+        settings = Settings(_env_file=None)
+        assert settings.vulngym_model_max_output_tokens == 8_192

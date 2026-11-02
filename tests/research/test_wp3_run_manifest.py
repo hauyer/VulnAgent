@@ -394,6 +394,10 @@ def test_run_identity_r9_fields_default_empty_and_written(tmp_path) -> None:
     assert rec.target_commit_known is True
     assert rec.model_digest == ""
     assert rec.model_params == {}
+    assert rec.harness_generation_requested is False
+    assert rec.harness_model_call_count == 0
+    assert rec.llm_seed_generation_enabled is True
+    assert rec.llm_seed_generation_call_count == 0
 
     path = write_run_identity_json(tmp_path / "id.json", rec)
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -401,3 +405,7 @@ def test_run_identity_r9_fields_default_empty_and_written(tmp_path) -> None:
     assert data["code_manifest_tree_hash"] == ""
     assert data["target_archive_path"] == ""
     assert data["model_template"] == ""
+    assert data["harness_generation_requested"] is False
+    assert data["harness_model_call_count"] == 0
+    assert data["llm_seed_generation_enabled"] is True
+    assert data["llm_seed_generation_call_count"] == 0

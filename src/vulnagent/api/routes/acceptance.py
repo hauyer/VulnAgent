@@ -16,6 +16,7 @@ from vulnagent.acceptance import (
 )
 from vulnagent.acceptance.batches import (
     attach_batch_metadata,
+    ensure_attachable,
     project_batch,
     validate_batch_tasks,
 )
@@ -66,8 +67,24 @@ async def create_custom_batch(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        ensure_attachable(
+            request.app.state.task_manager,
+            request.app.state.orchestrator,
+            [
+                *validated.model_task_ids,
+                *validated.packed_task_ids,
+                *validated.obfuscated_task_ids,
+            ],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     record = request.app.state.acceptance_batches.create(validated)
-    attach_batch_metadata(request.app.state.task_manager, record)
+    attach_batch_metadata(
+        request.app.state.orchestrator,
+        request.app.state.task_manager,
+        record,
+    )
     return project_batch(record, request)
 
 

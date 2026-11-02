@@ -3,8 +3,8 @@
 The V0.2 evolution guide's first conclusion is that reasoning must be a
 *graded knob*, not a global switch.  ``ReasoningEffort`` is that knob: it is
 the only form business code uses, and each adapter maps it onto the provider's
-own control (cross-provider ``thinking`` switch for DeepSeek/GLM, native
-``reasoning_effort`` for Kimi K3, reserved enums for OpenAI/Claude).
+own control (native ``reasoning_effort`` for DeepSeek and Kimi, cross-provider
+``thinking`` switch for GLM, reserved enums for OpenAI/Claude).
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from enum import Enum
 
 from vulnagent.llm.base import BaseLLM
 
-SUPPORTED_VALUES: tuple[str, ...] = ("off", "low", "medium", "high")
+SUPPORTED_VALUES: tuple[str, ...] = ("off", "low", "medium", "high", "max")
 
 
 class ReasoningEffort(str, Enum):
@@ -23,6 +23,7 @@ class ReasoningEffort(str, Enum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
+    MAX = "max"
 
     @classmethod
     def parse(cls, value: str | "ReasoningEffort" | None) -> "ReasoningEffort | None":
@@ -40,7 +41,7 @@ class ReasoningEffort(str, Enum):
             ) from exc
 
     def as_thinking(self) -> dict[str, str]:
-        """Map onto the cross-provider thinking switch (DeepSeek/GLM)."""
+        """Map onto the thinking switch for providers without native effort."""
         return {
             "type": (
                 "disabled"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -20,8 +21,11 @@ from vulnagent.contracts import (
 )
 from vulnagent.llm.base import BaseLLM
 from vulnagent.llm.effort import ReasoningEffort
+from vulnagent.llm.agent_observability import AgentModelCallObserver
+from vulnagent.llm.policy import ModelPurpose
 from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id
+from vulnagent.utils.task_progress import persist_task_progress
 
 
 _PROMPT_PATH = Path(__file__).resolve().parents[3] / "configs" / "prompts" / "code_audit_agent_zh.txt"
@@ -65,12 +69,14 @@ class CodeAuditAgent(BaseAgent):
         llm: BaseLLM | None = None,
         context_slice_provider: ContextSlicer | None = None,
         reasoning_effort: str | ReasoningEffort | None = None,
+        model_observer: AgentModelCallObserver | None = None,
     ) -> None:
         self.llm = llm
         self.context_slice_provider = context_slice_provider
         # P0-1 graded knob: ``None`` / ``off`` keep the legacy disabled
         # thinking-switch behavior; any other value drives the adapter.
         self.reasoning_effort = ReasoningEffort.parse(reasoning_effort)
+        self.model_observer = model_observer
         try:
             self._system_prompt = _PROMPT_PATH.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
@@ -89,7 +95,25 @@ class CodeAuditAgent(BaseAgent):
         assessments: list[dict[str, Any]] = []
         for finding in candidates:
             slices = await self._collect_slices(task, finding)
-            assessment = await self._assess(finding, slices)
+            slice_evidence = [
+                self._slice_evidence(task, slice_item)
+                for slice_item in slices
+            ]
+            for item in slice_evidence:
+                persist_task_progress(item)
+            assessment, call_evidence = await self._assess(
+                task,
+                context,
+                finding,
+                slices,
+                source_evidence_ids=tuple(dict.fromkeys((
+                    *finding.evidence_ids,
+                    *(item.evidence_id for item in context.evidence
+                      if item.task_id == task.task_id),
+                    *(item.evidence_id for item in slice_evidence),
+                ))),
+            )
+            evidence.extend(call_evidence)
             assessments.append(
                 {
                     "finding_id": finding.vulnerability_id,
@@ -116,30 +140,7 @@ class CodeAuditAgent(BaseAgent):
                     created_by=self.name,
                 )
             )
-            for slice_item in slices:
-                evidence.append(
-                    Evidence(
-                        evidence_id=new_evidence_id(),
-                        task_id=task.task_id,
-                        evidence_type=EvidenceType.CODE_SNIPPET,
-                        source="context_slice_provider",
-                        description=(
-                            f"Bounded context slice ({slice_item.source_kind}) for "
-                            f"{slice_item.matched_symbol or slice_item.file_path.name}; "
-                            "factual provenance, not a verdict."
-                        ),
-                        data={
-                            "file": str(slice_item.file_path),
-                            "start_line": slice_item.start_line,
-                            "end_line": slice_item.end_line,
-                            "source_kind": slice_item.source_kind,
-                            "matched_symbol": slice_item.matched_symbol,
-                            "text": slice_item.text[:2000],
-                        },
-                        reliability=0.9,
-                        created_by=self.name,
-                    )
-                )
+            evidence.extend(slice_evidence)
         message = AgentMessage(
             message_id=new_message_id(),
             task_id=task.task_id,
@@ -178,7 +179,11 @@ class CodeAuditAgent(BaseAgent):
         symbols: list[str] = []
         location = finding.location
         if location is not None:
-            symbols.append(str(getattr(location, "function", "") or ""))
+            symbols.append(str(
+                getattr(location, "function_name", None)
+                or getattr(location, "function", "")
+                or ""
+            ))
         sink = str(finding.metadata.get("sink") or "")
         if sink:
             symbols.append(sink)
@@ -193,12 +198,16 @@ class CodeAuditAgent(BaseAgent):
 
     async def _assess(
         self,
+        task: Task,
+        context: AnalysisContext,
         finding: VulnerabilityCandidate,
         slices: list[Any] | None = None,
-    ) -> dict[str, Any]:
+        *,
+        source_evidence_ids: tuple[str, ...] = (),
+    ) -> tuple[dict[str, Any], list[Evidence]]:
         fallback = self._fallback_assessment(finding)
         if self.llm is None:
-            return fallback
+            return fallback, []
         slices = slices or []
         request = {
             "candidate": {
@@ -244,22 +253,130 @@ class CodeAuditAgent(BaseAgent):
                 generation_kwargs["thinking"] = {"type": "disabled"}
             else:
                 generation_kwargs["reasoning_effort"] = self.reasoning_effort
+            prompt = json.dumps(
+                request, ensure_ascii=False, separators=(",", ":"),
+            )
+            if self.model_observer is not None:
+                def parse_output(raw: str) -> tuple[dict[str, Any], str, str]:
+                    if self._contains_prohibited_content(raw):
+                        return (
+                            {**fallback, "model_status": "safety_filtered"},
+                            "safety_filtered",
+                            "deterministic_fallback",
+                        )
+                    parsed = json.loads(raw)
+                    if not isinstance(parsed, Mapping):
+                        raise ValueError("model assessment is not an object")
+                    normalized = self._normalize_assessment(parsed, fallback)
+                    accepted = normalized.get("model_status") == "accepted"
+                    return (
+                        normalized,
+                        "accepted" if accepted else "rejected",
+                        "accepted" if accepted else "deterministic_fallback",
+                    )
+
+                source_descriptors = self._source_descriptors(finding, slices)
+                outcome = await self.model_observer.call_and_consume(
+                    task=task,
+                    context=context,
+                    agent_name=self.name,
+                    llm=self.llm,
+                    purpose=ModelPurpose.CODE_AUDIT_REVIEW,
+                    downstream_consumer="CodeAuditAgent.assessment_summary",
+                    prompt=prompt,
+                    system_prompt=self._system_prompt,
+                    max_output_tokens=700,
+                    temperature=0.0,
+                    response_format={"type": "json_object"},
+                    reasoning_effort_override=(
+                        self.reasoning_effort.value
+                        if self.reasoning_effort is not None else None
+                    ),
+                    source_descriptors=source_descriptors,
+                    source_evidence_ids=source_evidence_ids,
+                    parse_output=parse_output,
+                    deterministic_fallback=lambda reason: {
+                        **fallback,
+                        "model_status": "fallback",
+                        "model_error_type": str(reason)[:80],
+                    },
+                )
+                value = dict(outcome.value)
+                value["model_observability_status"] = outcome.status
+                if outcome.call_ref is not None:
+                    value["model_call_ref"] = dict(outcome.call_ref)
+                return value, list(outcome.evidence)
+
             raw = await self.llm.generate(
-                json.dumps(request, ensure_ascii=False, separators=(",", ":")),
+                prompt,
                 **generation_kwargs,
             )
             if self._contains_prohibited_content(raw):
-                return {**fallback, "model_status": "safety_filtered"}
+                return {**fallback, "model_status": "safety_filtered"}, []
             parsed = json.loads(raw)
             if not isinstance(parsed, Mapping):
                 raise ValueError("model assessment is not an object")
-            return self._normalize_assessment(parsed, fallback)
+            return self._normalize_assessment(parsed, fallback), []
         except Exception as exc:
             return {
                 **fallback,
                 "model_status": "fallback",
                 "model_error_type": type(exc).__name__,
-            }
+            }, []
+
+    @staticmethod
+    def _slice_evidence(task: Task, slice_item: Any) -> Evidence:
+        """Create factual source evidence before the model consumes a slice."""
+        return Evidence(
+            evidence_id=new_evidence_id(),
+            task_id=task.task_id,
+            evidence_type=EvidenceType.CODE_SNIPPET,
+            source="context_slice_provider",
+            description=(
+                f"Bounded context slice ({slice_item.source_kind}) for "
+                f"{slice_item.matched_symbol or slice_item.file_path.name}; "
+                "factual provenance, not a verdict."
+            ),
+            data={
+                "file": str(slice_item.file_path),
+                "start_line": slice_item.start_line,
+                "end_line": slice_item.end_line,
+                "source_kind": slice_item.source_kind,
+                "matched_symbol": slice_item.matched_symbol,
+                "text": slice_item.text[:2000],
+            },
+            reliability=0.9,
+            created_by="code_audit",
+        )
+
+    @staticmethod
+    def _source_descriptors(
+        finding: VulnerabilityCandidate,
+        slices: list[Any],
+    ) -> tuple[dict[str, object], ...]:
+        rows: list[dict[str, object]] = [{
+            "kind": "vulnerability_candidate",
+            "finding_id": finding.vulnerability_id,
+            "vulnerability_type": finding.vulnerability_type,
+            "cwe_id": finding.cwe_id or "",
+            "source_evidence_count": len(finding.evidence_ids),
+        }]
+        for index, item in enumerate(slices[:8]):
+            source_text = str(item.text)
+            rows.append({
+                "kind": "context_slice",
+                "slice_index": index,
+                "file": str(item.file_path),
+                "start_line": item.start_line,
+                "end_line": item.end_line,
+                "source_kind": item.source_kind,
+                "matched_symbol": item.matched_symbol or "",
+                "text_sha256": hashlib.sha256(
+                    source_text.encode("utf-8", errors="replace"),
+                ).hexdigest(),
+                "text_characters": len(source_text),
+            })
+        return tuple(rows)
 
     def _fallback_assessment(self, finding: VulnerabilityCandidate) -> dict[str, Any]:
         actions = [

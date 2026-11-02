@@ -6,19 +6,25 @@ import json
 import re
 import shlex
 import subprocess
+import threading
+import time
 
 import pytest
 
 from vulnagent.automation.episode_runner import (
     COV_SETS_INNER_CMD,
     EpisodeExecutionError,
+    EpisodeReport,
     EpisodeRunner,
     ExecResult,
+    RoundResult,
     RunVerdict,
     SubprocessDockerRunner,
+    bound_episode_budgets,
     parse_cov_sets_json,
     parse_round_log,
 )
+from vulnagent.utils.research_operation import bind_research_operation
 
 SAMPLE_ROUND_LOG = """INFO: Running with 16 jobs
 #0      READ units/executed : 0 exec/s
@@ -29,6 +35,57 @@ stat::number_of_executed_units: 12345
 stat::new_units_added: 3
 DONE cov: 20 ft: 60 exec/s: 205 rss: 50Mb
 """
+
+
+def test_bound_episode_budgets_trims_rounds_to_local_cap() -> None:
+    assert bound_episode_budgets((60, 60, 90), 100.9) == (60, 40)
+    assert bound_episode_budgets((60, 60), 0.9) == ()
+    with pytest.raises(ValueError, match="positive integer"):
+        bound_episode_budgets((60, 0), 60)
+
+
+def test_episode_runner_accepts_only_workspace_corpus_and_sets_fixed_seed() -> None:
+    runner = EpisodeRunner(
+        FakeRunner({}, []), "target_fuzzer",
+        already_built=True,
+        working_corpus_path="/workspace/seed-probes/candidate corpus",
+        random_seed=123,
+        focus_function="x_parse",
+    )
+    command = runner._round_cmd(0, 30, False)
+    assert "'/workspace/seed-probes/candidate corpus'/" in command
+    assert "-seed=123" in command
+    assert "-focus_function=x_parse" in command
+    with pytest.raises(ValueError, match="inside /workspace"):
+        EpisodeRunner(
+            FakeRunner({}, []), "target_fuzzer",
+            working_corpus_path="/tmp/outside",
+        )
+
+
+def test_subprocess_docker_runner_checkpoint_identity_tracks_container_config(
+    tmp_path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    seed = tmp_path / "seeds"
+    first = SubprocessDockerRunner(
+        host_workspace=workspace, image="research-base:m1", docker_bin="docker",
+        cpus=2.0, memory="2g", pids_limit=256,
+        read_only_mounts=((seed, "/workspace/seed_corpus/"),),
+    )
+    changed = SubprocessDockerRunner(
+        host_workspace=workspace, image="research-base:m2", docker_bin="docker",
+        cpus=2.0, memory="2g", pids_limit=256,
+        read_only_mounts=((seed, "/workspace/seed_corpus/"),),
+    )
+
+    identity = first.checkpoint_identity()
+    assert identity["image"] == "research-base:m1"
+    assert identity["read_only_mounts"] == [
+        {"host": first._container_path(seed),
+         "container": "/workspace/seed_corpus/"},
+    ]
+    assert identity != changed.checkpoint_identity()
 
 CRASH_LOG = """#1      INITED cov: 12 ft: 35
 ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000010
@@ -74,10 +131,10 @@ class FakeRunner:
             self._crashes = []
         return ExecResult(returncode=0, stdout=f"round_{index}_exit={77 if 'ERROR:' in log else 0}\n", stderr="")
 
-    def list_crash_files(self):
+    def list_crash_files(self, timeout_s: float = 60):
         return list(self._visible_crashes)
 
-    def read_file(self, container_path: str):
+    def read_file(self, container_path: str, timeout_s: float = 60):
         for idx, text in self._logs.items():
             if container_path.endswith(f"round_{idx}.log"):
                 return text
@@ -88,7 +145,11 @@ def test_parse_round_log_done_line():
     r = parse_round_log(SAMPLE_ROUND_LOG)
     assert r.cov == 20
     assert r.ft == 60
+    assert r.initial_ft == 35
     assert r.executed == 12345
+    assert r.execution_count_source == "final_stats"
+    assert r.execution_count_complete is True
+    assert r.execs_per_sec == 205
     assert r.new_units == 3
     assert r.crashed is False
 
@@ -99,6 +160,40 @@ def test_parse_round_log_crash_fallback_pulse():
     # No DONE line: falls back to last cov/ft pulse.
     assert r.cov == 12
     assert r.ft == 35
+    assert r.initial_ft == 35
+
+
+def test_single_round_inline_feature_bounds_use_inited_and_final_values():
+    round_result = parse_round_log(
+        "#66 INITED cov: 3433 ft: 9333\n"
+        "#338491 NEW cov: 4624 ft: 16382\n"
+        "DONE cov: 4624 ft: 16382 exec/s: 1126\n"
+    )
+    episode = EpisodeReport(
+        rounds=(round_result,), plateau_stop=False,
+        plateau_reason="insufficient_history", plateau_flat_rounds=0,
+        gap_ratio=0.0, blocker_class="no-reachable-set", crashes=(),
+        runner="fake",
+    )
+
+    assert episode.inline_feature_bounds == (9333, 16382)
+
+    missing_init = EpisodeReport(
+        rounds=(RoundResult(
+            round_index=0, secs=1, cov=10, ft=20, executed=1,
+            new_units=0, crashed=False, ignore_crashes=False,
+        ),),
+        plateau_stop=False, plateau_reason="", plateau_flat_rounds=0,
+        gap_ratio=0.0, blocker_class="unknown", crashes=(), runner="fake",
+    )
+    assert missing_init.inline_feature_bounds == (None, 20)
+
+
+def test_parse_round_log_preserves_incomplete_fork_progress_count():
+    r = parse_round_log("#987: cov: 12 ft: 35 corp: 4/8b\n")
+    assert r.executed == 987
+    assert r.execution_count_source == "progress_counter"
+    assert r.execution_count_complete is False
 
 
 def test_run_episodes_calls_plateau_and_collects_crashes():
@@ -123,6 +218,41 @@ def test_run_episodes_calls_plateau_and_collects_crashes():
     )
 
 
+def test_run_episodes_preserves_execution_count_metadata_from_log():
+    runner = FakeRunner({0: SAMPLE_ROUND_LOG}, [])
+    report = EpisodeRunner(runner, "libx_fuzzer").run_episodes([10])
+
+    assert report.rounds[0].initial_ft == 35
+    assert report.inline_feature_bounds == (35, 60)
+    assert report.rounds[0].executed == 12345
+    assert report.rounds[0].execution_count_source == "final_stats"
+    assert report.rounds[0].execution_count_complete is True
+
+
+def test_crash_listing_error_preserves_completed_round_as_partial_report():
+    class ListingFailureRunner(FakeRunner):
+        def __init__(self):
+            super().__init__({0: SAMPLE_ROUND_LOG}, [])
+            self.list_calls = 0
+
+        def list_crash_files(self, timeout_s: float = 60):
+            self.list_calls += 1
+            if self.list_calls == 2:
+                raise OSError("crash directory unavailable after round")
+            return super().list_crash_files(timeout_s=timeout_s)
+
+    runner = ListingFailureRunner()
+    with pytest.raises(EpisodeExecutionError) as caught:
+        EpisodeRunner(runner, "libx_fuzzer").run_episodes([10])
+
+    partial = caught.value.partial_report
+    assert partial is not None
+    assert partial.failure_kind == RunVerdict.ENV_FAILURE
+    assert len(partial.rounds) == 1
+    assert partial.rounds[0].execution_count_source == "final_stats"
+    assert partial.rounds[0].execution_count_complete is True
+
+
 def test_run_episodes_builds_before_rounds_and_propagates_fuzz_exit_code():
     logs = {0: SAMPLE_ROUND_LOG}
     runner = FakeRunner(logs, crashes=[])
@@ -132,6 +262,38 @@ def test_run_episodes_builds_before_rounds_and_propagates_fuzz_exit_code():
     round_cmd = next(c for c in runner.commands if "round_0" in c)
     # ends with the fuzz command's own exit code, not a silent echo
     assert "exit $rc" in round_cmd
+
+
+def test_run_build_delivers_build_output_to_provenance_sink():
+    runner = FakeRunner({0: SAMPLE_ROUND_LOG}, crashes=[])
+    captured: list[ExecResult] = []
+
+    EpisodeRunner(
+        runner, "libx_fuzzer", build_log_sink=captured.append,
+    ).run_episodes([60])
+
+    assert len(captured) == 1
+    assert captured[0].returncode == 0
+    assert runner.commands[0] == "sh /workspace/harness/build.sh"
+
+
+def test_run_build_routes_build_and_binary_check_through_injected_action():
+    runner = FakeRunner({0: SAMPLE_ROUND_LOG}, crashes=[])
+    calls: list[tuple[str, float]] = []
+
+    def run_action(command: str, timeout_s: float) -> ExecResult:
+        calls.append((command, timeout_s))
+        return runner.run_shell(command, timeout_s=timeout_s)
+
+    EpisodeRunner(
+        runner, "libx_fuzzer", build_action=run_action,
+    ).run_build()
+
+    assert calls == [
+        ("sh /workspace/harness/build.sh", 1800.0),
+        ("test -x /workspace/build/libx_fuzzer", 30.0),
+    ]
+    assert runner.commands == [command for command, _ in calls]
 
 
 def test_parse_cov_sets_json_real_sets():
@@ -175,11 +337,14 @@ def test_run_episodes_consumes_cov_sets_provider():
     assert ep.blocker_class in ("entry_unreachable", "reached_not_triggered", "mixed")
 
 
-def test_docker_argv_is_network_isolated():
+def test_docker_argv_is_network_isolated(tmp_path):
     import os
     from vulnagent.automation.episode_runner import SubprocessDockerRunner
-    r = SubprocessDockerRunner(host_workspace="rel/ws", image="research-base:m1", docker_bin="docker")
+    workspace = tmp_path / "rel" / "ws"
+    workspace.mkdir(parents=True)
+    r = SubprocessDockerRunner(host_workspace=workspace, image="research-base:m1", docker_bin="docker")
     argv = r._base()
+    assert "--pull=never" in argv
     assert "--network" in argv and "none" in argv
     assert "--entrypoint" in argv and "sh" in argv
     assert "research-base:m1" in argv
@@ -214,7 +379,8 @@ def test_plateau_stops_before_later_budgets_are_spent():
 
 @pytest.mark.parametrize("log, target_exit, kind", [
     ("/workspace/build/missing: not found", 127, "target_missing"),
-    (SAMPLE_ROUND_LOG, 137, "oom"),
+    # SIGKILL alone does not establish that the target was OOM-killed.
+    (SAMPLE_ROUND_LOG, 137, "env_failure"),
     ("ERROR: AddressSanitizer: out of memory", 77, "oom"),
     ("libFuzzer: timeout after 30 seconds", 70, "timeout"),
     ("unknown option or invalid corpus", 1, "env_failure"),
@@ -270,45 +436,251 @@ def test_multiple_new_crashes_in_one_round_keep_unknown_attribution():
     assert len(report.crashes) == 2
     assert {c.root_cause_key for c in report.crashes} == {"unattributed"}
     assert {c.fault_kind for c in report.crashes} == {"unknown"}
+    # Both artifacts came from one unambiguous sanitizer event, so the event
+    # fingerprint is shared while individual root-cause attribution stays unknown.
+    assert len({c.crash_fingerprint for c in report.crashes}) == 1
+    assert all(c.fingerprint_kind == "crash_event" for c in report.crashes)
+
+
+def test_multiple_sanitizer_traces_do_not_share_an_invented_event_identity():
+    second_trace = CRASH_LOG.replace("heap-buffer-overflow", "stack-buffer-overflow")
+    runner = FakeRunner(
+        {0: CRASH_LOG + second_trace}, [],
+        round_crashes={0: ["crash-a", "crash-b"]},
+    )
+    report = EpisodeRunner(runner, "libx_fuzzer").run_episodes([10])
+    assert {c.root_cause_key for c in report.crashes} == {"unattributed"}
+    assert all(not c.crash_fingerprint for c in report.crashes)
+    assert all(not c.fingerprint_kind for c in report.crashes)
 
 
 @pytest.mark.parametrize("returncode, kind", [
     (125, "env_failure"),
-    (137, "oom"),
+    (137, "env_failure"),
     (143, "timeout"),
 ])
-def test_docker_resource_exit_is_classified_with_no_real_process(monkeypatch, returncode, kind):
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kw: subprocess.CompletedProcess(args[0], returncode, "", "failed"))
+def test_docker_resource_exit_is_classified_with_no_real_process(
+    monkeypatch, tmp_path, returncode, kind,
+):
+    class Proc:
+        def __init__(self, *args, **kwargs):
+            self.returncode = returncode
+            self.stdout = io.BytesIO()
+            self.stderr = io.BytesIO()
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, "Popen", Proc)
     with pytest.raises(EpisodeExecutionError) as caught:
-        SubprocessDockerRunner("fake/workspace").run_shell("unused")
+        SubprocessDockerRunner(tmp_path, image="research-base:test").run_shell("unused")
     assert caught.value.failure_kind == kind
 
 
 @pytest.mark.parametrize("returncode", [1, 2, 126, 127])
-def test_docker_generic_nonzero_is_returned_for_contextual_classification(monkeypatch, returncode):
+def test_docker_generic_nonzero_is_returned_for_contextual_classification(
+    monkeypatch, tmp_path, returncode,
+):
     # A generic inner-command nonzero (compile error, target exit, missing
     # binary) is RETURNED, not raised, so the caller that knows the context
     # (build.sh vs a fuzz round) labels it build_failed / target_missing.
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kw: subprocess.CompletedProcess(args[0], returncode, "out", "err"))
-    res = SubprocessDockerRunner("fake/workspace").run_shell("unused")
+    class Proc:
+        def __init__(self, *args, **kwargs):
+            self.returncode = returncode
+            self.stdout = io.BytesIO(b"out")
+            self.stderr = io.BytesIO(b"err")
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, "Popen", Proc)
+    res = SubprocessDockerRunner(tmp_path, image="research-base:test").run_shell("unused")
     assert res.returncode == returncode
 
 
-def test_docker_timeout_removes_only_its_named_container(monkeypatch):
+def test_runner_invocation_identity_is_captured_without_command_text(monkeypatch, tmp_path):
+    class Proc:
+        returncode = 0
+
+        def __init__(self, *args, **kwargs):
+            self.stdout = io.BytesIO()
+            self.stderr = io.BytesIO()
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, "Popen", Proc)
+    command = "echo private-command-contents"
+    runner = SubprocessDockerRunner(tmp_path, image="research-base:test")
+    with bind_research_operation("op-runner-test") as capture:
+        result = runner.run_shell(command, timeout_s=7)
+
+    summary = capture.snapshot()
+    assert result.returncode == 0
+    assert summary["operation_id"] == "op-runner-test"
+    assert summary["call_count"] == 1
+    call = summary["calls"][0]
+    assert call["runner"] == "SubprocessDockerRunner"
+    assert call["image"] == "research-base:test"
+    assert call["timeout_seconds"] == 7
+    assert len(call["inner_command_sha256"]) == 64
+    assert len(call["runner_argv_sha256"]) == 64
+    assert command not in str(summary)
+
+
+def test_docker_timeout_removes_only_its_named_container(monkeypatch, tmp_path):
     calls = []
+
+    class TimedOutProc:
+        def __init__(self, argv, **kwargs):
+            self.argv = argv
+            self.returncode = None
+            self.stdout = io.BytesIO()
+            self.stderr = io.BytesIO()
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
 
     def fake_run(argv, **kwargs):
         calls.append(argv)
-        if "run" in argv:
-            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", TimedOutProc)
     with pytest.raises(EpisodeExecutionError) as caught:
-        SubprocessDockerRunner("fake/workspace").run_shell("unused", timeout_s=3)
+        SubprocessDockerRunner(tmp_path, image="research-base:test").run_shell("unused", timeout_s=0.02)
     assert caught.value.failure_kind == "timeout"
-    name = calls[0][calls[0].index("--name") + 1]
-    assert calls[1] == ["docker", "rm", "--force", name]
+    assert len(calls) == 1
+    assert calls[0][:3] == ["docker", "rm", "--force"]
+
+
+def test_docker_timeout_force_kills_unresponsive_client_and_removes_its_container(
+    monkeypatch, tmp_path,
+):
+    calls = []
+    processes = []
+
+    class UnresponsiveProc:
+        def __init__(self, argv, **kwargs):
+            self.argv = list(argv)
+            self.returncode = None
+            self.stdout = io.BytesIO()
+            self.stderr = io.BytesIO()
+            self.terminate_calls = 0
+            self.kill_calls = 0
+            processes.append(self)
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.terminate_calls += 1
+            # Simulate a Docker CLI process that ignores SIGTERM.
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(self.argv, timeout)
+            return self.returncode
+
+        def kill(self):
+            self.kill_calls += 1
+            self.returncode = -9
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "Popen", UnresponsiveProc)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with pytest.raises(EpisodeExecutionError) as caught:
+        SubprocessDockerRunner(tmp_path, image="research-base:test").run_shell("unused", timeout_s=0.02)
+
+    assert caught.value.failure_kind == "timeout"
+    assert len(processes) == 1
+    assert processes[0].terminate_calls == 1
+    assert processes[0].kill_calls == 1
+    assert len(calls) == 1
+    assert calls[0][:3] == ["docker", "rm", "--force"]
+    container_name = processes[0].argv[processes[0].argv.index("--name") + 1]
+    assert calls[0][3] == container_name
+    assert container_name.startswith("vulnagent-episode-")
+
+
+def test_docker_cancel_stops_only_active_container(monkeypatch, tmp_path):
+    calls = []
+    process_started = threading.Event()
+
+    class BlockingProc:
+        def __init__(self, argv, **kwargs):
+            self.argv = argv
+            self.returncode = None
+            self.stdout = io.BytesIO()
+            self.stderr = io.BytesIO()
+            self.stopped = threading.Event()
+            process_started.set()
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+            self.stopped.set()
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+            self.stopped.set()
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "Popen", BlockingProc)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    runner = SubprocessDockerRunner(tmp_path, image="research-base:test")
+    outcomes = []
+
+    def run():
+        try:
+            runner.run_shell("unused", timeout_s=30)
+        except EpisodeExecutionError as exc:
+            outcomes.append(exc.failure_kind)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert process_started.wait(timeout=2)
+    deadline = time.monotonic() + 2
+    while runner._active_container_name is None and time.monotonic() < deadline:
+        time.sleep(0.005)
+    active_name = runner._active_container_name
+    assert active_name
+    runner.cancel()
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert outcomes == [RunVerdict.CANCELLED]
+    assert calls == [["docker", "rm", "--force", active_name]]
 
 
 @pytest.mark.parametrize("budgets", [[], [0], [-1], [1.5], [True]])
@@ -403,8 +775,8 @@ def test_pure_ubsan_exit1_is_target_crash_not_env_failure():
     assert rep.rounds[1].verdict == RunVerdict.CLEAN
 
 
-def test_oom_does_not_produce_a_round_result_or_a_crash():
-    # marker 137 (OOM-kill) raises before any RoundResult/record is built.
+def test_unconfirmed_sigkill_does_not_produce_an_oom_verdict_or_crash():
+    # Exit 137 alone is not enough evidence to classify an OOM.
     class OomRunner(FakeRunner):
         def run_shell(self, inner_cmd, timeout_s=3600):
             self.commands.append(inner_cmd)
@@ -415,9 +787,32 @@ def test_oom_does_not_produce_a_round_result_or_a_crash():
     runner = OomRunner({0: SAMPLE_ROUND_LOG}, [])
     with pytest.raises(EpisodeExecutionError) as caught:
         EpisodeRunner(runner, "libx_fuzzer").run_episodes([10, 10])
-    assert caught.value.failure_kind == "oom"
+    assert caught.value.failure_kind == "env_failure"
     # no crash artifact, no candidate: resource termination is not a finding.
     assert not hasattr(caught.value, "crashes")
+
+
+def test_later_round_failure_carries_prior_crash_and_round_facts():
+    class CrashThenTimeoutRunner(FakeRunner):
+        def run_shell(self, inner_cmd, timeout_s=3600):
+            match = re.search(r"echo round_(\d+)_exit", inner_cmd)
+            if match and int(match.group(1)) == 1:
+                raise EpisodeExecutionError(RunVerdict.TIMEOUT, "round 1 timeout")
+            return super().run_shell(inner_cmd, timeout_s=timeout_s)
+
+    runner = CrashThenTimeoutRunner(
+        {0: CRASH_LOG, 1: SAMPLE_ROUND_LOG}, [],
+        round_crashes={0: ["crash-first"]},
+    )
+    with pytest.raises(EpisodeExecutionError) as caught:
+        EpisodeRunner(runner, "libx_fuzzer").run_episodes([10, 10])
+
+    partial = caught.value.partial_report
+    assert partial is not None
+    assert partial.failure_kind == RunVerdict.TIMEOUT
+    assert len(partial.rounds) == 1
+    assert partial.rounds[0].crashed is True
+    assert [crash.input_name for crash in partial.crashes] == ["crash-first"]
 
 
 def test_total_budget_upper_bound_stops_loop_inside_run():
@@ -428,6 +823,49 @@ def test_total_budget_upper_bound_stops_loop_inside_run():
     assert [r.secs for r in rep.rounds] == [10, 10]
     assert rep.spent_seconds == 20
     assert rep.remaining_seconds == 5
+
+
+def test_task_budget_shortens_long_fuzz_round_and_leaves_readback_reserve():
+    class BudgetedFakeRunner(FakeRunner):
+        def __init__(self):
+            super().__init__({0: SAMPLE_ROUND_LOG}, [])
+            self.available = 800.0
+            self.round_timeouts: list[float] = []
+
+        def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
+            if "-max_total_time=" in inner_cmd:
+                self.round_timeouts.append(float(timeout_s))
+                seconds = int(re.search(r"-max_total_time=(\d+)", inner_cmd).group(1))
+                self.available -= seconds
+            return super().run_shell(inner_cmd, timeout_s=timeout_s)
+
+    runner = BudgetedFakeRunner()
+    report = EpisodeRunner(
+        runner, "libx_fuzzer", already_built=True,
+    ).run_episodes([600], total_budget_s=2400)
+
+    assert [round_.secs for round_ in report.rounds] == [470]
+    assert "-max_total_time=470" in runner.commands[0]
+    assert runner.round_timeouts == [500.0]
+    assert report.remaining_seconds == 330
+    assert runner.available == 330.0
+
+
+def test_episode_does_not_start_a_round_below_execution_and_readback_reserve():
+    class BudgetedFakeRunner(FakeRunner):
+        def __init__(self):
+            super().__init__({0: SAMPLE_ROUND_LOG}, [])
+            self.available = 330.0
+
+    runner = BudgetedFakeRunner()
+    report = EpisodeRunner(
+        runner, "libx_fuzzer", already_built=True,
+    ).run_episodes([600], total_budget_s=2400)
+
+    assert report.rounds == ()
+    assert report.failure_kind == RunVerdict.BUDGET_EXHAUSTED
+    assert report.failure_reason
+    assert not any("-max_total_time=" in command for command in runner.commands)
 
 
 def test_cov_unavailable_is_recorded_not_fabricated():
@@ -466,6 +904,34 @@ def test_cov_binary_identity_is_fixed_not_globbed():
     assert "ls /workspace/build/*_cov" not in cmd  # no wildcard selection
     # missing cov binary/profile writes an explicit unavailable marker
     assert '"status":"unavailable"' in cmd
+
+
+def test_fresh_coverage_replay_uses_exact_corpus_files_and_profile_identity():
+    from vulnagent.automation.episode_runner import (
+        build_cov_replay_cmd, build_cov_sets_cmd,
+    )
+
+    measurement_id = "a1b2c3d4e5f60718"
+    replay = build_cov_replay_cmd(
+        "lexbor_fuzzer_cov", measurement_id, max_len=8192)
+    export = build_cov_sets_cmd(
+        "lexbor_fuzzer_cov", measurement_id=measurement_id,
+        identity={
+            "build_hash": "build-1", "source_hash": "source-1",
+            "harness_hash": "harness-1", "corpus_id": "corpus-1",
+            "corpus_hash": "corpus-hash-1",
+        },
+    )
+
+    assert "xargs -0 /workspace/build/lexbor_fuzzer_cov" in replay
+    assert "-max_len=8192" in replay
+    assert "-runs=" not in replay  # file-list mode replays without fuzzing
+    assert f"/workspace/coverage/{measurement_id}/cov-%m-%p.profraw" in replay
+    assert f"/workspace/coverage/{measurement_id}/cov-*.profraw" in export
+    assert "llvm-profdata-18 merge \"$@\"" in export
+    assert "HARNESS_SHA=harness-1" in export
+    assert "CORPUS_SHA=corpus-hash-1" in export
+    assert "measurement_id" in export
 
 
 class _ShaRunner(FakeRunner):

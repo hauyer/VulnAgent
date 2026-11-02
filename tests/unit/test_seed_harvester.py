@@ -8,6 +8,7 @@ assembly logic. A fake downloader stands in for public corpus fetching.
 from __future__ import annotations
 
 import gzip
+import binascii
 import io
 import json
 import struct
@@ -132,9 +133,32 @@ class TestHarvest:
     def test_text_vs_binary_split(self, tmp_path: Path) -> None:
         assert sniff_magic(b"\x89PNG\r\n\x1a\n") == "png"
         assert sniff_magic(b"\x1f\x8b") == "gz"
+        assert sniff_magic(b"Rar!\x1a\x07\x01\x00") == "rar5"
+        assert sniff_magic(b"7z\xbc\xaf\x27\x1c") == "7z"
+        assert sniff_magic(b"\xfd7zXZ\x00") == "xz"
         p = tmp_path / "plain.txt"
         p.write_text("just text\n", encoding="utf-8")
         assert classify_seed_file(p) == "txt"
+
+    def test_harvest_decodes_uuencoded_archive_fixtures_in_memory(self, tmp_path: Path) -> None:
+        root = tmp_path / "src"
+        sample = b"7z\xbc\xaf\x27\x1c" + bytes(range(64))
+        fixture = root / "tests" / "test_archive.7z.uu"
+        fixture.parent.mkdir(parents=True)
+        lines = [b"begin 644 test_archive.7z\n"]
+        lines.extend(
+            binascii.b2a_uu(sample[offset:offset + 45])
+            for offset in range(0, len(sample), 45)
+        )
+        lines.append(b"end\n")
+        fixture.write_bytes(b"".join(lines))
+
+        seeds = harvest_seeds(root, max_bytes=1024)
+        assert len(seeds) == 1
+        assert seeds[0].relpath == "tests/test_archive.7z.uu"
+        assert seeds[0].fmt == "7z"
+        assert seeds[0].data == sample
+        assert seeds[0].size == len(sample)
 
     def test_format_pin_filters_unrelated(self, tmp_path: Path) -> None:
         root = tmp_path / "src"

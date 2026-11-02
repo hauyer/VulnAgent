@@ -174,7 +174,148 @@ async def test_replay_fix_unvalidated_preserves_four_tuple() -> None:
     assert result.metadata["course_judge_status"] == "not_judged"
     assert result.metadata["verification_record"]["verdict_label"] == \
         "fault_reproduced_fix_unvalidated"
+    assert result.metadata["replay_status"] == "reproduced"
+    assert "has not been re-observed" not in result.rationale
+    assert "could not run" not in result.rationale
     assert "故障重现、修复未验证" in result.rationale
+
+
+@pytest.mark.asyncio
+async def test_normal_fixed_pov_without_legal_regression_is_inconclusive() -> None:
+    """A clean PoV exit is not a harness failure and does not prove that the
+    patch preserves legal behavior. Keep the verdict uncertain with a precise
+    explanation of the missing evidence."""
+    class _ReplayNeedsRegression:
+        async def verify(self, candidate, context):
+            return VerificationResult(
+                vulnerability_id=candidate.vulnerability_id,
+                task_id=context.task_id,
+                status=VulnerabilityStatus.UNCERTAIN,
+                confidence=0.5,
+                rationale="fault reproduced; fixed build exited normally",
+                evidence_ids=["ev-replay"],
+                metadata={
+                    # The replay adapter's historical default must not
+                    # overwrite the observed four-tuple below.
+                    "failure_classification": "harness_env_fault",
+                    "replay": {
+                        "fault_reproduced": True,
+                        "root_cause_supported": True,
+                        "fixed_compared": True,
+                        "fixed_terminal_state": "normal_exit",
+                        "fix_validated": None,
+                        "notes": [
+                            "no legal regression sample; normal functionality unverified"
+                        ],
+                    },
+                    "verification_record": {
+                        "fault_reproduced": True,
+                        "root_cause_supported": True,
+                        "fix_validated": None,
+                        "verdict_label": "fault_reproduced_fix_unvalidated",
+                    },
+                },
+            )
+
+    candidate = _candidate()
+    candidate.metadata["replay_context"] = {
+        "vuln_sources": ["a.c"], "input_path": "in.bin",
+    }
+    result = await ReplayBackedVerifier(
+        base=_StubBase(), replay=_ReplayNeedsRegression(),
+    ).verify(candidate, _ctx())
+
+    assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert result.metadata["failure_classification"] == "fix_validation_inconclusive"
+    assert result.metadata["replay_status"] == "reproduced"
+    assert result.metadata["fault_reproduced"] is True
+    assert result.metadata["root_cause_supported"] is True
+    assert result.metadata["fix_validated"] is None
+    assert "exited normally on the same input" in result.rationale
+    assert "no legal regression sample" in result.rationale
+    assert "harness" not in result.rationale.lower()
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_fixed_comparison_is_not_mislabeled_as_environment_failure() -> None:
+    class _ReplayNoFixed:
+        async def verify(self, candidate, context):
+            return VerificationResult(
+                vulnerability_id=candidate.vulnerability_id,
+                task_id=context.task_id,
+                status=VulnerabilityStatus.UNCERTAIN,
+                confidence=0.5,
+                rationale="fault reproduced with a corroborated root cause",
+                evidence_ids=["ev-replay"],
+                metadata={
+                    "replay": {
+                        "fault_reproduced": True,
+                        "root_cause_supported": True,
+                        "fixed_compared": False,
+                        "fix_validated": None,
+                    },
+                },
+            )
+
+    candidate = _candidate()
+    candidate.metadata["replay_context"] = {
+        "vuln_sources": ["a.c"], "input_path": "in.bin",
+    }
+    result = await ReplayBackedVerifier(
+        base=_StubBase(), replay=_ReplayNoFixed(),
+    ).verify(candidate, _ctx())
+
+    assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert result.metadata["failure_classification"] == "fix_validation_inconclusive"
+    assert "no fixed-source comparison was available" in result.rationale
+    assert "environment/toolchain failure" not in result.rationale
+
+
+@pytest.mark.parametrize(
+    ("root_supported", "fix_validated", "expected_class", "rationale_fragment"),
+    [
+        (False, None, "root_cause_unsupported", "contradicted by independent evidence"),
+        (None, None, "root_cause_inconclusive", "not enough independent evidence"),
+        (
+            True, True, "verification_state_inconsistent",
+            "replay result is UNCERTAIN",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_uncertain_replay_rationale_tracks_structured_root_and_fix_state(
+    root_supported, fix_validated, expected_class, rationale_fragment,
+) -> None:
+    class _ReplayTuple:
+        async def verify(self, candidate, context):
+            return VerificationResult(
+                vulnerability_id=candidate.vulnerability_id,
+                task_id=context.task_id,
+                status=VulnerabilityStatus.UNCERTAIN,
+                confidence=0.5,
+                rationale="independent execution returned uncertain",
+                evidence_ids=["ev-replay"],
+                metadata={
+                    "replay": {
+                        "fault_reproduced": True,
+                        "root_cause_supported": root_supported,
+                        "fix_validated": fix_validated,
+                        "fixed_compared": fix_validated is not None,
+                    },
+                },
+            )
+
+    candidate = _candidate()
+    candidate.metadata["replay_context"] = {
+        "vuln_sources": ["a.c"], "input_path": "in.bin",
+    }
+    result = await ReplayBackedVerifier(
+        base=_StubBase(), replay=_ReplayTuple(),
+    ).verify(candidate, _ctx())
+
+    assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert result.metadata["failure_classification"] == expected_class
+    assert rationale_fragment in result.rationale
 
 
 @pytest.mark.asyncio
@@ -233,3 +374,33 @@ async def test_replay_env_failure_is_not_confirmed_not_rejected() -> None:
     result = await verifier.verify(c, _ctx())
     assert result.status is not VulnerabilityStatus.CONFIRMED
     assert result.metadata["failure_classification"] == "harness_env_fault"
+    assert result.metadata["replay_status"] == "not_executed"
+    assert "could not run" in result.rationale
+
+
+@pytest.mark.asyncio
+async def test_uncertain_replay_records_observed_non_reproduction() -> None:
+    class _ReplayUncertainNoFault:
+        async def verify(self, candidate, context):
+            return VerificationResult(
+                vulnerability_id=candidate.vulnerability_id,
+                task_id=context.task_id,
+                status=VulnerabilityStatus.UNCERTAIN,
+                confidence=0.5,
+                rationale="replay completed with an inconclusive exit",
+                evidence_ids=["ev-replay"],
+                metadata={"replay": {"fault_reproduced": False}},
+            )
+
+    candidate = _candidate()
+    candidate.metadata["replay_context"] = {
+        "vuln_sources": ["a.c"], "input_path": "in.bin",
+    }
+    verifier = ReplayBackedVerifier(
+        base=_StubBase(), replay=_ReplayUncertainNoFault(),
+    )
+    result = await verifier.verify(candidate, _ctx())
+    assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert result.metadata["replay_status"] == "not_reproduced"
+    assert "ran but did not" in result.rationale
+    assert "could not run" not in result.rationale

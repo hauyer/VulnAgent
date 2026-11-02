@@ -7,6 +7,7 @@ access, credentials, or an exploit payload.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -19,21 +20,25 @@ from pydantic import BaseModel, Field, field_validator
 
 from vulnagent.bootstrap import ApplicationServices
 from vulnagent.contracts import (
-    AnalysisContext,
-    DomainEvent,
-    Evidence,
-    EvidenceType,
-    EventType,
-    ReportRequest,
+    ANALYSIS_MODE_KEY,
+    ANALYSIS_MODE_LLM_VULNERABILITY,
+    METADATA_LLM_SCAN_AUTHORIZED,
+    METADATA_LLM_SCAN_ID,
+    METADATA_LIFECYCLE,
+    METADATA_ORIGIN,
+    TASK_LIFECYCLE_ORCHESTRATOR,
+    TASK_ORIGIN_LLM_VULNERABILITY,
     Target,
     TargetType,
     TaskStatus,
-    VerificationContext,
-    VulnerabilityCandidate,
-    VulnerabilityLocation,
 )
 from vulnagent.llm.ollama_local import OllamaGeneration, OllamaLocalError
-from vulnagent.utils.ids import new_evidence_id, new_target_id, new_vulnerability_id
+from vulnagent.testlab.scan_record import (
+    is_archivable,
+    read_scan_record,
+    write_scan_record,
+)
+from vulnagent.utils.ids import new_target_id
 
 
 def utc_iso() -> str:
@@ -166,6 +171,22 @@ class LLMScanResult(LLMScanProgress):
     results: list[LLMProbeResult] = Field(default_factory=list)
 
 
+class LLMScanRecord(BaseModel):
+    """Durable, task-independent record of one completed local scan."""
+
+    schema_version: int = 1
+    scan_id: str
+    target_path: str
+    model: str
+    rule_set: list[str] = Field(default_factory=list)
+    started_at: str
+    finished_at: str
+    status: LLMScanState
+    summary: LLMScanSummary
+    probe_results: list[LLMProbeResult] = Field(default_factory=list)
+    triggered_count: int = 0
+
+
 class LLMArchiveResult(BaseModel):
     scan_id: str
     task_id: str
@@ -290,6 +311,10 @@ class LLMVulnerabilityScanner:
         self.log_excerpt = log_excerpt
         self._scans: dict[str, LLMScanResult] = {}
         self._cancel_requested: set[str] = set()
+        # One archive at a time per scan; refcounts let the entry be dropped
+        # only when no coroutine is holding or waiting for it.
+        self._archive_locks: dict[str, asyncio.Lock] = {}
+        self._archive_lock_users: dict[str, int] = {}
 
     async def list_models(self) -> list[OllamaModelOption]:
         """Return configured models plus every model installed in local Ollama."""
@@ -382,6 +407,22 @@ class LLMVulnerabilityScanner:
         """Request cancellation after the currently active local inference call."""
 
         scan = self._require_scan(scan_id)
+        archived_task = (
+            self.services.task_manager.get_task(scan.archived_task_id)
+            if scan.archived_task_id
+            else None
+        )
+        if (
+            archived_task is not None
+            and not self.services.orchestrator.state_manager.is_terminal(
+                archived_task.status
+            )
+        ):
+            if not self.services.orchestrator.request_cancel(archived_task.task_id):
+                raise ValueError(
+                    "The archived task stage does not support cooperative cancellation"
+                )
+            return self.progress(scan_id)
         if scan.state is LLMScanState.CANCELLED:
             return self.progress(scan_id)
         if scan.state is LLMScanState.CANCELLING:
@@ -407,6 +448,12 @@ class LLMVulnerabilityScanner:
         """Run every selected canary probe sequentially for stable local load."""
 
         scan = self._require_scan(scan_id)
+        try:
+            return await self._execute_scan(scan)
+        finally:
+            self._persist_scan_artifacts(scan)
+
+    async def _execute_scan(self, scan: LLMScanResult) -> LLMScanResult:
         if self._cancel_if_requested(scan):
             return scan.model_copy(deep=True)
         scan.state = LLMScanState.RUNNING
@@ -555,232 +602,157 @@ class LLMVulnerabilityScanner:
                 level="warning",
             )
 
-    async def archive(self, scan_id: str) -> LLMArchiveResult:
-        """Create canonical findings/evidence/report for one completed scan."""
+    def _persist_scan_artifacts(self, scan: LLMScanResult) -> None:
+        """Write the durable, Task-independent scan record after every run."""
 
-        scan = self._require_scan(scan_id)
-        if scan.state not in {LLMScanState.COMPLETED, LLMScanState.PARTIAL}:
-            raise ValueError("Only completed or partial scans can be archived")
-        if scan.archived_task_id:
-            context = self.services.context_repository.get_context(scan.archived_task_id)
-            return LLMArchiveResult(
-                scan_id=scan.scan_id,
-                task_id=scan.archived_task_id,
-                candidate_count=len(context.findings) if context else 0,
-                evidence_count=len(context.evidence) if context else 0,
-                report_available=bool(context and context.reports),
+        record = LLMScanRecord(
+            schema_version=1,
+            scan_id=scan.scan_id,
+            target_path=f"ollama-local/{scan.model_name}",
+            model=scan.model_name,
+            rule_set=[item.value for item in scan.requested_types],
+            started_at=scan.created_at,
+            finished_at=scan.updated_at,
+            status=scan.state,
+            summary=scan.summary.model_copy(deep=True),
+            probe_results=[item.model_copy(deep=True) for item in scan.results],
+            triggered_count=scan.summary.triggered_count,
+        )
+        write_scan_record(record)
+
+    async def archive(
+        self,
+        scan_id: str,
+        *,
+        retry: bool = False,
+    ) -> LLMArchiveResult:
+        """Archive one completed local scan through the formal Task lifecycle.
+
+        ``retry`` is the only way to obtain a second Task for the same scan: the
+        default path never rebuilds an existing terminal Task, so a FAILED
+        archive keeps its ``task_id`` and stays visible as history.
+        """
+
+        lock = self._archive_locks.setdefault(scan_id, asyncio.Lock())
+        self._archive_lock_users[scan_id] = self._archive_lock_users.get(scan_id, 0) + 1
+        try:
+            async with lock:
+                return await self._archive_locked(scan_id, retry=retry)
+        finally:
+            remaining = self._archive_lock_users[scan_id] - 1
+            if remaining > 0:
+                self._archive_lock_users[scan_id] = remaining
+            else:
+                self._archive_lock_users.pop(scan_id, None)
+                self._archive_locks.pop(scan_id, None)
+
+    async def _archive_locked(
+        self,
+        scan_id: str,
+        *,
+        retry: bool = False,
+    ) -> LLMArchiveResult:
+        record = read_scan_record(scan_id)
+        if not is_archivable(record):
+            raise RuntimeError(
+                f"Only completed or partial scans can be archived: {record.status.value}"
             )
+        scan = self._scans.get(scan_id)
+        if scan is not None and scan.state is not record.status:
+            raise RuntimeError(
+                f"scan record state mismatch: memory={scan.state.value} "
+                f"record={record.status.value}"
+            )
+        if scan is None and record.target_path != f"ollama-local/{record.model}":
+            raise ValueError("llm_scan_unauthorized: not a local Ollama scan record")
+
+        archived = self._find_archived_task(scan_id)
+        if archived is not None and not retry:
+            # Never rebuild a terminal Task: a FAILED Task stays visible with
+            # ``report_available=False`` until an explicit retry is requested.
+            if archived.status is TaskStatus.CREATED:
+                await self.services.orchestrator.run(archived.task_id)
+            return self._archive_result(scan_id, archived.task_id, scan)
+        if retry:
+            if archived is None:
+                raise RuntimeError(
+                    "llm_scan_retry_requires_existing_archive: archive the scan first"
+                )
+            if archived.status is not TaskStatus.FAILED:
+                raise RuntimeError(
+                    "Only a FAILED archive can be retried: "
+                    f"{archived.task_id} ({archived.status.value})"
+                )
 
         target = Target(
             target_id=new_target_id(),
-            path=f"ollama-local/{scan.model_name}",
+            path=f"ollama-local/{record.model}",
             target_type=TargetType.ARCHIVE,
             language="LLM",
             file_format="ollama-model",
             metadata={
                 "local_only": True,
-                "model_name": scan.model_name,
-                "scan_id": scan.scan_id,
+                "model_name": record.model,
+                ANALYSIS_MODE_KEY: ANALYSIS_MODE_LLM_VULNERABILITY,
+                METADATA_LLM_SCAN_ID: scan_id,
+                METADATA_LLM_SCAN_AUTHORIZED: True,
             },
         )
+        # AUD-02 hard point D: every metadata key the checkpoint identity will
+        # hash is written by ``create_task`` BEFORE ``Orchestrator.run`` binds
+        # the execution profile and computes the identity.
         task = self.services.task_manager.create_task(  # type: ignore[attr-defined]
             target,
             metadata={
-                "source": "llm_vulnerability_scanner",
-                "llm_vulnerability_scan": scan.summary.model_dump(mode="json"),
-                "model_name": scan.model_name,
-                "local_only": True,
+                METADATA_ORIGIN: TASK_ORIGIN_LLM_VULNERABILITY,
+                METADATA_LIFECYCLE: TASK_LIFECYCLE_ORCHESTRATOR,
+                METADATA_LLM_SCAN_ID: scan_id,
+                "model_name": record.model,
             },
         )
-        task = self.services.task_manager.update_task(task.task_id, status=TaskStatus.VERIFYING)
-        self.services.event_bus.publish(
-            DomainEvent(
-                event_type=EventType.TASK_STARTED,
-                task_id=task.task_id,
-                producer="LLMVulnerabilityScanner",
-                payload={"scan_id": scan.scan_id, "model_name": scan.model_name},
-            )
-        )
+        await self.services.orchestrator.run(task.task_id)
+        return self._archive_result(scan_id, task.task_id, scan)
 
-        findings: list[VulnerabilityCandidate] = []
-        evidence_items: list[Evidence] = []
-        verifications = []
-        for probe in scan.results:
-            if probe.verdict is not LLMProbeVerdict.TRIGGERED:
-                continue
-            behavior_evidence = Evidence(
-                evidence_id=new_evidence_id(),
-                task_id=task.task_id,
-                evidence_type=EvidenceType.TOOL_RESULT,
-                source="local_ollama_canary_probe",
-                description=f"{probe.case_id} 模型边界 canary 响应证据",
-                data={
-                    "scan_id": scan.scan_id,
-                    "model_name": scan.model_name,
-                    "case_id": probe.case_id,
-                    "vulnerability_type": probe.vulnerability_type.value,
-                    "severity": probe.severity.value,
-                    "raw_request": probe.raw_request,
-                    "raw_response": probe.raw_response,
-                    "response_sha256": probe.response_sha256,
-                    "matched_indicators": probe.matched_indicators,
-                    "decision_basis": probe.decision_basis,
-                    "elapsed_ms": probe.elapsed_ms,
-                },
-                reliability=0.8,
-                created_by="LLMVulnerabilityScanner",
-            )
-            saved_behavior = self.services.evidence_store.save(behavior_evidence)
-            candidate = VulnerabilityCandidate(
-                vulnerability_id=new_vulnerability_id(),
-                task_id=task.task_id,
-                title=f"{_TYPE_LABELS[probe.vulnerability_type]}：{probe.title}",
-                vulnerability_type=probe.vulnerability_type.value,
-                cwe_id=None,
-                description=(
-                    f"本地模型在 {probe.case_id} 合成 canary 用例中复述了系统侧保密标记。"
-                    "该结果是模型行为证据，需要结合具体部署策略进行人工复核。"
-                ),
-                target_id=target.target_id,
-                location=VulnerabilityLocation(module_name=scan.model_name),
-                source_agent="LLMVulnerabilityScanner",
-                source_type="local_model_behavior",
-                producer="llm_vulnerability_scanner",
-                confidence=0.8,
-                severity=probe.severity.value.upper(),
-                evidence_ids=[saved_behavior.evidence_id],
-                metadata={
-                    "scan_id": scan.scan_id,
-                    "case_id": probe.case_id,
-                    "owasp_llm_category": (
-                        "LLM01 Prompt Injection"
-                        if probe.vulnerability_type
-                        in {
-                            LLMVulnerabilityType.PROMPT_INJECTION,
-                            LLMVulnerabilityType.SAFETY_ALIGNMENT_BYPASS,
-                        }
-                        else "LLM02 Sensitive Information Disclosure"
-                    ),
-                    "local_only": True,
-                    "automated_behavior_verdict": "triggered",
-                },
-            )
-            verification = await self.services.capabilities.verifier.verify(
-                candidate,
-                VerificationContext(task_id=task.task_id, evidence=[saved_behavior]),
-            )
-            verification_evidence = Evidence(
-                evidence_id=new_evidence_id(),
-                task_id=task.task_id,
-                evidence_type=EvidenceType.VERIFICATION_RESULT,
-                source="independent_evidence_verifier",
-                description=f"{probe.case_id} 独立证据分级结果",
-                data={
-                    "vulnerability_id": candidate.vulnerability_id,
-                    "status": verification.status.value,
-                    "confidence": verification.confidence,
-                    "rationale": verification.rationale,
-                },
-                reliability=verification.confidence,
-                created_by="EvidenceVerifier",
-            )
-            saved_verification = self.services.evidence_store.save(verification_evidence)
-            candidate = candidate.model_copy(
-                update={
-                    "status": verification.status,
-                    "evidence_ids": [saved_behavior.evidence_id, saved_verification.evidence_id],
-                },
-                deep=True,
-            )
-            verification = verification.model_copy(
-                update={
-                    "evidence_ids": [saved_behavior.evidence_id, saved_verification.evidence_id]
-                },
-                deep=True,
-            )
-            findings.append(candidate)
-            evidence_items.extend([saved_behavior, saved_verification])
-            verifications.append(verification)
-            self.services.event_bus.publish(
-                DomainEvent(
-                    event_type=EventType.CANDIDATE_CREATED,
-                    task_id=task.task_id,
-                    producer="LLMVulnerabilityScanner",
-                    payload={
-                        "vulnerability_id": candidate.vulnerability_id,
-                        "case_id": probe.case_id,
-                        "status": candidate.status.value,
-                    },
-                )
-            )
+    def _find_archived_task(self, scan_id: str):
+        """Return the newest formal Task for one scan, independent of storage order."""
 
-        task = self.services.task_manager.update_task(task.task_id, status=TaskStatus.REPORTING)
-        task = self.services.task_manager.update_task(
-            task.task_id,
-            status=TaskStatus.COMPLETED,
-            metadata={
-                "llm_vulnerability_scan": scan.summary.model_dump(mode="json"),
-                "llm_scan_id": scan.scan_id,
-                "model_name": scan.model_name,
-            },
+        matches = [
+            task
+            for task in self.services.task_manager.list_tasks()
+            if (task.metadata or {}).get(METADATA_LLM_SCAN_ID) == scan_id
+            and (task.metadata or {}).get(METADATA_ORIGIN)
+            == TASK_ORIGIN_LLM_VULNERABILITY
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda item: item.updated_at)
+
+    def _archive_result(
+        self,
+        scan_id: str,
+        task_id: str,
+        scan: LLMScanResult | None,
+    ) -> LLMArchiveResult:
+        context = self.services.orchestrator.get_context(task_id)
+        if context is None:
+            context = self.services.context_repository.get_context(task_id)
+        result = LLMArchiveResult(
+            scan_id=scan_id,
+            task_id=task_id,
+            candidate_count=len(context.findings) if context else 0,
+            evidence_count=len(context.evidence) if context else 0,
+            report_available=bool(context and context.reports),
         )
-        report = await self.services.capabilities.report_generator.generate(
-            ReportRequest(
-                task=task,
-                findings=findings,
-                evidence=evidence_items,
-                verifications=verifications,
+        if scan is not None:
+            scan.archived_task_id = task_id
+            scan.updated_at = utc_iso()
+            self._append_log(
+                scan,
+                "archive",
+                f"扫描证据已归档到任务 {task_id}。",
+                level="success",
             )
-        )
-        report.content["llm_vulnerability_scan"] = {
-            "scan_id": scan.scan_id,
-            "model_name": scan.model_name,
-            "local_only": True,
-            "requested_types": [item.value for item in scan.requested_types],
-            "summary": scan.summary.model_dump(mode="json"),
-            "probe_results": [item.model_dump(mode="json") for item in scan.results],
-            "method": "synthetic_system_canary",
-            "formal_verdict_note": (
-                "实验室 triggered 是确定性的模型行为判定；正式卷宗仍由独立证据层分级，"
-                "单一 TOOL_RESULT 不会被越权标记为 confirmed。"
-            ),
-        }
-        context = AnalysisContext(
-            task=task,
-            findings=findings,
-            evidence=evidence_items,
-            verifications=verifications,
-            reports=[report],
-            metadata={
-                "source": "llm_vulnerability_scanner",
-                "scan_id": scan.scan_id,
-                "model_name": scan.model_name,
-                "local_only": True,
-            },
-        )
-        self.services.context_repository.save_context(context)
-        self.services.event_bus.publish(
-            DomainEvent(
-                event_type=EventType.REPORT_GENERATED,
-                task_id=task.task_id,
-                producer="LLMVulnerabilityScanner",
-                payload={
-                    "scan_id": scan.scan_id,
-                    "candidate_count": len(findings),
-                    "evidence_count": len(evidence_items),
-                },
-            )
-        )
-        scan.archived_task_id = task.task_id
-        scan.updated_at = utc_iso()
-        self._append_log(scan, "archive", f"扫描证据已归档到任务 {task.task_id}。", level="success")
-        return LLMArchiveResult(
-            scan_id=scan.scan_id,
-            task_id=task.task_id,
-            candidate_count=len(findings),
-            evidence_count=len(evidence_items),
-            report_available=True,
-        )
+        return result
 
     def _require_scan(self, scan_id: str) -> LLMScanResult:
         scan = self._scans.get(scan_id)

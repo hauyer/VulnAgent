@@ -65,6 +65,13 @@ def test_legacy_record_without_hashes_is_labeled_provenance_incomplete():
     # A modern ReplayJob context carries hashes -> identity_bound.
     modern = {"input_sha256": "ab" * 16, "vuln_sources_sha256": {"/x/libx.c": "cd" * 16}}
     assert ReplayVerifier.classify_legacy_provenance(modern) == "identity_bound"
+    crash_manifest_context = {
+        **modern, "from_crash_manifest": True, "build_id": "",
+        "source_snapshot_id": "source-snapshot-1",
+    }
+    assert ReplayVerifier.classify_legacy_provenance(
+        crash_manifest_context,
+    ) == "provenance_incomplete"
     assert ReplayVerifier.classify_legacy_provenance({}) == "unknown"
 
 

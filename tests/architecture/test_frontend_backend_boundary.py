@@ -26,10 +26,22 @@ def test_frontend_scripts_use_vite_not_a_second_business_server() -> None:
     assert "express" not in package.get("dependencies", {})
 
 
+def test_frontend_entry_and_typescript_project_cover_the_migrated_source() -> None:
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    config = json.loads((ROOT / "tsconfig.json").read_text(encoding="utf-8"))
+
+    assert '/frontend/src/main.tsx' in html
+    assert (ROOT / "frontend" / "src" / "main.tsx").is_file()
+    assert not (ROOT / "src" / "main.tsx").exists()
+    assert "frontend/src" in config["include"]
+    assert "src" not in config["include"]
+
+
 def test_frontend_has_one_contract_mapping_and_no_python_internal_imports() -> None:
-    assert (ROOT / "src" / "types.ts").is_file()
+    frontend_src = ROOT / "frontend" / "src"
+    assert (frontend_src / "types.ts").is_file()
     assert not (ROOT / "frontend" / "src" / "types" / "index.ts").exists()
-    for path in (ROOT / "src").rglob("*.ts*"):
+    for path in frontend_src.rglob("*.ts*"):
         source = path.read_text(encoding="utf-8")
         module_specifiers = re.findall(
             r"(?:from\s+|import\s*\()\s*['\"]([^'\"]+)['\"]",

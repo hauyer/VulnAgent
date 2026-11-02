@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     glm_api_key: str | None = None
     kimi_api_key: str | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
-    deepseek_model: str = "deepseek-v4-flash"
+    deepseek_model: str = "deepseek-flash"
     glm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     glm_model: str = "glm-5.2"
     kimi_base_url: str = "https://api.moonshot.cn/v1"
@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     kimi_output_cost_per_million: float | None = 27.0
     kimi_cost_currency: str = "CNY"
     llm_timeout_seconds: float = 30.0
+    # Long max-effort research calls may produce tens of thousands of
+    # reasoning tokens. Keep their timeout independent of ordinary providers.
+    deepseek_timeout_seconds: float = 300.0
+    # VulnGym localization uses high-effort reasoning before a small JSON
+    # answer; keep enough bounded output for both reasoning and final content.
+    vulngym_model_max_output_tokens: int = 8_192
+    llm_max_concurrency: int = 4
+    llm_circuit_failure_threshold: int = 5
+    llm_circuit_cooldown_seconds: float = 30.0
 
     # P0-1: provider-neutral reasoning budget.  "off" keeps the legacy
     # whole-switch behavior; route-level defaults come from
@@ -69,9 +78,7 @@ class Settings(BaseSettings):
     ollama_qwen_model: str = "qwen2.5:1.5b-instruct-q4_K_M"
     ollama_scan_timeout_seconds: float = 90.0
     ollama_scan_max_tokens: int = 192
-    # 0 forces CPU inference.  The current teaching machine's Ollama CUDA
-    # runner is incompatible with its installed NVIDIA driver; set -1 after
-    # updating the driver to let Ollama choose GPU layers automatically.
+    # The scan-workbench path remains CPU-only unless configured otherwise.
     ollama_scan_num_gpu: int = 0
     ollama_scan_response_limit: int = 6000
     ollama_scan_log_excerpt: int = 280
@@ -99,12 +106,43 @@ class Settings(BaseSettings):
     research_track_enabled: bool = False
     research_workspace_root: str = "artifacts/research/workspaces"
     research_snapshots_root: str = "artifacts/research/snapshots"
+    # Small SQLite TTL cache for exact-identity probe/results. It is a derived
+    # performance memo, not Task/Evidence storage or vulnerability evidence.
+    research_memo_path: str = "artifacts/research/research_memo.sqlite3"
 
     # V0.7 model tiers (section 6.6). T1 = reasoner (hypothesis/Critic/
     # Triage), T2 = standard (Toolsmith/report), T3 = local (offline bulk).
     reasoner_provider: str = "mock"          # provider name in LLMRouter
     reasoner_model: str = ""                 # overrides provider default model
     local_model_provider: str = ""           # e.g. "ollama" (empty = disabled)
+    # Legacy environment key retained for old .env files. No active Discovery
+    # consumer uses a generic assistant role; enable research_critic_enabled for
+    # the bounded 7B critique role.
+    research_assistant_enabled: bool = False
+    research_assistant_model: str = "qwen2.5:7b-instruct-q4_K_M"
+    research_assistant_base_url: str = ""
+    research_assistant_timeout_seconds: float = 45.0
+    research_critic_enabled: bool = False
+    research_fact_enabled: bool = False
+    research_fact_model: str = "qwen2.5:3b-instruct-q4_K_M"
+    research_fact_base_url: str = ""
+    research_fact_timeout_seconds: float = 60.0
+    # Ollama helper calls are serialized per loopback endpoint. -1 lets Ollama
+    # choose available GPU layers; 0 remains an explicit CPU-only override.
+    research_helper_cpu_threads: int = 4
+    research_helper_num_gpu: int = -1
+    # Purpose-specific profiles for formal research ModelPolicy. Stable
+    # defaults use bounded effort and output caps; `max` requires paired eval.
+    research_hypothesis_effort: str = "high"
+    research_hypothesis_max_tokens: int = 4_096
+    research_action_effort: str = "high"
+    research_action_max_tokens: int = 2_048
+    research_root_cause_effort: str = "off"
+    research_root_cause_max_tokens: int = 512
+    research_critic_effort: str = "low"
+    research_critic_max_tokens: int = 384
+    research_fact_effort: str = "off"
+    research_fact_max_tokens: int = 256
     research_budget_wallclock_hours: float = 4.0
     research_budget_cpu_minutes: int = 120
     research_budget_tokens: int = 400_000
@@ -134,6 +172,68 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("llm_timeout_seconds", "deepseek_timeout_seconds")
+    @classmethod
+    def _require_positive_llm_timeout(cls, value: float) -> float:
+        """Reject timeouts that could disable provider calls or budget bounds."""
+        if value <= 0:
+            raise ValueError("LLM timeout must be positive")
+        return value
+
+    @field_validator("llm_max_concurrency")
+    @classmethod
+    def _require_positive_llm_concurrency(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 1:
+            raise ValueError("LLM max concurrency must be a positive integer")
+        return value
+
+    @field_validator("vulngym_model_max_output_tokens")
+    @classmethod
+    def _require_bounded_vulngym_output_limit(cls, value: int) -> int:
+        if isinstance(value, bool) or not 256 <= value <= 32_768:
+            raise ValueError(
+                "vulngym_model_max_output_tokens must be in 256..32768"
+            )
+        return value
+
+    @field_validator("llm_circuit_failure_threshold")
+    @classmethod
+    def _validate_llm_circuit_threshold(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 0:
+            raise ValueError("LLM circuit threshold must be non-negative")
+        return value
+
+    @field_validator("llm_circuit_cooldown_seconds")
+    @classmethod
+    def _require_positive_llm_circuit_cooldown(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("LLM circuit cooldown must be positive")
+        return value
+
+    @field_validator(
+        "research_hypothesis_effort", "research_action_effort",
+        "research_critic_effort", "research_fact_effort",
+    )
+    @classmethod
+    def _validate_research_reasoning_profiles(cls, value: str) -> str:
+        normalized = value.strip().casefold()
+        if normalized not in {"off", "low", "medium", "high"}:
+            raise ValueError(
+                "research reasoning effort must be off, low, medium, or high; "
+                "max requires paired evaluation evidence"
+            )
+        return normalized
+
+    @field_validator(
+        "research_hypothesis_max_tokens", "research_action_max_tokens",
+        "research_critic_max_tokens", "research_fact_max_tokens",
+    )
+    @classmethod
+    def _require_positive_research_output_limits(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 1:
+            raise ValueError("research model output limits must be positive")
+        return value
+
     @field_validator("ollama_base_url")
     @classmethod
     def _require_loopback_ollama(cls, value: str) -> str:
@@ -153,6 +253,72 @@ class Settings(BaseSettings):
                 "ollama_base_url must be a credential-free HTTP loopback URL"
             )
         return normalized
+
+    @field_validator("research_assistant_base_url")
+    @classmethod
+    def _require_loopback_research_assistant(cls, value: str) -> str:
+        """Validate the optional assistant endpoint without coupling it to the lab endpoint."""
+        normalized = value.strip().rstrip("/")
+        if not normalized:
+            return ""
+        parsed = urlsplit(normalized)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "research_assistant_base_url must be a credential-free HTTP loopback URL"
+            )
+        return normalized
+
+    @field_validator("research_fact_base_url")
+    @classmethod
+    def _require_loopback_research_fact(cls, value: str) -> str:
+        """Keep the 3B fact extractor on the local Ollama runtime."""
+        normalized = value.strip().rstrip("/")
+        if not normalized:
+            return ""
+        parsed = urlsplit(normalized)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "research_fact_base_url must be a credential-free HTTP loopback URL"
+            )
+        return normalized
+
+    @field_validator("research_assistant_timeout_seconds", "research_fact_timeout_seconds")
+    @classmethod
+    def _require_positive_helper_timeout(cls, value: float) -> float:
+        """Bound each optional helper request to a positive wall-clock deadline."""
+        if value <= 0 or value > 300:
+            raise ValueError("research helper timeout must be in (0, 300] seconds")
+        return value
+
+    @field_validator("research_helper_cpu_threads")
+    @classmethod
+    def _require_bounded_helper_cpu_threads(cls, value: int) -> int:
+        """Reject unbounded/invalid helper CPU thread requests."""
+        if value < 1 or value > 128:
+            raise ValueError("research_helper_cpu_threads must be in 1..128")
+        return value
+
+    @field_validator("research_helper_num_gpu")
+    @classmethod
+    def _require_bounded_helper_gpu_layers(cls, value: int) -> int:
+        """Allow Ollama auto placement, bounded layer counts, or CPU-only."""
+        if value < -1 or value > 256:
+            raise ValueError("research_helper_num_gpu must be -1..256")
+        return value
 
 
 @lru_cache

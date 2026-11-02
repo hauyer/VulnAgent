@@ -28,6 +28,8 @@ from vulnagent.verification.evidence_verifier import EvidenceVerifier
 from vulnagent.verification.replay_backed_verifier import ReplayBackedVerifier
 from vulnagent.verification.replay_job import sha256_hex_prefix
 from vulnagent.verification.replay_verifier import ReplayVerifier, RunOutcome
+from vulnagent.research.crash_identity import parse_harness_version_dir
+from vulnagent.utils.build_identity import validate_build_identity
 
 if TYPE_CHECKING:
     from vulnagent.automation.episode_runner import ContainerRunner
@@ -116,8 +118,6 @@ def _resolve_harness_binding(
         version = int(version)
     except (TypeError, ValueError):
         return None, "harness_version must be an integer"
-    if version < 0:
-        return None, "harness_version must be >= 0 for a versioned harness job"
     if not isinstance(files_sha, dict) or not files_sha:
         return None, "a versioned replay job must carry a non-empty harness_files_sha256 manifest"
 
@@ -127,7 +127,14 @@ def _resolve_harness_binding(
         rel = snap.relative_to(root)
     except ValueError:
         return None, f"harness_dir {snap} escapes the discovery workspace {root}"
-    if rel.name != f"harness-v{version}":
+    parsed = parse_harness_version_dir(rel.name)
+    if parsed is None:
+        return None, f"harness_dir '{rel}' is not a recognized harness snapshot directory"
+    # Legacy ``harness-v{N}`` must match the recorded numeric version exactly.
+    # New-style content-addressed snapshots (``harness__{run}__{ep}__{hsha}``)
+    # bind the harness by content hash, so the numeric version is informational
+    # and may be -1.
+    if parsed["style"] == "legacy" and parsed["version"] != version:
         return None, f"harness_dir '{rel}' does not match harness-v{version}"
     if not snap.is_dir():
         return None, f"immutable harness snapshot missing: {snap}"
@@ -139,7 +146,11 @@ def _resolve_harness_binding(
         p = snap / name
         if not p.is_file():
             return None, f"bound harness snapshot file missing: {name}"
-        if not _hash_prefix_matches(sha256_hex_prefix(p), expected):
+        # Crash manifests bind the full discovery-time per-file SHA-256. The
+        # replay check must calculate the full digest as well; comparing a
+        # 16-character display prefix against a 64-character manifest value
+        # incorrectly rejects an unchanged snapshot.
+        if not _hash_prefix_matches(sha256_hex_prefix(p, length=64), expected):
             return None, f"bound harness file '{name}' sha256 mismatch"
     return (
         _HarnessBinding(
@@ -233,7 +244,7 @@ class _ProjectBuildRun:
             p = promoted / name
             if not p.is_file():
                 raise ValueError(f"re-materialized harness file missing: {name}")
-            if not _hash_prefix_matches(sha256_hex_prefix(p), expected):
+            if not _hash_prefix_matches(sha256_hex_prefix(p, length=64), expected):
                 raise ValueError(f"re-materialized harness file '{name}' sha256 mismatch")
 
     @staticmethod
@@ -278,7 +289,8 @@ class _ProjectBuildRun:
             pass
 
     @staticmethod
-    def _capture(runner: "ContainerRunner", command: str, log_dir: Path, phase: str) -> tuple[int, str, str]:
+    def _capture(runner: "ContainerRunner", command: str, log_dir: Path, phase: str,
+                 timeout_s: float | None = None) -> tuple[int, str, str]:
         """Keep the inner exit status separate from Docker transport status."""
         log_dir.mkdir(parents=True, exist_ok=True)
         prefix = f"/workspace/verification/{phase}"
@@ -289,7 +301,11 @@ class _ProjectBuildRun:
             f"printf '%s\\n' \"$replay_status\" > {shlex.quote(prefix + '.exit_code')}; "
             "exit 0"
         )
-        transport = runner.run_shell(wrapped, timeout_s=180 if phase == "replay" else 360)
+        # Stage C: honour the caller's reserved per-run budget when supplied;
+        # never exceed it.  Defaults keep the existing 180s replay / 360s build.
+        default_s = 180 if phase == "replay" else 360
+        budget_s = default_s if timeout_s is None else min(default_s, float(timeout_s))
+        transport = runner.run_shell(wrapped, timeout_s=budget_s)
         if transport.returncode != 0:
             raise RuntimeError(f"container transport failed ({transport.returncode}): {transport.stderr}")
         rc_path = log_dir / f"{phase}.exit_code"
@@ -305,7 +321,10 @@ class _ProjectBuildRun:
             stderr_path.read_text(encoding="utf-8", errors="replace"),
         )
 
-    def compile(self, sources: list[Path], output_path: Path) -> CompileResult:
+    def compile(
+        self, sources: list[Path], output_path: Path,
+        *, timeout_s: float | None = None,
+    ) -> CompileResult:
         """Copy authorized inputs and run the existing build script afresh."""
         variant = output_path.parent.name
         clean = output_path.parent.resolve() / "workspace"
@@ -339,7 +358,9 @@ class _ProjectBuildRun:
                 else:
                     copied = clean / original.relative_to(self.workspace)
                 expected = hashes.get(str(source))
-                if not expected or sha256_hex_prefix(copied) != expected:
+                if not expected or not _hash_prefix_matches(
+                    sha256_hex_prefix(copied, length=64), expected,
+                ):
                     raise ValueError(f"copied {variant} source identity mismatch: {source}")
 
             # P0-A: for a versioned job, map the hash-bound harness-v{N} snapshot
@@ -365,7 +386,7 @@ class _ProjectBuildRun:
             runner = self.runner_factory(clean, self.image)
             rc, stdout, stderr = self._capture(
                 runner, "sh " + shlex.quote("/workspace/" + executed_relative.as_posix()),
-                clean / "verification", "build",
+                clean / "verification", "build", timeout_s=timeout_s,
             )
             for path in (clean / "verification").glob("build.*"):
                 self._record(path, "build", variant)
@@ -412,6 +433,7 @@ class _ProjectBuildRun:
     def _run_legal_sample(
         self, clean: Path, runner: "ContainerRunner",
         input_path: Path, sample_idx: int, binary: Path,
+        timeout_s: float | None = None,
     ) -> RunOutcome:
         """Run ONE identity-bound legal regression sample on the fixed build.
 
@@ -438,18 +460,37 @@ class _ProjectBuildRun:
             raise ValueError(
                 f"legal sample {sample_idx} sha256 mismatch before execution")
         command = (
-            _ENV + shlex.quote(f"/workspace/build/{self.binary_name}")
+            _ENV
+            + f"mkdir -p /workspace/verification/sample-{sample_idx} && "
+            + f"cd /workspace/verification/sample-{sample_idx} && "
+            + shlex.quote(f"/workspace/build/{self.binary_name}")
             + f" /workspace/verification/legal-sample-{sample_idx}.input -runs=1"
         )
         phase = f"legal-sample-{sample_idx}"
         rc, stdout, stderr = self._capture(
-            runner, command, clean / "verification", phase,
+            runner, command, clean / "verification", phase, timeout_s=timeout_s,
         )
         for path in (clean / "verification").glob(f"{phase}.*"):
             self._record(path, phase, binary.parent.name)
-        return RunOutcome(True, False, rc, stderr, stdout)
+        sample_root = clean / "verification" / f"sample-{sample_idx}"
+        produced_files: dict[str, str | None] = {}
+        if sample_root.is_dir():
+            for path in sorted(sample_root.rglob("*")):
+                try:
+                    if (not path.is_file() or path.is_symlink()
+                            or not path.resolve().is_relative_to(sample_root.resolve())):
+                        continue
+                    produced_files[path.relative_to(sample_root).as_posix()] = (
+                        sha256_hex_prefix(path, length=64))
+                except OSError:
+                    continue
+        return RunOutcome(
+            True, False, rc, stderr, stdout,
+            produced_files=produced_files,
+        )
 
-    def run(self, binary: Path, input_path: Path, work_dir: Path) -> RunOutcome:
+    def run(self, binary: Path, input_path: Path, work_dir: Path,
+            timeout_s: float | None = None) -> RunOutcome:
         """Return the actual target status and complete output, without tail/pipes."""
         try:
             clean, runner = self.builds[str(binary.resolve())]
@@ -457,21 +498,31 @@ class _ProjectBuildRun:
             if sha256_hex_prefix(binary) != sha256_hex_prefix(built):
                 raise ValueError("container replay binary identity changed after build")
             # R3 / P0-D: a legal-regression sample run gets its own identity
-            # manifest + independent log path; the PoV replay keeps the
-            # ``input_sha256`` binding and the shared ``replay.*`` log.
+            # manifest + independent log path; the PoV replay uses the selected
+            # raw/minimized digest and the shared ``replay.*`` log.
             sample_idx = self._legal_sample_index(work_dir)
             if sample_idx is not None:
                 return self._run_legal_sample(
-                    clean, runner, input_path, sample_idx, binary)
+                    clean, runner, input_path, sample_idx, binary,
+                    timeout_s=timeout_s)
             copied_input = clean / "verification" / "replay.input"
             shutil.copy2(input_path, copied_input)
-            if sha256_hex_prefix(copied_input) != self.replay.get("input_sha256"):
+            if not _hash_prefix_matches(
+                sha256_hex_prefix(copied_input, length=64),
+                str(
+                    self.replay.get("replay_input_sha256")
+                    or self.replay.get("input_sha256")
+                    or ""
+                ),
+            ):
                 raise ValueError("replay input identity changed before execution")
             command = (
                 _ENV + shlex.quote(f"/workspace/build/{self.binary_name}")
                 + " /workspace/verification/replay.input -runs=1"
             )
-            rc, stdout, stderr = self._capture(runner, command, clean / "verification", "replay")
+            rc, stdout, stderr = self._capture(
+                runner, command, clean / "verification", "replay",
+                timeout_s=timeout_s)
             for path in (clean / "verification").glob("replay.*"):
                 self._record(path, "replay", binary.parent.name)
             # The process completed and produced a real exit status. Verdict
@@ -521,6 +572,28 @@ class ProjectReplayVerifier:
     async def verify(
         self, candidate: VulnerabilityCandidate, context: VerificationContext,
     ) -> VerificationResult:
+        result = await self._verify_project(candidate, context)
+        metadata = dict(result.metadata)
+        key = "verification_budget_remaining_ms"
+        if key not in metadata and "verification_reserve_ms" in context.metadata:
+            raw = context.metadata.get("verification_reserve_ms")
+            # Identity/authorization rejection happens before any build or run,
+            # so retain that reserve. An unmetered fallback is fail-closed.
+            if (isinstance(candidate.metadata.get("project_replay"), dict)
+                    and metadata.get("failure_classification")
+                    == "insufficient_replay_identity"):
+                try:
+                    remaining = 0 if isinstance(raw, bool) else max(0, int(raw))
+                except (TypeError, ValueError):
+                    remaining = 0
+            else:
+                remaining = 0
+            metadata[key] = remaining
+        return result.model_copy(update={"metadata": metadata})
+
+    async def _verify_project(
+        self, candidate: VulnerabilityCandidate, context: VerificationContext,
+    ) -> VerificationResult:
         """Verify only explicitly authorized, identity-bound project inputs."""
         project = candidate.metadata.get("project_replay")
         if not isinstance(project, dict):
@@ -558,6 +631,56 @@ class ProjectReplayVerifier:
         if harness_err:
             return self._unavailable(
                 candidate, f"versioned harness binding invalid: {harness_err}")
+        # Stage A four-way identity gate.  A crash-manifest-driven job must carry
+        # all four bindings -- source snapshot, harness, build, input.  Any
+        # missing field downgrades to UNCERTAIN (never CONFIRMED).  Legacy
+        # discovery jobs (from_crash_manifest unset) keep the existing R1 harness
+        # hash-binding path.
+        if replay.get("from_crash_manifest"):
+            missing = [
+                label for label, value in (
+                    ("input_sha256", replay.get("input_sha256")),
+                    ("vuln_sources_sha256", replay.get("vuln_sources_sha256")),
+                    ("build_id", replay.get("build_id")),
+                    ("source_snapshot_id", replay.get("source_snapshot_id")),
+                ) if not value
+            ]
+            if harness_binding is None:
+                missing.append("harness_snapshot")
+            if missing:
+                return self._unavailable(
+                    candidate,
+                    "stage-A four-way identity incomplete for crash-manifest job: "
+                    f"missing {', '.join(missing)}; refusing to confirm without "
+                    "source-snapshot/harness/build/input identity",
+                )
+            build_material = replay.get("build_material")
+            if not isinstance(build_material, dict):
+                return self._unavailable(
+                    candidate,
+                    "stage-A build identity incomplete: crash manifest has no build materials",
+                )
+            build_identity_error = validate_build_identity(
+                build_id=str(replay.get("build_id") or ""),
+                binary_sha256=str(build_material.get("binary_sha256") or ""),
+                harness_sha256=str(build_material.get("harness_sha256") or ""),
+                build_log_sha256=str(build_material.get("build_log_sha256") or ""),
+                source_snapshot_id=str(replay.get("source_snapshot_id") or ""),
+                build_command=str(build_material.get("command") or ""),
+            )
+            if build_identity_error:
+                return self._unavailable(
+                    candidate,
+                    f"stage-A build identity invalid: {build_identity_error}",
+                )
+            expected_harness_name = f"{binary}.c"
+            if (harness_binding is not None
+                    and harness_binding.files_sha256.get(expected_harness_name)
+                    != build_material.get("harness_sha256")):
+                return self._unavailable(
+                    candidate,
+                    "stage-A build harness digest is not bound to the expected immutable harness source",
+                )
         if harness_binding is not None:
             build_script = harness_binding.build_script
         else:

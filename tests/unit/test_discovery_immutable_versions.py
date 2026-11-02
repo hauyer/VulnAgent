@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from vulnagent.automation.discovery import AutomationDiscoveryEngine
 from vulnagent.contracts import FuzzRequest
 from vulnagent.fuzz.mock import MockFuzzEngine
@@ -21,18 +23,26 @@ from tests.unit.test_discovery_closed_loop import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _offline_osv_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep discovery tests on a deterministic local upstream-audit port."""
+    from vulnagent.automation import discovery as discovery_module
+
+    monkeypatch.setattr(discovery_module, "_osv_http_post", lambda *_args: "{}")
+
+
 def _run(engine: AutomationDiscoveryEngine, target: Path,
          extra_metadata: dict | None = None):
     import asyncio
     metadata = {"analysis_mode": "research", "execute": True,
                 "local_authorized": True, "dynamic_validation": True,
                 "generate_harness": True, "rounds": [10],
-                "image": "research-base:m1", "time_budget_seconds": 60}
+                "image": "research-base:m1", "time_budget_seconds": 600}
     if extra_metadata:
         metadata.update(extra_metadata)
     request = FuzzRequest(
         task_id="t-w2", target_id="libx", target_path=str(target),
-        authorized=True, time_budget_seconds=60, metadata=metadata,
+        authorized=True, time_budget_seconds=600, metadata=metadata,
     )
     loop = asyncio.new_event_loop()
     try:
@@ -94,8 +104,54 @@ def test_run_identity_json_is_written_with_required_fields(tmp_path: Path):
     assert data["execute_enabled"] is True
     # No secret / URL leakage.
     blob = json.dumps(data)
-    assert "api_key" not in blob.lower()
-    assert "token" not in blob.lower()
+    def keys_in(value):
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                yield str(key).lower()
+                yield from keys_in(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                yield from keys_in(nested)
+
+    sensitive_fields = {
+        "api_key", "access_token", "authorization", "password", "secret",
+        "token",
+    }
+    assert not sensitive_fields.intersection(keys_in(data))
+    assert "https://" not in blob.lower()
+    assert "http://" not in blob.lower()
+
+
+def test_prepare_only_identity_records_model_tag(tmp_path: Path):
+    llm = FakeLLM()
+    llm.model = "local-test-model"
+    engine = _engine(tmp_path, llm)
+    res = _run(engine, _make_target(tmp_path), extra_metadata={"execute": False})
+
+    identity_path = tmp_path / "ws" / res.metadata["run_id"] / "run_identity.json"
+    data = json.loads(identity_path.read_text(encoding="utf-8"))
+
+    assert data["execute_enabled"] is False
+    assert data["model_generation_enabled"] is True
+    assert data["llm_model"] == "local-test-model"
+    assert data["llm_provider"] == "fakellm"
+    assert data["model_invocation"] == \
+        "automation.discovery.AutomationDiscoveryEngine.run"
+
+
+def test_provisional_identity_does_not_mislabel_an_authorized_run(tmp_path: Path):
+    def runner_factory(*_args):
+        raise RuntimeError("runner construction failed after identity snapshot")
+
+    engine = AutomationDiscoveryEngine(
+        workspace_root=tmp_path / "ws", fallback=MockFuzzEngine(),
+        llm=FakeLLM(), runner_factory=runner_factory,
+    )
+    result = _run(engine, _make_target(tmp_path))
+    identity_path = tmp_path / "ws" / result.metadata["run_id"] / "run_identity.json"
+    data = json.loads(identity_path.read_text(encoding="utf-8"))
+    assert data["execute_enabled"] is True
+    assert data["authorization_source"] == "explicit_local_dynamic_authorization"
 
 
 def test_replay_job_binds_versioned_harness_sources(tmp_path: Path, tmp_path_factory):

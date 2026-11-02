@@ -24,11 +24,13 @@ logic is still covered by the absolute/relative escape cases.
 
 ## Gate issue resolved
 
-- The competing untracked `frontend/` scaffold conflicted with the
-  single-contract-mapping architecture test. The owner explicitly approved
-  removal; the directory was deleted (including its only tracked file
-  `frontend/.gitignore`). The canonical frontend remains at the repository
-  root with the single mapping `src/types.ts`.
+- At this historical snapshot, a competing `frontend/` scaffold conflicted
+  with the single-contract-mapping architecture test and was removed with
+  owner approval. A later workspace contained another `frontend/` tree; on
+  2026-10-20 it was moved intact to
+  `docs/archive/ui_prototype_pre_2026-10-20/` after confirming that the
+  repository-root `src/` frontend remains the app entry point. The current
+  frontend location is documented in `docs/current/repository_organization_2026-10-20.md`.
 
 ## Delivered in WP0
 

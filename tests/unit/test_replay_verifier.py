@@ -18,6 +18,7 @@ import pytest
 
 from vulnagent.contracts import (
     Evidence,
+    EvidenceType,
     VerificationContext,
     VulnerabilityCandidate,
     VulnerabilityLocation,
@@ -25,10 +26,13 @@ from vulnagent.contracts import (
 )
 from vulnagent.sandbox.compiler import CompileResult
 from vulnagent.verification.replay_verifier import (
+    ReplayComparison,
     ReplayVerifier,
     RunOutcome,
+    _build_crash_lifecycle,
     detect_signature,
 )
+from vulnagent.verification.verification_record import VerificationRecord
 
 
 def _candidate(vuln_id: str = "cand-h-1", cwe: str = "CWE-122") -> VulnerabilityCandidate:
@@ -146,13 +150,205 @@ def _verify(
     return asyncio.run(verifier.verify(candidate, context))
 
 
-class TestDetectSignature:
+class TestDetectSignatureBasics:
     def test_known_signatures(self) -> None:
         assert detect_signature(ASAN_CRASH)[0] == "heap-buffer-overflow"
         assert detect_signature(ASAN_CRASH)[1] == "CWE-122"
         assert detect_signature(ASAN_UAF)[0] == "heap-use-after-free"
         assert detect_signature("clean stderr") is None
 
+
+def test_crash_lifecycle_does_not_claim_minimized_sample_replay() -> None:
+    candidate = _candidate()
+    candidate.metadata = {
+        "crash_lifecycle": {
+            "schema": "crash-lifecycle/1",
+            "stages": {
+                "raw_sample": {
+                    "status": "sealed",
+                    "input_sha256": "a" * 64,
+                    "input_evidence_id": "ev-raw",
+                },
+                "dedup": {"status": "cluster_representative", "key": "crash-root-v1:" + "b" * 64},
+                "minimization": {
+                    "status": "verified",
+                    "minimized_input_sha256": "c" * 64,
+                    "evidence_id": "ev-minimized",
+                },
+            },
+        },
+        "replay_context": {
+            "input_sha256": "a" * 64,
+            "replay_job_id": "replay-job-1",
+            "fixed_sources": ["fixed.c"],
+            "fixed_commit": "fixed-commit",
+        },
+    }
+    record = VerificationRecord(
+        candidate_id=candidate.vulnerability_id,
+        discovery_run_id="run-discovery",
+        verification_run_id="run-verification",
+        fault_reproduced=True,
+        root_cause_supported=True,
+        fix_validated=True,
+        input_sha256_match=True,
+        source_build_match=True,
+        verification_evidence_ids=["ev-verification"],
+    )
+    replay = ReplayComparison(
+        second_execution=True,
+        replayed_crash=True,
+        signature="heap-buffer-overflow",
+        signature_cwe="CWE-122",
+        root_cause_matches=True,
+        fixed_compared=True,
+        fix_confirmed=True,
+        fixed_crashed=False,
+        fixed_timed_out=False,
+        fixed_build_hash="d" * 16,
+        fault_reproduced=True,
+        root_cause_supported=True,
+        fix_validated=True,
+    )
+
+    lifecycle = _build_crash_lifecycle(
+        candidate, record, replay, independent_run_id="run-verification",
+    )
+
+    assert lifecycle["completion_status"] == "incomplete"
+    assert lifecycle["stages"]["independent_replay"]["input_role"] == "raw_sample"
+    assert "independent_minimized_replay" in lifecycle["missing_stages"]
+    assert "fixed_comparison_on_minimized_poc" in lifecycle["missing_stages"]
+
+
+def test_verified_minimized_sample_is_used_for_both_independent_runs(
+    tmp_path: Path,
+) -> None:
+    candidate = _candidate()
+    vulnerable = tmp_path / "vuln.c"
+    fixed = tmp_path / "fix.c"
+    raw_input = tmp_path / "raw.bin"
+    minimized = tmp_path / "minimized.bin"
+    vulnerable.write_text("vuln", encoding="utf-8")
+    fixed.write_text("fixed", encoding="utf-8")
+    raw_input.write_bytes(b"raw-crash-sample")
+    minimized.write_bytes(b"minimized-crash-sample")
+    raw_sha256 = hashlib.sha256(raw_input.read_bytes()).hexdigest()
+    minimized_sha256 = hashlib.sha256(minimized.read_bytes()).hexdigest()
+    evidence = Evidence(
+        evidence_id="ev-minimized",
+        task_id="t1",
+        evidence_type=EvidenceType.FUZZ_INPUT,
+        source="research.discovery",
+        description="Verified minimized crash input",
+        artifact_path=str(minimized),
+        data={
+            "artifact_sha256": minimized_sha256,
+            "source_input_sha256": raw_sha256,
+            "minimized_input_sha256": minimized_sha256,
+        },
+        reliability=0.9,
+        created_by="research.discovery",
+    )
+    candidate.evidence_ids = [evidence.evidence_id]
+    candidate.metadata.update({
+        "minimized_poc": {
+            "identity_status": "verified",
+            "artifact_sha256": minimized_sha256,
+            "source_input_sha256": raw_sha256,
+            "evidence_id": evidence.evidence_id,
+        },
+        "replay_context": {
+            "vuln_sources": [str(vulnerable)],
+            "fixed_sources": [str(fixed)],
+            "input_path": str(raw_input),
+            "input_sha256": raw_sha256,
+            "replay_input_path": str(minimized),
+            "replay_input_sha256": minimized_sha256,
+            "replay_input_evidence_id": evidence.evidence_id,
+            "replay_input_source_sha256": raw_sha256,
+            "expected_signature": "heap-buffer-overflow",
+            "expected_location": "vuln.c:12",
+            "expected_access": "write",
+            "fixed_commit": "fixed-v1",
+            "harness_validity": {
+                "build_valid": True,
+                "preconditions_ok": True,
+                "input_reached_entry": True,
+                "smoke": "smoke_ok",
+            },
+        },
+    })
+    executed_inputs: list[Path] = []
+
+    def run(binary: Path, input_path: Path, work_dir: Path) -> RunOutcome:
+        executed_inputs.append(input_path)
+        stderr = ASAN_CRASH if binary.parent.name == "vuln" else "clean"
+        return RunOutcome(True, False, 1 if binary.parent.name == "vuln" else 0, stderr)
+
+    context = VerificationContext(task_id="t1", evidence=[evidence])
+    result = _verify(
+        candidate=candidate,
+        cfg=candidate.metadata["replay_context"],
+        context=context,
+        runs=run,
+    )
+
+    assert result is not None
+    assert executed_inputs == [minimized, minimized]
+    lifecycle = result.metadata["crash_lifecycle"]
+    assert lifecycle["stages"]["independent_replay"]["input_role"] == "minimized_poc"
+    assert lifecycle["stages"]["fixed_comparison"]["input_role"] == "minimized_poc"
+
+
+def test_minimized_replay_without_sealed_evidence_fails_before_compile(
+    tmp_path: Path,
+) -> None:
+    candidate = _candidate()
+    vulnerable = tmp_path / "vuln.c"
+    raw_input = tmp_path / "raw.bin"
+    minimized = tmp_path / "minimized.bin"
+    vulnerable.write_text("vuln", encoding="utf-8")
+    raw_input.write_bytes(b"raw-crash-sample")
+    minimized.write_bytes(b"minimized-crash-sample")
+    raw_sha256 = hashlib.sha256(raw_input.read_bytes()).hexdigest()
+    minimized_sha256 = hashlib.sha256(minimized.read_bytes()).hexdigest()
+    candidate.evidence_ids = ["ev-minimized"]
+    candidate.metadata["minimized_poc"] = {
+        "identity_status": "verified",
+        "artifact_sha256": minimized_sha256,
+        "source_input_sha256": raw_sha256,
+        "evidence_id": "ev-minimized",
+    }
+    cfg = {
+        "vuln_sources": [str(vulnerable)],
+        "fixed_sources": [],
+        "input_path": str(raw_input),
+        "input_sha256": raw_sha256,
+        "replay_input_path": str(minimized),
+        "replay_input_sha256": minimized_sha256,
+        "replay_input_evidence_id": "ev-minimized",
+        "replay_input_source_sha256": raw_sha256,
+        "expected_signature": "heap-buffer-overflow",
+    }
+    candidate.metadata["replay_context"] = cfg
+    compiles = _Compiles()
+
+    result = _verify(
+        candidate=candidate,
+        cfg=cfg,
+        context=VerificationContext(task_id="t1", evidence=[]),
+        compiles=compiles,
+    )
+
+    assert result is not None
+    assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert result.metadata["failure_classification"] == (
+        "minimized_replay_evidence_missing"
+    )
+    assert compiles.calls == []
+
+class TestDetectSignature:
     def test_ubsan_null_pointer_maps_to_cwe476(self) -> None:
         sig = detect_signature(UBSAN_NULL_CRASH)
         assert sig is not None
@@ -190,7 +386,85 @@ class TestReplayVerifier:
         "expected_access": "write",
         "expected_location": "vuln.c:12",
         "fixed_commit": "c119-fix",
+        # Stage D: a sourced VALID harness and a declared behavior oracle are
+        # prerequisites for CONFIRMED; the oracle judges the FIXED build only.
+        "harness_validity": {
+            "build_valid": True,
+            "preconditions_ok": True,
+            "input_reached_entry": True,
+            "smoke": "smoke_ok",
+        },
+        "behavior_oracles": [
+            {"oracle_type": "exit_code", "allowed_codes": [0]},
+        ],
     }
+
+    def test_zero_verification_budget_does_not_build_or_run(self, tmp_path: Path) -> None:
+        calls = {"compile": 0, "run": 0}
+
+        def compile_target(sources, output_path, *, timeout_s=None):
+            calls["compile"] += 1
+            return CompileResult(compiled=False, reason="must not be called")
+
+        def run_target(binary, input_path, work_dir, *, timeout_s=None):
+            calls["run"] += 1
+            return RunOutcome(True, False, 0, "")
+
+        verifier = ReplayVerifier(
+            compile_fn=compile_target, run_fn=run_target, work_root=tmp_path,
+        )
+        result = asyncio.run(verifier.verify(
+            _candidate(),
+            VerificationContext(
+                task_id="t1", metadata={"verification_reserve_ms": 0},
+            ),
+        ))
+
+        assert calls == {"compile": 0, "run": 0}
+        assert result.metadata["verification_budget_remaining_ms"] == 0
+        assert result.metadata["verification_deferred"] is True
+
+    def test_subsecond_budget_is_passed_as_finite_compile_and_run_timeout(
+        self, tmp_path: Path,
+    ) -> None:
+        source = tmp_path / "vuln.c"
+        input_path = tmp_path / "trigger.bin"
+        source.write_text("fixture", encoding="utf-8")
+        input_path.write_bytes(b"trigger")
+        timeouts = {"compile": [], "run": []}
+
+        def compile_target(sources, output_path, *, timeout_s=None):
+            timeouts["compile"].append(timeout_s)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"fake binary")
+            return CompileResult(compiled=True, binary_path=str(output_path))
+
+        def run_target(binary, input_path, work_dir, *, timeout_s=None):
+            timeouts["run"].append(timeout_s)
+            return RunOutcome(True, False, 0, "clean")
+
+        cfg = {
+            **self.CFG,
+            "vuln_sources": [str(source)],
+            "fixed_sources": [],
+            "input_path": str(input_path),
+        }
+        verifier = ReplayVerifier(
+            compile_fn=compile_target, run_fn=run_target, work_root=tmp_path,
+        )
+        result = asyncio.run(verifier.verify(
+            _candidate(),
+            VerificationContext(
+                task_id="t1",
+                metadata={"replay_config": cfg, "verification_reserve_ms": 500},
+            ),
+        ))
+
+        assert len(timeouts["compile"]) == 1
+        assert 0 < timeouts["compile"][0] <= 0.5
+        assert len(timeouts["run"]) == 1
+        assert 0 < timeouts["run"][0] <= 0.5
+        assert 0 <= result.metadata["verification_budget_remaining_ms"] <= 500
 
     def test_second_execution_confirms_with_fix_comparison(self, tmp_path: Path) -> None:
         """Acceptance ⑥: full happy path -- reproduced + location corroboration
@@ -480,6 +754,11 @@ class TestReplayVerifier:
         assert rec["root_cause_supported"] is True
         assert rec["fix_validated"] is None
         assert result.metadata["replay"]["fix_confirmed"] is None
+        handoff = result.metadata["crash_lifecycle"]["stages"]["handoff"]
+        assert handoff["status"] == "awaiting_fixed_sources"
+        assert handoff["candidate_status"] == "fault_reproduced_fix_unvalidated"
+        assert handoff["next_action"] == "provide_identity_bound_fixed_sources"
+        assert handoff["terminal_for_verification_attempt"] is True
 
     def test_fixed_build_compile_failure_is_uncertain(self, tmp_path: Path) -> None:
         """Acceptance ③: fixed sources fail to compile -> fix not validated ->
@@ -576,6 +855,52 @@ class TestReplayVerifier:
         assert Path(replay["replay_output_path"]).is_file()
         assert replay["vuln_build_hash"]  # build identity bound
 
+    @pytest.mark.parametrize(
+        ("discovery_binary", "expected_status"),
+        [(b"MZ", "matched"), (b"different discovery artifact", "different")],
+    )
+    def test_rebuild_binary_comparison_is_observational_only(
+        self, tmp_path: Path, discovery_binary: bytes, expected_status: str,
+    ) -> None:
+        vuln = tmp_path / "vuln.c"
+        fixed = tmp_path / "fixed.c"
+        inp = tmp_path / "trigger.bin"
+        vuln.write_text("v", encoding="utf-8")
+        fixed.write_text("f", encoding="utf-8")
+        inp.write_bytes(b"x")
+        cfg = {
+            **self.CFG,
+            "vuln_sources": [str(vuln)],
+            "fixed_sources": [str(fixed)],
+            "input_path": str(inp),
+            "build_material": {
+                "binary_sha256": hashlib.sha256(discovery_binary).hexdigest(),
+            },
+        }
+        result = _verify(
+            candidate=_candidate(),
+            cfg=cfg,
+            runs=_Runs({
+                "vuln": RunOutcome(True, False, 1, ASAN_CRASH),
+                "fixed": RunOutcome(True, False, 0, ""),
+            }),
+        )
+
+        assert result is not None
+        assert result.metadata["replay"]["binary_reproducibility_status"] == expected_status
+        assert result.metadata["replay"]["vuln_binary_sha256"] == hashlib.sha256(b"MZ").hexdigest()
+        # This fixture has no legal regression input, so both digest outcomes
+        # remain UNCERTAIN for the same independent reason; mismatch itself is
+        # descriptive and must not change the four-tuple.
+        assert result.status is VulnerabilityStatus.UNCERTAIN
+        assert result.metadata["verification_record"]["fix_validated"] is None
+        assert result.metadata["crash_lifecycle"]["stages"][
+            "build_reproducibility"
+        ]["changes_verdict"] is False
+        runtime_evidence = result.metadata["generated_evidence"][0]
+        assert runtime_evidence["data"]["independent_binary_sha256"] == hashlib.sha256(b"MZ").hexdigest()
+        assert runtime_evidence["data"]["binary_reproducibility"]["status"] == expected_status
+
 
 class TestUbsanReplay:
     """libFuzzer+UBSan exits with code 1 (not a signal).  The independent
@@ -602,6 +927,16 @@ class TestUbsanReplay:
             "expected_access": expected_access,
             "expected_location": expected_location,
             "fixed_commit": "uavs3d-fix",
+            # Stage D: valid harness + declared exit-code oracle on the fix.
+            "harness_validity": {
+                "build_valid": True,
+                "preconditions_ok": True,
+                "input_reached_entry": True,
+                "smoke": "smoke_ok",
+            },
+            "behavior_oracles": [
+                {"oracle_type": "exit_code", "allowed_codes": [0]},
+            ],
         }
         cand = _candidate(cwe=cwe)
         return cand, cfg

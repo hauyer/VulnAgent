@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import builtins
 from pathlib import Path
+
+import pytest
 
 from vulnagent.analyzers.binary.symbolic import (
     EvidenceFusionEvaluator,
@@ -83,7 +86,26 @@ def test_cost_aware_planner_static_fallback() -> None:
     assert plan.strategy == "static-only"
 
 
+def test_symbolic_engine_reports_missing_optional_dependency(monkeypatch) -> None:
+    original_import = builtins.__import__
+
+    def import_without_angr(name, *args, **kwargs):
+        if name in {"angr", "claripy"}:
+            raise ModuleNotFoundError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_angr)
+    result = SymbolicEngine().reach(Path("sample.exe"), STRCPY_CALLSITE)
+
+    assert result.available is False
+    assert result.reachable is False
+    assert result.minimal_input is None
+    assert result.reason == "angr_not_installed"
+
+
 def test_symbolic_engine_proves_callsite_reachable(tmp_path) -> None:
+    pytest.importorskip("angr")
+    pytest.importorskip("claripy")
     from scripts.demo_binary_v07 import make_v07_pe
 
     binary = tmp_path / "sample.exe"
@@ -97,6 +119,8 @@ def test_symbolic_engine_proves_callsite_reachable(tmp_path) -> None:
 
 
 def test_reachability_service_from_candidate(tmp_path) -> None:
+    pytest.importorskip("angr")
+    pytest.importorskip("claripy")
     from scripts.demo_binary_v07 import make_v07_pe
 
     binary = tmp_path / "sample.exe"

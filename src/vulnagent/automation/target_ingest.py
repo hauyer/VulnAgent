@@ -28,6 +28,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Callable, Iterable
 
+from vulnagent.analyzers.source.parser import NativeSourceParseError, NativeSourceParser
 from vulnagent.research.target_ref import (
     CallSiteRegistry,
     TargetRef,
@@ -119,6 +120,9 @@ class EntryFunction:
     header: str
     signature: str
     return_type: str
+    #: Source definition for a self-contained translation unit with no header.
+    #: Empty for APIs admitted from declarations in public headers.
+    source_file: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +142,8 @@ class TargetSpec:
     #: as -I roots so the harness compile does not miss the public header tree.
     include_roots: tuple[str, ...] = field(default_factory=tuple)
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    #: C implementation files relative to the admitted source root.
+    source_files: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +364,7 @@ class TargetIngestor:
             p.relative_to(src_root).as_posix()
             for p in self._candidate_headers(src_root)
         })
+        source_files = self._candidate_sources(src_root)
         include_roots = self._detect_include_roots(src_root, headers, build_system)
         entries: list[EntryFunction] = []
         for rel in headers:
@@ -367,6 +374,34 @@ class TargetIngestor:
                     signature=ef.signature, return_type=ef.return_type,
                 ))
 
+        # A small but important real-world shape is a single self-contained C
+        # parser source with no build metadata and no public header. Reuse the
+        # repository's bounded Tree-sitter parser to identify linkable
+        # definitions; do not create a second regex-based source parser here.
+        source_entry_warning = ""
+        if not entries and language == "c" and len(source_files) == 1:
+            rel = source_files[0]
+            try:
+                parsed = NativeSourceParser().parse_file(src_root / rel, rel, "c")
+                if parsed.has_syntax_error:
+                    source_entry_warning = f"single-source C parser found syntax errors in {rel}; source entry discovery skipped"
+                else:
+                    entries.extend(
+                        EntryFunction(
+                            name=function.name,
+                            header="",
+                            signature=function.signature,
+                            return_type=function.return_type,
+                            source_file=rel,
+                        )
+                        for function in parsed.functions
+                        if function.name not in {"<anonymous>", "main"}
+                        and not function.is_static
+                        and "(" in function.signature
+                    )
+            except NativeSourceParseError as exc:
+                source_entry_warning = f"single-source C parser unavailable for {rel}: {exc}"
+
         snapshot_id = f"snap-{sha256((source + str(workdir)).encode()).hexdigest()[:12]}"
         registry = self._register_entries(
             src_root, headers, entries, snapshot_id,
@@ -374,9 +409,14 @@ class TargetIngestor:
 
         warnings: list[str] = []
         if build_system == "unknown":
-            warnings.append("no CMakeLists/Makefile/configure detected; build.sh needs manual source list")
+            if language == "c" and len(source_files) == 1:
+                warnings.append("no build metadata detected; one C translation unit can use the bounded direct-build path")
+            else:
+                warnings.append("no CMakeLists/Makefile/configure detected; automatic build is unsupported for this source layout")
+        if source_entry_warning:
+            warnings.append(source_entry_warning)
         if not entries:
-            warnings.append("no public entry API discovered in headers; template harness falls back to generic calls")
+            warnings.append("no usable public or source-defined entry API discovered; harness generation cannot target a parser entry")
 
         spec = TargetSpec(
             name=re.sub(r"[^A-Za-z0-9_.-]", "_", name),
@@ -389,6 +429,7 @@ class TargetIngestor:
             source_snapshot_id=snapshot_id,
             include_roots=include_roots,
             warnings=tuple(warnings),
+            source_files=source_files,
         )
         logger.info(
             "ingested target %s: lang=%s build=%s headers=%d entries=%d",
@@ -400,6 +441,15 @@ class TargetIngestor:
     def _candidate_headers(src_root: Path) -> Iterable[Path]:
         for ext in ("*.h", "*.hpp", "*.hh"):
             yield from src_root.rglob(ext)
+
+    @staticmethod
+    def _candidate_sources(src_root: Path) -> tuple[str, ...]:
+        """List implementation C files, excluding known generated trees."""
+        return tuple(sorted(
+            path.relative_to(src_root).as_posix()
+            for path in src_root.rglob("*.c")
+            if not any(part.lower() in _BUILD_DIR_SEGMENTS for part in path.relative_to(src_root).parts[:-1])
+        ))
 
     @staticmethod
     def _detect_include_roots(
@@ -473,9 +523,11 @@ class TargetIngestor:
         snapshot_id: str,
     ) -> CallSiteRegistry:
         registry = CallSiteRegistry()
-        header_hash = {
-            rel: _sha256_prefix(src_root / rel) for rel in headers
-        }
+        file_hash = {rel: _sha256_prefix(src_root / rel) for rel in headers}
+        file_hash.update({
+            ef.source_file: _sha256_prefix(src_root / ef.source_file)
+            for ef in entries if ef.source_file and ef.source_file not in file_hash
+        })
         # WP2: a header *declaration* is NOT an executed call site and NOT a
         # vulnerability location. It is uniquely identified by
         # (snapshot, header file, header hash, declared name), so the stable
@@ -486,8 +538,8 @@ class TargetIngestor:
         for ef in entries:
             sid = stable_callsite_id(
                 source_snapshot_id=snapshot_id,
-                file_path=ef.header or "unknown.h",
-                file_hash=header_hash.get(ef.header, ""),
+                file_path=ef.header or ef.source_file or "unknown.h",
+                file_hash=file_hash.get(ef.header or ef.source_file, ""),
                 enclosing_function="(public-entry)",
                 callee_name=ef.name,
                 line_start=0,
@@ -496,14 +548,14 @@ class TargetIngestor:
                 occurrence=0,
             )
             ref = TargetRef(
-                source_location=f"{ef.header or 'unknown.h'}:0",
+                source_location=f"{ef.header or ef.source_file or 'unknown.h'}:0",
                 stable_callsite_id=sid,
                 enclosing_function="(public-entry)",
                 callee_name=ef.name,
-                file=ef.header or "unknown.h",
+                file=ef.header or ef.source_file or "unknown.h",
                 line=None,
                 column=None,
-                file_hash=header_hash.get(ef.header, ""),
+                file_hash=file_hash.get(ef.header or ef.source_file, ""),
                 source_snapshot_id=snapshot_id,
                 entry_api=ef.name,
             )

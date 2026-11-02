@@ -18,6 +18,7 @@ Pins the acceptance properties:
 
 from __future__ import annotations
 
+import re
 import struct
 
 import pytest
@@ -47,6 +48,17 @@ def test_emitted_c_self_checks_for_all_formats(fmt: str) -> None:
     assert ok, f"self-check failed for {fmt}: {errors}"
 
 
+@pytest.mark.parametrize("fmt", ["png", "gzip", "zip", "riff", "generic"])
+def test_custom_mutator_copies_mutated_bytes_before_return(fmt: str) -> None:
+    text = emit_custom_mutator_c(fmt)
+    callback = text.split("size_t LLVMFuzzerCustomMutator", 1)[1].split(
+        "size_t LLVMFuzzerCustomCrossOver", 1
+    )[0]
+    assert callback.index("memcpy(data, buf, n)") < callback.rindex("return n;")
+    ok, errors = validate_custom_mutator_c(text)
+    assert ok, errors
+
+
 def test_both_callbacks_are_defined() -> None:
     text = emit_custom_mutator_c("png")
     assert text.count("LLVMFuzzerCustomMutator") >= 1
@@ -61,6 +73,32 @@ def test_emitted_c_carries_magic_for_binary_formats() -> None:
     assert "0x89" in png and "0x50" in png and "0x4E" in png and "0x47" in png
     gz = emit_custom_mutator_c("gzip")
     assert "0x1F" in gz and "0x8B" in gz
+
+
+def test_byte_mutator_skips_only_known_magic_and_restores_it_after_mutation() -> None:
+    generic = emit_custom_mutator_c("generic")
+    png = emit_custom_mutator_c("png")
+
+    assert "size_t head = 0u;" in generic
+    assert "size_t head = 8u;" in png
+    generic_callback = generic.split("size_t LLVMFuzzerCustomMutator", 1)[1].split(
+        "size_t LLVMFuzzerCustomCrossOver", 1
+    )[0]
+    assert generic_callback.rindex("restore_magic(buf, n);") < generic_callback.index(
+        "memcpy(data, buf, n)"
+    )
+
+
+@pytest.mark.parametrize(
+    "fmt", ["png", "gzip", "zip", "riff", "wav", "gif", "bmp", "glb", "generic", "pdf"]
+)
+def test_crossover_calls_only_defined_format_repairs(fmt: str) -> None:
+    text = emit_custom_mutator_c(fmt)
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.DOTALL)
+    definitions = set(re.findall(r"static void (repair_[a-z_]+)\s*\(", text))
+    calls = set(re.findall(r"(?<!void )\b(repair_[a-z_]+)\s*\(", text))
+
+    assert calls <= definitions
 
 
 def test_emitted_c_embeds_dict_tokens() -> None:

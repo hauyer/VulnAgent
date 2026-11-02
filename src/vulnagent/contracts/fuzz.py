@@ -4,6 +4,13 @@ from pydantic import Field
 from .common import ContractModel
 from .evidence import Evidence
 
+# Optional opt-in for an engine whose run method durably emits its first Task
+# Evidence before any model, build, or target execution side effect. An engine
+# may additionally expose ``can_safely_replay_pre_execution`` to validate one
+# exact, side-effect-free Evidence prefix and workspace state. Without that
+# validator, recovery requires an empty Discovery/Fuzz result ledger.
+SAFE_PRE_EXECUTION_REPLAY_CONTRACT = "research-discovery-pre-evidence/1"
+
 class FuzzRequest(ContractModel):
     task_id: str
     target_id: str

@@ -3,22 +3,73 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import os
+import random
+import re
+import ssl
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
+from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
-from vulnagent.llm.base import BaseLLM, LLMPricing, LLMResponse, LLMUsage
+from vulnagent.llm.base import (
+    BaseLLM,
+    LLMCapabilities,
+    LLMProviderAttempt,
+    LLMPricing,
+    LLMResponse,
+    LLMUsage,
+)
 from vulnagent.llm.effort import ReasoningEffort
+from vulnagent.llm.task_deadline import remaining_model_budget_seconds
 
 
 LOGGER = logging.getLogger(__name__)
 
 
 class LLMProviderError(RuntimeError):
-    """Public, credential-safe failure raised by a model adapter."""
+    """Credential-safe classified failure raised by a model adapter."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        category: str = "provider_error",
+        status_code: int | None = None,
+        retryable: bool = False,
+        remote_outcome_unknown: bool = False,
+        attempts: tuple[LLMProviderAttempt, ...] = (),
+        usage: LLMUsage | None = None,
+        request_id: str | None = None,
+        finish_reason: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.category = category
+        self.status_code = status_code
+        self.retryable = retryable
+        self.remote_outcome_unknown = remote_outcome_unknown
+        self.attempts = attempts
+        self.usage = usage
+        self.request_id = (
+            request_id
+            if isinstance(request_id, str)
+            and len(request_id) <= 200
+            and re.fullmatch(r"[A-Za-z0-9._:/-]+", request_id)
+            else None
+        )
+        self.finish_reason = (
+            finish_reason
+            if isinstance(finish_reason, str)
+            and len(finish_reason) <= 64
+            and re.fullmatch(r"[A-Za-z0-9_.:-]+", finish_reason)
+            else None
+        )
 
 
 class OpenAICompatibleLLM(BaseLLM):
@@ -32,12 +83,60 @@ class OpenAICompatibleLLM(BaseLLM):
     # Some providers replace the ``thinking`` switch with their own reasoning
     # controls and reject the cross-provider ``thinking`` field entirely.
     omit_thinking: bool = False
-    # P0-1: providers with a native reasoning-effort control (e.g. Kimi K3)
-    # expose it under this wire field name; providers without one map the
-    # graded knob onto the cross-provider ``thinking`` switch instead.
+    # Providers with native reasoning-effort controls expose the wire field
+    # name here; others map the graded knob onto the ``thinking`` switch.
     reasoning_effort_field: str | None = None
+    reasoning_effort_off_value: str | None = None
     rate_limit_retry_delays: tuple[float, ...] = ()
+    transient_retry_delays: tuple[float, ...] = (0.25, 0.75)
     min_request_interval_seconds = 0.0
+    retry_jitter_fraction = 0.2
+    max_retry_delay_seconds = 120.0
+    max_total_retry_delay_seconds = 120.0
+    max_request_concurrency = 4
+
+    @property
+    def capabilities(self) -> LLMCapabilities:
+        """Describe wire-level JSON and reasoning controls for policy routing."""
+        if self.reasoning_effort_field is not None:
+            efforts = frozenset({"off", "low", "medium", "high", "max"})
+        elif self.omit_thinking:
+            efforts = frozenset({"off"})
+        else:
+            # The legacy thinking field is binary; map enabled to the lowest
+            # non-off profile and let ModelPolicy report higher requests as
+            # a capability downgrade.
+            efforts = frozenset({"off", "low"})
+        return LLMCapabilities(
+            structured_json=True,
+            reasoning_efforts=efforts,
+            local_only=False,
+        )
+
+    def checkpoint_identity(self) -> dict[str, Any]:
+        """Expose non-secret request semantics for durable task recovery."""
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            # Retain endpoint identity without persisting a raw URL or key.
+            "endpoint_sha256": hashlib.sha256(
+                self.base_url.encode("utf-8")
+            ).hexdigest(),
+            "timeout_seconds": self.timeout_seconds,
+            "request_deadline_seconds": self.request_deadline_seconds,
+            "connect_timeout_seconds": self.connect_timeout_seconds,
+            "read_timeout_seconds": self.read_timeout_seconds,
+            "write_timeout_seconds": self.write_timeout_seconds,
+            "pool_timeout_seconds": self.pool_timeout_seconds,
+            "max_concurrency": self.max_concurrency,
+            "circuit_failure_threshold": self.circuit_failure_threshold,
+            "circuit_cooldown_seconds": self.circuit_cooldown_seconds,
+            "capabilities": {
+                "structured_json": self.capabilities.structured_json,
+                "reasoning_efforts": sorted(self.capabilities.reasoning_efforts or ()),
+                "local_only": self.capabilities.local_only,
+            },
+        }
 
     def __init__(
         self,
@@ -46,6 +145,14 @@ class OpenAICompatibleLLM(BaseLLM):
         base_url: str,
         model: str,
         timeout_seconds: float = 30.0,
+        request_deadline_seconds: float | None = None,
+        connect_timeout_seconds: float | None = None,
+        read_timeout_seconds: float | None = None,
+        write_timeout_seconds: float | None = None,
+        pool_timeout_seconds: float | None = None,
+        max_concurrency: int | None = None,
+        circuit_failure_threshold: int = 5,
+        circuit_cooldown_seconds: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
         pricing: LLMPricing | None = None,
     ) -> None:
@@ -58,14 +165,60 @@ class OpenAICompatibleLLM(BaseLLM):
             raise ValueError("LLM model name is required")
         if timeout_seconds <= 0:
             raise ValueError("LLM timeout must be positive")
+        deadline = (
+            request_deadline_seconds
+            if request_deadline_seconds is not None else timeout_seconds
+        )
+        if deadline <= 0:
+            raise ValueError("LLM request deadline must be positive")
+        timeouts = {
+            "connect": connect_timeout_seconds,
+            "read": read_timeout_seconds,
+            "write": write_timeout_seconds,
+            "pool": pool_timeout_seconds,
+        }
+        for name, value in timeouts.items():
+            if value is not None and value <= 0:
+                raise ValueError(f"LLM {name} timeout must be positive")
+        concurrency = (
+            max_concurrency if max_concurrency is not None
+            else self.max_request_concurrency
+        )
+        if (
+            isinstance(concurrency, bool)
+            or not isinstance(concurrency, int)
+            or concurrency < 1
+        ):
+            raise ValueError("LLM max concurrency must be a positive integer")
+        if (
+            isinstance(circuit_failure_threshold, bool)
+            or not isinstance(circuit_failure_threshold, int)
+            or circuit_failure_threshold < 0
+        ):
+            raise ValueError("LLM circuit failure threshold must be non-negative")
+        if circuit_cooldown_seconds <= 0:
+            raise ValueError("LLM circuit cooldown must be positive")
         self._api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self.request_deadline_seconds = deadline
+        self.connect_timeout_seconds = connect_timeout_seconds or timeout_seconds
+        self.read_timeout_seconds = read_timeout_seconds or timeout_seconds
+        self.write_timeout_seconds = write_timeout_seconds or timeout_seconds
+        self.pool_timeout_seconds = pool_timeout_seconds or timeout_seconds
+        self.max_concurrency = concurrency
+        self.circuit_failure_threshold = circuit_failure_threshold
+        self.circuit_cooldown_seconds = circuit_cooldown_seconds
         self._transport = transport
         self.pricing = pricing
         self._request_slot_lock = asyncio.Lock()
+        self._request_semaphore = asyncio.Semaphore(concurrency)
         self._last_request_started = 0.0
+        self._circuit_lock = asyncio.Lock()
+        self._circuit_failures = 0
+        self._circuit_open_until = 0.0
+        self._circuit_probe_in_progress = False
 
     def with_model(
         self,
@@ -82,13 +235,31 @@ class OpenAICompatibleLLM(BaseLLM):
         """
         if not model.strip():
             raise ValueError("model name is required")
+        effective_timeout = (
+            timeout_seconds if timeout_seconds is not None else self.timeout_seconds
+        )
+        deadline = self.request_deadline_seconds
+        if self.request_deadline_seconds == self.timeout_seconds:
+            deadline = effective_timeout
+
+        def preserve_custom_timeout(value: float) -> float:
+            return effective_timeout if value == self.timeout_seconds else value
+
         return type(self)(
             api_key=self._api_key,
             base_url=self.base_url,
             model=model,
-            timeout_seconds=(
-                timeout_seconds if timeout_seconds is not None else self.timeout_seconds
+            timeout_seconds=effective_timeout,
+            request_deadline_seconds=deadline,
+            connect_timeout_seconds=preserve_custom_timeout(
+                self.connect_timeout_seconds,
             ),
+            read_timeout_seconds=preserve_custom_timeout(self.read_timeout_seconds),
+            write_timeout_seconds=preserve_custom_timeout(self.write_timeout_seconds),
+            pool_timeout_seconds=preserve_custom_timeout(self.pool_timeout_seconds),
+            max_concurrency=self.max_concurrency,
+            circuit_failure_threshold=self.circuit_failure_threshold,
+            circuit_cooldown_seconds=self.circuit_cooldown_seconds,
             transport=self._transport,
             pricing=self.pricing,
         )
@@ -104,6 +275,407 @@ class OpenAICompatibleLLM(BaseLLM):
             if remaining > 0:
                 await asyncio.sleep(remaining)
             self._last_request_started = monotonic()
+
+    @staticmethod
+    def _request_id(headers: httpx.Headers) -> str | None:
+        """Read a bounded, safe correlation ID from response headers."""
+        for name in ("x-request-id", "request-id", "x-correlation-id"):
+            value = headers.get(name)
+            if value and len(value) <= 200 and re.fullmatch(
+                    r"[A-Za-z0-9._:/-]+", value):
+                return value
+        return None
+
+    @staticmethod
+    def _record_attempt(
+        attempts: list[LLMProviderAttempt], *, attempt: int, status: str,
+        started_at: str, started: float, status_code: int | None = None,
+        error_category: str | None = None, retry_delay: float | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        attempts.append(LLMProviderAttempt(
+            attempt=attempt,
+            status=status,
+            started_at=started_at,
+            ended_at=datetime.now(timezone.utc).isoformat(),
+            duration_ms=max(0, int((monotonic() - started) * 1000)),
+            status_code=status_code,
+            error_category=error_category,
+            retry_delay_ms=(
+                max(0, int(retry_delay * 1000))
+                if retry_delay is not None else None
+            ),
+            request_id=request_id,
+        ))
+
+    async def _begin_after_circuit_check(
+        self,
+        client: httpx.AsyncClient,
+        attempts: list[LLMProviderAttempt],
+    ) -> None:
+        """Reject an open provider or run one short half-open health probe."""
+        if self.circuit_failure_threshold == 0:
+            return
+        async with self._circuit_lock:
+            if self._circuit_open_until <= 0:
+                return
+            if monotonic() < self._circuit_open_until:
+                raise LLMProviderError(
+                    f"{self.provider} provider circuit is open",
+                    category="provider_circuit_open", retryable=False,
+                )
+            if self._circuit_probe_in_progress:
+                raise LLMProviderError(
+                    f"{self.provider} provider circuit probe is in progress",
+                    category="provider_circuit_open", retryable=False,
+                )
+            self._circuit_probe_in_progress = True
+
+        started = monotonic()
+        started_at = datetime.now(timezone.utc).isoformat()
+        try:
+            response = await client.get(
+                f"{self.base_url}/models",
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                timeout=min(
+                    3.0, self.connect_timeout_seconds, self.read_timeout_seconds,
+                ),
+            )
+            request_id = self._request_id(response.headers)
+            if 200 <= response.status_code < 300:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict):
+                    self._record_attempt(
+                        attempts, attempt=0, status="health_probe_succeeded",
+                        started_at=started_at, started=started,
+                        status_code=response.status_code, request_id=request_id,
+                    )
+                    async with self._circuit_lock:
+                        self._circuit_failures = 0
+                        self._circuit_open_until = 0.0
+                        self._circuit_probe_in_progress = False
+                    return
+                category = "invalid_response"
+            else:
+                category = _http_status_category(response.status_code)
+            self._record_attempt(
+                attempts, attempt=0, status="health_probe_failed",
+                started_at=started_at, started=started,
+                status_code=response.status_code, error_category=category,
+                request_id=request_id,
+            )
+            if category == "auth_or_quota":
+                await self._reset_circuit()
+                raise LLMProviderError(
+                    f"{self.provider} health probe failed with HTTP {response.status_code}",
+                    category=category, status_code=response.status_code,
+                    attempts=tuple(attempts),
+                )
+            raise LLMProviderError(
+                f"{self.provider} provider health probe failed",
+                category="provider_circuit_open", retryable=False,
+                attempts=tuple(attempts),
+            )
+        except asyncio.CancelledError:
+            self._record_attempt(
+                attempts, attempt=0, status="health_probe_cancelled",
+                started_at=started_at, started=started,
+                error_category="cancelled",
+            )
+            raise
+        except LLMProviderError:
+            raise
+        except httpx.HTTPError as exc:
+            self._record_attempt(
+                attempts, attempt=0, status="health_probe_failed",
+                started_at=started_at, started=started,
+                error_category="health_probe_transport_error",
+            )
+            raise LLMProviderError(
+                f"{self.provider} provider health probe failed",
+                category="provider_circuit_open", retryable=False,
+                attempts=tuple(attempts),
+            ) from exc
+        finally:
+            async with self._circuit_lock:
+                if self._circuit_probe_in_progress:
+                    self._circuit_probe_in_progress = False
+                    if self._circuit_open_until <= monotonic():
+                        self._circuit_open_until = (
+                            monotonic() + self.circuit_cooldown_seconds
+                        )
+
+    async def _reset_circuit(self) -> None:
+        async with self._circuit_lock:
+            self._circuit_failures = 0
+            self._circuit_open_until = 0.0
+            self._circuit_probe_in_progress = False
+
+    async def _record_circuit_result(
+        self, *, category: str | None,
+        remote_outcome_unknown: bool = False,
+    ) -> None:
+        """Open after repeated provider outages; close on a healthy response."""
+        if self.circuit_failure_threshold == 0:
+            return
+        if category == "provider_circuit_open":
+            return
+        # The outer deadline also covers local semaphore/connection-pool
+        # waiting. A timeout before dispatch is not evidence that the provider
+        # is unhealthy; preserve circuit state until a real request fails or
+        # a provider response proves the service reachable.
+        if category == "deadline_exceeded" and not remote_outcome_unknown:
+            return
+        outage_categories = {
+            "server_error", "transient_transport", "timeout",
+            "deadline_exceeded", "provider_transport_error",
+            "local_pool_timeout",
+        }
+        async with self._circuit_lock:
+            if category not in outage_categories:
+                self._circuit_failures = 0
+                self._circuit_open_until = 0.0
+                self._circuit_probe_in_progress = False
+                return
+            self._circuit_failures += 1
+            self._circuit_probe_in_progress = False
+            if self._circuit_failures >= self.circuit_failure_threshold:
+                self._circuit_open_until = (
+                    monotonic() + self.circuit_cooldown_seconds
+                )
+
+    async def _post_with_retries(
+        self, client: httpx.AsyncClient, payload: dict[str, Any], *,
+        attempts: list[LLMProviderAttempt], started: float,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Issue bounded, classified retries for a pure model request."""
+
+        maximum_attempts = 1 + len(self.rate_limit_retry_delays) + len(
+            self.transient_retry_delays
+        )
+        rate_retries = 0
+        transient_retries = 0
+        total_retry_delay = 0.0
+
+        def retry_fits(delay: float) -> bool:
+            remaining = self.request_deadline_seconds - (monotonic() - started)
+            return (
+                delay <= remaining
+                and total_retry_delay + delay <= self.max_total_retry_delay_seconds
+            )
+
+        for attempt_no in range(1, maximum_attempts + 1):
+            await self._wait_for_request_slot()
+            attempt_started_at = datetime.now(timezone.utc).isoformat()
+            attempt_started = monotonic()
+            try:
+                response = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {self._api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+            except asyncio.CancelledError:
+                self._record_attempt(
+                    attempts, attempt=attempt_no,
+                    status="cancelled_remote_outcome_unknown",
+                    started_at=attempt_started_at, started=attempt_started,
+                    error_category="cancelled", request_id=None,
+                )
+                raise
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                category = "transient_transport"
+                can_retry = (
+                    transient_retries < len(self.transient_retry_delays)
+                    and attempt_no < maximum_attempts
+                )
+                delay = (
+                    _transient_retry_delay(
+                        self.transient_retry_delays[transient_retries],
+                        jitter_fraction=self.retry_jitter_fraction,
+                        maximum=self.max_retry_delay_seconds,
+                    ) if can_retry else None
+                )
+                can_retry = bool(delay is not None and retry_fits(delay))
+                self._record_attempt(
+                    attempts, attempt=attempt_no,
+                    status="transient_transport_retry" if can_retry else "failed",
+                    started_at=attempt_started_at, started=attempt_started,
+                    error_category=category,
+                    retry_delay=delay if can_retry else None,
+                )
+                if can_retry and delay is not None:
+                    transient_retries += 1
+                    total_retry_delay += delay
+                    await asyncio.sleep(delay)
+                    continue
+                raise LLMProviderError(
+                    f"{self.provider} request failed: {type(exc).__name__}",
+                    category=category, retryable=True,
+                    remote_outcome_unknown=False, attempts=tuple(attempts),
+                ) from exc
+            except (
+                httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError,
+                httpx.WriteError, httpx.RemoteProtocolError,
+            ) as exc:
+                category = (
+                    "timeout" if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout))
+                    else "transient_transport"
+                )
+                self._record_attempt(
+                    attempts, attempt=attempt_no, status="remote_outcome_unknown",
+                    started_at=attempt_started_at, started=attempt_started,
+                    error_category=category,
+                )
+                raise LLMProviderError(
+                    f"{self.provider} request failed: {type(exc).__name__}",
+                    category=category, retryable=False,
+                    remote_outcome_unknown=True, attempts=tuple(attempts),
+                ) from exc
+            except httpx.PoolTimeout as exc:
+                self._record_attempt(
+                    attempts, attempt=attempt_no, status="failed",
+                    started_at=attempt_started_at, started=attempt_started,
+                    error_category="local_pool_timeout",
+                )
+                raise LLMProviderError(
+                    f"{self.provider} request failed: PoolTimeout",
+                    category="local_pool_timeout", attempts=tuple(attempts),
+                ) from exc
+            except httpx.HTTPError as exc:
+                self._record_attempt(
+                    attempts, attempt=attempt_no, status="failed",
+                    started_at=attempt_started_at, started=attempt_started,
+                    error_category="provider_transport_error",
+                )
+                raise LLMProviderError(
+                    f"{self.provider} request failed: {type(exc).__name__}",
+                    category="provider_transport_error", attempts=tuple(attempts),
+                ) from exc
+
+            request_id = self._request_id(response.headers)
+            status_code = response.status_code
+            if status_code == 429:
+                can_retry = (
+                    rate_retries < len(self.rate_limit_retry_delays)
+                    and attempt_no < maximum_attempts
+                )
+                fallback = self.rate_limit_retry_delays[rate_retries] if can_retry else 0.0
+                delay = _rate_limit_delay(
+                    response.headers.get("Retry-After"), fallback=fallback,
+                    maximum=self.max_retry_delay_seconds,
+                ) if can_retry else None
+                can_retry = bool(delay is not None and retry_fits(delay))
+                self._record_attempt(
+                    attempts, attempt=attempt_no,
+                    status="rate_limited_retry" if can_retry else "rate_limited",
+                    started_at=attempt_started_at, started=attempt_started,
+                    status_code=status_code, error_category="rate_limited",
+                    retry_delay=delay if can_retry else None,
+                    request_id=request_id,
+                )
+                if can_retry and delay is not None:
+                    rate_retries += 1
+                    total_retry_delay += delay
+                    await asyncio.sleep(delay)
+                    continue
+                raise LLMProviderError(
+                    f"{self.provider} request failed with HTTP 429",
+                    category="rate_limited", status_code=429,
+                    retryable=True, attempts=tuple(attempts),
+                )
+
+            if 500 <= status_code <= 599:
+                can_retry = (
+                    transient_retries < len(self.transient_retry_delays)
+                    and attempt_no < maximum_attempts
+                )
+                delay = (
+                    _transient_retry_delay(
+                        self.transient_retry_delays[transient_retries],
+                        jitter_fraction=self.retry_jitter_fraction,
+                        maximum=self.max_retry_delay_seconds,
+                    ) if can_retry else None
+                )
+                can_retry = bool(delay is not None and retry_fits(delay))
+                self._record_attempt(
+                    attempts, attempt=attempt_no,
+                    status="server_error_retry" if can_retry else "failed",
+                    started_at=attempt_started_at, started=attempt_started,
+                    status_code=status_code, error_category="server_error",
+                    retry_delay=delay if can_retry else None,
+                    request_id=request_id,
+                )
+                if can_retry and delay is not None:
+                    transient_retries += 1
+                    total_retry_delay += delay
+                    await asyncio.sleep(delay)
+                    continue
+                raise LLMProviderError(
+                    f"{self.provider} request failed with HTTP {status_code}",
+                    category="server_error", status_code=status_code,
+                    retryable=True, attempts=tuple(attempts),
+                )
+
+            try:
+                response.raise_for_status()
+                data = response.json()
+            except httpx.HTTPStatusError as exc:
+                category = _http_status_category(status_code)
+                self._record_attempt(
+                    attempts, attempt=attempt_no, status="failed",
+                    started_at=attempt_started_at, started=attempt_started,
+                    status_code=status_code, error_category=category,
+                    request_id=request_id,
+                )
+                raise LLMProviderError(
+                    f"{self.provider} request failed with HTTP {status_code}",
+                    category=category, status_code=status_code,
+                    remote_outcome_unknown=(status_code == 408),
+                    attempts=tuple(attempts),
+                ) from exc
+            except ValueError as exc:
+                self._record_attempt(
+                    attempts, attempt=attempt_no, status="invalid_response",
+                    started_at=attempt_started_at, started=attempt_started,
+                    status_code=status_code, error_category="invalid_response",
+                    request_id=request_id,
+                )
+                raise LLMProviderError(
+                    f"{self.provider} returned an invalid chat-completion response",
+                    category="invalid_response", status_code=status_code,
+                    attempts=tuple(attempts),
+                ) from exc
+
+            if not isinstance(data, dict):
+                self._record_attempt(
+                    attempts, attempt=attempt_no, status="invalid_response",
+                    started_at=attempt_started_at, started=attempt_started,
+                    status_code=status_code, error_category="invalid_response",
+                    request_id=request_id,
+                )
+                raise LLMProviderError(
+                    f"{self.provider} returned an invalid chat-completion response",
+                    category="invalid_response", status_code=status_code,
+                    attempts=tuple(attempts),
+                )
+            self._record_attempt(
+                attempts, attempt=attempt_no, status="response_received",
+                started_at=attempt_started_at, started=attempt_started,
+                status_code=status_code, request_id=request_id,
+            )
+            return data, request_id
+
+        raise LLMProviderError(
+            f"{self.provider} request retry budget exhausted",
+            category="retry_budget_exhausted", retryable=False,
+            attempts=tuple(attempts),
+        )
 
     async def generate(self, prompt: str, **kwargs: Any) -> str:
         """Return non-streaming assistant text from a bounded chat request."""
@@ -165,7 +737,13 @@ class OpenAICompatibleLLM(BaseLLM):
         if reasoning_effort is not None:
             effort = ReasoningEffort.parse(reasoning_effort)
             if self.reasoning_effort_field is not None:
-                payload[self.reasoning_effort_field] = effort.provider_value()
+                payload[self.reasoning_effort_field] = (
+                    self.reasoning_effort_off_value
+                    if effort is ReasoningEffort.OFF
+                    and self.reasoning_effort_off_value is not None
+                    else effort.provider_value()
+                )
+                payload.pop("thinking", None)
             elif self.omit_thinking:
                 raise ValueError(
                     f"{self.provider} exposes no thinking or reasoning_effort control"
@@ -173,87 +751,94 @@ class OpenAICompatibleLLM(BaseLLM):
             else:
                 payload["thinking"] = effort.as_thinking()
 
+        attempts: list[LLMProviderAttempt] = []
+        call_started = monotonic()
+        request_id: str | None = None
+        task_remaining = remaining_model_budget_seconds()
+        if task_remaining is not None and task_remaining <= 0:
+            raise LLMProviderError(
+                f"{self.provider} request skipped because the Task budget is exhausted",
+                category="task_budget_exhausted",
+                retryable=False,
+            )
+        effective_deadline = (
+            min(self.request_deadline_seconds, task_remaining)
+            if task_remaining is not None
+            else self.request_deadline_seconds
+        )
+        timeout = httpx.Timeout(
+            min(self.timeout_seconds, effective_deadline),
+            connect=min(self.connect_timeout_seconds, effective_deadline),
+            read=min(self.read_timeout_seconds, effective_deadline),
+            write=min(self.write_timeout_seconds, effective_deadline),
+            pool=min(self.pool_timeout_seconds, effective_deadline),
+        )
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout_seconds,
-                transport=self._transport,
-            ) as client:
-                for attempt in range(len(self.rate_limit_retry_delays) + 1):
-                    await self._wait_for_request_slot()
-                    response = await client.post(
-                        f"{self.base_url}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {self._api_key}",
-                            "Content-Type": "application/json",
-                        },
-                        json=payload,
-                    )
-                    if (
-                        response.status_code == 429
-                        and attempt < len(self.rate_limit_retry_delays)
-                    ):
-                        delay = _rate_limit_delay(
-                            response.headers.get("Retry-After"),
-                            fallback=self.rate_limit_retry_delays[attempt],
+            client_options = _httpx_environment_options(
+                self.base_url, transport=self._transport,
+            )
+            async with asyncio.timeout(effective_deadline):
+                async with self._request_semaphore:
+                    async with httpx.AsyncClient(
+                        timeout=timeout,
+                        transport=self._transport,
+                        **client_options,
+                    ) as client:
+                        await self._begin_after_circuit_check(client, attempts)
+                        data, request_id = await self._post_with_retries(
+                            client, payload, attempts=attempts, started=call_started,
                         )
-                        LOGGER.warning(
-                            "%s rate limited; retrying after %.1f seconds "
-                            "(attempt %d/%d)",
-                            self.provider,
-                            delay,
-                            attempt + 1,
-                            len(self.rate_limit_retry_delays),
-                        )
-                        await asyncio.sleep(delay)
-                        continue
-                    response.raise_for_status()
-                    data = response.json()
-                    break
-        except httpx.HTTPStatusError as exc:
-            raise LLMProviderError(
-                f"{self.provider} request failed with HTTP "
-                f"{exc.response.status_code}"
-            ) from exc
-        except (httpx.HTTPError, ValueError) as exc:
-            raise LLMProviderError(
-                f"{self.provider} request failed: {type(exc).__name__}"
-            ) from exc
+            await self._record_circuit_result(category=None)
+        except LLMProviderError as exc:
+            await self._record_circuit_result(
+                category=exc.category,
+                remote_outcome_unknown=exc.remote_outcome_unknown,
+            )
+            raise
+        except TimeoutError as exc:
+            remote_unknown = bool(
+                attempts
+                and attempts[-1].status == "cancelled_remote_outcome_unknown"
+            )
+            error = LLMProviderError(
+                f"{self.provider} request deadline exceeded",
+                category="deadline_exceeded", retryable=False,
+                remote_outcome_unknown=remote_unknown,
+                attempts=tuple(attempts),
+            )
+            await self._record_circuit_result(
+                category=error.category,
+                remote_outcome_unknown=error.remote_outcome_unknown,
+            )
+            raise error from exc
+        except asyncio.CancelledError as exc:
+            # Preserve cancellation semantics while exposing safe attempt data
+            # to a caller that records partial work before finalizing a Task.
+            try:
+                exc.provider_attempts = tuple(attempts)
+            except (AttributeError, TypeError):
+                pass
+            raise
 
         try:
-            message = data["choices"][0]["message"]
+            choice = data["choices"][0]
+            message = choice["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMProviderError(
-                f"{self.provider} returned an invalid chat-completion response"
+                f"{self.provider} returned an invalid chat-completion response",
+                category="invalid_response", attempts=tuple(attempts),
+                request_id=request_id,
             ) from exc
-        content = message.get("content") if isinstance(message, dict) else None
-        # Reasoning models (deepseek-reasoner and o1-style providers) return the
-        # final answer in ``content``. When the output token budget is consumed
-        # by the reasoning chain they emit an empty/None ``content`` and put the
-        # only produced text in ``reasoning_content``. The T1 tier asks for
-        # free-text notes, so that trace is still usable input; prefer
-        # ``content`` whenever it is present and fall back to the reasoning
-        # field only when it is not. T2 (chat) models always populate content,
-        # so this path never changes their behaviour.
-        if not isinstance(content, str) or not content.strip():
-            reasoning = ""
-            if isinstance(message, dict):
-                for field in ("reasoning_content", "reasoning"):
-                    candidate = message.get(field)
-                    if isinstance(candidate, str) and candidate.strip():
-                        reasoning = candidate
-                        LOGGER.warning(
-                            "%s returned empty content; using message.%s as "
-                            "the response text",
-                            self.provider,
-                            field,
-                        )
-                        break
-            if not reasoning:
-                raise LLMProviderError(
-                    f"{self.provider} returned empty content"
-                )
-            content = reasoning
         usage = _parse_usage(data.get("usage"))
+        finish_reason = (
+            choice.get("finish_reason") if isinstance(choice, dict) else None
+        )
+        if (
+            not isinstance(finish_reason, str)
+            or len(finish_reason) > 64
+            or not re.fullmatch(r"[A-Za-z0-9_.:-]+", finish_reason)
+        ):
+            finish_reason = None
         if self.pricing is not None:
             estimate = self.pricing.estimate(usage)
             if estimate is not None:
@@ -266,7 +851,80 @@ class OpenAICompatibleLLM(BaseLLM):
                     currency=self.pricing.currency.upper(),
                     cost_is_estimate=True,
                 )
-        return LLMResponse(text=content, usage=usage)
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            has_reasoning_only_content = isinstance(message, dict) and any(
+                isinstance(message.get(field), str)
+                and bool(message[field].strip())
+                for field in ("reasoning_content", "reasoning")
+            )
+            if has_reasoning_only_content:
+                LOGGER.warning(
+                    "%s returned a reasoning-only response; rejecting it "
+                    "because final content is required",
+                    self.provider,
+                )
+            category = (
+                "empty_final_content" if has_reasoning_only_content
+                else "empty_response"
+            )
+            message_text = (
+                f"{self.provider} returned no final content"
+                if has_reasoning_only_content
+                else f"{self.provider} returned empty content"
+            )
+            raise LLMProviderError(
+                message_text, category=category, attempts=tuple(attempts),
+                usage=usage, request_id=request_id,
+                finish_reason=finish_reason,
+            )
+        provider_fingerprint = data.get("system_fingerprint")
+        if (not isinstance(provider_fingerprint, str)
+                or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", provider_fingerprint)):
+            provider_fingerprint = None
+        return LLMResponse(
+            text=content, usage=usage, request_id=request_id,
+            provider_attempts=tuple(attempts),
+            provider_fingerprint=provider_fingerprint,
+            finish_reason=finish_reason,
+        )
+
+
+def _httpx_environment_options(
+    base_url: str,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+) -> dict[str, Any]:
+    """Resolve proxy and CA settings without HTTPX parsing ``NO_PROXY`` CIDRs.
+
+    HTTPX currently converts CIDR entries from ``NO_PROXY`` into URL patterns,
+    which can raise ``InvalidURL`` while constructing an AsyncClient. Resolve
+    the destination's proxy through urllib first, then give HTTPX an explicit
+    proxy with environment discovery disabled. This preserves the configured
+    proxy and bypass behavior while avoiding the unsupported CIDR patterns.
+    Injected transports remain isolated from workstation proxy settings.
+    """
+
+    options: dict[str, Any] = {"trust_env": False}
+    if transport is not None:
+        return options
+
+    destination = urlparse(base_url)
+    host = destination.hostname
+    if host and not proxy_bypass(host):
+        proxies = getproxies()
+        proxy = proxies.get(destination.scheme) or proxies.get("all")
+        if proxy:
+            options["proxy"] = proxy
+
+    ca_file = os.environ.get("SSL_CERT_FILE")
+    ca_dir = os.environ.get("SSL_CERT_DIR")
+    if ca_file or ca_dir:
+        options["verify"] = ssl.create_default_context(
+            cafile=ca_file or None,
+            capath=ca_dir or None,
+        )
+    return options
 
 
 def _non_negative_int(value: Any) -> int | None:
@@ -279,14 +937,57 @@ def _non_negative_int(value: Any) -> int | None:
     return parsed if parsed >= 0 else None
 
 
-def _rate_limit_delay(value: str | None, *, fallback: float) -> float:
-    """Return a bounded Retry-After delay without parsing provider bodies."""
+def _rate_limit_delay(
+    value: str | None, *, fallback: float, maximum: float = 120.0,
+) -> float:
+    """Parse delta-seconds or HTTP-date Retry-After with a bounded fallback."""
 
-    try:
-        parsed = float(value) if value is not None else fallback
-    except ValueError:
+    parsed: float | None = None
+    if value is not None:
+        try:
+            parsed = float(value.strip())
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(value)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                parsed = (retry_at - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                parsed = None
+    if parsed is None:
         parsed = fallback
-    return min(max(parsed, fallback, 1.0), 120.0)
+    return min(max(parsed, 0.0), maximum)
+
+
+def _transient_retry_delay(
+    base: float, *, jitter_fraction: float, maximum: float,
+) -> float:
+    """Apply bounded multiplicative jitter to one short backoff interval."""
+
+    bounded = min(max(base, 0.0), maximum)
+    fraction = min(max(jitter_fraction, 0.0), 1.0)
+    return min(
+        maximum,
+        max(0.0, bounded * random.uniform(1.0 - fraction, 1.0 + fraction)),
+    )
+
+
+def _http_status_category(status_code: int) -> str:
+    """Classify safe HTTP status categories without reading response bodies."""
+
+    if status_code in {401, 403, 402}:
+        return "auth_or_quota"
+    if status_code == 404:
+        return "model_not_found"
+    if status_code == 413:
+        return "request_too_large"
+    if status_code in {400, 422}:
+        return "unsupported_capability"
+    if status_code == 408:
+        return "timeout"
+    if 400 <= status_code <= 499:
+        return "provider_rejected"
+    return "provider_error"
 
 
 def _parse_usage(value: Any) -> LLMUsage:
@@ -328,6 +1029,8 @@ class DeepSeekAdapter(OpenAICompatibleLLM):
     """DeepSeek chat-completion adapter."""
 
     provider = "deepseek"
+    reasoning_effort_field = "reasoning_effort"
+    reasoning_effort_off_value = "none"
 
 
 class GLMAdapter(OpenAICompatibleLLM):

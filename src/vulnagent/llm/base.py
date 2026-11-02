@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,11 +32,42 @@ class LLMUsage:
 
 
 @dataclass(frozen=True, slots=True)
+class LLMProviderAttempt:
+    """Safe operational record for one HTTP request attempt."""
+
+    attempt: int
+    status: str
+    started_at: str
+    ended_at: str
+    duration_ms: int
+    status_code: int | None = None
+    error_category: str | None = None
+    retry_delay_ms: int | None = None
+    request_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LLMCapabilities:
+    """Declared model controls used by internal purpose-aware routing."""
+
+    structured_json: bool | None = None
+    reasoning_efforts: frozenset[str] | None = None
+    local_only: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class LLMResponse:
     """Assistant text paired with non-sensitive operational metadata."""
 
     text: str
     usage: LLMUsage = LLMUsage()
+    request_id: str | None = None
+    provider_attempts: tuple[LLMProviderAttempt, ...] = ()
+    content_is_final: bool = True
+    # Provider-reported backend configuration fingerprint, when available.
+    # This is not a model-weight digest and must never be stored as one.
+    provider_fingerprint: str | None = None
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,10 +118,46 @@ class LLMPricing:
 class BaseLLM(ABC):
     """Provider-independent language model interface."""
 
+    # Stable, credential-free provider identity for run manifests and audit
+    # records. Concrete adapters override this rather than exposing a class name.
+    provider: ClassVar[str] = "unknown"
+
     @abstractmethod
     async def generate(self, prompt: str, **kwargs: Any) -> str: ...
+
+    @property
+    def capabilities(self) -> LLMCapabilities:
+        """Return declared capabilities, unknown for legacy injected adapters."""
+        return LLMCapabilities()
 
     async def generate_with_usage(self, prompt: str, **kwargs: Any) -> LLMResponse:
         """Generate text with a backward-compatible unavailable-usage value."""
 
         return LLMResponse(text=await self.generate(prompt, **kwargs))
+
+
+_PROVIDER_IDENTITY_ALIASES = {
+    "deepseekadapter": "deepseek",
+    "glmadapter": "glm",
+    "kimiadapter": "kimi",
+    "ollamalocalllm": "ollama",
+    "ollama-light": "ollama",
+}
+
+
+def normalize_provider_identity(value: str | None) -> str:
+    """Normalize provider aliases and legacy adapter class names for records."""
+
+    normalized = str(value or "").strip().casefold().replace("_", "-")
+    return _PROVIDER_IDENTITY_ALIASES.get(normalized, normalized)
+
+
+def llm_provider_identity(model: BaseLLM | None) -> str:
+    """Return the configured provider key without exposing endpoint secrets."""
+
+    if model is None:
+        return "unavailable"
+    provider = normalize_provider_identity(getattr(model, "provider", ""))
+    if provider and provider != "unknown":
+        return provider
+    return normalize_provider_identity(type(model).__name__) or "unknown"

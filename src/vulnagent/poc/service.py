@@ -282,9 +282,9 @@ class ControlledPocService:
         existing_ids = list(task.metadata.get("controlled_poc_bundle_ids") or [])
         if bundle_id not in existing_ids:
             existing_ids.append(bundle_id)
-            self.task_manager.update_task(
+            self.orchestrator.attach_metadata(
                 task_id,
-                metadata={"controlled_poc_bundle_ids": existing_ids},
+                {"controlled_poc_bundle_ids": existing_ids},
             )
         return saved
 

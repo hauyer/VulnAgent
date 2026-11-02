@@ -36,7 +36,7 @@ from .languages import (
     recognized_languages,
 )
 from .native_parser import NativeSourceParseError, NativeSourceParser
-from .python_parser import parse_python_file
+from .python_parser import _entry_points, parse_python_file
 from .python_resolver import resolve_call_graph_for_files
 
 LOGGER = logging.getLogger(__name__)
@@ -287,14 +287,7 @@ class SourceProjectParser:
         resolved_call_graph = resolve_call_graph_for_files(
             call_graph, symbols, parsed_files
         )
-        entry_points = sorted(
-            (
-                {"file": file.displayed_path, "line": file.entry_point}
-                for file in parsed_files
-                if file.entry_point is not None
-            ),
-            key=lambda point: (str(point["file"]), int(point["line"])),
-        )
+        entry_points = _entry_points(parsed_files)
 
         languages = sorted(counts) if counts else []
         unsupported = sorted(

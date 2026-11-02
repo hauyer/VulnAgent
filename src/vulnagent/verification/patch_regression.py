@@ -121,8 +121,9 @@ class PatchRegressionGate:
         ft_baseline: int | None,
         ft_fixed: int | None,
         notes: str = "",
+        oracle_functional_ok: bool | None = None,
     ) -> PatchRegressionResult:
-        """Evaluate the three post-patch regression gates.
+        """Evaluate the post-patch regression gates.
 
         Parameters
         ----------
@@ -136,12 +137,23 @@ class PatchRegressionGate:
         ft_baseline / ft_fixed:
             Pre-fix and post-fix libFuzzer feature/edge counts. ``None`` when
             not measured (treated as fail-closed).
+        oracle_functional_ok:
+            Stage D wiring for the executable BehaviorOracle suite: ``False``
+            means the functional oracle actively failed on the fixed build and
+            blocks validation; ``None`` (default) means the suite was not run by
+            this caller -- this gate currently has no production consumer, so a
+            missing oracle leaves the legacy three-condition semantics in place
+            rather than failing an un-wired prototype. The authoritative fix gate
+            (``ReplayVerifier``) fail-closes on a missing oracle.
         """
         pov_ok = pov_triggers_on_fixed is False
         crashes_ok = new_crashes_on_fixed is False
         cov_ok = self._coverage_ok(ft_baseline, ft_fixed)
+        # Stage D: an actively-failed behavior oracle blocks validation; a
+        # not-yet-wired oracle (None) does not fail the prototype gate.
+        oracle_ok = oracle_functional_ok is not False
 
-        fix_validated = bool(pov_ok and crashes_ok and cov_ok is True)
+        fix_validated = bool(pov_ok and crashes_ok and cov_ok is True and oracle_ok)
 
         if fix_validated:
             verdict = VERDICT_REPRODUCED_AND_FIXED

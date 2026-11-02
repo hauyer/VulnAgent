@@ -37,6 +37,9 @@ class Hypothesis:
     #: Stage 3 (dev doc §6.2): WHICH object / callsite may violate what.
     target_object: str = ""
     callsite: str = ""  # file:line of the suspected call
+    #: Stable identity of the physical callsite. ``callsite`` stays a readable
+    #: display locator; execution and cross-module joins must use this ID.
+    callsite_id: str = ""
     #: What input or lifecycle conditions are needed (beyond seed features).
     required_conditions: str = ""
     #: Whether the harness actually executes the API + required operation order.
@@ -70,6 +73,7 @@ class Hypothesis:
             falsification=str(data.get("falsification", "")),
             target_object=str(data.get("target_object", "")),
             callsite=str(data.get("callsite", "")),
+            callsite_id=str(data.get("callsite_id", "")),
             required_conditions=str(data.get("required_conditions", "")),
             harness_executes=str(data.get("harness_executes", "")),
             expected_observation=str(data.get("expected_observation", "")),

@@ -32,8 +32,10 @@ def test_long_output_is_shortened_and_spilled_to_disk(tmp_path) -> None:
 
     assert feedback.truncated is True
     assert len(feedback.text) < len(long_body)
+    assert len(feedback.text) <= 100
     assert feedback.original_chars == 5000
     assert feedback.artifact_path is not None
+    assert feedback.artifact_path not in feedback.text
     # The full body is recoverable from the artifact path.
     artifact = feedback.artifact_path
     assert artifact.startswith(str(tmp_path.resolve()))
@@ -48,6 +50,18 @@ def test_structured_result_is_json_compacted(tmp_path) -> None:
     feedback = policy.compact(payload, label="binary.logic")
 
     assert json.loads(feedback.text) == payload
+
+
+@pytest.mark.parametrize("limit", [1, 2, 8, 32])
+def test_truncation_respects_small_hard_limits(limit, tmp_path) -> None:
+    feedback = FeedbackPolicy(
+        max_feedback_chars=limit,
+        artifact_dir=tmp_path,
+    ).compact("x" * 1000, label="tiny-budget")
+
+    assert feedback.truncated is True
+    assert len(feedback.text) <= limit
+    assert feedback.artifact_path is not None
 
 
 def test_recovery_hint_maps_failure_families() -> None:
@@ -90,7 +104,7 @@ async def test_registry_invoke_compacts_long_tool_output(tmp_path) -> None:
 
     assert isinstance(feedback, CompactFeedback)
     assert feedback.truncated is True
-    assert len(feedback.text) <= 200 + 160  # head + compact suffix
+    assert len(feedback.text) <= 200
     assert feedback.artifact_path is not None
 
 

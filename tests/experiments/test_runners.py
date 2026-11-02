@@ -6,7 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from experiments.run_fuzz_ablation import run_suite as run_fuzz_suite
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+from experiments.run_fuzz_ablation import (
+    build_experiment_protocol,
+    _row as fuzz_result_row,
+    run_suite as run_fuzz_suite,
+)
+import experiments.run_fuzz_ablation as fuzz_ablation_module
+from experiments.research.experiment_report import validate_experiment
 from experiments.run_source_ablation import run_suite as run_source_suite
 
 # tests/integration holds the P0-3 gated replay-confirmation harness.
@@ -86,11 +94,15 @@ async def test_fuzz_ablation_keeps_equal_budget_and_guidance_wins(
         encoding="utf-8",
     )
 
+    started: list[tuple[int, str]] = []
+    finished: list[dict] = []
     rows = await run_fuzz_suite(
         manifest,
         repo_root=tmp_path,
         trials=1,
         mutation_count=2,
+        on_arm_started=lambda trial, arm: started.append((trial, arm)),
+        on_arm_result=finished.append,
     )
 
     by_method = {item["method"]: item for item in rows}
@@ -98,6 +110,87 @@ async def test_fuzz_ablation_keeps_equal_budget_and_guidance_wins(
     assert by_method["agent_guided_fuzz"]["attempts"] == 2
     assert by_method["traditional_random_fuzz"]["crashes"] == 0
     assert by_method["agent_guided_fuzz"]["crashes"] == 1
+    assert [arm for _, arm in started] == ["traditional_random_fuzz", "agent_guided_fuzz"]
+    assert all(row["status"] == "completed" for row in finished)
+    assert len({row["trial"] for row in finished}) == 1
     profiles = by_method["agent_guided_fuzz"]["sandbox_profiles"]
     assert profiles
     assert profiles[0]["network_isolation_enforced"] is False
+
+
+def test_fuzz_protocol_is_predeclared_and_binds_pair_identity(tmp_path: Path) -> None:
+    target_dir = tmp_path / "fuzz-case"
+    target_dir.mkdir()
+    target = target_dir / "target.py"
+    target.write_text("print('synthetic')\n", encoding="utf-8")
+    seeds = target_dir / "seeds"
+    seeds.mkdir()
+    (seeds / "seed").write_bytes(b"seed")
+    manifest = tmp_path / "manifest.json"
+    sample = _sample("fuzz-case", "fuzz-case/target.py")
+    manifest.write_text(json.dumps({"samples": [sample]}), encoding="utf-8")
+
+    protocol = build_experiment_protocol(
+        manifest_path=manifest, sample=sample, target_path=target,
+        seed_dir=seeds, trials=2, mutation_count=7,
+        experiment_id="synthetic-preflight",
+    )
+    validated = validate_experiment(protocol)
+
+    assert validated["protocol"]["design"] == "paired"
+    assert len(validated["runs"]) == 4
+    for trial in (0, 1):
+        pair = [run for run in validated["runs"] if run["pair_id"] == f"trial-{trial:03d}"]
+        assert {run["arm"] for run in pair} == {"traditional_random_fuzz", "agent_guided_fuzz"}
+        assert {run["budget"]["seed"] for run in pair} == {trial}
+        assert {run["budget"]["mutation_count"] for run in pair} == {7}
+        assert len({run["identity"]["target_sha256"] for run in pair}) == 1
+    assert protocol["case_ledger"][0]["post_status"] == "selected"
+
+
+def test_fuzz_cli_persists_protocol_and_report_without_real_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest = REPO_ROOT / "benchmarks" / "fuzz" / "manifest.json"
+    output_root = tmp_path / "experiments"
+
+    async def fake_run_suite(
+        manifest_path: Path, *, trials: int, mutation_count: int,
+        on_arm_started, on_arm_result,
+    ) -> list[dict]:
+        rows = []
+        for trial in range(trials):
+            for arm, coverage in (
+                ("traditional_random_fuzz", 0.1 + trial / 100),
+                ("agent_guided_fuzz", 0.8 + trial / 100),
+            ):
+                on_arm_started(trial, arm)
+                row = fuzz_result_row(
+                    method=arm, trial=trial, elapsed=0.01,
+                    crashes=0, coverage=coverage,
+                    metadata={"attempts": mutation_count},
+                    evidence_complete=True, agent_steps=1,
+                )
+                on_arm_result(row)
+                rows.append(row)
+        return rows
+
+    monkeypatch.setattr(fuzz_ablation_module, "run_suite", fake_run_suite)
+    monkeypatch.setattr(sys, "argv", [
+        "run_fuzz_ablation", "--manifest", str(manifest),
+        "--output-dir", str(output_root), "--trials", "10",
+        "--mutation-count", "8",
+    ])
+    fuzz_ablation_module.main()
+
+    experiment_dirs = list(output_root.iterdir())
+    assert len(experiment_dirs) == 1
+    experiment_dir = experiment_dirs[0]
+    protocol = json.loads((experiment_dir / "experiment_protocol.json").read_text(encoding="utf-8"))
+    report = json.loads((experiment_dir / "experiment_report.json").read_text(encoding="utf-8"))
+    assert protocol["termination"]["status"] == "completed"
+    assert protocol["case_ledger"][0]["post_status"] == "consumed"
+    assert all(run["status"] == "completed" for run in protocol["runs"])
+    assert all(run["artifact_sha256"] for run in protocol["runs"])
+    assert report["comparison"]["matched_pairs_with_metric"] == 10
+    assert report["causal_comparison_eligible"] is True

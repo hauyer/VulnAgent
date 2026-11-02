@@ -53,9 +53,14 @@ class NativeFunctionIR:
     line_start: int
     line_end: int
     column: int
+    signature: str = ""
+    return_type: str = ""
+    is_static: bool = False
     parameters: list[dict[str, Any]] = field(default_factory=list)
     cfg_nodes: list[ControlFlowNode] = field(default_factory=list)
     cfg_edges: list[ControlFlowEdge] = field(default_factory=list)
+    cfg_truncated: bool = False
+    cfg_unsupported_node_types: tuple[str, ...] = ()
     facts: list[dict[str, Any]] = field(default_factory=list)
     callees: list[str] = field(default_factory=list)
 
@@ -71,6 +76,8 @@ class NativeFunctionIR:
             "cfg": {
                 "nodes": [asdict(item) for item in self.cfg_nodes],
                 "edges": [asdict(item) for item in self.cfg_edges],
+                "truncated": self.cfg_truncated,
+                "unsupported_node_types": list(self.cfg_unsupported_node_types),
             },
             "facts": list(self.facts),
             "callees": list(self.callees),

@@ -169,7 +169,7 @@ def compile_fuzz_target(
     *,
     clang: Path | None = None,
     flags: tuple[str, ...] = ("-fsanitize=fuzzer,address", "-g", "-O1"),
-    timeout: int = 120,
+    timeout: float = 120,
 ) -> CompileResult:
     """Compile multiple C/C++ sources (library + generated harness) into one
     fuzz binary through the compiler sandbox.
@@ -186,7 +186,7 @@ def compile_fuzz_target(
             :func:`locate_clang`.
         flags: compiler flags; default keeps the fuzzer+ASan instrumented
             build used by the fuzz harness pipeline.
-        timeout: compile wall-clock timeout in seconds.
+        timeout: compile wall-clock timeout in seconds, including fractions.
     """
 
     resolved_clang = clang or locate_clang()

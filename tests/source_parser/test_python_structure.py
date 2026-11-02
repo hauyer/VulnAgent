@@ -156,6 +156,34 @@ async def test_main_guard_is_reported_as_entry_point(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_explicit_http_route_is_reported_as_named_program_entry(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "routes.py").write_text(
+        "from fastapi import APIRouter\n"
+        "router = APIRouter()\n"
+        "@router.get('/items/{item_id}')\n"
+        "async def get_item(item_id: str):\n"
+        "    return load_item(item_id)\n",
+        encoding="utf-8",
+    )
+
+    result = await parse(tmp_path)
+
+    assert result.metadata["entry_points"] == [{
+        "name": "routes.get_item",
+        "qualified_name": "routes.get_item",
+        "file": "routes.py",
+        "line": 4,
+        "kind": "http_route",
+        "route_path": "/items/{item_id}",
+        "methods": ["GET"],
+        "decorator_lines": [3],
+    }]
+    assert result.call_graph["routes.get_item"] == ["load_item"]
+
+
+@pytest.mark.asyncio
 async def test_structure_index_is_identical_across_parsers(tmp_path: Path) -> None:
     write_lines(tmp_path, LINES)
 

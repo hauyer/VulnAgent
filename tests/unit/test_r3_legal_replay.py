@@ -66,6 +66,12 @@ class _LegalRunner:
                 rc = self.factory.legal_rc if fixed else 1
                 stdout = self.factory.legal_stdout if fixed else ""
                 stderr = ""
+                sample_index = int(lm.group(1).rsplit("-", 1)[-1])
+                if fixed and sample_index in self.factory.output_samples:
+                    output_dir = self.root / "verification" / f"sample-{sample_index}"
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    (output_dir / "result.bin").write_bytes(
+                        f"sample-{sample_index}".encode())
             else:
                 # PoV replay
                 rc = self.factory.fixed_rc if fixed else self.factory.vuln_rc
@@ -80,10 +86,12 @@ class _LegalRunner:
 class _LegalFactory:
     def __init__(self, *, vuln_rc=1, vuln_stderr=VULN_STDERR,
                  fixed_rc=0, fixed_stderr="",
-                 legal_rc=0, legal_stdout="parsed legal input ok") -> None:
+                 legal_rc=0, legal_stdout="parsed legal input ok",
+                 output_samples=()) -> None:
         self.vuln_rc, self.vuln_stderr = vuln_rc, vuln_stderr
         self.fixed_rc, self.fixed_stderr = fixed_rc, fixed_stderr
         self.legal_rc, self.legal_stdout = legal_rc, legal_stdout
+        self.output_samples = set(output_samples)
         self.roots: list[Path] = []
         self.commands: list[str] = []
 
@@ -144,6 +152,14 @@ def _fixture(tmp_path: Path, *, legal_bytes_list=None, tamper_legal_hash=False,
         legal_inputs=legal_paths,
     )
     ctx = job.to_replay_context_dict()
+    # Stage D: valid sourced harness + declared behavior oracle on the fix.
+    ctx.setdefault("harness_validity", {
+        "build_valid": True, "preconditions_ok": True,
+        "input_reached_entry": True, "smoke": "smoke_ok",
+    })
+    ctx.setdefault("behavior_oracles", [
+        {"oracle_type": "exit_code", "allowed_codes": [0]},
+    ])
     if tamper_legal_hash and ctx["legal_inputs_identity"]:
         ctx["legal_inputs_identity"][0]["sha256"] = "0" * 16
     project = {"workspace": str(root), "binary_name": "libx_fuzzer",
@@ -240,3 +256,24 @@ def test_legal_samples_use_independent_log_paths_pov_intact(tmp_path):
     # The PoV replay.log content is not overwritten by a legal sample.
     pov = (fc / "replay.stderr.log").read_text(encoding="utf-8")
     assert "legal" not in pov.lower() or "legal regression" not in pov
+
+
+def test_legal_sample_cannot_borrow_another_samples_output_file(tmp_path):
+    """A's output stays inside A's root; B must fail when it produces none."""
+    _root, cand = _fixture(
+        tmp_path, legal_bytes_list=[b"legal one", b"legal two"])
+    cand.metadata["replay_context"]["behavior_oracles"] = [
+        {"oracle_type": "output_file", "path": "result.bin", "must_exist": True},
+    ]
+    factory = _LegalFactory(output_samples={0})
+    result = _verify(cand, factory, tmp_path / "ind")
+
+    assert result.status is not VulnerabilityStatus.CONFIRMED
+    metadata = result.metadata
+    review = metadata.get("w6_review") or (metadata.get("replay_metadata") or {}).get("w6_review")
+    assert review is not None
+    samples = review["legal_regression"]["samples"]
+    assert samples[0]["status"] == "pass"
+    assert "result.bin" in samples[0]["produced_files"]
+    assert samples[1]["status"] == "fail"
+    assert "result.bin" not in samples[1]["produced_files"]

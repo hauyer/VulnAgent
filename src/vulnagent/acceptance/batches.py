@@ -20,7 +20,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from vulnagent.contracts import Task, TaskStatus
+from vulnagent.contracts import (
+    METADATA_LIFECYCLE,
+    METADATA_ORIGIN,
+    TASK_LIFECYCLE_ORCHESTRATOR,
+    TASK_ORIGIN_LLM_VULNERABILITY,
+    Task,
+    TaskStatus,
+)
 
 
 def _now_iso() -> str:
@@ -345,7 +352,8 @@ def validate_batch_tasks(
             for task in task_list
             if task_model_name(task)
             and task_model_name(task).casefold() == model_name.casefold()
-            and task.metadata.get("source") == "llm_vulnerability_scanner"
+            and task.metadata.get(METADATA_ORIGIN) == TASK_ORIGIN_LLM_VULNERABILITY
+            and task.metadata.get(METADATA_LIFECYCLE) == TASK_LIFECYCLE_ORCHESTRATOR
         ]
         if candidates:
             newest = max(candidates, key=lambda item: item.updated_at)
@@ -354,7 +362,34 @@ def validate_batch_tasks(
     return payload.model_copy(update={"model_task_ids": explicit_model_tasks})
 
 
-def attach_batch_metadata(task_manager: Any, record: CustomAcceptanceBatchRecord) -> None:
+def ensure_attachable(
+    task_manager: Any,
+    orchestrator: Any,
+    task_ids: Iterable[str],
+) -> None:
+    """Refuse a batch before it is persisted if a linked Task is still running.
+
+    The back-reference is metadata on a sealed Task.  Writing it mid-run would
+    drift the checkpoint identity, so the check happens before the durable
+    batch record exists (the record must not survive half-attached).
+    """
+
+    for task_id in dict.fromkeys(task_ids):
+        task = task_manager.get_task(task_id)
+        if task is None:
+            continue
+        if not orchestrator.state_manager.is_terminal(task.status):
+            raise ValueError(
+                f"Task {task_id} is not terminal ({task.status.value}); "
+                "batch metadata is only attached to sealed Tasks"
+            )
+
+
+def attach_batch_metadata(
+    orchestrator: Any,
+    task_manager: Any,
+    record: CustomAcceptanceBatchRecord,
+) -> None:
     """Add the batch id as a durable back-reference on every associated task."""
 
     for task_id in dict.fromkeys(
@@ -366,7 +401,9 @@ def attach_batch_metadata(task_manager: Any, record: CustomAcceptanceBatchRecord
         batch_ids = list(task.metadata.get("acceptance_batch_ids") or [])
         if record.batch_id not in batch_ids:
             batch_ids.append(record.batch_id)
-            task_manager.update_task(task_id, metadata={"acceptance_batch_ids": batch_ids})
+            orchestrator.attach_metadata(
+                task_id, {"acceptance_batch_ids": batch_ids},
+            )
 
 
 def project_batch(record: CustomAcceptanceBatchRecord, request: Any) -> CustomAcceptanceBatch:

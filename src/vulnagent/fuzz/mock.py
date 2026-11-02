@@ -9,6 +9,8 @@ from vulnagent.fuzz.base import BaseFuzzer
 class MockFuzzEngine:
     """Contract-compliant engine that never executes a target."""
 
+    resource_recovery_contract = "no-external-resources/1"
+
     async def run(self, request: FuzzRequest) -> FuzzResult:
         return FuzzResult(task_id=request.task_id, target_id=request.target_id, executed=False, crashes=0, metadata={"mock": True, "authorized": request.authorized})
 

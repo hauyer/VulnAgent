@@ -42,7 +42,10 @@ class LLMRouter:
                     api_key=settings.deepseek_api_key,
                     base_url=settings.deepseek_base_url,
                     model=settings.deepseek_model,
-                    timeout_seconds=settings.llm_timeout_seconds,
+                    timeout_seconds=settings.deepseek_timeout_seconds,
+                    max_concurrency=settings.llm_max_concurrency,
+                    circuit_failure_threshold=settings.llm_circuit_failure_threshold,
+                    circuit_cooldown_seconds=settings.llm_circuit_cooldown_seconds,
                     pricing=_deepseek_pricing(settings),
                 ),
             )
@@ -54,6 +57,9 @@ class LLMRouter:
                     base_url=settings.glm_base_url,
                     model=settings.glm_model,
                     timeout_seconds=settings.llm_timeout_seconds,
+                    max_concurrency=settings.llm_max_concurrency,
+                    circuit_failure_threshold=settings.llm_circuit_failure_threshold,
+                    circuit_cooldown_seconds=settings.llm_circuit_cooldown_seconds,
                     pricing=_pricing(
                         input_rate=settings.glm_input_cost_per_million,
                         cached_rate=settings.glm_cached_input_cost_per_million,
@@ -72,6 +78,9 @@ class LLMRouter:
                     base_url=settings.kimi_base_url,
                     model=settings.kimi_model,
                     timeout_seconds=settings.llm_timeout_seconds,
+                    max_concurrency=settings.llm_max_concurrency,
+                    circuit_failure_threshold=settings.llm_circuit_failure_threshold,
+                    circuit_cooldown_seconds=settings.llm_circuit_cooldown_seconds,
                     pricing=_pricing(
                         input_rate=settings.kimi_input_cost_per_million,
                         cached_rate=settings.kimi_cached_input_cost_per_million,
@@ -90,13 +99,24 @@ class LLMRouter:
         #   "ollama-light"-> ollama_qwen_model (light, e.g. qwen2.5:3b)
         active = {settings.llm_provider, settings.reasoner_provider, settings.local_model_provider}
 
-        def _mk_local(model: str) -> OllamaLocalLLM:
+        def _mk_local(
+            model: str, *, timeout_seconds: float | None = None,
+            base_url: str | None = None, helper: bool = False,
+        ) -> OllamaLocalLLM:
             return OllamaLocalLLM(
                 model=model,
-                base_url=settings.ollama_base_url,
-                timeout_seconds=settings.ollama_scan_timeout_seconds,
+                base_url=base_url or settings.ollama_base_url,
+                timeout_seconds=(
+                    timeout_seconds or settings.ollama_scan_timeout_seconds
+                ),
                 response_limit=settings.ollama_scan_response_limit,
-                num_gpu=settings.ollama_scan_num_gpu,
+                num_gpu=(
+                    settings.research_helper_num_gpu
+                    if helper else settings.ollama_scan_num_gpu
+                ),
+                num_thread=(
+                    settings.research_helper_cpu_threads if helper else 0
+                ),
             )
 
         if "ollama" in active:
@@ -108,6 +128,29 @@ class LLMRouter:
             router.register(
                 "ollama-light",
                 _mk_local(settings.ollama_qwen_model),
+            )
+        if settings.research_critic_enabled:
+            router.register(
+                "research-assistant",
+                _mk_local(
+                    settings.research_assistant_model,
+                    timeout_seconds=settings.research_assistant_timeout_seconds,
+                    base_url=(settings.research_assistant_base_url or None),
+                    helper=True,
+                ),
+            )
+        if settings.research_fact_enabled:
+            router.register(
+                "research-fact",
+                _mk_local(
+                    settings.research_fact_model,
+                    timeout_seconds=settings.research_fact_timeout_seconds,
+                    base_url=(
+                        settings.research_fact_base_url
+                        or settings.research_assistant_base_url or None
+                    ),
+                    helper=True,
+                ),
             )
         return router
 

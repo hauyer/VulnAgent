@@ -29,6 +29,7 @@ DISCOVERY_ROUTES = frozenset(
         "code_audit",
         "code_deobfuscation",
         "program_restoration",
+        "llm_vulnerability",
     }
 )
 
@@ -51,12 +52,18 @@ class OutputGuard:
     max_text_chars: int = 4000
     truncations: list[TruncationRecord] = field(default_factory=list)
 
-    def guard(self, result: AgentResult) -> AgentResult:
-        """Return a guarded copy of ``result``; truncations are recorded."""
+    def guard(
+        self, result: AgentResult, *, persisted_evidence_ids: frozenset[str] = frozenset(),
+    ) -> AgentResult:
+        """Guard visible output while retaining previously persisted Evidence."""
         self.truncations.clear()
         messages = [self._guard_message(item) for item in result.messages]
         findings = [self._guard_finding(item) for item in result.findings]
-        evidence = [self._guard_evidence(item) for item in result.evidence]
+        evidence = [
+            item if item.evidence_id in persisted_evidence_ids
+            else self._guard_evidence(item)
+            for item in result.evidence
+        ]
         return AgentResult(
             agent_name=result.agent_name,
             success=result.success,

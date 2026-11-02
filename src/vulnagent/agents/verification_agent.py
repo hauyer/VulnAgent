@@ -19,10 +19,24 @@ run id and the raw replay log path, so a report can walk from the verdict back
 to the independent run's original output.
 """
 
+import json
+import logging
+from datetime import datetime, timezone
+
 from vulnagent.agents.base import BaseAgent
-from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Evidence, EvidenceType, ModuleExecutionError, Task, VerificationContext, VerificationResult, VulnerabilityCandidate, VulnerabilityVerifier
+from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Evidence, EvidenceType, ModuleExecutionError, Task, VerificationContext, VerificationResult, VulnerabilityCandidate, VulnerabilityStatus, VulnerabilityVerifier
+
+logger = logging.getLogger(__name__)
 from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id
+from vulnagent.utils.task_progress import (
+    persist_task_progress,
+    task_progress_recorder_bound,
+)
+from vulnagent.utils.task_budget import remaining_task_deadline_ms
+from vulnagent.agent_runtime.verification_recovery import (
+    create_verification_agent_result_checkpoint,
+)
 
 
 def _has_reliable_location(finding: VulnerabilityCandidate) -> bool:
@@ -33,14 +47,39 @@ def _has_reliable_location(finding: VulnerabilityCandidate) -> bool:
     )
 
 
+def _canonical_root_cause(finding: VulnerabilityCandidate) -> str | None:
+    """Return an explicit, stable root-cause identity when one is available.
+
+    Location alone is not a root cause: a read and a write can occur on the
+    same source line, and separate faults can share one stack frame. Before
+    verification, retain candidates independently unless discovery supplied a
+    machine-readable root-cause identity.
+    """
+    metadata = finding.metadata or {}
+    identity = metadata.get("root_cause_identity")
+    if isinstance(identity, dict) and identity:
+        try:
+            return "identity:" + json.dumps(
+                identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+            )
+        except (TypeError, ValueError):
+            return None
+    root_cause_key = metadata.get("root_cause_key")
+    if isinstance(root_cause_key, str) and root_cause_key.strip() \
+            and root_cause_key.strip().lower() != "unattributed":
+        return "key:" + root_cause_key.strip()
+    return None
+
+
 def canonicalize_candidates(
     findings: list[VulnerabilityCandidate],
 ) -> tuple[list[VulnerabilityCandidate], int]:
-    """Merge exact duplicates into canonical candidates.
+    """Merge candidates only when their root-cause identity is explicit.
 
     Rules:
-      * Only candidates sharing ``(target_id, vulnerability_type)`` **and** a
-        reliable location are treated as the same finding.
+      * Location and type must match, and both candidates must carry the same
+        explicit root-cause identity/key. A shared location alone is never
+        sufficient to merge different mechanisms.
       * A candidate without a reliable location is never collapsed through a
         bare ``None`` key -- each stays independent.
       * The first candidate of a group stays canonical; evidence ids are fused
@@ -50,14 +89,25 @@ def canonicalize_candidates(
     Returns ``(canonical_findings, merged_count)``.  Input is treated as deep
     copies by the caller; only canonical copies are mutated for the merge.
     """
-    canonicals: dict[tuple[str, str, str], VulnerabilityCandidate] = {}
+    canonicals: dict[tuple[str, ...], VulnerabilityCandidate] = {}
     merged_count = 0
     for finding in findings:
-        if _has_reliable_location(finding):
-            key = (finding.target_id, finding.vulnerability_type, str(finding.location))
+        cause = _canonical_root_cause(finding)
+        if _has_reliable_location(finding) and cause is not None:
+            key = (
+                finding.target_id,
+                finding.vulnerability_type,
+                str(finding.location),
+                (finding.cwe_id or "").strip().upper(),
+                cause,
+            )
         else:
-            # No reliable location -> never merge with others.
-            key = (finding.target_id, finding.vulnerability_type, finding.vulnerability_id)
+            # Missing location or root-cause identity: preserve the candidate
+            # for its own independent verification instead of guessing.
+            key = (
+                finding.target_id, finding.vulnerability_type,
+                finding.vulnerability_id,
+            )
 
         existing = canonicals.get(key)
         if existing is None:
@@ -73,6 +123,17 @@ def canonicalize_candidates(
         duplicate_ids = set(existing.metadata.get("duplicate_ids", []))
         duplicate_ids.add(finding.vulnerability_id)
         existing.metadata["duplicate_ids"] = sorted(duplicate_ids)
+        replay_context = (finding.metadata or {}).get("replay_context")
+        existing_replay = (existing.metadata or {}).get("replay_context")
+        if replay_context and replay_context != existing_replay:
+            related = list(existing.metadata.get("duplicate_replay_contexts", []))
+            entry = {
+                "candidate_id": finding.vulnerability_id,
+                "replay_context": replay_context,
+            }
+            if entry not in related:
+                related.append(entry)
+            existing.metadata["duplicate_replay_contexts"] = related
         merged_count += 1
 
     return list(canonicals.values()), merged_count
@@ -146,7 +207,59 @@ class VerificationAgent(BaseAgent):
     def __init__(self, verifier: VulnerabilityVerifier) -> None:
         self.verifier = verifier
 
+    @staticmethod
+    def _initial_reserve_ms(context: AnalysisContext) -> int | None:
+        """G3: read the discovery-side remaining verification budget handed on
+        the shared context.  Returns ``None`` (unlimited) when no reserve was
+        wired; malformed or negative values fail closed to 0 so a zero
+        balance never launches a process or model."""
+        raw = context.metadata.get("verification_reserve_ms")
+        if raw is None:
+            return None
+        if type(raw) is not int or raw < 0:
+            return 0
+        reserve_ms = raw
+        recovery = context.metadata.get("verification_budget_recovery")
+        if recovery is None:
+            return reserve_ms
+        if (
+            not isinstance(recovery, dict)
+            or recovery.get("schema") != "verification-budget-recovery/1"
+            or not isinstance(recovery.get("computed_at"), str)
+        ):
+            return 0
+        recorded_reserve = recovery.get("recorded_reserve_ms")
+        applied_reserve = recovery.get("applied_reserve_ms")
+        if (
+            type(recorded_reserve) is not int
+            or recorded_reserve < 0
+            or type(applied_reserve) is not int
+            or applied_reserve < 0
+            or applied_reserve > recorded_reserve
+            or reserve_ms != applied_reserve
+        ):
+            return 0
+        try:
+            computed_at = datetime.fromisoformat(
+                recovery["computed_at"].replace("Z", "+00:00"),
+            )
+        except ValueError:
+            return 0
+        if computed_at.utcoffset() is None:
+            return 0
+        current_time = datetime.now(timezone.utc)
+        if computed_at > current_time:
+            return 0
+        elapsed_ms = int((current_time - computed_at).total_seconds() * 1000)
+        return max(0, reserve_ms - elapsed_ms)
+
     async def run(self, task: Task, context: AnalysisContext) -> AgentResult:
+        input_findings_snapshot = [
+            item.model_copy(deep=True) for item in context.findings
+        ]
+        input_evidence_snapshot = [
+            item.model_copy(deep=True) for item in context.evidence
+        ]
         # Work on deep copies so the original discovery candidates are never mutated.
         findings = [item.model_copy(deep=True) for item in context.findings]
         contextual_evidence: dict[str, list[str]] = {}
@@ -163,11 +276,90 @@ class VerificationAgent(BaseAgent):
         # are merged (evidence fused, ids traced) before an independent verdict.
         findings, merged_count = canonicalize_candidates(findings)
 
-        verification_context = VerificationContext(task_id=task.task_id, evidence=context.evidence)
-        verifications = [
-            (await self.verifier.verify(finding, verification_context)).model_copy(deep=True)
-            for finding in findings
-        ]
+        # G3: the formal task hands the discovery-side remaining budget to the
+        # independent verifier as a reserve.  It is a snapshot (ms), not a
+        # second mutable budget.  MULTIPLE CANDIDATES SHARE ONE POOL: each
+        # verify() draws from the same balance, and the settled remainder is
+        # read back from the verifier before the next candidate.  No reserve
+        # wired -> unlimited (legacy).  A reserve of 0 keeps a candidate
+        # CANDIDATE/deferred rather than launching processes or models.
+        pool_ms = self._initial_reserve_ms(context)
+        deadline_ms, deadline_problem = remaining_task_deadline_ms(
+            context.metadata.get("task_execution"),
+        )
+        if deadline_problem:
+            deadline_ms = 0
+        if deadline_ms is not None:
+            pool_ms = deadline_ms if pool_ms is None else min(pool_ms, deadline_ms)
+        verifications: list[VerificationResult] = []
+        for finding in findings:
+            deadline_ms, deadline_problem = remaining_task_deadline_ms(
+                context.metadata.get("task_execution"),
+            )
+            if deadline_problem:
+                deadline_ms = 0
+            if deadline_ms is not None:
+                pool_ms = deadline_ms if pool_ms is None else min(pool_ms, deadline_ms)
+            metadata = {}
+            if pool_ms is not None:
+                metadata["verification_reserve_ms"] = max(0, pool_ms)
+            if pool_ms == 0:
+                verification = VerificationResult(
+                    vulnerability_id=finding.vulnerability_id,
+                    task_id=task.task_id,
+                    status=VulnerabilityStatus.UNCERTAIN,
+                    confidence=finding.confidence,
+                    rationale=(
+                        "Independent verification deferred because the Task "
+                        "deadline or verification reserve is exhausted."
+                    ),
+                    evidence_ids=[],
+                    metadata={
+                        "verification_budget_remaining_ms": 0,
+                        "verification_deferred": True,
+                        "reason": "task_budget_exhausted",
+                    },
+                )
+            else:
+                verification_context = VerificationContext(
+                    task_id=task.task_id,
+                    evidence=context.evidence,
+                    metadata=metadata,
+                )
+                verification = (await self.verifier.verify(
+                    finding, verification_context,
+                )).model_copy(deep=True)
+            # G3: a budget-deferred verifier result (CANDIDATE) cannot leave the
+            # verification boundary as CANDIDATE -- the verification route is only
+            # authorized to project confirmed/rejected/uncertain.  The candidate
+            # stays UNCERTAIN (cannot be confirmed, not rejected); the deferral
+            # reason is preserved on the rationale/metadata.
+            if verification.status is VulnerabilityStatus.CANDIDATE:
+                verification = verification.model_copy(
+            update={
+                "status": VulnerabilityStatus.UNCERTAIN,
+                "rationale": (
+                    verification.rationale
+                    or "independent verification deferred: budget not available"
+                ),
+            })
+            verifications.append(verification)
+            # Draw down the shared pool from this candidate's structured
+            # settlement. Adapter instances may serve concurrent Tasks, so a
+            # mutable ``last_*`` property is not a safe cross-layer contract.
+            settled = verification.metadata.get(
+                "verification_budget_remaining_ms")
+            if pool_ms is not None:
+                if settled is None:
+                    # A finite reserve with no settlement is ambiguous: fail
+                    # closed so an unmetered adapter cannot launch the next
+                    # candidate using the same balance again.
+                    pool_ms = 0
+                else:
+                    try:
+                        pool_ms = max(0, int(settled))
+                    except (TypeError, ValueError):
+                        pool_ms = 0
         statuses = {item.vulnerability_id: item.status for item in verifications}
         evidence = _collect_generated_evidence(task, findings, verifications, context.evidence)
         # Evidence-first: every verified finding receives its own VERIFICATION_RESULT
@@ -186,6 +378,19 @@ class VerificationAgent(BaseAgent):
             root_cause = verdict.metadata.get("root_cause_identity")
             if isinstance(root_cause, dict):
                 finding.metadata["root_cause_identity"] = dict(root_cause)
+            crash_lifecycle = verdict.metadata.get("crash_lifecycle")
+            replay_metadata = verdict.metadata.get("replay_metadata")
+            if (
+                not isinstance(crash_lifecycle, dict)
+                and isinstance(replay_metadata, dict)
+            ):
+                crash_lifecycle = replay_metadata.get("crash_lifecycle")
+            if isinstance(crash_lifecycle, dict):
+                finding.metadata["crash_lifecycle"] = dict(crash_lifecycle)
+                stages = crash_lifecycle.get("stages")
+                handoff = stages.get("handoff") if isinstance(stages, dict) else None
+            else:
+                handoff = None
             # Section 4-A: record the independent replay run id and the raw
             # replay log path inside this evidence so a report walks from the
             # verdict back to the independent run's original output.
@@ -206,6 +411,14 @@ class VerificationAgent(BaseAgent):
                     "status": verdict.status.value,
                     "confidence": verdict.confidence,
                     "rationale": verdict.rationale,
+                    "verification_deferred": (
+                        verdict.metadata.get("verification_deferred") is True
+                    ),
+                    "verification_deferred_reason": (
+                        str(verdict.metadata.get("reason") or "task_budget_exhausted")
+                        if verdict.metadata.get("verification_deferred") is True
+                        else None
+                    ),
                     "referenced_evidence_ids": verdict.evidence_ids,
                     "duplicate_ids": finding.metadata.get("duplicate_ids", []),
                     "independent_run_id": verdict.metadata.get("independent_run_id", ""),
@@ -216,6 +429,9 @@ class VerificationAgent(BaseAgent):
                         sev_assessment.get("grade")
                         if isinstance(sev_assessment, dict)
                         else None
+                    ),
+                    "crash_lifecycle_handoff": (
+                        dict(handoff) if isinstance(handoff, dict) else None
                     ),
                 },
                 reliability=0.5,
@@ -237,4 +453,54 @@ class VerificationAgent(BaseAgent):
             },
             evidence_ids=[item.evidence_id for item in evidence],
         )
-        return AgentResult(agent_name=self.name, messages=[message], findings=findings, evidence=evidence, verifications=verifications)
+        agent_result = AgentResult(
+            agent_name=self.name,
+            messages=[message],
+            findings=findings,
+            evidence=evidence,
+            verifications=verifications,
+        )
+        if task_progress_recorder_bound():
+            # Seal Evidence before the bounded receipt. A process interruption
+            # after this point can continue routing the completed verdicts
+            # without repeating an independent replay or model call.
+            for item in agent_result.evidence:
+                prior = next(
+                    (saved for saved in context.evidence
+                     if saved.evidence_id == item.evidence_id),
+                    None,
+                )
+                if prior is None:
+                    persist_task_progress(item)
+                elif prior.model_dump(exclude={"created_at"}) != item.model_dump(
+                    exclude={"created_at"},
+                ):
+                    raise ModuleExecutionError(
+                        "Verification result Evidence conflicts with its durable Task record"
+                    )
+            request = next(
+                (
+                    item for item in reversed(context.messages)
+                    if (
+                        item.task_id == task.task_id
+                        and item.sender == "supervisor"
+                        and item.receiver == self.name
+                        and item.message_type is AgentMessageType.REQUEST_VERIFICATION
+                    )
+                ),
+                None,
+            )
+            execution = context.metadata.get("task_execution")
+            run_id = execution.get("run_id") if isinstance(execution, dict) else None
+            if request is not None and isinstance(run_id, str):
+                receipt = create_verification_agent_result_checkpoint(
+                    agent_result,
+                    target_id=task.target.target_id,
+                    run_id=run_id,
+                    request_id=request.message_id,
+                    input_findings=input_findings_snapshot,
+                    input_evidence=input_evidence_snapshot,
+                )
+                persist_task_progress(receipt)
+                agent_result.evidence.append(receipt)
+        return agent_result

@@ -10,7 +10,8 @@ or the discovery run that produced the lead.
 A :class:`ReplayJob` is built once, at the discovery side, from an authorized
 ``ExperimentSpec`` + the discovery run artifacts (see
 ``replay_job_builder.build_replay_job``).  It is immutable (frozen dataclass),
-records the identity of every replay input (SHA-256 prefixes) and serializes
+records the identity of every replay input (SHA-256 prefixes or full digests
+for crash-manifest-bound inputs) and serializes
 through :meth:`to_replay_context_dict` onto the EXISTING
 ``candidate.metadata["replay_context"]`` hook -- no frozen public Schema field
 is touched.
@@ -100,7 +101,7 @@ class ReplayJob:
     fixed_commit: str
     #: Input file fed to the rebuilt target.
     input_path: str
-    #: Recorded SHA-256 prefix of ``input_path`` at discovery time.
+    #: Recorded SHA-256 digest/prefix of ``input_path`` at discovery time.
     input_sha256: str
     #: Build identity the replay was executed with.
     build_flags: str
@@ -110,6 +111,14 @@ class ReplayJob:
     expected_location: str = ""
     #: Discovery-side raw log path (crash/sanitizer output), traceable.
     discovery_log_path: str = ""
+    #: Optional independently replayed minimized PoC. ``input_path`` and
+    #: ``input_sha256`` remain the raw crash identity from the manifest; this
+    #: second identity selects the actual vulnerable/fixed replay sample only
+    #: after the verifier binds it to the raw input and sealed Evidence.
+    replay_input_path: str = ""
+    replay_input_sha256: str = ""
+    replay_input_evidence_id: str = ""
+    replay_input_source_sha256: str = ""
     #: Per fixed-source path -> recorded SHA-256 prefix at discovery time.
     #: Section 4-D: the verifier re-checks these BEFORE building the fixed
     #: comparison, so a swapped fixed tree cannot silently change the
@@ -121,6 +130,25 @@ class ReplayJob:
     #: mechanism signal (this access class and/or ``expected_location``).
     expected_access: str = ""
 
+    # -- Stage A: four-way identity (source snapshot / harness / build / input)
+    #: Full digest of the discovery build provenance tuple. Independent replay
+    #: validates this sealed tuple before building; it does not claim byte-for-
+    #: byte equality with a separately rebuilt binary. Empty for legacy jobs.
+    build_id: str = ""
+    #: Build provenance copied verbatim from the discovery-time crash manifest.
+    build_binary_sha256: str = ""
+    build_harness_sha256: str = ""
+    build_log_sha256: str = ""
+    build_command: str = ""
+    #: Target source snapshot identity (tree hash / commit) the crash bound to.
+    source_snapshot_id: str = ""
+    #: True when this job was built by
+    #: :func:`vulnagent.verification.replay_job_builder.build_replay_job_from_crash_manifest`
+    #: -- i.e. every identity came from the crash's own sealed manifest, never
+    #: from the then-active harness.  The verifier enforces the full four-way
+    #: identity gate only for such jobs.
+    from_crash_manifest: bool = False
+
     # -- R1 / P0-A: versioned harness identity -----------------------------
     #: Which immutable ``harness-v{N}/`` snapshot this job rebuilds.  ``-1``
     #: marks a legacy job that bound the old ``harness/build.sh`` promoted view
@@ -131,17 +159,26 @@ class ReplayJob:
     #: (never the drifted promoted ``workspace/harness/`` view) into its clean
     #: workspace before building.
     harness_dir: str = ""
-    #: Per-file sha256 (prefix) of every file inside the bound harness
-    #: snapshot, keyed by file name.  The verifier re-checks these after the
-    #: snapshot is mapped into the clean execution view.
+    #: Per-file SHA-256 of every file inside the bound harness snapshot,
+    #: keyed by file name. Generic jobs may use prefixes; crash-manifest jobs
+    #: preserve the full discovery-time digests. The verifier re-checks these
+    #: after the snapshot is mapped into the clean execution view.
     harness_files_sha256: dict[str, str] = field(default_factory=dict)
 
     #: R3 / P0-D: legal regression samples with FULL identity.  Each entry is a
-    #: dict ``{"path","sha256","expected_behavior","source"}``.  The independent
-    #: fixed rebuild copies each sample into its own confined workspace view and
-    #: re-checks the recorded sha256 BEFORE running it; a missing / escaped /
-    #: hash-mismatched sample fails closed (the fix is never credited).
+    #: dict ``{"path","sha256","expected_behavior","source","required","oracle"}``.
+    #: The independent fixed rebuild copies each sample into its own confined
+    #: workspace view and re-checks the recorded sha256 BEFORE running it; a
+    #: missing / escaped / hash-mismatched sample fails closed (the fix is never
+    #: credited).  A ``required`` sample that does not complete and pass blocks
+    #: fix confirmation.
     legal_inputs: list[dict[str, str]] = field(default_factory=list)
+
+    #: Stage C: the target's declared executable behavior-oracle suite.  Each
+    #: entry is a ``behavior_oracle.build_oracle`` spec dict.  This is carried on
+    #: the job (not hand-stuffed by a Discovery caller) so every ReplayJob
+    #: producer threads the same functional-correctness gate to the runner.
+    behavior_oracles: list[dict] = field(default_factory=list)
 
     def to_replay_context_dict(self) -> dict:
         """Serialize onto the existing ``candidate.metadata["replay_context"]``
@@ -154,7 +191,7 @@ class ReplayJob:
         ``vuln_sources_sha256`` / ``build_flags``) used by the fail-closed
         identity binding check.
         """
-        return {
+        out: dict = {
             # -- existing ReplayVerifier keys (unchanged contract) ----------
             "vuln_sources": list(self.vuln_sources),
             "fixed_sources": list(self.fixed_sources),
@@ -173,6 +210,16 @@ class ReplayJob:
             # -- section 4-D identity + root-cause corroboration fields -----
             "fixed_sources_sha256": dict(self.fixed_sources_sha256),
             "expected_access": self.expected_access or "",
+            # -- Stage A: four-way identity (build + source snapshot) --------
+            "build_id": self.build_id or "",
+            "build_material": {
+                "binary_sha256": self.build_binary_sha256,
+                "harness_sha256": self.build_harness_sha256,
+                "build_log_sha256": self.build_log_sha256,
+                "command": self.build_command,
+            },
+            "source_snapshot_id": self.source_snapshot_id or "",
+            "from_crash_manifest": bool(self.from_crash_manifest),
             # -- R1 / P0-A versioned harness identity -----------------------
             "harness_version": self.harness_version,
             "harness_dir": self.harness_dir,
@@ -180,15 +227,31 @@ class ReplayJob:
             # -- R3 / P0-D legal regression samples -------------------------
             # ``legal_inputs`` is the path list the base ReplayVerifier resolves
             # to run on the fixed build; ``legal_inputs_identity`` is the parallel
-            # manifest (sha256 / expected behavior / source) the isolated
-            # ProjectReplay workspace re-checks before running each sample.
+            # manifest (sha256 / expected behavior / required / per-sample oracle)
+            # the isolated ProjectReplay workspace re-checks before running.
             "legal_inputs": [li.get("path", "") for li in self.legal_inputs],
             "legal_inputs_identity": [
                 {
                     "sha256": li.get("sha256", ""),
                     "expected_behavior": li.get("expected_behavior", ""),
                     "source": li.get("source", ""),
+                    "required": bool(li.get("required", True)),
+                    "oracle": dict(li.get("oracle") or {}),
                 }
                 for li in self.legal_inputs
             ],
+            # -- Stage C: declared executable behavior-oracle suite ----------
+            # Emitted only when the job actually carries oracles; an empty
+            # default leaves the key ABSENT so existing callers that layer
+            # ``ctx.setdefault("behavior_oracles", ...)`` on top keep working.
         }
+        if self.replay_input_path:
+            out.update({
+                "replay_input_path": self.replay_input_path,
+                "replay_input_sha256": self.replay_input_sha256,
+                "replay_input_evidence_id": self.replay_input_evidence_id,
+                "replay_input_source_sha256": self.replay_input_source_sha256,
+            })
+        if self.behavior_oracles:
+            out["behavior_oracles"] = [dict(o) for o in self.behavior_oracles]
+        return out

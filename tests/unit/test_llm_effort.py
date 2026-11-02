@@ -41,10 +41,7 @@ def _capture_adapter(adapter_type, base_url, model):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("adapter_type", "base_url", "model"),
-    [
-        (DeepSeekAdapter, "https://api.deepseek.test", "deepseek-v4-flash"),
-        (GLMAdapter, "https://glm.test/api/paas/v4", "glm-5.2"),
-    ],
+    [(GLMAdapter, "https://glm.test/api/paas/v4", "glm-5.2")],
 )
 async def test_thinking_switch_adapters_map_effort_onto_thinking(
     adapter_type, base_url: str, model: str
@@ -56,6 +53,29 @@ async def test_thinking_switch_adapters_map_effort_onto_thinking(
 
     await adapter.generate("hello", reasoning_effort="off")
     assert captured["payload"]["thinking"] == {"type": "disabled"}
+
+
+@pytest.mark.asyncio
+async def test_deepseek_maps_effort_to_native_api_control() -> None:
+    adapter, captured = _capture_adapter(
+        DeepSeekAdapter, "https://api.deepseek.test", "deepseek-flash"
+    )
+
+    await adapter.generate("hello", thinking={"type": "disabled"}, reasoning_effort="high")
+    assert captured["payload"]["reasoning_effort"] == "high"
+    assert "thinking" not in captured["payload"]
+
+    await adapter.generate("hello", reasoning_effort="low")
+    assert captured["payload"]["reasoning_effort"] == "low"
+    assert "thinking" not in captured["payload"]
+
+    await adapter.generate("hello", reasoning_effort="off")
+    assert captured["payload"]["reasoning_effort"] == "none"
+    assert "thinking" not in captured["payload"]
+
+    await adapter.generate("hello", reasoning_effort="max")
+    assert captured["payload"]["reasoning_effort"] == "max"
+    assert "thinking" not in captured["payload"]
 
 
 @pytest.mark.asyncio
@@ -73,7 +93,7 @@ async def test_kimi_maps_effort_onto_native_reasoning_effort_field() -> None:
 
 
 @pytest.mark.asyncio
-async def test_explicit_effort_wins_over_legacy_thinking_switch() -> None:
+async def test_deepseek_effort_wins_over_legacy_thinking_switch() -> None:
     adapter, captured = _capture_adapter(
         DeepSeekAdapter, "https://api.deepseek.test", "deepseek-v4-flash"
     )
@@ -84,7 +104,8 @@ async def test_explicit_effort_wins_over_legacy_thinking_switch() -> None:
         reasoning_effort="high",
     )
 
-    assert captured["payload"]["thinking"] == {"type": "enabled"}
+    assert captured["payload"]["reasoning_effort"] == "high"
+    assert "thinking" not in captured["payload"]
 
 
 @pytest.mark.asyncio
@@ -154,10 +175,13 @@ def test_effort_enum_surface() -> None:
         "low",
         "medium",
         "high",
+        "max",
     ]
     assert ReasoningEffort.OFF.as_thinking() == {"type": "disabled"}
     assert ReasoningEffort.HIGH.as_thinking() == {"type": "enabled"}
     assert ReasoningEffort.HIGH.provider_value() == "high"
+    assert ReasoningEffort.MAX.as_thinking() == {"type": "enabled"}
+    assert ReasoningEffort.MAX.provider_value() == "max"
 
 
 # ---------------------------------------------------------------------------

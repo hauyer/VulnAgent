@@ -91,6 +91,47 @@ def test_ignored_dirs_excluded_but_rules_recorded(git_repo: Path) -> None:
     assert "__pycache__" in manifest["ignore_rules"]["dirs"]
 
 
+def test_ignored_directories_are_pruned_before_descent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vulnagent.research.content_manifest as cm
+
+    root = tmp_path / "tree"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "main.c").write_text("int main(void) { return 0; }\n")
+    generated_roots = (
+        root / "artifacts",
+        root / "third_party",
+        root / ".sessions",
+        root / ".pytest-tmp-sample",
+        root / "verify-sample",
+    )
+    for generated_root in generated_roots:
+        nested = generated_root / "nested" / "large"
+        nested.mkdir(parents=True)
+        (nested / "dump.bin").write_bytes(b"ignored")
+
+    visited: list[str] = []
+    real_walk = cm.os.walk
+
+    def recording_walk(*args, **kwargs):
+        for current, dirnames, filenames in real_walk(*args, **kwargs):
+            visited.append(Path(current).relative_to(root).as_posix())
+            yield current, dirnames, filenames
+
+    monkeypatch.setattr(cm.os, "walk", recording_walk)
+    manifest = build_content_manifest(root)
+
+    ignored_names = {path.name for path in generated_roots}
+    assert not any(
+        any(part in ignored_names for part in Path(path).parts)
+        for path in visited
+    )
+    assert [item["path"] for item in manifest["files"]] == ["src/main.c"]
+    assert ".pytest-tmp-" in manifest["ignore_rules"]["root_prefixes"]
+    assert "verify-" in manifest["ignore_rules"]["root_prefixes"]
+
+
 def test_tree_hash_deterministic_then_changes_on_content(git_repo: Path) -> None:
     first = build_content_manifest(git_repo)
     second = build_content_manifest(git_repo)
@@ -108,6 +149,25 @@ def test_verify_detects_drift(git_repo: Path, tmp_path: Path) -> None:
     problems = verify_content_manifest(manifest, git_repo)
     assert any("tracked.c" in p for p in problems)
     assert any("tree_hash" in p for p in problems)
+
+
+def test_custom_target_ignore_policy_keeps_build_sources_and_verifies(tmp_path: Path) -> None:
+    root = tmp_path / "target"
+    build_source = root / "build" / "generated" / "entry.c"
+    build_source.parent.mkdir(parents=True)
+    build_source.write_text("int target_entry(void) { return 1; }\n", encoding="utf-8")
+    artifact = root / "artifacts" / "run" / "dump.bin"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"generated output")
+    target_ignore_dirs = {".git", "artifacts", "__pycache__"}
+
+    manifest = build_content_manifest(root, ignore_dirs=target_ignore_dirs)
+
+    assert "build/generated/entry.c" in {item["path"] for item in manifest["files"]}
+    assert "artifacts/run/dump.bin" not in {item["path"] for item in manifest["files"]}
+    assert verify_content_manifest(manifest, root) == []
+    build_source.write_text("int target_entry(void) { return 2; }\n", encoding="utf-8")
+    assert any("entry.c" in issue for issue in verify_content_manifest(manifest, root))
 
 
 def test_no_git_repo_all_files_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

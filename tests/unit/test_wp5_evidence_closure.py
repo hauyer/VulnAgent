@@ -142,6 +142,19 @@ def _candidate(tmp_path: Path, task_id: str, input_ev: Evidence, crash_ev: Evide
         discovery_log_path=str(tmp_path / "round-0.log"),
         legal_inputs=[str(p) for p in legal_inputs] if legal_inputs else None,
     )
+    ctx = job.to_replay_context_dict()
+    # Stage D: sourced VALID harness + declared exit-code behavior oracle on the
+    # fix, so a cleanly-fixed build can reach CONFIRMED; identity/environment
+    # gates above still fire before this.
+    ctx["harness_validity"] = {
+        "build_valid": True,
+        "preconditions_ok": True,
+        "input_reached_entry": True,
+        "smoke": "smoke_ok",
+    }
+    ctx["behavior_oracles"] = [
+        {"oracle_type": "exit_code", "allowed_codes": [0]},
+    ]
     cand = VulnerabilityCandidate(
         vulnerability_id="cand-1", task_id=task_id,
         title="possible overflow", vulnerability_type="CWE-122", cwe_id="CWE-122",
@@ -150,7 +163,7 @@ def _candidate(tmp_path: Path, task_id: str, input_ev: Evidence, crash_ev: Evide
         source_agent="research.discovery", source_type="research", confidence=0.5,
         status=VulnerabilityStatus.CANDIDATE,
         evidence_ids=[input_ev.evidence_id, crash_ev.evidence_id],
-        metadata={"replay_context": job.to_replay_context_dict()},
+        metadata={"replay_context": ctx},
     )
     return cand, vuln_src, fix_src, input_path
 

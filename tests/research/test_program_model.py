@@ -17,6 +17,7 @@ from vulnagent.research.program_model import (
     RepoSnapshot,
     SymbolRef,
     COMPLETE,
+    _select_research_cfg_details,
 )
 from vulnagent.research.driver import ResearchDriver
 from vulnagent.research.loop import ResearchLoop, ResearchState
@@ -125,6 +126,117 @@ class TestProgramModelProviderSlice:
         assert sl is not None
         assert ref.file in str(sl.file_path)
         assert "parse_input" in sl.text
+
+    @pytest.mark.asyncio
+    async def test_retains_bounded_cfg_for_indexed_input_caller_on_sink_path(
+        self, tmp_path: Path,
+    ) -> None:
+        root = tmp_path / "caller-cfg"
+        (root / "include").mkdir(parents=True)
+        (root / "src").mkdir()
+        (root / "include" / "libx.h").write_text(
+            "#include <stddef.h>\n#include <stdint.h>\n"
+            "int x_open(const uint8_t *data, size_t size);\n",
+            encoding="utf-8",
+        )
+        (root / "src" / "libx.c").write_text(
+            "#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n"
+            "static int x_parse(const uint8_t *data, size_t copy_len) {\n"
+            "    char dst[8];\n"
+            "    memcpy(dst, data, copy_len);\n"
+            "    return 0;\n"
+            "}\n"
+            "int x_open(const uint8_t *data, size_t size) {\n"
+            "    if (size < 3) return -1;\n"
+            "    size_t copy_len = data[2];\n"
+            "    return x_parse(data + 3, copy_len);\n"
+            "}\n"
+            "static void unrelated(const uint8_t *data, size_t size) {\n"
+            "    if (size < 1) return;\n"
+            "    volatile size_t value = data[0];\n"
+            "    (void)value;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        pm = await _build(root, target="caller-cfg")
+        facts = list(pm.call_facts)
+        entry_cfg = [
+            item for item in facts
+            if item.get("kind") == "cfg_manifest"
+            and item.get("qualified_function") == "src.libx.x_open"
+        ]
+        sink_cfg = [
+            item for item in facts
+            if item.get("kind") == "cfg_manifest"
+            and item.get("qualified_function") == "src.libx.x_parse"
+        ]
+        unrelated_cfg = [
+            item for item in facts
+            if item.get("kind") == "cfg_manifest"
+            and item.get("qualified_function") == "src.libx.unrelated"
+        ]
+        unrelated_summary = [
+            item for item in facts
+            if item.get("kind") == "control_flow_summary"
+            and item.get("qualified_function") == "src.libx.unrelated"
+        ]
+        assert len(entry_cfg) == 1
+        assert entry_cfg[0]["detail_status"] == "included"
+        assert entry_cfg[0]["detail_reason"] == (
+            "bounded_sink_ancestor_with_assignment_and_condition"
+        )
+        assert entry_cfg[0]["sink_distance"] == 1
+        assert len(sink_cfg) == 1
+        assert sink_cfg[0]["detail_reason"] == "dangerous_sink_function"
+        assert unrelated_cfg == []
+        assert len(unrelated_summary) == 1
+        assert unrelated_summary[0]["detail_reason"] == (
+            "no_bounded_exact_path_to_dangerous_sink"
+        )
+
+    def test_caller_cfg_detail_selection_obeys_function_budget(self) -> None:
+        dangerous = (
+            ("src.c", "src.sink", {
+                "qualified_name": "src.sink",
+                "facts": [{"kind": "call", "callee": "memcpy"}],
+                "cfg": {"nodes": [], "edges": []},
+            }),
+        )
+        callers = []
+        graph = {"src.sink": ()}
+        for index in range(40):
+            qname = f"src.caller_{index:02d}"
+            callers.append(("src.c", qname, {
+                "qualified_name": qname,
+                "facts": [
+                    {
+                        "kind": "assignment",
+                        "index_expressions": [{"container": "data", "index": "0"}],
+                    },
+                    {"kind": "condition", "expression": "size < 1"},
+                ],
+                "cfg": {"nodes": [], "edges": []},
+            }))
+            graph[qname] = ("src.sink",)
+        native_files = {"src.c": {"functions": [item[2] for item in (*dangerous, *callers)]}}
+
+        selected = _select_research_cfg_details(
+            native_files, graph, {"memcpy"},
+        )
+        included_callers = [
+            item for (rel, qname), item in selected.items()
+            if qname.startswith("src.caller_") and item["status"] == "included"
+        ]
+        omitted_callers = [
+            item for (rel, qname), item in selected.items()
+            if qname.startswith("src.caller_") and item["status"] == "omitted"
+        ]
+        assert len(included_callers) == 32
+        assert len(omitted_callers) == 8
+        assert {
+            item["reason"] for item in omitted_callers
+        } == {"caller_cfg_detail_budget_exceeded"}
 
 
 class TestDriverProgramMapPrompt:

@@ -9,6 +9,19 @@ from vulnagent.contracts import Evidence
 from vulnagent.storage.memory import InMemoryStorage
 
 
+def evidence_fingerprint(evidence: Evidence) -> str:
+    """Return the stable content fingerprint used by every Evidence consumer.
+
+    The id and creation time are excluded so the same semantic Evidence keeps
+    the same identity across reruns, while any content change produces a new
+    fingerprint (and therefore a new evidence id when callers derive one).
+    """
+
+    payload = evidence.model_dump(mode="json", exclude={"evidence_id", "created_at"})
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 class InMemoryEvidenceStore:
     """Store evidence independently from findings."""
 
@@ -51,10 +64,7 @@ class InMemoryEvidenceStore:
         return self._storage.save(evidence.evidence_id, evidence)
 
     def _fingerprint(self, evidence: Evidence) -> str:
-        payload = evidence.model_dump(mode="json", exclude={"evidence_id", "created_at"})
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-        fingerprint = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-        return fingerprint
+        return evidence_fingerprint(evidence)
 
     def get(self, evidence_id: str) -> Evidence | None:
         return self._storage.get(evidence_id)

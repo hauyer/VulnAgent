@@ -10,6 +10,8 @@ from vulnagent.research.run_identity import (
     run_workspace,
     verify_identity,
 )
+from vulnagent.llm.base import llm_provider_identity, normalize_provider_identity
+from vulnagent.llm.mock import MockLLM
 
 
 def _id(run: str = "run-1", ep: str = "ep-1", **kw) -> RunIdentity:
@@ -22,6 +24,16 @@ def _id(run: str = "run-1", ep: str = "ep-1", **kw) -> RunIdentity:
 
 
 class TestRunIdentity:
+    def test_provider_identity_uses_stable_provider_keys(self) -> None:
+        class DeepSeekLikeLLM(MockLLM):
+            provider = "deepseek"
+
+        assert llm_provider_identity(MockLLM()) == "mock"
+        assert llm_provider_identity(DeepSeekLikeLLM()) == "deepseek"
+        assert llm_provider_identity(None) == "unavailable"
+        assert normalize_provider_identity("DeepSeekAdapter") == "deepseek"
+        assert normalize_provider_identity("OllamaLocalLLM") == "ollama"
+
     def test_identical_identity_matches(self) -> None:
         assert verify_identity(_id(), _id()) == []
 

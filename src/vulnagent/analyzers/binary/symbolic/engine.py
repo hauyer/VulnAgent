@@ -30,7 +30,7 @@ class ReachabilityResult:
     target_address: int
     path_count: int
     constraint_summary: list[str]
-    minimal_input: bytes | None
+    minimal_input: bytes | None = None
     reason: str | None = None
     engine_details: dict[str, Any] = field(default_factory=dict)
 

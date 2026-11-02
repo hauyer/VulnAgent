@@ -90,6 +90,14 @@ def _base_cfg(tmp_path, **extra):
         "vuln_sources": [str(vuln)], "fixed_sources": [str(fix)],
         "input_path": str(inp), "expected_signature": "heap-buffer-overflow",
         "expected_access": "write", "expected_location": "vuln.c:12",
+        # Stage D: valid sourced harness + declared behavior oracle on fix.
+        "harness_validity": {
+            "build_valid": True, "preconditions_ok": True,
+            "input_reached_entry": True, "smoke": "smoke_ok",
+        },
+        "behavior_oracles": [
+            {"oracle_type": "exit_code", "allowed_codes": [0]},
+        ],
     }
     cfg.update(extra)
     return cfg
@@ -215,26 +223,36 @@ class TestDedup:
         assert not same_root_cause(a, b)
 
     def test_repeated_runs_collapse_in_ledger(self):
+        # 去重测试：同根因的两次运行/两个输入应折叠为 1 个独立案例。
+        # 按阶段 E 新口径，counts_as_independent=True 需真过逐例门槛（fault reproduced、
+        # review confirmed、高危且有依据、可回查 sha256 输入）；此处补齐全门槛证据，
+        # 不削弱 validate()。
         e1 = CaseEntry(case_id="a1", project="p", commit="c",
                        root_cause_key=root_cause_key(
                            project="p", commit="c", location_file="f.c",
                            location_function="fn", access_class="write",
                            cwe_family="CWE-122"),
-                       cwe="CWE-122", severity="informational",
+                       cwe="CWE-122", severity="high",
                        source="agent_autonomous",
                        discovery_run_id="run-d1", verification_run_id="run-v1",
                        counts_as_independent=True, raw_artifacts_verified=True,
-                       input_sha256="abc",
+                       input_sha256="a" * 64,
+                       fault_status="reproduced", review_status="confirmed",
+                       severity_basis="remote input controls heap write under ASan",
+                       harm_statement="heap overflow DoS",
                        course_eligibility="eligible",
                        root_cause_independence="independent")
         # same root cause, second run/log -- must NOT add a second case
         e2 = CaseEntry(case_id="a2", project="p", commit="c",
                        root_cause_key=e1.root_cause_key,
-                       cwe="CWE-122", severity="informational",
+                       cwe="CWE-122", severity="high",
                        source="agent_autonomous",
                        discovery_run_id="run-d2", verification_run_id="run-v2",
                        counts_as_independent=True, raw_artifacts_verified=True,
-                       input_sha256="def",
+                       input_sha256="b" * 64,
+                       fault_status="reproduced", review_status="confirmed",
+                       severity_basis="remote input controls heap write under ASan",
+                       harm_statement="heap overflow DoS",
                        course_eligibility="eligible",
                        root_cause_independence="independent")
         ledger = CaseLedger([e1, e2])

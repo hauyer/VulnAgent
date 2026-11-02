@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from vulnagent.acceptance import AcceptanceBatchStore
 from vulnagent.api.app import create_app
+from vulnagent.contracts import Target, TargetType, TaskStatus
 from vulnagent.settings import Settings
 
 
@@ -35,24 +38,62 @@ def _completed_task(
     return task_id
 
 
+def _completed_scanner_task(
+    app: Any,
+    client: TestClient,
+    *,
+    path: str,
+    metadata: dict[str, object],
+) -> str:
+    """Create a Task with TASK-level scanner metadata and run it to terminal.
+
+    ``POST /api/tasks`` writes request metadata onto the TARGET, while a real
+    archived scanner Task seals ``origin``/``lifecycle`` on the TASK itself; the
+    batch auto-link reads the Task map.
+    """
+
+    task = app.state.task_manager.create_task(
+        Target(
+            target_id=f"target-{uuid4()}",
+            path=path,
+            target_type=TargetType.ARCHIVE,
+            metadata=dict(metadata),
+        ),
+        metadata=dict(metadata),
+    )
+    executed = client.post(f"/api/tasks/{task.task_id}/run")
+    assert executed.status_code == 200, executed.text
+    assert executed.json()["status"] == TaskStatus.COMPLETED.value
+    return task.task_id
+
+
 def test_custom_batch_links_tasks_files_models_and_reports(tmp_path: Path) -> None:
     app = create_app(settings=Settings(_env_file=None, vulnagent_profile="mock"))
     app.state.acceptance_batches = AcceptanceBatchStore(tmp_path / "batches.json")
 
     with TestClient(app) as client:
-        model_task = _completed_task(
+        # A historical pre-AUD-02 (legacy_bypass) scanner Task must never be
+        # auto-linked, even when it carries the same model name.
+        legacy_model_task = _completed_scanner_task(
+            app,
+            client,
+            path="ollama-local/legacy-model",
+            metadata={
+                "model_name": "demo-model",
+                "origin": "llm_vulnerability_scanner",
+                "lifecycle": "legacy_bypass",
+            },
+        )
+        # New formal scanner Task: created through the Orchestrator and sealed
+        # terminal, so batch metadata may be attached without drifting identity.
+        model_task = _completed_scanner_task(
+            app,
             client,
             path="ollama-local/demo-model",
-            target_type="archive",
-            metadata={"model_name": "demo-model"},
-        )
-        # The archive endpoint normally sets task-level source metadata. Mirror
-        # that durable fact without changing the frozen Task schema.
-        app.state.task_manager.update_task(
-            model_task,
             metadata={
-                "source": "llm_vulnerability_scanner",
                 "model_name": "demo-model",
+                "origin": "llm_vulnerability_scanner",
+                "lifecycle": "orchestrator",
             },
         )
         packed = [
@@ -96,6 +137,7 @@ def test_custom_batch_links_tasks_files_models_and_reports(tmp_path: Path) -> No
         assert batch["state"] == "completed"
         assert batch["completed_groups"] == 3
         assert batch["model_task_ids"] == [model_task]
+        assert legacy_model_task not in batch["model_task_ids"]
         assert len(batch["task_links"]) == 5
         assert all(item["report_available"] for item in batch["task_links"])
         assert all(item["report_links"]["html"] for item in batch["task_links"])

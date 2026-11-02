@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from vulnagent.research.experiment_spec import (
     ExperimentObservation,
     build_experiment_spec,
@@ -9,6 +11,7 @@ from vulnagent.research.experiment_spec import (
     run_spec,
 )
 from vulnagent.research.hypothesis import Hypothesis
+from vulnagent.research.call_site import build_call_site_registry
 from vulnagent.research.program_model import (
     ProgramMap,
     RepoSnapshot,
@@ -123,6 +126,26 @@ class TestReadinessGate:
         assert called["n"] == 0
         assert obs.executed is False
 
+    def test_ready_spec_blocked_when_callsite_id_is_missing(self) -> None:
+        # A malformed READY object must not bypass registry enforcement by
+        # omitting the ID that the registry is meant to resolve.
+        spec = replace(
+            build_experiment_spec(
+                _h(), target_callsite_id="cs-1", harness_calls_target=True,
+            ),
+            target_callsite_id="",
+        )
+        called = {"n": 0}
+
+        def runner(s):
+            called["n"] += 1
+            return ExperimentObservation(executed=True)
+
+        for registry in (None, {"cs-1": "resolved"}):
+            obs = run_spec(spec, runner, callsite_registry=registry)
+            assert obs.executed is False
+        assert called["n"] == 0
+
     def test_ready_spec_runs_when_callsite_resolved(self) -> None:
         spec = build_experiment_spec(
             _h(), target_callsite_id="cs-1", harness_calls_target=True,
@@ -184,10 +207,10 @@ class TestEntryWiringEndToEnd:
         )
 
     def test_hypothesis_run_carries_resolved_entry_identity(self) -> None:
-        """locate_target on the real AST fact -> resolved callsite id feeds the
-        spec, which is READY and runs with the callsite registered resolved."""
+        """The task registry resolves the spec against the same source snapshot."""
         pm = self._pm_with_call_fact()
-        loc = locate_target(pm, symbol="strcpy")
+        registry = build_call_site_registry(pm, {"strcpy"})
+        loc = locate_target(pm, symbol="strcpy", registry=registry)
         assert loc["status"] == "resolved"
         assert loc["callsite_id"]
         assert loc["file"] == "a.c" and loc["line"] == 20
@@ -196,6 +219,7 @@ class TestEntryWiringEndToEnd:
             _h(), target_callsite_id=loc["callsite_id"],
             harness_calls_target=True, target_located=True,
             evidence_refs=(loc["callsite_id"],),
+            source_snapshot_id=pm.snapshot.snapshot_id,
         )
         assert spec.status == "ready"
 
@@ -207,10 +231,29 @@ class TestEntryWiringEndToEnd:
 
         obs = run_spec(
             spec, runner,
-            callsite_registry={loc["callsite_id"]: "resolved"},
+            callsite_registry=registry,
         )
         assert obs.hypothesis_tested is True
         assert obs.run_class == "hypothesis_test"
+
+    def test_callsite_registry_rejects_spec_from_another_snapshot(self) -> None:
+        pm = self._pm_with_call_fact()
+        registry = build_call_site_registry(pm, {"strcpy"})
+        loc = locate_target(pm, symbol="strcpy", registry=registry)
+        spec = build_experiment_spec(
+            _h(), target_callsite_id=loc["callsite_id"],
+            harness_calls_target=True, target_located=True,
+            source_snapshot_id="different-source-snapshot",
+        )
+        called = {"n": 0}
+
+        def runner(s):
+            called["n"] += 1
+            return ExperimentObservation(executed=True)
+
+        obs = run_spec(spec, runner, callsite_registry=registry)
+        assert called["n"] == 0
+        assert obs.executed is False
 
     def test_exploratory_run_tagged_and_not_promoted(self) -> None:
         """An entryless exploratory run is tagged run_class='exploratory' and can

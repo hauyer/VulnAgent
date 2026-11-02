@@ -10,6 +10,8 @@ import json
 from datetime import date, datetime, timezone
 from enum import Enum
 
+import pytest
+
 from vulnagent.contracts import (
     Evidence,
     EvidenceType,
@@ -17,6 +19,7 @@ from vulnagent.contracts import (
     Target,
     TargetType,
     Task,
+    TaskStatus,
     VerificationResult,
     VulnerabilityCandidate,
     VulnerabilityStatus,
@@ -27,8 +30,12 @@ from vulnagent.report.remediation import DISCLAIMER, REJECTED_GUIDANCE
 _UTC = timezone.utc
 
 
-def _task(task_id: str = "task-1") -> Task:
-    return Task(task_id=task_id, target=Target(target_id="target-1", path="fixture.py", target_type=TargetType.SOURCE))
+def _task(task_id: str = "task-1", metadata: dict | None = None) -> Task:
+    return Task(
+        task_id=task_id,
+        target=Target(target_id="target-1", path="fixture.py", target_type=TargetType.SOURCE),
+        metadata=dict(metadata or {}),
+    )
 
 
 def _finding(
@@ -42,6 +49,18 @@ def _finding(
     evidence_ids: list[str] | None = None,
     title: str | None = None,
 ) -> VulnerabilityCandidate:
+    # Stage-D: the report's ordering/stats/overview read the authoritative
+    # verification-bound ``severity_assessment`` grade, NOT the discovery-side
+    # ``severity``.  These fixtures seal an assessment matching the intended
+    # grade so the statistics exercise the new authority field.
+    metadata: dict = {}
+    if severity is not None:
+        metadata["severity_assessment"] = {
+            "grade": severity.lower(),
+            "evidence_based": True,
+            "rationale": ["fixture evidence-based assessment"],
+            "facts": {},
+        }
     return VulnerabilityCandidate(
         vulnerability_id=vid,
         task_id="task-1",
@@ -55,6 +74,7 @@ def _finding(
         cwe_id=cwe_id,
         status=status,
         evidence_ids=evidence_ids or [],
+        metadata=metadata,
     )
 
 
@@ -139,8 +159,15 @@ async def test_severity_distribution_ordering_and_input_order_preserved() -> Non
     assert [row["finding"]["vulnerability_id"] for row in report.content["findings"]] == ["fA", "fB", "fC", "fD", "fE"]
 
     rows = {row["finding"]["vulnerability_id"]: row["severity"] for row in report.content["findings"]}
-    assert rows["fA"] == {"raw": "CRITICAL", "label": "CRITICAL", "rank": 5, "cn": "严重"}
-    assert rows["fC"] == {"raw": None, "label": "UNKNOWN", "rank": 0, "cn": "未知"}
+    # Stage-D: the raw discovery-side severity is projected as a suggestion,
+    # explicitly labelled so it is never mistaken for the authoritative grade.
+    # G4: also marked "verified=False" and "label_unverified=未核定".
+    assert rows["fA"] == {"raw": "CRITICAL", "label": "CRITICAL", "rank": 5, "cn": "严重",
+                           "authority": "discovery_suggestion", "verified": False,
+                           "label_unverified": "未核定"}
+    assert rows["fC"] == {"raw": None, "label": "UNKNOWN", "rank": 0, "cn": "未知",
+                          "authority": "discovery_suggestion", "verified": False,
+                          "label_unverified": "未核定"}
 
 
 async def test_evidence_timeline_is_chronological_with_deterministic_tie_break() -> None:
@@ -215,6 +242,151 @@ async def test_per_finding_verification_reasoning_verified_and_unverified() -> N
     assert "尚未经过独立验证" in reasoning["f2"]["note"]
 
 
+async def test_verification_assessment_separates_unavailable_replay_from_no_reproduction() -> None:
+    unavailable = _finding("f-unavailable", status=VulnerabilityStatus.UNCERTAIN)
+    reproduced_unfixed = _finding("f-unfixed", status=VulnerabilityStatus.UNCERTAIN)
+    normal_poc_without_regression = _finding(
+        "f-normal-poc", status=VulnerabilityStatus.UNCERTAIN,
+    )
+    reproduced_unfixed.metadata["novelty_status"] = "novelty_unverified"
+    verifications = [
+        VerificationResult(
+            vulnerability_id="f-unavailable",
+            task_id="task-1",
+            status=VulnerabilityStatus.UNCERTAIN,
+            confidence=0.0,
+            rationale="identity mismatch prevented independent replay",
+            metadata={
+                "failure_classification": "input_identity_mismatch",
+                # Historical records may carry the old conflated label. The
+                # report must trust the tuple and correct the projection.
+                "verification_record": {
+                    "fault_reproduced": None,
+                    "root_cause_supported": None,
+                    "fix_validated": None,
+                    "course_judge_status": "not_judged",
+                    "verdict_label": "not_reproduced",
+                },
+            },
+        ),
+        VerificationResult(
+            vulnerability_id="f-unfixed",
+            task_id="task-1",
+            status=VulnerabilityStatus.UNCERTAIN,
+            confidence=0.5,
+            rationale="fault and root cause independently reproduced; no fixed build supplied",
+            metadata={
+                "verification_record": {
+                    "fault_reproduced": True,
+                    "root_cause_supported": True,
+                    "fix_validated": None,
+                    "course_judge_status": "not_judged",
+                    "verdict_label": "fault_reproduced_fix_unvalidated",
+                },
+            },
+        ),
+        VerificationResult(
+            vulnerability_id="f-normal-poc",
+            task_id="task-1",
+            status=VulnerabilityStatus.UNCERTAIN,
+            confidence=0.5,
+            rationale=(
+                "Independent replay reproduced the fault and corroborated the "
+                "root cause, but the fix was NOT validated (missing fixed_sources / "
+                "fixed build failed / fixed still crashes / abnormal exit)."
+            ),
+            metadata={
+                # Re-project a persisted legacy record with the known stale
+                # generic wrapper label; the four-tuple is authoritative.
+                "failure_classification": "harness_env_fault",
+                "replay_metadata": {
+                    "independent_replay": True,
+                    "replay": {
+                        "fault_reproduced": True,
+                        "root_cause_supported": True,
+                        "fixed_compared": True,
+                        "fixed_terminal_state": "normal_exit",
+                        "fix_validated": None,
+                    },
+                },
+                "verification_record": {
+                    "fault_reproduced": True,
+                    "root_cause_supported": True,
+                    "fix_validated": None,
+                    "course_judge_status": "not_judged",
+                    "verdict_label": "fault_reproduced_fix_unvalidated",
+                },
+            },
+        ),
+    ]
+    report = await MockReportGenerator().generate(ReportRequest(
+        task=_task(),
+        findings=[unavailable, reproduced_unfixed, normal_poc_without_regression],
+        verifications=verifications,
+    ))
+
+    assessments = {
+        row["finding"]["vulnerability_id"]: row["verification_assessment"]
+        for row in report.content["findings"]
+    }
+    assert assessments["f-unavailable"]["fault_reproduced"] is None
+    assert assessments["f-unavailable"]["verdict_label"] == "verification_unavailable"
+    assert "故障复现：未知" in assessments["f-unavailable"]["summary"]
+    assert "input_identity_mismatch" in assessments["f-unavailable"]["summary"]
+
+    assert assessments["f-unfixed"]["fault_reproduced"] is True
+    assert assessments["f-unfixed"]["root_cause_supported"] is True
+    assert assessments["f-unfixed"]["fix_validated"] is None
+    assert assessments["f-unfixed"]["novelty_status"] == "novelty_unverified"
+    assert "故障已复现，修复尚未验证" in assessments["f-unfixed"]["summary"]
+    assert "新颖性：待外部核查" in assessments["f-unfixed"]["summary"]
+
+    normal_poc = assessments["f-normal-poc"]
+    assert normal_poc["fix_validated"] is None
+    assert normal_poc["failure_classification"] == "fix_validation_inconclusive"
+    assert (
+        "修复验证：同一故障输入下修复版正常退出；合法功能回归未验证"
+        in normal_poc["summary"]
+    )
+    assert "修复版对同一故障输入正常退出" in normal_poc["display_rationale"]
+    assert "fixed build failed" not in normal_poc["display_rationale"]
+    assert (
+        "fixed build failed" in report.content["findings"][2]["verification"]["rationale"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_verification_assessment_does_not_infer_unknown_root_cause_from_fixed_build() -> None:
+    finding = _finding("f-root-unknown", status=VulnerabilityStatus.UNCERTAIN)
+    verification = VerificationResult(
+        vulnerability_id="f-root-unknown",
+        task_id="task-1",
+        status=VulnerabilityStatus.UNCERTAIN,
+        confidence=0.5,
+        rationale="fault and fixed build observations exist, but root cause is not bound",
+        metadata={
+            "verification_record": {
+                "fault_reproduced": True,
+                "root_cause_supported": None,
+                "fix_validated": True,
+                "course_judge_status": "not_judged",
+                "verdict_label": "reproduced_and_fixed",
+            },
+        },
+    )
+    report = await MockReportGenerator().generate(ReportRequest(
+        task=_task(), findings=[finding], verifications=[verification],
+    ))
+
+    assessment = report.content["findings"][0]["verification_assessment"]
+    assert assessment["fault_reproduced"] is True
+    assert assessment["root_cause_supported"] is None
+    assert assessment["fix_validated"] is True
+    assert assessment["verdict_label"] == "root_cause_unavailable"
+    assert "根因支持：未知" in assessment["summary"]
+    assert "候选根因尚无法判定" in assessment["summary"]
+
+
 async def test_risk_summary_excludes_rejected_findings() -> None:
     findings = [
         _finding("r1", severity="CRITICAL", status=VulnerabilityStatus.REJECTED),
@@ -267,6 +439,105 @@ async def test_risk_summary_is_none_when_all_findings_rejected() -> None:
     # conclusion must distinguish this from a zero-candidate / blocked run.
     assert "均经独立复核排除（rejected）" in risk["headline"]
     assert risk["conclusion"] == "all_rejected"
+
+
+async def test_failed_task_preserves_confirmed_risk_projection() -> None:
+    task = _task().model_copy(update={
+        "status": TaskStatus.FAILED,
+        "error": "post-verification report export failed",
+    })
+    report = await MockReportGenerator().generate(ReportRequest(
+        task=task,
+        findings=[_finding(
+            "confirmed-high", severity="HIGH",
+            status=VulnerabilityStatus.CONFIRMED,
+        )],
+    ))
+
+    risk = report.content["risk_summary"]
+    assert risk["conclusion"] == "task_failed"
+    assert risk["overall_level"] == "HIGH"
+    assert risk["counts"]["confirmed"] == 1
+    assert risk["top_risks"][0]["vulnerability_id"] == "confirmed-high"
+    assert risk["top_risks"][0]["status"] == "confirmed"
+    assert "失败状态终止" in risk["headline"]
+    assert "已确认 1 项" in risk["headline"]
+    assert "不能据此判定目标安全" in risk["headline"]
+
+
+async def test_execution_limit_evidence_controls_budget_termination_projection() -> None:
+    limit = Evidence(
+        evidence_id="ev-run-execution_limit",
+        task_id="task-1",
+        evidence_type=EvidenceType.TOOL_RESULT,
+        source="research.discovery",
+        description="Dynamic execution stopped at the shared Task budget.",
+        data={
+            "status": "deferred_by_budget",
+            "verdict": "budget_exhausted",
+            "reason": "remaining budget reserved for evidence readback",
+        },
+        reliability=1.0,
+        created_by="research.discovery",
+    )
+    report = await MockReportGenerator().generate(ReportRequest(
+        task=_task(), evidence=[limit],
+    ))
+
+    risk = report.content["risk_summary"]
+    assert risk["termination_reason"] == "deferred_by_budget"
+    assert "remaining budget reserved" in risk["termination_reasons"][0]
+    assert "预算耗尽" in risk["headline"]
+
+
+async def test_task_budget_exhaustion_before_fuzz_is_not_reported_as_generic_failure() -> None:
+    task = Task(
+        task_id="budget-expired-task",
+        target=Target(
+            target_id="target-1", path="fixture.py", target_type=TargetType.SOURCE,
+        ),
+        status=TaskStatus.FAILED,
+        error="Task ended after budget exhaustion",
+        metadata={
+            "termination": {
+                "termination_code": "budget_exhausted",
+                "termination_detail": "task_budget_exhausted_before_fuzz",
+            },
+        },
+    )
+    report = await MockReportGenerator().generate(ReportRequest(task=task))
+
+    risk = report.content["risk_summary"]
+    assert risk["termination_reason"] == "deferred_by_budget"
+    assert risk["termination_reasons"] == ["task_budget_exhausted_before_fuzz"]
+    assert "预算耗尽" in risk["headline"]
+
+
+async def test_verification_budget_deferral_is_visible_on_a_completed_task() -> None:
+    evidence = Evidence(
+        evidence_id="verification-budget-evidence",
+        task_id="task-1",
+        evidence_type=EvidenceType.VERIFICATION_RESULT,
+        source="verification",
+        description="Independent verification was deferred.",
+        data={
+            "verification_deferred": True,
+            "verification_deferred_reason": "task_budget_exhausted",
+        },
+        reliability=0.5,
+        created_by="verification",
+    )
+    task = _task()
+    task.status = TaskStatus.COMPLETED
+
+    report = await MockReportGenerator().generate(ReportRequest(
+        task=task, evidence=[evidence],
+    ))
+
+    risk = report.content["risk_summary"]
+    assert risk["termination_reason"] == "deferred_by_budget"
+    assert risk["termination_reasons"] == ["task_budget_exhausted"]
+    assert "预算耗尽" in risk["headline"]
 
 
 async def test_remediation_priority_sources_and_disclaimer() -> None:
@@ -323,6 +594,11 @@ async def test_content_is_json_serialisable_and_backward_compatible() -> None:
     assert report.content["summary"]["finding_count"] == 1
     assert report.content["findings"][0]["verification"]["status"] == "confirmed"
     assert report.content["limitations"]["missing_evidence_ids"] == ["missing"]
+    # AUD-07: the evidence chain is NOT complete when referenced ids are missing,
+    # even though the list renders; unknown profile stays "" (no mock claim).
+    assert report.content["limitations"]["evidence_complete"] is False
+    assert report.content["limitations"]["execution_profile"] == ""
+    assert report.content["mock"] is False
     assert report.content["evidence_graph"]["edges"]
     for key in ("task", "findings", "evidence", "verifications", "evidence_graph", "limitations", "mock", "cwe_classification", "evidence_timeline", "risk_summary"):
         assert key in report.content
@@ -343,3 +619,24 @@ async def test_content_is_json_serialisable_and_backward_compatible() -> None:
             assert not isinstance(value, (datetime, date, Enum, set)), type(value)
 
     _walk(report.content)
+
+
+async def test_mock_projection_reads_source_run_profile_not_findings() -> None:
+    """AUD-10: mock 判定只看案例来源运行 profile，空 findings 也能判定。"""
+    mock_report = await MockReportGenerator().generate(ReportRequest(
+        task=_task(metadata={"execution_profile": "mock"}),
+        findings=[],
+        evidence=[],
+        verifications=[],
+    ))
+    assert mock_report.content["mock"] is True
+    assert mock_report.content["limitations"]["execution_profile"] == "mock"
+
+    real_report = await MockReportGenerator().generate(ReportRequest(
+        task=_task(metadata={"execution_profile": "v03-source"}),
+        findings=[],
+        evidence=[],
+        verifications=[],
+    ))
+    assert real_report.content["mock"] is False
+    assert real_report.content["limitations"]["execution_profile"] == "v03-source"

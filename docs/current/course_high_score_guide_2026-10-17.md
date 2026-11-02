@@ -1,5 +1,7 @@
 # VulnAgent 当前进度复审与课程高分开发指南
 
+> 历史快照：此审查以 2026-10-17 的代码和证据为基线。当前进度和后续开发顺序见[2026-10-19 复审](course_progress_review_2026-10-19.md)；本页仅保留历史判断与当时方案。
+
 审查日期：**2026-10-17（Asia/Shanghai）**。代码基线：`feature/0day-harness`，HEAD `a53fa14065eea3a45442e5bde5ed3c1349235c7c`，**包含昨晚继续修改的大量未提交、未跟踪文件**。本次审查源码、消费者、现有运行/评估产物及官方 Benchmark 说明，只修改文档；未启动工程测试、课程测试、目标、模型、Docker 或 Fuzz。
 
 课程依据：[用户指定 PPT 的要求摘录](requirements.md)。开发约束：[AGENTS.md](../../AGENTS.md)。结构化证据与关键文件指纹见[审查快照](../07_review/course_readiness_audit_2026-10-17.json)。[10 月 16 日方案](course_readiness_and_top_score_plan_2026-10-16.md)保留为整改起点，本指南更新其完成情况与剩余工作。

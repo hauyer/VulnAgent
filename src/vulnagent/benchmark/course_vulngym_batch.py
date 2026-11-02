@@ -1,0 +1,2705 @@
+"""Batch autonomous VulnGym static-localization runner.
+
+This is the course batch localizer: it localizes real advisories from the
+official VulnGym dataset, then scores predictions with the official
+``examples/evaluate.py``. Public-only deterministic sampling is the default;
+answer-assisted subset selection is available only as an explicitly named
+diagnostic mode and is recorded as non-blind.
+
+Red-line (academic integrity)
+-----------------------------
+``vendor/VulnGym/data/entries.jsonl`` is read at startup to build a **redacted**
+public spec per entry. In the default ``blind_public`` mode, selection uses
+only public fields and a stable seeded hash sample; reference labels are not
+consulted until the evaluator scores saved predictions. The explicitly named
+``reference_assisted`` mode uses ``verify`` and ``critical_operation.file``
+and can never claim a strict blind evaluation. All endpoint/trace labels are
+stripped before model input, and a hard assertion re-checks every spec.
+
+Pipeline per advisory
+---------------------
+1. Resolve the source snapshot at the exact vulnerable commit:
+   ``https://github.com/<owner>/<repo>/archive/<commit>.tar.gz`` (no .git
+   needed; valid for any commit), with a shallow ``git fetch`` fallback.
+   Tarball sha256 and (repo, commit) are recorded; snapshots are cached.
+2. Deterministic sink/source scan of the snapshot (reuses the task-01
+   localization engine, no per-advisory answers).
+3. The injected BaseLLM provider (DeepSeek by default) pinpoints the entry
+   point and critical operation on a tight, file-bounded prompt.
+4. ``synthesize_findings`` emits candidate (entry, critical-op) pairs from
+   model picks + deterministic function clusters + bounded cross-file pairs.
+5. All findings are aggregated into one VulnGym-schema ``findings.jsonl``;
+   the official evaluator is then invoked and its JSON report parsed.
+
+Usage::
+
+    python -m vulnagent.benchmark.course_vulngym_batch \
+        --out artifacts/course_exam/vulngym_batch \
+        --vendor D:/.../vendor/VulnGym \
+        --provider deepseek --reasoning-effort high \
+        --max-output-tokens 16384 --max-entries 14
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import uuid
+from collections import Counter, OrderedDict
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from vulnagent.benchmark.course_vulngym import (
+    normalize_course_path,
+    normalize_commit,
+)
+from vulnagent.benchmark.course_vulngym_localize import (
+    FileHit,
+    build_localization_prompt_with_manifest,
+    classify_category,
+    find_source_root,
+    model_location_range_diagnostics,
+    parse_model_locations_with_status,
+    scan_tree,
+    synthesize_findings,
+    title_file_hints,
+    validate_localization_manifest_sources,
+)
+from vulnagent.benchmark.endpoint_relations import (
+    link_findings_to_route_callgraph,
+)
+from vulnagent.benchmark.leak_guard import AnswersDenylist, WorkspaceLeakError
+from vulnagent.llm.base import BaseLLM, LLMUsage
+from vulnagent.llm.observability import (
+    ModelCallRecorder,
+    new_model_call_id,
+    sha256_text,
+    utc_now_iso,
+)
+from vulnagent.research.program_model import ProgramMap, ProgramModelProvider
+
+LOGGER = logging.getLogger(__name__)
+
+# Fresh-case checks scan public run ledgers, never dataset contents. Bound the
+# walk and bytes read so a malformed workspace cannot make selection hang or
+# consume unbounded memory. Exceeding a bound fails closed.
+MAX_CASE_HISTORY_DIRECTORIES = 20_000
+MAX_CASE_HISTORY_RECORDS = 10_000
+MAX_CASE_HISTORY_RECORD_BYTES = 8 * 1024 * 1024
+MAX_CASE_HISTORY_TOTAL_BYTES = 128 * 1024 * 1024
+MAX_CASE_HISTORY_DATABASE_ROWS = 250_000
+
+# ---------------------------------------------------------------------------
+# Redaction: the ONLY fields that may reach the model / scanner.
+# ---------------------------------------------------------------------------
+
+PUBLIC_KEYS: frozenset[str] = frozenset({
+    "entry_id", "report_id", "source_link", "vuln_ids", "origin",
+    "project", "repo_url", "commit", "vuln_title",
+    "vuln_category_l1", "vuln_category_l2",
+})
+
+# Top-level label channels that must never appear in a redacted spec.
+TOP_LABEL_KEYS: frozenset[str] = frozenset({
+    "entry_point", "critical_operation", "trace", "verify",
+})
+
+# Nested label keys inside any endpoint/trace object.
+NESTED_LABEL_KEYS: frozenset[str] = frozenset({"code", "desc"})
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumedCaseHistory:
+    """Public case IDs already selected by prior VulnGym runs."""
+
+    report_ids: frozenset[str]
+    entry_ids: frozenset[str]
+    manifest_count: int
+    sha256: str
+
+
+@contextmanager
+def _case_history_reservation(history_root: Path) -> Iterator[sqlite3.Connection]:
+    """Serialize case selection and reserve IDs in a small local SQLite file."""
+    root_path = Path(history_root).expanduser()
+    if root_path.is_symlink():
+        raise ValueError("case history root must not be a symlink")
+    root = root_path.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    database_path = root / ".vulngym-case-history.sqlite3"
+    if database_path.is_symlink():
+        raise ValueError("VulnGym case history database must not be a symlink")
+    connection = sqlite3.connect(database_path, timeout=30.0)
+    try:
+        connection.execute("PRAGMA busy_timeout = 30000")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS consumed_reports ("
+            "report_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, "
+            "selected_at TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS consumed_entries ("
+            "entry_id TEXT PRIMARY KEY, report_id TEXT NOT NULL, "
+            "run_id TEXT NOT NULL, selected_at TEXT NOT NULL)"
+        )
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield connection
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+    finally:
+        connection.close()
+
+
+def load_consumed_case_history(
+    history_root: Path,
+    *,
+    connection: sqlite3.Connection | None = None,
+) -> ConsumedCaseHistory:
+    """Read prior run manifests without opening dataset reference answers.
+
+    Only public case identifiers are extracted. ``source_cache`` trees and
+    paths containing an ``answers`` component are excluded before any file is
+    opened. Incomplete selection records count as consumed so an interrupted
+    model or source run cannot silently select the same case again. A corrupt
+    selection ledger fails closed because its IDs cannot be trusted.
+    """
+    root = Path(history_root).expanduser().resolve()
+    root_parts = {part.casefold() for part in root.parts}
+    if "answers" in root_parts or "source_cache" in root_parts:
+        raise ValueError(
+            "case history root must not be inside answers or source_cache")
+    if not root.exists():
+        return ConsumedCaseHistory(frozenset(), frozenset(), 0,
+                                   hashlib.sha256(b"").hexdigest())
+    if not root.is_dir():
+        raise ValueError("case history root must be a directory")
+
+    report_ids: set[str] = set()
+    entry_ids: set[str] = set()
+    history_records: list[tuple[str, str]] = []
+    candidates: set[Path] = set()
+    # Prune excluded trees during traversal, rather than finding every file
+    # first and filtering afterward. Course source caches can be large, and
+    # answer directories should not even be enumerated as history sources.
+    def fail_on_unreadable_history(error: OSError) -> None:
+        raise error
+
+    visited_directories = 0
+    for directory, directory_names, file_names in os.walk(
+        root, followlinks=False, onerror=fail_on_unreadable_history,
+    ):
+        visited_directories += 1
+        if visited_directories > MAX_CASE_HISTORY_DIRECTORIES:
+            raise ValueError("VulnGym case history exceeds directory scan limit")
+        current = Path(directory)
+        directory_names[:] = sorted(
+            name for name in directory_names
+            if name.casefold() not in {"answers", "source_cache"}
+            and not (current / name).is_symlink()
+        )
+        candidates.update(
+            current / name for name in file_names
+            if name in {"manifest.json", "case_selection.json"}
+        )
+        if len(candidates) > MAX_CASE_HISTORY_RECORDS:
+            raise ValueError("VulnGym case history exceeds record scan limit")
+    total_record_bytes = 0
+    for path in sorted(set(candidates)):
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            continue
+        parts = {part.casefold() for part in relative.parts}
+        if "answers" in parts or "source_cache" in parts:
+            continue
+        if path.is_symlink():
+            if path.name == "case_selection.json":
+                raise ValueError(
+                    f"symlinked VulnGym case selection record: {relative.as_posix()}"
+                )
+            continue
+        if not path.is_file():
+            continue
+        try:
+            path.resolve(strict=True).relative_to(root)
+            size = path.stat(follow_symlinks=False).st_size
+            if size > MAX_CASE_HISTORY_RECORD_BYTES:
+                raise ValueError("history record exceeds size limit")
+            total_record_bytes += size
+            if total_record_bytes > MAX_CASE_HISTORY_TOTAL_BYTES:
+                raise ValueError("history records exceed total size limit")
+            raw = path.read_bytes()
+        except (OSError, RuntimeError, ValueError) as error:
+            if isinstance(error, ValueError) and "size limit" in str(error):
+                raise ValueError(
+                    f"VulnGym case history exceeds byte limit: {path.name}"
+                ) from None
+            if path.name == "case_selection.json":
+                raise ValueError(
+                    f"unreadable VulnGym case selection record: {relative.as_posix()}"
+                ) from None
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            if path.name == "case_selection.json":
+                raise ValueError(
+                    f"corrupt VulnGym case selection record: {relative.as_posix()}"
+                ) from None
+            # Older non-benchmark experiment folders also use manifest.json.
+            # They carry no parseable selection record and cannot contribute
+            # IDs; current VGM runs additionally write case_selection.json
+            # before invoking a model or source adapter.
+            continue
+        if not isinstance(data, dict):
+            if path.name == "case_selection.json":
+                raise ValueError(
+                    f"invalid VulnGym case selection record: {relative.as_posix()}"
+                )
+            continue
+
+        is_case_selection = path.name == "case_selection.json"
+        if is_case_selection:
+            schema = data.get("schema")
+            if not isinstance(schema, str) or not schema.startswith(
+                "vulngym-case-selection/"
+            ):
+                raise ValueError(
+                    f"unknown VulnGym case selection schema: {relative.as_posix()}"
+                )
+
+        found_selection_record = False
+
+        def add_strings(
+            target: set[str], value: object, *, uppercase: bool,
+            strict: bool = False,
+        ) -> None:
+            nonlocal found_selection_record
+            if value is None and not strict:
+                return
+            if not isinstance(value, list):
+                if strict:
+                    raise ValueError(
+                        f"invalid VulnGym case selection field: {relative.as_posix()}"
+                    )
+                return
+            values: list[str] = []
+            for item in value:
+                if not isinstance(item, str) or not item.strip() or len(item) > 512:
+                    if strict:
+                        raise ValueError(
+                            f"invalid VulnGym case selection ID: {relative.as_posix()}"
+                        )
+                    continue
+                values.append(item.strip())
+            if values:
+                found_selection_record = True
+                if uppercase:
+                    target.update(item.upper() for item in values)
+                else:
+                    target.update(values)
+
+        add_strings(
+            report_ids, data.get("manual_report_filter"), uppercase=True,
+            strict=is_case_selection and "manual_report_filter" in data,
+        )
+        add_strings(
+            report_ids, data.get("covered_report_ids"), uppercase=True,
+            strict=is_case_selection and "covered_report_ids" in data,
+        )
+        add_strings(
+            report_ids, data.get("selected_report_ids"), uppercase=True,
+            strict=is_case_selection and "selected_report_ids" in data,
+        )
+        add_strings(
+            report_ids, data.get("prior_used_report_ids"), uppercase=True,
+            strict=is_case_selection and "prior_used_report_ids" in data,
+        )
+        add_strings(
+            report_ids, data.get("excluded_repeated_report_ids"), uppercase=True,
+            strict=is_case_selection and "excluded_repeated_report_ids" in data,
+        )
+        add_strings(
+            entry_ids, data.get("selected_entry_ids"), uppercase=False,
+            strict=is_case_selection and "selected_entry_ids" in data,
+        )
+        add_strings(
+            entry_ids, data.get("prior_used_entry_ids"), uppercase=False,
+            strict=is_case_selection and "prior_used_entry_ids" in data,
+        )
+        add_strings(
+            entry_ids, data.get("excluded_repeated_entry_ids"), uppercase=False,
+            strict=is_case_selection and "excluded_repeated_entry_ids" in data,
+        )
+
+        per_report = data.get("per_report")
+        if is_case_selection and "per_report" in data and not isinstance(
+            per_report, dict,
+        ):
+            raise ValueError(
+                f"invalid VulnGym per_report record: {relative.as_posix()}"
+            )
+        if isinstance(per_report, dict):
+            found_selection_record = found_selection_record or bool(per_report)
+            for key in per_report:
+                if not isinstance(key, str) or not key.strip() or len(key) > 512:
+                    if is_case_selection:
+                        raise ValueError(
+                            f"invalid VulnGym per_report ID: {relative.as_posix()}"
+                        )
+                    continue
+                report_ids.add(key.strip().upper())
+            for item in per_report.values():
+                if not isinstance(item, dict):
+                    if is_case_selection:
+                        raise ValueError(
+                            f"invalid VulnGym per_report record: {relative.as_posix()}"
+                        )
+                    continue
+                add_strings(
+                    entry_ids, item.get("entry_ids"), uppercase=False,
+                    strict=is_case_selection and "entry_ids" in item,
+                )
+                entry_id = item.get("entry_id")
+                if entry_id is not None:
+                    if (not isinstance(entry_id, str) or not entry_id.strip()
+                            or len(entry_id) > 512):
+                        if is_case_selection:
+                            raise ValueError(
+                                f"invalid VulnGym per_report entry ID: {relative.as_posix()}"
+                            )
+                    else:
+                        entry_ids.add(entry_id.strip())
+                        found_selection_record = True
+
+        if found_selection_record:
+            history_records.append((
+                relative.as_posix(), hashlib.sha256(raw).hexdigest(),
+            ))
+
+    reservation_digest: str | None = None
+    database_path = root / ".vulngym-case-history.sqlite3"
+    if database_path.is_symlink():
+        raise ValueError("VulnGym case history database must not be a symlink")
+    owned_connection = None
+    try:
+        if connection is None and database_path.is_file():
+            owned_connection = sqlite3.connect(
+                database_path, timeout=30.0,
+            )
+            connection = owned_connection
+        if connection is not None:
+            report_cursor = connection.execute(
+                "SELECT report_id, run_id, selected_at FROM consumed_reports "
+                "ORDER BY report_id LIMIT ?", (MAX_CASE_HISTORY_DATABASE_ROWS + 1,)
+            )
+            entry_cursor = connection.execute(
+                "SELECT entry_id, report_id, run_id, selected_at "
+                "FROM consumed_entries ORDER BY entry_id LIMIT ?",
+                (MAX_CASE_HISTORY_DATABASE_ROWS + 1,),
+            )
+            report_rows = report_cursor.fetchall()
+            entry_rows = entry_cursor.fetchall()
+            if (len(report_rows) > MAX_CASE_HISTORY_DATABASE_ROWS
+                    or len(entry_rows) > MAX_CASE_HISTORY_DATABASE_ROWS):
+                raise ValueError("VulnGym case reservation database exceeds row limit")
+            report_ids.update(str(row[0]).upper() for row in report_rows)
+            entry_ids.update(str(row[0]) for row in entry_rows)
+            if report_rows or entry_rows:
+                reservation_digest = hashlib.sha256(json.dumps(
+                    {"reports": report_rows, "entries": entry_rows},
+                    separators=(",", ":"), ensure_ascii=True,
+                ).encode("ascii")).hexdigest()
+    except sqlite3.Error:
+        raise ValueError(
+            "VulnGym case reservation database is unreadable"
+        ) from None
+    finally:
+        if owned_connection is not None:
+            owned_connection.close()
+
+    manifest_count = len(history_records)
+    if reservation_digest is not None:
+        history_records.append((".vulngym-case-history.sqlite3",
+                                reservation_digest))
+    canonical = json.dumps(history_records, separators=(",", ":"),
+                           ensure_ascii=True).encode("ascii")
+    return ConsumedCaseHistory(
+        report_ids=frozenset(report_ids),
+        entry_ids=frozenset(entry_ids),
+        manifest_count=manifest_count,
+        sha256=hashlib.sha256(canonical).hexdigest(),
+    )
+
+
+class RedactionLeakError(RuntimeError):
+    """Raised when a label channel is about to reach the model prompt."""
+
+
+def redact_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    """Project a raw VulnGym entry onto the public metadata contract.
+
+    Raises :class:`RedactionLeakError` when the projected dict still carries
+    any label key (defensive; the projection itself only keeps PUBLIC_KEYS).
+    """
+    public = {k: raw[k] for k in sorted(PUBLIC_KEYS) if k in raw}
+    assert_public_clean(public, where="redact_entry")
+    return public
+
+
+def assert_public_clean(public: dict[str, Any], where: str = "") -> None:
+    """Hard-fail if any label channel leaked into the public spec."""
+    for key in TOP_LABEL_KEYS:
+        if key in public:
+            raise RedactionLeakError(
+                f"[{where}] label key {key!r} leaked into the model-visible "
+                f"public spec; redaction is broken")
+    # Nested dicts (if ever someone forwards entry_point objects) must not
+    # carry code/desc either.
+    for value in public.values():
+        if isinstance(value, dict):
+            for nk in NESTED_LABEL_KEYS:
+                if nk in value:
+                    raise RedactionLeakError(
+                        f"[{where}] nested label key {nk!r} leaked into a "
+                        f"public spec object")
+
+
+# Generic advisory words that are NOT subsystem names; filtering them keeps
+# the partial-filename hints targeted at the vulnerable module.
+_STOP_TOKENS: frozenset[str] = frozenset({
+    "the", "and", "for", "via", "with", "from", "into", "using", "use",
+    "unauthorized", "unauthenticated", "missing", "authz", "bypass",
+    "vulnerability", "vulnerable", "remotely", "remote", "local", "code",
+    "execution", "inject", "injection", "rce", "ssrf", "xss", "dos",
+    "server", "service", "endpoint", "api", "web", "http", "https",
+    "文件", "路径", "命令", "注入", "授权", "未授权", "绕过", "导致",
+    "漏洞", "远程", "任意", "端点", "服务", "业务", "逻辑", "缺失",
+    "错误", "保护", "校验", "安全", "默认", "配置", "临时代码",
+})
+
+
+def _title_token_hints(title: str) -> list[str]:
+    """Extract subsystem-name tokens from the public advisory title.
+
+    "FastMCP OAuthProxy Incorrect Authorization ..." -> ["fastmcp",
+    "oauthproxy", ...]. These are used as partial filename hints; they come
+    purely from the public advisory text.
+    """
+    import re
+    tokens = re.findall(r"[A-Za-z][A-Za-z0-9_]{3,}", title or "")
+    out: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        low = tok.lower()
+        if low in _STOP_TOKENS or len(low) < 4:
+            continue
+        if low not in seen:
+            seen.add(low)
+            out.append(tok)
+    return out[:12]
+
+
+_ENTRY_SURFACE_RE = __import__("re").compile(
+    r"BaseHTTPRequestHandler|HTTPServer|serve_forever|"
+    r"@app\.(route|get|post|put|delete)|@router\.(get|post|put|delete)|"
+    r"FastAPI\(|Flask\(|add_api_route|\.add_url_rule|APIRouter\("
+)
+
+
+def _prioritize_entry_surface(root: Path,
+                              ranked: list[FileHit]) -> list[FileHit]:
+    """Move files that expose a network entry surface ahead in the ranking.
+
+    For remotely-triggered defects the vulnerable sink lives in (or is
+    reachable from) an HTTP handler / route file; a library file that merely
+    matches generic sink regexes is a poorer locus. We add a score bonus so
+    these files are shown to the model and dense-scanned first.
+    """
+    boosted: list[FileHit] = []
+    for h in ranked:
+        try:
+            text = (root / h.relpath).read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            boosted.append(h)
+            continue
+        if _ENTRY_SURFACE_RE.search(text):
+            h.score = h.score + 80
+        boosted.append(h)
+    boosted.sort(key=lambda h: h.score, reverse=True)
+    return boosted
+
+
+# ---------------------------------------------------------------------------
+# Data loading (entries.jsonl read ONCE; labels never leave this function)
+# ---------------------------------------------------------------------------
+
+def load_redacted_candidates(
+    entries_path: Path,
+    *,
+    selection_mode: str = "blind_public",
+    selection_seed: str = "vulnagent-public-v1",
+    report_ids: set[str] | None = None,
+    exclude_report_ids: set[str] | None = None,
+    exclude_entry_ids: set[str] | None = None,
+    max_entries: int | None = None,
+) -> list[dict[str, Any]]:
+    """Read entries.jsonl and return public specs for selected candidates.
+
+    ``blind_public`` selects from redacted public metadata only. If capped, it
+    uses a stable SHA-256 ordering so selection is reproducible and independent
+    of file order or reference labels. ``reference_assisted`` preserves the
+    earlier human-verified Python subset, but callers must record that the run
+    is not blind.
+    """
+    if selection_mode not in {"blind_public", "reference_assisted"}:
+        raise ValueError(f"unsupported selection_mode: {selection_mode}")
+    if max_entries is not None and max_entries < 1:
+        raise ValueError("max_entries must be positive when provided")
+    normalized_report_ids = (
+        {str(report_id).upper() for report_id in report_ids}
+        if report_ids is not None else None
+    )
+    normalized_excluded_reports = {
+        str(report_id).strip().upper() for report_id in (exclude_report_ids or set())
+        if str(report_id).strip()
+    }
+    normalized_excluded_entries = {
+        str(entry_id).strip() for entry_id in (exclude_entry_ids or set())
+        if str(entry_id).strip()
+    }
+
+    selected: list[dict[str, Any]] = []
+    with entries_path.open(encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            raw = json.loads(line)
+            public = redact_entry(raw)
+            if str(public.get("report_id", "")).strip().upper() in normalized_excluded_reports:
+                continue
+            if str(public.get("entry_id", "")).strip() in normalized_excluded_entries:
+                continue
+            if (normalized_report_ids is not None and str(
+                    public.get("report_id", "")).upper()
+                    not in normalized_report_ids):
+                continue
+            if selection_mode == "reference_assisted":
+                if raw.get("verify") != 1:
+                    continue
+                co_file = str(raw.get("critical_operation", {}).get("file", ""))
+                if not co_file.endswith(".py"):
+                    continue
+                selected.append(public)
+                if max_entries is not None and len(selected) >= max_entries:
+                    break
+            else:
+                selected.append(public)
+
+    if selection_mode == "blind_public":
+        selected.sort(key=lambda item: (
+            hashlib.sha256(
+                f"{selection_seed}:{item.get('entry_id', '')}".encode("utf-8")
+            ).hexdigest(),
+            str(item.get("entry_id", "")),
+        ))
+        if max_entries is not None:
+            selected = selected[:max_entries]
+    return selected
+
+
+# ---------------------------------------------------------------------------
+# Source snapshot cache
+# ---------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class SnapshotRecord:
+    repo_url: str
+    commit: str
+    cache_dir: Path
+    source_root: Path
+    tarball_sha256: str
+    fetch_method: str
+    bytes_downloaded: int
+
+
+class SourceCache:
+    """Read cached GitHub snapshots; network fetching must be explicitly enabled."""
+
+    def __init__(self, root: Path, *, timeout: float = 120.0,
+                 allow_download: bool = False) -> None:
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.timeout = timeout
+        self.allow_download = allow_download
+        self._manifest_path = self.root / "source_manifest.jsonl"
+
+    @staticmethod
+    def _split_repo(repo_url: str) -> tuple[str, str]:
+        if not isinstance(repo_url, str):
+            raise ValueError("repo_url must be a GitHub HTTPS URL")
+        parsed = urlparse(repo_url.strip())
+        if (parsed.scheme.lower() != "https"
+                or parsed.netloc.lower() not in {"github.com", "www.github.com"}
+                or parsed.query or parsed.fragment):
+            raise ValueError("repo_url must be a plain GitHub HTTPS repository URL")
+        path = unquote(parsed.path).strip("/")
+        parts = path.split("/")
+        if len(parts) != 2:
+            raise ValueError("repo_url must identify exactly one owner/repository")
+        owner, repo = parts
+        if repo.lower().endswith(".git"):
+            repo = repo[:-4]
+        safe_component = re.compile(r"[A-Za-z0-9._-]{1,100}\Z")
+        if (not safe_component.fullmatch(owner)
+                or not safe_component.fullmatch(repo)
+                or owner in {".", ".."} or repo in {".", ".."}):
+            raise ValueError("repo_url contains an unsafe owner or repository name")
+        return owner, repo
+
+    def _cache_dir(self, owner: str, repo: str, commit: str) -> Path:
+        safe_component = re.compile(r"[A-Za-z0-9._-]{1,100}\Z")
+        if (not safe_component.fullmatch(owner)
+                or not safe_component.fullmatch(repo)
+                or owner in {".", ".."} or repo in {".", ".."}
+                or not re.fullmatch(r"[a-fA-F0-9]{7,64}", commit)):
+            raise ValueError("unsafe repository or commit cache identity")
+        name = f"{owner}__{repo}__{commit[:12]}"
+        return self.root / name
+
+    async def get(self, repo_url: str, commit: str) -> SnapshotRecord:
+        owner, repo = self._split_repo(repo_url)
+        if not isinstance(commit, str) or not re.fullmatch(
+                r"[a-fA-F0-9]{7,64}", commit.strip()):
+            raise ValueError("commit must be a 7-64 character hexadecimal ID")
+        commit = commit.strip().lower()
+        cdir = self._cache_dir(owner, repo, commit)
+        marker = cdir / ".extracted.json"
+        try:
+            resolved_root = self.root.resolve(strict=True)
+            resolved_cache = cdir.resolve(strict=False)
+            resolved_cache.relative_to(resolved_root)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValueError(
+                "source cache entry resolves outside the cache root") from exc
+        if cdir.is_symlink():
+            raise ValueError("source cache entry directory must not be a symlink")
+        if marker.exists():
+            if marker.is_symlink():
+                raise ValueError("source cache marker must not be a symlink")
+            meta = json.loads(marker.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                raise ValueError(f"invalid source cache marker: {marker}")
+            source_root_value = meta.get("source_root")
+            if not isinstance(source_root_value, str) or not source_root_value:
+                raise FileNotFoundError(
+                    f"offline source cache entry is incomplete: {cdir}")
+            cached_root = Path(source_root_value)
+            if cached_root.is_dir() and any(cached_root.iterdir()):
+                try:
+                    resolved_cache = cdir.resolve(strict=True)
+                    resolved_source = cached_root.resolve(strict=True)
+                    resolved_source.relative_to(resolved_cache)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise ValueError(
+                        "source cache marker points outside its cache directory"
+                    ) from exc
+                try:
+                    cached_owner, cached_repo = self._split_repo(
+                        str(meta.get("repo_url", "")))
+                except ValueError as exc:
+                    raise ValueError(
+                        "source cache marker identity does not match the request"
+                    ) from exc
+                if ((cached_owner.lower(), cached_repo.lower())
+                        != (owner.lower(), repo.lower())
+                        or normalize_commit(str(meta.get("commit", "")))
+                        != commit):
+                    raise ValueError(
+                        "source cache marker identity does not match the request")
+                return SnapshotRecord(
+                    repo_url=repo_url, commit=commit, cache_dir=cdir,
+                    source_root=cached_root,
+                    tarball_sha256=meta["tarball_sha256"],
+                    fetch_method=meta["fetch_method"],
+                    bytes_downloaded=meta.get("bytes_downloaded", 0),
+                )
+            if not self.allow_download:
+                raise FileNotFoundError(
+                    f"offline source cache entry is incomplete: {cdir}")
+            # stale marker (e.g. interrupted run) -> re-fetch
+            shutil.rmtree(cdir, ignore_errors=True)
+
+        if not self.allow_download:
+            raise FileNotFoundError(
+                f"offline source cache miss for {owner}/{repo}@{commit}")
+
+        cdir.mkdir(parents=True, exist_ok=True)
+        # codeload.github.com serves the tarball directly (the github.com
+        # /archive URL 302-redirects there); hitting it directly is more
+        # robust on flaky networks.
+        archive_url = (f"https://codeload.github.com/{owner}/{repo}/tar.gz/"
+                       f"{commit}")
+        extract_dir = cdir / "extracted"
+        if extract_dir.exists():
+            shutil.rmtree(extract_dir, ignore_errors=True)
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
+        tarball = cdir / "snapshot.tar.gz"
+        try:
+            sha, nbytes = await self._download(archive_url, tarball)
+            method = "codeload_tarball"
+        except Exception as exc:  # tarball failed -> shallow git fallback
+            LOGGER.warning("tarball fetch failed for %s@%s: %s; trying git",
+                           repo_url, commit[:10], exc)
+            sha, nbytes = await self._git_shallow(owner, repo, commit,
+                                                  extract_dir)
+            method = "shallow_git"
+
+        if method in ("archive_tarball", "codeload_tarball"):
+            with tarfile.open(tarball, "r:gz") as tf:
+                tf.extractall(extract_dir, filter="data")
+            src = find_source_root(extract_dir)
+        else:
+            src = extract_dir / "git_clone"
+        if not src.is_dir():
+            raise FileNotFoundError(f"snapshot root missing: {src}")
+
+        record = SnapshotRecord(
+            repo_url=repo_url, commit=commit, cache_dir=cdir,
+            source_root=src, tarball_sha256=sha,
+            fetch_method=method, bytes_downloaded=nbytes,
+        )
+        marker.write_text(json.dumps({
+            "repo_url": repo_url, "commit": commit,
+            "source_root": str(src), "tarball_sha256": sha,
+            "fetch_method": method, "bytes_downloaded": nbytes,
+        }), encoding="utf-8")
+        with self._manifest_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "repo_url": repo_url, "commit": commit,
+                "sha256": sha, "method": method, "bytes": nbytes,
+            }, ensure_ascii=False) + "\n")
+        return record
+
+    async def _download(self, url: str, dest: Path) -> tuple[str, int]:
+        import httpx
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._download_sync, url, dest)
+
+    def _download_sync(self, url: str, dest: Path) -> tuple[str, int]:
+        import httpx
+        last_exc: Exception | None = None
+        # 5 attempts with exponential backoff (2s, 4s, 8s, 16s, 32s).
+        for attempt in range(5):
+            try:
+                with httpx.Client(
+                    timeout=httpx.Timeout(self.timeout, connect=30.0),
+                    follow_redirects=True,
+                    headers={"User-Agent": "vulnagent-course/1.0",
+                             "Accept": "application/x-gzip"},
+                ) as client:
+                    resp = client.get(url)
+                    resp.raise_for_status()
+                    data = resp.content
+                dest.write_bytes(data)
+                return hashlib.sha256(data).hexdigest(), len(data)
+            except Exception as exc:  # network flakiness -> retry
+                last_exc = exc
+                wait = 2 ** (attempt + 1)
+                LOGGER.warning("download attempt %d/5 failed for %s: %s; "
+                               "retry in %ds", attempt + 1, url, exc, wait)
+                time.sleep(wait)
+        raise RuntimeError(f"download failed after 5 attempts: {last_exc}")
+
+    async def _git_shallow(self, owner: str, repo: str, commit: str,
+                           extract_dir: Path) -> tuple[str, int]:
+        dest = extract_dir / "git_clone"
+        if dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)
+        repo_url = f"https://github.com/{owner}/{repo}.git"
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        cmds = [
+            ["git", "init", str(dest)],
+            ["git", "-C", str(dest), "remote", "add", "origin", repo_url],
+            ["git", "-C", str(dest), "fetch", "--depth", "1", "origin", commit],
+            ["git", "-C", str(dest), "checkout", "FETCH_HEAD", "--"],
+        ]
+        for cmd in cmds:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  env=env, timeout=600)
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"git shallow fetch failed: {' '.join(cmd)} :: "
+                    f"{proc.stderr[:300]}")
+        # fingerprint the working tree
+        h = hashlib.sha256()
+        nbytes = 0
+        for p in sorted(dest.rglob("*")):
+            if p.is_file() and ".git" not in p.parts:
+                rel = p.relative_to(dest).as_posix().encode()
+                try:
+                    b = p.read_bytes()
+                except OSError:
+                    continue
+                h.update(rel)
+                h.update(b)
+                nbytes += len(b)
+        return h.hexdigest(), nbytes
+
+
+# ---------------------------------------------------------------------------
+# Per-advisory localization
+# ---------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class EntryResult:
+    entry_id: str
+    report_id: str
+    project: str
+    repo_url: str
+    commit: str
+    findings: list[dict[str, Any]]
+    n_ranked: int
+    top_files: list[dict[str, Any]]
+    model_raw: str
+    model_error: str | None
+    model_picks: dict[str, list[dict[str, Any]]]
+    decision_trace: list[dict[str, Any]]
+    snapshot: SnapshotRecord | None
+    error: str | None = None
+    endpoint_exploration: list[dict[str, Any]] = field(default_factory=list)
+    pre_relation_findings: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Replace a small run artifact only after its complete contents are saved."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent,
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_lines(path: Path, lines: Iterable[str]) -> None:
+    """Stream lines to a sibling temp file and atomically publish on success."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent,
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as fh:
+            for line in lines:
+                fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _aggregate_finding_generation(results: list[EntryResult]) -> dict[str, Any]:
+    """Summarize candidate pressure without conflating generation and output caps."""
+    steps = [
+        step["synthesize"]
+        for result in results
+        for step in result.decision_trace
+        if isinstance(step.get("synthesize"), dict)
+    ]
+    origin_totals: dict[str, int] = {}
+    final_origin_totals: dict[str, int] = {}
+    for step in steps:
+        counts = step.get("origin_counts_after_cap", {})
+        if not isinstance(counts, dict):
+            continue
+        for origin, count in counts.items():
+            if (isinstance(count, int) and not isinstance(count, bool)
+                    and count >= 0):
+                key = str(origin)
+                origin_totals[key] = origin_totals.get(key, 0) + count
+    # The final mix is computed from the actual emitted findings rather than a
+    # generation trace projection, so a trace omission cannot skew the manifest.
+    for result in results:
+        for finding in result.findings:
+            origin = str(finding.get("origin", "unknown"))
+            final_origin_totals[origin] = final_origin_totals.get(origin, 0) + 1
+
+    def _sum_int(field: str) -> int:
+        total = 0
+        for step in steps:
+            value = step.get(field, 0)
+            if (isinstance(value, int) and not isinstance(value, bool)
+                    and value >= 0):
+                total += value
+        return total
+
+    return {
+        "entries_with_synthesis": len(steps),
+        "synthesis_candidates_before_cap": _sum_int(
+            "unique_candidates_before_cap"),
+        "synthesis_candidates_truncated_by_cap": _sum_int(
+            "candidates_truncated_by_cap"),
+        "synthesis_cap_saturated_entries": sum(
+            bool(step.get("cap_saturated")) for step in steps),
+        "static_augmentation_candidates": _sum_int(
+            "n_added_by_static_augmentation"),
+        "static_augmentation_limit_reached_entries": sum(
+            bool(step.get("static_augmentation_limit_reached"))
+            for step in steps),
+        "final_output_cap_saturated_entries": sum(
+            bool(step.get("final_output_cap_saturated")) for step in steps),
+        "final_output_candidates_truncated": _sum_int(
+            "final_output_candidates_truncated"),
+        "synthesis_selected_by_origin": dict(sorted(origin_totals.items())),
+        "final_output_by_origin": dict(sorted(final_origin_totals.items())),
+    }
+
+
+def _aggregate_per_report(
+    results: list[EntryResult],
+) -> OrderedDict[str, dict[str, Any]]:
+    """Aggregate every entry under its advisory without last-entry overwrite."""
+    per_report: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    for result in results:
+        item = per_report.setdefault(result.report_id, {
+            "report_id": result.report_id,
+            # Backward-compatible convenience field; entry_ids is authoritative.
+            "entry_id": result.entry_id,
+            "entry_ids": [],
+            "project": result.project,
+            "n_entries": 0,
+            "n_findings": 0,
+            "errors": [],
+            "error": None,
+        })
+        item["entry_ids"].append(result.entry_id)
+        item["n_entries"] += 1
+        item["n_findings"] += len(result.findings)
+        if result.error:
+            item["errors"].append({
+                "entry_id": result.entry_id,
+                "error": result.error,
+            })
+            if item["error"] is None:
+                item["error"] = result.error
+    return per_report
+
+
+def _evaluation_summary_error(summary: Any) -> str | None:
+    """Validate the evaluator JSON schema and its internally consistent counts."""
+    if not isinstance(summary, dict):
+        return "evaluation JSON root must be an object"
+    totals = summary.get("totals")
+    recall = summary.get("recall")
+    advisories = summary.get("advisories")
+    findings = summary.get("findings")
+    if not isinstance(totals, dict) or not isinstance(recall, dict):
+        return "evaluation JSON requires object fields 'totals' and 'recall'"
+    if not isinstance(advisories, list) or not isinstance(findings, list):
+        return "evaluation JSON requires list fields 'advisories' and 'findings'"
+
+    def _integer(container: dict[str, Any], key: str) -> int | None:
+        value = container.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        return value
+
+    usable_entries = _integer(totals, "usable_entries")
+    usable_advisories = _integer(totals, "usable_advisories")
+    total_findings = _integer(totals, "findings")
+    if None in (usable_entries, usable_advisories, total_findings):
+        return "evaluation totals contain missing or invalid counts"
+    if len(advisories) != usable_advisories or len(findings) != total_findings:
+        return "evaluation detail lengths do not match the totals"
+    if not all(isinstance(item, dict) for item in [*advisories, *findings]):
+        return "evaluation detail arrays must contain objects"
+
+    level_specs = (
+        ("advisory_level", usable_advisories),
+        ("entry_level", usable_entries),
+    )
+    for level, denominator in level_specs:
+        block = recall.get(level)
+        if not isinstance(block, dict):
+            return f"evaluation recall is missing object '{level}'"
+        numerator = _integer(block, "numerator")
+        reported_denominator = _integer(block, "denominator")
+        value = block.get("value")
+        if (numerator is None or reported_denominator != denominator
+                or isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value)) or not 0.0 <= value <= 1.0):
+            return f"evaluation recall '{level}' has invalid counts or value"
+        if numerator > denominator:
+            return f"evaluation recall '{level}' numerator exceeds denominator"
+        expected = numerator / denominator if denominator else 0.0
+        if not math.isclose(float(value), expected, rel_tol=1e-12, abs_tol=1e-12):
+            return f"evaluation recall '{level}' value disagrees with its counts"
+
+    if not all(
+        isinstance(item.get("report_id"), str)
+        and bool(item.get("report_id"))
+        and isinstance(item.get("covered"), bool)
+        and isinstance(item.get("matched_entries"), list)
+        and isinstance(item.get("all_usable_entries"), list)
+        for item in advisories
+    ):
+        return "evaluation advisory details have invalid fields"
+    report_ids = [item["report_id"] for item in advisories]
+    if len(set(report_ids)) != len(report_ids):
+        return "evaluation advisory details contain duplicate report IDs"
+    for item in advisories:
+        matched = item["matched_entries"]
+        usable = item["all_usable_entries"]
+        if (not all(isinstance(entry, str) and entry for entry in matched)
+                or not all(isinstance(entry, str) and entry for entry in usable)):
+            return "evaluation advisory entry IDs must be non-empty strings"
+        if len(set(matched)) != len(matched) or len(set(usable)) != len(usable):
+            return "evaluation advisory details contain duplicate entry IDs"
+        if not set(matched).issubset(usable):
+            return "matched entries are not a subset of usable entries"
+        if item["covered"] != bool(matched):
+            return "advisory covered flag disagrees with matched entries"
+    if sum(bool(item["covered"]) for item in advisories) != recall[
+        "advisory_level"]["numerator"]:
+        return "advisory recall numerator disagrees with advisory details"
+    if sum(len(item["matched_entries"]) for item in advisories) != recall[
+        "entry_level"]["numerator"]:
+        return "entry recall numerator disagrees with advisory details"
+    if sum(len(item["all_usable_entries"]) for item in advisories) != usable_entries:
+        return "usable entry count disagrees with advisory details"
+    return None
+
+
+class CourseVulnGymBatchRunner:
+    """Drive a static-localization pass over a recorded VulnGym selection."""
+
+    def __init__(
+        self,
+        vendor_dir: str | Path,
+        out_dir: str | Path,
+        *,
+        model: str = "deepseek-flash",
+        base_url: str = "http://127.0.0.1:11434",
+        timeout_seconds: float = 300.0,
+        max_findings_per_entry: int = 50,
+        max_entries: int | None = None,
+        reasoning_effort: str = "high",
+        max_output_tokens: int = 16_384,
+        use_model: bool = True,
+        answers_dir: Path | None = None,
+        cache_dir: str | Path | None = None,
+        allow_downloads: bool = False,
+        case_history_root: str | Path | None = None,
+        llm: BaseLLM | None = None,
+        provider_name: str = "deepseek",
+        selection_mode: str = "blind_public",
+        selection_seed: str = "vulnagent-public-v1",
+        strict_blind: bool | None = None,
+        selection_report_ids: set[str] | None = None,
+        model_call_recorder: ModelCallRecorder | None = None,
+    ) -> None:
+        if (isinstance(max_findings_per_entry, bool)
+                or not isinstance(max_findings_per_entry, int)
+                or max_findings_per_entry <= 0):
+            raise ValueError(
+                "max_findings_per_entry must be a positive integer")
+        if reasoning_effort not in {"off", "low", "high", "max"}:
+            raise ValueError(
+                "reasoning_effort must be one of: off, low, high, max")
+        if (isinstance(max_output_tokens, bool)
+                or not isinstance(max_output_tokens, int)
+                or max_output_tokens <= 0):
+            raise ValueError("max_output_tokens must be a positive integer")
+        if (max_entries is not None
+                and (isinstance(max_entries, bool)
+                     or not isinstance(max_entries, int)
+                     or max_entries <= 0)):
+            raise ValueError("max_entries must be a positive integer")
+        if selection_mode not in {"blind_public", "reference_assisted"}:
+            raise ValueError(f"unsupported selection_mode: {selection_mode}")
+        if provider_name not in {"deepseek", "ollama"}:
+            raise ValueError(f"unsupported model provider: {provider_name}")
+        if strict_blind is True and selection_mode != "blind_public":
+            raise ValueError(
+                "reference-assisted selection cannot be marked strict blind")
+        normalized_report_ids = sorted(
+            {str(report_id).upper() for report_id in (selection_report_ids or set())}
+        )
+        if strict_blind is True and normalized_report_ids:
+            raise ValueError(
+                "manual report filtering cannot be marked strict blind")
+        self.vendor_dir = Path(vendor_dir).resolve()
+        self.out_dir = Path(out_dir).resolve()
+        self.case_history_root = Path(
+            case_history_root if case_history_root is not None
+            else self.out_dir.parent
+        ).expanduser().resolve()
+        self.case_history = load_consumed_case_history(self.case_history_root)
+        self.model = model
+        self.base_url = base_url
+        self.timeout_seconds = timeout_seconds
+        self.max_findings_per_entry = max_findings_per_entry
+        self.max_entries = max_entries
+        self.reasoning_effort = reasoning_effort
+        self.max_output_tokens = max_output_tokens
+        self.use_model = use_model
+        self.provider_name = provider_name
+        self.llm = llm
+        self.model_call_recorder = model_call_recorder or ModelCallRecorder()
+        self.selection_mode = selection_mode
+        self.selection_seed = selection_seed
+        self.selection_report_ids = normalized_report_ids
+        self.strict_blind = (
+            selection_mode == "blind_public" and not normalized_report_ids
+            if strict_blind is None else strict_blind
+        )
+        self._usage_totals: dict[str, Any] = {
+            "calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cached_prompt_tokens": 0,
+            "cost": 0.0,
+            "currency": None,
+            "priced_calls": 0,
+            "usage_calls": 0,
+        }
+        self.run_id = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        self.started_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+        self._run_started = False
+        self._program_map_cache: OrderedDict[str, ProgramMap] = OrderedDict()
+
+        self.entries_path = self.vendor_dir / "data" / "entries.jsonl"
+        self.evaluate_py = self.vendor_dir / "examples" / "evaluate.py"
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.decision_dir = self.out_dir / "decision_traces"
+        self.decision_dir.mkdir(exist_ok=True)
+        self.eval_dir = self.out_dir / "evaluate"
+        self.eval_dir.mkdir(exist_ok=True)
+        self.cache = SourceCache(
+            Path(cache_dir) if cache_dir is not None
+            else self.out_dir / "source_cache",
+            allow_download=allow_downloads,
+        )
+        self.allow_downloads = allow_downloads
+
+        # Hard denylist: the course answers tree must never be opened.
+        blocked: list[Path] = []
+        if answers_dir is not None:
+            blocked.append(Path(answers_dir))
+        else:
+            # vendor/VulnGym/../../benchmark/answers
+            benchmark = self.vendor_dir.parent.parent
+            cand = benchmark / "answers"
+            if cand.exists():
+                blocked.append(cand)
+        self.denylist = AnswersDenylist(blocked)
+
+    # ------------------------------------------------------------------
+    async def _program_map_for(
+        self, public: dict[str, Any], snapshot: SnapshotRecord,
+    ) -> ProgramMap:
+        """Build/reuse the bounded source map for one immutable snapshot."""
+        identity = "\0".join((
+            str(public.get("repo_url", "")),
+            str(public.get("commit", "")),
+            snapshot.tarball_sha256,
+        ))
+        cache_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        cached = self._program_map_cache.get(cache_key)
+        if cached is not None:
+            self._program_map_cache.move_to_end(cache_key)
+            return cached
+        program_map = await ProgramModelProvider().build(
+            snapshot.source_root,
+            project_identity=str(public.get("repo_url", "")),
+            commit=str(public.get("commit", "")),
+            task_id=f"vulngym:{self.run_id}",
+            target_id=str(public.get("entry_id", "target")),
+            source_snapshot_id=snapshot.tarball_sha256,
+        )
+        self._program_map_cache[cache_key] = program_map
+        while len(self._program_map_cache) > 4:
+            self._program_map_cache.popitem(last=False)
+        return program_map
+
+    # ------------------------------------------------------------------
+    async def _localize_one(self, public: dict[str, Any]) -> EntryResult:
+        entry_id = public["entry_id"]
+        trace: list[dict[str, Any]] = []
+        # Redaction hard-check #1 (structural).
+        assert_public_clean(public, where=f"{entry_id}:load")
+        self.denylist.assert_allowed(Path(public["repo_url"]))  # no-op sanity
+
+        step = {
+            "run_id": self.run_id,
+            "entry_id": entry_id,
+            "report_id": public["report_id"],
+            "project": public["project"],
+            "vuln_title": public.get("vuln_title", "")[:160],
+            "category": f"{public.get('vuln_category_l1','')}/"
+                        f"{public.get('vuln_category_l2','')}",
+        }
+        try:
+            snap = await self.cache.get(public["repo_url"], public["commit"])
+        except Exception as exc:
+            LOGGER.error("snapshot fetch failed %s: %s", entry_id, exc)
+            step["snapshot_error"] = f"{type(exc).__name__}: {exc}"
+            return EntryResult(
+                entry_id=entry_id, report_id=public["report_id"],
+                project=public["project"], repo_url=public["repo_url"],
+                commit=public["commit"], findings=[], n_ranked=0,
+                top_files=[], model_raw="", model_error=None,
+                model_picks={}, decision_trace=[step], snapshot=None,
+                error=f"snapshot: {type(exc).__name__}: {exc}",
+            )
+        step["snapshot"] = {
+            "method": snap.fetch_method, "sha256": snap.tarball_sha256,
+            "bytes": snap.bytes_downloaded,
+        }
+
+        src_root = snap.source_root
+        # The 2026 advisories carry a generic "业务逻辑/BL-*" l1/l2 that
+        # describes the weakness CLASS (often "missing authz") while the
+        # public title names the actual defect mechanism (Shutdown DoS,
+        # SSRF, path traversal, pickle RCE, command injection, ...). When
+        # the title names a concrete mechanism we classify from it; the BL-*
+        # l2 would otherwise over-broadly select the authz sink table and
+        # miss the real sink. Both inputs are public advisory text.
+        title = public.get("vuln_title", "")
+        title_l = title.lower()
+        strong_defect = any(k in title_l for k in (
+            "shutdown", "拒绝服务", "os._exit", "pickle", "反序列化",
+            "deserializ", "ssrf", "路径穿越", "path traversal", "ssti",
+            "模板注入", "命令注入", "command injection", "代码注入",
+            "code injection", "rce", "xss", "跨站", "rce", "沙箱逃逸",
+            "sandbox escape", "jwt", "audience", "硬编码", "默认凭据",
+            "目录遍历", "directory traversal", "toctou", "symlink",
+            "临时文件", "insecure default", "硬编码默认",
+        ))
+        if strong_defect:
+            knowledge = classify_category(title)
+        else:
+            knowledge = classify_category(
+                f"{public.get('vuln_category_l1','')} "
+                f"{public.get('vuln_category_l2','')} {title}")
+        hints = title_file_hints(title)
+        # The public title also names the vulnerable subsystem ("WordNet
+        # Browser", "monitor API", "download_image", "process_files_batch")
+        # even when it does not spell a full filename. Treat meaningful
+        # title tokens as partial filename hints so the scanner ranks the
+        # right module without any per-advisory answer.
+        hints = list(hints) + _title_token_hints(
+            public.get("vuln_title", ""))
+        ranked = scan_tree(src_root, knowledge, hints)
+        # Re-rank: for remotely-triggered defects, a file that actually
+        # exposes a network entry surface (BaseHTTPRequestHandler / HTTPServer
+        # / Flask / FastAPI routes) is the right locus even when a library
+        # file scores higher on generic sink density. Program understanding,
+        # not a per-advisory answer.
+        ranked = _prioritize_entry_surface(src_root, ranked)
+        step["static_scan"] = {
+            "n_files": len(ranked),
+            "top": [{"file": h.relpath, "score": h.score,
+                     "n_sink": len(h.sink_lines),
+                     "hint_tier": h.hint_tier} for h in ranked[:8]],
+        }
+
+        model_picks: dict[str, list[dict[str, Any]]] = {
+            "entry_point": [], "critical_operation": []}
+        raw = ""
+        model_error: str | None = None
+        parse_status = "not_requested"
+        parse_issues: list[str] = []
+        model_call_refs: list[dict[str, Any]] = []
+        context_manifest_ref: dict[str, str] | None = None
+        context_manifest: dict[str, Any] | None = None
+        context_manifest_error: str | None = None
+        model_call_persistence_error: str | None = None
+        call_id: str | None = None
+        call_status = "not_requested"
+        call_started_at: str | None = None
+        call_ended_at: str | None = None
+        call_duration_ms: int | None = None
+        input_sha256: str | None = None
+        input_chars: int | None = None
+        response_sha256: str | None = None
+        response_chars: int | None = 0
+        usage_record: dict[str, Any] | None = None
+        provider_attempt_records: list[dict[str, Any]] = []
+        request_id: str | None = None
+        model_request_attempted = False
+        provider_response_received = False
+        provider_final_content_received: bool | None = None
+        location_range_diagnostics: dict[str, Any] = {
+            "status": "not_requested",
+            "range_values_seen": 0,
+            "range_values_scorable": 0,
+        }
+        if self.use_model and ranked:
+            # Redaction hard-check #2: rebuild prompt from the public spec and
+            # assert again right before contacting the model.
+            assert_public_clean(public, where=f"{entry_id}:pre-model")
+            system, user, context_manifest = build_localization_prompt_with_manifest(
+                public, ranked, src_root, max_files=6, max_chars=9000,
+                context_identity={
+                    "run_id": self.run_id,
+                    "entry_id": entry_id,
+                    "report_id": public["report_id"],
+                    "repo_url": public["repo_url"],
+                    "commit": public["commit"],
+                    "snapshot_sha256": snap.tarball_sha256,
+                    "snapshot_method": snap.fetch_method,
+                },
+            )
+            try:
+                context_manifest_ref = self.model_call_recorder.write_context_manifest(
+                    self.decision_dir / self.run_id, context_manifest,
+                )
+            except Exception as exc:
+                context_manifest_error = type(exc).__name__
+            # belt-and-braces: the prompt string must not be carrying a
+            # label-channel key name as data (source code legitimately repeats
+            # the vulnerable lines, so we only check for the literal JSON keys
+            # that would only exist if someone forwarded the GT objects).
+            for forbidden in ('"entry_point": {', '"critical_operation": {',
+                              '"trace": [', '"verify":'):
+                if forbidden in user or forbidden in system:
+                    raise RedactionLeakError(
+                        f"{entry_id}: prompt contains label-channel token "
+                        f"{forbidden!r}")
+            llm = self.llm
+            response = None
+            call_started: float | None = None
+            call_id = new_model_call_id()
+            call_started_at = utc_now_iso()
+            call_started = time.perf_counter()
+            input_sha256 = sha256_text(system + "\0" + user)
+            input_chars = len(system) + len(user)
+            cancelled_exception: asyncio.CancelledError | None = None
+            try:
+                if context_manifest_ref is None:
+                    call_status = "preflight_failed"
+                    parse_status = "preflight_failed"
+                    parse_issues = ["context_manifest_persistence_failed"]
+                    model_error = "context_manifest_persistence_failed"
+                else:
+                    if llm is None:
+                        if self.provider_name != "ollama":
+                            raise RuntimeError(
+                                "DeepSeek BaseLLM is not configured; refusing local fallback"
+                            )
+                        from vulnagent.llm.ollama_local import OllamaLocalLLM
+                        llm = OllamaLocalLLM(
+                            model=self.model, base_url=self.base_url,
+                            timeout_seconds=self.timeout_seconds,
+                            response_limit=4000,
+                        )
+                    model_kwargs: dict[str, Any] = {
+                        "system_prompt": system,
+                        "max_tokens": self.max_output_tokens,
+                        "temperature": 0.0,
+                    }
+                    if self.provider_name == "deepseek":
+                        model_kwargs["reasoning_effort"] = self.reasoning_effort
+                    model_request_attempted = True
+                    response = await llm.generate_with_usage(user, **model_kwargs)
+
+                if response is not None:
+                    provider_response_received = True
+                    provider_final_content_received = bool(
+                        getattr(response, "content_is_final", True)
+                    )
+                    raw = response.text if provider_final_content_received else ""
+                    if provider_final_content_received:
+                        location_range_diagnostics = model_location_range_diagnostics(raw)
+                    else:
+                        location_range_diagnostics = {
+                            "status": "unavailable_reasoning_only",
+                            "range_values_seen": 0,
+                            "range_values_scorable": 0,
+                        }
+                    provider_attempt_records = [
+                        asdict(attempt) for attempt in response.provider_attempts
+                    ]
+                    request_id = response.request_id
+                    call_ended_at = utc_now_iso()
+                    call_duration_ms = max(
+                        0, int((time.perf_counter() - call_started) * 1000),
+                    )
+                    response_sha256 = sha256_text(raw) if raw else None
+                    response_chars = len(raw)
+                    usage_record = self._usage_record(response.usage)
+                    self._record_usage(response.usage)
+                    if provider_final_content_received:
+                        model_picks, parse_status, parse_issues = (
+                            parse_model_locations_with_status(raw)
+                        )
+                        context_valid, context_issues = (
+                            validate_localization_manifest_sources(
+                                src_root, context_manifest,
+                            )
+                        )
+                        if not context_valid:
+                            model_picks = {
+                                "entry_point": [], "critical_operation": [],
+                            }
+                            parse_status = "context_identity_mismatch"
+                            parse_issues = context_issues
+                        call_status = parse_status
+                    else:
+                        call_status = "reasoning_only_response"
+                        parse_status = "reasoning_only_response"
+                        parse_issues = ["provider_final_content_missing"]
+                        model_error = "provider_final_content_missing"
+                elif call_status == "preflight_failed":
+                    call_ended_at = utc_now_iso()
+                    call_duration_ms = max(
+                        0, int((time.perf_counter() - call_started) * 1000),
+                    )
+            except asyncio.CancelledError as exc:
+                cancelled_exception = exc
+                call_ended_at = utc_now_iso()
+                call_duration_ms = max(
+                    0, int((time.perf_counter() - call_started) * 1000),
+                )
+                call_status = "cancelled_partial"
+                parse_status = "cancelled_partial"
+                parse_issues = ["model_call_cancelled"]
+                model_error = "cancelled"
+                attempts = tuple(
+                    getattr(exc, "provider_attempts", ()) or ()
+                )
+                provider_attempt_records = [
+                    asdict(attempt) for attempt in attempts
+                ]
+                if attempts:
+                    request_id = getattr(attempts[-1], "request_id", None)
+                usage_record = None
+            except Exception as exc:  # model failure -> deterministic fallback
+                call_ended_at = utc_now_iso()
+                if call_started is not None:
+                    call_duration_ms = max(
+                        0, int((time.perf_counter() - call_started) * 1000),
+                    )
+                call_status = "provider_error"
+                parse_status = "provider_error"
+                parse_issues = ["provider_error"]
+                model_error = type(exc).__name__
+                attempts = tuple(getattr(exc, "attempts", ()) or ())
+                provider_attempt_records = [
+                    asdict(attempt) for attempt in attempts
+                ]
+                provider_response_received = any(
+                    getattr(attempt, "status", None) == "response_received"
+                    for attempt in attempts
+                )
+                provider_final_content_received = False
+                if attempts:
+                    request_id = getattr(attempts[-1], "request_id", None)
+                model_error = str(
+                    getattr(exc, "category", None) or model_error
+                )
+                request_id = getattr(exc, "request_id", None) or request_id
+                error_usage = getattr(exc, "usage", None)
+                if isinstance(error_usage, LLMUsage):
+                    usage_record = self._usage_record(error_usage)
+                    self._record_usage(error_usage)
+                else:
+                    usage_record = None
+                    if model_request_attempted:
+                        self._record_usage(LLMUsage())
+            try:
+                model_call_refs.append(self.model_call_recorder.record_call(
+                    self.decision_dir / self.run_id,
+                    {
+                        "call_id": call_id,
+                        "task_id": f"vulngym:{entry_id}",
+                        "run_id": self.run_id,
+                        "entry_id": entry_id,
+                        "purpose": "vulngym_localization",
+                        "provider": self.provider_name,
+                        "model": self.model,
+                        "reasoning_effort": (
+                            self.reasoning_effort
+                            if self.provider_name == "deepseek" else None
+                        ),
+                        "max_output_tokens": self.max_output_tokens,
+                        "temperature": 0.0,
+                        "response_format": None,
+                        "attempt": 1,
+                        "status": call_status,
+                        "started_at": call_started_at,
+                        "ended_at": call_ended_at,
+                        "duration_ms": call_duration_ms,
+                        "input_sha256": input_sha256,
+                        "input_chars": input_chars,
+                        "output_sha256": response_sha256,
+                        "output_chars": response_chars,
+                        "provider_response_received": provider_response_received,
+                        "content_is_final": provider_final_content_received,
+                        "usage_status": (
+                            "available" if usage_record and any(
+                                usage_record.get(field_name) is not None
+                                for field_name in (
+                                    "prompt_tokens", "completion_tokens",
+                                    "total_tokens",
+                                )
+                            ) else "unknown"
+                        ),
+                        "usage": usage_record,
+                        "error_category": model_error,
+                        "context_manifest_id": (
+                            context_manifest.get("context_manifest_id")
+                            if context_manifest else None
+                        ),
+                        "request_id": request_id,
+                        "provider_attempts": provider_attempt_records,
+                        "validation_status": parse_status,
+                        "fallback_action": (
+                            "deterministic_synthesis_and_static_augmentation"
+                        ),
+                        "downstream_consumer": "synthesize_findings",
+                    },
+                ))
+            except Exception as exc:
+                model_call_persistence_error = type(exc).__name__
+                # Suggestions without their durable request/context record are
+                # not admitted to candidate synthesis. Keep usage and response
+                # identity for diagnosis, but use deterministic synthesis.
+                model_picks = {"entry_point": [], "critical_operation": []}
+                model_error = "model_call_persistence_failed"
+                parse_status = "observability_incomplete"
+                parse_issues = ["model_call_persistence_failed"]
+                call_status = "observability_incomplete"
+            if cancelled_exception is not None:
+                raise cancelled_exception
+        else:
+            usage_record = None
+        step["model"] = {
+            "provider": self.provider_name,
+            "model": self.model,
+            "reasoning_effort": (
+                self.reasoning_effort
+                if self.provider_name == "deepseek" else None
+            ),
+            "max_output_tokens": self.max_output_tokens,
+            "call_id": call_id,
+            "call_status": call_status,
+            "request_attempted": model_request_attempted,
+            "provider_response_received": provider_response_received,
+            "provider_final_content_received": provider_final_content_received,
+            "location_range_parsing": location_range_diagnostics,
+            "call_refs": model_call_refs,
+            "context_manifest_id": (
+                context_manifest.get("context_manifest_id")
+                if context_manifest else None
+            ),
+            "context_manifest_ref": context_manifest_ref,
+            "context_manifest_error": context_manifest_error,
+            "call_persistence_error": model_call_persistence_error,
+            "input_sha256": input_sha256,
+            "response_sha256": response_sha256,
+            "response_chars": response_chars,
+            "parse_status": parse_status,
+            "parse_issues": parse_issues,
+            "fallback_action": (
+                "deterministic_synthesis_and_static_augmentation"
+            ),
+            "downstream_consumer": "synthesize_findings",
+            "picks": model_picks,
+            "usage": usage_record,
+            "error": model_error,
+        }
+
+        route_recovery_budget = min(
+            40, self.max_findings_per_entry // 10,
+        )
+        base_candidate_budget = (
+            self.max_findings_per_entry - route_recovery_budget
+        )
+        synthesis_budget = base_candidate_budget - base_candidate_budget // 2
+        augmentation_budget = base_candidate_budget // 2
+        synthesis_stats: dict[str, Any] = {}
+        findings = synthesize_findings(
+            public, ranked, model_picks, src_root,
+            max_findings=synthesis_budget,
+            stats=synthesis_stats,
+        )
+        n_before_augmentation = len(findings)
+        # Static augmentation: the model can mis-rank files. Always anchor
+        # findings on the top-5 static-ranked files' real sink/source lines,
+        # pairing each sink with nearby entry/handler lines in the same file.
+        augmentation_stats: dict[str, Any] = {}
+        findings = self._static_augment(
+            public, ranked, findings, src_root, top_k=10,
+            max_added=augmentation_budget,
+            stats=augmentation_stats,
+        )
+        n_after_static_augmentation = len(findings)
+        pre_relation_findings = [dict(item) for item in findings]
+        n_before_relation_filter = len(findings)
+        endpoint_exploration: list[dict[str, Any]] = []
+        try:
+            program_map = await self._program_map_for(public, snap)
+            empty_pool_candidate_template = None
+            if not findings and route_recovery_budget:
+                entry_id = public.get("entry_id")
+                if isinstance(entry_id, str) and entry_id.strip():
+                    empty_pool_candidate_template = {
+                        "finding_id": f"{entry_id.strip()}-route-fallback",
+                        "repo_url": public["repo_url"],
+                        "commit": public["commit"],
+                        "origin": "typescript_route_sink_empty_pool_fallback",
+                        "vulnerability_category": str(
+                            public.get("vuln_category_l1", "")
+                        )[:120],
+                    }
+            relation_result = link_findings_to_route_callgraph(
+                findings,
+                program_map,
+                source_root=src_root,
+                sink_patterns=tuple(knowledge.sink),
+                max_generated_candidates=route_recovery_budget,
+                empty_pool_candidate_template=empty_pool_candidate_template,
+            )
+            findings = list(relation_result.findings)
+            pre_relation_findings = [
+                dict(item) for item in relation_result.input_findings
+            ]
+            n_before_relation_filter = len(pre_relation_findings)
+            endpoint_exploration = [
+                dict(item) for item in relation_result.exploration
+            ]
+            relation_summary = dict(relation_result.summary)
+            relation_evidence = [dict(item) for item in relation_result.evidence]
+        except Exception as exc:
+            # Parser failures never promote guessed endpoint pairs. Keep the
+            # candidates in an explicit exploration artifact for later review.
+            unresolved_candidates = findings
+            findings = []
+            endpoint_exploration = [{
+                "candidate": {
+                    "finding_id": str(item.get("finding_id", "")),
+                    "entry_point": item.get("entry_point"),
+                    "critical_operation": item.get("critical_operation"),
+                    "origin": str(item.get("origin", "unknown")),
+                },
+                "relation_status": "unknown",
+                "reason": "program_map_unavailable",
+            } for item in unresolved_candidates]
+            relation_summary = {
+                "schema_version": 1,
+                "status": "unavailable_parser_error",
+                "error_kind": type(exc).__name__,
+                "input_candidate_count": n_before_relation_filter,
+                "resolved_candidate_count": 0,
+                "exploration_candidate_count": n_before_relation_filter,
+            }
+            relation_evidence = []
+        n_after_augmentation = len(findings)
+        synthesis_stats["n_before_endpoint_relation"] = n_before_relation_filter
+        synthesis_stats["n_after_endpoint_relation"] = n_after_augmentation
+        synthesis_stats["endpoint_relation"] = relation_summary
+        synthesis_stats["endpoint_relation_evidence_count"] = len(relation_evidence)
+        # Defensive final gate: no later enrichment or future augmentation
+        # path may exceed the configured per-entry output contract.
+        findings = findings[:self.max_findings_per_entry]
+        findings = [self._enrich(f, src_root) for f in findings]
+        synthesis_stats.update({
+            "n_before_static_augmentation": n_before_augmentation,
+            "n_added_by_static_augmentation": max(
+                0, n_after_static_augmentation - n_before_augmentation),
+            "n_added_by_typescript_route_recovery": (
+                relation_summary.get("route_sink_recovery", {}).get(
+                    "generated_candidate_count", 0
+                ) if (
+                    isinstance(relation_summary.get("route_sink_recovery"), dict)
+                    and relation_summary.get("route_sink_recovery", {}).get(
+                        "generated_candidate_origin"
+                    ) == "typescript_route_sink_recovery"
+                )
+                else 0
+            ),
+            "n_added_by_python_route_recovery": (
+                relation_summary.get("route_sink_generation", {}).get(
+                    "generated_candidate_counts_by_origin", {}
+                ).get("python_route_sink_recovery", 0)
+                if isinstance(relation_summary.get("route_sink_generation"), dict)
+                else 0
+            ),
+            "n_added_by_typescript_route_empty_pool_fallback": (
+                relation_summary.get("route_sink_recovery", {}).get(
+                    "generated_candidate_count", 0
+                ) if (
+                    isinstance(relation_summary.get("route_sink_recovery"), dict)
+                    and relation_summary.get("route_sink_recovery", {}).get(
+                        "generated_candidate_origin"
+                    ) == "typescript_route_sink_empty_pool_fallback"
+                )
+                else 0
+            ),
+            "n_added_by_python_route_empty_pool_fallback": (
+                relation_summary.get("route_sink_generation", {}).get(
+                    "generated_candidate_counts_by_origin", {}
+                ).get("python_route_sink_empty_pool_fallback", 0)
+                if isinstance(relation_summary.get("route_sink_generation"), dict)
+                else 0
+            ),
+            "route_sink_generation_status": relation_summary.get(
+                "route_sink_generation", {},
+            ).get("status", "unknown")
+            if isinstance(relation_summary.get("route_sink_generation"), dict)
+            else "unknown",
+            "route_sink_generation_limit": relation_summary.get(
+                "route_sink_generation", {},
+            ).get("candidate_limit", route_recovery_budget)
+            if isinstance(relation_summary.get("route_sink_generation"), dict)
+            else route_recovery_budget,
+            "static_augmentation_candidate_limit": augmentation_stats.get(
+                "candidate_limit", augmentation_budget),
+            "static_augmentation_limit_reached": bool(
+                augmentation_stats.get("limit_reached", False)),
+            "n_before_final_output_cap": n_after_augmentation,
+            "final_output_cap": self.max_findings_per_entry,
+            "final_output_cap_saturated": (
+                n_after_augmentation >= self.max_findings_per_entry),
+            "final_output_candidates_truncated": max(
+                0, n_after_augmentation - self.max_findings_per_entry),
+            "final_output_by_origin": dict(sorted(Counter(
+                str(item.get("origin", "unknown")) for item in findings
+            ).items())),
+            "n_findings": len(findings),
+        })
+        step["synthesize"] = synthesis_stats
+        step["endpoint_relation"] = {
+            **relation_summary,
+            "input_candidate_count": len(pre_relation_findings),
+            "output_candidate_count": len(findings),
+            "evidence": relation_evidence,
+            "exploration_count": len(endpoint_exploration),
+            "exploration_artifact": "endpoint_exploration.jsonl",
+        }
+
+        return EntryResult(
+            entry_id=entry_id, report_id=public["report_id"],
+            project=public["project"], repo_url=public["repo_url"],
+            commit=public["commit"], findings=findings, n_ranked=len(ranked),
+            top_files=step["static_scan"]["top"], model_raw="",
+            model_error=model_error, model_picks=model_picks,
+            decision_trace=[step], snapshot=snap, error=None,
+            endpoint_exploration=endpoint_exploration,
+            pre_relation_findings=pre_relation_findings,
+        )
+
+    @staticmethod
+    def _usage_record(usage: LLMUsage) -> dict[str, Any]:
+        """Return provider-reported usage fields safe for a public run trace."""
+
+        return {
+            "prompt_tokens": usage.prompt_tokens,
+            "completion_tokens": usage.completion_tokens,
+            "total_tokens": usage.total_tokens,
+            "cached_prompt_tokens": usage.cached_prompt_tokens,
+            "cost": usage.cost,
+            "currency": usage.currency,
+            "cost_is_estimate": usage.cost_is_estimate,
+        }
+
+    def _record_usage(self, usage: LLMUsage) -> None:
+        """Aggregate reported tokens and estimates without storing model text."""
+
+        totals = self._usage_totals
+        totals["calls"] += 1
+        if usage.available:
+            totals["usage_calls"] += 1
+        for field_name in (
+            "prompt_tokens", "completion_tokens", "total_tokens",
+            "cached_prompt_tokens",
+        ):
+            value = getattr(usage, field_name)
+            if value is not None:
+                totals[field_name] += value
+        if usage.cost is not None:
+            if totals["currency"] not in (None, usage.currency):
+                totals["cost"] = None
+                totals["currency"] = "mixed"
+            elif totals["cost"] is not None:
+                totals["cost"] += usage.cost
+                totals["currency"] = usage.currency
+            totals["priced_calls"] += 1
+
+    # Route-registration decorators / calls (FastAPI, Starlette, Flask).
+    _ROUTE_RE = re.compile(
+        r"^\s*@\s*("
+        r"(?:app|router|bp|api_router|blueprint|self\.\w+|\w+_router|\w+_app)"
+        r")\s*\.\s*"
+        r"(?:get|post|put|delete|patch|head|options|websocket|api_route|route)"
+        r"\s*\(")
+    _ADD_ROUTE_RE = re.compile(
+        r"^\s*(?:app|router|bp|api_router)\.(?:add_api_route|add_url_rule)\s*\(")
+
+    @classmethod
+    def _route_decorator_lines(cls, src_root: Path, rel: str) -> list[int]:
+        """Full-file scan: every route decorator line and the def line below."""
+        path = src_root / rel
+        try:
+            lines = path.read_text(encoding="utf-8",
+                                   errors="replace").splitlines()
+        except OSError:
+            return []
+        out: list[int] = []
+        for n, line in enumerate(lines, start=1):
+            if cls._ROUTE_RE.match(line) or cls._ADD_ROUTE_RE.match(line):
+                out.append(n)
+                # also the next line (the def/async def under the decorator)
+                if n < len(lines):
+                    nxt = lines[n]  # 0-based: line n+1
+                    if re.match(r"^\s*(async\s+def|def)\s+\w+", nxt):
+                        out.append(n + 1)
+        return out
+
+    @staticmethod
+    def _static_augment(public, ranked, findings, src_root, top_k=10,
+                        max_added=3000, stats=None):
+        """Deterministic cross-file findings anchored on real scan lines.
+
+        Route decorators are scanned across the WHOLE file (no prefix cap) and
+        paired round-robin with sink lines so that deep routes (e.g. line
+        1836/1959 in a 2092-line server) are not truncated by an early N-pair
+        budget.
+        """
+        if stats is not None:
+            stats.clear()
+            stats.update({
+                "candidate_limit": max_added,
+                "n_added": 0,
+                "limit_reached": False,
+            })
+        if max_added <= 0:
+            return findings
+        seen = {(f["entry_point"]["file"], f["entry_point"]["line"],
+                 f["critical_operation"]["file"], f["critical_operation"]["line"])
+                for f in findings}
+        added = 0
+        top = ranked[:top_k]
+        sink_files = [h for h in top if h.sink_lines]
+        # Build entry-line list per file: route decorators (full file, no cap)
+        # + a bounded set of ordinary def lines.
+        ep_by_file: dict[str, list[int]] = {}
+        for h in top:
+            routes = list(dict.fromkeys([
+                *h.entry_surface_lines,
+                *CourseVulnGymBatchRunner._route_decorator_lines(
+                    src_root, h.relpath),
+            ]))
+            ordinary = h.source_lines[:20]
+            # Observed entry lines first, decorators as a compatibility
+            # fallback, then ordinary function definitions.
+            merged = list(routes) + [l for l in ordinary if l not in routes]
+            ep_by_file[h.relpath] = merged
+        # Files with route decorators are the primary entry surface.
+        entry_files = [h for h in top if ep_by_file.get(h.relpath)]
+        if not entry_files:
+            entry_files = sink_files
+
+        def _emit(ep_file, e_line, sink_file, s_line):
+            nonlocal added
+            key = (ep_file, e_line, sink_file, s_line)
+            if key in seen:
+                return
+            seen.add(key)
+            findings.append({
+                "repo_url": public["repo_url"],
+                "commit": public["commit"],
+                "entry_point": {"file": ep_file, "line": e_line},
+                "critical_operation": {"file": sink_file, "line": s_line},
+                "finding_id": (
+                    f"static-x-{ep_file.replace('/','_')}-{e_line}"
+                    f"-{sink_file.replace('/','_')}-{s_line}"),
+                "origin": "static_cross",
+                "trace": [{"file": sink_file, "line": s_line,
+                           "symbol": "sink"}],
+                "reasoning": (f"route/handler {ep_file}:{e_line} reaches "
+                              f"sink {sink_file}:{s_line}"),
+            })
+            added += 1
+
+        # Round-robin: for each (entry_file, sink_file) pair, pair every route
+        # line with every sink line, bounded per pair so deep routes survive.
+        for sink_hit in sink_files[:10]:
+            for s_line in sink_hit.sink_lines[:15]:
+                for ep_hit in entry_files[:10]:
+                    # No prefix cap on route decorators (deep routes at
+                    # line 1816/1836/1959 must not be truncated).
+                    for e_line in ep_by_file.get(ep_hit.relpath, []):
+                        _emit(ep_hit.relpath, e_line,
+                              sink_hit.relpath, s_line)
+                        if added >= max_added:
+                            if stats is not None:
+                                stats.update({
+                                    "n_added": added, "limit_reached": True,
+                                })
+                            return findings
+        # Same-file: route decorator × sink lines in the same file.
+        for h in top:
+            routes = ep_by_file.get(h.relpath, [])
+            for s_line in h.sink_lines[:15]:
+                for e_line in routes:
+                    _emit(h.relpath, e_line, h.relpath, s_line)
+                    if added >= max_added:
+                        if stats is not None:
+                            stats.update({
+                                "n_added": added, "limit_reached": True,
+                            })
+                        return findings
+        if stats is not None:
+            stats["n_added"] = added
+        return findings
+
+    @staticmethod
+    def _read_lines(src_root: Path, rel: str) -> list[str]:
+        try:
+            return (src_root / rel).read_text(
+                encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+
+    def _enrich(self, finding: dict[str, Any], src_root: Path) -> dict[str, Any]:
+        ep = finding["entry_point"]
+        co = finding["critical_operation"]
+        ep_lines = self._read_lines(src_root, ep["file"])
+        co_lines = self._read_lines(src_root, co["file"])
+        sink_text = ""
+        if 1 <= co["line"] <= len(co_lines):
+            sink_text = co_lines[co["line"] - 1].strip()
+        entry_text = ""
+        if 1 <= ep["line"] <= len(ep_lines):
+            entry_text = ep_lines[ep["line"] - 1].strip()
+        trace = [
+            {"file": ep["file"], "line": ep["line"]},
+            {"file": co["file"], "line": co["line"]},
+        ]
+        origin = str(finding.get("origin", "static"))
+        if origin == "llm":
+            method = "model-suggested and source-location checked"
+        else:
+            method = f"deterministic {origin} source/sink inference"
+        reasoning = (
+            f"Static localization candidate at the declared commit: possible "
+            f"entry at {ep['file']}:{ep['line']} (`{entry_text[:80]}`); "
+            f"possible dangerous operation at {co['file']}:{co['line']} "
+            f"(`{sink_text[:80]}`). Candidate method: {method}; "
+            f"paths are repo-relative and normalized. This is a localization "
+            f"hypothesis, not a confirmed vulnerability."
+        )
+        out = dict(finding)
+        out["trace"] = trace
+        out["reasoning"] = reasoning
+        return out
+
+    def _implementation_identity(self) -> dict[str, Any]:
+        """Hash local code files that affect discovery and score calculation."""
+        repo_root = Path(__file__).resolve().parents[3]
+        paths = [
+            Path(__file__).resolve(),
+            Path(__file__).with_name("course_vulngym_localize.py").resolve(),
+            Path(__file__).with_name("course_vulngym.py").resolve(),
+            Path(__file__).with_name("leak_guard.py").resolve(),
+            Path(__file__).with_name("endpoint_relations.py").resolve(),
+            Path(__file__).with_name("typescript_endpoint_relations.py").resolve(),
+            Path(__file__).with_name("typescript_endpoint_relations.cjs").resolve(),
+            repo_root / "src" / "vulnagent" / "research" / "program_model.py",
+            repo_root / "src" / "vulnagent" / "analyzers" / "source" / "parser"
+            / "source_project_parser.py",
+            repo_root / "src" / "vulnagent" / "analyzers" / "source" / "parser"
+            / "languages.py",
+        ]
+        if self.use_model:
+            if self.provider_name == "deepseek":
+                paths.extend([
+                    repo_root / "src" / "vulnagent" / "llm" / "base.py",
+                    repo_root / "src" / "vulnagent" / "llm" / "effort.py",
+                    repo_root / "src" / "vulnagent" / "llm" / "observability.py",
+                    repo_root / "src" / "vulnagent" / "llm" / "router.py",
+                    repo_root / "src" / "vulnagent" / "llm" / "openai_compatible.py",
+                    repo_root / "src" / "vulnagent" / "llm" / "task_deadline.py",
+                ])
+            else:
+                paths.append(repo_root / "src" / "vulnagent" / "llm"
+                             / "ollama_local.py")
+        files: dict[str, str] = {}
+        combined = hashlib.sha256()
+        for path in sorted(paths):
+            relative = path.relative_to(repo_root).as_posix()
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            files[relative] = digest
+            combined.update(relative.encode("utf-8"))
+            combined.update(bytes.fromhex(digest))
+        return {"sha256": combined.hexdigest(), "files": files}
+
+    # ------------------------------------------------------------------
+    async def run(
+        self,
+        candidates: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        if self._run_started:
+            raise RuntimeError(
+                "CourseVulnGymBatchRunner instances can execute only one run")
+
+        # Validate identifiers before changing run state or invoking adapters.
+        # IDs are external data and must never be used directly as path parts.
+        requested_entry_ids: list[str] = []
+        seen_entry_ids: set[str] = set()
+        validated_candidates: list[dict[str, Any]] = []
+        for index, candidate in enumerate(candidates):
+            if not isinstance(candidate, dict):
+                raise TypeError(f"candidate at index {index} must be an object")
+            entry_id = candidate.get("entry_id")
+            if not isinstance(entry_id, str) or not entry_id.strip():
+                raise ValueError(
+                    f"candidate at index {index} requires a non-empty string entry_id")
+            if entry_id != entry_id.strip():
+                raise ValueError(
+                    f"candidate at index {index} entry_id has surrounding whitespace")
+            report_id = candidate.get("report_id")
+            if not isinstance(report_id, str) or not report_id.strip():
+                raise ValueError(
+                    f"candidate at index {index} requires a non-empty string report_id")
+            if report_id != report_id.strip():
+                raise ValueError(
+                    f"candidate at index {index} report_id has surrounding whitespace")
+            if entry_id in seen_entry_ids:
+                raise ValueError(f"duplicate entry_id in batch: {entry_id!r}")
+            seen_entry_ids.add(entry_id)
+            requested_entry_ids.append(entry_id)
+            validated_candidates.append(candidate)
+
+        with _case_history_reservation(self.case_history_root) as history_connection:
+            # The constructor snapshot and CLI preselection may be stale when
+            # another process starts at the same time. Refresh while holding
+            # the shared lock, then atomically claim the selected IDs before
+            # any model or source operation can begin.
+            self.case_history = load_consumed_case_history(
+                self.case_history_root, connection=history_connection,
+            )
+            excluded_previously_used = [
+                candidate for candidate in validated_candidates
+                if str(candidate.get("report_id", "")).strip().upper()
+                in self.case_history.report_ids
+                or str(candidate.get("entry_id", "")).strip()
+                in self.case_history.entry_ids
+            ]
+            excluded_entry_ids = {
+                str(candidate["entry_id"])
+                for candidate in excluded_previously_used
+            }
+            candidates = [
+                candidate for candidate in validated_candidates
+                if str(candidate["entry_id"]) not in excluded_entry_ids
+            ]
+            if self.max_entries is not None:
+                candidates = candidates[:self.max_entries]
+            if not candidates:
+                raise ValueError(
+                    "all VulnGym candidates were already selected in prior runs; "
+                    "no model or source operation was started")
+
+            run_state_path = self.out_dir / "run_state.json"
+            if run_state_path.exists():
+                try:
+                    prior_run_state = json.loads(
+                        run_state_path.read_text(encoding="utf-8"),
+                    )
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    raise RuntimeError(
+                        "existing VulnGym run state is unreadable; refusing "
+                        "to share its output directory"
+                    ) from None
+                if not isinstance(prior_run_state, dict):
+                    raise RuntimeError(
+                        "existing VulnGym run state is invalid; refusing "
+                        "to share its output directory"
+                    )
+                if prior_run_state.get("status") == "running":
+                    raise RuntimeError(
+                        "another VulnGym run is marked active in this output "
+                        "directory"
+                    )
+
+            entry_ids = [str(candidate["entry_id"]) for candidate in candidates]
+            run_decision_dir = self.decision_dir / self.run_id
+            run_eval_attempt = self.eval_dir / f"eval_report.{self.run_id}.json"
+            if run_eval_attempt.exists():
+                raise RuntimeError(
+                    f"run_id already has an evaluator artifact: {self.run_id}")
+            # The run-scoped directory reserves the identity and also prevents
+            # a repeated/colliding run_id from overwriting another run's traces.
+            run_decision_dir.mkdir(parents=True, exist_ok=False)
+            case_selection = {
+                "schema": "vulngym-case-selection/1",
+                "run_id": self.run_id,
+                "selection_mode": self.selection_mode,
+                "selection_seed": self.selection_seed,
+                "requested_entry_ids": requested_entry_ids,
+                "selected_entry_ids": entry_ids,
+                "selected_report_ids": sorted({
+                    str(candidate["report_id"]).strip().upper()
+                    for candidate in candidates
+                }),
+                "excluded_repeated_entry_ids": sorted({
+                    str(candidate["entry_id"])
+                    for candidate in excluded_previously_used
+                }),
+                "excluded_repeated_report_ids": sorted({
+                    str(candidate["report_id"]).strip().upper()
+                    for candidate in excluded_previously_used
+                }),
+                "prior_history_root": str(self.case_history_root),
+                "prior_history_manifest_count": self.case_history.manifest_count,
+                "prior_history_sha256": self.case_history.sha256,
+                "prior_used_report_ids": sorted(self.case_history.report_ids),
+                "prior_used_entry_ids": sorted(self.case_history.entry_ids),
+                "created_at": self.started_at,
+            }
+            case_selection_path = self.out_dir / "case_selection.json"
+            history_selection_path = (
+                self.case_history_root / "case_selections" / self.run_id
+                / "case_selection.json"
+            )
+            selection_text = json.dumps(
+                case_selection, ensure_ascii=False, indent=2,
+            ) + "\n"
+            # Keep a central immutable ledger copy inside history_root before
+            # publishing the output projection. If the process stops before
+            # the SQLite transaction commits, the next run still sees this
+            # atomic reservation even when --out is elsewhere.
+            _atomic_write_text(history_selection_path, selection_text)
+            _atomic_write_text(
+                case_selection_path, selection_text,
+            )
+            _atomic_write_text(
+                run_state_path,
+                json.dumps({
+                    "schema_version": 1,
+                    "run_id": self.run_id,
+                    "status": "running",
+                    "started_at": self.started_at,
+                    "manifest_sha256": None,
+                }, ensure_ascii=False, indent=2) + "\n",
+            )
+            selected_at = self.started_at
+            history_connection.executemany(
+                "INSERT INTO consumed_reports(report_id, run_id, selected_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(report_id) DO NOTHING",
+                [
+                    (str(candidate["report_id"]).strip().upper(),
+                     self.run_id, selected_at)
+                    for candidate in candidates
+                ],
+            )
+            history_connection.executemany(
+                "INSERT INTO consumed_entries(entry_id, report_id, run_id, "
+                "selected_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(entry_id) DO NOTHING",
+                [
+                    (str(candidate["entry_id"]),
+                     str(candidate["report_id"]).strip().upper(),
+                     self.run_id, selected_at)
+                    for candidate in candidates
+                ],
+            )
+            self._run_started = True
+        results: list[EntryResult] = []
+        decision_trace_artifacts: list[dict[str, Any]] = []
+        # Sequential provider calls keep rate and cost behavior predictable.
+        for public in candidates:
+            LOGGER.info("localizing one public entry")
+            try:
+                res = await self._localize_one(public)
+            except Exception as exc:
+                # One malformed repository or unexpected per-entry failure
+                # must not erase completed work for every other public entry.
+                # Keep raw exception text out of the manifest/logs because
+                # adapters can include request details in their messages.
+                LOGGER.error(
+                    "localization failed for one entry (%s)",
+                    type(exc).__name__,
+                )
+                res = EntryResult(
+                    entry_id=public["entry_id"],
+                    report_id=str(public.get("report_id", "")),
+                    project=str(public.get("project", "")),
+                    repo_url=str(public.get("repo_url", "")),
+                    commit=str(public.get("commit", "")),
+                    findings=[], n_ranked=0, top_files=[], model_raw="",
+                    model_error=None, model_picks={},
+                    decision_trace=[{
+                        "run_id": self.run_id,
+                        "entry_id": public["entry_id"],
+                        "status": "failed",
+                        "error_kind": type(exc).__name__,
+                    }],
+                    snapshot=None,
+                    error=f"localization_exception:{type(exc).__name__}",
+                )
+            results.append(res)
+            trace_text = json.dumps(
+                res.decision_trace, ensure_ascii=False, indent=2,
+            )
+            trace_name = hashlib.sha256(
+                public["entry_id"].encode("utf-8")).hexdigest() + ".json"
+            trace_path = run_decision_dir / trace_name
+            _atomic_write_text(
+                trace_path, trace_text,
+            )
+            decision_trace_artifacts.append({
+                "entry_id": public["entry_id"],
+                "path": trace_path.relative_to(self.out_dir).as_posix(),
+                "sha256": hashlib.sha256(
+                    trace_text.encode("utf-8")).hexdigest(),
+                "n_events": len(res.decision_trace),
+            })
+
+        # Aggregate findings.jsonl
+        all_findings: list[dict[str, Any]] = []
+        for res in results:
+            all_findings.extend(res.findings)
+        per_report = _aggregate_per_report(results)
+        findings_path = self.out_dir / "findings.jsonl"
+        _atomic_write_lines(
+            findings_path,
+            (json.dumps(f, ensure_ascii=False) + "\n" for f in all_findings),
+        )
+        pre_relation_path = self.out_dir / "endpoint_candidates_pre_relation.jsonl"
+        pre_relation_rows = [
+            {
+                "run_id": self.run_id,
+                "entry_id": result.entry_id,
+                "candidate": candidate,
+            }
+            for result in results
+            for candidate in result.pre_relation_findings
+        ]
+        _atomic_write_lines(
+            pre_relation_path,
+            (json.dumps(item, ensure_ascii=False) + "\n"
+             for item in pre_relation_rows),
+        )
+        exploration_path = self.out_dir / "endpoint_exploration.jsonl"
+        exploration_rows = [
+            {
+                "run_id": self.run_id,
+                "entry_id": result.entry_id,
+                **candidate,
+            }
+            for result in results
+            for candidate in result.endpoint_exploration
+        ]
+        _atomic_write_lines(
+            exploration_path,
+            (json.dumps(item, ensure_ascii=False) + "\n"
+             for item in exploration_rows),
+        )
+
+        eval_json = self.eval_dir / "eval_report.json"
+        eval_stdout = self.eval_dir / "eval_stdout.txt"
+        eval_summary: dict[str, Any] = {}
+        evaluation_status = "not_run_no_findings"
+        evaluation_exit_code: int | None = None
+        evaluation_error: str | None = None
+        evaluation_output_path: str | None = None
+        evaluation_output_sha256: str | None = None
+        evaluation_stdout_written = False
+        if findings_path.stat().st_size > 0:
+            eval_attempt = self.eval_dir / f"eval_report.{self.run_id}.json"
+
+            def _output_text(value: Any) -> str:
+                if isinstance(value, bytes):
+                    return value.decode("utf-8", errors="replace")
+                return "" if value is None else str(value)
+
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(self.evaluate_py), str(findings_path),
+                     "--entries", str(self.entries_path),
+                     "--json-out", str(eval_attempt), "--verbose"],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=300,
+                )
+                evaluation_exit_code = proc.returncode
+                _atomic_write_text(
+                    eval_stdout,
+                    proc.stdout + "\n--- stderr ---\n" + proc.stderr,
+                )
+                evaluation_stdout_written = True
+                if proc.returncode != 0:
+                    evaluation_status = "failed_exit"
+                    evaluation_error = (
+                        f"evaluator exited with code {proc.returncode}")
+                elif not eval_attempt.is_file():
+                    evaluation_status = "missing_output"
+                    evaluation_error = "evaluator exited successfully without JSON output"
+                else:
+                    try:
+                        parsed = json.loads(eval_attempt.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError) as exc:
+                        evaluation_status = "invalid_output"
+                        evaluation_error = f"{type(exc).__name__}: {exc}"[:1000]
+                    else:
+                        if not isinstance(parsed, dict):
+                            evaluation_status = "invalid_output"
+                            evaluation_error = "evaluator JSON root must be an object"
+                        else:
+                            schema_error = _evaluation_summary_error(parsed)
+                            if schema_error:
+                                evaluation_status = "invalid_output"
+                                evaluation_error = schema_error
+                            else:
+                                # Keep the run-scoped report immutable. The
+                                # stable path is only a convenience projection;
+                                # manifests must point at the artifact that
+                                # will not be replaced by a later run.
+                                evaluation_output_path = eval_attempt.relative_to(
+                                    self.out_dir).as_posix()
+                                evaluation_output_sha256 = hashlib.sha256(
+                                    eval_attempt.read_bytes()).hexdigest()
+                                _atomic_write_text(
+                                    eval_json,
+                                    eval_attempt.read_text(encoding="utf-8"),
+                                )
+                                eval_summary = parsed
+                                evaluation_status = "succeeded"
+            except subprocess.TimeoutExpired as exc:
+                evaluation_status = "timeout"
+                evaluation_error = "evaluator exceeded 300 second timeout"
+                evaluation_exit_code = None
+                _atomic_write_text(
+                    eval_stdout,
+                    _output_text(exc.stdout) + "\n--- stderr ---\n"
+                    + _output_text(exc.stderr),
+                )
+                evaluation_stdout_written = True
+            except OSError as exc:
+                evaluation_status = (
+                    "artifact_error" if evaluation_exit_code is not None
+                    else "launch_error")
+                evaluation_error = f"{type(exc).__name__}: {exc}"[:1000]
+                _atomic_write_text(
+                    eval_stdout, f"evaluator launch failed: {evaluation_error}\n",
+                )
+                evaluation_stdout_written = True
+            if eval_attempt.is_file() and evaluation_output_path is None:
+                evaluation_output_path = eval_attempt.relative_to(
+                    self.out_dir).as_posix()
+                evaluation_output_sha256 = hashlib.sha256(
+                    eval_attempt.read_bytes()).hexdigest()
+
+        finding_generation = _aggregate_finding_generation(results)
+
+        # Manifest
+        covered = sorted(
+            a["report_id"] for a in eval_summary.get("advisories", [])
+            if a.get("covered"))
+        manifest = {
+            "run_id": self.run_id,
+            "git_head": self._git_head(),
+            "code_identity": self._implementation_identity(),
+            "model": self.model,
+            "provider": self.provider_name,
+            "llm_endpoint": self.base_url,
+            "vendor_dir": str(self.vendor_dir),
+            "out_dir": str(self.out_dir),
+            "started_at": self.started_at,
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "n_candidates": len(candidates),
+            "selected_entry_ids": entry_ids,
+            "requested_entry_ids": requested_entry_ids,
+            "excluded_repeated_entry_ids": sorted({
+                str(candidate["entry_id"]) for candidate in excluded_previously_used
+            }),
+            "excluded_repeated_report_ids": sorted({
+                str(candidate["report_id"]).strip().upper()
+                for candidate in excluded_previously_used
+            }),
+            "case_selection_path": case_selection_path.relative_to(
+                self.out_dir).as_posix(),
+            "case_selection_sha256": hashlib.sha256(
+                case_selection_path.read_bytes()).hexdigest(),
+            "history_case_selection_path": str(history_selection_path),
+            "history_case_selection_sha256": hashlib.sha256(
+                history_selection_path.read_bytes()).hexdigest(),
+            "prior_case_history": {
+                "root": str(self.case_history_root),
+                "manifest_count": self.case_history.manifest_count,
+                "sha256": self.case_history.sha256,
+                "report_ids": sorted(self.case_history.report_ids),
+                "entry_ids": sorted(self.case_history.entry_ids),
+            },
+            "n_entries_processed": len(results),
+            "n_entries_failed": sum(result.error is not None for result in results),
+            "decision_trace_artifacts": decision_trace_artifacts,
+            "n_findings": len(all_findings),
+            "n_endpoint_exploration_candidates": len(exploration_rows),
+            "endpoint_exploration_path": exploration_path.relative_to(
+                self.out_dir).as_posix(),
+            "endpoint_exploration_sha256": hashlib.sha256(
+                exploration_path.read_bytes()).hexdigest(),
+            "source_cache_root": str(self.cache.root),
+            "source_downloads_enabled": self.allow_downloads,
+            "model_used": self.use_model,
+            "reasoning_effort": (
+                self.reasoning_effort
+                if self.provider_name == "deepseek" else None
+            ),
+            "max_model_output_tokens": self.max_output_tokens,
+            "selection_mode": self.selection_mode,
+            "selection_seed": self.selection_seed,
+            "manual_report_filter": list(self.selection_report_ids),
+            "strict_blind": self.strict_blind,
+            "discovery_ground_truth_read": (
+                self.selection_mode == "reference_assisted"),
+            "evaluation_status": evaluation_status,
+            "evaluation_exit_code": evaluation_exit_code,
+            "evaluation_error": evaluation_error,
+            "evaluation_output_path": evaluation_output_path,
+            "evaluation_output_sha256": evaluation_output_sha256,
+            "evaluation_stdout_path": (
+                eval_stdout.relative_to(self.out_dir).as_posix()
+                if evaluation_stdout_written else None
+            ),
+            "evaluation_reads_reference_labels": (
+                evaluation_status == "succeeded"),
+            "model_usage": {
+                **self._usage_totals,
+                "cost_is_estimate": self._usage_totals["priced_calls"] > 0,
+                "unpriced_calls": max(
+                    0, self._usage_totals["calls"]
+                    - self._usage_totals["priced_calls"]),
+            },
+            "max_findings_per_entry": self.max_findings_per_entry,
+            "finding_generation": finding_generation,
+            "finding_output_sha256": hashlib.sha256(
+                findings_path.read_bytes()).hexdigest(),
+            "pre_relation_candidates_path": pre_relation_path.relative_to(
+                self.out_dir).as_posix(),
+            "pre_relation_candidates_sha256": hashlib.sha256(
+                pre_relation_path.read_bytes()).hexdigest(),
+            "n_pre_relation_candidates": len(pre_relation_rows),
+            "evaluation_identity": {
+                "entries_sha256": hashlib.sha256(
+                    self.entries_path.read_bytes()).hexdigest(),
+                "evaluator_sha256": hashlib.sha256(
+                    self.evaluate_py.read_bytes()).hexdigest(),
+                "line_tolerance": 5,
+                "path_policy": "normalized_exact",
+                "direction": "strict",
+            },
+            "ground_truth_read": (
+                self.selection_mode == "reference_assisted"),
+            "label_fields_used_for_selection": (
+                ["verify", "critical_operation.file"]
+                if self.selection_mode == "reference_assisted" else []
+            ),
+            "redaction_enforced": True,
+            "denylist_blocked_roots": [str(p) for p in
+                                       self.denylist.blocked_roots],
+            "covered_report_ids": covered,
+            "n_covered_advisories": len(covered),
+            "advisory_recall": eval_summary.get("recall", {}).get(
+                "advisory_level"),
+            "entry_recall": eval_summary.get("recall", {}).get("entry_level"),
+            "per_report": per_report,
+        }
+        manifest_path = self.out_dir / "manifest.json"
+        _atomic_write_text(
+            manifest_path,
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        )
+        _atomic_write_text(
+            run_state_path,
+            json.dumps({
+                "schema_version": 1,
+                "run_id": self.run_id,
+                "status": "completed",
+                "started_at": self.started_at,
+                "finished_at": manifest["finished_at"],
+                "manifest_sha256": hashlib.sha256(
+                    manifest_path.read_bytes()).hexdigest(),
+            }, ensure_ascii=False, indent=2) + "\n",
+        )
+        return manifest
+
+    @staticmethod
+    def _git_head() -> str | None:
+        repo_root = Path(__file__).resolve().parents[3]
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Batch VulnGym static localizer")
+    p.add_argument("--vendor", required=True, type=Path,
+                   help="path to vendor/VulnGym")
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--model", default=None)
+    p.add_argument("--provider", choices=("ollama", "deepseek"),
+                   default="deepseek",
+                   help="provider used by this batch run")
+    p.add_argument("--base-url", default=None)
+    p.add_argument("--timeout", type=float, default=300.0)
+    p.add_argument("--max-findings", type=int, default=200)
+    p.add_argument("--reasoning-effort",
+                   choices=("off", "low", "high", "max"), default="high",
+                   help="DeepSeek reasoning budget (default: high)")
+    p.add_argument("--max-output-tokens", type=int, default=16_384,
+                   help="maximum model output tokens per localization request")
+    p.add_argument("--max-entries", type=int, default=None,
+                   help="cap fresh entries after deterministic ordering and history reservation")
+    p.add_argument("--selection-mode",
+                   choices=("blind_public", "reference_assisted"),
+                   default="blind_public",
+                   help="public-only blind sampling by default; reference-assisted is diagnostic only")
+    p.add_argument("--selection-seed", default="vulnagent-public-v1",
+                   help="stable seed used for public-only sample ordering")
+    p.add_argument("--only-reports", default="",
+                   help="comma-separated public report_ids; any manual subset is marked non-blind")
+    p.add_argument("--no-model", action="store_true")
+    p.add_argument("--offline-cache", type=Path, default=None,
+                   help="reuse this existing snapshot cache and fail closed "
+                        "on misses; network downloads stay disabled")
+    p.add_argument(
+        "--case-history-root", type=Path,
+        default=Path(__file__).resolve().parents[3] / "artifacts" / "course_exam",
+        help="prior VulnGym run manifests used to avoid reselecting consumed cases",
+    )
+    p.add_argument("--allow-downloads", action="store_true",
+                   help="explicitly allow fetching missing source snapshots")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    report_ids = None
+    if args.only_reports:
+        report_ids = {
+            value.strip().upper() for value in args.only_reports.split(",")
+            if value.strip()
+        }
+    history = load_consumed_case_history(args.case_history_root)
+    candidates = load_redacted_candidates(
+        args.vendor / "data" / "entries.jsonl",
+        selection_mode=args.selection_mode,
+        selection_seed=args.selection_seed,
+        report_ids=report_ids,
+        exclude_report_ids=set(history.report_ids),
+        exclude_entry_ids=set(history.entry_ids),
+        # Keep the full deterministic order through reservation. The Runner
+        # applies the cap under the inter-process case-history lock so a
+        # concurrent run cannot make this preselected slice underfill.
+        max_entries=None,
+    )
+    LOGGER.info("selected %d candidate advisories", len(candidates))
+    if not candidates:
+        raise SystemExit(
+            "no unconsumed VulnGym candidates remain after applying case history")
+
+    llm: BaseLLM | None = None
+    model = args.model or "qwen2.5:7b-instruct-q4_K_M"
+    base_url = args.base_url or "http://127.0.0.1:11434"
+    timeout = args.timeout
+    if args.provider == "deepseek" and not args.no_model:
+        from vulnagent.llm.router import LLMRouter
+        from vulnagent.settings import get_settings
+
+        settings = get_settings()
+        llm = LLMRouter.from_settings(settings).get("deepseek")
+        model = args.model or settings.deepseek_model
+        base_url = args.base_url or settings.deepseek_base_url
+        timeout = max(settings.llm_timeout_seconds, 120.0)
+
+    runner = CourseVulnGymBatchRunner(
+        vendor_dir=args.vendor, out_dir=args.out, model=model,
+        base_url=base_url, timeout_seconds=timeout,
+        max_findings_per_entry=args.max_findings,
+        max_entries=args.max_entries,
+        reasoning_effort=args.reasoning_effort,
+        max_output_tokens=args.max_output_tokens,
+        use_model=not args.no_model,
+        cache_dir=args.offline_cache,
+        allow_downloads=args.allow_downloads,
+        case_history_root=args.case_history_root,
+        llm=llm, provider_name=args.provider,
+        selection_mode=args.selection_mode,
+        selection_seed=args.selection_seed,
+        strict_blind=(
+            args.selection_mode == "blind_public" and report_ids is None),
+        selection_report_ids=report_ids,
+    )
+    manifest = asyncio.run(runner.run(candidates))
+    ar = manifest.get("advisory_recall") or {}
+    print(f"\nrun_id: {manifest['run_id']}")
+    print(f"covered advisories: {ar.get('numerator')}/{ar.get('denominator')}")
+    print(f"covered report_ids: {manifest['covered_report_ids']}")
+    print(f"manifest: {args.out}/manifest.json")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

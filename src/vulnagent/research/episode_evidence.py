@@ -68,6 +68,16 @@ def build_episode_evidence(
             continue
         stack_hash = group.get("stack_hash", f"g{idx}")
         evidence_id = f"ev-{target_key}-ep{episode}-{stack_hash}"
+        # Stage A: per-crash cross-version identity travels verbatim into the
+        # Evidence payload so an ep1/ep2 merge never rebinds a crash to the then
+        # active harness.  Absent fields default to "" (honest unknown).
+        identity = {
+            "harness_version": group.get("harness_version", -1),
+            "build_id": group.get("build_id", ""),
+            "input_sha256": group.get("input_sha256", ""),
+            "log_sha256": group.get("log_sha256", ""),
+            "episode_id": group.get("episode_id", ""),
+        }
         ev = Evidence(
             evidence_id=evidence_id,
             task_id=task_id,
@@ -86,6 +96,7 @@ def build_episode_evidence(
                 "stack_hash": stack_hash,
                 "stack_head": group.get("stack_head", []),
                 "files": group.get("files", []),
+                **identity,
             },
             reliability=0.85,
             created_by="episode_evidence",

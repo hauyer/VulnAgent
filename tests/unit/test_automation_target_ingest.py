@@ -71,6 +71,40 @@ def test_ingest_directory_probes_and_registers(tmp_path: Path):
     assert "include" in spec.include_roots
 
 
+def test_ingest_single_c_translation_unit_discovers_linkable_entry(tmp_path: Path):
+    """Headerless, self-contained parser files must enter the formal path."""
+    project = tmp_path / "luma"
+    project.mkdir()
+    (project / "luma_chunk_reader.c").write_text(
+        "#include <stddef.h>\n"
+        "#include <string.h>\n"
+        "static int internal_helper(const unsigned char *p) { return p != 0; }\n"
+        "int luma_chunk_parse(const unsigned char *data, size_t size) {\n"
+        "  unsigned char out[8] = {0};\n"
+        "  if (size > sizeof(out)) return -1;\n"
+        "  if (size) memcpy(out, data, size);\n"
+        "  return internal_helper(out);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    result = TargetIngestor(tmp_path / "workspace").ingest(str(project))
+
+    assert result.spec.build_system == "unknown"
+    assert result.spec.source_files == ("luma_chunk_reader.c",)
+    entries = {entry.name: entry for entry in result.spec.entry_functions}
+    assert "luma_chunk_parse" in entries
+    assert "internal_helper" not in entries
+    entry = entries["luma_chunk_parse"]
+    assert entry.source_file == "luma_chunk_reader.c"
+    assert entry.signature.startswith("int luma_chunk_parse(")
+    assert len(result.registry) == 1
+    ref = result.registry.all_refs()[0]
+    assert ref.file == "luma_chunk_reader.c"
+    assert ref.file_hash
+    assert "one C translation unit" in " ".join(result.spec.warnings)
+
+
 def test_ingest_tarball_extracts(tmp_path: Path):
     _make_synthetic_project(tmp_path / "stage")
     proj = tmp_path / "stage" / "libx-1.0"

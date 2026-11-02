@@ -31,6 +31,12 @@ import pytest
 
 from vulnagent.agents.verification_agent import VerificationAgent
 from vulnagent.bootstrap import REPOSITORY_ROOT
+from vulnagent.automation.harness_validity import (
+    HARNESS_VALID,
+    SMOKE_OK,
+    classify_smoke,
+    static_harness_validity,
+)
 from vulnagent.contracts import (
     AnalysisContext,
     Evidence,
@@ -51,6 +57,7 @@ from vulnagent.sandbox import (
 )
 from vulnagent.sandbox.compiler import locate_clang
 from vulnagent.verification.candidate_adapter import result_to_candidate
+from vulnagent.verification.behavior_regression import LegalSampleSpec
 from vulnagent.verification.evidence_verifier import EvidenceVerifier
 from vulnagent.verification.replay_backed_verifier import ReplayBackedVerifier
 from vulnagent.verification.replay_job import sha256_hex_prefix
@@ -115,6 +122,29 @@ def test_formal_auto_replay_job_closed_loop_on_c119() -> None:
     legal_input = run_dir / "legal-input.bin"
     legal_input.write_bytes(b"HELLO_WORLD")
 
+    # Stage-D confirmation requires sourced harness-validity evidence.  The
+    # source is the fuzz entry itself, so check that fuzz data flows to the
+    # claimed target call and run a benign seed through the built harness.
+    static_validity = static_harness_validity(
+        (CASE_DIR / "vuln.c").read_text(encoding="utf-8"),
+        known_entries=frozenset({"strcpy"}),
+    )
+    smoke_run = sandbox.execute(
+        command=[str(result.binary_path), str(legal_input)],
+        work_dir=discovery_build,
+    )
+    smoke_log = smoke_run.stderr + "\n" + smoke_run.stdout
+    smoke_status = classify_smoke(
+        smoke_log,
+        executed_units=1 if smoke_run.executed and not smoke_run.timed_out else 0,
+        exit_code=smoke_run.return_code,
+    )
+    assert static_validity.build_valid
+    assert static_validity.preconditions_ok
+    assert static_validity.input_reached_entry
+    assert smoke_run.executed and not smoke_run.timed_out
+    assert smoke_run.return_code == 0 and smoke_status == SMOKE_OK
+
     # -- discovery side auto-promotes the candidate WITH the auto-built job --
     hres = HypothesisResult(
         hypothesis_id="h-c119-e2e",
@@ -137,12 +167,27 @@ def test_formal_auto_replay_job_closed_loop_on_c119() -> None:
         expected_location="vuln.c:12",
         expected_access="write",
         discovery_log_path=str(discovery_log),
-        legal_inputs=[str(legal_input)],
-        legal_inputs_expected_behavior=["fixed build copies short input within 16-byte buffer, rc=0, no fault"],
+        legal_samples=[LegalSampleSpec(
+            path=str(legal_input),
+            expected_behavior=(
+                "fixed build copies short input within 16-byte buffer, "
+                "returns cleanly and reports no memory fault"
+            ),
+            oracle={"oracle_type": "exit_code", "allowed_codes": [0]},
+        )],
     )
     assert cand is not None
     rctx = cand.metadata.get("replay_context")
     assert isinstance(rctx, dict), "discovery side must auto-attach replay_context"
+    rctx["harness_validity"] = {
+        "validity": HARNESS_VALID,
+        "validity_source": "smoke",
+        "reasons": list(static_validity.reasons),
+        "build_valid": static_validity.build_valid,
+        "preconditions_ok": static_validity.preconditions_ok,
+        "input_reached_entry": static_validity.input_reached_entry,
+        "smoke": smoke_status,
+    }
     assert rctx["replay_job_id"].startswith("replay-job-")
     assert rctx["discovery_run_id"]
     assert rctx["input_sha256"] == sha256_hex_prefix(CASE_DIR / "trigger.bin")

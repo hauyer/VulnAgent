@@ -53,6 +53,28 @@ class TestThreeLayers:
         assert "LLVMFuzzerTestOneInput" in layers.harness_observed
         assert layers.target_effectively_tested
 
+    def test_unjoined_static_symbol_is_unknown_not_zero_coverage(self) -> None:
+        layers = recompute_layers(
+            _ok_blob(observed=("muijs_parse",)),
+            static_reachable={"program_index.muijs_parse"},
+            harness_file_names=HARNESS, target_file_roots=ROOTS,
+        )
+
+        assert layers.target_effectively_tested is True
+        assert layers.target_observed == {"muijs_parse"}
+        assert layers.target_coverage_rate is None
+        assert layers.reachable_but_not_observed is None
+
+    def test_rate_uses_only_static_functions_in_current_binary(self) -> None:
+        layers = recompute_layers(
+            _ok_blob(observed=("muijs_parse",)),
+            static_reachable={"muijs_parse", "jsA_dump", "not_in_binary"},
+            harness_file_names=HARNESS, target_file_roots=ROOTS,
+        )
+
+        assert layers.target_coverage_rate == 0.5
+        assert layers.reachable_but_not_observed == {"jsA_dump"}
+
     def test_missing_layer_is_unavailable_not_zero(self) -> None:
         layers = recompute_layers(
             {"status": "unavailable"}, static_reachable={"muijs_parse"},
@@ -61,6 +83,11 @@ class TestThreeLayers:
         assert layers.status == CoverageState.UNAVAILABLE
         assert layers.dynamic_observed == frozenset()
         assert not layers.is_known_zero
+        assert layers.target_effectively_tested is None
+        unavailable = layers.to_dict()
+        assert unavailable["target_effectively_tested"] is None
+        assert unavailable["counts"]["dynamic_observed"] is None
+        assert unavailable["reachable_not_observed"] is None
         # unknown is never reported as a coverage rate.
         assert layers.target_coverage_rate is None
 

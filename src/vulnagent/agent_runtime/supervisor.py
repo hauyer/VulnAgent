@@ -3,7 +3,16 @@
 from collections.abc import Callable
 from typing import Any
 
-from vulnagent.contracts import AnalysisContext, TargetType, Task
+from vulnagent.contracts import (
+    ANALYSIS_MODE_COURSE_IMPORT,
+    ANALYSIS_MODE_COURSE_TASK,
+    ANALYSIS_MODE_KEY,
+    ANALYSIS_MODE_LLM_VULNERABILITY,
+    ANALYSIS_MODE_RESEARCH,
+    AnalysisContext,
+    TargetType,
+    Task,
+)
 
 from .evidence_gap import EvidenceGapPlanner, PlanDecision, PlannedAction
 from .router import AgentRoute, RouteDecision
@@ -44,10 +53,45 @@ class Supervisor:
         if current is None:
             return RouteDecision(AgentRoute.PLANNER, "initialize a structured plan")
         if current == AgentRoute.PLANNER.value:
-            if task.target.metadata.get("analysis_mode") == "research":
+            modes = self._analysis_modes(task)
+            known_modes = modes & {
+                ANALYSIS_MODE_COURSE_TASK,
+                ANALYSIS_MODE_RESEARCH,
+                ANALYSIS_MODE_COURSE_IMPORT,
+                ANALYSIS_MODE_LLM_VULNERABILITY,
+            }
+            if len(known_modes) > 1:
+                return RouteDecision(
+                    AgentRoute.REPORT,
+                    "multiple analysis modes cannot be dispatched together",
+                    execution_failed=True,
+                )
+            if ANALYSIS_MODE_COURSE_TASK in modes:
+                if self._available(AgentRoute.COURSE_TASK, task):
+                    return RouteDecision(
+                        AgentRoute.COURSE_TASK,
+                        "explicitly authorized course task uses its formal execution adapter",
+                    )
+                return RouteDecision(
+                    AgentRoute.REPORT,
+                    "course task execution adapter is unavailable",
+                    execution_failed=True,
+                )
+            if ANALYSIS_MODE_RESEARCH in modes:
                 return RouteDecision(
                     AgentRoute.FUZZ,
                     "research discovery adapter prepares or executes the admitted project",
+                )
+            if ANALYSIS_MODE_LLM_VULNERABILITY in modes:
+                if self._available(AgentRoute.LLM_VULNERABILITY, task):
+                    return RouteDecision(
+                        AgentRoute.LLM_VULNERABILITY,
+                        "durable local scan record is the discovery input",
+                    )
+                return RouteDecision(
+                    AgentRoute.REPORT,
+                    "llm vulnerability discovery agent is unavailable",
+                    execution_failed=True,
                 )
             route = (
                 AgentRoute.PROGRAM_RESTORATION
@@ -101,8 +145,16 @@ class Supervisor:
             if self._fuzz_requested(task, context) and AgentRoute.FUZZ.value not in history:
                 return RouteDecision(AgentRoute.FUZZ, "authorized dynamic evidence was requested")
             return RouteDecision(AgentRoute.VERIFICATION, "candidate requires independent verification")
-        if current == AgentRoute.FUZZ.value:
+        if current in {
+            AgentRoute.FUZZ.value,
+            AgentRoute.LLM_VULNERABILITY.value,
+        }:
             return RouteDecision(AgentRoute.VERIFICATION, "dynamic evidence is ready for verification")
+        if current == AgentRoute.COURSE_TASK.value:
+            return RouteDecision(
+                AgentRoute.VERIFICATION,
+                "course result is recorded; continue through formal verification/report stages",
+            )
         if current == AgentRoute.VERIFICATION.value:
             verification_messages = [
                 message
@@ -280,6 +332,22 @@ class Supervisor:
             "candidate requires independent verification",
             metadata=gap_metadata,
         )
+
+    @staticmethod
+    def _analysis_modes(task: Task) -> set[str]:
+        """Normalize the declared analysis mode into a fail-closed set."""
+
+        metadata = task.target.metadata if isinstance(task.target.metadata, dict) else {}
+        raw = metadata.get(ANALYSIS_MODE_KEY)
+        if isinstance(raw, str):
+            return {raw} if raw.strip() else set()
+        if isinstance(raw, (list, tuple, set, frozenset)):
+            return {
+                item.strip()
+                for item in raw
+                if isinstance(item, str) and item.strip()
+            }
+        return set()
 
     @staticmethod
     def _protected_binary(task: Task) -> bool:

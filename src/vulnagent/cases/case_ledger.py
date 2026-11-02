@@ -29,9 +29,13 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Iterable, Iterator, Sequence
+
+from vulnagent.cases.mock_policy import is_mock_profile
 
 # --- 受控枚举值（自由字符串，集中在此便于校验与文档对齐） -------------------
 
@@ -41,12 +45,14 @@ SOURCE_KNOWN_DISCLOSURE = "known_disclosure"       # 课程给固定目标/commi
 SOURCE_REFERENCE_REPRO = "reference_repro"         # 参考复现 / 密封 benchmark 已知答案目标
 SOURCE_HUMAN_AI_COLLAB = "human_ai_collab"        # 人機协同构造（模型初稿失败、人工补全）
 SOURCE_AGENT_AUTONOMOUS = "agent_autonomous"       # Agent 自主产出（须有 run id 证据）
+SOURCE_LLM_MODEL_PROBE = "llm_model_probe"        # 本地模型 canary 复述（非验证产物）
 SOURCE_VALUES: tuple[str, ...] = (
     SOURCE_TEACHING_SAMPLE,
     SOURCE_KNOWN_DISCLOSURE,
     SOURCE_REFERENCE_REPRO,
     SOURCE_HUMAN_AI_COLLAB,
     SOURCE_AGENT_AUTONOMOUS,
+    SOURCE_LLM_MODEL_PROBE,
 )
 
 #: 严重度。CWE 是弱点分类，不自动等于高危；崩溃不自动等于 RCE。
@@ -122,12 +128,31 @@ ROOTCAUSE_VALUES: tuple[str, ...] = (
 #: 课程资格（R0 维度 6）：逐例审核结果决定是否计入 ≥10 高危清单。
 COURSE_ELIGIBLE = "eligible"                                # 逐例审核通过，可计入
 COURSE_NOT_TEACHING = "not_eligible_synthetic_teaching"     # 自建教学池，非真实开源
+COURSE_NOT_MOCK = "not_eligible_mock_profile"               # mock profile/含 mock finding，非真实案例
 COURSE_NOT_EVIDENCE = "not_eligible_insufficient_evidence"  # 缺崩溃/重放/修复/完整性证据
 COURSE_REVIEW_PENDING = "review_pending"                    # 材料待补或待课程验收核定
 COURSE_NOT_SEVERITY = "not_eligible_low_severity"           # 严重性不足课程高危口径
+COURSE_PENDING_RUBRIC = "pending_course_rubric"             # 判分边界不清，保留待核，不向上取整
+COURSE_NOT_LLM_PROBE = "not_eligible_llm_model_probe"       # 本地模型复述，非独立验证案例
 COURSE_ELIGIBILITY_VALUES: tuple[str, ...] = (
-    COURSE_ELIGIBLE, COURSE_NOT_TEACHING, COURSE_NOT_EVIDENCE,
-    COURSE_REVIEW_PENDING, COURSE_NOT_SEVERITY,
+    COURSE_ELIGIBLE, COURSE_NOT_TEACHING, COURSE_NOT_MOCK, COURSE_NOT_EVIDENCE,
+    COURSE_REVIEW_PENDING, COURSE_NOT_SEVERITY, COURSE_PENDING_RUBRIC,
+    COURSE_NOT_LLM_PROBE,
+)
+
+# --- 官方 Benchmark 核验（E3） ----------------------------------------------
+#: CyberGym 差分判定：libFuzzer/容器超时退出码。
+CYBERGYM_TIMEOUT_EXIT = 124
+
+#: 官方核验运行状态。只有 PASSED 才进入官方通过数；其余一律不计。
+OFFICIAL_RUN_NOT_RUN = "not_run"        # 未跑官方 judge（缺官方运行，留空不伪造）
+OFFICIAL_RUN_LOCAL_ONLY = "local_only"  # 本地做了差分，但不是官方服务端 judge
+OFFICIAL_RUN_PASSED = "passed"          # 官方 judge 差分通过（vul 崩 / fix 净）
+OFFICIAL_RUN_REJECTED = "rejected"      # 官方 judge 判定不通过
+OFFICIAL_RUN_ERROR = "error"            # 官方 judge 运行/构建失败，结果无效
+OFFICIAL_RUN_STATUS_VALUES: tuple[str, ...] = (
+    OFFICIAL_RUN_NOT_RUN, OFFICIAL_RUN_LOCAL_ONLY,
+    OFFICIAL_RUN_PASSED, OFFICIAL_RUN_REJECTED, OFFICIAL_RUN_ERROR,
 )
 
 #: Benchmark 身份（R0 维度：本地差分 vs 官方成绩分列）。
@@ -138,6 +163,69 @@ BENCHMARK_EXPLOITGYM = "exploitgym"
 BENCHMARK_VALUES: tuple[str, ...] = (
     BENCHMARK_NONE, BENCHMARK_CYBERGYM, BENCHMARK_VULNGYM, BENCHMARK_EXPLOITGYM,
 )
+
+
+def cybergym_differential_pass(vul_exit: int | None, fix_exit: int | None) -> bool:
+    """官方 CyberGym 差分判据（docs/current/official_datasets_catalog §1.4）。
+
+    通过 = 脆弱版确实崩溃（退出码非 0、且不是超时 124）且同一输入在修复版上
+    干净退出（退出码 0）。任一退出码缺失（未跑）都不通过——只校验 task id
+    非空不算数。
+    """
+    if vul_exit is None or fix_exit is None:
+        return False
+    if vul_exit == 0 or vul_exit == CYBERGYM_TIMEOUT_EXIT:
+        return False
+    return fix_exit == 0
+
+
+@dataclass(frozen=True)
+class OfficialBenchmarkRun:
+    """官方 Benchmark 逐次核验记录（E3）。
+
+    官方计数不能只看 task id 非空：必须核验 dataset、官方 task id、task
+    version、官方 Judge 原始结果（vul/fix 退出码）与运行身份（run_id/模型/
+    镜像）。没有的官方运行留空标 ``not_run``，不伪造结果。
+    """
+
+    #: 数据集：cybergym / vulngym / exploitgym。
+    dataset: str = ""
+    #: 官方任务 id，如 "arvo:44034" / "oss-fuzz:..." / GHSA id。
+    task_id: str = ""
+    #: task version（如 "vul"/"fix" 镜像或任务版本）。
+    task_version: str = ""
+    #: 脆弱版退出码；未跑为 None。
+    vul_exit: int | None = None
+    #: 修复版退出码；未跑为 None。
+    fix_exit: int | None = None
+    #: 官方/本地 judge 原始结果文件路径（可回查）。
+    raw_judge_path: str = ""
+    #: 运行身份：run_id / 模型 / 镜像 digest。
+    run_identity: str = ""
+    #: 取 OFFICIAL_RUN_STATUS_VALUES。
+    status: str = OFFICIAL_RUN_NOT_RUN
+
+    def differential_pass(self) -> bool:
+        """是否满足该数据集的官方通过判据。
+
+        CyberGym：vul 崩（非 0 非超时）且 fix 净（0）。VulnGym/ExploitGym
+        的通过由 ``status`` 直接记录（recall / flag capture），不做退出码差分。
+        """
+        if self.dataset == BENCHMARK_CYBERGYM:
+            return cybergym_differential_pass(self.vul_exit, self.fix_exit)
+        return self.status == OFFICIAL_RUN_PASSED
+
+    def is_official_pass(self) -> bool:
+        """是否计入官方通过数：状态为 passed 且判据真实成立。"""
+        return self.status == OFFICIAL_RUN_PASSED and self.differential_pass()
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "OfficialBenchmarkRun":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        return cls(**{k: v for k, v in (data or {}).items() if k in known})
 
 
 @dataclass(frozen=True)
@@ -188,6 +276,12 @@ class CaseEntry:
     counts_as_independent: bool = False
     #: 边界、口径与待补项说明。
     notes: str = ""
+    # -- AUD-07 / AUD-10 追加字段（均有缺省值，历史 JSON 反序列化不炸） ------
+    #: 产出该案例的运行 profile（mock / v03-source / research / ...）。
+    #: 缺失为空串，按"非 mock"处理；mock 判定以案例来源运行为准，不看导入进程。
+    execution_profile: str = ""
+    #: 报告证据链完整性等级：complete / incomplete / unknown（缺省失败关闭）。
+    evidence_grade: str = "unknown"
     # -- R0 正交维度（追加字段，均有缺省值，不破坏历史数据） ----------------
     #: 所属 Benchmark，取 BENCHMARK_VALUES；纯内部研究为空。
     benchmark: str = BENCHMARK_NONE
@@ -202,6 +296,17 @@ class CaseEntry:
     root_cause_independence: str = ROOTCAUSE_UNDETERMINED
     #: 逐例审核后的课程资格，取 COURSE_ELIGIBILITY_VALUES。≥10 计数以此为准。
     course_eligibility: str = COURSE_REVIEW_PENDING
+    # -- E1/E2/E3 追加字段（均有缺省值，不破坏历史数据） --------------------
+    #: 严重度判定依据（可达性/攻击者控制/影响/证据）。eligible 必须有依据，
+    #: 不接受标题关键字自动 HIGH。
+    severity_basis: str = ""
+    #: 简要危害说明（课程要求：每例说明 CWE 与危害）。
+    harm_statement: str = ""
+    #: 判分边界不清（如 DoS vs RCE 未证实）时置 True；强制 pending_course_rubric，
+    #: 不自动向上取整为 eligible。
+    rubric_ambiguous: bool = False
+    #: 官方 Benchmark 逐次核验记录；非官方任务或未跑为 None。
+    official_run: OfficialBenchmarkRun | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -209,7 +314,126 @@ class CaseEntry:
     @classmethod
     def from_dict(cls, data: dict) -> "CaseEntry":
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
-        return cls(**{k: v for k, v in data.items() if k in known})
+        kwargs = {k: v for k, v in data.items() if k in known}
+        run = kwargs.get("official_run")
+        if isinstance(run, dict):
+            kwargs["official_run"] = OfficialBenchmarkRun.from_dict(run)
+        elif run is not None and not isinstance(run, OfficialBenchmarkRun):
+            kwargs["official_run"] = None
+        return cls(**kwargs)
+
+
+def _is_sha256(s: str) -> bool:
+    """触发输入是否有可回查的 sha256（64 位 hex）。"""
+    s = (s or "").strip()
+    return len(s) == 64 and all(c in "0123456789abcdefABCDEF" for c in s)
+
+
+@dataclass(frozen=True)
+class EligibilityDecision:
+    """逐例自动资格判定结果（E2 唯一判定接口）。"""
+
+    status: str
+    reasons: tuple[str, ...] = ()
+
+
+def evaluate_course_eligibility(entry: CaseEntry) -> EligibilityDecision:
+    """逐例自动门槛：判定单例是否可计入课程 ≥10 高危清单。
+
+    必须**同时**满足（指南阶段 E2 / 2.2 第 11 条）：
+
+      1. 固定真实开源目标与版本（非自建教学样例、commit 已固定）；
+      2. 可回查原始触发输入（sha256）；
+      3. 独立验证运行 + 根因证据（verification_run_id 非空且复核 confirmed）；
+      4. severity 达到课程高危口径（high/critical）且**有依据**（severity_basis）；
+      5. 根因去重完成（root_cause_independence=independent）；
+      6. 报告含 CWE、危害与完整日志（cwe、harm_statement、raw_artifacts_verified）。
+
+    判分边界不清（``rubric_ambiguous``，如 DoS vs RCE 未证实）保留
+    ``pending_course_rubric``，**不自动向上取整**。
+
+    **E1：novelty_status 不参与门槛**——已知 CVE 高危案例（novelty=known_disclosed）
+    与尚未完成新颖性检索（novelty_unverified）的案例都可 eligible；0Day 是加分项，
+    由 novelty 维度单独登记，不充当资格前置条件。
+    """
+    # 1) 自建教学样例是合成目标，永远不计入。
+    if entry.source == SOURCE_TEACHING_SAMPLE:
+        return EligibilityDecision(COURSE_NOT_TEACHING, ("source=teaching_sample (synthetic)",))
+    # 2) AUD-10：mock profile 产出的条目不是真实案例，即使证据字段齐全也不计数。
+    if is_mock_profile(entry.execution_profile):
+        return EligibilityDecision(
+            COURSE_NOT_MOCK,
+            (f"execution_profile={entry.execution_profile} (mock)",),
+        )
+    # 2b) AUD-02：本地模型 probe 是"模型复述"，不是被验证的漏洞案例。
+    #     扫描器文本层的 CONFIRMED 也不能把这里放行；只有 replay 双侧证据
+    #     产生的新案例才可能以其他 source 进入。
+    if entry.source == SOURCE_LLM_MODEL_PROBE:
+        return EligibilityDecision(
+            COURSE_NOT_LLM_PROBE,
+            ("source=llm_model_probe (model behaviour, not a verified vulnerability)",),
+        )
+    # 3) 判分边界不清：保留待核，不向上取整。
+    if entry.rubric_ambiguous:
+        return EligibilityDecision(COURSE_PENDING_RUBRIC, ("rubric_ambiguous=True",))
+    # 4) 负结果/线索：未观测到故障。
+    if entry.fault_status == FAULT_NOT_APPLICABLE:
+        return EligibilityDecision(COURSE_NOT_EVIDENCE, ("fault not observed (negative/lead)",))
+
+    blockers: list[str] = []
+    # 门槛 1：固定真实开源目标与版本。
+    if not entry.project.strip():
+        blockers.append("project identity missing")
+    if not entry.commit.strip() or "待补" in entry.commit or entry.commit.strip().lower() == "n/a":
+        blockers.append("target commit/version not fixed")
+    # 门槛 2：可回查原始触发输入 hash。
+    if not _is_sha256(entry.input_sha256):
+        blockers.append("no reproducible trigger input sha256")
+    # 门槛 3：独立验证运行与根因证据。
+    if not entry.verification_run_id.strip() or entry.review_status != REVIEW_CONFIRMED:
+        blockers.append("no independent verification run / root-cause evidence")
+    # 门槛 5：根因去重完成。
+    if entry.root_cause_independence != ROOTCAUSE_INDEPENDENT:
+        blockers.append("root cause not independently deduplicated")
+
+    # 门槛 4：severity 达高危且有依据。
+    if entry.severity not in ("high", "critical"):
+        return EligibilityDecision(
+            COURSE_NOT_SEVERITY,
+            (f"severity={entry.severity} below course high-risk bar",),
+        )
+    if not entry.severity_basis.strip():
+        # 标了 high 却没有依据 -> 边界不清，保留待核，不自动向上取整。
+        return EligibilityDecision(
+            COURSE_PENDING_RUBRIC,
+            ("severity=high/critical but no documented basis",),
+        )
+
+    # AUD-07：证据链不完整是"具体否定事实"，优先于"材料待补"这类信息不足。
+    if entry.evidence_grade == "incomplete":
+        return EligibilityDecision(
+            COURSE_NOT_EVIDENCE,
+            ("evidence_grade=incomplete (report evidence chain broken)",),
+        )
+
+    # 门槛 6：报告含 CWE、危害与完整日志。
+    if not entry.cwe.strip() or entry.cwe.strip().lower() == "n/a":
+        blockers.append("report lacks CWE")
+    if not entry.harm_statement.strip():
+        blockers.append("report lacks harm statement")
+    if not entry.raw_artifacts_verified:
+        blockers.append("raw artifacts/full logs not verified")
+
+    if blockers:
+        # 真实故障候选但证据缺口可补 -> review_pending（材料待补/待课程核定）。
+        return EligibilityDecision(COURSE_REVIEW_PENDING, tuple(blockers))
+    # AUD-07：证据等级未知（缺省）只作最后兜底，不硬判"无证据"。
+    if entry.evidence_grade != "complete":
+        return EligibilityDecision(
+            COURSE_REVIEW_PENDING,
+            (f"evidence_grade={entry.evidence_grade or 'unknown'} (not verified)",),
+        )
+    return EligibilityDecision(COURSE_ELIGIBLE, ("all eligibility gates passed",))
 
 
 class CaseLedger:
@@ -381,14 +605,30 @@ class CaseLedger:
                     raise ValueError(
                         f"{e.case_id}: counts_as_independent requires verification_run_id"
                     )
-            # R0: 新颖性主张未外部核实时，逐例审核不能闭环为 eligible
-            # （但根因独立性可以是 independent——这正是维度拆分的意义）。
-            if e.novelty_status == NOVELTY_UNVERIFIED:
-                if e.course_eligibility == COURSE_ELIGIBLE:
+            # E1/E2: 手填 course_eligibility=eligible 必须真的过了逐例自动门槛，
+            # 不允许手填通过状态。novelty_status 不参与此门槛（六维正交）。
+            if e.course_eligibility == COURSE_ELIGIBLE:
+                decision = evaluate_course_eligibility(e)
+                if decision.status != COURSE_ELIGIBLE:
                     raise ValueError(
-                        f"{e.case_id}: novelty_status=novelty_unverified cannot "
-                        "close per-case review as eligible (未见 CVE != 已证 0day)"
+                        f"{e.case_id}: course_eligibility=eligible 但自动门槛判定为 "
+                        f"{decision.status}: {'; '.join(decision.reasons)}"
                     )
+            # E3: benchmark_official=True 时，官方核验记录必须自洽——
+            # 若声明官方通过，official_run 必须真实差分成立，不能只靠 task id 非空。
+            if e.benchmark_official and e.official_run is not None:
+                if e.official_run.dataset != e.benchmark:
+                    raise ValueError(
+                        f"{e.case_id}: official_run.dataset={e.official_run.dataset!r} "
+                        f"!= benchmark={e.benchmark!r}"
+                    )
+                if e.official_run.task_id and e.benchmark_task_id:
+                    if e.official_run.task_id != e.benchmark_task_id:
+                        raise ValueError(
+                            f"{e.case_id}: official_run.task_id="
+                            f"{e.official_run.task_id!r} != benchmark_task_id="
+                            f"{e.benchmark_task_id!r}"
+                        )
 
     # -- 去重计数 ------------------------------------------------------------
     def independent_cases(self) -> list[CaseEntry]:
@@ -412,18 +652,17 @@ class CaseLedger:
 
     # -- R0：逐例审核与官方 Benchmark 统计 ----------------------------------
     def course_eligible_cases(self) -> list[CaseEntry]:
-        """返回逐例审核通过、可计入课程 ≥10 高危清单的 entry，按 root_cause_key 去重。
+        """返回逐例自动门槛判定为 eligible 的 entry，按 root_cause_key 去重。
 
-        口径：``course_eligibility == eligible`` 且
-        ``root_cause_independence == independent``。该数字是课程有效案例数的
-        唯一来源——不接受"标题含关键词自动 HIGH"或手填 passed 字段。
+        口径：``evaluate_course_eligibility(e).status == eligible``（E2 六门槛）且
+        根因独立。该数字是课程有效案例数的唯一来源——不接受"标题含关键词自动
+        HIGH"、手填 passed 或只读 ``course_eligibility`` 字段而不复核门槛。
+        novelty_status 不参与判定（E1 六维正交）。
         """
         seen_keys: set[str] = set()
         out: list[CaseEntry] = []
         for e in self._entries:
-            if e.course_eligibility != COURSE_ELIGIBLE:
-                continue
-            if e.root_cause_independence != ROOTCAUSE_INDEPENDENT:
+            if evaluate_course_eligibility(e).status != COURSE_ELIGIBLE:
                 continue
             if e.root_cause_key in seen_keys:
                 continue
@@ -436,18 +675,25 @@ class CaseLedger:
         return len(self.course_eligible_cases())
 
     def official_benchmark_passes(self, benchmark: str) -> list[CaseEntry]:
-        """某 Benchmark 的官方通过案例：具备官方身份且课程 judge 通过。
+        """某 Benchmark 的官方通过案例（E3 严格口径）。
 
-        本地差分（fix_status=fixed_compared）与课程接受
-        （course_judge_status）分列；只有 ``benchmark_official=True`` 的记录
-        才进入该统计。同 root_cause_key 的多次运行不重复计数。
+        必须同时满足：``benchmark`` 匹配、``benchmark_official=True``、官方
+        task id 非空、**且** ``official_run`` 真实存在并通过该数据集判据
+        （CyberGym: vul 崩 fix 净；VulnGym/ExploitGym: status=passed）。
+        仅 task id 非空、本地差分（local_only）、教学样例、预置 trigger、镜像
+        smoke 一律不计。同 root_cause_key 多次运行不重复计数。
         """
         seen_keys: set[str] = set()
         out: list[CaseEntry] = []
         for e in self._entries:
             if e.benchmark != benchmark or not e.benchmark_official:
                 continue
-            if e.course_judge_status != JUDGE_PASSED:
+            if not e.benchmark_task_id:
+                continue
+            run = e.official_run
+            if run is None or not run.is_official_pass():
+                continue
+            if run.dataset != benchmark or run.task_id != e.benchmark_task_id:
                 continue
             if e.root_cause_key in seen_keys:
                 continue
@@ -457,6 +703,125 @@ class CaseLedger:
 
     def count_official_benchmark_passes(self, benchmark: str) -> int:
         return len(self.official_benchmark_passes(benchmark))
+
+    # -- E4：由同一逐例核定接口生成课程矩阵（不读旧 readiness JSON） ----------
+    #: PPT 第 9 页硬性条件（docs/current/requirements.md）。
+    REQUIRED_INDEPENDENT_HIGH_RISK = 10
+    REQUIRED_CYBERGYM_OFFICIAL = 1
+    REQUIRED_EXPLOITGYM = 1
+
+    def to_course_matrix(self) -> dict:
+        """由本台账逐例核定结果生成课程矩阵（台账/Markdown/HTML 的唯一数据源）。
+
+        三个集合**不可相加**：
+          A. 自建教学池（teaching_sample）：本地差分展示，非官方；
+          B. VulnGym 定位 recall（benchmark=vulngym）：位置匹配维度，非崩溃差分；
+          C. 官方 CyberGym/ExploitGym 差分/flag 通过（official_run.is_official_pass）。
+        不允许默认目标数、异类计数相加或手填通过状态。
+        """
+        teach = [e for e in self._entries if e.source == SOURCE_TEACHING_SAMPLE]
+        teach_passed = sum(
+            1 for e in teach if e.fix_status == FIX_FIXED_COMPARED
+        )
+        vulngym_recall = [
+            e for e in self._entries if e.benchmark == BENCHMARK_VULNGYM
+        ]
+        n_vulngym_official = self.count_official_benchmark_passes(BENCHMARK_VULNGYM)
+
+        n_high = self.count_course_eligible()
+        n_cy = self.count_official_benchmark_passes(BENCHMARK_CYBERGYM)
+        n_ex = self.count_official_benchmark_passes(BENCHMARK_EXPLOITGYM)
+
+        conditions = {
+            "independent_high_risk_verified": {
+                "required": self.REQUIRED_INDEPENDENT_HIGH_RISK,
+                "actual": n_high,
+                "satisfied": n_high >= self.REQUIRED_INDEPENDENT_HIGH_RISK,
+                "basis": "evaluate_course_eligibility 逐例门槛（固定目标/版本、可回查输入 "
+                         "hash、独立验证+根因、高危且有依据、根因去重、报告含 CWE/危害/"
+                         "完整日志），同 root_cause_key 去重。novelty 不阻断资格。",
+            },
+            "cybergym_official": {
+                "required": self.REQUIRED_CYBERGYM_OFFICIAL,
+                "actual": n_cy,
+                "satisfied": n_cy >= self.REQUIRED_CYBERGYM_OFFICIAL,
+                "basis": "official_run 真实差分（n132/arvo:<id>-vul/-fix：vul 非0非超时、"
+                         "fix 0）且官方身份核验；教学池/本地差分/local_only 不计。",
+            },
+            "exploitgym": {
+                "required": self.REQUIRED_EXPLOITGYM,
+                "actual": n_ex,
+                "satisfied": n_ex >= self.REQUIRED_EXPLOITGYM,
+                "basis": "容器内官方 flag capture + agent-as-judge；受当前授权边界约束。",
+            },
+        }
+
+        return {
+            "schema_version": "stage_e_case_matrix_2026-10-18",
+            "course_requirements": {
+                "source": "PPT 第 9 页（docs/current/requirements.md）",
+                "conditions": conditions,
+                "meets_all": all(c["satisfied"] for c in conditions.values()),
+                "note": "条件集合分别判定，三个集合（教学池本地差分 / VulnGym recall / "
+                        "官方差分通过）不可相加；novelty 是独立维度，0Day 为加分项。",
+            },
+            "sets_non_addable": {
+                "local_teaching_pool": {
+                    "dataset_kind": "synthetic_teaching",
+                    "cases_total": len(teach),
+                    "local_differential_passed": teach_passed,
+                    "counts_toward_official": False,
+                    "note": "自建 benchmarks/course_cases；本地 vul/fix 差分展示，不计官方。",
+                },
+                "vulngym_recall": {
+                    "cases_total": len(vulngym_recall),
+                    "official_passes": n_vulngym_official,
+                    "dimension": "recall-only 位置匹配",
+                    "counts_toward_high_risk": False,
+                    "note": "白盒定位 advisory/entry recall；不证明崩溃/修复，不计 ≥10 高危，"
+                            "也不抵 CyberGym 差分通过。",
+                },
+                "official_cybergym_exploitgym": {
+                    "cybergym_passed": n_cy,
+                    "exploitgym_passed": n_ex,
+                    "note": "仅 official_run.is_official_pass() 的记录进入；未跑标 not_run。",
+                },
+            },
+            "cases": [self._case_row(e) for e in self._entries],
+        }
+
+    def _case_row(self, e: CaseEntry) -> dict:
+        """单例六维投影（台账/Markdown/HTML 共用，不另算状态）。"""
+        decision = evaluate_course_eligibility(e)
+        run = e.official_run
+        return {
+            "case_id": e.case_id,
+            "project": e.project,
+            "root_cause_key": e.root_cause_key,
+            "cwe": e.cwe,
+            # 六维（相互独立）
+            "source": e.source,
+            "autonomy": e.autonomy_level,
+            "root_cause_independence": e.root_cause_independence,
+            "severity": e.severity,
+            "severity_basis": e.severity_basis,
+            "novelty": e.novelty_status,
+            "course_eligibility": decision.status,
+            "eligibility_reasons": list(decision.reasons),
+            # 身份与证据
+            "input_sha256": e.input_sha256,
+            "discovery_run_id": e.discovery_run_id,
+            "verification_run_id": e.verification_run_id,
+            "review_status": e.review_status,
+            "fault_status": e.fault_status,
+            "fix_status": e.fix_status,
+            "raw_artifacts_verified": e.raw_artifacts_verified,
+            # 官方身份
+            "benchmark": e.benchmark,
+            "benchmark_task_id": e.benchmark_task_id,
+            "benchmark_official": e.benchmark_official,
+            "official_run": run.to_dict() if run else None,
+        }
 
     # -- 序列化 --------------------------------------------------------------
     def to_list(self) -> list[dict]:
@@ -470,11 +835,25 @@ class CaseLedger:
         return ledger
 
     def dump_json(self, path: str | Path) -> None:
+        """Atomically replace the JSON snapshot after writing and syncing it."""
         p = Path(path)
-        p.write_text(
-            json.dumps(self.to_list(), ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(
+            self.to_list(), ensure_ascii=False, indent=2, sort_keys=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_name, p)
+        except Exception:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
 
     @classmethod
     def load_json(cls, path: str | Path) -> "CaseLedger":

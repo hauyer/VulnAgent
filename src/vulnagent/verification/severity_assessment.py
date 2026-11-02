@@ -186,6 +186,22 @@ def assess_severity_structured(
 ) -> SeverityAssessment:
     """Derive a severity grade + rationale purely from observed evidence.
 
+    Stage D hard rule: the returned grade is always passed through
+    :func:`_enforce_evidence_sources` -- a non-unknown grade with no named
+    evidence basis is downgraded.  CWE and ASan reports are descriptive only.
+    """
+    return _enforce_evidence_sources(
+        _assess_severity_structured(facts, cwe_id=cwe_id), facts
+    )
+
+
+def _assess_severity_structured(
+    facts: SeverityFacts,
+    *,
+    cwe_id: str | None = None,
+) -> SeverityAssessment:
+    """Derive a severity grade + rationale purely from observed evidence.
+
     Grading rules (R7; no CWE/title shortcut):
 
     * No proven legal entry (``entry_layer == none``) -> ``unknown``, regardless
@@ -278,6 +294,33 @@ def assess_severity_structured(
         "the grade"
     )
     return SeverityAssessment(SEVERITY_UNKNOWN, tuple(rationale), False, facts)
+
+
+def _enforce_evidence_sources(
+    assessment: SeverityAssessment, facts: SeverityFacts
+) -> SeverityAssessment:
+    """Stage D invariant: every non-unknown grade MUST be evidence-based.
+
+    The grading rules above derive a grade only from observed evidence
+    dimensions (entry layer, input control, primitive, impact, reachability)
+    and record that basis in ``rationale``; CWE/ASan text is descriptive only.
+    This fail-closed guard pins that invariant: a graded result whose
+    ``evidence_based`` flag is not set -- i.e. the rule that produced it lacked
+    an evidence basis -- is downgraded to ``unknown`` rather than trusted.
+    """
+    if assessment.grade == SEVERITY_UNKNOWN:
+        return assessment
+    if assessment.evidence_based:
+        return assessment
+    return SeverityAssessment(
+        SEVERITY_UNKNOWN,
+        tuple(assessment.rationale) + (
+            "stage-D fail-closed: graded severity without an evidence basis; "
+            "downgraded to unknown",
+        ),
+        False,
+        facts,
+    )
 
 
 def assess_severity(

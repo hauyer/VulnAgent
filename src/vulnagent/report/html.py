@@ -15,6 +15,13 @@ _STATUS_CN = {
     "candidate": "候选",
     "verifying": "复核中",
 }
+_RESEARCH_ACTIVITY_CN = {
+    "decision_only": "已记录决策，未记录动作开始",
+    "observed": "动作结果已观察",
+    "failed_unknown": "动作失败，结果可能未知",
+    "interrupted_unknown": "动作开始后没有观察结果",
+    "conflict": "事件身份或引用冲突",
+}
 
 
 def _escape(value: Any) -> str:
@@ -64,8 +71,13 @@ def _finding_cards(rows: list[Any]) -> str:
     for index, raw_row in enumerate(rows, 1):
         row = _mapping(raw_row)
         finding = _mapping(row.get("finding"))
-        severity = _mapping(row.get("severity"))
+        # G4: use the verification-bound severity_assessment as the authoritative
+        # grade; the discovery-side "severity" block is only a secondary
+        # suggestion labeled "未核定".
+        severity = _mapping(
+            row.get("severity_assessment") or row.get("severity"))
         reasoning = _mapping(row.get("reasoning"))
+        assessment = _mapping(row.get("verification_assessment"))
         remediation = _mapping(row.get("remediation"))
         verification = _mapping(row.get("verification"))
         location = _mapping(finding.get("location"))
@@ -114,7 +126,7 @@ def _finding_cards(rows: list[Any]) -> str:
   </div>
   <p>{description}</p>
   <div class="two-col">
-    <section><h4>独立复核</h4><p>{note}</p><p><b>依据：</b>{rationale}</p><p><b>复核置信度：</b>{verification_confidence}</p></section>
+    <section><h4>独立复核</h4><p>{note}</p><p><b>依据：</b>{rationale}</p><p><b>复核置信度：</b>{verification_confidence}</p><p><b>分项状态：</b>{assessment_summary}</p><p><b>Crash 生命周期：</b>{lifecycle_summary}</p></section>
     <section><h4>修复建议</h4><p><b>{priority}</b></p><div>{guidance}</div><p class="muted">{disclaimer}</p></section>
   </div>
   <details><summary>关联证据（{evidence_count}）</summary>{evidence_html}</details>
@@ -132,9 +144,18 @@ def _finding_cards(rows: list[Any]) -> str:
                 location=_escape(location_text),
                 description=_escape(finding.get("description")),
                 note=_escape(reasoning.get("note")),
-                rationale=_escape(verification.get("rationale") or reasoning.get("rationale")),
+                rationale=_escape(
+                    assessment.get("display_rationale")
+                    or verification.get("rationale")
+                    or reasoning.get("rationale")
+                ),
                 verification_confidence=_escape(
                     verification.get("confidence") or reasoning.get("confidence")
+                ),
+                assessment_summary=_escape(assessment.get("summary")),
+                lifecycle_summary=_escape(
+                    _mapping(assessment.get("crash_lifecycle")).get("summary")
+                    or "未提供生命周期记录"
                 ),
                 priority=_escape(remediation.get("priority_label")),
                 guidance=_guidance(remediation.get("guidance")),
@@ -161,6 +182,65 @@ def _timeline_rows(rows: list[Any]) -> str:
             )
         )
     return "".join(body) or '<tr><td colspan="5" class="empty">无 Evidence 时间线。</td></tr>'
+
+
+def _research_activity_panel(raw: Any) -> str:
+    activity = _mapping(raw)
+    operations = _list(activity.get("operations"))
+    if not operations:
+        legacy_count = activity.get("legacy_event_count_without_operation_id", 0)
+        if not legacy_count:
+            return ""
+        return (
+            '<section class="panel"><h2>研究动作记录</h2>'
+            '<p>存在无法关联到 operation ID 的旧事件：{}</p></section>'
+        ).format(_escape(legacy_count))
+
+    rows: list[str] = []
+    for raw_operation in operations:
+        operation = _mapping(raw_operation)
+        actual = _mapping(operation.get("actual_action"))
+        calls = _list(actual.get("calls"))
+        if calls:
+            first_call = _mapping(calls[0])
+            actual_text = (
+                f"{actual.get('call_count', len(calls))} 次 Runner 调用；"
+                f"{first_call.get('runner', 'unknown')} · "
+                f"{first_call.get('image', 'unknown')} · 命令 SHA-256 "
+                f"{str(first_call.get('inner_command_sha256') or '')[:16]}…"
+            )
+        else:
+            actual_text = operation.get("actual_action") or operation.get(
+                "actual_action_status", "unknown",
+            )
+        status = str(operation.get("state") or "unknown")
+        label = _RESEARCH_ACTIVITY_CN.get(status, status)
+        rows.append(
+            "<tr><td>{round_no}</td><td><code>{operation_id}</code></td>"
+            "<td>{action}</td><td>{state}</td><td>{actual}</td></tr>".format(
+                round_no=_escape(operation.get("round_no")),
+                operation_id=_escape(str(operation.get("operation_id") or "")[:20]),
+                action=_escape(" / ".join(
+                    str(value) for value in (
+                        operation.get("requested_action"),
+                        operation.get("adapter_action"),
+                    ) if value
+                )),
+                state=_escape(label),
+                actual=_escape(actual_text),
+            )
+        )
+    return (
+        '<section class="panel"><h2>研究动作记录</h2>'
+        '<p>未决动作：{unresolved}；身份冲突：{conflicts}</p>'
+        '<table><thead><tr><th>回合</th><th>Operation</th><th>请求/Adapter</th>'
+        '<th>状态</th><th>实际 Runner 调用摘要</th></tr></thead><tbody>{rows}</tbody></table>'
+        '</section>'
+    ).format(
+        unresolved=_escape(activity.get("unresolved_operation_count", 0)),
+        conflicts=_escape(activity.get("task_identity_mismatch_count", 0)),
+        rows="".join(rows),
+    )
 
 
 def _binary_protection_panel(raw: Any) -> str:
@@ -205,6 +285,50 @@ def _binary_protection_panel(raw: Any) -> str:
         before=_escape(readability.get("before") or 0),
         after=_escape(readability.get("after") or 0),
         chain=chain_rows,
+    )
+
+
+def _coverage_panel(raw: Any) -> str:
+    """F2: three-layer coverage projection (target / harness / dep)."""
+    cov = _mapping(raw)
+    if not cov:
+        return ""
+    status = str(cov.get("status") or "unknown")
+    counts = _mapping(cov.get("counts"))
+    identity = _mapping(cov.get("identity"))
+    rate = cov.get("target_coverage_rate")
+    rate_text = (
+        f"{float(rate) * 100:.1f}%" if isinstance(rate, (int, float)) else "unknown"
+    )
+
+    def _count(name: str) -> str | int:
+        value = counts.get(name)
+        return value if isinstance(value, int) else "未知"
+
+    rows = "".join(
+        "<tr><td>{label}</td><td>{value}</td></tr>".format(
+            label=_escape(label), value=_escape(value)
+        )
+        for label, value in (
+            ("测量状态", status),
+            ("已插桩函数 (instrumented)", _count("instrumented_universe")),
+            ("静态可达 (static_reachable)", _count("static_reachable")),
+            ("动态命中 (dynamic_observed)", _count("dynamic_observed")),
+            ("目标源码层 (target_observed)", _count("target_observed")),
+            ("Harness 层 (harness_observed)", _count("harness_observed")),
+            ("第三方依赖层 (dep_observed)", _count("dep_observed")),
+            ("目标覆盖率 (target_coverage_rate)", rate_text),
+            ("源码 hash", identity.get("source_hash", "unknown")),
+            ("cov binary hash", identity.get("binary_hash", "unknown")),
+            ("profile hash", identity.get("profile_hash", "unknown")),
+            ("corpus id", identity.get("corpus_id", "unknown")),
+        )
+    )
+    return (
+        '<section class="panel"><h2>源码覆盖（llvm-cov 实测，非 ft 边数）</h2>'
+        '<table><tbody>{rows}</tbody></table>'
+        '<p class="muted">三层分栏：目标源码 / Harness / 第三方依赖；'
+        '未知测量显示为“未知”，不伪装成有效 0%。</p></section>'.format(rows=rows)
     )
 
 
@@ -349,7 +473,9 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
 </section>
 <section class="panel"><h2>任务与风险摘要</h2><p>{headline}</p><p><b>目标路径：</b><code>{target_path}</code></p><p><b>创建时间：</b>{created_at}</p></section>
 {binary_protection_panel}
+{coverage_panel}
 {software_code_panel}
+{research_activity_panel}
 <h2>漏洞发现与独立复核</h2>{finding_cards}
 <section class="panel"><h2>Evidence 时间线</h2><table><thead><tr><th>时间</th><th>Evidence ID</th><th>类型</th><th>来源</th><th>说明</th></tr></thead><tbody>{timeline}</tbody></table></section>
 <section class="panel"><h2>限制与完整性检查</h2><ul>{limitations}</ul></section>
@@ -370,7 +496,9 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
         target_path=_escape(_display_path(target.get("path"))),
         created_at=_escape(task.get("created_at")),
         binary_protection_panel=_binary_protection_panel(report.get("binary_protection_analysis")),
+        coverage_panel=_coverage_panel(report.get("coverage")),
         software_code_panel=_software_code_panel(report.get("software_code_security")),
+        research_activity_panel=_research_activity_panel(report.get("research_activity")),
         finding_cards=_finding_cards(_list(report.get("findings"))),
         timeline=_timeline_rows(_list(report.get("evidence_timeline"))),
         limitations=limitations_html,

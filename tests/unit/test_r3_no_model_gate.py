@@ -13,7 +13,7 @@ from tests.unit.test_discovery_closed_loop import (
 )
 
 
-def test_no_model_path_runs_structured_smoke_gate(tmp_path):
+def test_template_path_runs_structured_pre_episode_smoke_gate(tmp_path):
     runner_kwargs = {"crashes_per_round": {0: ["crash-abc"]}}
     # llm=None -> the no-model / template-degraded path (build inside episodes).
     engine = _engine(tmp_path, None, runner_kwargs=runner_kwargs)
@@ -22,14 +22,15 @@ def test_no_model_path_runs_structured_smoke_gate(tmp_path):
     stages = res.metadata["stages"]
     hv = stages.get("harness_validity")
     assert hv is not None, "no-model path must record a harness_validity gate"
-    assert hv["gate_path"] == "no_model_post_episodes"
+    assert hv["gate_path"] == "pre_episode"
     # The REAL smoke exit code is recorded (FakeRunner returns rc=0), not a
     # hard-coded guess, and the state is a classified label (never fabricated ok).
     assert hv["smoke_exit_code"] == 0
     assert "smoke" in hv and hv["smoke"] in (
         "smoke_ok", "harness_crash_on_seed", "smoke_unknown")
     # The structured unknown reason field exists (empty when smoke ran).
-    assert "smoke_unavailable_reason" in hv
+    if hv["smoke"] == "smoke_unknown":
+        assert hv.get("smoke_unavailable_reason")
     # Blocking diagnostics slot is present for the no-model path too.
     assert "blocking_harness_diagnostics" in hv
 

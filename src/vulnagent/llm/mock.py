@@ -4,7 +4,7 @@ import json
 
 from typing import Any
 
-from vulnagent.llm.base import BaseLLM
+from vulnagent.llm.base import BaseLLM, LLMCapabilities
 
 
 class MockLLM(BaseLLM):
@@ -14,8 +14,23 @@ class MockLLM(BaseLLM):
     the P0-1 reasoning-effort passthrough can be verified without a network.
     """
 
+    provider = "mock"
+
     def __init__(self) -> None:
         self.last_options: dict[str, Any] = {}
+
+    def checkpoint_identity(self) -> dict[str, str]:
+        """Return a stable identity independent of prior test call state."""
+        return {"provider": "mock", "model": "deterministic-v1"}
+
+    @property
+    def capabilities(self) -> LLMCapabilities:
+        """Declare only the deterministic controls implemented by this fake."""
+        return LLMCapabilities(
+            structured_json=True,
+            reasoning_efforts=frozenset({"off"}),
+            local_only=True,
+        )
 
     async def generate(self, prompt: str, **kwargs: Any) -> str:
         self.last_options = dict(kwargs)

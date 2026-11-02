@@ -5,7 +5,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from vulnagent.contracts import DomainEvent, Target, TargetType, Task
+from vulnagent.contracts import (
+    ANALYSIS_MODE_KEY,
+    ANALYSIS_MODE_RESEARCH,
+    DomainEvent,
+    Target,
+    TargetType,
+    Task,
+)
 from vulnagent.utils.ids import new_target_id
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -17,6 +24,11 @@ class CreateTaskRequest(BaseModel):
     language: str | None = None
     file_format: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class CancelTaskResponse(BaseModel):
+    task_id: str
+    status: str
 
 
 _KNOWN_PROTOCOLS = frozenset(
@@ -33,7 +45,7 @@ _KNOWN_PROTOCOLS = frozenset(
 async def create_task(payload: CreateTaskRequest, request: Request) -> Task:
     if not payload.target_path.strip():
         raise HTTPException(status_code=400, detail="target_path must not be empty")
-    if payload.metadata.get("analysis_mode") == "research":
+    if payload.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_RESEARCH:
         if request.app.state.services.settings.vulnagent_profile != "research":
             raise HTTPException(status_code=400, detail="research tasks require the research application profile")
         if payload.metadata.get("execute") is True and not all(
@@ -113,6 +125,24 @@ async def run_task(task_id: str, request: Request) -> Task:
             metadata={"run_id": _run_id_for(task_id)},
         )
     return task
+
+
+@router.post(
+    "/{task_id}/cancel",
+    response_model=CancelTaskResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def cancel_task(task_id: str, request: Request) -> CancelTaskResponse:
+    if request.app.state.task_manager.get_task(task_id) is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if not request.app.state.orchestrator.is_running(task_id):
+        raise HTTPException(status_code=409, detail="Task is not running")
+    if not request.app.state.orchestrator.request_cancel(task_id):
+        raise HTTPException(
+            status_code=409,
+            detail="The active task stage does not support cooperative cancellation",
+        )
+    return CancelTaskResponse(task_id=task_id, status="cancelling")
 
 
 def _run_id_for(task_id: str) -> str:

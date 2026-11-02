@@ -8,12 +8,16 @@ inside the target must NOT be dismissed.
 from __future__ import annotations
 
 from vulnagent.automation.harness_validity import (
+    HARNESS_VALIDITY_UNKNOWN,
     SMOKE_CRASH_ON_SEED,
     SMOKE_OK,
     SMOKE_UNKNOWN,
+    TYPE_ORIGIN_CONFUSED,
+    TYPE_ORIGIN_UNDETERMINED,
     attribute_crash,
     blocking_harness_diagnostics,
     classify_smoke,
+    normalize_harness_validity,
     static_harness_validity,
 )
 
@@ -227,3 +231,182 @@ class TestCrashAttribution:
         )
         out = attribute_crash(crash_log=UBSAN_CRASH_LOG, validity=v, smoke=SMOKE_OK)
         assert out == "target_fault"
+
+
+# Real artifact (explicit-cast shape), taken verbatim from
+# artifacts/e2e_duktape_2026-10-16/runs/500337b468af44f4a7ad/workspace/harness/duktape_fuzzer.c
+# Duktape v6: the fuzz scratch buffer is reinterpreted as internal heap objects.
+CAST_CONFUSION_HARNESS = """\
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include "duk_hthread.h"
+
+static uint8_t scratch[65536];
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    if (size < 8) return 0;
+    size_t n = size < sizeof(scratch) ? size : sizeof(scratch);
+    memcpy(scratch, data, n);
+
+    duk_hthread *thr = (duk_hthread *)scratch;
+    duk_debug_read_any_ptr(thr);
+    return 0;
+}
+"""
+
+# Real artifact (no-cast shape), taken verbatim from
+# artifacts/e2e_real_uavs3d_2026-10-16_v4/runs/3678a40827cb43c1b8c2/workspace/harness/uavs3d_fuzzer.c
+# uavs3d v6: ``data`` is handed straight to entries whose headers declare
+# ``com_core_t *`` / ``com_lbac_t *`` / ``com_bs_t *`` -- the real misjudged harness.
+UNCAST_SIGNATURE_HARNESS = """\
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include "decoder/parser.h"
+
+static uint8_t g_scratch[65536];
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    if (size < 8) return 0;
+    size_t n = size < sizeof(g_scratch) ? size : sizeof(g_scratch);
+    memcpy(g_scratch, data, n);
+
+    /* --- decoder / parse path --- */
+    dec_parse_cons_pred_mode_child(data);
+    dec_parse_cu_header(data);
+    dec_parse_cu_header_chroma(data);
+    dec_parse_ipcm_start(data);
+    dec_parse_patch_end(data);
+    return 0;
+}
+"""
+
+# Real artifact (legal byte-reading shape), taken verbatim from
+# artifacts/research/workspaces/f6f7060e39e34fd491ca/workspace/harness/target_fuzzer.c
+# The template harness only hands bytes (via an explicit (const uint8_t *) cast).
+BYTE_READ_HARNESS = """\
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+extern void packet_view_parse(const uint8_t *data, size_t size);
+
+static uint8_t g_scratch[65536];
+static char g_text[65536];
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    if (size < 8) return 0;
+    size_t n = size < sizeof(g_scratch) ? size : sizeof(g_scratch);
+    memcpy(g_scratch, data, n);
+    size_t nt = size < sizeof(g_text) - 1 ? size : sizeof(g_text) - 1;
+    memcpy(g_text, data, nt);
+    g_text[nt] = '\\0';
+
+    /* --- decoder / parse path --- */
+    packet_view_parse((const uint8_t *)data, size);
+    return 0;
+}
+"""
+
+OPAQUE_CAST_HARNESS = """\
+#include "internal.h"
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    Ctx *ctx = (Ctx *)load_context(data);
+    decode_frame(ctx, data, size);
+    return 0;
+}
+"""
+
+
+class TestTypeOriginGate:
+    """AUD-01: fuzz bytes must not be reinterpreted as a non-byte container."""
+
+    def test_fuzz_bytes_cast_to_internal_struct_is_invalid(self):
+        v = static_harness_validity(
+            CAST_CONFUSION_HARNESS, known_entries=frozenset({"duk_debug_read_any_ptr"}),
+        )
+        assert v.harness_invalid
+        assert v.type_origin == TYPE_ORIGIN_CONFUSED
+        assert any(r.startswith("type_confusion:") for r in v.reasons)
+
+    def test_uncast_fuzz_bytes_into_object_parameter_is_invalid(self):
+        v = static_harness_validity(
+            UNCAST_SIGNATURE_HARNESS,
+            known_entries=frozenset({"dec_parse_cu_header"}),
+            entry_signatures={
+                # Signatures transcribed from the artifact's decoder/parser.h
+                # (runs/3678a40827cb43c1b8c2/workspace/src/source/decoder/parser.h).
+                "dec_parse_cons_pred_mode_child": "u8 dec_parse_cons_pred_mode_child(com_lbac_t * lbac);",
+                "dec_parse_cu_header": "int dec_parse_cu_header(com_core_t * core);",
+                "dec_parse_cu_header_chroma": "int dec_parse_cu_header_chroma(com_core_t * core);",
+                "dec_parse_ipcm_start": "void dec_parse_ipcm_start(com_lbac_t *lbac);",
+                "dec_parse_patch_end": "int dec_parse_patch_end(com_bs_t * bs);",
+            },
+        )
+        assert v.harness_invalid
+        assert v.type_origin == TYPE_ORIGIN_CONFUSED
+        assert any("type_confusion:com_core_t" in r for r in v.reasons)
+
+    def test_byte_reading_harness_stays_valid(self):
+        v = static_harness_validity(
+            BYTE_READ_HARNESS,
+            known_entries=frozenset({"packet_view_parse"}),
+            entry_signatures={
+                "packet_view_parse": "void packet_view_parse(const uint8_t *data, size_t size);",
+            },
+        )
+        assert v.type_origin == "clean"
+        assert not v.harness_invalid
+
+    def test_empty_and_null_harnesses_stay_blocked(self):
+        empty = static_harness_validity(
+            EMPTY_HARNESS, known_entries=frozenset({"deflate_decompress"}),
+        )
+        assert empty.harness_invalid
+        null_handle = static_harness_validity(
+            NULL_HANDLE_HARNESS, known_entries=frozenset({"onig_search"}),
+        )
+        assert null_handle.harness_invalid
+        assert any(
+            r.startswith("null_handle_to_object_api:") for r in null_handle.reasons
+        )
+
+    def test_extern_prototype_is_not_treated_as_a_call(self):
+        # A declaration written before the fuzzer function uses the same
+        # surface syntax as a call; only calls inside LLVMFuzzerTestOneInput
+        # may be judged.
+        harness = """\
+#include <stdint.h>
+#include <stddef.h>
+extern void parse_ctx(SomeCtx *data);
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    return 0;
+}
+"""
+        v = static_harness_validity(
+            harness, known_entries=frozenset({"parse_ctx"}),
+            entry_signatures={"parse_ctx": "void parse_ctx(SomeCtx *ctx);"},
+        )
+        assert v.type_origin == "clean"
+
+    def test_opaque_constructor_cast_is_undetermined_not_invalid(self):
+        v = static_harness_validity(
+            OPAQUE_CAST_HARNESS, known_entries=frozenset({"decode_frame"}),
+        )
+        assert v.type_origin == TYPE_ORIGIN_UNDETERMINED
+        assert v.preconditions_ok is True
+        assert not v.harness_invalid
+        assert attribute_crash(
+            crash_log=REAL_TARGET_CRASH_LOG, validity=v, smoke=SMOKE_OK,
+        ) == "precondition_unknown"
+        norm = normalize_harness_validity({
+            "build_valid": True,
+            "preconditions_ok": True,
+            "input_reached_entry": True,
+            "type_origin": v.type_origin,
+            "reasons": list(v.reasons),
+            "smoke": SMOKE_OK,
+        })
+        assert norm is not None
+        assert norm.state == HARNESS_VALIDITY_UNKNOWN

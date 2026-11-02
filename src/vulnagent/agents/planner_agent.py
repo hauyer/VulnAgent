@@ -4,9 +4,20 @@ import json
 from typing import Any
 
 from vulnagent.agents.base import BaseAgent
-from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, TargetType, Task
+from vulnagent.contracts import (
+    ANALYSIS_MODE_KEY,
+    ANALYSIS_MODE_RESEARCH,
+    AgentMessage,
+    AgentMessageType,
+    AgentResult,
+    AnalysisContext,
+    TargetType,
+    Task,
+)
 from vulnagent.llm.base import BaseLLM
 from vulnagent.llm.effort import ReasoningEffort
+from vulnagent.llm.agent_observability import AgentModelCallObserver
+from vulnagent.llm.policy import ModelPurpose
 from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_message_id
 
@@ -23,12 +34,14 @@ class PlannerAgent(BaseAgent):
         *,
         code_audit_enabled: bool = False,
         reasoning_effort: str | ReasoningEffort | None = None,
+        model_observer: AgentModelCallObserver | None = None,
     ) -> None:
         self.llm = llm
         self.code_audit_enabled = code_audit_enabled
         # P0-1 graded knob: ``None`` / ``off`` keep the legacy disabled
         # thinking-switch behavior; any other value drives the adapter.
         self.reasoning_effort = ReasoningEffort.parse(reasoning_effort)
+        self.model_observer = model_observer
 
     async def run(self, task: Task, context: AnalysisContext) -> AgentResult:
         analyzer = "binary_analysis" if task.target.target_type is TargetType.BINARY else "source_audit"
@@ -65,17 +78,21 @@ class PlannerAgent(BaseAgent):
         if task.target.metadata.get("fuzz_authorized") and task.target.metadata.get("dynamic_validation"):
             selected_agents.insert(1, "fuzz")
             requested_capabilities.append("fuzz.execute")
-        if task.target.metadata.get("analysis_mode") == "research":
+        if task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_RESEARCH:
             selected_agents = ["fuzz", "verification", "reviewer", "report"]
             requested_capabilities = ["fuzz.execute", "verification.verify", "report.generate"]
         prepare_without_model = (
-            task.target.metadata.get("analysis_mode") == "research"
+            task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_RESEARCH
             and task.target.metadata.get("execute") is not True
             and task.target.metadata.get("generate_harness") is not True
         )
-        advisory = {} if prepare_without_model else await self._advisory(
-            task, selected_agents, requested_capabilities,
-        )
+        advisory_evidence = []
+        if prepare_without_model:
+            advisory = {}
+        else:
+            advisory, advisory_evidence = await self._advisory(
+                task, context, selected_agents, requested_capabilities,
+            )
         rationale = str(
             advisory.get("rationale_summary")
             or f"Use {analyzer} for target type {task.target.target_type.value}."
@@ -98,18 +115,24 @@ class PlannerAgent(BaseAgent):
                     "routing_authority": "deterministic_supervisor",
                 },
             },
+            evidence_ids=[item.evidence_id for item in advisory_evidence],
         )
-        return AgentResult(agent_name=self.name, messages=[message])
+        return AgentResult(
+            agent_name=self.name,
+            messages=[message],
+            evidence=advisory_evidence,
+        )
 
     async def _advisory(
         self,
         task: Task,
+        context: AnalysisContext,
         selected_agents: list[str],
         requested_capabilities: list[str],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], list[Any]]:
         """Ask an injected model for non-authoritative structured advice."""
         if self.llm is None:
-            return {"used": False, "status": "not_configured", "risk_focus": []}
+            return {"used": False, "status": "not_configured", "risk_focus": []}, []
         prompt = json.dumps(
             {
                 "task": "prioritize a bounded vulnerability analysis plan",
@@ -134,6 +157,72 @@ class PlannerAgent(BaseAgent):
             ensure_ascii=False,
             separators=(",", ":"),
         )
+        if self.model_observer is not None:
+            def parse_output(raw: str) -> tuple[dict[str, Any], str, str]:
+                parsed = json.loads(raw)
+                if not isinstance(parsed, dict):
+                    raise ValueError("advisory response is not an object")
+                raw_focus = parsed.get("risk_focus", [])
+                risk_focus = (
+                    [str(item)[:80] for item in raw_focus[:8]]
+                    if isinstance(raw_focus, list) else []
+                )
+                raw_rationale = parsed.get("rationale_summary")
+                rationale = (
+                    str(raw_rationale).replace("\r", " ").replace("\n", " ")[:500]
+                    if raw_rationale else None
+                )
+                return ({
+                    "used": True,
+                    "status": "accepted",
+                    "provider": type(self.llm).__name__,
+                    "rationale_summary": rationale,
+                    "risk_focus": risk_focus,
+                }, "accepted", "accepted")
+
+            outcome = await self.model_observer.call_and_consume(
+                task=task,
+                context=context,
+                agent_name=self.name,
+                llm=self.llm,
+                purpose=ModelPurpose.PLANNER_ADVISORY,
+                downstream_consumer="PlannerAgent.plan_message",
+                prompt=prompt,
+                system_prompt=self.build_system_prompt(),
+                max_output_tokens=256,
+                temperature=0.0,
+                response_format={"type": "json_object"},
+                reasoning_effort_override=(
+                    self.reasoning_effort.value
+                    if self.reasoning_effort is not None else None
+                ),
+                source_descriptors=({
+                    "kind": "bounded_task_plan_request",
+                    "target_type": task.target.target_type.value,
+                    "language": task.target.language or "",
+                    "file_format": task.target.file_format or "",
+                    "allowed_agents_count": len(selected_agents),
+                    "capability_count": len(requested_capabilities),
+                },),
+                source_evidence_ids=tuple(
+                    item.evidence_id for item in context.evidence
+                    if item.task_id == task.task_id
+                ),
+                parse_output=parse_output,
+                deterministic_fallback=lambda reason: {
+                    "used": True,
+                    "status": "fallback",
+                    "provider": type(self.llm).__name__,
+                    "error_type": str(reason)[:80],
+                    "risk_focus": [],
+                },
+            )
+            advisory = dict(outcome.value)
+            if outcome.call_ref is not None:
+                advisory["model_call_ref"] = dict(outcome.call_ref)
+            advisory["model_observability_status"] = outcome.status
+            return advisory, list(outcome.evidence)
+
         try:
             # P1-2: the system prompt is the three-layer assembly
             # (stable prefix + planner role instructions), not a private string.
@@ -172,7 +261,7 @@ class PlannerAgent(BaseAgent):
                 "provider": type(self.llm).__name__,
                 "rationale_summary": rationale,
                 "risk_focus": risk_focus,
-            }
+            }, []
         except Exception as exc:
             return {
                 "used": True,
@@ -180,4 +269,4 @@ class PlannerAgent(BaseAgent):
                 "provider": type(self.llm).__name__,
                 "error_type": type(exc).__name__,
                 "risk_focus": [],
-            }
+            }, []

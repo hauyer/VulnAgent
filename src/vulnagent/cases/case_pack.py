@@ -35,13 +35,16 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from vulnagent.cases.case_ledger import CaseEntry
+from vulnagent.cases.mock_policy import finding_is_mock, is_mock_profile
 
 __all__ = [
     "DIMENSIONS",
     "DimensionReport",
     "CasePack",
     "IntegrityReport",
+    "CasePackValidationError",
     "verify_evidence_integrity",
+    "validate_case_pack_or_raise",
     "build_case_pack",
     "build_case_pack_skeleton",
     "render_case_pack_markdown",
@@ -155,6 +158,17 @@ class IntegrityReport:
         }
 
 
+class CasePackValidationError(RuntimeError):
+    """Raised when a CasePack cannot be formally packaged because its evidence
+    chain fails F4 validation (missing artifacts, hash mismatch, unknown
+    producer, run-identity conflict, or referenced evidence absent from the
+    shared repository)."""
+
+    def __init__(self, problems: list[str]):
+        super().__init__("; ".join(problems))
+        self.problems = tuple(problems)
+
+
 def _sha256_prefix(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -163,8 +177,20 @@ def _sha256_prefix(path: Path) -> str:
     return h.hexdigest()
 
 
-def verify_evidence_integrity(evidence: Iterable[Any]) -> IntegrityReport:
+def verify_evidence_integrity(
+    evidence: Iterable[Any],
+    *,
+    expected_run_id: str = "",
+) -> IntegrityReport:
     """Walk evidence artifacts: readable on disk AND content hash matches.
+
+    F4 additions:
+
+    * Every evidence item must carry a non-empty ``created_by`` (producer);
+      an empty producer is a problem, not a silent pass.
+    * When ``expected_run_id`` is supplied, every artifact-bearing evidence
+      item's ``data["run_id"]`` must match it -- a run-identity conflict
+      (cross-run evidence folded into this case) is a problem.
 
     R7 honesty rules (no silent "complete"):
 
@@ -175,8 +201,9 @@ def verify_evidence_integrity(evidence: Iterable[Any]) -> IntegrityReport:
       (input / source file replaced after sealing).
     * Two evidence items sharing an ``evidence_id`` but pointing at different
       on-disk content -> same-ID content conflict -> failure.
-    * Items without an artifact path are inline evidence: they must still carry a
-      non-empty id and a data payload; they are not silently treated as "walked".
+    * Items without an artifact path are inline evidence: they must still carry
+      a non-empty id and a data payload; they are not silently treated as
+      "walked".
     """
     items = list(evidence)
     problems: list[str] = []
@@ -191,6 +218,11 @@ def verify_evidence_integrity(evidence: Iterable[Any]) -> IntegrityReport:
         if not eid or eid == "?":
             problems.append("evidence: empty evidence_id; not traceable")
             continue
+        # F4: producer must exist (created_by is required by the Evidence
+        # contract, but legacy inline items may still carry an empty string).
+        producer = (getattr(ev, "created_by", "") or "").strip()
+        if not producer:
+            problems.append(f"{eid}: missing producer (created_by empty)")
         if not raw:
             # Inline evidence: content must be present (content-addressed by id).
             data = getattr(ev, "data", None) or {}
@@ -198,6 +230,13 @@ def verify_evidence_integrity(evidence: Iterable[Any]) -> IntegrityReport:
                 problems.append(f"{eid}: inline evidence carries no data payload")
             continue
         artifact_items += 1
+        # F4: run identity consistency.
+        ev_run_id = str((getattr(ev, "data", None) or {}).get("run_id") or "")
+        if expected_run_id and ev_run_id and ev_run_id != expected_run_id:
+            problems.append(
+                f"{eid}: run identity conflict (evidence run_id={ev_run_id}, "
+                f"case expected={expected_run_id})"
+            )
         p = Path(raw)
         if not p.is_file():
             problems.append(f"{eid}: artifact path not readable ({raw})")
@@ -237,6 +276,187 @@ def verify_evidence_integrity(evidence: Iterable[Any]) -> IntegrityReport:
         hash_matches=hash_matches,
         problems=tuple(problems),
     )
+
+
+def validate_case_pack_or_raise(
+    pack: CasePack,
+    *,
+    evidence: Iterable[Any] = (),
+    required_evidence_ids: Iterable[str] = (),
+    expected_run_id: str = "",
+    expected_task_id: str = "",
+    discovery_run_id: str = "",
+    verification_run_id: str = "",
+    discovery_evidence_ids: Iterable[str] = (),
+    verification_evidence_ids: Iterable[str] = (),
+    profile: str = "",
+    findings: Iterable[Any] = (),
+) -> None:
+    """F4 / Stage-D: reject packaging when the evidence chain cannot be
+    formally trusted.
+
+    Raises :class:`CasePackValidationError` listing every missing/conflict item
+    when any of the following holds:
+
+    * the run that produced the case used the ``mock`` execution profile
+      (AUD-10: mock output may be reported, but never packaged as a real case);
+    * any projected finding carries an explicit ``metadata['mock'] == True``;
+    * the pack's own integrity report is not ``ok``;
+    * any ``required_evidence_ids`` is absent from the shared evidence list;
+    * walking the evidence again (with ``expected_run_id``) finds producer,
+      hash, or run-identity problems;
+    * any evidence ``task_id`` does not match ``expected_task_id``
+      (Stage-D: evidence must belong to THIS task -- a task_id is NOT a run id);
+    * a discovery-role evidence (listed in ``discovery_evidence_ids``) cannot
+      be bound to ``discovery_run_id``: no sealed run id on the case, the
+      evidence carries no ``data['run_id']``, or the run ids differ;
+    * a verification-role evidence (listed in ``verification_evidence_ids``)
+      cannot be bound to ``verification_run_id`` (the INDEPENDENT run id -- a
+      discovery run id must never be reused here);
+    * one evidence id is bound to BOTH roles (role ambiguity).
+
+    A pack that fails this gate MUST NOT enter the formal report. The report's
+    ``missing_evidence_ids`` must be empty; this function enforces that before
+    export.
+
+    Honesty rules (Stage-D): a missing run id, an identity mismatch, or a
+    same-id content conflict is an EXPLICIT problem -- the pack is never passed
+    by substituting the task id for a run id or by guessing.
+    """
+    problems: list[str] = []
+    # AUD-10: the source run's profile is the authority.  A mock profile or a
+    # mock-marked finding makes the pack formally ineligible even when every
+    # evidence id is present -- the report still renders it, but it is never
+    # counted as a validated case pack.
+    if is_mock_profile(profile):
+        problems.append(
+            f"mock_profile_case_pack: execution profile {profile!r} is mock; "
+            f"mock output cannot be packaged as a formal case"
+        )
+    mock_finding_count = sum(1 for item in findings if finding_is_mock(item))
+    if mock_finding_count:
+        problems.append(
+            f"mock_finding_in_case_pack: {mock_finding_count} finding(s) carry "
+            f"metadata['mock']=True; mock findings cannot be packaged as "
+            f"formal cases"
+        )
+    if pack.integrity is not None and not pack.integrity.ok:
+        problems.extend(pack.integrity.problems)
+
+    ev_list = list(evidence)
+    ev_ids = {getattr(e, "evidence_id", "") for e in ev_list}
+    for need in required_evidence_ids:
+        if need not in ev_ids:
+            problems.append(f"required evidence id absent from shared context: {need}")
+
+    if ev_list:
+        rewalked = verify_evidence_integrity(ev_list, expected_run_id=expected_run_id)
+        if not rewalked.ok:
+            problems.extend(
+                p for p in rewalked.problems if p not in problems
+            )
+
+    problems.extend(
+        _check_role_identity(
+            ev_list,
+            expected_task_id=expected_task_id,
+            discovery_run_id=discovery_run_id,
+            verification_run_id=verification_run_id,
+            discovery_evidence_ids=discovery_evidence_ids,
+            verification_evidence_ids=verification_evidence_ids,
+        )
+    )
+
+    # G4: explicit independence gate.  When both a discovery run id and a
+    # verification run id are sealed, they MUST differ.  A verification that
+    # reuses the discovery run id is not independent review -- it is rejected.
+    if discovery_run_id and verification_run_id:
+        if discovery_run_id == verification_run_id:
+            problems.append(
+                f"discovery_run_id and verification_run_id are identical "
+                f"({discovery_run_id!r}); independent verification requires a "
+                f"separate verification run id"
+            )
+
+    if problems:
+        raise CasePackValidationError(problems)
+
+
+def _check_role_identity(
+    ev_list: list[Any],
+    *,
+    expected_task_id: str,
+    discovery_run_id: str,
+    verification_run_id: str,
+    discovery_evidence_ids: Iterable[str],
+    verification_evidence_ids: Iterable[str],
+) -> list[str]:
+    """Stage-D: per-role task/run identity binding for the evidence chain.
+
+    Discovery and independent-verification runs MUST use different run ids;
+    neither may be substituted by the task id.  Every run-bound (artifact)
+    evidence item must carry a matching ``data['run_id']`` for the role it is
+    bound to.  Inline program-fact evidence (no artifact path, e.g. a source
+    location) is not run-bound and is not forced to carry a run id.
+    """
+    problems: list[str] = []
+    disc_ids = set(discovery_evidence_ids)
+    ver_ids = set(verification_evidence_ids)
+
+    for ev in ev_list:
+        eid = getattr(ev, "evidence_id", "") or "?"
+
+        # Task identity: every evidence must belong to THIS task.
+        if expected_task_id:
+            ev_task_id = str(getattr(ev, "task_id", "") or "")
+            if ev_task_id != expected_task_id:
+                problems.append(
+                    f"{eid}: task identity mismatch (evidence task_id="
+                    f"{ev_task_id!r}, expected {expected_task_id!r})"
+                )
+
+        # Determine the role binding(s) of this evidence from its formal
+        # evidence-id lists.  An evidence bound to both roles is checked
+        # against both expectations (a shared run id that cannot match both
+        # independent runs surfaces as a conflict).
+        role_expectations: list[tuple[str, str]] = []
+        if eid in ver_ids:
+            role_expectations.append(("verification", verification_run_id))
+        if eid in disc_ids:
+            role_expectations.append(("discovery", discovery_run_id))
+        if not role_expectations:
+            # Unbound evidence (shared timeline item): the integrity walk
+            # already covered it; it is not part of this case identity chain.
+            continue
+
+        has_artifact = bool((getattr(ev, "artifact_path", "") or "").strip())
+        ev_run_id = str((getattr(ev, "data", None) or {}).get("run_id") or "")
+        for role, expected in role_expectations:
+            if not expected:
+                # The case sealed no run id for this role.  A run-bound artifact
+                # cannot be proven -> explicit problem; an inline program fact is
+                # not a run identity and is left as-is (pack stays incomplete).
+                if has_artifact:
+                    problems.append(
+                        f"{eid}: {role} artifact evidence present but the case "
+                        f"sealed no {role}_run_id (independent run identity "
+                        "unverifiable)"
+                    )
+                continue
+            if not ev_run_id:
+                if has_artifact:
+                    problems.append(
+                        f"{eid}: {role} artifact evidence is missing "
+                        f"data['run_id'] (cannot bind to sealed "
+                        f"{role}_run_id={expected!r})"
+                    )
+                continue
+            if ev_run_id != expected:
+                problems.append(
+                    f"{eid}: {role} run identity conflict (evidence run_id="
+                    f"{ev_run_id!r}, expected {role}_run_id={expected!r})"
+                )
+    return problems
 
 
 # --------------------------------------------------------------------------- #

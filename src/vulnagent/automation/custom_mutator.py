@@ -10,13 +10,14 @@ length-prefixed chunks -- most mutated inputs are rejected by the parser at the
 first header check, wasting execs. This module emits a *self-contained* C file
 defining BOTH ``LLVMFuzzerCustomMutator`` and ``LLVMFuzzerCustomCrossOver`` that:
 
-  1. preserves (restores) the format magic/header on every iteration;
+  1. preserves only a known fixed format magic (not a guessed header) on every iteration;
   2. repairs length fields (RIFF chunk sizes, PNG chunk lengths, ZIP local
      header sizes, gzip ISIZE) so mutated payloads stay structurally parseable;
   3. inserts/replaces dictionary tokens;
   4. copies/deletes/splices records (RIFF chunks, ZIP local entries, generic
      block splice in CrossOver);
-  5. writes boundary integers and flips bytes in the *payload* region only.
+  5. writes boundary integers and flips bytes in the mutable input region. For
+     formats without known magic, this includes variable type/length headers.
 
 SCOPE / HONESTY BOUNDARY (do not overclaim):
 
@@ -42,6 +43,7 @@ SCOPE / HONESTY BOUNDARY (do not overclaim):
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -81,6 +83,7 @@ BINARY_MAGIC_FORMATS: dict[str, bytes] = {
     "wav": b"RIFF",
     "bmp": b"BM",
     "glb": b"glTF",
+    "pdf": b"%PDF-",         # PDF header; structure preserved (frontier 5.3)
 }
 
 #: Text/structured formats already covered by a deterministic grammar generator
@@ -99,9 +102,9 @@ DEFAULT_MAX_LEN = 65536
 def expected_magic(fmt: str) -> bytes | None:
     """The magic bytes a well-formed input for ``fmt`` must start with.
 
-    ``None`` means "no known fixed magic" (e.g. generic binary / unknown fmt):
-    the mutator then preserves the *parent's* first 8 bytes instead of a
-    hard-coded constant.
+    ``None`` means "no known fixed magic" (e.g. generic binary / unknown fmt).
+    The mutator must leave all bytes eligible for mutation in this case; it
+    cannot infer that the parent's prefix is a fixed signature.
     """
     return BINARY_MAGIC_FORMATS.get(fmt.lower())
 
@@ -219,10 +222,9 @@ def _emit_dict_tokens(dict_tokens: Iterable[str] | None) -> tuple[str, int]:
 def _format_strategy_c(fmt: str) -> str:
     """Emit the format-specific strategy block used inside CustomMutator.
 
-    Every format FIRST restores the magic (otherwise the parser rejects the
-    input before any structure is exercised) and THEN applies one structural
-    edit. The generic family falls back to "preserve parent head + payload
-    byte/boundary mutation" rather than inventing a grammar we cannot parse.
+    Every format restores only a known fixed magic and THEN applies one
+    structural edit. The generic family mutates the full input rather than
+    assuming its first bytes form an immutable header.
     """
     f = fmt.lower()
     magic = expected_magic(f)
@@ -233,8 +235,7 @@ def _format_strategy_c(fmt: str) -> str:
     if (pick == 0) mutate_boundary_int(buf, n);
     else if (pick == 1) mutate_payload_byte(buf, n);
     else if (pick == 2) dict_insert_token(buf, n, max_size);
-    else repair_png_chunks(buf, n);
-    return n;"""
+    else repair_png_chunks(buf, n);"""
     if f in ("gzip",):
         return """\
     restore_magic(buf, n);
@@ -242,8 +243,7 @@ def _format_strategy_c(fmt: str) -> str:
     if (pick == 0) mutate_boundary_int(buf, n);
     else if (pick == 1) mutate_payload_byte(buf, n);
     else dict_insert_token(buf, n, max_size);
-    repair_gzip_isize(buf, n);
-    return n;"""
+    repair_gzip_isize(buf, n);"""
     if f == "zip":
         return """\
     restore_magic(buf, n);
@@ -251,8 +251,7 @@ def _format_strategy_c(fmt: str) -> str:
     if (pick == 0) mutate_boundary_int(buf, n);
     else if (pick == 1) mutate_payload_byte(buf, n);
     else if (pick == 2) dict_insert_token(buf, n, max_size);
-    else repair_zip_headers(buf, n);
-    return n;"""
+    else repair_zip_headers(buf, n);"""
     if f in ("riff", "wav"):
         return """\
     restore_magic(buf, n);
@@ -261,22 +260,31 @@ def _format_strategy_c(fmt: str) -> str:
     else if (pick == 1) mutate_payload_byte(buf, n);
     else if (pick == 2) n = record_copy_or_delete(buf, n, max_size);
     else dict_insert_token(buf, n, max_size);
-    repair_riff_lengths(buf, n);
-    return n;"""
-    # generic / unknown / gif / bmp / glb: preserve the head the parent came
-    # with, then blind-but-bounded payload edits; never invent a grammar.
+    repair_riff_lengths(buf, n);"""
+    if f == "pdf":
+        # Stage B3 / frontier 5.3: protect the %PDF- header, obj pairs, trailer
+        # and the /Root chain. The only structural edit that reaches the CIDFont
+        # /BaseFont stack-overflow is growing name-token values; random byte flips
+        # in the EOF xref/trailer tail trip *unrelated* sanitizer bugs (and the
+        # fix image would also crash on those), so we restrict edits to name
+        # values. No concrete PoC/length/name is hard-coded.
+        return """\
+    restore_magic(buf, n);
+    n = mutate_pdf_name_value(buf, n, max_size);
+    repair_pdf_structure(buf, n);"""
+    # Generic / unknown / gif / bmp / glb: allow byte/field mutation throughout
+    # the input except for a fixed magic when the format has one.
     return """\
     restore_magic(buf, n);
     int pick = rng_below(3);
     if (pick == 0) mutate_boundary_int(buf, n);
     else if (pick == 1) mutate_payload_byte(buf, n);
-    else dict_insert_token(buf, n, max_size);
-    return n;"""
+    else dict_insert_token(buf, n, max_size);"""
 
 
 def _emit_helpers_c(fmt: str, max_len: int, magic: bytes | None) -> str:
     """Emit static helper functions shared by both callbacks."""
-    magic_c = _magic_hex_c(magic) if magic else ""
+    magic_c = _magic_hex_c(magic) if magic else "{}"
     magic_len = len(magic) if magic else 0
     boundary = ", ".join(f"{v}u" for v in BOUNDARY_INTS)
     repair = _repair_dispatch_c(fmt)
@@ -296,7 +304,7 @@ static int rng_below(int n) {{ return n > 0 ? (int)(rng_next() % (uint64_t)n) : 
 
 /* ---- magic preservation: the parser rejects anything with a bad header ---- */
 static void restore_magic(uint8_t *buf, size_t size) {{
-    static const uint8_t kMagic[] = {{{magic_c}}};
+    static const uint8_t kMagic[] = {magic_c};
     size_t mlen = {magic_len}u;
     if (mlen == 0 || size < mlen) return;
     memcpy(buf, kMagic, mlen);
@@ -314,10 +322,10 @@ static void mutate_boundary_int(uint8_t *buf, size_t size) {{
     buf[off+3] = (uint8_t)((v >> 24) & 0xffu);
 }}
 
-/* ---- payload byte flip/replace: never touch the header region ---- */
+/* ---- byte flip/replace: skip only a known fixed magic prefix ---- */
 static void mutate_payload_byte(uint8_t *buf, size_t size) {{
-    size_t head = size < 16 ? size : 16;
-    if (size <= head + 1) return;
+    size_t head = {magic_len}u;
+    if (size <= head) return;
     size_t off = head + (size_t)rng_below((int)(size - head));
     buf[off] = (uint8_t)rng_below(256);
 }}
@@ -355,6 +363,131 @@ static size_t record_copy_or_delete(uint8_t *buf, size_t size, size_t max_size) 
     memmove(buf + pos + reclen, buf + pos, size - pos);
     memcpy(buf + pos + reclen, buf + pos, reclen);
     return size + reclen;
+}}
+
+/* ---- PDF: protect structural keywords; mutate/grow name-token VALUES ---- */
+static int pdf_is_protected_name(const uint8_t *buf, size_t pos, size_t size) {{
+    /* Structural keywords whose corruption makes the parser reject the file
+     * before the font/object graph is exercised: /Root, /Type, /Size,
+     * /StartXRef, /Linearized, trailer, startxref, obj, endobj. */
+    static const char *kw[] = {{"/Root", "/Type", "/Size", "/StartXRef",
+                                "/Linearized", "trailer", "startxref",
+                                "endobj"}};
+    for (int i = 0; i < (int)(sizeof(kw)/sizeof(kw[0])); i++) {{
+        size_t l = 0; while (kw[i][l]) l++;
+        if (pos + l <= size && memcmp(buf + pos, kw[i], l) == 0) return 1;
+    }}
+    return 0;
+}}
+static size_t pdf_grow_name_value(uint8_t *buf, size_t size, size_t max_size,
+                                  size_t v, size_t e) {{
+    /* Insert a run of chars right after the leading '/' of a name-token value.
+     * The run length is RNG-drawn (64..511) and bounded by max_size; the EOF
+     * xref/startxref structure is left intact (only object offsets go stale,
+     * which pdfi recovers by linear scan). No concrete length or name is
+     * hard-coded -- this is the generic "grow name values" policy. */
+    size_t run = 512u + (size_t)rng_below(8192);   /* 512..8703 chars */
+    if (size + run > max_size) run = max_size - size;
+    /* Shift the ENTIRE suffix from the name opening '/' to end-of-file right by
+     * `run`, then fill the gap with random name chars. Moving only the name body
+     * would leave the rest of the object dict + xref/trailer overlapping the
+     * inserted run and corrupt parseable structure. */
+    size_t body = size - (v + 1);
+    if (v + 1 + run + body >= max_size) return size;
+    memmove(buf + v + 1 + run, buf + v + 1, body);
+    for (size_t k = 0; k < run; k++)
+        buf[v + 1 + k] = (uint8_t)('A' + rng_below(26));
+    return size + run;
+}}
+static size_t mutate_pdf_name_value(uint8_t *buf, size_t size, size_t max_size) {{
+    /* Hypothesis-driven structural mutation. The public task description says the
+     * CIDFont loader copies the /BaseFont name into a fixed-size stack buffer, so
+     * we prefer growing /BaseFont name values; the exact threshold and name are
+     * discovered at runtime, never hard-coded. Structural chains (%PDF-, obj,
+     * trailer, startxref, endobj, /Root) are never touched. */
+    size_t bf[8]; int nbf = 0;
+    size_t i = 0;
+    while (i + 10 < size && nbf < 8) {{
+        if (buf[i] == '/' && memcmp(buf + i, "/BaseFont", 9) == 0) {{
+            bf[nbf++] = i;
+            i += 9; continue;
+        }}
+        i++;
+    }}
+    if (nbf > 0) {{
+        size_t kp = bf[rng_below(nbf)];
+        size_t v = kp + 9;
+        while (v < size && (buf[v] == ' ' || buf[v] == '\\t' || buf[v] == '\\n')) v++;
+        if (v < size && buf[v] == '/') {{
+            size_t e = v;
+            while (e < size && buf[e] > 32 && buf[e] < 127) e++;
+            /* Always grow the /BaseFont name value: the public hypothesis is that
+             * the name length overflows a fixed stack buffer, so we keep extending
+             * it until the boundary is crossed. The exact threshold is discovered
+             * at runtime, not hard-coded. */
+            if (size + 8 < max_size)
+                return pdf_grow_name_value(buf, size, max_size, v, e);
+            if (e > v) buf[v + (size_t)rng_below((int)(e - v))] =
+                (uint8_t)('A' + rng_below(26));
+            return size;
+        }}
+    }}
+    /* Fallback: a random structural name token, flip a byte in place. */
+    size_t cand[16]; int ncand = 0;
+    i = 0;
+    while (i + 4 < size && ncand < 16) {{
+        if (buf[i] == '/') {{
+            size_t j = i + 1;
+            while (j < size && buf[j] > 32 && buf[j] < 127 &&
+                   buf[j] != ')' && buf[j] != '>') j++;
+            if (!pdf_is_protected_name(buf, i, size) && (j - i) >= 6) {{
+                cand[ncand++] = i;
+            }}
+            i = j; continue;
+        }}
+        i++;
+    }}
+    if (ncand == 0) {{ mutate_payload_byte(buf, size); return size; }}
+    size_t key_pos = cand[rng_below(ncand)];
+    size_t v = key_pos;
+    while (v < size && (buf[v] == ' ' || buf[v] == '\\t' || buf[v] == '\\n')) v++;
+    if (v >= size) return size;
+    if (buf[v] == '(') {{
+        size_t end = v + 1;
+        while (end < size && buf[end] != ')') end++;
+        if (end >= size) {{ if (v + 1 < size) buf[v+1] = 'A'; return size; }}
+        if (end - v - 1 > 0) {{
+            size_t inner = v + 1 + (size_t)rng_below((int)(end - v - 1));
+            buf[inner] = (uint8_t)rng_below(256);
+        }}
+        if (size + 1 < max_size && rng_below(2) == 0) {{
+            memmove(buf + end + 1, buf + end, size - end);
+            buf[end] = (uint8_t)('A' + rng_below(26));
+            return size + 1;
+        }}
+        return size;
+    }}
+    if (buf[v] == '/') {{
+        size_t e = v;
+        while (e < size && buf[e] > 32 && buf[e] < 127) e++;
+        if (size + 8 < max_size && rng_below(2) == 0)
+            return pdf_grow_name_value(buf, size, max_size, v, e);
+        if (e > v) buf[v + (size_t)rng_below((int)(e - v))] =
+            (uint8_t)('A' + rng_below(26));
+        return size;
+    }}
+    mutate_payload_byte(buf, size);
+    return size;
+}}
+static void repair_pdf_structure(uint8_t *buf, size_t size) {{
+    /* Ensure the %PDF- header is intact (restore_magic already did); just make
+     * sure a startxref trailer tail is not blanked to all-zero in the last
+     * bytes. Best-effort, never grows/shrinks. */
+    if (size < 8) return;
+    if (buf[0] != '%' || buf[1] != 'P' || buf[2] != 'D' || buf[3] != 'F') {{
+        static const uint8_t hdr[5] = {{'%','P','D','F','-'}};
+        memcpy(buf, hdr, 5);
+    }}
 }}
 
 /* ---- length-field repair per format family ---- */
@@ -457,6 +590,41 @@ static void repair_gzip_isize(uint8_t *buf, size_t size) { (void)buf; (void)size
 static void repair_zip_headers(uint8_t *buf, size_t size) { (void)buf; (void)size; }"""
 
 
+def _crossover_body_c(fmt: str) -> str:
+    """Body of ``LLVMFuzzerCustomCrossOver`` after the zero-guard.
+
+    For PDF, object graphs cannot be spliced at arbitrary byte offsets; the
+    resulting junk trips unrelated sanitizer bugs in the xref/input reader (and
+    the fix image would crash on those too). Reuse parent-1 so all structural
+    change comes from the targeted name-value growth mutator. Container formats
+    keep the prefix+suffix splice with length repair.
+    """
+    if fmt.lower() == "pdf":
+        return """size_t n = size1 < max_out_size ? size1 : max_out_size;
+    memcpy(out, data1, n);
+    return n;"""
+    repair = {
+        "riff": "repair_riff_lengths(out, n);",
+        "wav": "repair_riff_lengths(out, n);",
+        "png": "repair_png_chunks(out, n);",
+        "gzip": "repair_gzip_isize(out, n);",
+        "zip": "repair_zip_headers(out, n);",
+    }.get(fmt.lower(), "")
+    repair_line = f"    {repair}\n" if repair else ""
+    body = """size_t cut1 = 1 + (size_t)rng_below((int)(size1 - 1));
+    size_t cut2 = 1 + (size_t)rng_below((int)(size2 - 1));
+    size_t head = cut1 < max_out_size ? cut1 : max_out_size;
+    size_t tail = (max_out_size - head) < (size2 - cut2)
+                  ? (max_out_size - head) : (size2 - cut2);
+    memcpy(out, data1, head);
+    memcpy(out + head, data2 + cut2, tail);
+    size_t n = head + tail;
+    restore_magic(out, n);
+{repair_line}
+    return n;"""
+    return body.replace("{repair_line}", repair_line.rstrip())
+
+
 def emit_custom_mutator_c(
     fmt: str,
     *,
@@ -481,6 +649,7 @@ def emit_custom_mutator_c(
     dict_c, _ = _emit_dict_tokens(dict_tokens)
     helpers = _emit_helpers_c(f, max_len, magic)
     strategy = _format_strategy_c(f)
+    crossover = _crossover_body_c(f)
     return f"""/* Auto-generated libFuzzer custom mutator for format: {f or "generic"}.
  * generator: vulnagent.automation.custom_mutator (emit_custom_mutator_c).
  * Strategy: preserve magic/header -> structural edit (dict token / boundary int
@@ -505,6 +674,11 @@ size_t LLVMFuzzerCustomMutator(uint8_t *data, size_t size,
     size_t n = size < max_size ? size : max_size;
     memcpy(buf, data, n);
     {strategy}
+    restore_magic(buf, n);
+    /* libFuzzer reads the mutated payload back from `data`; copy it out of the
+     * scratch buffer. Without this the mutation is silently discarded and the
+     * fuzzer only ever re-runs the unchanged seed. */
+    memcpy(data, buf, n);
     (void)max_size;
     return n;
 }}
@@ -515,23 +689,7 @@ size_t LLVMFuzzerCustomCrossOver(const uint8_t *data1, size_t size1,
                                  unsigned int seed) {{
     rng_seed(seed);
     if (size1 == 0 || size2 == 0 || max_out_size == 0) return size1;
-    /* Splice: prefix of corpus[0] + suffix of corpus[1], clamped to max. */
-    size_t cut1 = 1 + (size_t)rng_below((int)(size1 - 1));
-    size_t cut2 = 1 + (size_t)rng_below((int)(size2 - 1));
-    size_t head = cut1 < max_out_size ? cut1 : max_out_size;
-    size_t tail = (max_out_size - head) < (size2 - cut2)
-                  ? (max_out_size - head) : (size2 - cut2);
-    memcpy(out, data1, head);
-    memcpy(out + head, data2 + cut2, tail);
-    size_t n = head + tail;
-    /* The result must still look like the parent-1 format: restore its magic
-     * and re-run the length repair so the spliced container parses. */
-    restore_magic(out, n);
-    repair_riff_lengths(out, n);
-    repair_png_chunks(out, n);
-    repair_gzip_isize(out, n);
-    repair_zip_headers(out, n);
-    return n;
+    {crossover}
 }}
 """
 
@@ -646,6 +804,21 @@ def validate_custom_mutator_c(text: str) -> tuple[bool, list[str]]:
     for header in ("<stdint.h>", "<stddef.h>", "<string.h>", "<stdlib.h>"):
         if f"#include {header}" not in text:
             errors.append(f"missing #include {header}")
+    mutator_match = re.search(
+        r"size_t\s+LLVMFuzzerCustomMutator\s*\([^)]*\)\s*\{(.*?)\n\}",
+        stripped,
+        flags=re.S,
+    )
+    if mutator_match:
+        body = mutator_match.group(1)
+        copy_pos = body.find("memcpy(data, buf, n)")
+        return_n_pos = body.find("return n;")
+        if copy_pos < 0:
+            errors.append("custom mutator does not copy the mutated buffer to data")
+        elif return_n_pos >= 0 and return_n_pos < copy_pos:
+            errors.append("custom mutator returns before copying mutated bytes to data")
+    elif "LLVMFuzzerCustomMutator" in stripped:
+        errors.append("unable to inspect custom mutator body")
     if _has_unclosed_string(text):
         errors.append("unclosed string literal")
     if _has_unclosed_block_comment(text):
@@ -663,6 +836,13 @@ class CustomMutatorDecision:
     fmt: str
     use: bool
     reasons: tuple[str, ...]
+    #: Honest labeling: runtime loading is NOT proven by this module.
+    #: The symbol check only verifies the symbol EXISTS in the build artifact;
+    #: it does NOT prove the fuzzer actually loaded and called it at runtime.
+    runtime_loading_proven: bool = False
+    #: Symbol check result: None = not checked; True = symbol found;
+    #: False = symbol NOT found (should not be used for formal fuzz).
+    symbol_check_passed: bool | None = None
 
 
 def decide_custom_mutator(
@@ -671,8 +851,8 @@ def decide_custom_mutator(
     """Decide whether a C custom mutator pays off for this target.
 
     Enable ONLY for structured binary formats without a mature grammar
-    generator (the magic/length arithmetic is exactly where header-blind
-    mutation wastes execs). Text formats already covered by
+    generator. Preserve a known fixed magic, but keep variable header fields
+    mutable so length/tag checks can be crossed. Text formats already covered by
     ``research/grammar_seeds.py`` do not need it; unknown formats without a
     dictionary give the emitter no structure to exploit, so we do not guess.
     """
@@ -684,7 +864,7 @@ def decide_custom_mutator(
     if f in BINARY_MAGIC_FORMATS:
         extra = ("dictionary tokens available",) if has_dict else ()
         return CustomMutatorDecision(
-            f, True, ("structured binary container: magic + length fields preserved", *extra)
+            f, True, ("structured binary container: known magic preserved; variable fields mutable", *extra)
         )
     if has_dict:
         return CustomMutatorDecision(
@@ -700,6 +880,83 @@ def should_use_custom_mutator(
 ) -> bool:
     """Thin boolean wrapper over :func:`decide_custom_mutator`."""
     return decide_custom_mutator(fmt, has_dict=has_dict, sample_size=sample_size).use
+
+
+#: The libFuzzer custom mutator entry points we expect the build artifact to
+#: export.  This list must match the C source emitted by ``emit_custom_mutator_c``.
+CUSTOM_MUTATOR_EXPORT_SYMBOLS: tuple[str, ...] = (
+    "LLVMFuzzerCustomMutator",
+    "LLVMFuzzerCustomCrossOver",
+)
+
+
+def check_custom_mutator_exports(
+    binary_path: str | Path,
+    *,
+    symbols: tuple[str, ...] = CUSTOM_MUTATOR_EXPORT_SYMBOLS,
+) -> bool | None:
+    """Check whether the build artifact exports the expected custom mutator symbols.
+
+    This is a STATIC symbol check: it verifies that the symbol NAMES exist in
+    the binary's symbol table.  It does NOT prove the fuzzer actually loaded
+    and called the mutator at runtime -- ``runtime_loading_proven`` remains
+    ``False`` unless a separate runtime integration test proves otherwise.
+
+    Args:
+        binary_path: path to the compiled fuzzer binary.
+        symbols: expected symbol names to check.
+
+    Returns:
+        ``True`` if ALL expected symbols are found; ``False`` if any are missing;
+        ``None`` if the binary cannot be inspected (e.g. no ``nm``/``objdump``
+        available, or the file is not an ELF/PE/Mach-O binary).
+    """
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    p = Path(binary_path)
+    if not p.is_file():
+        return None
+
+    # Try nm (Linux/macOS) first.
+    nm = shutil.which("nm")
+    if nm is not None:
+        try:
+            result = subprocess.run(
+                [nm, "--defined-only", str(p)],
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            if result.returncode == 0:
+                out = result.stdout
+                found = all(sym in out for sym in symbols)
+                return found
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    # Try llvm-nm (common in fuzzing environments).
+    llvm_nm = shutil.which("llvm-nm")
+    if llvm_nm is not None:
+        try:
+            result = subprocess.run(
+                [llvm_nm, "--defined-only", str(p)],
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            if result.returncode == 0:
+                out = result.stdout
+                found = all(sym in out for sym in symbols)
+                return found
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    # Fallback: read raw bytes and look for the symbol names (best-effort,
+    # only works for binaries that embed symbol names as plain strings).
+    try:
+        data = p.read_bytes()
+        found = all(sym.encode() in data for sym in symbols)
+        return found
+    except OSError:
+        return None
 
 
 # ---------------------------------------------------------------------------

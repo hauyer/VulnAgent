@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -207,7 +208,7 @@ class HarnessArtifact:
     build_cov_sh: str
     build_fixed_sh: str
     dict_text: str
-    generator: str  # "ollama:<model>" | "template"
+    generator: str  # "model:<model>" | "template"
     degraded: bool
     degradation_reason: str
 
@@ -245,79 +246,80 @@ def _split_params(inner: str) -> list[str]:
 def _entry_call(ef: EntryFunction) -> str:
     """Best-effort, type-aware call skeleton for one entry API.
 
-    One/two-arg entries pass the fuzz bytes directly. Multi-arg entries used
-    to emit only a TODO comment, which left the template harness calling
-    nothing real on out-parameter-heavy engines (oniguruma:
-    ``int onig_new(OnigRegex*, const OnigUChar*, const OnigUChar*, ...)``).
-    The skeleton is guessed purely from the parameter types:
-
-    * the first non-const pointer is treated as an out handle (a zeroed local
-      is declared and its address passed);
-    * ``const T*`` text/byte pointers receive ``(const void *)data``;
-    * an end-pointer whose name ends in ``end``/``limit`` receives
-      ``(const void *)data + size``;
-    * other non-const pointers receive ``(void *)0``;
-    * length-ish scalars receive ``size``, everything else ``0``.
-
-    Deliberately generic: it must *compile* and reach the real parser entry;
-    exact runtime semantics still need human/LLM confirmation.
+    Byte pointers receive a bounded fuzz-derived buffer, structured pointers
+    receive zero-initialized local storage, and pointer-to-pointer outputs
+    receive a local pointer slot. This keeps a generic fallback from treating
+    arbitrary fuzz bytes as a large target structure (or passing NULL to a
+    writable out parameter). The mapping is intentionally conservative; a
+    project-specific lifecycle still takes precedence when one is known.
     """
     inner = ef.signature.split("(", 1)[1].rsplit(")", 1)[0] if "(" in ef.signature else ""
     params = _split_params(inner)
     if not params:
         return f"    {ef.name}();  /* no-arg entry */"
-    if len(params) == 1:
-        if "size" in inner or "len" in inner:
-            return f"    {ef.name}(data, size);"
-        return f"    {ef.name}(data);"
     decls: list[str] = []
     args: list[str] = []
-    data_mapped = False
-    out_idx = 0
     for i, p in enumerate(params):
         if not p or p == "void":
             args.append("0")
             continue
-        is_ptr = "*" in p
+        pointer_depth = p.count("*") + int("[" in p and "]" in p)
+        is_ptr = pointer_depth > 0
         is_const = "const" in p
         base = re.sub(r"\s+", " ", p.replace("*", " ").replace("const", "")).strip()
         toks = re.findall(r"[A-Za-z_]\w*", p)
-        pname = toks[-1] if toks else ""
-        # Strip the trailing parameter name from the type base, otherwise an
-        # out-param like ``OnigRegSet* set`` declares ``OnigRegSet set set_out0``.
-        # Only strip when there are >=2 identifier tokens: P_((-style decls have
-        # unnamed params (``OnigRegex*`` alone), where the last token *is* the
-        # type and must not be removed.
-        if pname and len(toks) >= 2 and base.endswith(pname):
+        type_tokens = [
+            token for token in toks
+            if token not in {
+                "const", "restrict", "volatile", "static", "extern",
+                "register", "_Atomic",
+            }
+        ]
+        has_parameter_name = len(type_tokens) >= 2
+        pname = type_tokens[-1] if has_parameter_name else ""
+        if pname and base.endswith(pname):
             base = base[: -len(pname)].strip()
-        if is_const and is_ptr and not data_mapped:
-            if "char" in base:
-                # C-string entry (js_dostring / json_parse_string): the fuzz
-                # bytes must arrive NUL-terminated. The template harness keeps
-                # g_text exactly for this; raw ``data`` is NOT NUL-terminated.
-                args.append("(const char *)g_text")
+        is_byte_type = bool(re.search(
+            r"^(?:(?:signed|unsigned)\s+)?(?:char|uint8_t|int8_t)$",
+            base,
+        )) or base.endswith(("UChar", "XmlChar", "xmlChar", "Byte", "Octet"))
+        is_void_input = base == "void" and bool(re.search(
+            r"(data|input|buffer|buf|bytes|payload|content|source|src)$",
+            pname,
+            re.I,
+        ))
+        is_end_pointer = bool(re.search(r"(end|limit)$", pname, re.I))
+        if is_ptr and pointer_depth == 1 and is_const and is_end_pointer and (
+            is_byte_type or is_void_input
+        ):
+            args.append("g_text + nt" if "char" in base else "(const void *)data + size")
+        elif is_ptr and pointer_depth == 1 and (is_byte_type or is_void_input):
+            signed_byte_type = re.search(r"\b(?:unsigned\s+char|signed\s+char|uint8_t|int8_t)\b", base)
+            if signed_byte_type:
+                qualifier = "const " if is_const else ""
+                cast_type = signed_byte_type.group(0)
+                pointer = "data" if is_const else "g_scratch"
+                args.append(f"({qualifier}{cast_type} *){pointer}")
+            elif "char" in base:
+                args.append("g_text" if is_const else "(char *)g_scratch")
             else:
-                args.append("(const void *)data")
-            data_mapped = True
-        elif is_const and is_ptr and re.search(r"(end|limit)$", pname, re.I):
-            if "char" in base:
-                args.append("g_text + nt")
+                args.append(
+                    "(const void *)data" if is_const else "(void *)g_scratch"
+                )
+        elif is_ptr:
+            local = f"{ef.name}_{'out' if not is_const else 'arg'}{i}"
+            if base == "void":
+                if pointer_depth == 1:
+                    decls.append(f"    void *{local} = NULL;")
+                    args.append(local)
+                else:
+                    decls.append(f"    void *{local} = NULL;")
+                    args.append(f"&{local}")
             else:
-                args.append("(const void *)data + size")
-        elif is_ptr and not is_const and i == 0:
-            # Out-parameter style API (onig_new(OnigRegex**, ...)): the storage
-            # variable is OURS and we hand its address over. The old skeleton
-            # declared a NULL pointer and passed it as the out slot -- it
-            # compiled, then onig_new dereferenced NULL on the first seed.
-            # ``base`` is a handle/opaque typedef in the common case
-            # (OnigRegex = struct re_pattern_buffer*), so a by-value local of
-            # that type plus ``&local`` is the right storage and compiles.
-            local = f"{ef.name}_out{out_idx}"
-            out_idx += 1
-            decls.append(f"    {base} {local};")
-            args.append(f"&{local}")
-        elif is_ptr and not is_const:
-            args.append("(void *)0")
+                local_type = f"{base}{'*' * (pointer_depth - 1)}"
+                initializer = "NULL" if pointer_depth > 1 else "{0}"
+                decls.append(f"    {local_type} {local} = {initializer};")
+                args.append(f"&{local}")
         elif re.search(r"(len|size|count)$", pname, re.I) or re.search(r"\b(size_t|ssize_t)\b", base):
             args.append("size")
         else:
@@ -367,8 +369,7 @@ def _calls_to_known_entries(text: str, known: frozenset[str]) -> list[str]:
     """
     if not known:
         return []
-    stripped = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    stripped = re.sub(r"//[^\n]*", " ", stripped)
+    stripped = _strip_c_comments_and_strings(text)
     args_list: list[str] = []
     alt = "|".join(sorted(re.escape(n) for n in known))
     for m in re.finditer(rf"\b(?:{alt})\s*\(", stripped):
@@ -385,7 +386,23 @@ def _calls_to_known_entries(text: str, known: frozenset[str]) -> list[str]:
     return args_list
 
 
-def validate_harness(text: str, spec: TargetSpec | None = None) -> tuple[bool, str]:
+def _strip_c_comments_and_strings(text: str) -> str:
+    """Remove comments and string literals before checking C call sites."""
+    return re.sub(
+        r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
+        " ",
+        text,
+        flags=re.S,
+    )
+
+
+def validate_harness(
+    text: str,
+    spec: TargetSpec | None = None,
+    *,
+    required_calls: tuple[str, ...] = (),
+    excluded_calls: tuple[str, ...] = (),
+) -> tuple[bool, str]:
     """Self-check: a usable harness MUST
       * define LLVMFuzzerTestOneInput with balanced braces;
       * NOT use ``extern "C"`` when the target is plain C (the .c harness is
@@ -396,10 +413,27 @@ def validate_harness(text: str, spec: TargetSpec | None = None) -> tuple[bool, s
       * only #include headers that ingest verified to exist on disk.
     Anything else degrades to the template rather than shipping a broken harness.
     """
-    if "LLVMFuzzerTestOneInput" not in text:
+    clean_text = _strip_c_comments_and_strings(text)
+    if "LLVMFuzzerTestOneInput" not in clean_text:
         return False, "missing LLVMFuzzerTestOneInput definition"
-    if text.count("{") != text.count("}"):
-        return False, f"unbalanced braces: {{={text.count('{')} }}={text.count('}')}"
+    if clean_text.count("{") != clean_text.count("}"):
+        return False, f"unbalanced braces: {{={clean_text.count('{')} }}={clean_text.count('}')}"
+    for symbol in required_calls:
+        if not re.search(rf"\b{re.escape(symbol)}\s*\(", clean_text):
+            return False, f"required target call missing: {symbol}"
+    for symbol in excluded_calls:
+        if re.search(rf"\b{re.escape(symbol)}\s*\(", clean_text):
+            return False, f"excluded target call present: {symbol}"
+    reader_calls = frozenset(
+        re.findall(r"\barchive_read_[A-Za-z0-9_]+(?=\s*\()", clean_text)
+    )
+    for args in _calls_to_known_entries(clean_text, reader_calls):
+        first_arg = args.split(",", 1)[0].strip()
+        if re.fullmatch(
+            r"(?:NULL|0|\(\s*struct\s+archive\s*\*\s*\)\s*0)",
+            first_arg,
+        ):
+            return False, "archive reader API called with a null archive handle"
     if spec is not None:
         if spec.language == "c" and 'extern "C"' in text:
             return False, "extern \"C\" is invalid in a C-mode .c harness"
@@ -472,6 +506,14 @@ def select_entry_candidates(
 
     Ties break by smaller arity, then name.
     """
+    # Pure setup/teardown symbols are excluded from standalone fuzz calls.
+    # A reset/free routine often accepts a writable structure pointer; mapping
+    # the fuzzer's input buffer to that parameter caused the harness itself to
+    # write beyond the input allocation before target parsing began.
+    _TEARDOWN_RE = re.compile(
+        r"(^|_)(reset|clear|finish|close|destroy|teardown|uninit|"
+        r"release|cleanup|deinit|dispose)(_|$)"
+    )
     # Pure setup/teardown symbols are ranked BELOW real parse/compile/exec
     # entries. onig_add_end_call / onig_callout_tag_table_free must not crowd
     # out onig_search itself. Constructor words (new/create/open) are NOT in
@@ -495,7 +537,18 @@ def select_entry_candidates(
         pub_bonus = 1 if pub and header_base.startswith(pub) else 0
         return (-(hits * 2 + takes_input * 2 + pub_bonus * 4 - penalty), arity, ef.name)
 
-    ranked = sorted(entries, key=score)
+    eligible = tuple(
+        ef for ef in entries
+        if not (
+            _TEARDOWN_RE.search(ef.name.lower())
+            or re.search(
+                r"(?:reset|clear|finish|close|destroy|teardown|uninit|"
+                r"release|cleanup|deinit|dispose)$",
+                _norm_hint(ef.name),
+            )
+        )
+    )
+    ranked = sorted(eligible, key=score)
     hint_hits = [
         e for e in ranked
         if any(h in _norm_hint(e.name) for h in PARSER_NAME_HINTS)
@@ -638,6 +691,14 @@ def _template_harness(spec: TargetSpec) -> str:
             seen_set.add(inc)
             seen_inc.append(inc)
     inc_lines = "\n".join(f'#include "{inc}"' for inc in seen_inc)
+    # With a single source file and no public header, the admission probe has
+    # already identified externally linkable definitions. Declare only the
+    # selected functions so the harness can call into the separately compiled
+    # target translation unit without including its implementation file.
+    source_declarations = "\n".join(
+        f"extern {ef.signature};"
+        for ef in candidates if ef.source_file and ef.signature
+    )
     groups: dict[str, list[str]] = {"decoder": [], "encoder": [], "emitter": [], "generic": []}
     for ef in candidates:
         groups[classify_entry_kind(ef.name)].append(_entry_call(ef))
@@ -654,13 +715,15 @@ def _template_harness(spec: TargetSpec) -> str:
     # error there; only C++ targets keep it.
     linkage = 'extern "C" ' if spec.language == "c++" else ""
     return f'''/* Auto-generated libFuzzer harness for {spec.name}.
- * generator: template (ollama unavailable or rejected). Entry calls are
- * arity-guessed from public headers; verify against the header before fuzzing.
+ * generator: template (model generation disabled, unavailable, or rejected).
+ * Arguments are mapped from parsed public declarations; build and smoke gates
+ * must pass before any fuzz campaign is admitted.
  */
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 {inc_lines}
+{source_declarations}
 
 static uint8_t g_scratch[65536];
 static char g_text[65536];
@@ -681,7 +744,7 @@ static char g_text[65536];
 '''
 
 
-def _ollama_harness(client: OllamaClient, spec: TargetSpec, model: str) -> str:
+def _model_harness(client: OllamaClient, spec: TargetSpec, model: str) -> str:
     candidates = select_entry_candidates(spec.entry_functions, spec.name)
     entries = "\n".join(
         f"- [{classify_entry_kind(e.name)}] {e.signature}  (in {e.header})"
@@ -715,8 +778,17 @@ def _ollama_harness(client: OllamaClient, spec: TargetSpec, model: str) -> str:
         text = inner
     ok, why = validate_harness(text, spec)
     if not ok:
-        raise ValueError(f"ollama harness failed self-check: {why}")
+        raise ValueError(f"model harness failed self-check: {why}")
     return text
+
+
+def _ollama_harness(client: OllamaClient, spec: TargetSpec, model: str) -> str:
+    """Compatibility alias for callers using the pre-gateway helper name.
+
+    The injected client may now be a ModelGateway-backed adapter, so this
+    helper name describes the historical interface rather than the provider.
+    """
+    return _model_harness(client, spec, model)
 
 
 #: Header-only single-IMPLEMENTATION libraries: project name -> (guard macro,
@@ -731,6 +803,30 @@ _HEADER_ONLY_IMPL: dict[str, tuple[str, str]] = {
 }
 
 
+def _is_libarchive_target(name: str) -> bool:
+    """Return whether an ingested target name identifies libarchive.
+
+    Local admission prefixes repository names with ``vulnagent-``. Keep the
+    build specialization attached to that canonical project identity instead
+    of relying on an exact display-name match.
+    """
+    normalized = name.strip().lower().removeprefix("vulnagent-")
+    return normalized == "libarchive"
+
+
+def _single_translation_unit(spec: TargetSpec) -> str | None:
+    """Return a shell-quoted, safe relative path for the bounded C fallback."""
+    if spec.language != "c" or spec.build_system != "unknown" or len(spec.source_files) != 1:
+        return None
+    rel = spec.source_files[0]
+    path = Path(rel)
+    if path.is_absolute() or not rel or any(part in {"", ".", ".."} for part in path.parts):
+        return None
+    if "\n" in rel or "\r" in rel or not rel.lower().endswith(".c"):
+        return None
+    return shlex.quote(path.as_posix())
+
+
 def _build_sh(spec: TargetSpec) -> str:
     cl = "clang++" if spec.language == "c++" else "clang"
     name = spec.name
@@ -739,6 +835,21 @@ def _build_sh(spec: TargetSpec) -> str:
         f'-I"/workspace/src/{r}"' if r != "." else '-I"/workspace/src"'
         for r in spec.include_roots or (".",)
     )
+    is_libarchive = _is_libarchive_target(name)
+    single_source = _single_translation_unit(spec)
+    if is_libarchive:
+        archive_link_setup = '''ARCHIVE_PC="$B/build/pkgconfig/libarchive.pc"
+ARCHIVE_LINK_LIBS=""
+if [ -r "$ARCHIVE_PC" ]; then
+  ARCHIVE_LINK_LIBS=$(sed -n 's/^Libs.private: //p' "$ARCHIVE_PC")
+fi
+'''
+        lib_find = 'LIB=$(find "$B" -name "libarchive.a" | head -1)'
+        archive_link_flags = "${ARCHIVE_LINK_LIBS}"
+    else:
+        archive_link_setup = ""
+        lib_find = 'LIB=$(find "$SRC" "$B" -name \'lib*.a\' | head -1)'
+        archive_link_flags = ""
     # Header-only single-IMPLEMENTATION libraries (cgltf, miniaudio) ship no
     # buildable static archive: we compile one implementation TU that defines
     # the *_IMPLEMENTATION macro and archive it. Keyed on project name so it
@@ -764,18 +875,41 @@ def _build_sh(spec: TargetSpec) -> str:
             + impl_line +
             f'ar rcs "$B/lib{name}.a" {obj}\n'
         )
+    elif single_source is not None:
+        configure = (
+            'echo "== direct single-translation-unit C build =="\n'
+            f'{cl} $CFLAGS {include_flags} -c "$SRC"/{single_source} -o "$B/{name}.o"\n'
+            f'ar rcs "$B/lib{name}.a" "$B/{name}.o"\n'
+        )
+        lib_find = f'LIB="$B/lib{name}.a"'
     elif bs == "cmake":
+        cmake_target_options = (
+            '  -DENABLE_TEST=OFF \\\n'
+            '  -DENABLE_TAR=OFF -DENABLE_CPIO=OFF \\\n'
+            '  -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \\\n'
+            if is_libarchive else ""
+        )
+        cmake_build = (
+            'cmake --build "$B" --target archive_static --parallel 2\n'
+            if is_libarchive else
+            'cmake --build "$B" -j"$(nproc)"\n'
+        )
         configure = (
             'echo "== cmake configure =="\n'
-            'cmake -G "Unix Makefiles" -S "$SRC" -B "$B" \\\n'
+            'cmake_with_probe_cache() {\n'
+            '  probe_init="$1"; shift\n'
+            '  if [ -s "$probe_init" ]; then cmake -C "$probe_init" "$@"; else cmake "$@"; fi\n'
+            '}\n'
+            'cmake_with_probe_cache /workspace/cmake_probe_init_build.cmake -G "Unix Makefiles" -S "$SRC" -B "$B" \\\n'
             '  -DCMAKE_BUILD_TYPE=Debug \\\n'
             # Force a static archive: some projects (oniguruma) default to
             # building only lib*.so, and build.sh links the fuzz binary against
             # lib*.a -- without this the gate dies at "no lib*.a built".
             '  -DBUILD_SHARED_LIBS=OFF \\\n'
+            + cmake_target_options +
             '  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \\\n'
             '  -DCMAKE_C_FLAGS="$CFLAGS" -DCMAKE_CXX_FLAGS="$CFLAGS"\n'
-            'cmake --build "$B" -j"$(nproc)"\n'
+            + cmake_build
         )
     elif bs == "autotools":
         configure = (
@@ -813,7 +947,8 @@ def _build_sh(spec: TargetSpec) -> str:
         )
     else:
         configure = (
-            'echo "WARNING: no build system detected; attempting bare find for a static archive."\n'
+            'echo "ERROR: no build system detected and target is not a single C translation unit." >&2\n'
+            'exit 1\n'
         )
     return f'''#!/bin/sh
 # Auto-generated build for {spec.name} (language={spec.language}, build_system={bs}).
@@ -824,6 +959,10 @@ export CC=clang
 export CXX=clang++
 CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fsanitize=fuzzer-no-link"
 HARNESS_FLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined,fuzzer"
+# AUD-01: a harness that hands fuzz bytes to an object-typed parameter is type
+# confusion; make the compiler diagnostic fatal for the HARNESS translation unit
+# only (link step and optional custom mutator keep the original flags).
+HARNESS_COMPILE_FLAGS="$HARNESS_FLAGS -Werror=incompatible-pointer-types"
 export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18
 export LLVM_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18
 export ASAN_OPTIONS=symbolize=1:detect_leaks=0
@@ -836,7 +975,7 @@ mkdir -p "$B" "$OUT"
 
 {configure}
 echo "== locating built static archive =="
-LIB=$(find "$SRC" "$B" -name 'lib*.a' | head -1)
+{lib_find}
 if [ -z "$LIB" ]; then
   echo "ERROR: no lib*.a built; adjust the configure block above for this target." >&2
   exit 1
@@ -844,12 +983,51 @@ fi
 echo "static lib = $LIB ($(stat -c%s "$LIB") bytes)"
 
 echo "== compiling harness =="
-{cl} -c $HARNESS_FLAGS {include_flags} \\
+{cl} -c $HARNESS_COMPILE_FLAGS {include_flags} \\
   /workspace/harness/{name}_fuzzer.c -o "$OUT/{name}_fuzzer.o"
 
+# Stage B3: optionally compile+link the custom mutator into the SAME fuzz
+# binary. libFuzzer automatically calls LLVMFuzzerCustomMutator /
+# LLVMFuzzerCustomCrossOver when those symbols are present in the linked
+# binary -- no harness change needed. If custom_mutator.c is ABSENT or FAILS to
+# compile we do NOT abort the whole build: we fall back to libFuzzer's built-in
+# mutator and record the fallback explicitly in "$OUT/custom_mutator.status", so
+# the campaign continues but the report never silently claims a custom mutator
+# is active when it is not.
+CUSTOM_OBJ=""
+CUSTOM_MUTATOR_STATUS="unavailable:none"
+if [ -f /workspace/harness/custom_mutator.c ]; then
+  echo "== compiling custom mutator =="
+  if {cl} -c $HARNESS_FLAGS {include_flags} \\
+       /workspace/harness/custom_mutator.c -o "$OUT/custom_mutator.o" \\
+       2> "$OUT/custom_mutator_build.log"; then
+    CUSTOM_OBJ="$OUT/custom_mutator.o"
+    CUSTOM_MUTATOR_STATUS="enabled"
+    echo "custom mutator compiled OK"
+  else
+    echo "WARNING: custom mutator build failed; falling back to built-in mutator." >&2
+    CUSTOM_MUTATOR_STATUS="unavailable:compile_error"
+  fi
+fi
+
 echo "== linking fuzz binary =="
-{cl} $HARNESS_FLAGS "$OUT/{name}_fuzzer.o" "$LIB" -lm -lpthread -ldl \\
+{archive_link_setup}
+{cl} $HARNESS_FLAGS "$OUT/{name}_fuzzer.o" ${{CUSTOM_OBJ:+"$CUSTOM_OBJ"}} "$LIB" -lm -lpthread -ldl \\
+  {archive_link_flags} \\
   -o "$OUT/{name}_fuzzer"
+
+# Symbol check: the custom mutator entry point must be a DEFINED text symbol in
+# the FINAL linked binary (not merely in the object). This is the real proof the
+# callback is reachable by libFuzzer at runtime.
+if [ "$CUSTOM_MUTATOR_STATUS" = "enabled" ]; then
+  if command -v nm >/dev/null 2>&1 && nm "$OUT/{name}_fuzzer" 2>/dev/null | grep -q ' T LLVMFuzzerCustomMutator'; then
+    CUSTOM_MUTATOR_STATUS="enabled:symbol_present"
+  else
+    CUSTOM_MUTATOR_STATUS="unavailable:symbol_missing"
+  fi
+fi
+echo "$CUSTOM_MUTATOR_STATUS" > "$OUT/custom_mutator.status"
+echo "custom_mutator.status=$CUSTOM_MUTATOR_STATUS"
 echo BUILD_OK
 ls -la "$OUT/{name}_fuzzer"
 '''
@@ -867,21 +1045,64 @@ def _build_cov_sh(spec: TargetSpec) -> str:
         f'-I"/workspace/src/{r}"' if r != "." else '-I"/workspace/src"'
         for r in spec.include_roots or (".",)
     )
-    if bs == "cmake":
+    is_libarchive = _is_libarchive_target(name)
+    single_source = _single_translation_unit(spec)
+    if is_libarchive:
+        archive_link_setup = '''ARCHIVE_PC="$B/build/pkgconfig/libarchive.pc"
+ARCHIVE_LINK_LIBS=""
+if [ -r "$ARCHIVE_PC" ]; then
+  ARCHIVE_LINK_LIBS=$(sed -n 's/^Libs.private: //p' "$ARCHIVE_PC")
+fi
+'''
+        lib_find = 'LIB=$(find "$B" -name "libarchive.a" | head -1)'
+        archive_link_flags = "${ARCHIVE_LINK_LIBS}"
+    else:
+        archive_link_setup = ""
+        lib_find = 'LIB=$(find "$SRC" "$B" -name \'lib*.a\' | head -1)'
+        archive_link_flags = ""
+    if single_source is not None:
         configure = (
-            'cmake -G "Unix Makefiles" -S "$SRC" -B "$B" \\\n'
+            'echo "== direct single-translation-unit C coverage build =="\n'
+            f'{cl} $COVCFLAGS {include_flags} -c "$SRC"/{single_source} -o "$B/{name}.o"\n'
+            f'ar rcs "$B/lib{name}.a" "$B/{name}.o"\n'
+        )
+        lib_find = f'LIB="$B/lib{name}.a"'
+    elif bs == "cmake":
+        cmake_target_options = (
+            '  -DENABLE_TEST=OFF \\\n'
+            '  -DENABLE_TAR=OFF -DENABLE_CPIO=OFF \\\n'
+            '  -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \\\n'
+            if is_libarchive else ""
+        )
+        cmake_build = (
+            'cmake --build "$B" --target archive_static --parallel 2\n'
+            if is_libarchive else
+            'cmake --build "$B" -j"$(nproc)"\n'
+        )
+        configure = (
+            'cmake_with_probe_cache() {\n'
+            '  probe_init="$1"; shift\n'
+            '  if [ -s "$probe_init" ]; then cmake -C "$probe_init" "$@"; else cmake "$@"; fi\n'
+            '}\n'
+            'cmake_with_probe_cache /workspace/cmake_probe_init_coverage.cmake -G "Unix Makefiles" -S "$SRC" -B "$B" \\\n'
             '  -DBUILD_SHARED_LIBS=OFF \\\n'
+            + cmake_target_options +
             '  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \\\n'
             '  -DCMAKE_C_FLAGS="$COVCFLAGS" -DCMAKE_CXX_FLAGS="$COVCFLAGS"\n'
-            'cmake --build "$B" -j"$(nproc)"\n'
+            + cmake_build
         )
     elif bs == "autotools":
         configure = (
             'cd "$SRC" && ./configure --disable-shared --enable-static '
             'CC=clang CFLAGS="$COVCFLAGS" && make -C "$SRC" -j"$(nproc)"\n'
         )
-    else:
+    elif bs == "make":
         configure = 'make -C "$SRC" CC=clang CFLAGS="$COVCFLAGS" -j"$(nproc)"\n'
+    else:
+        configure = (
+            'echo "ERROR: no coverage build system detected and target is not a single C translation unit." >&2\n'
+            'exit 1\n'
+        )
     return f'''#!/bin/sh
 # Coverage-instrumented build (NO ASan/UBSan) so llvm-cov can split
 # reachable/observed function sets for vulnagent.research.reachable_gap.
@@ -896,13 +1117,15 @@ B=/workspace/build/cmbuild-cov
 OUT=/workspace/build
 mkdir -p "$B" "$OUT"
 {configure}
-LIB=$(find "$SRC" "$B" -name 'lib*.a' | head -1)
+{lib_find}
 [ -n "$LIB" ] || {{ echo "ERROR: no coverage static archive" >&2; exit 1; }}
+{archive_link_setup}
 {cl} -c -g -O1 -fno-omit-frame-pointer -fprofile-instr-generate -fcoverage-mapping \\
   {include_flags} /workspace/harness/{name}_fuzzer.c \\
   -o "$OUT/{name}_fuzzer_cov.o"
 {cl} -g -O1 -fprofile-instr-generate -fcoverage-mapping -fsanitize=fuzzer \\
-  "$OUT/{name}_fuzzer_cov.o" "$LIB" -lpthread -ldl -o "$OUT/{name}_fuzzer_cov"
+  "$OUT/{name}_fuzzer_cov.o" "$LIB" -lpthread -ldl \\
+  {archive_link_flags} -o "$OUT/{name}_fuzzer_cov"
 echo BUILD_COV_OK
 '''
 
@@ -933,17 +1156,23 @@ echo FIXED_REPLAY_DONE
 
 
 class HarnessGenerator:
-    """Stage 2 generator: ollama-backed with validated template degradation."""
+    """Stage 2 generator: BaseLLM-backed with validated template degradation."""
 
     def __init__(
         self,
         spec: TargetSpec,
         client: OllamaClient | None = None,
         model: str = "",
+        focus_symbols: tuple[str, ...] = (),
+        excluded_symbols: tuple[str, ...] = (),
+        allow_model_generation: bool = True,
     ) -> None:
         self.spec = spec
         self.client = client or OllamaClient()
         self._forced_model = model
+        self.focus_symbols = tuple(dict.fromkeys(focus_symbols))
+        self.excluded_symbols = tuple(dict.fromkeys(excluded_symbols))
+        self.allow_model_generation = allow_model_generation
 
     def generate(self) -> HarnessArtifact:
         dict_text = build_dictionary(self.spec)
@@ -955,16 +1184,37 @@ class HarnessGenerator:
         # duktape) that crashed on the first seed.
         profile = match_lifecycle_profile(self.spec)
         if profile is not None:
+            focused_archive = profile.profile_id == "libarchive-focused"
+            required_calls = tuple(dict.fromkeys(
+                (*profile.required_symbols, *self.focus_symbols)
+            ))
+            excluded_calls = tuple(dict.fromkeys((
+                *self.excluded_symbols,
+                *(('archive_read_support_format_zip',) if focused_archive else ()),
+            )))
+            available_symbols = {entry.name for entry in self.spec.entry_functions}
+            missing_focus = tuple(
+                symbol for symbol in self.focus_symbols if symbol not in available_symbols
+            )
+            if missing_focus:
+                raise ValueError(
+                    "requested focus symbols are absent from the ingested target: "
+                    + ", ".join(missing_focus)
+                )
             try:
                 harness = build_lifecycle_harness(self.spec, profile)
-                ok, why = validate_harness(harness, self.spec)
+                ok, why = validate_harness(
+                    harness, self.spec,
+                    required_calls=required_calls,
+                    excluded_calls=excluded_calls,
+                )
                 if ok:
                     return HarnessArtifact(
                         harness_c=harness,
                         build_sh=_build_sh(self.spec),
                         build_cov_sh=_build_cov_sh(self.spec),
                         build_fixed_sh=_build_fixed_sh(self.spec),
-                        dict_text=dict_text,
+                        dict_text="" if focused_archive else dict_text,
                         generator=f"lifecycle:{profile.profile_id}",
                         degraded=False,
                         degradation_reason="",
@@ -973,31 +1223,60 @@ class HarnessGenerator:
                     "lifecycle harness for %s failed self-check (%s); degrading",
                     self.spec.name, why,
                 )
+                if focused_archive:
+                    raise ValueError(
+                        f"focused libarchive harness failed its required-call gate: {why}"
+                    )
             except (ValueError, OSError) as exc:
                 logger.warning("lifecycle harness render failed for %s: %s", self.spec.name, exc)
+                if focused_archive:
+                    raise
+        if not self.allow_model_generation:
+            return HarnessArtifact(
+                harness_c=_template_harness(self.spec),
+                build_sh=_build_sh(self.spec),
+                build_cov_sh=_build_cov_sh(self.spec),
+                build_fixed_sh=_build_fixed_sh(self.spec),
+                dict_text=dict_text,
+                generator="template",
+                degraded=False,
+                degradation_reason="",
+            )
         ok, info = self.client.is_available()
         if ok:
             model = self._forced_model or info
             try:
-                harness = _ollama_harness(self.client, self.spec, model)
+                harness = _model_harness(self.client, self.spec, model)
                 return HarnessArtifact(
                     harness_c=harness,
                     build_sh=_build_sh(self.spec),
                     build_cov_sh=_build_cov_sh(self.spec),
                     build_fixed_sh=_build_fixed_sh(self.spec),
                     dict_text=dict_text,
-                    generator=f"ollama:{model}",
+                    generator=f"model:{model}",
                     degraded=False,
                     degradation_reason="",
                 )
             except (ValueError, OSError) as exc:
                 logger.warning(
-                    "harness self-check rejected the %s output for target=%s: %s; "
+                    "harness self-check rejected the configured model output "
+                    "for target=%s: %s; "
                     "degrading to the template harness (generator=template)",
-                    model, self.spec.name, exc,
+                    self.spec.name, exc,
                 )
-                reason = f"ollama output rejected: {exc}"
+                reason = f"model output rejected: {exc}"
         else:
+            if info == "model generation disabled":
+                return HarnessArtifact(
+                    harness_c=_template_harness(self.spec),
+                    build_sh=_build_sh(self.spec),
+                    build_cov_sh=_build_cov_sh(self.spec),
+                    build_fixed_sh=_build_fixed_sh(self.spec),
+                    dict_text=dict_text,
+                    generator="template",
+                    degraded=False,
+                    degradation_reason="",
+                )
             logger.warning(
                 "harness model unavailable for target=%s (%s); degrading to the "
                 "template harness (generator=template)",

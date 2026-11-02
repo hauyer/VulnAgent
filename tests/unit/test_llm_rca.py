@@ -1,11 +1,13 @@
 """Unit tests for vulnagent.research.llm_rca. No network."""
 from __future__ import annotations
 
+import hashlib
 import json
 
 from vulnagent.research.llm_rca import (
     LLMRootCause,
     analyze_crash_root_cause,
+    build_root_cause_prompt_with_context,
 )
 
 
@@ -101,3 +103,31 @@ def test_llm_unknown_cwe_becomes_none_but_still_llm_source():
     )
     assert out.source == "llm"
     assert out.cwe_id is None
+
+
+def test_root_cause_prompt_context_hashes_exact_bounded_inputs_without_text():
+    crash_log = "prefix-secret" + ("x" * 2100)
+    frames = [f"#{number} 0x{number:x} in fn_{number}" for number in range(25)]
+
+    prompt, context = build_root_cause_prompt_with_context(crash_log, frames)
+
+    assert context["prompt_sha256"] == hashlib.sha256(
+        prompt.encode("utf-8"),
+    ).hexdigest()
+    assert context["prompt_characters"] == len(prompt)
+    inputs = context["inputs"]
+    assert inputs["sanitizer_log_tail"]["source_characters"] == len(crash_log)
+    assert inputs["sanitizer_log_tail"]["source_text_sha256"] == hashlib.sha256(
+        crash_log.encode("utf-8"),
+    ).hexdigest()
+    assert inputs["sanitizer_log_tail"]["included_characters"] == 2000
+    assert inputs["sanitizer_log_tail"]["omitted_prefix_characters"] == (
+        len(crash_log) - 2000
+    )
+    assert inputs["top_stack_frames"]["available_count"] == 25
+    assert inputs["top_stack_frames"]["included_count"] == 20
+    assert inputs["top_stack_frames"]["max_frames"] == 20
+    assert "fn_19" in prompt and "fn_20" not in prompt
+    assert "prefix-secret" not in json.dumps(context)
+    assert prompt not in json.dumps(context)
+    assert context["raw_prompt_persisted"] is False

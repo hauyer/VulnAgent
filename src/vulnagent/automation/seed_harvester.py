@@ -23,7 +23,9 @@ Design contract (this stage):
 from __future__ import annotations
 
 import gzip
+import binascii
 import io
+import json
 import logging
 import re
 import struct
@@ -43,6 +45,7 @@ __all__ = [
     "PublicCorpusResult",
     "SeedCorpusAssembly",
     "CorpusSplit",
+    "SeedSourceFetchReport",
     "PUBLIC_SEED_SOURCES",
     "find_seed_dirs",
     "harvest_seeds",
@@ -54,6 +57,7 @@ __all__ = [
     "fetch_public_seed_corpus",
     "assemble_seed_corpus",
     "apply_verdicts",
+    "download_seed_sources",
 ]
 
 logger = logging.getLogger(__name__)
@@ -103,6 +107,7 @@ _EXT_FMT = {
     ".ini": "ini", ".conf": "ini", ".cfg": "ini",
     ".csv": "csv", ".txt": "txt", ".md": "txt",
     ".yaml": "yaml", ".yml": "yaml",
+    ".rar": "rar5", ".7z": "7z", ".xz": "xz",
 }
 
 #: Formats that a format-pinned harvest still accepts as parser-agnostic extras
@@ -203,6 +208,12 @@ def sniff_magic(head: bytes) -> str | None:
         return "bmp"
     if head.startswith(b"\x1f\x8b"):
         return "gz"
+    if head.startswith(b"Rar!\x1a\x07\x01\x00"):
+        return "rar5"
+    if head.startswith(b"7z\xbc\xaf\x27\x1c"):
+        return "7z"
+    if head.startswith(b"\xfd7zXZ\x00"):
+        return "xz"
     if head.startswith(b"PK\x03\x04") or head.startswith(b"PK\x05\x06"):
         return "zip"
     if head.startswith(b"%PDF-"):
@@ -231,6 +242,24 @@ def classify_seed_file(path: Path) -> str:
         return "txt"
     except UnicodeDecodeError:
         return ""
+
+
+def _decode_uuencoded_sample(data: bytes, *, max_bytes: int) -> bytes | None:
+    """Decode a standard uuencoded test fixture without writing an output file."""
+    lines = data.splitlines()
+    if len(lines) < 3 or not lines[0].startswith(b"begin ") or lines[-1].strip() != b"end":
+        return None
+    decoded = bytearray()
+    for line in lines[1:-1]:
+        if not line:
+            continue
+        try:
+            decoded.extend(binascii.a2b_uu(line))
+        except (binascii.Error, ValueError):
+            return None
+        if len(decoded) > max_bytes:
+            return None
+    return bytes(decoded) if decoded else None
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +341,21 @@ def harvest_seeds(
                 continue
             if size == 0 or size > max_bytes:
                 continue
-            file_fmt = classify_seed_file(p)
+            try:
+                raw_data = p.read_bytes()
+            except OSError:
+                continue
+            data = raw_data
+            if ext == ".uu":
+                decoded = _decode_uuencoded_sample(raw_data, max_bytes=max_bytes)
+                if decoded is None:
+                    continue
+                data = decoded
+                file_fmt = sniff_magic(data[:16]) or _EXT_FMT.get(
+                    Path(p.stem).suffix.lower(), ""
+                )
+            else:
+                file_fmt = classify_seed_file(p)
             if not file_fmt:
                 # Extensionless raw blobs are legitimate only inside a fuzz
                 # corpus directory; elsewhere they are unidentifiable noise.
@@ -322,9 +365,7 @@ def harvest_seeds(
                     continue
             if fmt and file_fmt != fmt and file_fmt not in _GENERIC_FORMATS:
                 continue
-            try:
-                data = p.read_bytes()
-            except OSError:
+            if len(data) > max_bytes:
                 continue
             digest = sha256(data).hexdigest()
             if digest in seen:
@@ -334,7 +375,7 @@ def harvest_seeds(
                 relpath=p.relative_to(root).as_posix(),
                 data=data,
                 sha256=digest,
-                size=size,
+                size=len(data),
                 source_category=d.category,
                 fmt=file_fmt,
             ))
@@ -617,4 +658,159 @@ def apply_verdicts(
         normal=tuple(normal),
         crash_seeds=tuple(crash),
         rejected=tuple(rejected),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage B1: pull real seeds from the documented seed_sources manifest.
+# ---------------------------------------------------------------------------
+
+#: A downloader writes ``url`` bytes to ``dest_path``. Default (None) = no
+#: network; tests inject a fake, production injects a urllib-backed downloader.
+Downloader = Callable[[str, Path], None]
+
+
+@dataclass(frozen=True, slots=True)
+class SeedSourceEntryResult:
+    """Outcome for one manifest entry."""
+
+    name: str
+    status: str  # downloaded | skipped:git | skipped:no_downloader | failed:<reason>
+    out_file: str = ""
+    sha256: str = ""
+    bytes_written: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SeedSourceFetchReport:
+    """What ``download_seed_sources`` did, per entry and in total."""
+
+    entries: tuple[SeedSourceEntryResult, ...]
+    dest_dir: str
+    downloaded_count: int
+    skipped_count: int
+    failed_count: int
+
+    @property
+    def downloaded_sha256s(self) -> tuple[str, ...]:
+        return tuple(e.sha256 for e in self.entries
+                     if e.status == "downloaded" and e.sha256)
+
+
+def _extract_curl_url(fetch_command: str) -> str | None:
+    """Pull the target URL out of a ``curl -L -o name URL`` fetch command.
+
+    The manifest stores a ready-to-run ``fetch_command``; for HTTP entries the
+    last whitespace token that starts with ``http`` is the URL we actually fetch.
+    Returns None for git commands (no direct HTTP download).
+    """
+    if not fetch_command:
+        return None
+    if fetch_command.lstrip().startswith("git "):
+        return None
+    for tok in reversed(fetch_command.split()):
+        tok = tok.strip("'\"")
+        if tok.startswith("http://") or tok.startswith("https://"):
+            return tok
+    return None
+
+
+def download_seed_sources(
+    manifest_path: str | Path,
+    dest_dir: str | Path,
+    *,
+    downloader: Downloader | None = None,
+    target_filter: str | None = None,
+) -> SeedSourceFetchReport:
+    """Download seeds listed in ``docs/current/seed_sources_*.json``.
+
+    Honest degradation (never fabricates success, never raises to the campaign):
+
+      * no ``downloader`` injected  -> every entry is ``skipped:no_downloader``
+        (network is OFF by default; tests inject a fake downloader).
+      * ``vcs_or_http`` is git      -> ``skipped:git`` (a sparse git clone is a
+        separate, heavier step; we record the entry rather than silently drop it).
+      * the injected downloader raises -> ``failed:<reason>`` (classified, not
+        a fake success).
+      * an entry downloads to a non-empty file -> ``downloaded`` with its sha256.
+
+    ``target_filter`` optionally keeps only entries whose ``target`` contains it
+    (e.g. ``"ghostscript"``) so a run does not pull every listed project.
+    """
+    dest = Path(dest_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("seed source manifest unreadable: %s", exc)
+        return SeedSourceFetchReport(
+            entries=(), dest_dir=str(dest), downloaded_count=0,
+            skipped_count=0, failed_count=1,
+        )
+    if not isinstance(data, list):
+        data = []
+
+    entries: list[SeedSourceEntryResult] = []
+    seen_hashes: set[str] = set()
+    downloaded = skipped = failed = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name", "unknown"))
+        target = str(raw.get("target", ""))
+        if target_filter and target_filter.lower() not in target.lower():
+            continue
+        fetch_cmd = str(raw.get("fetch_command", ""))
+        vcs = str(raw.get("vcs_or_http", "")).lower()
+        url = _extract_curl_url(fetch_cmd)
+        if url is None:
+            skipped += 1
+            entries.append(SeedSourceEntryResult(
+                name=name,
+                status="skipped:git" if "git" in vcs or fetch_cmd.lstrip().startswith("git ")
+                else "skipped:no_direct_http",
+            ))
+            continue
+        if downloader is None:
+            skipped += 1
+            entries.append(SeedSourceEntryResult(
+                name=name, status="skipped:no_downloader"))
+            continue
+        # Derive a stable output filename from the URL leaf.
+        leaf = url.rstrip("/").split("/")[-1] or f"seed_{len(entries)}"
+        out = dest / leaf
+        try:
+            downloader(url, out)
+        except Exception as exc:  # network must never kill the campaign
+            failed += 1
+            entries.append(SeedSourceEntryResult(
+                name=name, status=f"failed:{type(exc).__name__}"))
+            continue
+        if not out.is_file() or out.stat().st_size == 0:
+            failed += 1
+            entries.append(SeedSourceEntryResult(
+                name=name, status="failed:empty_file", out_file=str(out)))
+            continue
+        digest = sha256(out.read_bytes()).hexdigest()
+        if digest in seen_hashes:
+            # Byte-identical to an earlier downloaded seed: drop the duplicate
+            # file so the seed corpus stays sha-deduped.
+            try:
+                out.unlink()
+            except OSError:
+                pass
+            skipped += 1
+            entries.append(SeedSourceEntryResult(
+                name=name, status="skipped:duplicate_sha256",
+                out_file=str(out), sha256=digest))
+            continue
+        seen_hashes.add(digest)
+        downloaded += 1
+        entries.append(SeedSourceEntryResult(
+            name=name, status="downloaded", out_file=str(out),
+            sha256=digest, bytes_written=out.stat().st_size))
+
+    return SeedSourceFetchReport(
+        entries=tuple(entries), dest_dir=str(dest),
+        downloaded_count=downloaded, skipped_count=skipped, failed_count=failed,
     )

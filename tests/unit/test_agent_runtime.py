@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from typing import get_type_hints
 from collections.abc import Mapping, Sequence
 
@@ -41,7 +42,10 @@ from vulnagent.contracts import (
     AgentResult,
     AnalysisContext,
     EventType,
+    Evidence,
+    EvidenceType,
     FuzzRequest,
+    FuzzResult,
     SourceAnalysisResult,
     Target,
     TargetType,
@@ -1141,6 +1145,25 @@ async def test_invalid_supervisor_route_does_not_crash() -> None:
     assert result.execution_failed is True
 
 
+def test_non_public_docker_route_reason_keeps_safe_failure_category() -> None:
+    """Long multiline daemon errors keep a bounded category, not raw detail."""
+
+    raw_reason = (
+        "fuzz execution failed: docker daemon error (125): "
+        "docker: request returned 500 Internal Server Error for API route "
+        "http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.56/containers/create\n"
+        "Run 'docker run --help' for more information"
+    )
+
+    decision = AgentRuntime._public_route_decision(
+        RouteDecision(AgentRoute.REPORT, raw_reason, fallback_used=True)
+    )
+
+    assert decision.reason == "Docker daemon error (125, HTTP 500)"
+    assert len(decision.reason) <= 256
+    assert "dockerDesktopLinuxEngine" not in decision.reason
+
+
 # ============================================================
 # Supervisor exception fallback tests
 # ============================================================
@@ -1306,6 +1329,147 @@ async def test_agent_exception_falls_back_to_report_with_trace() -> None:
 # ============================================================
 # Finding authority tests
 # ============================================================
+
+
+async def test_task_budget_exhaustion_before_fuzz_has_a_distinct_stop_code() -> None:
+    task = make_task(metadata={
+        "analysis_mode": "research",
+        "fuzz_authorized": True,
+        "time_budget_seconds": 0,
+    })
+    result = await build_runtime().run(task, AnalysisContext(task=task))
+
+    runtime_metadata = result.state["runtime_metadata"]
+    assert result.execution_failed is True
+    assert runtime_metadata["termination_code"] == "budget_exhausted"
+    assert runtime_metadata["termination_detail"] == "task_budget_exhausted_before_fuzz"
+
+
+async def test_partial_fuzz_failure_still_routes_durable_candidates_to_verification() -> None:
+    class PartialCrashEngine:
+        async def run(self, request):
+            evidence = Evidence(
+                evidence_id="ev-partial-crash",
+                task_id=request.task_id,
+                evidence_type=EvidenceType.CRASH_LOG,
+                source="controlled_fuzzer",
+                description="Crash from a completed fuzz chunk",
+                data={"run_id": "0123456789abcdef0123"},
+                reliability=0.9,
+                created_by="fuzz",
+            )
+            return FuzzResult(
+                task_id=request.task_id, target_id=request.target_id,
+                executed=True, crashes=1, evidence=[evidence],
+                metadata={
+                    "failed": True, "reason": "later chunk outcome unknown",
+                    "crash_candidates": [{
+                        "vulnerability_id": "candidate-partial",
+                        "title": "Observed fuzz crash",
+                        "evidence_ids": [evidence.evidence_id],
+                        "location": {"file_path": "src/parser.c", "line_start": 12},
+                        "metadata": {"run_id": "0123456789abcdef0123"},
+                    }],
+                },
+            )
+
+    class VerifierSpy:
+        def __init__(self):
+            self.seen = []
+
+        async def verify(self, candidate, context):
+            self.seen.append((candidate.vulnerability_id, context.task_id))
+            return VerificationResult(
+                vulnerability_id=candidate.vulnerability_id,
+                task_id=candidate.task_id,
+                status=VulnerabilityStatus.UNCERTAIN,
+                confidence=0.0,
+                rationale="Partial execution requires a later replay.",
+                evidence_ids=[item.evidence_id for item in context.evidence],
+            )
+
+    task = make_task(metadata={
+        "analysis_mode": "research", "fuzz_authorized": True,
+        "time_budget_seconds": 60,
+    })
+    verifier = VerifierSpy()
+    runtime = build_runtime(verifier=verifier)
+    runtime._agents[AgentRoute.FUZZ.value].engine = PartialCrashEngine()
+    result = await runtime.run(task, AnalysisContext(task=task))
+
+    assert "fuzz" in result.state["route_history"]
+    assert "verification" in result.state["route_history"], result.state["runtime_metadata"]
+    assert verifier.seen == [("candidate-partial", task.task_id)]
+    assert result.state["runtime_metadata"]["execution_failed"] is True
+    assert result.state["runtime_metadata"][
+        "partial_fuzz_candidates_pending_verification"
+    ] == 1
+    assert result.context.reports
+
+
+async def test_partial_fuzz_failure_without_candidates_falls_back_to_report() -> None:
+    class FailedEngine:
+        async def run(self, request):
+            return FuzzResult(
+                task_id=request.task_id,
+                target_id=request.target_id,
+                metadata={"failed": True, "reason": "runner outcome unknown"},
+            )
+
+    task = make_task(metadata={
+        "analysis_mode": "research", "fuzz_authorized": True,
+        "time_budget_seconds": 60,
+    })
+    runtime = build_runtime()
+    runtime._agents[AgentRoute.FUZZ.value].engine = FailedEngine()
+
+    result = await runtime.run(task, AnalysisContext(task=task))
+
+    assert result.state["route_history"] == ["planner", "fuzz", "report"]
+    assert result.execution_failed is True
+    assert result.state["runtime_metadata"]["execution_failed"] is True
+    assert "verification" not in result.state["route_history"]
+    assert result.context.reports
+
+
+async def test_expired_task_deadline_skips_analysis_and_still_generates_report() -> None:
+    task = make_task()
+    context = AnalysisContext(task=task)
+    context.metadata["task_execution"] = {
+        "run_id": "0123456789abcdef0123",
+        "deadline_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+    }
+
+    result = await build_runtime().run(task, context)
+
+    runtime_metadata = result.state["runtime_metadata"]
+    assert result.state["route_history"] == ["report"]
+    assert result.execution_failed is False
+    assert runtime_metadata["termination_code"] == "budget_exhausted"
+    assert runtime_metadata["termination_detail"] == (
+        "task_deadline_expired_before_agent_route"
+    )
+    assert context.reports
+
+
+async def test_invalid_task_deadline_fails_closed_to_report() -> None:
+    task = make_task()
+    context = AnalysisContext(task=task)
+    context.metadata["task_execution"] = {
+        "run_id": "0123456789abcdef0123",
+        "deadline_at": "not-a-timezone-aware-deadline",
+    }
+
+    result = await build_runtime().run(task, context)
+
+    runtime_metadata = result.state["runtime_metadata"]
+    assert result.state["route_history"] == ["report"]
+    assert result.execution_failed is False
+    assert runtime_metadata["termination_code"] == "invalid_task_deadline"
+    assert runtime_metadata["termination_detail"] == (
+        "invalid_task_deadline_before_agent_route"
+    )
+    assert context.reports
 
 
 async def test_discovery_is_candidate_and_evidence_first() -> None:
@@ -1625,6 +1789,40 @@ async def test_runtime_step_count_matches_route_history() -> None:
             ]
         )
     )
+
+
+async def test_runtime_checkpoint_marks_started_and_completed_agent_boundaries() -> None:
+    runtime = build_runtime()
+    task = make_task()
+    checkpoints: list[AnalysisContext] = []
+    runtime.set_context_checkpoint(
+        lambda context: checkpoints.append(context.model_copy(deep=True))
+    )
+
+    result = await runtime.run(task, AnalysisContext(task=task))
+
+    assert len(checkpoints) == 2 * len(result.state["route_history"])
+    assert checkpoints
+    phases = [
+        snapshot.metadata["runtime_checkpoint"]["phase"]
+        for snapshot in checkpoints
+    ]
+    assert phases == [
+        phase
+        for _ in result.state["route_history"]
+        for phase in ("in_progress", "ready")
+    ]
+    for index, route in enumerate(result.state["route_history"]):
+        started = checkpoints[index * 2].metadata["runtime_checkpoint"]
+        completed = checkpoints[index * 2 + 1].metadata["runtime_checkpoint"]
+        assert started["route"] == route
+        assert started["route_history"] == result.state["route_history"][:index]
+        assert completed["route"] == route
+        assert completed["route_history"] == result.state["route_history"][:index + 1]
+        assert completed["step_count"] == index + 1
+    assert checkpoints[-1].reports == result.context.reports
+    assert checkpoints[-1].messages == result.context.messages
+    assert any(snapshot.reports for snapshot in checkpoints)
 
 
 # ============================================================

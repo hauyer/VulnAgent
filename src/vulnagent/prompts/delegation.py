@@ -61,6 +61,12 @@ DELEGATION_SPECS: dict[str, DelegationMessage] = {
         tools_and_sources=("fuzz.execute", "authorized target"),
         boundaries="Explicit authorization required; sandboxed execution only.",
     ),
+    "course_task": DelegationMessage(
+        objective="Execute one explicitly authorized local course task through its dataset adapter.",
+        output_format="CourseTaskExecutionResult + TOOL_RESULT Evidence; no vulnerability status.",
+        tools_and_sources=("course task adapter", "local task materials", "official evaluator"),
+        boundaries="Honor one-shot history and local-only dependencies; course evaluation never confirms a vulnerability.",
+    ),
     "verification": DelegationMessage(
         objective="Independently verify candidates against stored evidence.",
         output_format="VerificationResult with CONFIRMED / REJECTED / UNCERTAIN.",

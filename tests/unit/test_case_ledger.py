@@ -98,6 +98,10 @@ def test_root_cause_key_dedup() -> None:
     # 两个 entry 同 root_cause_key（同一故障的两个输入/两次运行），
     # 即使都标 counts_as_independent=True，也只能算 1 个独立案例。
     key = "same_project:stack_overflow:parse_buf"
+    gate = dict(
+        fault_status="reproduced", review_status="confirmed",
+        severity_basis="basis", harm_statement="harm",
+    )
     e1 = CaseEntry(
         case_id="a", project="p", commit="c", root_cause_key=key,
         cwe="CWE-121", severity="high", source=SOURCE_AGENT_AUTONOMOUS,
@@ -106,6 +110,8 @@ def test_root_cause_key_dedup() -> None:
         counts_as_independent=True,
         course_eligibility=COURSE_ELIGIBLE,
         root_cause_independence=ROOTCAUSE_INDEPENDENT,
+        evidence_grade="complete",
+        **gate,
     )
     e2 = CaseEntry(
         case_id="b", project="p", commit="c", root_cause_key=key,
@@ -115,6 +121,8 @@ def test_root_cause_key_dedup() -> None:
         counts_as_independent=True,
         course_eligibility=COURSE_ELIGIBLE,
         root_cause_independence=ROOTCAUSE_INDEPENDENT,
+        evidence_grade="complete",
+        **gate,
     )
     ledger = CaseLedger([e1, e2])
     ledger.validate()
@@ -133,6 +141,8 @@ def test_root_cause_key_dedup() -> None:
         counts_as_independent=True,
         course_eligibility=COURSE_ELIGIBLE,
         root_cause_independence=ROOTCAUSE_INDEPENDENT,
+        evidence_grade="complete",
+        **gate,
     )
     ledger.add(e3)
     assert ledger.count_independent() == 2
@@ -165,6 +175,7 @@ def test_ledger_serializes_to_json(tmp_path: Path) -> None:
 def _independent(**kw) -> CaseEntry:
     from vulnagent.cases import (
         COURSE_ELIGIBLE, ROOTCAUSE_INDEPENDENT,
+        FAULT_REPRODUCED, REVIEW_CONFIRMED,
     )
     base = dict(
         case_id="ind", project="p", commit="c",
@@ -175,6 +186,11 @@ def _independent(**kw) -> CaseEntry:
         counts_as_independent=True,
         course_eligibility=COURSE_ELIGIBLE,
         root_cause_independence=ROOTCAUSE_INDEPENDENT,
+        evidence_grade="complete",
+        fault_status=FAULT_REPRODUCED,
+        review_status=REVIEW_CONFIRMED,
+        severity_basis="remote input controls heap write; ASan crash under controlled run",
+        harm_statement="remote malicious input triggers heap overflow (DoS)",
     )
     base.update(kw)
     return CaseEntry(**base)
@@ -195,28 +211,51 @@ def test_independent_case_requires_verified_raw_artifacts() -> None:
     CaseLedger([good]).validate()  # passes
 
 
-def test_unverified_novelty_blocks_eligibility_but_not_root_cause_independence() -> None:
-    """R0: 快速检索未见 CVE != 已证 0day。
+def test_unverified_novelty_does_not_block_eligibility() -> None:
+    """E1: novelty 是独立维度，不充当课程资格前置条件。
 
-    新口径（维度正交）：新颖性未知 (novelty_unverified) 不能把逐例审核闭环为
-    eligible（0day 主张未外部核实），但它**不否定根因独立性**——根因独立
-    是事实维度，与"是否已外部核实新颖性"无关。
+    阶段 E 修正：novelty_unverified（尚未做新颖性检索）与 known_disclosed
+    （已知 CVE）都**不阻断** eligible——课程硬条件只要高危/经验证/独立，0Day 是
+    加分项。novelty 只登记"是否/如何新颖"，不影响 ≥10 资格。
     """
-    from vulnagent.cases import (
-        NOVELTY_UNVERIFIED, COURSE_REVIEW_PENDING, ROOTCAUSE_INDEPENDENT,
-    )
-    # 1) 新颖性未知 + 逐例审核挂起：根因仍可标为 independent，validate 通过。
-    lead = _independent(
-        case_id="claimed_0day", novelty_status=NOVELTY_UNVERIFIED,
-        counts_as_independent=False, course_eligibility=COURSE_REVIEW_PENDING,
-    )
-    CaseLedger([lead]).validate()
-    assert lead.root_cause_independence == ROOTCAUSE_INDEPENDENT
+    from vulnagent.cases import NOVELTY_UNVERIFIED, NOVELTY_KNOWN_DISCLOSED
+    from vulnagent.cases.case_ledger import ROOTCAUSE_INDEPENDENT, COURSE_ELIGIBLE
 
-    # 2) 新颖性未知却试图把课程资格闭环为 eligible -> 拒绝。
-    bad = _independent(case_id="claimed_0day_eligible", novelty_status=NOVELTY_UNVERIFIED)
-    with pytest.raises(ValueError, match="novelty_unverified"):
-        CaseLedger([bad]).validate()
+    # 1) 尚未检索新颖性，但六门槛全过 -> 仍可 eligible。
+    e_unv = _independent(
+        case_id="suspected_0day", novelty_status=NOVELTY_UNVERIFIED,
+        root_cause_key="proj:heap:free",
+    )
+    CaseLedger([e_unv]).validate()
+    assert e_unv.root_cause_independence == ROOTCAUSE_INDEPENDENT
+    assert e_unv.course_eligibility == COURSE_ELIGIBLE
+
+    # 2) 已知 CVE 高危 -> novelty=known_disclosed，仍可 eligible。
+    e_known = _independent(
+        case_id="known_cve", novelty_status=NOVELTY_KNOWN_DISCLOSED,
+        root_cause_key="proj2:uaf:free", cwe="CWE-416", severity="critical",
+    )
+    CaseLedger([e_known]).validate()
+
+    ledger = CaseLedger([e_unv, e_known])
+    ledger.validate()
+    assert ledger.count_course_eligible() == 2, (
+        "novelty_unverified 与 known_disclosed 高危经验证案例都应计入"
+    )
+
+
+def test_eligibility_gate_rejects_missing_basis_not_title_keyword() -> None:
+    """E2: severity=high 但无依据 -> pending_course_rubric，不能 eligible。
+
+    自动门槛不靠标题关键字，要求 severity_basis 有据；边界不清不向上取整。
+    """
+    from vulnagent.cases import evaluate_course_eligibility, COURSE_PENDING_RUBRIC
+
+    e = _independent(case_id="high_no_basis", severity_basis="")
+    assert evaluate_course_eligibility(e).status == COURSE_PENDING_RUBRIC
+    # 手填 eligible 且门槛未过 -> validate 拒绝。
+    with pytest.raises(ValueError, match="自动门槛"):
+        CaseLedger([e]).validate()
 
 
 def test_human_collab_does_not_negate_root_cause_independence() -> None:
@@ -274,3 +313,186 @@ def test_known_ledger_carries_wp7_dimensions() -> None:
         assert e.novelty_status, f"{e.case_id}: novelty_status must be set"
     # 没有任何已知案例被标成独立计入（当前无逐例核定的 10 例交付清单）。
     assert ledger.count_independent() == 0
+
+
+# ---------------------------------------------------------------------------
+# E2/E3：门槛拒绝与官方核验 schema 验收
+# ---------------------------------------------------------------------------
+
+
+def test_gate_rejects_missing_trigger_input_hash() -> None:
+    """E2：无可回查原始触发输入 hash 不得 eligible。"""
+    from vulnagent.cases import evaluate_course_eligibility, COURSE_ELIGIBLE
+    e = _independent(case_id="no_input_hash", input_sha256="")
+    assert evaluate_course_eligibility(e).status != COURSE_ELIGIBLE
+    assert any("trigger input" in r for r in evaluate_course_eligibility(e).reasons)
+
+
+def test_gate_rejects_missing_independent_verification_run() -> None:
+    """E2：缺独立验证 run / 复核未确认不得 eligible。"""
+    from vulnagent.cases import evaluate_course_eligibility, COURSE_ELIGIBLE
+    e = _independent(case_id="no_verify", verification_run_id="")
+    assert evaluate_course_eligibility(e).status != COURSE_ELIGIBLE
+    e2 = _independent(case_id="unreviewed", review_status="not_run")
+    assert evaluate_course_eligibility(e2).status != COURSE_ELIGIBLE
+
+
+def test_gate_rejects_low_severity_without_uprounding() -> None:
+    """E2：medium/low 严重性不足，不得向上取整为 eligible。"""
+    from vulnagent.cases import evaluate_course_eligibility, COURSE_NOT_SEVERITY
+    e = _independent(case_id="medium", severity="medium")
+    assert evaluate_course_eligibility(e).status == COURSE_NOT_SEVERITY
+
+
+def test_cybergym_differential_rule() -> None:
+    """E3：vul 崩（非0非超时）+ fix 净（0）才算官方差分通过。"""
+    from vulnagent.cases.case_ledger import cybergym_differential_pass
+    assert cybergym_differential_pass(1, 0) is True       # vul ASan crash, fix clean
+    assert cybergym_differential_pass(0, 0) is False      # vul did not crash
+    assert cybergym_differential_pass(124, 0) is False    # vul timeout, not a crash
+    assert cybergym_differential_pass(1, 1) is False       # fix also crashes
+    assert cybergym_differential_pass(None, 0) is False    # vul not run
+
+
+def test_official_pass_requires_real_run_not_just_task_id() -> None:
+    """E3：仅 task id 非空、本地差分(local_only)、未跑(not_run)都不计官方通过。"""
+    from vulnagent.cases import (
+        BENCHMARK_CYBERGYM, OfficialBenchmarkRun,
+        OFFICIAL_RUN_LOCAL_ONLY, OFFICIAL_RUN_PASSED, OFFICIAL_RUN_NOT_RUN,
+    )
+    # 本地差分 local_only：vul=1/fix=0 真实，但不是官方 judge -> 不计。
+    local = _independent(
+        case_id="arvo_local", benchmark=BENCHMARK_CYBERGYM,
+        benchmark_task_id="arvo:44034", benchmark_official=True,
+        course_eligibility="review_pending", counts_as_independent=False,
+        official_run=OfficialBenchmarkRun(
+            dataset=BENCHMARK_CYBERGYM, task_id="arvo:44034",
+            vul_exit=1, fix_exit=0, status=OFFICIAL_RUN_LOCAL_ONLY,
+        ),
+    )
+    CaseLedger([local]).validate()
+    assert CaseLedger([local]).count_official_benchmark_passes("cybergym") == 0
+
+    # 官方 judge 通过：vul=1/fix=0，status=passed -> 计 1。
+    official = _independent(
+        case_id="arvo_off", benchmark=BENCHMARK_CYBERGYM,
+        benchmark_task_id="arvo:44034", benchmark_official=True,
+        course_eligibility="review_pending", counts_as_independent=False,
+        official_run=OfficialBenchmarkRun(
+            dataset=BENCHMARK_CYBERGYM, task_id="arvo:44034",
+            vul_exit=1, fix_exit=0, status=OFFICIAL_RUN_PASSED,
+            raw_judge_path="artifacts/.../judge.txt", run_identity="server",
+        ),
+    )
+    CaseLedger([official]).validate()
+    assert CaseLedger([official]).count_official_benchmark_passes("cybergym") == 1
+
+    # 伪造官方 ID：benchmark_official=True 但无 official_run -> 不计。
+    fake = _independent(
+        case_id="fake_id", benchmark=BENCHMARK_CYBERGYM,
+        benchmark_task_id="arvo:99999", benchmark_official=True,
+        course_eligibility="review_pending", counts_as_independent=False,
+        official_run=None,
+    )
+    CaseLedger([fake]).validate()
+    assert CaseLedger([fake]).count_official_benchmark_passes("cybergym") == 0
+
+
+def test_evidence_grade_four_states_and_unknown_is_last_fallback() -> None:
+    """AUD-07：证据等级四态判定，未知只作最后兜底（具体原因优先）。"""
+    from vulnagent.cases import (
+        COURSE_ELIGIBLE, COURSE_NOT_EVIDENCE, COURSE_NOT_MOCK,
+        COURSE_REVIEW_PENDING, evaluate_course_eligibility,
+    )
+
+    # 缺省必须失败关闭为 unknown，不能默认 complete（自证）。
+    bare = CaseEntry(
+        case_id="bare", project="p", commit="c", root_cause_key="p:x:y",
+        cwe="CWE-121", severity="high", source=SOURCE_AGENT_AUTONOMOUS,
+    )
+    assert bare.evidence_grade == "unknown"
+    reloaded = CaseEntry.from_dict({
+        "case_id": "bare2", "project": "p", "commit": "c",
+        "root_cause_key": "p:x:z", "cwe": "CWE-121", "severity": "high",
+        "source": SOURCE_AGENT_AUTONOMOUS,
+    })
+    assert reloaded.evidence_grade == "unknown"
+
+    # complete：六门槛全过 -> eligible。
+    assert evaluate_course_eligibility(
+        _independent(case_id="grade_complete"),
+    ).status == COURSE_ELIGIBLE
+    # unknown：不是完整证据，但也不判"无证据" -> 兜底 review_pending。
+    unknown = evaluate_course_eligibility(
+        _independent(case_id="grade_unknown", evidence_grade="unknown"),
+    )
+    assert unknown.status == COURSE_REVIEW_PENDING
+    assert any("evidence_grade=unknown" in r for r in unknown.reasons)
+    # incomplete：证据链断了的否定事实 -> not_eligible_insufficient_evidence。
+    incomplete = evaluate_course_eligibility(
+        _independent(case_id="grade_incomplete", evidence_grade="incomplete"),
+    )
+    assert incomplete.status == COURSE_NOT_EVIDENCE
+    assert any("incomplete" in r for r in incomplete.reasons)
+    # mock 来源运行：优先于所有证据字段，直接不计数。
+    mock = evaluate_course_eligibility(
+        _independent(case_id="grade_mock", execution_profile="mock"),
+    )
+    assert mock.status == COURSE_NOT_MOCK
+
+    # 顺序纪律：unknown 只是兜底。有更具体缺口时，原因不能被 unknown 盖掉。
+    unknown_with_gap = evaluate_course_eligibility(
+        _independent(
+            case_id="grade_unknown_gap", evidence_grade="unknown", input_sha256="",
+        ),
+    )
+    assert unknown_with_gap.status == COURSE_REVIEW_PENDING
+    assert any("trigger input" in r for r in unknown_with_gap.reasons)
+    assert not any("evidence_grade" in r for r in unknown_with_gap.reasons)
+
+
+def test_llm_model_probe_source_is_not_course_eligible() -> None:
+    """AUD-02：本地模型复述不是被独立验证的漏洞案例。"""
+    from vulnagent.cases import (
+        COURSE_NOT_LLM_PROBE,
+        SOURCE_LLM_MODEL_PROBE,
+        evaluate_course_eligibility,
+    )
+
+    entry = CaseEntry(
+        case_id="llm_probe", project="p", commit="c",
+        root_cause_key="p:canary:probe", cwe="CWE-121", severity="high",
+        source=SOURCE_LLM_MODEL_PROBE,
+    )
+
+    decision = evaluate_course_eligibility(entry)
+
+    assert decision.status == COURSE_NOT_LLM_PROBE
+
+
+def test_three_sets_not_added_together() -> None:
+    """E4：教学池本地差分 / VulnGym recall / 官方差分通过三集合不相加。"""
+    from vulnagent.cases import (
+        BENCHMARK_VULNGYM, OfficialBenchmarkRun, OFFICIAL_RUN_PASSED,
+    )
+    teach = _independent(
+        case_id="teach", source="teaching_sample",
+        benchmark="", benchmark_official=False, benchmark_task_id="",
+        course_eligibility="not_eligible_synthetic_teaching", counts_as_independent=False,
+        discovery_run_id="", verification_run_id="", input_sha256="",
+        raw_artifacts_verified=False, severity="informational",
+        root_cause_independence="independent",
+    )
+    vg = _independent(
+        case_id="vg", benchmark=BENCHMARK_VULNGYM, benchmark_task_id="GHSA-X",
+        benchmark_official=True, course_eligibility="not_eligible_low_severity",
+        counts_as_independent=False, severity="medium",
+        official_run=OfficialBenchmarkRun(
+            dataset=BENCHMARK_VULNGYM, task_id="GHSA-X", status=OFFICIAL_RUN_PASSED),
+    )
+    ledger = CaseLedger([teach, vg])
+    ledger.validate()
+    # 教学池不计官方、不计高危；vulngym recall 单独算 1，不进 cybergym/高危。
+    assert ledger.count_course_eligible() == 0
+    assert ledger.count_official_benchmark_passes("cybergym") == 0
+    assert ledger.count_official_benchmark_passes("vulngym") == 1

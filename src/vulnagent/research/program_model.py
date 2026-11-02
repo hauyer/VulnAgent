@@ -54,6 +54,211 @@ COMPLETE = "complete"
 PARTIAL = "partial"
 UNKNOWN = "unknown"
 
+_CFG_CALLER_DEPTH_LIMIT = 8
+_CFG_CALLER_GRAPH_FUNCTION_LIMIT = 256
+_CFG_CALLER_GRAPH_EDGE_LIMIT = 8192
+_CFG_CALLER_DETAIL_FUNCTION_LIMIT = 32
+_CFG_CALLER_DETAIL_NODE_BUDGET = 4096
+_CFG_CALLER_DETAIL_EDGE_BUDGET = 8192
+
+
+def _select_research_cfg_details(
+    native_files: object,
+    call_graph: object,
+    dangerous_names: set[str],
+) -> dict[tuple[str, str], dict[str, object]]:
+    """Select bounded caller CFGs that can explain source-assignment paths.
+
+    Full statement graphs are retained for dangerous-call functions as before.
+    For upstream functions, retain detail only when an exact resolved call
+    graph path reaches such a function and that caller contains both an
+    assignment and a condition. All selection budgets fail closed;
+    callers outside the retained scope keep their compact CFG summary with an
+    explicit reason.
+    """
+    if not isinstance(native_files, dict):
+        return {}
+
+    records: list[tuple[str, str, dict[str, Any]]] = []
+    names_by_qname: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
+    sink_qnames: set[str] = set()
+    sink_records: set[tuple[str, str]] = set()
+    relevant_qnames: set[str] = set()
+    for rel, meta in sorted(native_files.items(), key=lambda item: str(item[0])):
+        if not isinstance(rel, str) or not isinstance(meta, dict):
+            continue
+        functions = meta.get("functions")
+        if not isinstance(functions, list):
+            continue
+        for fn in functions:
+            if not isinstance(fn, dict):
+                continue
+            qname = fn.get("qualified_name")
+            facts = fn.get("facts")
+            if not isinstance(qname, str) or not qname or not isinstance(facts, list):
+                continue
+            record = (rel, qname, fn)
+            records.append(record)
+            names_by_qname.setdefault(qname, []).append(record)
+            if any(
+                isinstance(fact, dict)
+                and fact.get("kind") == "call"
+                and str(fact.get("callee") or "").rsplit(".", 1)[-1]
+                in dangerous_names
+                for fact in facts
+            ):
+                sink_qnames.add(qname)
+                sink_records.add((rel, qname))
+            has_assignment = any(
+                isinstance(fact, dict)
+                and fact.get("kind") == "assignment"
+                for fact in facts
+            )
+            has_condition = any(
+                isinstance(fact, dict) and fact.get("kind") == "condition"
+                for fact in facts
+            )
+            if has_assignment and has_condition:
+                relevant_qnames.add(qname)
+
+    selections: dict[tuple[str, str], dict[str, object]] = {}
+    for rel, qname, _fn in records:
+        if (rel, qname) in sink_records:
+            selections[(rel, qname)] = {
+                "status": "included",
+                "reason": "dangerous_sink_function",
+                "distance": 0,
+            }
+
+    unique_qnames = {
+        qname for qname, qname_records in names_by_qname.items()
+        if len(qname_records) == 1
+    }
+    bare_aliases: dict[str, set[str]] = {}
+    for qname, qname_records in names_by_qname.items():
+        if len(qname_records) != 1:
+            continue
+        fn_name = qname_records[0][2].get("name")
+        if isinstance(fn_name, str) and fn_name:
+            bare_aliases.setdefault(fn_name, set()).add(qname)
+
+    def resolve_graph_name(raw_name: object) -> str | None:
+        if not isinstance(raw_name, str):
+            return None
+        if raw_name in unique_qnames:
+            return raw_name
+        candidates = bare_aliases.get(raw_name, set())
+        return next(iter(candidates)) if len(candidates) == 1 else None
+
+    reverse_edges: dict[str, set[str]] = {}
+    graph_truncated = False
+    graph_edge_count = 0
+    if isinstance(call_graph, dict):
+        for raw_caller, raw_callees in call_graph.items():
+            caller = resolve_graph_name(raw_caller)
+            if caller is None:
+                continue
+            if not isinstance(raw_callees, (list, tuple, set)):
+                continue
+            for raw_callee in sorted(raw_callees, key=str):
+                if graph_edge_count >= _CFG_CALLER_GRAPH_EDGE_LIMIT:
+                    graph_truncated = True
+                    break
+                callee = resolve_graph_name(raw_callee)
+                if callee is not None:
+                    reverse_edges.setdefault(callee, set()).add(caller)
+                    graph_edge_count += 1
+            if graph_truncated:
+                break
+
+    # A duplicated qualified name or unresolved call edge cannot establish a
+    # caller path. The sink's own graph remains available, while caller CFG
+    # selection is limited to exact, unique graph identities.
+    distances: dict[str, int] = {}
+    sink_frontier = sorted(
+        qname for qname in sink_qnames if qname in unique_qnames
+    )
+    if len(sink_frontier) > _CFG_CALLER_GRAPH_FUNCTION_LIMIT:
+        graph_truncated = True
+    frontier = sink_frontier[:_CFG_CALLER_GRAPH_FUNCTION_LIMIT]
+    for qname in frontier:
+        distances[qname] = 0
+    while frontier:
+        current = frontier.pop(0)
+        depth = distances[current]
+        if depth >= _CFG_CALLER_DEPTH_LIMIT:
+            continue
+        for caller in sorted(reverse_edges.get(current, ())):
+            if caller in distances:
+                continue
+            if len(distances) >= _CFG_CALLER_GRAPH_FUNCTION_LIMIT:
+                graph_truncated = True
+                break
+            distances[caller] = depth + 1
+            frontier.append(caller)
+        if graph_truncated:
+            break
+
+    candidates = sorted(
+        (
+            (distance, qname, names_by_qname[qname][0])
+            for qname, distance in distances.items()
+            if distance > 0 and qname in relevant_qnames
+        ),
+        key=lambda item: (item[0], item[1], item[2][0]),
+    )
+    selected_functions = 0
+    selected_nodes = 0
+    selected_edges = 0
+    for distance, qname, (rel, _record_qname, fn) in candidates:
+        cfg = fn.get("cfg")
+        nodes = cfg.get("nodes") if isinstance(cfg, dict) else None
+        edges = cfg.get("edges") if isinstance(cfg, dict) else None
+        if not isinstance(nodes, list) or not isinstance(edges, list):
+            selections[(rel, qname)] = {
+                "status": "omitted",
+                "reason": "caller_cfg_unavailable",
+                "distance": distance,
+            }
+            continue
+        if (
+            selected_functions >= _CFG_CALLER_DETAIL_FUNCTION_LIMIT
+            or selected_nodes + len(nodes) > _CFG_CALLER_DETAIL_NODE_BUDGET
+            or selected_edges + len(edges) > _CFG_CALLER_DETAIL_EDGE_BUDGET
+        ):
+            selections[(rel, qname)] = {
+                "status": "omitted",
+                "reason": "caller_cfg_detail_budget_exceeded",
+                "distance": distance,
+            }
+            continue
+        selections[(rel, qname)] = {
+            "status": "included",
+            "reason": "bounded_sink_ancestor_with_assignment_and_condition",
+            "distance": distance,
+        }
+        selected_functions += 1
+        selected_nodes += len(nodes)
+        selected_edges += len(edges)
+
+    # Annotate relevant functions without a selected exact path. This keeps
+    # unavailable causes visible in the shared facts without serializing CFGs.
+    for rel, qname, _fn in records:
+        key = (rel, qname)
+        if key in selections:
+            continue
+        if qname in relevant_qnames:
+            selections[key] = {
+                "status": "omitted",
+                "reason": (
+                    "call_graph_selection_budget_exceeded"
+                    if graph_truncated
+                    else "no_bounded_exact_path_to_dangerous_sink"
+                ),
+                "distance": None,
+            }
+    return selections
+
 
 @dataclass(frozen=True, slots=True)
 class SymbolRef:
@@ -83,6 +288,10 @@ class RepoSnapshot:
     target_dir: str
     files: tuple[str, ...] = ()
     file_hashes: dict[str, str] = field(default_factory=dict)
+    # Full digests stay internal for exact adapter identity checks. The shorter
+    # file_hashes values remain the compact references used by model-facing
+    # program facts and stable callsite IDs.
+    full_file_hashes: dict[str, str] = field(default_factory=dict)
     parse_errors: tuple[str, ...] = ()
     skipped_oversized: int = 0
     scanned: bool = False
@@ -279,6 +488,7 @@ class ProgramModelProvider:
         commit: str = "",
         task_id: str = "research",
         target_id: str = "target",
+        source_snapshot_id: str = "",
     ) -> ProgramMap:
         root_path = Path(root).expanduser().resolve()
         if not root_path.is_dir():
@@ -301,7 +511,10 @@ class ProgramModelProvider:
             },
         )
         result = await self._parser.analyze(request)
-        pm = self._map_from_result(result, root_path, project_identity, commit)
+        pm = self._map_from_result(
+            result, root_path, project_identity, commit,
+            source_snapshot_id=source_snapshot_id,
+        )
         self._map = pm  # subsequent resolve()/slice_symbol() hit this map
         return pm
 
@@ -311,9 +524,12 @@ class ProgramModelProvider:
         root: Path,
         project_identity: str,
         commit: str,
+        *,
+        source_snapshot_id: str = "",
     ) -> ProgramMap:
-        snapshot_id = f"snap-{result.target_id}-{len(result.files)}f"
+        snapshot_id = source_snapshot_id or f"snap-{result.target_id}-{len(result.files)}f"
         file_hashes: dict[str, str] = {}
+        full_file_hashes: dict[str, str] = {}
         truncated: list[str] = []
         unresolved: list[str] = []
         for rel in result.files:
@@ -322,12 +538,13 @@ class ProgramModelProvider:
                 unresolved.append(rel)
                 continue
             try:
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
             except OSError:
                 digest = "unreadable"
                 unresolved.append(rel)
                 continue
-            file_hashes[rel] = digest
+            full_file_hashes[rel] = digest
+            file_hashes[rel] = digest[:16]
 
         symbols: list[SymbolRef] = []
         for sym in result.symbols:
@@ -366,15 +583,61 @@ class ProgramModelProvider:
             target_dir=str(root),
             files=tuple(result.files),
             file_hashes=file_hashes,
+            full_file_hashes=full_file_hashes,
             parse_errors=tuple(parse_errors),
             skipped_oversized=int(result.metadata.get("skipped_oversized_files", 0)),
             scanned=True,
         )
         lifecycle: list[LifecycleFact] = []
         call_facts: list[dict] = []
+        # Keep CFG detail only for functions with a sink already understood by
+        # the bounded research index, plus bounded upstream functions whose
+        # indexed input reads and conditions can explain a call-site recipe.
+        # This avoids duplicating statement graphs for unrelated functions in
+        # the long-lived discovery snapshot.
+        from vulnagent.research.hypothesis_generator import DANGEROUS
+
+        cfg_detail_selection = _select_research_cfg_details(
+            native_files, result.call_graph, DANGEROUS,
+        )
         for rel, meta in native_files.items():
             for fn in meta.get("functions", []):
                 qname = str(fn.get("qualified_name", ""))
+                cfg_selection = cfg_detail_selection.get(
+                    (rel, qname),
+                    {
+                        "status": "omitted",
+                        "reason": "function_not_selected_for_cfg_detail",
+                        "distance": None,
+                    },
+                )
+                cfg_summary = fn.get("cfg")
+                if isinstance(cfg_summary, dict):
+                    summary_nodes = cfg_summary.get("nodes", [])
+                    summary_edges = cfg_summary.get("edges", [])
+                    if isinstance(summary_nodes, list) and isinstance(summary_edges, list):
+                        call_facts.append({
+                            "kind": "control_flow_summary",
+                            "function": qname,
+                            "qualified_function": qname,
+                            "file": rel,
+                            "file_hash": file_hashes.get(rel, ""),
+                            "node_count": len(summary_nodes),
+                            "edge_count": len(summary_edges),
+                            "truncated": cfg_summary.get("truncated") is True,
+                            "unsupported_node_types": [
+                                str(item)[:80]
+                                for item in cfg_summary.get(
+                                    "unsupported_node_types", [],
+                                )
+                                if isinstance(item, str)
+                            ][:16],
+                            "syntax_error": meta.get("has_syntax_error") is True,
+                            "basis": "native_statement_cfg/1",
+                            "detail_status": cfg_selection["status"],
+                            "detail_reason": cfg_selection["reason"],
+                            "sink_distance": cfg_selection["distance"],
+                        })
                 lifecycle.extend(
                     extract_facts_from_dicts(
                         fn.get("facts", []),
@@ -404,6 +667,99 @@ class ProgramModelProvider:
                     if qname:
                         enriched.setdefault("qualified_function", qname)
                     call_facts.append(enriched)
+                # Preserve parser-located formal parameters as source facts.
+                # These describe function signatures only; they do not claim
+                # that a caller or external user controls the value.
+                for position, parameter in enumerate(fn.get("parameters", [])):
+                    if not isinstance(parameter, dict):
+                        continue
+                    name = parameter.get("name")
+                    if not isinstance(name, str) or not name.strip():
+                        continue
+                    parameter_line = parameter.get("line")
+                    if type(parameter_line) is not int or parameter_line < 1:
+                        parameter_line = fn.get("line_start")
+                    if type(parameter_line) is not int or parameter_line < 1:
+                        parameter_line = 0
+                    call_facts.append({
+                        "kind": "parameter",
+                        "name": name[:120],
+                        "type": str(parameter.get("type") or "")[:160],
+                        "declarator": str(parameter.get("declarator") or "")[:160],
+                        "parameter_position": position,
+                        "source_kind": "function_parameter",
+                        "line": parameter_line,
+                        "column": 0,
+                        "function": qname,
+                        "qualified_function": qname,
+                        "language": str(parameter.get("language") or ""),
+                        "file": rel,
+                        "file_hash": rel_hash,
+                    })
+                function_facts = fn.get("facts", [])
+                has_research_sink = any(
+                    isinstance(fact, dict)
+                    and fact.get("kind") == "call"
+                    and str(fact.get("callee") or "").rsplit(".", 1)[-1]
+                    in DANGEROUS
+                    for fact in function_facts
+                )
+                cfg = fn.get("cfg")
+                if (
+                    cfg_selection["status"] == "included"
+                    and isinstance(cfg, dict)
+                ):
+                    cfg_nodes = cfg.get("nodes", [])
+                    cfg_edges = cfg.get("edges", [])
+                    if isinstance(cfg_nodes, list) and isinstance(cfg_edges, list):
+                        call_facts.append({
+                            "kind": "cfg_manifest",
+                            "function": qname,
+                            "qualified_function": qname,
+                            "file": rel,
+                            "file_hash": rel_hash,
+                            "node_count": len(cfg_nodes),
+                            "edge_count": len(cfg_edges),
+                            "truncated": cfg.get("truncated") is True,
+                            "unsupported_node_types": [
+                                str(item)[:80]
+                                for item in cfg.get("unsupported_node_types", [])
+                                if isinstance(item, str)
+                            ][:16],
+                            "detail_status": cfg_selection["status"],
+                            "detail_reason": cfg_selection["reason"],
+                            "sink_distance": cfg_selection["distance"],
+                            "basis": "native_statement_cfg/1",
+                        })
+                        for node in cfg_nodes[:256]:
+                            if not isinstance(node, dict):
+                                continue
+                            call_facts.append({
+                                "kind": "cfg_node",
+                                "function": qname,
+                                "qualified_function": qname,
+                                "file": rel,
+                                "file_hash": rel_hash,
+                                "node_id": str(node.get("node_id") or "")[:32],
+                                "node_type": str(node.get("node_type") or "")[:80],
+                                "text": str(node.get("text") or "")[:240],
+                                "line": node.get("line"),
+                                "basis": "native_statement_cfg/1",
+                            })
+                        for edge in cfg_edges[:512]:
+                            if not isinstance(edge, dict):
+                                continue
+                            call_facts.append({
+                                "kind": "cfg_edge",
+                                "function": qname,
+                                "qualified_function": qname,
+                                "file": rel,
+                                "file_hash": rel_hash,
+                                "source": str(edge.get("source") or "")[:32],
+                                "target": str(edge.get("target") or "")[:32],
+                                "edge_kind": str(edge.get("kind") or "")[:24],
+                                "basis": "native_statement_cfg/1",
+                            })
         _prop_digest = extract_bounded_propagation(
             ProgramMap(
                 snapshot=snapshot,

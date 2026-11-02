@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +32,7 @@ from typing import Any, Iterable
 
 __all__ = [
     "DEFAULT_IGNORE_DIRS",
+    "DEFAULT_IGNORE_ROOT_PREFIXES",
     "DEFAULT_IGNORE_SUFFIXES",
     "build_content_manifest",
     "write_content_manifest",
@@ -57,6 +59,18 @@ DEFAULT_IGNORE_DIRS: tuple[str, ...] = (
     "dist",
     "htmlcov",
     ".coverage_tmp",
+    ".sessions",
+    "_shots",
+    ".preview",
+    "third_party",
+)
+
+# Root-only generated directories named by prefix in the repository's
+# .gitignore. They are run/test scratch, not source inputs; recording this
+# rule avoids hashing thousands of temporary files into every run identity.
+DEFAULT_IGNORE_ROOT_PREFIXES: tuple[str, ...] = (
+    ".pytest-tmp-",
+    "verify-",
 )
 
 #: File suffixes skipped as generated/ephemeral.
@@ -87,6 +101,8 @@ def _run_git(root: Path, args: list[str]) -> tuple[bool, str]:
             cwd=str(root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -136,27 +152,39 @@ def _iter_allowed_files(
     ignore_dirs: set[str],
     ignore_suffixes: tuple[str, ...],
 ) -> Iterable[Path]:
-    for path in sorted(root.rglob("*")):
-        rel_parts = path.relative_to(root).parts
-        # Ignore rules apply FIRST: a symlink/unreadable artifact inside an
-        # ignored directory must never be opened, and its existence does not
-        # abort the whole tree walk.
-        if any(part in ignore_dirs for part in rel_parts[:-1]):
-            continue
-        if path.name.endswith(ignore_suffixes):
-            continue
-        try:
-            if not path.is_file():
+    # Prune ignored directories before descent.  Filtering a sorted rglob
+    # result after enumeration skips hashing, but still walks every file in
+    # large trees such as .venv, node_modules, and artifacts; that made a
+    # repository identity scan spend minutes enumerating data it must ignore.
+    for current, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        is_root = current_path == root
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if name not in ignore_dirs
+            and not (
+                is_root
+                and any(name.startswith(prefix)
+                        for prefix in DEFAULT_IGNORE_ROOT_PREFIXES)
+            )
+        )
+        for name in sorted(filenames):
+            if name.endswith(ignore_suffixes):
                 continue
-        except OSError:
-            continue
-        yield path
+            path = current_path / name
+            try:
+                if not path.is_file():
+                    continue
+            except OSError:
+                continue
+            yield path
 
 
 def build_content_manifest(
     root: str | Path,
     *,
     extra_ignore_rules: list[str] | None = None,
+    ignore_dirs: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Build the complete content manifest for ``root``.
 
@@ -173,6 +201,10 @@ def build_content_manifest(
           "tree_hash": "<sha256 over canonical file list>",
         }
 
+    ``ignore_dirs`` overrides the directory exclusions when an exact target
+    tree needs a different generated-directory policy. The effective list is
+    recorded in ``ignore_rules`` and must be reused during verification.
+
     When git is unavailable (not a repo / no binary) every file gets status
     ``unknown`` and ``git_available=False`` -- the manifest itself is still a
     complete, reproducible tree identity.
@@ -181,7 +213,9 @@ def build_content_manifest(
     if not root_path.is_dir():
         raise NotADirectoryError(f"content manifest root is not a directory: {root_path}")
 
-    ignore_dirs = set(DEFAULT_IGNORE_DIRS)
+    effective_ignore_dirs = set(
+        DEFAULT_IGNORE_DIRS if ignore_dirs is None else ignore_dirs
+    )
     ignore_suffixes = tuple(DEFAULT_IGNORE_SUFFIXES)
     extra_rules = list(extra_ignore_rules or [])
 
@@ -189,7 +223,7 @@ def build_content_manifest(
 
     files: list[dict[str, Any]] = []
     counts = {"tracked": 0, "untracked": 0, "unknown": 0}
-    for path in _iter_allowed_files(root_path, ignore_dirs, ignore_suffixes):
+    for path in _iter_allowed_files(root_path, effective_ignore_dirs, ignore_suffixes):
         rel = path.relative_to(root_path).as_posix()
         if git_available and rel in tracked:
             status = "tracked"
@@ -219,7 +253,8 @@ def build_content_manifest(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "git_available": git_available,
         "ignore_rules": {
-            "dirs": sorted(ignore_dirs),
+            "dirs": sorted(effective_ignore_dirs),
+            "root_prefixes": list(DEFAULT_IGNORE_ROOT_PREFIXES),
             "suffixes": list(ignore_suffixes),
             "extra": extra_rules,
         },
@@ -255,7 +290,18 @@ def verify_content_manifest(manifest: dict[str, Any], root: str | Path) -> list[
     present now but absent from the manifest.
     """
     problems: list[str] = []
-    current = build_content_manifest(root)
+    ignore_rules = manifest.get("ignore_rules", {})
+    configured_dirs = ignore_rules.get("dirs") if isinstance(ignore_rules, dict) else None
+    current = build_content_manifest(
+        root,
+        ignore_dirs=configured_dirs if isinstance(configured_dirs, list) else None,
+        extra_ignore_rules=(
+            ignore_rules.get("extra")
+            if isinstance(ignore_rules, dict)
+            and isinstance(ignore_rules.get("extra"), list)
+            else None
+        ),
+    )
     recorded = {f["path"]: f for f in manifest.get("files", [])}
     now = {f["path"]: f for f in current["files"]}
 

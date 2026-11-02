@@ -20,6 +20,7 @@ from vulnagent.research.run_identity import (
     build_research_run_record,
     collect_model_identity,
     collect_target_identity,
+    collect_target_input_constraints_identity,
     write_run_identity_json,
 )
 
@@ -52,7 +53,42 @@ def test_target_with_known_commit_records_it(git_checkout: Path) -> None:
     assert out["commit"]
     assert len(out["commit"]) == 40
     assert out["commit_known"] is True
-    assert out["tree_hash"] == ""  # pinned commit => no separate tree hash needed
+    assert out["tree_hash"]  # exact target snapshot is always recorded
+    assert out["repo_root"] == str(git_checkout.resolve())
+    assert out["dirty"] is False
+
+
+def test_target_snapshot_covers_nested_untracked_and_tracked_changes(
+    git_checkout: Path,
+) -> None:
+    target = git_checkout / "temporary-target"
+    target.mkdir()
+    source = target / "input.c"
+    source.write_text("void input(void) {}\n", encoding="utf-8", newline="\n")
+
+    first = collect_target_identity(target)
+    assert first["commit_known"] is True  # repository commit is separate metadata
+    assert first["repo_root"] == str(git_checkout.resolve())
+    assert first["dirty"] is True
+    assert first["tree_hash"]
+
+    source.write_text("void input(void) { int changed = 1; }\n",
+                      encoding="utf-8", newline="\n")
+    second = collect_target_identity(target)
+    assert second["tree_hash"] != first["tree_hash"]
+
+
+def test_target_snapshot_changes_for_modified_tracked_source(
+    git_checkout: Path,
+) -> None:
+    first = collect_target_identity(git_checkout)
+    source = git_checkout / "lib.c"
+    source.write_text("void f(void) { int changed = 1; }\n",
+                      encoding="utf-8", newline="\n")
+    second = collect_target_identity(git_checkout)
+    assert second["commit"] == first["commit"]
+    assert second["dirty"] is True
+    assert second["tree_hash"] != first["tree_hash"]
 
 
 def test_target_without_commit_keeps_archive_and_tree_hash(
@@ -118,6 +154,24 @@ def test_model_digest_parsed_from_modelfile(monkeypatch: pytest.MonkeyPatch) -> 
     assert m["digest"] == "sha256:9f244a04280781b73b94627f7f2b0c82"
 
 
+def test_hosted_model_identity_does_not_probe_local_ollama(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vulnagent.research.run_identity as ri
+
+    def unexpected_probe(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        raise AssertionError("hosted model identity must not invoke local Ollama")
+
+    monkeypatch.setattr(ri.subprocess, "run", unexpected_probe)
+    model = collect_model_identity(
+        "deepseek-v4-flash", provider="DeepSeekAdapter",
+    )
+
+    assert model["tag"] == "deepseek-v4-flash"
+    assert model["provider"] == "DeepSeekAdapter"
+    assert model["digest"] == "unavailable:provider_does_not_expose_local_digest"
+
+
 def test_run_identity_r9_fields_roundtrip(tmp_path: Path) -> None:
     rec = build_research_run_record(
         run_id="r-r9",
@@ -130,10 +184,22 @@ def test_run_identity_r9_fields_roundtrip(tmp_path: Path) -> None:
         code_manifest_tree_hash="deadbeef",
         target_archive_path="/work/uavs3d.tar.gz",
         target_commit_known=False,
+        target_tree_hash="target-content-hash",
+        target_repo_root="/work/repository",
+        target_dirty=True,
         model_digest="sha256:abc",
         model_params={"temperature": 0.0},
         model_template="chat",
         model_invocation="OllamaLocalClient.generate",
+        research_random_seed=12345,
+        task_id="task-r9",
+        task_execution_schema="task-execution/2",
+        task_execution_started_at="2026-10-28T00:00:00+00:00",
+        task_deadline_at="2026-10-28T01:00:00+00:00",
+        requested_task_budget_seconds=3600,
+        runner_identity_status="available",
+        runner_identity={"adapter": "test-runner/1", "image": "local@test"},
+        runner_identity_sha256="c" * 64,
     )
     path = write_run_identity_json(tmp_path / "run_identity.json", rec)
     import json
@@ -143,9 +209,23 @@ def test_run_identity_r9_fields_roundtrip(tmp_path: Path) -> None:
     assert data["code_manifest_tree_hash"] == "deadbeef"
     assert data["target_archive_path"] == "/work/uavs3d.tar.gz"
     assert data["target_commit_known"] is False
+    assert data["target_tree_hash"] == "target-content-hash"
+    assert data["target_repo_root"] == "/work/repository"
+    assert data["target_dirty"] is True
     assert data["model_digest"] == "sha256:abc"
     assert data["model_params"] == {"temperature": 0.0}
     assert data["model_template"] == "chat"
+    assert data["research_random_seed"] == 12345
+    assert data["task_id"] == "task-r9"
+    assert data["task_execution_schema"] == "task-execution/2"
+    assert data["task_execution_started_at"] == "2026-10-28T00:00:00+00:00"
+    assert data["task_deadline_at"] == "2026-10-28T01:00:00+00:00"
+    assert data["requested_task_budget_seconds"] == 3600
+    assert data["runner_identity_status"] == "available"
+    assert data["runner_identity"] == {
+        "adapter": "test-runner/1", "image": "local@test",
+    }
+    assert data["runner_identity_sha256"] == "c" * 64
 
 
 def test_run_identity_r9_defaults_are_empty_and_backward_compatible() -> None:
@@ -165,3 +245,45 @@ def test_run_identity_r9_defaults_are_empty_and_backward_compatible() -> None:
     assert rec.model_params == {}
     assert rec.model_template == ""
     assert rec.model_invocation == ""
+    assert rec.research_random_seed is None
+    assert rec.task_id == ""
+    assert rec.task_deadline_at == ""
+    assert rec.requested_task_budget_seconds is None
+    assert rec.runner_identity_status == "unavailable"
+    assert rec.runner_identity == {}
+    assert rec.runner_identity_sha256 == ""
+    assert rec.target_input_constraints_status == "absent"
+    assert len(rec.target_input_constraints_sha256) == 64
+
+
+def test_target_input_constraints_identity_is_canonical_and_versioned(tmp_path: Path):
+    first = collect_target_input_constraints_identity({
+        'default': 'json_field=data; capacity=32; length_unit=utf8_bytes',
+        'src/parser.c:42': 'json_field=payload; capacity=64; length_unit=utf8_bytes',
+    })
+    reordered = collect_target_input_constraints_identity({
+        'src/parser.c:42': 'json_field=payload; capacity=64; length_unit=utf8_bytes',
+        'default': 'json_field=data; capacity=32; length_unit=utf8_bytes',
+    })
+    assert first == reordered
+    assert first['status'] == 'available'
+    assert len(first['sha256']) == 64
+    absent = collect_target_input_constraints_identity(None)
+    assert absent == collect_target_input_constraints_identity({})
+    assert absent['status'] == 'absent'
+    assert len(absent['sha256']) == 64
+    assert collect_target_input_constraints_identity({'bad': object()}) == {
+        'status': 'unavailable', 'sha256': '',
+    }
+
+    record = build_research_run_record(
+        run_id='recipe-identity', target_hash='t', harness_hash='h',
+        build_config='c', sanitizer='s', seed_corpus_hash='',
+        target_input_constraints_status=first['status'],
+        target_input_constraints_sha256=first['sha256'],
+    )
+    saved = write_run_identity_json(tmp_path / 'run_identity.json', record)
+    import json
+    persisted = json.loads(saved.read_text(encoding='utf-8'))
+    assert persisted['target_input_constraints_status'] == 'available'
+    assert persisted['target_input_constraints_sha256'] == first['sha256']

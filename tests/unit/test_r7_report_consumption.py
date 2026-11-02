@@ -101,6 +101,63 @@ class TestReportProjection:
         assert "case_pack" in f0
         assert f0["case_pack"]["integrity"] is not None
 
+    def test_report_projects_crash_lifecycle_and_keeps_open_gaps(self, tmp_path):
+        ev = _crash_evidence(tmp_path)
+        cand = _finding()
+        cand.evidence_ids = [ev.evidence_id]
+        cand.metadata["crash_lifecycle"] = {
+            "schema": "crash-lifecycle/1",
+            "completion_status": "incomplete",
+            "stages": {
+                "raw_sample": {
+                    "status": "sealed",
+                    "input_sha256": "a" * 64,
+                    "input_evidence_id": "ev-input",
+                    "crash_log_evidence_id": ev.evidence_id,
+                },
+                "dedup": {
+                    "status": "cluster_representative",
+                    "key": "crash-root-v1:" + "b" * 64,
+                },
+                "minimization": {"status": "verified"},
+                "build_reproducibility": {
+                    "status": "different",
+                    "comparison_basis": "full_sha256",
+                    "discovery_binary_sha256": "c" * 64,
+                    "independent_binary_sha256": "d" * 64,
+                    "changes_verdict": False,
+                },
+                "handoff": {
+                    "status": "awaiting_fixed_sources",
+                    "candidate_status": "fault_reproduced_fix_unvalidated",
+                    "next_action": "provide_identity_bound_fixed_sources",
+                    "reason": "fault_and_root_cause_reproduced_without_fixed_baseline",
+                    "terminal_for_verification_attempt": True,
+                },
+            },
+        }
+        ctx = AnalysisContext(
+            task=self._task(), findings=[cand], evidence=[ev], verifications=[],
+        )
+
+        report = generate_report(ctx)
+
+        lifecycle = report["findings"][0]["verification_assessment"][
+            "crash_lifecycle"
+        ]
+        assert lifecycle["completion_status"] == "incomplete"
+        assert lifecycle["stages"]["raw_sample"]["input_sha256"] == "a" * 64
+        assert lifecycle["stages"]["dedup"]["key"] == "crash-root-v1:" + "b" * 64
+        assert "未闭合" in lifecycle["summary"]
+        assert lifecycle["stages"]["build_reproducibility"]["status"] == "different"
+        assert lifecycle["stages"]["build_reproducibility"]["comparison_basis"] == "full_sha256"
+        assert lifecycle["stages"]["build_reproducibility"]["changes_verdict"] is False
+        assert "仅记录差异，不改变漏洞裁决" in lifecycle["summary"]
+        handoff = lifecycle["stages"]["handoff"]
+        assert handoff["status"] == "awaiting_fixed_sources"
+        assert handoff["next_action"] == "provide_identity_bound_fixed_sources"
+        assert "当前候选保持 UNCERTAIN" in lifecycle["summary"]
+
     def test_failed_task_report_concludes_task_failed(self, tmp_path):
         ev = _crash_evidence(tmp_path)
         cand = _finding()
@@ -114,4 +171,4 @@ class TestReportProjection:
         rs = report["risk_summary"]
         assert rs["conclusion"] == "task_failed"
         # A failed task must not be worded as a completed/active analysis.
-        assert "失败终止" in rs["headline"]
+        assert "失败状态终止" in rs["headline"]

@@ -55,6 +55,22 @@ def test_command_quotes_binary_name_when_it_needs_quoting():
     assert "/workspace/build/target_fuzzer_v2" in cmd
 
 
+def test_command_supports_per_crash_immutable_output_path():
+    output_path = "/workspace/pocs/minimized-2-deadbeef01234567.bin"
+    cmd = minimize_crash_command(
+        binary_name="target_fuzzer",
+        crash_input_path="/workspace/crashes/crash-abc123",
+        output_path=output_path,
+    )
+    assert f"-exact_artifact_path={output_path}" in cmd
+    with pytest.raises(ValueError):
+        minimize_crash_command(
+            binary_name="target_fuzzer",
+            crash_input_path="/workspace/crashes/crash-abc123",
+            output_path="/workspace/pocs/a;touch-owned",
+        )
+
+
 def test_command_rejects_illegal_path_characters():
     with pytest.raises(ValueError):
         minimize_crash_command(
@@ -80,6 +96,23 @@ def test_minimize_success_when_artifact_exists():
     assert reason == "minimized"
     # the follow-up existence check was actually issued
     assert any(c.startswith("test -s ") for c in runner.commands)
+
+
+def test_minimize_checks_the_requested_per_crash_output_path():
+    runner = FakeRunner([
+        ExecResult(0, "", "minimized"),
+        ExecResult(0, "", ""),
+    ])
+    output_path = "/workspace/pocs/minimized-7-deadbeef01234567.bin"
+    ok, _reason = minimize_crash(
+        runner=runner,
+        binary_name="target_fuzzer",
+        crash_input_name="crash-abc123",
+        output_path=output_path,
+    )
+    assert ok
+    assert f"-exact_artifact_path={output_path}" in runner.commands[0]
+    assert runner.commands[1] == f"test -s {output_path}"
 
 
 def test_minimize_false_when_artifact_missing():

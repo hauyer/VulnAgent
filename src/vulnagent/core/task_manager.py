@@ -103,3 +103,29 @@ class InMemoryTaskManager:
         )
 
         return updated.model_copy(deep=True)
+
+    def replace_metadata(
+        self,
+        task_id: str,
+        metadata: dict[str, Any],
+    ) -> Task:
+        """Replace the complete metadata map of one task snapshot.
+
+        ``update_task`` merges metadata and therefore cannot express key
+        removal. Rollback of a migration marker needs an exact replacement,
+        so this narrow method exists next to the merge path instead of
+        weakening the merge semantics used by normal lifecycle writes.
+        """
+
+        task = self.get_task(task_id)
+
+        if task is None:
+            raise KeyError(
+                f"Unknown task: {task_id}"
+            )
+
+        updated = task.model_copy(deep=True)
+        updated.metadata = dict(metadata)
+        updated.updated_at = utc_now()
+        self._storage.save(task_id, updated.model_copy(deep=True))
+        return updated.model_copy(deep=True)

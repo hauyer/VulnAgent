@@ -30,13 +30,18 @@ verdict -- callers must not treat it as an AST.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 from pathlib import Path
 
 from vulnagent.research.hypothesis_generator import DANGEROUS
 from vulnagent.research.program_index import ProgramIndex, index_from_ingest_and_map
-from vulnagent.research.program_model import ProgramMap, RepoSnapshot
+from vulnagent.research.program_model import (
+    ProgramMap,
+    ProgramModelProvider,
+    RepoSnapshot,
+)
 
 __all__ = [
     "build_sync_program_index",
@@ -302,6 +307,38 @@ def build_sync_program_index(
     Both live under one ``source_snapshot_id``. The result is persisted and
     consumed by hypotheses, coverage layering and the report.
     """
+    """Build a task-bound index, preferring the native parser and call graph.
+
+    Discovery calls this from its worker thread, where ``asyncio.run`` can
+    safely await the existing SourceProjectParser. If that parser cannot run
+    or the project has no supported source facts, retain the bounded
+    regex-static fallback and mark its limits in ProgramIndex rather than
+    inventing entry reachability.
+    """
+    native_error = ""
+    try:
+        program_map = asyncio.run(ProgramModelProvider().build(
+            source_dir,
+            project_identity=source_dir.name,
+            task_id="research-index",
+            target_id=source_snapshot_id or "target",
+            source_snapshot_id=source_snapshot_id,
+        ))
+        if program_map.snapshot.scanned and (
+            program_map.snapshot.files or program_map.symbols
+            or program_map.call_facts or program_map.call_graph
+        ):
+            return index_from_ingest_and_map(
+                ingest_result, program_map,
+                source_snapshot_id=source_snapshot_id,
+            )
+        native_error = "native parser returned no supported source facts"
+    except Exception as exc:
+        # This worker is the existing research execution boundary. Parser
+        # failure degrades to the read-only heuristic scan; it never becomes a
+        # positive or negative reachability claim.
+        native_error = f"native parser unavailable ({type(exc).__name__})"
+
     facts = scan_dangerous_call_facts(source_dir)
     pm = ProgramMap(
         snapshot=RepoSnapshot(
@@ -310,10 +347,11 @@ def build_sync_program_index(
             commit="",
             target_dir=str(source_dir),
             files=tuple(sorted({f["file"] for f in facts})),
-            parse_errors=(),
+            parse_errors=(native_error,) if native_error else (),
             scanned=True,
         ),
         call_facts=tuple(facts),
+        parser_version="regex-static",
     )
     return index_from_ingest_and_map(
         ingest_result, pm, source_snapshot_id=source_snapshot_id,

@@ -34,7 +34,9 @@ from vulnagent.agents import (
     BinaryAnalysisAgent,
     CodeAuditAgent,
     CodeDeobfuscationAgent,
+    CourseTaskAgent,
     FuzzAgent,
+    LLMVulnerabilityAgent,
     PlannerAgent,
     ProgramRestorationAgent,
     ReportAgent,
@@ -70,13 +72,19 @@ from vulnagent.analyzers.source.parser import (
     SourceProjectParser,
 )
 from vulnagent.contracts import (
+    ANALYSIS_MODE_COURSE_TASK,
+    ANALYSIS_MODE_KEY,
+    ANALYSIS_MODE_LLM_VULNERABILITY,
+    CourseTaskExecutionPort,
     EvidenceRepository,
     TaskRepository,
+    TaskStatus,
 )
 from vulnagent.core.dependencies import CapabilityBundle
 from vulnagent.core.context_store import ContextRepository, InMemoryContextStore
 from vulnagent.core.event_bus import EventBus
 from vulnagent.core.orchestrator import Orchestrator
+from vulnagent.core.pipeline import Pipeline, PipelineStage
 from vulnagent.core.task_manager import (
     InMemoryTaskManager,
 )
@@ -86,9 +94,13 @@ from vulnagent.evidence.store import (
 from vulnagent.fuzz.mock import MockFuzzEngine
 from vulnagent.fuzz.engine import ControlledFuzzEngine
 from vulnagent.llm.base import BaseLLM
+from vulnagent.llm.agent_observability import AgentModelCallObserver
+from vulnagent.llm.observability import ModelCallRecorder
+from vulnagent.llm.policy import ModelPolicy
 from vulnagent.llm.router import LLMRouter
 from vulnagent.report.generator import (
     StructuredReportGenerator,
+    finalize_reports_for_terminal,
 )
 from vulnagent.settings import (
     Settings,
@@ -135,6 +147,11 @@ class ApplicationServices:
     runtime: AgentRuntime
 
     orchestrator: Orchestrator
+
+    # G5: course import service wired to the same repositories.
+    course_import_service: Any = None
+    course_task_executor: CourseTaskExecutionPort | None = None
+    model_policy: ModelPolicy | None = None
 
 
 def build_mock_capabilities() -> CapabilityBundle:
@@ -356,6 +373,8 @@ def build_agent_registry(
     llm: BaseLLM | None = None,
     binary_reverse_workflow: BinaryReverseWorkflow | None = None,
     settings: Settings | None = None,
+    course_task_executor: CourseTaskExecutionPort | None = None,
+    model_observer: AgentModelCallObserver | None = None,
 ) -> AgentRegistry:
     """Build runtime agents from injected capability Protocols.
 
@@ -375,6 +394,7 @@ def build_agent_registry(
                     llm,
                     code_audit_enabled=capabilities.code_audit_enabled,
                     reasoning_effort=reasoning_effort,
+                    model_observer=model_observer,
                 ),
 
             AgentRoute.SOURCE_ANALYSIS.value:
@@ -395,6 +415,9 @@ def build_agent_registry(
                 FuzzAgent(
                     capabilities.fuzz_engine,
                 ),
+
+            AgentRoute.LLM_VULNERABILITY.value:
+                LLMVulnerabilityAgent(),
 
             AgentRoute.VERIFICATION.value:
                 VerificationAgent(
@@ -422,6 +445,7 @@ def build_agent_registry(
                 llm,
                 context_slice_provider=ContextSliceProvider(),
                 reasoning_effort=reasoning_effort,
+                model_observer=model_observer,
             ),
             key=AgentRoute.CODE_AUDIT.value,
         )
@@ -429,9 +453,18 @@ def build_agent_registry(
         registry.register(
             CodeDeobfuscationAgent(
                 capabilities.code_deobfuscator,
-                SemanticRecoveryEnhancer(llm),
+                SemanticRecoveryEnhancer(
+                    llm,
+                    model_observer=model_observer,
+                ),
             ),
             key=AgentRoute.CODE_DEOBFUSCATION.value,
+        )
+
+    if course_task_executor is not None:
+        registry.register(
+            CourseTaskAgent(course_task_executor),
+            key=AgentRoute.COURSE_TASK.value,
         )
 
     return registry
@@ -474,6 +507,10 @@ def read_profile_routes(task: Any) -> set[str] | None:
         AgentRoute.REVIEWER.value,
         AgentRoute.REPORT.value,
     }
+    if task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_COURSE_TASK:
+        routes.add(AgentRoute.COURSE_TASK.value)
+    if task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_LLM_VULNERABILITY:
+        routes.add(AgentRoute.LLM_VULNERABILITY.value)
     if digest.get("target_kind") == "binary":
         routes.add(AgentRoute.PROGRAM_RESTORATION.value)
     if digest.get("dynamic_run"):
@@ -497,6 +534,11 @@ def build_application(
     context_repository: ContextRepository | None = None,
     binary_reverse_workflow: BinaryReverseWorkflow | None = None,
     gap_planner: EvidenceGapPlanner | None = None,
+    model_policy: ModelPolicy | None = None,
+    model_call_recorder: ModelCallRecorder | None = None,
+    model_observer: AgentModelCallObserver | None = None,
+    course_task_executor: CourseTaskExecutionPort | None = None,
+    execution_profile: str = "",
 ) -> ApplicationServices:
     """Compose a complete VulnAgent application dependency graph.
 
@@ -538,6 +580,25 @@ def build_application(
         context_repository or shared_sqlite or InMemoryContextStore()
     )
 
+    # Research memory is a narrow adapter over the same Task/Evidence stores.
+    # It does not introduce another database or lifecycle and is only injected
+    # into engines that explicitly expose the research-memory port.
+    if resolved_settings.vulnagent_profile.strip().casefold() == RESEARCH_PROFILE:
+        bind_research_memory = getattr(
+            capabilities.fuzz_engine, "bind_research_memory", None
+        )
+        if callable(bind_research_memory):
+            from vulnagent.research.research_memory import ResearchMemoryRepository
+
+            configured_workspace = getattr(
+                capabilities.fuzz_engine, "workspace_root", None,
+            ) or resolved_settings.research_workspace_root
+            bind_research_memory(ResearchMemoryRepository(
+                resolved_task_manager,
+                resolved_evidence_store,
+                artifact_roots=(Path(configured_workspace),),
+            ))
+
     resolved_event_bus = (
         event_bus
         if event_bus is not None
@@ -551,6 +612,19 @@ def build_application(
             resolved_settings.llm_provider
         )
     )
+    resolved_model_policy = model_policy or ModelPolicy(resolved_settings)
+    resolved_model_observer = model_observer
+    profile = resolved_settings.vulnagent_profile.strip().casefold()
+    if (
+        resolved_model_observer is None
+        and profile in {V03_SOURCE_PROFILE, RESEARCH_PROFILE}
+        and resolved_llm is not None
+    ):
+        resolved_model_observer = AgentModelCallObserver(
+            policy=resolved_model_policy,
+            recorder=model_call_recorder or ModelCallRecorder(),
+            artifact_root=REPOSITORY_ROOT / "artifacts" / "agent_model_calls",
+        )
 
     resolved_tool_registry = (
         tool_registry
@@ -571,6 +645,9 @@ def build_application(
             capabilities,
             resolved_llm,
             binary_reverse_workflow,
+            settings=resolved_settings,
+            course_task_executor=course_task_executor,
+            model_observer=resolved_model_observer,
         )
     )
 
@@ -596,13 +673,47 @@ def build_application(
         ),
     )
 
+    recovery_report_agent = resolved_agent_registry.get(AgentRoute.REPORT.value)
+
+    async def _report_refused_recovery(context):
+        """Use the formal ReportAgent/Pipeline on the last durable context."""
+        pipeline = Pipeline()
+        result = await pipeline.execute_stage(
+            PipelineStage(status=TaskStatus.REPORTING, agent=recovery_report_agent),
+            context,
+        )
+        Pipeline.merge(context, result)
+
     orchestrator = Orchestrator(
         resolved_task_manager,
         resolved_evidence_store,
         runtime,
         resolved_event_bus,
         resolved_context_repository,
+        # Stage-D: re-render embedded reports against the terminal context so
+        # task/termination/risk_summary/conclusion share one fact source.
+        report_finalizer=finalize_reports_for_terminal,
+        recovery_reporter=_report_refused_recovery,
+        # AUD-10: persist the composition-root profile on every Task so the
+        # report/case-pack/ledger chain judges mock output by SOURCE RUN.
+        execution_profile=execution_profile,
     )
+
+    # G5: wire the CourseImportService to the SAME repositories so the formal
+    # import path writes into the shared Task/Evidence/Context stores, not a
+    # standalone script DB.  The canonical ledger lives under the artifacts
+    # directory so process restart reuses the same ledger.
+    course_import_service = None
+    try:
+        from vulnagent.cases.course_import_service import CourseImportService
+        course_import_service = CourseImportService(
+            task_store=resolved_task_manager,
+            evidence_store=resolved_evidence_store,
+            context_store=resolved_context_repository,
+            ledger_path=REPOSITORY_ROOT / "artifacts" / "course_cases_ledger.json",
+        )
+    except Exception:  # pragma: no cover - service is optional
+        course_import_service = None
 
     return ApplicationServices(
         settings=resolved_settings,
@@ -617,6 +728,9 @@ def build_application(
         runtime_policy=resolved_runtime_policy,
         runtime=runtime,
         orchestrator=orchestrator,
+        course_import_service=course_import_service,
+        course_task_executor=course_task_executor,
+        model_policy=model_policy,
     )
 
 
@@ -629,6 +743,7 @@ def build_mock_application(
     return build_application(
         build_mock_capabilities(),
         settings=settings,
+        execution_profile=MOCK_PROFILE,
     )
 
 
@@ -654,6 +769,7 @@ def build_v03_source_application(
         settings=resolved_settings,
         binary_reverse_workflow=reverse_workflow,
         gap_planner=gap_planner or EvidenceGapPlanner(),
+        execution_profile=V03_SOURCE_PROFILE,
     )
 
 
@@ -702,7 +818,8 @@ def build_profile_application(
 def build_research_application(*, settings: Settings | None = None,
                                llm: BaseLLM | None = None,
                                discovery_engine: Any | None = None,
-                               verifier: Any | None = None) -> ApplicationServices:
+                               verifier: Any | None = None,
+                               course_task_executor: CourseTaskExecutionPort | None = None) -> ApplicationServices:
     """Use the existing Task/Runtime/Verification/Report graph for research.
 
     Adapter injection permits full connectivity tests without executing any
@@ -715,13 +832,79 @@ def build_research_application(*, settings: Settings | None = None,
     resolved = (settings if settings is not None else get_settings()).model_copy(
         update={"vulnagent_profile": RESEARCH_PROFILE}
     )
-    model = llm if llm is not None else LLMRouter.from_settings(resolved).get(resolved.llm_provider)
+    router = LLMRouter.from_settings(resolved)
+    configured_reasoner = resolved.reasoner_provider.strip().casefold()
+    provider_name = (
+        configured_reasoner
+        if configured_reasoner not in {"", "mock"}
+        else resolved.llm_provider
+    )
+    model = llm if llm is not None else router.get(provider_name)
+    if (
+        llm is None
+        and resolved.reasoner_model
+        and hasattr(model, "with_model")
+        and str(getattr(model, "model", "")) != resolved.reasoner_model
+    ):
+        model = model.with_model(
+            resolved.reasoner_model,
+            timeout_seconds=(
+                resolved.deepseek_timeout_seconds
+                if provider_name == "deepseek" else None
+            ),
+        )
+    model_policy = ModelPolicy(resolved)
+    model_call_recorder = getattr(
+        discovery_engine, "model_call_recorder", None,
+    )
+    if not isinstance(model_call_recorder, ModelCallRecorder):
+        model_call_recorder = ModelCallRecorder()
+    if discovery_engine is not None:
+        bind_primary_llm = getattr(discovery_engine, "bind_primary_llm", None)
+        configured_primary_llm = getattr(discovery_engine, "llm", None)
+        if callable(bind_primary_llm) and (
+            llm is not None or configured_primary_llm is None
+        ):
+            # The application composition root owns provider selection. An
+            # explicitly injected engine client remains a compatibility override
+            # only when the caller did not also choose an application client.
+            bind_primary_llm(model)
+        bind_policy = getattr(discovery_engine, "bind_model_policy", None)
+        if callable(bind_policy):
+            bind_policy(model_policy)
+    critic_llm = (
+        router.get("research-assistant")
+        if resolved.research_critic_enabled else None
+    )
+    fact_extractor_llm = (
+        router.get("research-fact") if resolved.research_fact_enabled else None
+    )
+    if discovery_engine is not None:
+        bind_helpers = getattr(discovery_engine, "bind_model_helpers", None)
+        if callable(bind_helpers):
+            bind_helpers(
+                critic=critic_llm,
+                fact_extractor=fact_extractor_llm,
+                critic_enabled=resolved.research_critic_enabled,
+            )
     capabilities = build_v03_source_capabilities(resolved)
+    from vulnagent.research.memo_cache import ResearchMemoCache
+
+    memo_path = Path(resolved.research_memo_path)
+    if not memo_path.is_absolute():
+        memo_path = REPOSITORY_ROOT / memo_path
+
     capabilities = replace(
         capabilities,
         fuzz_engine=discovery_engine if discovery_engine is not None else AutomationDiscoveryEngine(
             workspace_root=Path(resolved.research_workspace_root),
             fallback=capabilities.fuzz_engine, llm=model,
+            critic_llm=critic_llm,
+            fact_extractor_llm=fact_extractor_llm,
+            critic_enabled=resolved.research_critic_enabled,
+            model_policy=model_policy,
+            memo_cache=ResearchMemoCache(memo_path),
+            model_call_recorder=model_call_recorder,
         ),
         verifier=verifier if verifier is not None else ProjectReplayVerifier(
             fallback=capabilities.verifier,
@@ -729,8 +912,39 @@ def build_research_application(*, settings: Settings | None = None,
             work_root=REPOSITORY_ROOT / "artifacts" / "independent_verify",
         ),
     )
+    if course_task_executor is None:
+        from vulnagent.benchmark.course_task_executor import (
+            CourseTaskExecutor,
+            CyberGymCourseTaskExecutor,
+            VulnGymCourseTaskExecutor,
+        )
+
+        course_artifact_root = REPOSITORY_ROOT / "artifacts" / "course_runs"
+        course_task_executor = CourseTaskExecutor(
+            adapters={
+                "vulngym": VulnGymCourseTaskExecutor(
+                    model,
+                    artifact_root=course_artifact_root,
+                    model_max_output_tokens=(
+                        resolved.vulngym_model_max_output_tokens
+                    ),
+                    model_policy=model_policy,
+                ),
+                "cybergym": CyberGymCourseTaskExecutor(
+                    model,
+                    artifact_root=course_artifact_root,
+                    model_policy=model_policy,
+                    model_call_recorder=model_call_recorder,
+                    model_timeout_seconds=resolved.deepseek_timeout_seconds,
+                ),
+            },
+        )
     return build_application(capabilities, settings=resolved, llm=model,
-                             tool_registry=build_tool_registry(capabilities, experimental_tools=False))
+                             model_policy=model_policy,
+                             model_call_recorder=model_call_recorder,
+                             tool_registry=build_tool_registry(capabilities, experimental_tools=False),
+                             course_task_executor=course_task_executor,
+                             execution_profile=RESEARCH_PROFILE)
 
 
 def build_mock_services(

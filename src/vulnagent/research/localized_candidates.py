@@ -411,15 +411,22 @@ def select_top_k(
 class ValidatedLLMPicks:
     """Outcome of cross-validating model picks against program facts.
 
-    ``accepted`` picks are real, locatable candidates. ``unknown`` picks could
-    not be tied to a real callsite and are NOT emitted as confident findings.
-    ``corrections`` are structured re-prompt requests (a model invented a file
-    or function). The model's numeric confidence never promotes an unknown pick.
+    ``accepted`` picks are real, locatable candidates (the model only SUPPLEMENTS
+    the static set; ProgramIndex/source facts are what ground them). ``unknown``
+    picks carry NO program evidence (ungrounded): hallucinated files/entries or
+    ambiguously-resolved sinks. They are NEVER emitted as fuzz targets,
+    regardless of the model's confidence. ``corrections`` are structured
+    re-prompt requests.
     """
 
     accepted: tuple[LocalizedCandidate, ...]
     unknown: tuple[dict[str, Any], ...]
     corrections: tuple[str, ...]
+
+    @property
+    def ungrounded(self) -> tuple[dict[str, Any], ...]:
+        """The rejected model picks, labelled ungrounded -- not fuzz targets."""
+        return self.unknown
 
 
 def _resolve_entry(facts: LocalizationFacts, name: str) -> EntryFact | None:
@@ -484,27 +491,41 @@ def validate_llm_picks(
                     f"sink {sink_file}:{sink_line} not a registered callsite "
                     "(file does not match program facts); do not invent locations"
                 )
-                unknown.append(pick)
+                unknown.append({**pick, "_rejected_reason": "ungrounded"})
                 continue
         elif sink_callee:
-            # No file given: resolve by callee (best effort, lower confidence).
-            site = next(
-                (s for s in facts.sites if s.callee == sink_callee), None
-            )
+            # No file given: resolve by callee. This is grounding by weak
+            # evidence -- accept ONLY when exactly one registered callsite has
+            # this callee. Multiple sites with the same name means the model
+            # cannot point at a location; that pick is ungrounded, never an
+            # arbitrary first-site guess.
+            matches = [s for s in facts.sites if s.callee == sink_callee]
+            if len(matches) == 1:
+                site = matches[0]
+            elif len(matches) > 1:
+                corrections.append(
+                    f"sink callee '{sink_callee}' is ambiguous: it appears at "
+                    f"{len(matches)} registered callsites; give an explicit "
+                    "file:line to ground this pick"
+                )
+                unknown.append({**pick, "_rejected_reason": "ungrounded"})
+                continue
+            else:
+                site = None
 
         if entry is None:
             corrections.append(
                 f"entry '{entry_name}' not in program facts; revise entry or "
                 "drop the pick"
             )
-            unknown.append(pick)
+            unknown.append({**pick, "_rejected_reason": "ungrounded"})
             continue
         if site is None:
             corrections.append(
                 f"sink {sink_file}:{sink_line} ({sink_callee}) not a registered "
                 "callsite; do not invent locations"
             )
-            unknown.append(pick)
+            unknown.append({**pick, "_rejected_reason": "ungrounded"})
             continue
 
         reach, chain = _best_chain(facts, site.enclosing)

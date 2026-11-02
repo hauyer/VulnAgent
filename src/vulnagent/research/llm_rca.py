@@ -21,6 +21,7 @@ the fuzz pipeline.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -29,7 +30,10 @@ from typing import Callable
 
 from vulnagent.research.root_cause import analyze_root_cause
 
-__all__ = ["LLMRootCause", "analyze_crash_root_cause"]
+__all__ = [
+    "LLMRootCause", "analyze_crash_root_cause",
+    "build_root_cause_prompt_with_context",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -65,20 +69,71 @@ class LLMRootCause:
     source: str  # "llm" | "rule_fallback"
 
 
-def _build_prompt(crash_log: str, top_frames: list[str]) -> str:
-    log_tail = crash_log[-_CRASH_LOG_TAIL_CHARS:] if len(crash_log) > _CRASH_LOG_TAIL_CHARS else crash_log
-    frames = "\n".join(top_frames[:_STACK_FRAME_LIMIT])
-    return (
+def _sha256_text(value: str) -> str:
+    """Hash text without retaining it in the resulting context metadata."""
+
+    return hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()
+
+
+def build_root_cause_prompt_with_context(
+    crash_log: str, top_frames: list[str],
+) -> tuple[str, dict[str, object]]:
+    """Build the exact root-cause prompt and a metadata-only input ledger.
+
+    The ledger fingerprints the bounded crash-log tail and stack-frame subset
+    without storing either source text or the resulting prompt.
+    """
+
+    log_tail = (
+        crash_log[-_CRASH_LOG_TAIL_CHARS:]
+        if len(crash_log) > _CRASH_LOG_TAIL_CHARS else crash_log
+    )
+    selected_frames = top_frames[:_STACK_FRAME_LIMIT]
+    frames = "\n".join(selected_frames)
+    prompt = (
         "You are analyzing a sanitizer crash from a libFuzzer run. "
         "Identify the most likely root cause.\n"
         "Output ONLY a single JSON object, no prose, no markdown, exactly this shape:\n"
         '{"cwe_id":"CWE-xxx" or "", "location":"file:line or function name", '
         '"mechanism":"one-sentence root cause", "confidence":0.0}\n'
         "Rules: cwe_id must look like CWE-120 / CWE-119 / CWE-416 ... or be an empty "
-        "string if unknown; confidence is a float in [0.0, 1.0].\n"
+        "string if unknown; confidence is a float in [0.0, 1.0]. Do not provide "
+        "private chain-of-thought; provide only the requested concise mechanism.\n"
         f"=== sanitizer header ===\n{log_tail}\n"
         f"=== top stack frames ===\n{frames}\n"
     )
+    frame_material = "\n".join(selected_frames)
+    context: dict[str, object] = {
+        "schema": "root_cause_prompt_context/1",
+        "prompt_template_version": "sanitizer_root_cause/1",
+        "prompt_sha256": _sha256_text(prompt),
+        "prompt_characters": len(prompt),
+        "inputs": {
+            "sanitizer_log_tail": {
+                "sha256": _sha256_text(log_tail),
+                "source_text_sha256": _sha256_text(crash_log),
+                "included_characters": len(log_tail),
+                "source_characters": len(crash_log),
+                "omitted_prefix_characters": len(crash_log) - len(log_tail),
+            },
+            "top_stack_frames": {
+                "sha256": _sha256_text(frame_material),
+                "source": "derived_from_sanitizer_log",
+                "available_count": len(top_frames),
+                "included_count": len(selected_frames),
+                "max_frames": _STACK_FRAME_LIMIT,
+            },
+        },
+        "source_excerpt_text_persisted": False,
+        "raw_prompt_persisted": False,
+    }
+    return prompt, context
+
+
+def _build_prompt(crash_log: str, top_frames: list[str]) -> str:
+    """Backward-compatible prompt-only projection."""
+
+    return build_root_cause_prompt_with_context(crash_log, top_frames)[0]
 
 
 def _coerce_cwe(value: object) -> str | None:

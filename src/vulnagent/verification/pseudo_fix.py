@@ -15,6 +15,12 @@ and a set of optional *legal* regression runs) plus an optional fixed-source
 text scan.  It never compiles or runs anything itself.  A pseudo-fix is NEVER
 credited as ``fix_validated``; when legal regression runs are unavailable the
 verifier degrades to UNCERTAIN rather than assuming a genuine fix.
+
+Stage D note: this module is a PSEUDO-FIX DETECTOR only.  The positive proof
+that the fixed build still functions is the declared ``BehaviorOracle`` suite
+(``verification.behavior_oracle``) evaluated by ``ReplayVerifier`` -- "exit
+code 0 plus some stdout (e.g. a fuzzer banner)" is explicitly NOT a functional
+regression pass.
 """
 
 from __future__ import annotations

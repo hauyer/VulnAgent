@@ -321,7 +321,72 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 }
 '''
 
+_LIBARCHIVE_FOCUSED_HARNESS = '''\
+/* Auto-generated focused libFuzzer harness for libarchive.
+ * generator: lifecycle:libarchive-focused
+ * Scope: RAR5, 7-Zip (including entry/substream traversal), and xz filter.
+ * ZIP readers are deliberately not registered.
+ * Public lifecycle follows libarchive's archive_read API and shipped tests.
+ */
+#include <stdint.h>
+#include <stddef.h>
+#include <archive.h>
+#include <archive_entry.h>
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    if (data == NULL || size == 0 || size > (16u * 1024u * 1024u)) return 0;
+
+    struct archive *a = archive_read_new();
+    if (a == NULL) return 0;
+
+    /* Keep the reader surface restricted to the requested parser/filter set. */
+    archive_read_support_filter_none(a);
+    archive_read_support_filter_xz(a);
+    archive_read_support_format_rar5(a);
+    archive_read_support_format_7zip(a);
+    archive_read_support_format_raw(a);
+
+    int open_status = archive_read_open_memory(a, data, size);
+    if (open_status == ARCHIVE_OK || open_status == ARCHIVE_WARN) {
+        struct archive_entry *entry = NULL;
+        uint8_t output[4096];
+        size_t total_output = 0;
+        unsigned int entries = 0;
+        int status;
+
+        while (entries < 64 && total_output < (8u * 1024u * 1024u)) {
+            status = archive_read_next_header(a, &entry);
+            if (status != ARCHIVE_OK && status != ARCHIVE_WARN) break;
+            ++entries;
+
+            while (total_output < (8u * 1024u * 1024u)) {
+                la_ssize_t count = archive_read_data(a, output, sizeof(output));
+                if (count <= 0) break;
+                total_output += (size_t)count;
+            }
+        }
+    }
+
+    archive_read_free(a);
+    return 0;
+}
+'''
+
 LIFECYCLE_PROFILES: tuple[LifecycleProfile, ...] = (
+    LifecycleProfile(
+        profile_id="libarchive-focused",
+        project_substrings=("libarchive",),
+        required_symbols=(
+            "archive_read_new", "archive_read_free",
+            "archive_read_support_filter_none", "archive_read_support_filter_xz",
+            "archive_read_support_format_rar5", "archive_read_support_format_7zip",
+            "archive_read_support_format_raw", "archive_read_open_memory",
+            "archive_read_next_header", "archive_read_data",
+        ),
+        public_headers=("archive.h", "archive_entry.h"),
+        harness_c=_LIBARCHIVE_FOCUSED_HARNESS,
+        source_evidence="libarchive archive_read public API and shipped read-format tests",
+    ),
     LifecycleProfile(
         profile_id="mujs",
         project_substrings=("mujs",),
@@ -445,4 +510,6 @@ def build_lifecycle_harness(spec: TargetSpec, profile: LifecycleProfile) -> str:
         body = body.replace('#ifdef __cplusplus\nextern "C"\n#endif\n', "")
     return body.replace("for mujs.", f"for {spec.name}.").replace(
         "for duktape.", f"for {spec.name}."
-    ).replace("for oniguruma.", f"for {spec.name}.")
+    ).replace("for oniguruma.", f"for {spec.name}.").replace(
+        "for libarchive.", f"for {spec.name}."
+    )

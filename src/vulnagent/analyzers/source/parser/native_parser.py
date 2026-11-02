@@ -54,6 +54,11 @@ _IDENTIFIER_TYPES = frozenset(
 )
 _MAX_AST_NODES = 6_000
 _MAX_NODE_TEXT = 240
+_MAX_CFG_NODES = 256
+_MAX_CFG_EDGES = 512
+_MAX_CONDITION_AST_NODES = 256
+_MAX_CONDITION_COMPARISONS = 8
+_COMPARISON_OPERATORS = frozenset({"<", "<=", ">", ">=", "==", "!="})
 
 
 class NativeSourceParseError(RuntimeError):
@@ -132,6 +137,87 @@ def _identifier_names(node: Node | None, source: bytes) -> list[str]:
     return names
 
 
+def _comparison_facts(
+    node: Node | None, source: bytes,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Extract bounded direct comparison expressions from a condition AST.
+
+    This records syntax only. It does not infer branch polarity, dominance,
+    value ranges, or whether either operand is externally controlled.
+    """
+    if node is None:
+        return [], False
+    comparisons: list[dict[str, Any]] = []
+    visited_nodes = 0
+    truncated = False
+    for expression in _walk(node):
+        if visited_nodes >= _MAX_CONDITION_AST_NODES:
+            truncated = True
+            break
+        visited_nodes += 1
+        if expression.type != "binary_expression":
+            continue
+        left = expression.child_by_field_name("left")
+        right = expression.child_by_field_name("right")
+        if left is None or right is None:
+            continue
+        operators = [
+            child.type for child in expression.children
+            if not child.is_named and child.type in _COMPARISON_OPERATORS
+        ]
+        if len(operators) != 1:
+            continue
+        operator = operators[0]
+        if len(comparisons) >= _MAX_CONDITION_COMPARISONS:
+            truncated = True
+            break
+        comparisons.append({
+            "operator": operator,
+            "left": _text(left, source, limit=120),
+            "right": _text(right, source, limit=120),
+            "left_identifiers": _identifier_names(left, source)[:12],
+            "right_identifiers": _identifier_names(right, source)[:12],
+            "node_type": expression.type,
+        })
+    return comparisons, truncated
+
+
+def _indexed_expressions(
+    node: Node | None, source: bytes,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Extract bounded array/pointer index expressions from an AST subtree."""
+    if node is None:
+        return [], False
+    indexes: list[dict[str, Any]] = []
+    visited_nodes = 0
+    truncated = False
+    for expression in _walk(node):
+        if visited_nodes >= _MAX_CONDITION_AST_NODES:
+            truncated = True
+            break
+        visited_nodes += 1
+        if expression.type not in _INDEX_TYPES:
+            continue
+        container = (
+            expression.child_by_field_name("argument")
+            or expression.child_by_field_name("operand")
+        )
+        index = expression.child_by_field_name("index")
+        if container is None or index is None:
+            continue
+        if len(indexes) >= 8:
+            truncated = True
+            break
+        indexes.append({
+            "container": _text(container, source, limit=120),
+            "index": _text(index, source, limit=120),
+            "container_identifiers": _identifier_names(container, source)[:12],
+            "index_identifiers": _identifier_names(index, source)[:12],
+            "node_type": expression.type,
+        })
+    return indexes, truncated
+
+
 def _declarator_name(node: Node | None, source: bytes) -> str:
     if node is None:
         return "<anonymous>"
@@ -146,6 +232,10 @@ def _module_name(displayed_path: str) -> str:
     return Path(displayed_path).with_suffix("").as_posix().replace("/", ".")
 
 
+class _CfgLimitReached(RuntimeError):
+    """Stop CFG construction at its hard per-function node/edge bound."""
+
+
 class _CfgBuilder:
     """Build a compact statement-level CFG for one function body."""
 
@@ -156,18 +246,31 @@ class _CfgBuilder:
         self.edges: list[ControlFlowEdge] = []
         self._counter = 0
         self._return_nodes: list[str] = []
+        self.truncated = False
+        self.unsupported_node_types: set[str] = set()
 
-    def build(self, function: Node, body: Node) -> tuple[list[ControlFlowNode], list[ControlFlowEdge]]:
-        entry = self._add("entry", function, self.function_name)
-        exits = self._sequence(self._statements(body), [entry])
-        exit_node = self._add("exit", function, self.function_name)
-        for item in exits:
-            self._edge(item, exit_node)
-        for item in self._return_nodes:
-            self._edge(item, exit_node, "return")
-        return self.nodes, self.edges
+    def build(
+        self, function: Node, body: Node,
+    ) -> tuple[list[ControlFlowNode], list[ControlFlowEdge], bool, tuple[str, ...]]:
+        try:
+            entry = self._add("entry", function, self.function_name)
+            exits = self._sequence(self._statements(body), [entry])
+            exit_node = self._add("exit", function, self.function_name)
+            for item in exits:
+                self._edge(item, exit_node)
+            for item in self._return_nodes:
+                self._edge(item, exit_node, "return")
+        except _CfgLimitReached:
+            self.truncated = True
+        return (
+            self.nodes, self.edges, self.truncated,
+            tuple(sorted(self.unsupported_node_types)),
+        )
 
     def _add(self, kind: str, node: Node, text: str | None = None) -> str:
+        if len(self.nodes) >= _MAX_CFG_NODES:
+            self.truncated = True
+            raise _CfgLimitReached
         self._counter += 1
         node_id = f"cfg-{self._counter}"
         self.nodes.append(
@@ -182,8 +285,12 @@ class _CfgBuilder:
 
     def _edge(self, source: str, target: str, kind: str = "next") -> None:
         edge = ControlFlowEdge(source=source, target=target, kind=kind)
-        if edge not in self.edges:
-            self.edges.append(edge)
+        if edge in self.edges:
+            return
+        if len(self.edges) >= _MAX_CFG_EDGES:
+            self.truncated = True
+            raise _CfgLimitReached
+        self.edges.append(edge)
 
     @staticmethod
     def _statements(node: Node | None) -> list[Node]:
@@ -206,6 +313,12 @@ class _CfgBuilder:
         return exits
 
     def _statement(self, statement: Node, incoming: list[str]) -> list[str]:
+        if statement.type in {
+            "switch_statement", "break_statement", "continue_statement",
+            "goto_statement", "labeled_statement", "do_statement",
+            "throw_statement", "try_statement", "catch_clause",
+        }:
+            self.unsupported_node_types.add(statement.type)
         if statement.type == "if_statement":
             condition = statement.child_by_field_name("condition") or statement
             decision = self._add("condition", condition)
@@ -213,6 +326,20 @@ class _CfgBuilder:
                 self._edge(item, decision)
             consequence = statement.child_by_field_name("consequence")
             alternative = statement.child_by_field_name("alternative")
+            if alternative is not None and alternative.type == "else_clause":
+                # Tree-sitter's C/C++ grammars wrap the actual else body in an
+                # else_clause node. Treating that wrapper as an ordinary
+                # statement creates a false fall-through path after returns.
+                # Unwrap only the single-body shape; ambiguous wrappers stay
+                # explicitly unsupported in the manifest.
+                else_bodies = [
+                    child for child in alternative.named_children
+                    if child.type != "comment"
+                ]
+                if len(else_bodies) == 1:
+                    alternative = else_bodies[0]
+                else:
+                    self.unsupported_node_types.add("else_clause")
             true_start = len(self.nodes)
             true_exits = self._sequence(self._statements(consequence), [decision])
             if len(self.nodes) > true_start:
@@ -365,14 +492,29 @@ class NativeSourceParser:
         else:
             name = _declarator_name(node.child_by_field_name("declarator"), source)
         name = name or "<anonymous>"
-        qualified_name = f"{_module_name(displayed_path)}.{name}"
         body = node.child_by_field_name("body")
+        signature_end = body.start_byte if body is not None else node.end_byte
+        signature = source[node.start_byte:signature_end].decode(
+            "utf-8", errors="replace",
+        ).strip()
+        signature = re.sub(r"/\*.*?\*/|//[^\n]*", " ", signature, flags=re.S)
+        signature = " ".join(signature.split())
+        return_type = (
+            signature.split(name, 1)[0].strip()
+            if name != "<anonymous>" and name in signature else ""
+        )
+        is_static = bool(re.search(r"\bstatic\b", return_type))
+        qualified_name = f"{_module_name(displayed_path)}.{name}"
         parameters = self._parameters(node, source, language)
         facts = self._facts(body, source, qualified_name, language)
         cfg_nodes: list[ControlFlowNode] = []
         cfg_edges: list[ControlFlowEdge] = []
+        cfg_truncated = False
+        cfg_unsupported_node_types: tuple[str, ...] = ()
         if body is not None:
-            cfg_nodes, cfg_edges = _CfgBuilder(qualified_name, source).build(node, body)
+            (
+                cfg_nodes, cfg_edges, cfg_truncated, cfg_unsupported_node_types,
+            ) = _CfgBuilder(qualified_name, source).build(node, body)
         callees = list(
             dict.fromkeys(
                 str(item["callee"])
@@ -387,9 +529,14 @@ class NativeSourceParser:
             line_start=node.start_point.row + 1,
             line_end=node.end_point.row + 1,
             column=node.start_point.column,
+            signature=signature,
+            return_type=return_type,
+            is_static=is_static,
             parameters=parameters,
             cfg_nodes=cfg_nodes,
             cfg_edges=cfg_edges,
+            cfg_truncated=cfg_truncated,
+            cfg_unsupported_node_types=cfg_unsupported_node_types,
             facts=facts,
             callees=callees,
         )
@@ -413,10 +560,15 @@ class NativeSourceParser:
                 identifiers = _identifier_names(item, source)
                 name = identifiers[0] if identifiers else "<anonymous>"
             type_node = item.child_by_field_name("type")
+            declarator_text = _text(declarator, source, limit=160)
             output.append(
                 {
                     "name": name,
                     "type": _text(type_node, source, limit=160),
+                    # Keep pointer/array shape separately from the base type.
+                    # ProgramIndex uses this only as bounded syntax evidence;
+                    # it is not a resolved C type or proof of caller control.
+                    "declarator": declarator_text,
                     "line": item.start_point.row + 1,
                     "source_kind": "api_parameter",
                     "language": language,
@@ -466,12 +618,17 @@ class NativeSourceParser:
             elif node.type in _CONDITION_TYPES:
                 condition = node.child_by_field_name("condition")
                 if condition is not None:
+                    comparisons, comparisons_truncated = _comparison_facts(
+                        condition, source,
+                    )
                     facts.append(
                         {
                             **base,
                             "kind": "condition",
                             "expression": _text(condition, source),
                             "identifiers": _identifier_names(condition, source),
+                            "comparisons": comparisons,
+                            "comparisons_truncated": comparisons_truncated,
                         }
                     )
             elif node.type in _INDEX_TYPES:
@@ -552,10 +709,15 @@ class NativeSourceParser:
         if left is None or right is None:
             return None
         targets = _identifier_names(left, source)
+        index_expressions, index_expressions_truncated = _indexed_expressions(
+            right, source,
+        )
         return {
             "targets": targets,
             "expression": _text(right, source),
             "expression_identifiers": _identifier_names(right, source),
+            "index_expressions": index_expressions,
+            "index_expressions_truncated": index_expressions_truncated,
             "text": _text(node, source),
         }
 

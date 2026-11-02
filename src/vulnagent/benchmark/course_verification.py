@@ -350,11 +350,11 @@ class CourseVerificationAdapter:
     @staticmethod
     def _path_hits(request_path: str, ref: str) -> bool:
         """Crude but auditable: URL-decoded request path matches a recorded
-        condition string from the source (e.g. 'SHUTDOWN THE SERVER').
+        source condition string (for example, an application-specific action).
 
         The reference may be the full guard text (``if unquote_plus(sp) ==
-        "SHUTDOWN THE SERVER"``) or the bare trigger; a bidirectional
-        containment check keeps both cases working.
+        "protected-action"``) or the bare trigger; a bidirectional containment
+        check keeps both cases working.
         """
         import urllib.parse
 

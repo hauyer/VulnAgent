@@ -177,6 +177,78 @@ def write_report_pdf(
         para(f"创建时间：{_text(task.get('created_at'))}", muted),
     ]
 
+    activity = _mapping(report.get("research_activity"))
+    operations = _list(activity.get("operations"))
+    if operations:
+        activity_rows = [[
+            para("回合 / Operation", muted),
+            para("请求动作 / Adapter", muted),
+            para("状态", muted),
+            para("Runner 调用摘要", muted),
+        ]]
+        state_labels = {
+            "decision_only": "决策已记录，动作未开始",
+            "observed": "动作结果已观察",
+            "failed_unknown": "动作失败，结果可能未知",
+            "interrupted_unknown": "动作开始后无观察结果",
+            "conflict": "事件身份或引用冲突",
+        }
+        for raw_operation in operations:
+            operation = _mapping(raw_operation)
+            actual = _mapping(operation.get("actual_action"))
+            calls = _list(actual.get("calls"))
+            if calls:
+                first_call = _mapping(calls[0])
+                actual_text = (
+                    f"{_text(actual.get('call_count', len(calls)))} 次；"
+                    f"{_text(first_call.get('runner'))} / "
+                    f"{_text(first_call.get('image'))}；命令 SHA-256 "
+                    f"{str(first_call.get('inner_command_sha256') or '')[:16]}…"
+                )
+            else:
+                actual_text = _text(
+                    operation.get("actual_action")
+                    or operation.get("actual_action_status", "unknown")
+                )
+            action_text = " / ".join(
+                str(value) for value in (
+                    operation.get("requested_action"),
+                    operation.get("adapter_action"),
+                ) if value
+            )
+            operation_text = (
+                f"{_text(operation.get('round_no'))} / "
+                f"{str(operation.get('operation_id') or '')[:16]}"
+            )
+            activity_rows.append([
+                para(operation_text, muted),
+                para(action_text, muted),
+                para(state_labels.get(
+                    str(operation.get("state") or ""),
+                    operation.get("state") or "unknown",
+                ), muted),
+                para(actual_text, muted),
+            ])
+        story.extend([
+            para("研究动作记录", heading),
+            para(
+                f"未决动作：{_text(activity.get('unresolved_operation_count', 0))}；"
+                f"身份冲突：{_text(activity.get('task_identity_mismatch_count', 0))}",
+                muted,
+            ),
+            table(activity_rows, [31 * mm, 35 * mm, 31 * mm, 81 * mm]),
+            Spacer(1, 3 * mm),
+        ])
+    elif activity.get("legacy_event_count_without_operation_id"):
+        story.extend([
+            para("研究动作记录", heading),
+            para(
+                "存在无法关联到 operation ID 的旧事件："
+                + _text(activity.get("legacy_event_count_without_operation_id")),
+                muted,
+            ),
+        ])
+
     binary_protection = _mapping(report.get("binary_protection_analysis"))
     if binary_protection:
         protection = _mapping(binary_protection.get("protection"))
@@ -310,8 +382,12 @@ def write_report_pdf(
     for index, raw_row in enumerate(finding_rows, 1):
         row = _mapping(raw_row)
         finding = _mapping(row.get("finding"))
-        severity = _mapping(row.get("severity"))
+        # G4: use the verification-bound severity_assessment as the authoritative
+        # grade; the discovery-side "severity" block is only a secondary suggestion.
+        severity = _mapping(
+            row.get("severity_assessment") or row.get("severity"))
         reasoning = _mapping(row.get("reasoning"))
+        assessment = _mapping(row.get("verification_assessment"))
         verification = _mapping(row.get("verification"))
         remediation = _mapping(row.get("remediation"))
         location = _mapping(finding.get("location"))
@@ -341,15 +417,22 @@ def write_report_pdf(
                     [para("独立复核", muted), para("修复建议", muted)],
                     [
                         para(
-                            "{note}\n依据：{rationale}\n复核置信度：{confidence}".format(
+                            "{note}\n依据：{rationale}\n复核置信度：{confidence}\n分项状态：{assessment}\nCrash 生命周期：{lifecycle}".format(
                                 note=_text(reasoning.get("note")),
                                 rationale=_text(
-                                    verification.get("rationale")
+                                    assessment.get("display_rationale")
+                                    or verification.get("rationale")
                                     or reasoning.get("rationale")
                                 ),
                                 confidence=_text(
                                     verification.get("confidence")
                                     or reasoning.get("confidence")
+                                ),
+                                assessment=_text(assessment.get("summary")),
+                                lifecycle=_text(
+                                    _mapping(assessment.get("crash_lifecycle")).get(
+                                        "summary"
+                                    ) or "未提供生命周期记录"
                                 ),
                             )
                         ),

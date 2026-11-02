@@ -38,17 +38,28 @@ def _base_cfg(tmp_path, fixed_text="int x_parse(void*c,const void*b,int l){retur
         "vuln_sources": [str(vuln)], "fixed_sources": [str(fix)],
         "input_path": str(inp), "expected_signature": "heap-buffer-overflow",
         "expected_access": "write", "expected_location": "vuln.c:12",
+        # Stage D: valid sourced harness + declared behavior oracle on fix.
+        "harness_validity": {
+            "build_valid": True, "preconditions_ok": True,
+            "input_reached_entry": True, "smoke": "smoke_ok",
+        },
+        "behavior_oracles": [
+            {"oracle_type": "exit_code", "allowed_codes": [0]},
+        ],
     }
 
 
 def test_normal_pov_exit_without_legal_samples_is_uncertain(tmp_path):
+    # Stage D: fixed exits normally but NO executable behavior oracle declared
+    # -> the fix stays UNKNOWN (never a default pass).
     cfg = _base_cfg(tmp_path)  # NO legal_inputs
+    cfg = {**cfg, "behavior_oracles": []}  # and NO behavior oracle declared
     runs = _Runs({
         "vuln": RunOutcome(True, False, 1, ASAN_CRASH),
         "fixed": RunOutcome(True, False, 0, "clean"),
     })
     res = _verify(cfg=cfg, runs=runs)
-    # R3/P0-D: fixed exits normally but no normal-function evidence -> UNCERTAIN,
+    # fixed exits normally but no normal-function evidence -> UNCERTAIN,
     # never CONFIRMED, never genuine.
     assert res.status is VulnerabilityStatus.UNCERTAIN
     leg = res.metadata["w6_review"]["fix_legitimacy"]

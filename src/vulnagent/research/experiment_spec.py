@@ -12,7 +12,9 @@ must not be laundered as evidence.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from typing import Protocol
 
 from vulnagent.research.hypothesis import Hypothesis
 
@@ -29,6 +31,12 @@ STATUS_READY = "ready"
 STATUS_UNTESTABLE = "untestable"
 STATUS_UNKNOWN = "unknown"
 STATUS_ENV_BLOCKED = "environment_blocked"
+
+
+class CallsiteLookup(Protocol):
+    """Read-only lookup port for the task's authoritative callsite registry."""
+
+    def lookup_by_id(self, callsite_id: str) -> object | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +276,8 @@ class ExperimentObservation:
     exit_code: int = 0
     signature: str | None = None
     environment_failure: bool = False
+    #: The shared Task budget could not safely start this local experiment.
+    budget_deferred: bool = False
     # Labels the episode: "hypothesis_test" (enters the evidence chain) or
     # "exploratory" (no anchored entry, never promoted to a confirmed finding).
     run_class: str = "hypothesis_test"
@@ -286,7 +296,7 @@ def run_spec(
     spec: ExperimentSpec,
     runner,
     *,
-    callsite_registry: dict[str, str] | None = None,
+    callsite_registry: Mapping[str, str] | CallsiteLookup | None = None,
     run_class: str = "hypothesis_test",
 ):
     """Execution gate (WP3): a non-READY spec is never sent to a runner.
@@ -294,10 +304,12 @@ def run_spec(
     Returns the runner's observation for a READY spec, or a skipped marker
     for every other state -- the run is never laundered as "tested".
 
-    ``callsite_registry`` (optional) maps ``callsite_id -> resolution_status``.
-    When supplied, a READY spec whose target callsite is not marked
-    ``resolved`` is skipped rather than executed -- this closes the gap where a
-    spec was flipped to ready without an actual resolved call site.
+    Every executable READY spec must carry a non-empty stable call-site ID.
+    ``callsite_registry`` may be a legacy ``callsite_id -> status`` mapping or
+    the task's read-only registry (an object with ``lookup_by_id``). A mapping
+    must mark the ID ``resolved``. A registry object must return the same stable
+    ID from the same non-empty source snapshot as the spec. Every other result
+    is skipped rather than executed.
 
     ``run_class`` labels the episode: ``hypothesis_test`` (default, enters the
     evidence chain) or ``exploratory`` (no hypothesis/entry anchor, never
@@ -309,12 +321,33 @@ def run_spec(
             environment_failure=spec.status == STATUS_ENV_BLOCKED,
             run_class=run_class,
         )
-    # Second gate: even a READY spec must point at a *resolved* call site when
-    # the registry is provided.  An unknown/unresolved callsite means the
-    # experiment has no anchored entry -- do not launder the run as tested.
-    if callsite_registry is not None and spec.target_callsite_id:
-        status = callsite_registry.get(spec.target_callsite_id, "unknown")
-        if status != "resolved":
+    # Second gate: even a READY spec must carry a stable callsite ID; otherwise
+    # it cannot be anchored to a target location or treated as a hypothesis test.
+    if not spec.target_callsite_id:
+        return ExperimentObservation(
+            executed=False, environment_failure=False, run_class=run_class,
+        )
+    if callsite_registry is not None:
+        if isinstance(callsite_registry, Mapping):
+            resolved = (
+                callsite_registry.get(spec.target_callsite_id, "unknown")
+                == "resolved"
+            )
+        else:
+            lookup = getattr(callsite_registry, "lookup_by_id", None)
+            try:
+                ref = lookup(spec.target_callsite_id) if callable(lookup) else None
+            except Exception:
+                ref = None
+            resolved = bool(
+                ref is not None
+                and getattr(ref, "stable_callsite_id", None)
+                    == spec.target_callsite_id
+                and spec.source_snapshot_id
+                and getattr(ref, "source_snapshot_id", None)
+                    == spec.source_snapshot_id
+            )
+        if not resolved:
             return ExperimentObservation(
                 executed=False,
                 environment_failure=False,

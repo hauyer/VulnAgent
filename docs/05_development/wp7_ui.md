@@ -8,7 +8,9 @@
 
 ## 交付
 
-### 前端（`frontend/`，Vite + React + TypeScript + Tailwind v4）
+### 前端（仓库根目录 `src/`，Vite + React + TypeScript + Tailwind v4）
+
+早期 `frontend/` 原型已归档至 [`../archive/ui_prototype_pre_2026-10-20/`](../archive/ui_prototype_pre_2026-10-20/)，不属于当前正式 UI，也不应继续添加新功能。当前入口为根目录 `index.html` → `src/main.tsx` → `src/App.tsx`；根目录 `package.json` 和 `vite.config.ts` 管理构建。
 
 - **Dashboard**：新建任务（目标路径 + 类型，创建即运行）、任务列表、
   状态徽章（等待/分析中/运行中/已完成/失败，文案颜色区分）。
@@ -23,13 +25,13 @@
   开发模式 Vite 代理 `/api` → `:8000`。
 - 门禁命令：`npm run lint`（tsc --noEmit）、`npm run build` 均通过。
 
-### 只读研究 API（`src/vulnagent/api/experiments.py`）
+### 只读研究 API（[`experiments.py`](../../src/vulnagent/api/experiments.py)）
 
 - `GET /api/experiments`：实验列表（`artifacts/experiments/` 下合法目录）。
 - `GET /api/experiments/{experiment_id}`：summary.json / metrics.json /
   candidates.jsonl 计数；id 白名单 `[a-z0-9_-]`，路径穿越一律 404。
 
-### 演示文档（`docs/06_presentation/demo_routes.md`）
+### 演示文档（[`demo_routes.md`](../06_presentation/demo_routes.md)）
 
 三条现场路线（12–15 分钟）：
 1. 主链闭环（准入→事实→候选→复核→报告，含人工标注）；
@@ -39,14 +41,15 @@
 
 ## 契约与测试
 
-- `tests/unit/test_wp7_api_contract.py`：OpenAPI 必须暴露 UI 用到的
+- [`test_wp7_api_contract.py`](../../tests/unit/test_wp7_api_contract.py)：OpenAPI 必须暴露 UI 用到的
   10+ 路径；实验 API 穿越尝试全 404；dist 存在时前端挂载不遮蔽 /api。
-- 既有 `tests/integration/test_frontend_delivery.py` 继续通过（6 项）。
+- 既有 [`test_frontend_delivery.py`](../../tests/integration/test_frontend_delivery.py) 继续通过（6 项）。
 
 ## 复现
 
 ```bash
-cd frontend && npm install && npm run lint && npm run build
+npm run lint
+npm run build
 .\.venv\Scripts\python.exe -m uvicorn vulnagent.api.app:app --port 8000
 # 浏览器打开 http://127.0.0.1:8000/ （dist 已挂载）
 ```

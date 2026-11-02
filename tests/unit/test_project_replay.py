@@ -9,12 +9,24 @@ from pathlib import Path
 import pytest
 
 from vulnagent.automation.episode_runner import ExecResult
+from vulnagent.cases.case_pack import (
+    CasePackValidationError,
+    build_case_pack_from_context,
+    validate_case_pack_or_raise,
+)
+from vulnagent.agents.verification_agent import VerificationAgent
+from vulnagent.bootstrap import build_research_application
 from vulnagent.contracts import (
     Evidence, EvidenceType, VerificationContext, VerificationResult,
-    VulnerabilityCandidate, VulnerabilityStatus,
+    AnalysisContext, Target, TargetType, Task, VulnerabilityCandidate,
+    VulnerabilityLocation, VulnerabilityStatus,
 )
 from vulnagent.verification.project_replay import ProjectReplayVerifier
 from vulnagent.verification.replay_job_builder import build_replay_job
+from vulnagent.fuzz.mock import MockFuzzEngine
+from vulnagent.llm.mock import MockLLM
+from vulnagent.settings import Settings
+from vulnagent.utils.build_identity import build_identity_id
 
 ASAN = (
     "ERROR: AddressSanitizer: heap-buffer-overflow\n"
@@ -37,6 +49,7 @@ class _FakeRunner:
 
     def run_shell(self, command, timeout_s=3600):
         self.factory.commands.append(command)
+        self.factory.timeouts.append(timeout_s)
         logs = self.root / "verification"
         logs.mkdir(exist_ok=True)
         if "sh /workspace/build.sh" in command or "sh /workspace/harness/build.sh" in command:
@@ -66,6 +79,7 @@ class _RunnerFactory:
         self.fixed_rc, self.fixed_stderr = fixed_rc, fixed_stderr
         self.roots = []
         self.commands = []
+        self.timeouts = []
 
     def __call__(self, root, image):
         self.roots.append(root)
@@ -104,6 +118,15 @@ def _project(tmp_path, *, with_fixed=False, build_layout="root"):
     if with_fixed:
         project["fixed_workspace"] = str(fixed)
     ctx = job.to_replay_context_dict()
+    # Stage D: a sourced VALID harness lets the independent replay reach the
+    # formal rules; these tests intentionally wire NO behavior_oracle, so a
+    # fixed build that merely exits 0 stays fix-unvalidated (UNCERTAIN).
+    ctx["harness_validity"] = {
+        "build_valid": True,
+        "preconditions_ok": True,
+        "input_reached_entry": True,
+        "smoke": "smoke_ok",
+    }
     candidate = VulnerabilityCandidate(
         task_id="t", vulnerability_id="v", target_id="target", title="fixture candidate",
         vulnerability_type="heap-buffer-overflow", cwe_id="CWE-122", description="test only",
@@ -113,11 +136,83 @@ def _project(tmp_path, *, with_fixed=False, build_layout="root"):
     return root, candidate
 
 
-def _verify(tmp_path, candidate, factory):
+def _verify(tmp_path, candidate, factory, *, context=None):
     verifier = ProjectReplayVerifier(
         base=_RuleOpinion(), runner_factory=factory, work_root=tmp_path / "independent",
     )
-    return asyncio.run(verifier.verify(candidate, VerificationContext(task_id="t")))
+    return asyncio.run(verifier.verify(
+        candidate, context or VerificationContext(task_id="t"),
+    ))
+
+
+def test_subsecond_budget_reaches_project_build_and_replay_wrapper(tmp_path):
+    _, candidate = _project(tmp_path)
+    factory = _RunnerFactory()
+    result = _verify(
+        tmp_path, candidate, factory,
+        context=VerificationContext(
+            task_id="t", metadata={"verification_reserve_ms": 500},
+        ),
+    )
+
+    assert factory.timeouts
+    assert all(0 < timeout <= 0.5 for timeout in factory.timeouts)
+    assert 0 <= result.metadata["verification_budget_remaining_ms"] <= 500
+
+
+def test_zero_budget_does_not_create_project_runner_or_build(tmp_path):
+    _, candidate = _project(tmp_path)
+    factory = _RunnerFactory()
+    result = _verify(
+        tmp_path, candidate, factory,
+        context=VerificationContext(
+            task_id="t", metadata={"verification_reserve_ms": 0},
+        ),
+    )
+
+    assert factory.commands == []
+    assert result.metadata["verification_budget_remaining_ms"] == 0
+
+
+def test_verification_agent_keeps_shared_budget_across_project_candidates(tmp_path):
+    root, first = _project(tmp_path)
+    second = first.model_copy(deep=True)
+    second.vulnerability_id = "v2"
+    second.location = VulnerabilityLocation(
+        file_path="src/parser.c", function_name="parse_v2",
+    )
+    factory = _RunnerFactory()
+    verifier = ProjectReplayVerifier(
+        base=_RuleOpinion(), runner_factory=factory,
+        work_root=tmp_path / "independent",
+    )
+    services = build_research_application(
+        settings=Settings(
+            _env_file=None, vulnagent_profile="research", llm_provider="mock",
+            storage_backend="memory", binary_reverse_enabled=False,
+        ),
+        llm=MockLLM(), discovery_engine=MockFuzzEngine(), verifier=verifier,
+    )
+    agent = services.agent_registry.get("verification")
+    assert isinstance(agent, VerificationAgent)
+    assert agent.verifier is services.capabilities.verifier is verifier
+    task = Task(
+        task_id="t", target=Target(
+            target_id="target", path=str(root), target_type=TargetType.SOURCE,
+        ),
+    )
+    context = AnalysisContext(
+        task=task, findings=[first, second],
+        metadata={"verification_reserve_ms": 5000},
+    )
+
+    result = asyncio.run(agent.run(task, context))
+
+    assert len(result.verifications) == 2
+    # Each candidate reaches the actual ProjectReplay build and replay adapter.
+    assert len(factory.commands) == 4
+    assert len(factory.roots) == 2
+    assert all(timeout > 0 for timeout in factory.timeouts)
 
 
 def test_without_fixed_source_reproduces_but_stays_uncertain(tmp_path):
@@ -204,6 +299,45 @@ def test_production_harness_layout_with_default_evidence_verifier(tmp_path):
     # (no legal regression evidence credited the fix).
     assert result.metadata.get("independent_run_id")
 
+    # Feed the real ProjectReplay-produced Evidence DTOs into the CasePack
+    # identity gate. The discovery log and both independent replay logs may be
+    # mixed in one case, but each artifact must retain its own run identity.
+    replay_metadata = result.metadata.get("replay_metadata", result.metadata)
+    produced = [
+        Evidence.model_validate(item)
+        for item in replay_metadata["generated_evidence"]
+    ]
+    assert produced
+    independent_run_id = result.metadata["independent_run_id"]
+    assert all(item.data["run_id"] == independent_run_id for item in produced)
+    pack_evidence = [evidence, *produced]
+    pack = build_case_pack_from_context(candidate, result, pack_evidence)
+    verification_ids = result.metadata["verification_record"][
+        "verification_evidence_ids"
+    ]
+    validate_case_pack_or_raise(
+        pack,
+        evidence=pack_evidence,
+        expected_task_id="t",
+        discovery_run_id="discovery-1",
+        verification_run_id=independent_run_id,
+        discovery_evidence_ids=["discovery-crash"],
+        verification_evidence_ids=verification_ids,
+    )
+    conflicting = produced[0].model_copy(update={
+        "data": {**produced[0].data, "run_id": "discovery-1"},
+    })
+    with pytest.raises(CasePackValidationError, match="verification run identity conflict"):
+        validate_case_pack_or_raise(
+            pack,
+            evidence=[evidence, conflicting, *produced[1:]],
+            expected_task_id="t",
+            discovery_run_id="discovery-1",
+            verification_run_id=independent_run_id,
+            discovery_evidence_ids=["discovery-crash"],
+            verification_evidence_ids=verification_ids,
+        )
+
 
 def test_fixed_abnormal_exit_without_asan_is_not_clean(tmp_path):
     _, candidate = _project(tmp_path, with_fixed=True)
@@ -242,6 +376,63 @@ def test_authorization_and_identity_fail_before_any_runner(tmp_path):
     candidate.metadata["replay_context"]["vuln_sources_sha256"] = {}
     result = _verify(tmp_path, candidate, factory)
     assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert factory.roots == []
+
+
+@pytest.mark.parametrize("tamper", ["missing_material", "id_mismatch", "unbound_harness"])
+def test_crash_manifest_build_material_is_rejected_before_runner(tmp_path, tamper):
+    root, candidate = _project(tmp_path)
+    snapshot = root / "harness-v0"
+    snapshot.mkdir()
+    harness_source = root / "harness" / "project_fuzzer.c"
+    build_script = root / "build.sh"
+    (snapshot / harness_source.name).write_bytes(harness_source.read_bytes())
+    (snapshot / build_script.name).write_bytes(build_script.read_bytes())
+    files_sha256 = {
+        item.name: hashlib.sha256(item.read_bytes()).hexdigest()
+        for item in snapshot.iterdir() if item.is_file()
+    }
+    binary_sha = hashlib.sha256(b"discovery binary").hexdigest()
+    log_sha = hashlib.sha256(b"discovery build log").hexdigest()
+    harness_sha = files_sha256[harness_source.name]
+    command = "sh /workspace/harness/build.sh"
+    source_snapshot = "fixture-source-tree:v1"
+    build_id = build_identity_id(
+        binary_sha256=binary_sha, harness_sha256=harness_sha,
+        build_log_sha256=log_sha, source_snapshot_id=source_snapshot,
+        build_command=command,
+    )
+    replay = candidate.metadata["replay_context"]
+    replay.update({
+        "from_crash_manifest": True,
+        "harness_version": 0,
+        "harness_dir": str(snapshot),
+        "harness_files_sha256": files_sha256,
+        "source_snapshot_id": source_snapshot,
+        "build_id": build_id,
+        "build_material": {
+            "binary_sha256": binary_sha,
+            "harness_sha256": harness_sha,
+            "build_log_sha256": log_sha,
+            "command": command,
+        },
+    })
+    if tamper == "missing_material":
+        replay.pop("build_material")
+    elif tamper == "id_mismatch":
+        replay["build_material"]["binary_sha256"] = "f" * 64
+    else:
+        replay["build_material"]["harness_sha256"] = "c" * 64
+        replay["build_id"] = build_identity_id(
+            binary_sha256=binary_sha, harness_sha256="c" * 64,
+            build_log_sha256=log_sha, source_snapshot_id=source_snapshot,
+            build_command=command,
+        )
+
+    factory = _RunnerFactory()
+    result = _verify(tmp_path, candidate, factory)
+    assert result.status is VulnerabilityStatus.UNCERTAIN
+    assert result.metadata["failure_classification"] == "insufficient_replay_identity"
     assert factory.roots == []
 
 

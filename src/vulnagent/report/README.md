@@ -11,6 +11,7 @@
 - `summary.findings_by_severity` / `summary.severity_ordered_finding_ids`：按严重度（CRITICAL→INFO，缺失/未知归 `UNKNOWN`）零填充统计与全量排序；`findings[]` 数组本身保持输入顺序不变。
 - `findings[].severity`：该 Finding 的原始值、规范化 label、rank、中文名。
 - `findings[].reasoning`：复核结论——是否经过验证、有效状态（Verification 优先于 Finding）、置信度、`rationale` 逐字引用、依据 Evidence、状态对应的中文说明。
+- `findings[].verification_assessment`：故障重现、根因、修复对照、新颖性、课程判定与崩溃生命周期的结构化投影；`display_rationale` 按已观察的 replay 四元组形成一致的展示说明，嵌套 `verification.rationale` 原文仍保留供审计。HTML/PDF 优先展示该投影，避免旧版文字与正式状态冲突。
 - `findings[].remediation`：修复建议——优先级（P0·紧急…P4·信息，`rejected` 为“无需处理”）、中文动作要点、知识来源（`CWE-<n>` / `type:<vt>` / `generic` / `rejected`）与免责声明。
 - `cwe_classification`：按规范化 CWE 分组的清册（含计数、最高严重度、组内 Finding 列表）；无 CWE 归入 `未关联CWE` 桶且恒在最后。属于清册视图，包含 `rejected`。
 - `evidence_timeline`：全部 Evidence 按 `created_at` 升序（同刻按 `evidence_id`）的时间线，标注其关联的 Finding/Verification，便于回放证据链如何形成。

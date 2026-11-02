@@ -16,9 +16,9 @@ every candidate the rule layer would CONFIRM **and** which carries a
 * replay REJECTED (no reproduction or signature contradiction) -> REJECTED;
 * replay CONFIRMED (clean rebuild, same input, matching signature) -> CONFIRMED
   with the second-execution evidence ids merged in;
-* replay UNCERTAIN (build/run environment failure) -> the rule-layer verdict
-  is kept, but metadata records that independent re-execution could not run,
-  so the report never pretends the fault was re-observed.
+* replay UNCERTAIN (including a reproduced fault whose fix could not be
+  validated) -> the final verdict stays UNCERTAIN, while metadata preserves
+  whether the independent execution actually observed the fault.
 
 When no replay verifier is injected, the base rule layer runs unchanged, so
 unit tests that construct a bare ``EvidenceVerifier`` are unaffected.
@@ -72,6 +72,33 @@ class ReplayBackedVerifier:
         return isinstance(cfg, dict) and bool(cfg)
 
     async def verify(
+        self,
+        candidate: VulnerabilityCandidate,
+        context: VerificationContext,
+    ) -> VerificationResult:
+        result = await self._verify(candidate, context)
+        metadata = dict(result.metadata)
+        remaining = metadata.get("verification_budget_remaining_ms")
+        if remaining is None:
+            replay_metadata = metadata.get("replay_metadata")
+            if isinstance(replay_metadata, dict):
+                remaining = replay_metadata.get("verification_budget_remaining_ms")
+        if remaining is None and "verification_reserve_ms" in context.metadata:
+            # No independent replay ran, so the original reserve is still
+            # available. ReplayVerifier results carry the settled amount.
+            remaining = context.metadata.get("verification_reserve_ms")
+        if remaining is not None:
+            try:
+                metadata["verification_budget_remaining_ms"] = (
+                    0 if isinstance(remaining, bool) else max(0, int(remaining))
+                )
+            except (TypeError, ValueError):
+                metadata["verification_budget_remaining_ms"] = 0
+        elif "verification_reserve_ms" in context.metadata:
+            metadata["verification_budget_remaining_ms"] = 0
+        return result.model_copy(update={"metadata": metadata})
+
+    async def _verify(
         self,
         candidate: VulnerabilityCandidate,
         context: VerificationContext,
@@ -138,6 +165,10 @@ class ReplayBackedVerifier:
                 "replay_metadata": dict(replay_result.metadata),
                 "failure_classification": "target_fault",
             }
+            if isinstance(replay_result.metadata.get("crash_lifecycle"), dict):
+                merged_metadata["crash_lifecycle"] = dict(
+                    replay_result.metadata["crash_lifecycle"]
+                )
             if isinstance(replay_meta, dict):
                 merged_metadata["replay"] = dict(replay_meta)
                 # Section 4-D: surface the four-tuple as SEPARATE top-level
@@ -171,21 +202,25 @@ class ReplayBackedVerifier:
                 metadata=merged_metadata,
             )
 
-        # replay UNCERTAIN: either the independent second run could not
-        # execute (environment failure), OR -- section 4-D -- the fault WAS
-        # reproduced with a corroborated root cause but the fix was never
-        # validated (missing fixed_sources / fixed build failed / fixed still
-        # crashes / abnormal exit).  Both stay UNCERTAIN; the four-tuple is
-        # surfaced as separate fields so the report can tell them apart.
+        # Replay UNCERTAIN covers several materially different outcomes:
+        # execution unavailable, fault not reproduced, or fault reproduced
+        # without enough evidence to validate the fix. Keep those outcomes
+        # distinct in both rationale and classification.
         result = self._annotate(base_result, replayed=False, replay=replay_result)
         meta = dict(result.metadata)
+        if isinstance(replay_result.metadata.get("crash_lifecycle"), dict):
+            # Keep the lifecycle at the normal VerificationResult boundary so
+            # VerificationAgent and ReportAgent do not need adapter-specific
+            # unwrapping of replay_metadata.
+            meta["crash_lifecycle"] = dict(
+                replay_result.metadata["crash_lifecycle"]
+            )
         # Section 4-A: a specific identity-binding failure from the replay
         # (input_identity_mismatch / source_identity_mismatch /
         # fixed_source_identity_mismatch / evidence_artifact_*) is preserved
         # instead of being collapsed into the generic harness_env_fault label.
-        replay_classification = replay_result.metadata.get("failure_classification")
-        meta["failure_classification"] = replay_classification or "harness_env_fault"
         replay_meta = replay_result.metadata.get("replay")
+        replay_classification = replay_result.metadata.get("failure_classification")
         if isinstance(replay_meta, dict):
             for key in (
                 "fault_reproduced", "root_cause_supported",
@@ -196,18 +231,130 @@ class ReplayBackedVerifier:
         rec = replay_result.metadata.get("verification_record")
         if isinstance(rec, dict):
             meta["verification_record"] = dict(rec)
+        fault_reproduced = (
+            replay_meta.get("fault_reproduced")
+            if isinstance(replay_meta, dict)
+            else None
+        )
+        if not isinstance(fault_reproduced, bool) and isinstance(rec, dict):
+            fault_reproduced = rec.get("fault_reproduced")
+        root_cause_supported = (
+            replay_meta.get("root_cause_supported")
+            if isinstance(replay_meta, dict)
+            else None
+        )
+        if not isinstance(root_cause_supported, bool) and isinstance(rec, dict):
+            root_cause_supported = rec.get("root_cause_supported")
+        fix_validated = (
+            replay_meta.get("fix_validated")
+            if isinstance(replay_meta, dict)
+            else None
+        )
+        if not isinstance(fix_validated, bool) and isinstance(rec, dict):
+            fix_validated = rec.get("fix_validated")
+        if not isinstance(fault_reproduced, bool):
+            fault_reproduced = None
+        if not isinstance(root_cause_supported, bool):
+            root_cause_supported = None
+        if not isinstance(fix_validated, bool):
+            fix_validated = None
+
+        # A generic environment label is wrong once the independent run has
+        # demonstrably reproduced the fault and compared the fixed build.
+        # Preserve specific replay errors; derive a precise category only
+        # when the replay adapter supplied no category or its generic fallback.
+        classification = replay_classification
+        if classification in (None, "", "harness_env_fault"):
+            if fault_reproduced is True and root_cause_supported is True:
+                classification = {
+                    None: "fix_validation_inconclusive",
+                    False: "fix_validation_failed",
+                    True: "verification_state_inconsistent",
+                }[fix_validated]
+            elif fault_reproduced is True:
+                classification = (
+                    "root_cause_unsupported"
+                    if root_cause_supported is False
+                    else "root_cause_inconclusive"
+                )
+            elif fault_reproduced is False:
+                classification = "replay_not_reproduced"
+            else:
+                classification = "harness_env_fault"
+        meta["failure_classification"] = classification
+
         fix_unvalidated = (
-            isinstance(replay_meta, dict)
-            and replay_meta.get("fault_reproduced") is True
-            and replay_meta.get("root_cause_supported") is True
+            fault_reproduced is True and root_cause_supported is True
+            and fix_validated is not True
         )
         if fix_unvalidated:
+            fixed_compared = (
+                replay_meta.get("fixed_compared")
+                if isinstance(replay_meta, dict)
+                else None
+            )
+            fixed_terminal = (
+                replay_meta.get("fixed_terminal_state")
+                if isinstance(replay_meta, dict)
+                else None
+            )
+            if fix_validated is None and fixed_compared is True:
+                if fixed_terminal in ("normal", "clean", "normal_exit"):
+                    fix_detail = (
+                        "the fixed build exited normally on the same input, "
+                        "but no legal regression sample verified normal "
+                        "functionality"
+                    )
+                else:
+                    fix_detail = (
+                        "the fixed comparison ran, but its result did not "
+                        "establish normal functionality"
+                    )
+            elif fix_validated is None:
+                fix_detail = "no fixed-source comparison was available"
+            else:
+                fix_detail = (
+                    "the fixed comparison failed to validate the fix"
+                    + (f" ({classification})" if classification else "")
+                )
             note = (
-                " Independent replay reproduced the fault with a corroborated "
-                "root cause, but the fix was NOT validated (missing "
-                "fixed_sources / fixed build failed / fixed still crashes / "
-                "abnormal exit); the verdict stays UNCERTAIN "
+                " Independent replay reproduced the fault with a "
+                "corroborated root cause, but the fix remains unvalidated: "
+                f"{fix_detail}; the verdict stays UNCERTAIN "
                 "(故障重现、修复未验证)."
+            )
+        elif fault_reproduced is True and root_cause_supported is False:
+            note = (
+                " Independent replay reproduced a fault, but the candidate "
+                "root cause was contradicted by independent evidence; the verdict "
+                "stays UNCERTAIN."
+            )
+        elif fault_reproduced is True and root_cause_supported is None:
+            note = (
+                " Independent replay reproduced a fault, but there is not "
+                "enough independent evidence to assess the candidate root "
+                "cause; the verdict stays UNCERTAIN."
+            )
+        elif (
+            fault_reproduced is True
+            and root_cause_supported is True
+            and fix_validated is True
+        ):
+            note = (
+                " Independent replay metadata reports the fault, root cause, "
+                "and fix as validated, but the replay result is UNCERTAIN; "
+                "the state inconsistency requires review and is not promoted."
+            )
+        elif fault_reproduced is True:
+            note = (
+                " Independent replay reproduced a fault but returned an "
+                "inconsistent root-cause state; the verdict stays UNCERTAIN."
+            )
+        elif fault_reproduced is False:
+            note = (
+                " Independent replay ran but did not reproduce the fault; "
+                "the verdict stays UNCERTAIN because the replay outcome was "
+                "inconclusive."
             )
         else:
             note = (
@@ -234,7 +381,7 @@ class ReplayBackedVerifier:
     ) -> VerificationResult:
         meta = dict(result.metadata)
         meta["replay_backed"] = True
-        meta["replay_status"] = "reproduced" if replayed else "not_executed"
+        fault_observed: bool | None = True if replayed else None
         if replay is not None:
             meta["replay_metadata"] = dict(replay.metadata)
             # Section 4-A: surface the replay comparison and its independent
@@ -242,20 +389,43 @@ class ReplayBackedVerifier:
             # verdict.metadata["replay"]["replayed_crash"] / replay_output_path
             # and verdict.metadata["independent_run_id"] without unwrapping the
             # nested blob.
-            if isinstance(replay.metadata.get("replay"), dict):
-                meta["replay"] = dict(replay.metadata["replay"])
+            replay_facts = replay.metadata.get("replay")
+            if isinstance(replay_facts, dict):
+                meta["replay"] = dict(replay_facts)
+                fact = replay_facts.get("fault_reproduced")
+                if isinstance(fact, bool):
+                    fault_observed = fact
+            verification_record = replay.metadata.get("verification_record")
+            if isinstance(verification_record, dict):
+                fact = verification_record.get("fault_reproduced")
+                if isinstance(fact, bool):
+                    fault_observed = fact
             if replay.metadata.get("independent_run_id"):
                 meta["independent_run_id"] = replay.metadata["independent_run_id"]
+        meta["replay_status"] = (
+            "reproduced" if fault_observed is True
+            else "not_reproduced" if fault_observed is False
+            else "not_executed"
+        )
         return VerificationResult(
             vulnerability_id=result.vulnerability_id,
             task_id=result.task_id,
             status=result.status,
             confidence=result.confidence,
             rationale=result.rationale + (
-                "" if replayed
-                else " Note: independent second execution was not available for "
-                   "this candidate; the verdict rests on the supplied evidence "
-                   "and has not been re-observed."
+                "" if fault_observed is True
+                else (
+                    " Note: the independent second execution ran but did not "
+                    "reproduce the fault; this verdict remains UNCERTAIN and "
+                    "does not claim a reproduced crash."
+                    if fault_observed is False
+                    else (
+                        " Note: independent second execution was not available "
+                        "for this candidate; the verdict rests on the supplied "
+                        "evidence and has not been re-observed."
+                        if replay is None else ""
+                    )
+                )
             ),
             evidence_ids=list(result.evidence_ids),
             metadata=meta,

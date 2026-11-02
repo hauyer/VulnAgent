@@ -36,6 +36,14 @@ from tests.unit.test_discovery_closed_loop import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _offline_osv_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep discovery tests on a deterministic local upstream-audit port."""
+    from vulnagent.automation import discovery as discovery_module
+
+    monkeypatch.setattr(discovery_module, "_osv_http_post", lambda *_args: "{}")
+
+
 VULN_STDERR = (
     "ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000010\n"
     "#0 0x41b2c0 in x_parse /workspace/src/libx.c:42:13\n"
@@ -125,11 +133,11 @@ def test_discovery_versioned_candidate_replays_through_project_replay(tmp_path: 
     metadata = {"analysis_mode": "research", "execute": True,
                 "local_authorized": True, "dynamic_validation": True,
                 "generate_harness": True, "rounds": [10],
-                "image": "research-base:m1", "time_budget_seconds": 60,
+                "image": "research-base:m1", "time_budget_seconds": 600,
                 "fixed_source_path": str(_make_fixed(tmp_path))}
     request = FuzzRequest(
         task_id="t-r1", target_id="libx", target_path=str(_make_target(tmp_path)),
-        authorized=True, time_budget_seconds=60, metadata=metadata,
+        authorized=True, time_budget_seconds=600, metadata=metadata,
     )
     loop = asyncio.new_event_loop()
     try:
@@ -151,7 +159,11 @@ def test_discovery_versioned_candidate_replays_through_project_replay(tmp_path: 
 
     # The independent ProjectReplayVerifier was ACTUALLY invoked: it built a
     # private clean workspace (separate from the discovery workspace).
-    assert replay_factory.roots, "ProjectReplayVerifier runner factory was never called"
+    assert replay_factory.roots, (
+        "ProjectReplayVerifier runner factory was never called; "
+        f"replay_context={replay_ctx!r}; "
+        f"verification={[e.data for e in res.evidence if e.evidence_type.value == 'verification_result']!r}"
+    )
     clean_vuln = replay_factory.roots[0]
     assert clean_vuln != ws
 
@@ -185,11 +197,11 @@ def test_promoted_view_drift_is_ignored_rebuild_uses_snapshot(tmp_path: Path):
     metadata = {"analysis_mode": "research", "execute": True,
                 "local_authorized": True, "dynamic_validation": True,
                 "generate_harness": True, "rounds": [10],
-                "image": "research-base:m1", "time_budget_seconds": 60,
+                "image": "research-base:m1", "time_budget_seconds": 600,
                 "fixed_source_path": str(_make_fixed(tmp_path))}
     request = FuzzRequest(
         task_id="t-r1b", target_id="libx", target_path=str(_make_target(tmp_path)),
-        authorized=True, time_budget_seconds=60, metadata=metadata,
+        authorized=True, time_budget_seconds=600, metadata=metadata,
     )
     loop = asyncio.new_event_loop()
     try:
@@ -234,7 +246,10 @@ def test_promoted_view_drift_is_ignored_rebuild_uses_snapshot(tmp_path: Path):
 
     # The independent build happened and used the SNAPSHOT bytes, not the
     # drifted promoted view.
-    assert replay_factory.roots, "independent replay never ran"
+    assert replay_factory.roots, (
+        f"independent replay never ran: rationale={verdict.rationale!r}; "
+        f"metadata={verdict.metadata!r}"
+    )
     clean_vuln = replay_factory.roots[0]
     rebuilt_c = (clean_vuln / "harness" / "libx_fuzzer.c").read_bytes()
     assert rebuilt_c == snap_c.read_bytes(), "independent build must use the immutable snapshot"

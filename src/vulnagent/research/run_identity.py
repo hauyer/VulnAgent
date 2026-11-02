@@ -31,10 +31,13 @@ __all__ = [
     "write_run_identity_json",
     "collect_code_identity",
     "collect_target_identity",
+    "collect_target_input_constraints_identity",
     "collect_model_identity",
 ]
 
 logger = logging.getLogger(__name__)
+
+from vulnagent.llm.base import normalize_provider_identity
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +74,10 @@ class RunIdentity:
     profile: str = ""
     execute_enabled: bool = False
     model_generation_enabled: bool = False
+    harness_generation_requested: bool = False
+    harness_model_call_count: int = 0
+    llm_seed_generation_enabled: bool = True
+    llm_seed_generation_call_count: int = 0
     network_enabled: bool = False
     authorization_source: str = ""
     # --- R9 reproducibility extension (all optional, never fabricated) ---
@@ -83,12 +90,31 @@ class RunIdentity:
     # target_commit_known=False.
     target_archive_path: str = ""
     target_commit_known: bool = True
+    target_tree_hash: str = ""
+    target_repo_root: str = ""
+    target_dirty: bool = False
     # Model identity beyond the bare tag: digest (sha256 modelfile digest or
     # "unknown"), sampling params, prompt/template identity and call path.
     model_digest: str = ""
     model_params: dict = field(default_factory=dict)
     model_template: str = ""
     model_invocation: str = ""
+    research_random_seed: int | None = None
+    # WP0-F: bind research artifacts to the formal Task and its absolute
+    # execution envelope. Empty values mean unavailable, never inferred.
+    task_id: str = ""
+    task_execution_schema: str = ""
+    task_execution_started_at: str = ""
+    task_deadline_at: str = ""
+    requested_task_budget_seconds: int | None = None
+    # Stable, secret-free execution configuration. Workspace host paths are
+    # intentionally omitted; mutable project state has its own content hashes.
+    runner_identity_status: str = "unavailable"
+    runner_identity: dict[str, object] = field(default_factory=dict)
+    runner_identity_sha256: str = ""
+    # Explicit, owner-supplied input recipes that influence generated probes.
+    target_input_constraints_status: str = "unavailable"
+    target_input_constraints_sha256: str = ""
 
 
 def build_run_identity(
@@ -144,7 +170,7 @@ def collect_image_digest(image: str) -> str:
     try:
         res = subprocess.run(
             ["docker", "image", "inspect", image, "--format", "{{.Id}}"],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
         )
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
@@ -167,20 +193,20 @@ def collect_code_identity(repo_root: str | Path) -> dict:
     try:
         commit = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True,
-            text=True, timeout=10,
+            text=True, encoding="utf-8", errors="replace", timeout=10,
         )
         if commit.returncode == 0:
             out["commit"] = commit.stdout.strip()
         status = subprocess.run(
             ["git", "status", "--porcelain"], cwd=str(root), capture_output=True,
-            text=True, timeout=10,
+            text=True, encoding="utf-8", errors="replace", timeout=10,
         )
         if status.returncode == 0 and status.stdout.strip():
             out["dirty"] = True
             # Content fingerprint of the working-tree changes (staged+unstaged).
             diff = subprocess.run(
                 ["git", "diff", "HEAD"], cwd=str(root), capture_output=True,
-                text=True, timeout=10,
+                text=True, encoding="utf-8", errors="replace", timeout=10,
             )
             if diff.returncode == 0:
                 out["tree_hash"] = hashlib.sha256(
@@ -203,34 +229,50 @@ def collect_target_identity(
         {"commit": "<sha>" | "",
          "commit_known": bool,          # False == no git / no checkout
          "archive_path": "<tarball>" | "",
-         "tree_hash": "<full content tree sha256>" | ""}
+         "tree_hash": "<full content tree sha256>" | "",
+         "repo_root": "<containing git repository, if any>",
+         "dirty": bool}
 
-    When a real git checkout exists we record the pinned commit.  When the
-    target was downloaded as a tarball / has no git history we keep the
-    source archive path plus a complete content tree hash (untracked files
-    included) and explicitly flag ``commit_known=False`` -- a missing commit
-    is recorded honestly, never faked from a guessed upstream tag.
+    Always records the complete target-directory content hash. A Git commit
+    identifies its containing repository revision; it does not replace the
+    exact target snapshot, especially when the target is a subdirectory.
     """
     out = {"commit": "", "commit_known": False,
-           "archive_path": str(source_archive or ""), "tree_hash": ""}
+           "archive_path": str(source_archive or ""), "tree_hash": "",
+           "repo_root": "", "dirty": False}
     root = Path(target_dir)
     if not root.is_dir():
         return out
+    # The target may be a temporary subdirectory nested under a larger
+    # repository. Keep that repository identity separate from the exact tree.
     try:
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True,
-            text=True, timeout=10,
+        repo = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], cwd=str(root),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
-        # No git binary / target dir unreadable: treat as "no known commit".
-        logger.info("target commit probe unavailable: %s", exc)
-        commit = None
-    if commit is not None and commit.returncode == 0 and commit.stdout.strip():
-        out["commit"] = commit.stdout.strip()
-        out["commit_known"] = True
-        return out
-    # No known commit: keep the archive + full tree hash of what we actually
-    # built and ran (via the untracked-aware content manifest).
+        if repo.returncode == 0 and repo.stdout.strip():
+            repo_root = Path(repo.stdout.strip()).resolve()
+            out["repo_root"] = str(repo_root)
+            commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=str(repo_root),
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+            )
+            if commit.returncode == 0 and commit.stdout.strip():
+                out["commit"] = commit.stdout.strip()
+                out["commit_known"] = True
+            relative_target = root.resolve().relative_to(repo_root).as_posix()
+            status = subprocess.run(
+                ["git", "status", "--porcelain", "--untracked-files=all",
+                 "--ignored=matching",
+                 "--", relative_target or "."],
+                cwd=str(repo_root), capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=10,
+            )
+            out["dirty"] = status.returncode == 0 and bool(status.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        logger.info("target git identity probe unavailable: %s", exc)
+
+    # Always hash the exact tree, including tracked edits and untracked files.
     try:
         from .content_manifest import build_content_manifest
 
@@ -256,25 +298,31 @@ def collect_model_identity(
     ``FROM sha256:...`` line), sampling ``params``, the prompt/template
     identity (``template``) and the code path used (``invocation``).
 
-    The digest is NEVER fabricated: when ollama is absent, the tag is unknown
-    locally, or the modelfile has no pinned digest, the digest is the literal
-    string ``"unknown"``.
+    The digest is NEVER fabricated. Local Ollama models are resolved through
+    ``ollama show``; hosted providers do not expose a local content digest, so
+    their digest is recorded as unavailable without probing the local Ollama
+    installation.
     """
     digest = "unknown"
-    try:
-        res = subprocess.run(
-            ["ollama", "show", tag, "--modelfile"],
-            capture_output=True, text=True, timeout=20,
-        )
-        if res.returncode == 0:
-            for line in res.stdout.splitlines():
-                stripped = line.strip()
-                if stripped.startswith("FROM sha256:"):
-                    digest = stripped.split("FROM", 1)[1].strip()
-                    break
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.info("model digest probe unavailable: %s", exc)
-        digest = "unknown"
+    normalized_provider = normalize_provider_identity(provider)
+    local_ollama = normalized_provider in {"", "ollama"}
+    if local_ollama:
+        try:
+            res = subprocess.run(
+                ["ollama", "show", tag, "--modelfile"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("FROM sha256:"):
+                        digest = stripped.split("FROM", 1)[1].strip()
+                        break
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.info("local model digest probe unavailable: %s", exc)
+            digest = "unknown"
+    elif normalized_provider:
+        digest = "unavailable:provider_does_not_expose_local_digest"
     return {
         "tag": tag,
         "digest": digest,
@@ -282,6 +330,39 @@ def collect_model_identity(
         "params": dict(params or {}),
         "template": template,
         "invocation": invocation,
+    }
+
+
+def collect_target_input_constraints_identity(value: object) -> dict[str, str]:
+    """Hash explicit recipe metadata without persisting its original file path.
+
+    Missing/empty constraints are recorded as absent. Non-empty mappings are
+    canonicalized with stable JSON ordering; unsupported objects remain
+    unavailable instead of receiving a fabricated digest.
+    """
+    from collections.abc import Mapping
+
+    if value is None:
+        mapping: dict[str, object] = {}
+        status = "absent"
+    elif isinstance(value, Mapping):
+        mapping = dict(value)
+        status = "available" if mapping else "absent"
+    else:
+        return {"status": "unavailable", "sha256": ""}
+    try:
+        canonical = json.dumps(
+            mapping, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        )
+    except (TypeError, ValueError):
+        return {"status": "unavailable", "sha256": ""}
+    digest_input = (
+        "vulnagent-target-input-constraints/1\0" + canonical
+    ).encode("utf-8")
+    return {
+        "status": status,
+        "sha256": hashlib.sha256(digest_input).hexdigest(),
     }
 
 
@@ -306,6 +387,10 @@ def build_research_run_record(
     profile: str = "",
     execute_enabled: bool = False,
     model_generation_enabled: bool = False,
+    harness_generation_requested: bool = False,
+    harness_model_call_count: int = 0,
+    llm_seed_generation_enabled: bool = True,
+    llm_seed_generation_call_count: int = 0,
     network_enabled: bool = False,
     authorization_source: str = "",
     repo_root: str | Path | None = None,
@@ -313,24 +398,44 @@ def build_research_run_record(
     code_manifest_tree_hash: str = "",
     target_archive_path: str = "",
     target_commit_known: bool = True,
+    target_tree_hash: str = "",
+    target_repo_root: str = "",
+    target_dirty: bool = False,
     model_digest: str = "",
     model_params: dict | None = None,
     model_template: str = "",
     model_invocation: str = "",
+    research_random_seed: int | None = None,
+    task_id: str = "",
+    task_execution_schema: str = "",
+    task_execution_started_at: str = "",
+    task_deadline_at: str = "",
+    requested_task_budget_seconds: int | None = None,
+    runner_identity_status: str = "unavailable",
+    runner_identity: dict[str, object] | None = None,
+    runner_identity_sha256: str = "",
+    target_input_constraints_status: str = "absent",
+    target_input_constraints_sha256: str | None = None,
 ) -> RunIdentity:
     """Assemble the full W0 run identity for a research discovery run.
 
     ``repo_root`` triggers :func:`collect_code_identity`; pass ``None`` (or an
     unreadable path) to leave code identity as unavailable.
 
-    R9 fields (``code_manifest_*``, ``target_archive_path``,
-    ``target_commit_known``, ``model_*``) default to empty/unset so existing
+    R9 fields (``code_manifest_*``, target source identity, ``model_*``)
+    default to empty/unset so existing
     callers keep producing the same records; they are filled by callers that
     ran the content manifest / target / model identity probes.
     """
     code = collect_code_identity(repo_root) if repo_root else {
         "commit": "", "dirty": False, "tree_hash": "",
     }
+    constraints_sha256 = target_input_constraints_sha256
+    if constraints_sha256 is None:
+        constraints_sha256 = (
+            collect_target_input_constraints_identity(None)["sha256"]
+            if target_input_constraints_status == "absent" else ""
+        )
     return RunIdentity(
         run_id=run_id,
         episode_id=run_id,
@@ -356,16 +461,34 @@ def build_research_run_record(
         profile=profile,
         execute_enabled=execute_enabled,
         model_generation_enabled=model_generation_enabled,
+        harness_generation_requested=harness_generation_requested,
+        harness_model_call_count=harness_model_call_count,
+        llm_seed_generation_enabled=llm_seed_generation_enabled,
+        llm_seed_generation_call_count=llm_seed_generation_call_count,
         network_enabled=network_enabled,
         authorization_source=authorization_source,
         code_manifest_path=code_manifest_path,
         code_manifest_tree_hash=code_manifest_tree_hash,
         target_archive_path=target_archive_path,
         target_commit_known=target_commit_known,
+        target_tree_hash=target_tree_hash,
+        target_repo_root=target_repo_root,
+        target_dirty=target_dirty,
         model_digest=model_digest,
         model_params=dict(model_params or {}),
         model_template=model_template,
         model_invocation=model_invocation,
+        research_random_seed=research_random_seed,
+        task_id=task_id,
+        task_execution_schema=task_execution_schema,
+        task_execution_started_at=task_execution_started_at,
+        task_deadline_at=task_deadline_at,
+        requested_task_budget_seconds=requested_task_budget_seconds,
+        runner_identity_status=runner_identity_status,
+        runner_identity=dict(runner_identity or {}),
+        runner_identity_sha256=runner_identity_sha256,
+        target_input_constraints_status=target_input_constraints_status,
+        target_input_constraints_sha256=constraints_sha256,
     )
 
 

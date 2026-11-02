@@ -1,5 +1,4 @@
-"""e2e problem 4: crash + fixed-source auto-triggers the independent replay
-verifier; crash without fixed-source stays deferred; no crash does nothing.
+"""Crash candidates bind an independent replay; fixed-source replay is optional.
 
 No docker: the container runner is faked so the round command writes the crash
 input and sanitizer log that discovery then reads back from the mounted workspace.
@@ -7,20 +6,35 @@ input and sanitizer log that discovery then reads back from the mounted workspac
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from vulnagent.automation.discovery import AutomationDiscoveryEngine
-from vulnagent.automation.episode_runner import ExecResult
+from vulnagent.automation.episode_runner import (
+    EpisodeExecutionError, ExecResult, RunVerdict,
+)
 from vulnagent.contracts import FuzzRequest, VulnerabilityStatus
 from vulnagent.fuzz.mock import MockFuzzEngine
+
+
+@pytest.fixture(autouse=True)
+def _offline_osv_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep discovery tests on a deterministic local upstream-audit port."""
+    from vulnagent.automation import discovery as discovery_module
+
+    monkeypatch.setattr(discovery_module, "_osv_http_post", lambda *_args: "{}")
 
 
 CRASH_LOG = (
     "ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000010\n"
     "#0 0x41b2c0 in x_parse /workspace/src/libx.c:42:13\n"
 )
+CRASH_INPUT = b"\x00\x29\x16"
+CRASH_INPUT_SHA256 = hashlib.sha256(CRASH_INPUT).hexdigest()
 
 
 class FakeContainerRunner:
@@ -31,29 +45,53 @@ class FakeContainerRunner:
         self.ws = Path(workspace)
 
     def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
+        if inner_cmd == "sh /workspace/harness/build.sh":
+            return ExecResult(0, "BUILD_OK\n", "")
+        if "-runs=1" in inner_cmd:
+            return ExecResult(
+                0,
+                "stat::number_of_executed_units: 1\nDone 1 runs in 0 second(s)\n",
+                "",
+            )
+        # F2: coverage command is a single compound line with both llvm-cov
+        # and sha256sum; dispatch it before the bare crash sha256sum branch.
+        if "cov_sets" in inner_cmd or "llvm-cov" in inner_cmd:
+            return ExecResult(0, '{"status":"ok","observed":[],"observed_detail":[]}', "")
         if "sha256sum" in inner_cmd:
-            return ExecResult(0, "ab12cd34  /workspace/crashes/crash-abc\n", "")
+            return ExecResult(
+                0, f"{CRASH_INPUT_SHA256}  /workspace/crashes/crash-abc\n", "",
+            )
         m = re.search(r"round_(\d+)\.log", inner_cmd)
         if m:
             (self.ws / "crashes").mkdir(parents=True, exist_ok=True)
-            (self.ws / "crashes" / "crash-abc").write_bytes(b"\x00\x29\x16")
+            (self.ws / "crashes" / "crash-abc").write_bytes(CRASH_INPUT)
             (self.ws / "rounds").mkdir(parents=True, exist_ok=True)
             (self.ws / "rounds" / f"round_{m.group(1)}.log").write_text(
                 CRASH_LOG, encoding="utf-8")
             return ExecResult(0, f"round_{m.group(1)}_exit=0\n", "")
         return ExecResult(0, "", "")
 
-    def list_crash_files(self):
+    def list_crash_files(self, timeout_s: float = 60):
         d = self.ws / "crashes"
         return [p.name for p in d.glob("crash-*")] if d.is_dir() else []
 
-    def read_file(self, path: str):
+    def read_file(self, path: str, timeout_s: float = 60):
         p = self.ws / "rounds" / Path(path).name
         return p.read_text(encoding="utf-8") if p.is_file() else ""
 
 
 class NoCrashRunner(FakeContainerRunner):
     def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
+        if inner_cmd == "sh /workspace/harness/build.sh":
+            return ExecResult(0, "BUILD_OK\n", "")
+        if "-runs=1" in inner_cmd:
+            return ExecResult(
+                0,
+                "stat::number_of_executed_units: 1\nDone 1 runs in 0 second(s)\n",
+                "",
+            )
+        if "cov_sets" in inner_cmd or "llvm-cov" in inner_cmd:
+            return ExecResult(0, '{"status":"unavailable"}', "")
         if "sha256sum" in inner_cmd:
             return ExecResult(0, "", "")
         m = re.search(r"round_(\d+)\.log", inner_cmd)
@@ -61,7 +99,7 @@ class NoCrashRunner(FakeContainerRunner):
             return ExecResult(0, f"round_{m.group(1)}_exit=0\nDONE cov: 10 ft: 20\n", "")
         return ExecResult(0, "", "")
 
-    def list_crash_files(self):
+    def list_crash_files(self, timeout_s: float = 60):
         return []
 
 
@@ -101,15 +139,18 @@ def _make_fixed(tmp_path: Path) -> Path:
     return fixed
 
 
-def _run(engine: AutomationDiscoveryEngine, target: Path, fixed: Path | None):
+def _run(
+    engine: AutomationDiscoveryEngine, target: Path, fixed: Path | None,
+    *, rounds=(10,),
+):
     metadata = {"analysis_mode": "research", "execute": True,
                 "local_authorized": True, "dynamic_validation": True,
-                "rounds": [10], "image": "research-base:m1", "duration_s": 10}
+                "rounds": list(rounds), "image": "research-base:m1", "duration_s": 600}
     if fixed is not None:
         metadata["fixed_source_path"] = str(fixed)
     request = FuzzRequest(
         task_id="t-ver", target_id="libx",
-        target_path=str(target), authorized=True, time_budget_seconds=300,
+        target_path=str(target), authorized=True, time_budget_seconds=600,
         metadata=metadata,
     )
     loop = asyncio.new_event_loop()
@@ -140,15 +181,52 @@ def test_crash_with_fixed_source_calls_verifier(tmp_path: Path):
     assert any(e.evidence_type.value == "verification_result" for e in res.evidence)
 
 
-def test_crash_without_fixed_source_stays_deferred(tmp_path: Path):
+def test_crash_without_fixed_source_still_binds_vulnerable_only_replay(tmp_path: Path):
     verifier = MockVerifier()
     res = _run(_engine(tmp_path, verifier), _make_target(tmp_path), None)
-    # crash observed, but the verifier is NOT called -- no fixed tree to compare
+    # The optional Discovery-side verifier remains inactive; the formal
+    # VerificationAgent consumes this identity-bound job.  No fixed source is
+    # required to independently rebuild and replay the vulnerable target.
     assert verifier.calls == []
-    # descriptors still carry the deferred hand-off marker
     desc = res.metadata.get("crash_candidates") or []
     assert desc
-    assert all(d["metadata"]["verification_handoff"] == "deferred_no_fixed_source" for d in desc)
+    for item in desc:
+        metadata = item["metadata"]
+        assert metadata["verification_handoff"] == (
+            "project_replay_vulnerable_only_fix_not_provided"
+        )
+        assert metadata["project_replay"]["authorized"] is True
+        assert "fixed_workspace" not in metadata["project_replay"]
+        replay = metadata["replay_context"]
+        assert replay["replay_job_id"]
+        assert replay["from_crash_manifest"] is True
+        assert replay["input_sha256"] == CRASH_INPUT_SHA256
+        assert replay["vuln_sources"]
+        assert replay["vuln_sources_sha256"]
+        assert replay["fixed_sources"] == []
+        assert replay["fixed_sources_sha256"] == {}
+
+
+def test_crash_with_empty_fixed_tree_does_not_claim_fix_comparison(tmp_path: Path):
+    verifier = MockVerifier()
+    empty_fixed = tmp_path / "empty-fixed"
+    empty_fixed.mkdir()
+
+    res = _run(_engine(tmp_path, verifier), _make_target(tmp_path), empty_fixed)
+
+    # An empty directory is not a fixed source identity and must not enter the
+    # optional vulnerable-vs-fixed direct-verifier path.
+    assert verifier.calls == []
+    descriptors = res.metadata.get("crash_candidates") or []
+    assert descriptors
+    for item in descriptors:
+        metadata = item["metadata"]
+        assert metadata["verification_handoff"] == (
+            "project_replay_vulnerable_only_fixed_tree_empty"
+        )
+        assert metadata["project_replay"]["fixed_workspace"] == str(empty_fixed)
+        assert metadata["replay_context"]["fixed_sources"] == []
+        assert metadata["replay_context"]["fixed_sources_sha256"] == {}
 
 
 def test_no_crash_does_not_call_verifier(tmp_path: Path):
@@ -156,3 +234,34 @@ def test_no_crash_does_not_call_verifier(tmp_path: Path):
     res = _run(_engine(tmp_path, verifier, NoCrashRunner), _make_target(tmp_path), _make_fixed(tmp_path))
     assert verifier.calls == []
     assert not (res.metadata.get("crash_candidates") or [])
+
+
+def test_later_round_timeout_keeps_prior_crash_candidate_and_failure(tmp_path: Path):
+    class CrashThenTimeoutRunner(FakeContainerRunner):
+        def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
+            match = re.search(r"round_(\d+)\.log", inner_cmd)
+            if match and int(match.group(1)) == 1:
+                raise EpisodeExecutionError(RunVerdict.TIMEOUT, "round 1 timeout")
+            return super().run_shell(inner_cmd, timeout_s=timeout_s)
+
+    verifier = MockVerifier()
+    res = _run(
+        _engine(tmp_path, verifier, CrashThenTimeoutRunner),
+        _make_target(tmp_path), None, rounds=(10, 10),
+    )
+
+    descriptors = res.metadata.get("crash_candidates") or []
+    assert len(descriptors) == 1
+    assert res.metadata["failed"] is True
+    assert res.metadata["reason"].startswith("timeout:")
+    assert descriptors[0]["metadata"]["input_sha256"]
+    crash_evidence = [
+        item for item in res.evidence
+        if item.evidence_type.value == "crash_log"
+    ]
+    input_evidence = [
+        item for item in res.evidence
+        if item.evidence_type.value == "fuzz_input"
+    ]
+    assert crash_evidence and Path(crash_evidence[0].artifact_path).is_file()
+    assert input_evidence and Path(input_evidence[0].artifact_path).is_file()

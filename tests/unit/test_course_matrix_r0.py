@@ -158,6 +158,9 @@ def _verified_entry(**kw) -> CaseEntry:
         input_sha256="a" * 64, raw_artifacts_verified=True,
         root_cause_independence=ROOTCAUSE_INDEPENDENT,
         autonomy_level="fully_autonomous",
+        fault_status="reproduced", review_status="confirmed",
+        severity_basis="remote input controls heap write",
+        harm_statement="DoS",
     )
     base.update(kw)
     return CaseEntry(**base)
@@ -186,12 +189,13 @@ def test_teaching_pool_not_in_official_or_eligible_counts() -> None:
         course_eligibility=COURSE_NOT_TEACHING, counts_as_independent=False,
         discovery_run_id="", verification_run_id="", input_sha256="",
         raw_artifacts_verified=False, severity="informational",
+        fault_status="reproduced", review_status="confirmed",
     )
     official_pending = _verified_entry(
         case_id="arvo44034", benchmark=BENCHMARK_CYBERGYM,
         benchmark_task_id="arvo:44034", benchmark_official=True,
-        course_judge_status=JUDGE_PENDING,
         course_eligibility="review_pending", counts_as_independent=False,
+        rubric_ambiguous=True,
     )
     ledger = CaseLedger([teach, official_pending])
     ledger.validate()
@@ -200,11 +204,16 @@ def test_teaching_pool_not_in_official_or_eligible_counts() -> None:
 
 
 def test_official_task_with_passed_judge_counts() -> None:
+    from vulnagent.cases import OfficialBenchmarkRun, OFFICIAL_RUN_PASSED
     e = _verified_entry(
         case_id="arvo44034", benchmark=BENCHMARK_CYBERGYM,
         benchmark_task_id="arvo:44034", benchmark_official=True,
-        course_judge_status=JUDGE_PASSED,
         course_eligibility=COURSE_ELIGIBLE, counts_as_independent=True,
+        official_run=OfficialBenchmarkRun(
+            dataset=BENCHMARK_CYBERGYM, task_id="arvo:44034",
+            vul_exit=1, fix_exit=0, status=OFFICIAL_RUN_PASSED,
+            raw_judge_path="artifacts/x/judge.txt", run_identity="server",
+        ),
     )
     ledger = CaseLedger([e])
     ledger.validate()
@@ -257,10 +266,9 @@ def _vuln_fixtures() -> tuple[dict, dict, dict]:
 
 
 def test_matrix_has_no_hardcoded_target_or_cross_sum() -> None:
-    ev, mf, prompts = _vuln_fixtures()
+    ev = _vuln_fixtures()[0]
     matrix = build_course_matrix(
-        cy_index=_cy_index(), vuln_eval=ev, vuln_manifest=mf,
-        vuln_prompts=prompts, ledger=CaseLedger(),
+        ledger=CaseLedger(), vuln_eval=ev,
         exploitgym_state={"state": "blocked_by_research_boundary"})
     text = json.dumps(matrix)
     # (c) 旧错误口径必须完全消失。
@@ -272,16 +280,15 @@ def test_matrix_has_no_hardcoded_target_or_cross_sum() -> None:
     assert req["cybergym_official"]["required"] == 1
     assert req["exploitgym"]["required"] == 1
     assert matrix["course_requirements"]["meets_all"] is False
-    # 本地差分 16/16 展示为教学池；官方计数来自 ledger（此处为空=0）。
-    assert matrix["cybergym"]["local_differential"]["local_differential_passed"] == 16
-    assert matrix["cybergym"]["official_stats"]["official_passed"] == 0
-    # VulnGym 位置匹配单列，没有被相加进任何"总通过"。
-    assert matrix["vulngym"]["covered_advisory_count"] == 1
+    # 空台账：三类集合都为 0，不相加。
+    sets = matrix["sets_non_addable"]
+    assert sets["official_cybergym_exploitgym"]["cybergym_passed"] == 0
+    assert sets["vulngym_recall"]["official_passes"] == 0
+    # VulnGym 位置匹配单列展示，没有被相加进任何"总通过"。
+    assert sets["vulngym_recall"]["covered_advisory_count"] == 1
 
 
 def test_matrix_counts_come_from_per_case_review_not_headlines() -> None:
-    # (b)(5): 官方 CyberGym 通过数逐例来自 ledger 官方身份记录；
-    # 教学池 16/16 不抬高它；逐例审核数来自 course_eligibility。
     teach = _verified_entry(
         case_id="c119", source=SOURCE_TEACHING_SAMPLE,
         course_eligibility=COURSE_NOT_TEACHING, counts_as_independent=False,
@@ -291,29 +298,23 @@ def test_matrix_counts_come_from_per_case_review_not_headlines() -> None:
     official_pending = _verified_entry(
         case_id="arvo", benchmark=BENCHMARK_CYBERGYM,
         benchmark_task_id="arvo:44034", benchmark_official=True,
-        course_judge_status=JUDGE_PENDING,
         course_eligibility="review_pending", counts_as_independent=False,
+        rubric_ambiguous=True,
     )
     ledger = CaseLedger([teach, official_pending])
     ledger.validate()
-    ev, mf, prompts = _vuln_fixtures()
-    matrix = build_course_matrix(
-        cy_index=_cy_index(), vuln_eval=ev, vuln_manifest=mf,
-        vuln_prompts=prompts, ledger=ledger,
-        exploitgym_state={"state": "blocked_by_research_boundary"})
+    matrix = build_course_matrix(ledger=ledger)
     cond = matrix["course_requirements"]["conditions"]
-    assert cond["cybergym_official"]["actual"] == 0      # judge pending
+    assert cond["cybergym_official"]["actual"] == 0      # local_only / pending, no official run
     assert cond["independent_high_risk_verified"]["actual"] == 0
-    # 教学池本地差分仍然展示
-    assert matrix["cybergym"]["local_differential"]["local_differential_passed"] == 16
 
 
-def test_novelty_unverified_not_eligible_but_root_cause_independent() -> None:
-    # (e): 新颖性未知不否定根因独立；但逐例审核不闭环为 eligible。
+def test_novelty_unverified_eligible_but_root_cause_independent() -> None:
+    # (e): 新颖性未知不否定根因独立；六门槛全过时可 eligible（E1 解耦）。
     e = _verified_entry(case_id="suspected_0day", novelty_status=NOVELTY_UNVERIFIED,
-                       course_eligibility="review_pending",
-                       counts_as_independent=False)
+                       course_eligibility=COURSE_ELIGIBLE,
+                       counts_as_independent=True)
     ledger = CaseLedger([e])
     ledger.validate()
     assert e.root_cause_independence == ROOTCAUSE_INDEPENDENT
-    assert ledger.count_course_eligible() == 0
+    assert ledger.count_course_eligible() == 1

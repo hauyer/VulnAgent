@@ -29,6 +29,7 @@ from vulnagent.contracts import (
 )
 from vulnagent.research.hypothesis import Hypothesis
 from vulnagent.research.reflexion_loop import HypothesisResult
+from vulnagent.verification.behavior_regression import LegalSampleSpec
 from vulnagent.verification.replay_job_builder import build_replay_job
 
 __all__ = ["result_to_candidate", "evidence_items_to_contracts"]
@@ -66,6 +67,8 @@ def result_to_candidate(
     build_flags: str = "",
     legal_inputs: tuple[str, ...] | list[str] = (),
     legal_inputs_expected_behavior: tuple[str, ...] | list[str] = (),
+    legal_samples: tuple[LegalSampleSpec, ...] | list[LegalSampleSpec] = (),
+    behavior_oracles: tuple[dict, ...] | list[dict] = (),
 ) -> VulnerabilityCandidate | None:
     """Promote a confirmed reflexion result to a frozen CANDIDATE.
 
@@ -104,6 +107,8 @@ def result_to_candidate(
             build_flags=build_flags,
             legal_inputs=list(legal_inputs),
             legal_inputs_expected_behavior=list(legal_inputs_expected_behavior),
+            legal_samples=list(legal_samples),
+            behavior_oracles=list(behavior_oracles),
         )
         metadata["replay_context"] = job.to_replay_context_dict()
 

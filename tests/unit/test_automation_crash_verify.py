@@ -20,10 +20,10 @@ class FakeRunner:
             out = "ERROR: AddressSanitizer: heap-buffer-overflow\n#0 in x.c:42\n" if self._v else "DONE\n"
         return ExecResult(0, out, "")
 
-    def list_crash_files(self):
+    def list_crash_files(self, timeout_s: float = 60):
         return ["crash-abc"]
 
-    def read_file(self, p: str):
+    def read_file(self, p: str, timeout_s: float = 60):
         return ""
 
 

@@ -36,7 +36,9 @@ __all__ = [
     "VERDICT_REPRODUCED_AND_FIXED",
     "VERDICT_FAULT_REPRODUCED_FIX_UNVALIDATED",
     "VERDICT_NOT_REPRODUCED",
+    "VERDICT_VERIFICATION_UNAVAILABLE",
     "VERDICT_ROOT_CAUSE_UNCONFIRMED",
+    "VERDICT_ROOT_CAUSE_UNAVAILABLE",
 ]
 
 #: Verdict labels produced by :meth:`VerificationRecord.verdict_label`.
@@ -54,14 +56,21 @@ __all__ = [
 #: * ``not_reproduced``                  -- the vulnerable build did not
 #:                                        reproduce the fault on the
 #:                                        independent second run.
+#: * ``verification_unavailable``        -- no conclusive independent
+#:                                        reproduction observation exists.
 #: * ``root_cause_unconfirmed``          -- the observed fault does not match
 #:                                        the candidate's claimed root cause
 #:                                        (different read/write class, different
 #:                                        top frame, different call site).
+#: * ``root_cause_unavailable``          -- the fault reproduced, but the
+#:                                        available replay did not establish
+#:                                        whether it matches the claimed cause.
 VERDICT_REPRODUCED_AND_FIXED = "reproduced_and_fixed"
 VERDICT_FAULT_REPRODUCED_FIX_UNVALIDATED = "fault_reproduced_fix_unvalidated"
 VERDICT_NOT_REPRODUCED = "not_reproduced"
+VERDICT_VERIFICATION_UNAVAILABLE = "verification_unavailable"
 VERDICT_ROOT_CAUSE_UNCONFIRMED = "root_cause_unconfirmed"
+VERDICT_ROOT_CAUSE_UNAVAILABLE = "root_cause_unavailable"
 
 
 def _normalize_evidence_ids(items: Iterable[str]) -> list[str]:
@@ -102,8 +111,9 @@ class VerificationRecord:
     course_judge_status: str = "not_judged"
     #: Did the on-disk input hash match the discovery-side recorded hash?
     input_sha256_match: bool | None = None
-    #: Did the on-disk vulnerable source tree + build identity match the
-    #: discovery-side recorded identity?
+    #: Did the on-disk vulnerable sources and sealed build provenance match
+    #: discovery-side identity? True records provenance consistency; it does
+    #: not claim byte-for-byte equality with a separately rebuilt binary.
     source_build_match: bool | None = None
     #: Fresh evidence ids produced by THIS independent verification run.  They
     #: are distinct from discovery-side evidence ids.
@@ -188,21 +198,24 @@ class VerificationRecord:
         """Map the four-tuple to a coarse verdict label.
 
         Precedence:
-          1. fault not reproduced          -> ``not_reproduced``
-          2. root cause does not match      -> ``root_cause_unconfirmed``
-          3. fault reproduced AND fix
+          1. no conclusive reproduction    -> ``verification_unavailable``
+          2. completed replay did not reproduce -> ``not_reproduced``
+          3. root cause does not match      -> ``root_cause_unconfirmed``
+          4. root cause observation missing  -> ``root_cause_unavailable``
+          5. fault reproduced AND fix
              validated                       -> ``reproduced_and_fixed``
-          4. fault reproduced but fix not
+          6. fault reproduced but fix not
              validated (missing/failed/
              still-crashes)                  -> ``fault_reproduced_fix_unvalidated``
         """
-        if self.fault_reproduced is not True:
-            # Includes ``None`` (the independent run never executed --
-            # environment/identity failure; the verifier itself returns
-            # UNCERTAIN for those, the label is only informational).
+        if self.fault_reproduced is None:
+            return VERDICT_VERIFICATION_UNAVAILABLE
+        if self.fault_reproduced is False:
             return VERDICT_NOT_REPRODUCED
         if self.root_cause_supported is False:
             return VERDICT_ROOT_CAUSE_UNCONFIRMED
+        if self.root_cause_supported is None:
+            return VERDICT_ROOT_CAUSE_UNAVAILABLE
         if self.fault_reproduced is True and self.fix_validated is True:
             return VERDICT_REPRODUCED_AND_FIXED
         return VERDICT_FAULT_REPRODUCED_FIX_UNVALIDATED

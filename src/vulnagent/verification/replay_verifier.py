@@ -33,9 +33,14 @@ Section 4-D semantics (course_high_score_guide §4.D):
 from __future__ import annotations
 
 import hashlib
+import contextvars
+import inspect
+import logging
+import math
+import time
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -61,6 +66,13 @@ from vulnagent.verification.verification_record import (
 from vulnagent.verification.adversarial import run_adversarial_review
 from vulnagent.verification.crash_feasibility import classify_crash_feasibility
 from vulnagent.verification.pseudo_fix import evaluate_fix_legitimacy
+from vulnagent.verification import behavior_oracle
+from vulnagent.verification import behavior_regression
+from vulnagent.utils.build_identity import validate_build_identity
+
+# NOTE: harness-validity normalization lives in automation/harness_validity.py;
+# importing it eagerly pulls automation/__init__ -> project_replay ->
+# replay_backed_verifier -> replay_verifier (cycle).  Import lazily at call time.
 
 __all__ = ["ReplayVerifier", "RunOutcome", "SIGNATURE_TO_CWE", "detect_signature"]
 
@@ -129,6 +141,16 @@ _BUFFER_FAMILY = {
 }
 
 _DEFAULT_FLAGS = ("-fsanitize=fuzzer,address", "-O0")
+
+#: Default per-run wall-clock budget (seconds) for one independent replay or
+#: legal-sample execution.  When the caller reserves a verification budget via
+#: ``context.metadata["verification_reserve_ms"]``, each run's timeout is clamped
+#: to the remaining reserve (never larger than the reserve) and the reserve is
+#: drawn down; once spent, further legal samples are recorded ``unknown`` rather
+#: than launched.
+PER_RUN_TIMEOUT_S = 30.0
+
+logger = logging.getLogger(__name__)
 
 
 def detect_signature(stderr: str) -> tuple[str, str | None] | None:
@@ -368,6 +390,8 @@ class RunOutcome:
     return_code: int
     stderr: str
     stdout: str = ""
+    #: Hash manifest of files produced in this isolated run directory.
+    produced_files: dict[str, str | None] = field(default_factory=dict)
 
 
 
@@ -388,6 +412,12 @@ class ReplayComparison:
     fixed_terminal_state: str | None = None
     vuln_build_hash: str | None = None
     fixed_build_hash: str | None = None
+    #: Full digests for the independently built vulnerable/fixed binaries.
+    vuln_binary_sha256: str | None = None
+    fixed_binary_sha256: str | None = None
+    #: Descriptive only: exact binary reproducibility never changes the verdict.
+    binary_reproducibility_status: str = "unavailable"
+    discovery_binary_sha256: str | None = None
     replay_output_path: str = ""
     notes: tuple[str, ...] = ()
     # -- section 4-D four-tuple (also surfaced on VerificationRecord) -----
@@ -439,20 +469,196 @@ def classify_terminal(*, executed: bool, timed_out: bool, rc: int,
     return TERMINAL_UNKNOWN
 
 
-CompileFn = Callable[[list[Path], Path], CompileResult]
+def _build_crash_lifecycle(
+    candidate: VulnerabilityCandidate,
+    record: VerificationRecord,
+    replay: ReplayComparison | None,
+    *,
+    independent_run_id: str,
+) -> dict:
+    """Join discovery and verification facts without upgrading their meaning.
+
+    The lifecycle is internal metadata, versioned independently from the
+    frozen public verification contract.  A lifecycle is only ``closed`` when
+    a sealed raw sample was deduplicated, a sealed minimized PoC was actually
+    replayed independently, and the fixed comparison used that same input.
+    In particular, replaying the raw sample does not imply the minimization
+    stage was exercised.
+    """
+    candidate_metadata = (
+        candidate.metadata if isinstance(candidate.metadata, dict) else {}
+    )
+    discovery = candidate_metadata.get("crash_lifecycle")
+    discovery = discovery if isinstance(discovery, dict) else {}
+    raw_stages = discovery.get("stages")
+    raw_stages = raw_stages if isinstance(raw_stages, dict) else {}
+    stages = {
+        str(name): dict(value)
+        for name, value in raw_stages.items()
+        if isinstance(value, dict)
+    }
+    replay_context = candidate_metadata.get("replay_context")
+    replay_context = replay_context if isinstance(replay_context, dict) else {}
+    replay_input_path = replay_context.get("replay_input_path")
+    replay_input_role = "minimized_poc" if replay_input_path else "raw_sample"
+    replay_input_sha256 = (
+        replay_context.get("replay_input_sha256")
+        if replay_input_path else replay_context.get("input_sha256")
+    )
+
+    minimized = candidate_metadata.get("minimized_poc")
+    minimized = minimized if isinstance(minimized, dict) else {}
+    if "minimization" not in stages:
+        minimized_state = minimized.get("identity_status")
+        stages["minimization"] = {
+            "status": (
+                "verified" if minimized_state == "verified"
+                else "unavailable" if minimized_state == "unavailable"
+                else "identity_incomplete" if minimized_state
+                else "unknown"
+            ),
+            "source_input_sha256": minimized.get("source_input_sha256"),
+            "minimized_input_sha256": minimized.get("artifact_sha256"),
+            "evidence_id": minimized.get("evidence_id"),
+        }
+
+    reproduced = record.fault_reproduced
+    replay_status = (
+        "reproduced" if reproduced is True
+        else "not_reproduced" if reproduced is False
+        else "unavailable"
+    )
+    stages["independent_replay"] = {
+        "status": replay_status,
+        "input_role": replay_input_role,
+        "input_sha256": replay_input_sha256,
+        "input_evidence_id": replay_context.get("replay_input_evidence_id"),
+        "replay_job_id": replay_context.get("replay_job_id"),
+        "run_id": record.verification_run_id or independent_run_id,
+        "fault_reproduced": record.fault_reproduced,
+        "root_cause_supported": record.root_cause_supported,
+        "input_sha256_match": record.input_sha256_match,
+        "source_build_match": record.source_build_match,
+        "evidence_ids": list(record.verification_evidence_ids),
+    }
+
+    if replay is not None and replay.fixed_compared:
+        fixed_status = (
+            "validated" if record.fix_validated is True
+            else "failed" if record.fix_validated is False
+            else "inconclusive"
+        )
+    elif not replay_context.get("fixed_sources"):
+        fixed_status = "not_provided"
+    else:
+        fixed_status = "not_completed"
+    stages["fixed_comparison"] = {
+        "status": fixed_status,
+        "same_input": bool(replay is not None and replay.fixed_compared),
+        "input_role": replay_input_role,
+        "input_sha256": replay_input_sha256,
+        "fixed_commit": replay_context.get("fixed_commit") or None,
+        "fixed_build_hash": replay.fixed_build_hash if replay is not None else None,
+        "course_judge_status": record.course_judge_status,
+    }
+    if record.fault_reproduced is False:
+        handoff_status = "completed_not_reproduced"
+        next_action = None
+        reason = "independent_replay_did_not_reproduce_fault"
+    elif record.fault_reproduced is not True:
+        handoff_status = "verification_inconclusive"
+        next_action = "resolve_replay_identity_or_environment"
+        reason = "independent_fault_observation_is_unknown"
+    elif record.root_cause_supported is not True:
+        handoff_status = "root_cause_inconclusive"
+        next_action = "review_root_cause_evidence"
+        reason = "independent_root_cause_was_not_supported"
+    elif fixed_status == "not_provided":
+        handoff_status = "awaiting_fixed_sources"
+        next_action = "provide_identity_bound_fixed_sources"
+        reason = "fault_and_root_cause_reproduced_without_fixed_baseline"
+    elif record.fix_validated is True:
+        handoff_status = "completed"
+        next_action = None
+        reason = "fixed_comparison_and_required_regressions_passed"
+    elif record.fix_validated is False:
+        handoff_status = "fixed_comparison_failed"
+        next_action = "inspect_fixed_build_or_replay_failure"
+        reason = "fixed_comparison_did_not_validate"
+    else:
+        handoff_status = "fixed_comparison_inconclusive"
+        next_action = "resolve_fixed_comparison_or_required_regressions"
+        reason = "fixed_comparison_did_not_reach_a_conclusive_result"
+    stages["handoff"] = {
+        "status": handoff_status,
+        "candidate_status": record.verdict_label(),
+        "next_action": next_action,
+        "reason": reason,
+        "terminal_for_verification_attempt": True,
+    }
+    stages["build_reproducibility"] = {
+        "status": (
+            replay.binary_reproducibility_status
+            if replay is not None else "unavailable"
+        ),
+        "comparison_basis": "full_sha256",
+        "discovery_binary_sha256": (
+            replay.discovery_binary_sha256 if replay is not None else None
+        ),
+        "independent_binary_sha256": (
+            replay.vuln_binary_sha256 if replay is not None else None
+        ),
+        "changes_verdict": False,
+    }
+
+    missing_stages: list[str] = []
+    if stages.get("raw_sample", {}).get("status") != "sealed":
+        missing_stages.append("raw_sample_identity")
+    if stages.get("dedup", {}).get("status") not in {
+        "cluster_representative", "isolated",
+    }:
+        missing_stages.append("dedup")
+    if stages.get("minimization", {}).get("status") != "verified":
+        missing_stages.append("minimization")
+    if replay_status != "reproduced" or stages["independent_replay"]["input_role"] != "minimized_poc":
+        missing_stages.append("independent_minimized_replay")
+    if fixed_status not in {"validated", "failed", "inconclusive"}:
+        missing_stages.append("fixed_comparison")
+    elif stages["fixed_comparison"]["input_role"] != "minimized_poc":
+        missing_stages.append("fixed_comparison_on_minimized_poc")
+
+    return {
+        "schema": "crash-lifecycle/1",
+        "candidate_id": candidate.vulnerability_id,
+        "completion_status": "closed" if not missing_stages else "incomplete",
+        "missing_stages": missing_stages,
+        "stages": stages,
+    }
+
+
+CompileFn = Callable[..., CompileResult]
 RunFn = Callable[[Path, Path, Path], RunOutcome]
+_BUDGET_REMAINING_KEY = "verification_budget_remaining_ms"
+_COMPILE_TIMEOUT_S = 180.0
 
 
-def _sandbox_compile(sources: list[Path], output_path: Path) -> CompileResult:
+def _sandbox_compile(
+    sources: list[Path], output_path: Path, *, timeout_s: float | None = None,
+) -> CompileResult:
     return compile_fuzz_target(
-        sources, output_path, flags=_DEFAULT_FLAGS, timeout=180,
+        sources, output_path, flags=_DEFAULT_FLAGS,
+        timeout=_COMPILE_TIMEOUT_S if timeout_s is None else max(0.001, timeout_s),
     )
 
 
-def _sandbox_run(binary: Path, input_path: Path, work_dir: Path) -> RunOutcome:
+def _sandbox_run(binary: Path, input_path: Path, work_dir: Path,
+                 timeout_s: float | None = None) -> RunOutcome:
+    # Stage C: the per-run timeout is clamped to the caller's reserved
+    # verification budget.  ``None`` keeps the legacy 30s default.
+    timeout_ms = int((timeout_s if timeout_s is not None else 30.0) * 1000)
     sandbox = SandboxManager(
         policy=SandboxPolicy(
-            timeout_ms=30_000, collect_runtime_trace=True,
+            timeout_ms=timeout_ms, collect_runtime_trace=True,
             writable_dirs=[work_dir],
         )
     )
@@ -475,6 +681,38 @@ def _sha256_16(path: Path) -> str:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()[:16]
+
+
+def _sha256_full(path: Path) -> str:
+    """Return the complete SHA-256 digest of a built binary."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _compare_discovery_binary(cfg: dict, independent_sha256: str) -> dict:
+    """Describe byte reproducibility without changing the vulnerability verdict."""
+    material = cfg.get("build_material")
+    material = material if isinstance(material, dict) else {}
+    discovery_sha256 = material.get("binary_sha256")
+    if (
+        not isinstance(discovery_sha256, str)
+        or re.fullmatch(r"[0-9a-f]{64}", discovery_sha256) is None
+        or re.fullmatch(r"[0-9a-f]{64}", independent_sha256) is None
+    ):
+        status = "unavailable"
+        discovery_sha256 = None
+    else:
+        status = "matched" if discovery_sha256 == independent_sha256 else "different"
+    return {
+        "status": status,
+        "comparison_basis": "full_sha256",
+        "discovery_binary_sha256": discovery_sha256,
+        "independent_binary_sha256": independent_sha256,
+        "changes_verdict": False,
+    }
 
 
 def _hash_matches(on_disk_hexdigest: str, recorded: str) -> bool:
@@ -509,6 +747,20 @@ class ReplayVerifier:
         self._compile = compile_fn or _sandbox_compile
         self._run = run_fn or _sandbox_run
         self._work_root = work_root
+        # The active settlement is task-local. Concurrent verification calls
+        # on one adapter cannot overwrite each other's budget state.
+        self._budget_settlement: contextvars.ContextVar[int | None] = (
+            contextvars.ContextVar(f"replay_budget_{id(self)}", default=None)
+        )
+
+    def checkpoint_identity(self) -> dict[str, object]:
+        """Return stable replay configuration, excluding task-local budget state."""
+        return {
+            "compile_adapter": self._compile,
+            "run_adapter": self._run,
+            "work_root": str(self._work_root) if self._work_root is not None else None,
+            "budget_contract": "verification-reserve-ms/1",
+        }
 
     # -- config resolution -------------------------------------------------
     def _resolve_config(
@@ -528,6 +780,123 @@ class ReplayVerifier:
         ).hexdigest()[:12]
         return base / f"verify-{tag}"
 
+    # -- Stage C: verification budget / reserve ----------------------------
+    @staticmethod
+    def _resolve_reserve_ms(context: VerificationContext) -> int | None:
+        """Read the optional verification budget reserve (milliseconds).
+
+        Returns ``None`` when no reserve was declared (legacy callers keep the
+        old unlimited behaviour).  An explicit ``<= 0`` reserve means "no budget
+        reserved": the independent replay is not launched and the candidate is
+        kept pending (deferred).
+        """
+        raw = context.metadata.get("verification_reserve_ms")
+        if raw is None:
+            return None
+        if isinstance(raw, bool):
+            logger.warning("invalid boolean verification_reserve_ms; refusing replay")
+            return 0
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            logger.warning(
+                "invalid verification_reserve_ms=%r; refusing unbounded replay", raw)
+            return 0
+
+    @staticmethod
+    def _take_run_budget(
+        budget_remaining_ms: int | None, per_run_s: float = PER_RUN_TIMEOUT_S,
+    ) -> tuple[float | None, int | None]:
+        """Draw one run's TIMEOUT CEILING out of the shared reserve pool.
+
+        This does NOT deduct the ceiling from the pool -- the caller settles
+        the ACTUAL monotonic elapsed time after the run via
+        :meth:`_settle_run_budget`.  Returns ``(timeout_s, remaining_ms)``
+        where ``timeout_s`` is clamped to ``min(per_run_s, remaining/1000)``.
+        A positive sub-second balance is passed through as a fractional timeout.
+        Only an exhausted finite pool returns ``(None, remaining)``. A ``None``
+        pool (unlimited legacy) returns the default per-run timeout.
+        """
+        if budget_remaining_ms is None:
+            return per_run_s, None
+        if budget_remaining_ms <= 0:
+            return None, budget_remaining_ms
+        timeout_s = min(per_run_s, budget_remaining_ms / 1000.0)
+        return timeout_s, budget_remaining_ms
+
+    @staticmethod
+    def _settle_run_budget(
+        budget_remaining_ms: int | None, elapsed_ms: float,
+    ) -> int | None:
+        """Reduce the shared pool by the ACTUAL elapsed wall time (ms)."""
+        if budget_remaining_ms is None:
+            return None
+        charged_ms = max(0, math.ceil(float(elapsed_ms)))
+        return max(0, budget_remaining_ms - charged_ms)
+
+    def _invoke_run(
+        self, binary: Path, input_path: Path, work_dir: Path,
+        *, timeout_s: float | None = None,
+    ) -> RunOutcome:
+        """Invoke the injected run_fn, passing ``timeout_s`` when it opts in.
+
+        Legacy callables remain usable when no finite reserve is configured.
+        A finite reserve requires a timeout-aware adapter; otherwise the
+        action is refused instead of silently running without a bound.
+        """
+        try:
+            params = inspect.signature(self._run).parameters
+        except (TypeError, ValueError):
+            params = {}
+        accepts = any(
+            p.kind == p.VAR_KEYWORD or name == "timeout_s"
+            for name, p in params.items()
+        )
+        if accepts:
+            return self._run(binary, input_path, work_dir, timeout_s=timeout_s)
+        if timeout_s is not None:
+            return RunOutcome(
+                False, False, -1,
+                "finite verification budget requires a timeout-aware run adapter",
+            )
+        return self._run(binary, input_path, work_dir)
+
+    def _verdict_deferred(
+        self, candidate: VulnerabilityCandidate, context: VerificationContext,
+        reason: str,
+    ) -> VerificationResult:
+        """Budget / identity precondition not met: keep the candidate pending.
+
+        The independent replay was NOT executed, so the candidate stays at
+        ``CANDIDATE`` (discovered, awaiting verification) rather than being
+        promoted or rejected.  The deferred reason is recorded on the structured
+        result and the four-tuple record.
+        """
+        record = VerificationRecord(
+            candidate_id=candidate.vulnerability_id,
+            discovery_run_id="",
+            verification_run_id="",
+            fault_reproduced=None,
+            root_cause_supported=None,
+            fix_validated=None,
+            notes=reason,
+        )
+        return VerificationResult(
+            vulnerability_id=candidate.vulnerability_id,
+            task_id=context.task_id,
+            status=VulnerabilityStatus.CANDIDATE,
+            confidence=0.0,
+            rationale=reason,
+            evidence_ids=[],
+            metadata={
+                "independent_replay": True,
+                "verification_deferred": True,
+                "deferred_reason": reason,
+                "failure_classification": "budget_exhausted",
+                "verification_record": record.to_metadata_dict(),
+            },
+        )
+
     @staticmethod
     def _log_evidence(
         candidate: VulnerabilityCandidate,
@@ -538,8 +907,14 @@ class ReplayVerifier:
         discovery_run_id: str,
         build_variant: str,
         outcome: RunOutcome,
+        built_binary_sha256: str | None = None,
+        binary_reproducibility: dict | None = None,
     ) -> Evidence:
         """Bind a completed replay log to its task, candidate and fresh run."""
+        replay_context = candidate.metadata.get("replay_context")
+        replay_context = replay_context if isinstance(replay_context, dict) else {}
+        minimized = candidate.metadata.get("minimized_poc")
+        minimized = minimized if isinstance(minimized, dict) else {}
         return Evidence(
             evidence_id=evidence_id,
             task_id=candidate.task_id,
@@ -550,13 +925,51 @@ class ReplayVerifier:
             data={
                 "vulnerability_id": candidate.vulnerability_id,
                 "target_id": candidate.target_id,
+                # CasePack and evidence-integrity consumers use data.run_id as
+                # the sealed producer identity. Keep the explicit alias for
+                # older callers, but write the canonical field at production.
+                "run_id": run_id,
                 "independent_run_id": run_id,
                 "discovery_run_id": discovery_run_id,
                 "build_variant": build_variant,
+                "independent_binary_sha256": built_binary_sha256,
+                "binary_reproducibility": (
+                    dict(binary_reproducibility)
+                    if binary_reproducibility is not None else None
+                ),
                 "artifact_sha256": sha256_hex_prefix(path),
+                # Carry the discovery-side identity through independent
+                # vulnerable/fixed observations so the evidence chain can be
+                # audited without inferring which sample or harness was used.
+                "replay_job_id": replay_context.get("replay_job_id"),
+                "discovery_input_sha256": replay_context.get("input_sha256"),
+                "discovery_build_id": replay_context.get("build_id"),
+                "discovery_source_snapshot_id": replay_context.get("source_snapshot_id"),
+                "discovery_harness_version": replay_context.get("harness_version"),
+                "root_cause_key": candidate.metadata.get("root_cause_key"),
+                "crash_fingerprint": candidate.metadata.get("crash_fingerprint"),
+                "fingerprint_kind": candidate.metadata.get("fingerprint_kind"),
+                "source_evidence_ids": list(candidate.evidence_ids),
+                "minimized_input_sha256": minimized.get("artifact_sha256"),
+                "minimized_evidence_id": minimized.get("evidence_id"),
+                "replay_input_role": (
+                    "minimized_poc" if replay_context.get("replay_input_path")
+                    else "raw_sample"
+                ),
+                "replay_input_sha256": (
+                    replay_context.get("replay_input_sha256")
+                    or replay_context.get("input_sha256")
+                ),
+                "replay_input_evidence_id": replay_context.get(
+                    "replay_input_evidence_id"
+                ),
                 "executed": outcome.executed,
                 "timed_out": outcome.timed_out,
                 "return_code": outcome.return_code,
+                # Stage D: seal the captured stream identities so the fixed-vs
+                # vulnerable comparison can be re-audited byte-for-byte.
+                "stdout_sha256": behavior_oracle.sha256_text(outcome.stdout),
+                "stderr_sha256": behavior_oracle.sha256_text(outcome.stderr),
                 "provenance": {
                     "engine": "independent_replay",
                     "independence_group": f"independent_replay:{run_id}",
@@ -567,10 +980,75 @@ class ReplayVerifier:
             created_by="independent_replay",
         )
 
+    @staticmethod
+    def _seal_produced_files(work_dir: Path) -> dict[str, str | None]:
+        """Map produced artifacts in a run dir to their content sha256.
+
+        The BehaviorOracle output-file checks judge this sealed identity rather
+        than re-running the build.  Missing files are represented by their
+        absence (the oracle treats declared-must-exist files as failures).
+        """
+        sealed: dict[str, str | None] = {}
+        if not work_dir.is_dir():
+            return sealed
+        for path in work_dir.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(work_dir).as_posix()
+            if rel.endswith(".log"):
+                continue
+            sealed[rel] = sha256_hex_prefix(path)
+        return sealed
+
     # -- pipeline ----------------------------------------------------------
     async def verify(
         self, candidate: VulnerabilityCandidate, context: VerificationContext
     ) -> VerificationResult:
+        """Return a verdict with this call's own settled budget balance."""
+        result = await self._verify_with_budget(candidate, context)
+        metadata = dict(result.metadata)
+        metadata[_BUDGET_REMAINING_KEY] = self._budget_settlement.get()
+        return result.model_copy(update={"metadata": metadata})
+
+    def _invoke_compile(
+        self, sources: list[Path], output_path: Path, *, timeout_s: float | None,
+    ) -> CompileResult:
+        """Call a compile adapter with a hard timeout when a finite budget exists."""
+        try:
+            params = inspect.signature(self._compile).parameters
+        except (TypeError, ValueError):
+            params = {}
+        accepts_timeout = any(
+            p.kind == p.VAR_KEYWORD or name == "timeout_s"
+            for name, p in params.items()
+        )
+        if accepts_timeout:
+            return self._compile(sources, output_path, timeout_s=timeout_s)
+        if timeout_s is not None:
+            return CompileResult(
+                compiled=False,
+                reason="finite verification budget requires a timeout-aware compile adapter",
+            )
+        return self._compile(sources, output_path)
+
+    async def _verify_with_budget(
+        self, candidate: VulnerabilityCandidate, context: VerificationContext
+    ) -> VerificationResult:
+        # Stage C: verification budget.  An explicit reserve of 0 (or less)
+        # means no independent replay may run: the candidate is kept pending
+        # (CANDIDATE) with a deferred reason instead of crashing or being
+        # promoted.  No reserve declared -> unlimited (legacy callers).
+        reserve_ms = self._resolve_reserve_ms(context)
+        if reserve_ms is not None and reserve_ms <= 0:
+            self._budget_settlement.set(0)
+            return self._verdict_deferred(
+                candidate, context,
+                "verification budget reserved is 0; independent replay not "
+                "executed, candidate kept as CANDIDATE pending (deferred)",
+            )
+        budget_remaining_ms: int | None = reserve_ms
+        self._budget_settlement.set(budget_remaining_ms)
+
         cfg = self._resolve_config(candidate, context)
         if cfg is None:
             return self._verdict(
@@ -598,31 +1076,37 @@ class ReplayVerifier:
                 replay=None,
             )
 
-        # W6 / M3+M10: harness-validity entry gate.  Reuse the W1 harness
-        # validity evidence (HarnessValidity) rather than re-judging the
-        # sanitizer text.  A harness that violates object preconditions, never
-        # routes input to a public entry, or crashed on the bootstrap seed is a
-        # harness defect -- its crash is REJECTED, never confirmed.  When the
-        # evidence was not wired into this replay job we stay open (we neither
-        # confirm nor dismiss) rather than fabricating a verdict.
+        # W6 / M3+M10 / Stage D: sourced harness-validity entry gate.  The
+        # discovery side's HarnessValidity snapshot is normalized into an
+        # explicit valid/invalid/unknown classification:
+        #   * invalid  -> the crash was proven harness MISUSE; the candidate is
+        #     REJECTED as a target finding, while the target's own clues stay in
+        #     metadata (we never declare the target itself bug-free);
+        #   * unknown  -> NOT rejected here; a well-formed harness that died on
+        #     the bootstrap seed may still be a real target fault.  It flows to
+        #     root-cause/feasibility and CANNOT promote to CONFIRMED.
+        #   * valid    -> the replay may proceed to a confirmation.
         harness_validity = cfg.get("harness_validity")
         target_effectively_tested = cfg.get("target_effectively_tested")
-        if isinstance(harness_validity, dict):
-            _pre = bool(harness_validity.get("preconditions_ok", True))
-            _reached = bool(harness_validity.get("input_reached_entry", True))
-            _build = bool(harness_validity.get("build_valid", True))
-            _smoke = str(harness_validity.get("smoke", "") or "")
-            if (not _pre) or (not _reached) or (not _build) \
-                    or _smoke == "harness_crash_on_seed":
-                return self._verdict(
-                    candidate, context, VulnerabilityStatus.REJECTED,
-                    "W6 harness-validity gate: the crash was induced by a "
-                    "defective harness (NULL handle / input never reaches a "
-                    "public entry / harness build invalid / crash on seed); "
-                    "this is NOT a target vulnerability",
-                    replay=None,
-                    failure_classification="harness_invalid",
-                )
+        from vulnagent.automation.harness_validity import (
+            HARNESS_INVALID,
+            HARNESS_VALID,
+            normalize_harness_validity,
+        )
+        norm = normalize_harness_validity(harness_validity)
+        if norm is not None and norm.state == HARNESS_INVALID:
+            return self._verdict(
+                candidate, context, VulnerabilityStatus.REJECTED,
+                "W6/Stage-D harness-validity gate: the crash was proven harness "
+                f"misuse ({'; '.join(norm.reasons)}); this candidate is not a "
+                "target finding. Target-side clues are preserved in metadata "
+                "rather than declaring the target bug-free.",
+                replay=None,
+                failure_classification="harness_invalid",
+                extra_metadata={
+                    "harness_validity_assessment": norm.to_metadata(),
+                },
+            )
 
         # Section 4-A: fail-closed identity binding BEFORE any rebuild.  The
         # independent re-run must use the EXACT input bytes and vulnerable
@@ -649,6 +1133,18 @@ class ReplayVerifier:
                 reason, replay=None,
                 failure_classification=failure_classification,
             )
+        minimized_input_error = self._check_minimized_replay_binding(
+            candidate, context, cfg,
+        )
+        if minimized_input_error is not None:
+            failure_classification, reason = minimized_input_error
+            return self._verdict(
+                candidate, context, VulnerabilityStatus.UNCERTAIN,
+                reason, replay=None,
+                failure_classification=failure_classification,
+            )
+        if cfg.get("replay_input_path"):
+            input_path = Path(str(cfg["replay_input_path"])).resolve()
         input_sha_match = bool(cfg.get("input_sha256")) or None
         source_build_match = bool(cfg.get("vuln_sources_sha256")) or None
 
@@ -659,9 +1155,34 @@ class ReplayVerifier:
         vuln_log_ev_id = f"verify-{independent_run_id}-vuln-replay-log"
         fixed_log_ev_id = f"verify-{independent_run_id}-fixed-replay-log"
 
-        # 1) Build the vulnerable target.
+        # 1) Build the vulnerable target within the same per-candidate reserve
+        # used by every subsequent replay and legal regression run.
         vuln_bin = work / "vuln" / "target.exe"
-        vres = self._compile(vuln_sources, vuln_bin)
+        build_timeout_s, budget_remaining_ms = self._take_run_budget(
+            budget_remaining_ms, per_run_s=_COMPILE_TIMEOUT_S,
+        )
+        self._budget_settlement.set(budget_remaining_ms)
+        if build_timeout_s is None:
+            return self._verdict_deferred(
+                candidate, context,
+                "verification budget exhausted before vulnerable build; "
+                "independent replay not executed",
+            )
+        t_build = time.monotonic()
+        try:
+            vres = self._invoke_compile(
+                vuln_sources, vuln_bin,
+                timeout_s=(build_timeout_s if budget_remaining_ms is not None else None),
+            )
+        except Exception as exc:
+            vres = CompileResult(
+                compiled=False, reason=f"compile adapter failed: {exc}",
+            )
+        finally:
+            budget_remaining_ms = self._settle_run_budget(
+                budget_remaining_ms, (time.monotonic() - t_build) * 1000,
+            )
+            self._budget_settlement.set(budget_remaining_ms)
         if not vres.compiled or vuln_bin is None or not vuln_bin.is_file():
             return self._verdict(
                 candidate, context, VulnerabilityStatus.UNCERTAIN,
@@ -669,11 +1190,36 @@ class ReplayVerifier:
                 f"{vres.reason} {vres.stderr[:300]}; environment failure, "
                 "not a verdict",
                 replay=None,
+                failure_classification="vulnerable_build_failure",
                 independent_run_id=independent_run_id,
             )
 
+        vuln_binary_sha256 = _sha256_full(vuln_bin)
+        binary_reproducibility = _compare_discovery_binary(
+            cfg, vuln_binary_sha256,
+        )
+
         # 2) Second execution with the SAME input.
-        vrun = self._run(vuln_bin, input_path, work / "vuln")
+        vuln_timeout_s, budget_remaining_ms = self._take_run_budget(budget_remaining_ms)
+        self._budget_settlement.set(budget_remaining_ms)
+        if vuln_timeout_s is None:
+            return self._verdict_deferred(
+                candidate, context,
+                "verification budget exhausted before vulnerable replay; "
+                "independent execution not launched",
+            )
+        t_vuln = time.monotonic()
+        try:
+            vrun = self._invoke_run(
+                vuln_bin, input_path, work / "vuln",
+                timeout_s=(vuln_timeout_s if budget_remaining_ms is not None else None),
+            )
+        except Exception as exc:
+            vrun = RunOutcome(False, False, -1, f"replay adapter failed: {exc}")
+        finally:
+            budget_remaining_ms = self._settle_run_budget(
+                budget_remaining_ms, (time.monotonic() - t_vuln) * 1000)
+            self._budget_settlement.set(budget_remaining_ms)
         output_file = work / "vuln" / "replay.log"
         output_file.write_text(
             f"input: {input_path}\n"
@@ -690,6 +1236,8 @@ class ReplayVerifier:
             run_id=independent_run_id,
             discovery_run_id=str(cfg.get("discovery_run_id") or ""),
             build_variant="vulnerable", outcome=vrun,
+            built_binary_sha256=vuln_binary_sha256,
+            binary_reproducibility=binary_reproducibility,
         )]
         if not vrun.executed or vrun.timed_out:
             return self._verdict(
@@ -698,6 +1246,7 @@ class ReplayVerifier:
                 f"(executed={vrun.executed}, timed_out={vrun.timed_out}); "
                 "not a verdict",
                 replay=None,
+                failure_classification="env_or_abnormal",
                 independent_run_id=independent_run_id,
                 verification_evidence_ids=[vuln_log_ev_id],
                 generated_evidence=generated_evidence,
@@ -804,6 +1353,76 @@ class ReplayVerifier:
                 extra_metadata={"w6_review": w6_review},
             )
 
+        # Stage D fail-closed: an independently reproduced fault cannot promote
+        # to CONFIRMED unless the harness-validity evidence says VALID.
+        # Unknown validity (including evidence never wired) blocks confirmation
+        # rather than defaulting to legal.  The fault itself is preserved as a
+        # reproduced-but-unconfirmed finding (UNCERTAIN), never dismissed.
+        if norm is None or norm.state != HARNESS_VALID:
+            validity_state = norm.state if norm is not None else "not_wired"
+            validity_note = (
+                "harness validity is unknown; confirmation remains blocked"
+            )
+            replay = ReplayComparison(
+                second_execution=True,
+                replayed_crash=True,
+                signature=signature[0] if signature else None,
+                signature_cwe=sig_cwe,
+                root_cause_matches=bool(root_supported),
+                fixed_compared=False,
+                fix_confirmed=None,
+                fixed_crashed=None,
+                fixed_timed_out=None,
+                vuln_terminal_state=TERMINAL_FAULT_REPRODUCED,
+                vuln_build_hash=_sha256_16(vuln_bin),
+                vuln_binary_sha256=vuln_binary_sha256,
+                binary_reproducibility_status=binary_reproducibility["status"],
+                discovery_binary_sha256=(
+                    binary_reproducibility["discovery_binary_sha256"]
+                ),
+                replay_output_path=str(output_file),
+                notes=(validity_note,),
+                fault_reproduced=True,
+                root_cause_supported=bool(root_supported),
+                fix_validated=None,
+                course_judge_status="not_judged",
+                observed_access=observed_access,
+            )
+            record = VerificationRecord(
+                candidate_id=candidate.vulnerability_id,
+                discovery_run_id=str(cfg.get("discovery_run_id") or ""),
+                verification_run_id=independent_run_id,
+                fault_reproduced=True,
+                root_cause_supported=bool(root_supported),
+                fix_validated=None,
+                input_sha256_match=input_sha_match,
+                source_build_match=source_build_match,
+                verification_evidence_ids=[vuln_log_ev_id],
+                notes=validity_note,
+            )
+            return self._verdict(
+                candidate, context, VulnerabilityStatus.UNCERTAIN,
+                f"fault was independently reproduced but harness validity is '{validity_state}'; "
+                "a confirmed target fault requires a VALID harness (build + "
+                "object preconditions + input reaching a public entry + benign "
+                "seed survival). Verdict stays UNCERTAIN rather than defaulting "
+                "the harness to legal.",
+                replay=replay,
+                independent_run_id=independent_run_id,
+                failure_classification="harness_validity_unknown",
+                verification_evidence_ids=[vuln_log_ev_id],
+                record=record,
+                generated_evidence=generated_evidence,
+                extra_metadata={
+                    "w6_review": w6_review,
+                    "harness_validity_assessment": (
+                        norm.to_metadata() if norm is not None
+                        else {"state": "unknown", "source": "unknown",
+                              "reasons": ["harness-validity evidence not wired"]}
+                    ),
+                },
+            )
+
         if root_contradiction is not None or not root_supported:
             detail = (
                 f"observed {signature[0]} ({sig_cwe}) access="
@@ -848,154 +1467,409 @@ class ReplayVerifier:
         fixed_crashed: bool | None = None
         fixed_timed_out: bool | None = None
         fixed_build_hash: str | None = None
+        fixed_binary_sha256: str | None = None
         fixed_terminal_state: str | None = None
         fix_notes: list[str] = []
         if fixed_compared:
             fixed_bin = work / "fixed" / "target.exe"
-            fres = self._compile(fixed_sources, fixed_bin)
-            if not fres.compiled or not fixed_bin.is_file():
+            fixed_build_timeout_s, budget_remaining_ms = self._take_run_budget(
+                budget_remaining_ms, per_run_s=_COMPILE_TIMEOUT_S,
+            )
+            self._budget_settlement.set(budget_remaining_ms)
+            if fixed_build_timeout_s is None:
                 fixed_terminal_state = TERMINAL_ENV_FAILURE
                 fixed_timed_out = False
-                fix_confirmed = False
+                fix_confirmed = None
                 fix_notes.append(
-                    f"fixed build failed ({fres.reason}); fix NOT confirmed"
+                    "verification budget exhausted before fixed build; "
+                    "fix comparison deferred (not credited)")
+                fres = CompileResult(
+                    compiled=False,
+                    reason="verification budget exhausted before fixed build",
                 )
             else:
+                t_fixed_build = time.monotonic()
+                try:
+                    fres = self._invoke_compile(
+                        fixed_sources, fixed_bin,
+                        timeout_s=(
+                            fixed_build_timeout_s
+                            if budget_remaining_ms is not None else None
+                        ),
+                    )
+                except Exception as exc:
+                    fres = CompileResult(
+                        compiled=False,
+                        reason=f"fixed compile adapter failed: {exc}",
+                    )
+                finally:
+                    budget_remaining_ms = self._settle_run_budget(
+                        budget_remaining_ms,
+                        (time.monotonic() - t_fixed_build) * 1000,
+                    )
+                    self._budget_settlement.set(budget_remaining_ms)
+            if not fres.compiled or not fixed_bin.is_file():
+                if fixed_build_timeout_s is not None:
+                    fixed_terminal_state = TERMINAL_ENV_FAILURE
+                    fixed_timed_out = False
+                    fix_confirmed = False
+                    fix_notes.append(
+                        f"fixed build failed ({fres.reason}); fix NOT confirmed"
+                    )
+            else:
                 fixed_build_hash = _sha256_16(fixed_bin)
-                frun = self._run(fixed_bin, input_path, work / "fixed")
-                fixed_timed_out = frun.timed_out
-                fout = work / "fixed" / "replay.log"
-                fout.write_text(
-                    f"input: {input_path}\n"
-                    f"return_code: {frun.return_code}\n"
-                    f"timed_out: {frun.timed_out}\n"
-                    f"executed: {frun.executed}\n"
-                    f"stderr:\n{frun.stderr[:8192]}\n",
-                    encoding="utf-8",
-                )
-                generated_evidence.append(self._log_evidence(
-                    candidate, evidence_id=fixed_log_ev_id, path=fout,
-                    run_id=independent_run_id,
-                    discovery_run_id=str(cfg.get("discovery_run_id") or ""),
-                    build_variant="fixed", outcome=frun,
-                ))
-                f_sig = detect_signature(frun.stderr)
-                fixed_terminal_state = classify_terminal(
-                    executed=frun.executed, timed_out=frun.timed_out,
-                    rc=frun.return_code, stderr=frun.stderr, signature=f_sig,
-                )
-                fixed_crashed = fixed_terminal_state in (
-                    TERMINAL_FAULT_REPRODUCED, TERMINAL_ASSERT,
-                    TERMINAL_UNKNOWN, TERMINAL_LOAD_ERROR,
-                )
-                if fixed_terminal_state in (
-                    TERMINAL_ENV_FAILURE, TERMINAL_TIMEOUT,
-                ):
-                    fix_confirmed = False
+                fixed_binary_sha256 = _sha256_full(fixed_bin)
+                fixed_timeout_s, budget_remaining_ms = self._take_run_budget(
+                    budget_remaining_ms)
+                self._budget_settlement.set(budget_remaining_ms)
+                if fixed_timeout_s is None:
+                    # Budget exhausted before the fixed PoV run: do not launch.
+                    # The fix stays unvalidated (unknown), not credited.
+                    fixed_terminal_state = TERMINAL_ENV_FAILURE
+                    fixed_timed_out = False
+                    fix_confirmed = None
                     fix_notes.append(
-                        "fixed run environment failure/timeout; "
-                        "fix NOT confirmed"
+                        "verification budget exhausted before the fixed-build "
+                        "run; fix comparison deferred (not credited)")
+                else:
+                    t_fixed = time.monotonic()
+                    try:
+                        frun = self._invoke_run(
+                            fixed_bin, input_path, work / "fixed",
+                            timeout_s=(
+                                fixed_timeout_s
+                                if budget_remaining_ms is not None else None
+                            ))
+                    except Exception as exc:
+                        frun = RunOutcome(
+                            False, False, -1,
+                            f"fixed replay adapter failed: {exc}",
+                        )
+                    finally:
+                        budget_remaining_ms = self._settle_run_budget(
+                            budget_remaining_ms,
+                            (time.monotonic() - t_fixed) * 1000)
+                        self._budget_settlement.set(budget_remaining_ms)
+                    fixed_timed_out = frun.timed_out
+                    fout = work / "fixed" / "replay.log"
+                    fout.write_text(
+                        f"input: {input_path}\n"
+                        f"return_code: {frun.return_code}\n"
+                        f"timed_out: {frun.timed_out}\n"
+                        f"executed: {frun.executed}\n"
+                        f"stderr:\n{frun.stderr[:8192]}\n",
+                        encoding="utf-8",
                     )
-                elif fixed_terminal_state == TERMINAL_FAULT_REPRODUCED:
-                    fix_confirmed = False
-                    fix_notes.append(
-                        f"fixed build still crashes with {f_sig[0]}; "
-                        "fix NOT confirmed"
+                    generated_evidence.append(self._log_evidence(
+                        candidate, evidence_id=fixed_log_ev_id, path=fout,
+                        run_id=independent_run_id,
+                        discovery_run_id=str(cfg.get("discovery_run_id") or ""),
+                        build_variant="fixed", outcome=frun,
+                        built_binary_sha256=fixed_binary_sha256,
+                    ))
+                    f_sig = detect_signature(frun.stderr)
+                    fixed_terminal_state = classify_terminal(
+                        executed=frun.executed, timed_out=frun.timed_out,
+                        rc=frun.return_code, stderr=frun.stderr, signature=f_sig,
                     )
-                elif fixed_terminal_state == TERMINAL_NORMAL:
-                    # W6 / M8: a normal exit on the PoV is necessary but not
-                    # sufficient.  When legal regression inputs are supplied we
-                    # re-run them on the fixed build: a genuine fix still parses
-                    # legal input; a pseudo-fix (harness return / reject-all /
-                    # entry bail) does NOT.  Without legal inputs we cannot
-                    # rule out a pseudo-fix, so the fix stays unvalidated.
-                    legal_inputs = self._paths(cfg.get("legal_inputs"))
-                    legal_runs = []
-                    if legal_inputs:
+                    fixed_crashed = fixed_terminal_state in (
+                        TERMINAL_FAULT_REPRODUCED, TERMINAL_ASSERT,
+                        TERMINAL_UNKNOWN, TERMINAL_LOAD_ERROR,
+                    )
+                    if fixed_terminal_state in (
+                        TERMINAL_ENV_FAILURE, TERMINAL_TIMEOUT,
+                    ):
+                        fix_confirmed = False
+                        fix_notes.append(
+                            "fixed run environment failure/timeout; "
+                            "fix NOT confirmed"
+                        )
+                    elif fixed_terminal_state == TERMINAL_FAULT_REPRODUCED:
+                        fix_confirmed = False
+                        fix_notes.append(
+                            f"fixed build still crashes with {f_sig[0]}; "
+                            "fix NOT confirmed"
+                        )
+                    elif fixed_terminal_state == TERMINAL_NORMAL:
+                        # W6 / M8: a normal exit on the PoV is necessary but not
+                        # sufficient.  We re-run each DECLARED legal regression
+                        # sample on the fixed build and judge it by its own
+                        # executable oracle.  A missing sample, a timeout, an
+                        # un-runnable oracle or a runner exception degrades THAT
+                        # sample to ``unknown`` and verification continues -- it
+                        # never crashes the whole stage.
+                        legal_inputs = self._paths(cfg.get("legal_inputs"))
+                        legal_identity = cfg.get("legal_inputs_identity")
+                        if not isinstance(legal_identity, list):
+                            legal_identity = []
+                        global_oracles = cfg.get("behavior_oracles")
+                        # G4: produce files are sealed AFTER each legal sample
+                        # runs, so a per-sample oracle judges the files produced
+                        # BY THAT SAMPLE -- not the pre-loop state, and not
+                        # residual files from a previous sample that could make
+                        # the next sample pass by contamination.
+                        produced_files_by_sample: list[dict[str, str | None]] = []
+                        legal_runs = []
+                        legal_sample_results: list = []
                         for li_idx, li in enumerate(legal_inputs):
-                            if not li.is_file():
+                            recorded = dict(
+                                legal_identity[li_idx]
+                                if li_idx < len(legal_identity) else {})
+                            # The resolved on-disk path always wins, even when no
+                            # identity manifest entry was supplied for this sample.
+                            recorded["path"] = str(li)
+                            timeout_s, budget_remaining_ms = self._take_run_budget(
+                                budget_remaining_ms)
+                            self._budget_settlement.set(budget_remaining_ms)
+                            if timeout_s is None:
+                                legal_sample_results.append(
+                                    behavior_regression.build_legal_sample_result(
+                                        index=li_idx, recorded=recorded,
+                                        outcome=None,
+                                        run_error="verification budget exhausted "
+                                                  "before this legal sample"))
                                 continue
-                            # R3 / P0-D: each legal sample gets its OWN work
-                            # dir so its log never overwrites the PoV replay.log.
+                            if not li.is_file():
+                                logger.warning(
+                                    "legal sample %d missing on disk at verify "
+                                    "time: %s", li_idx, li)
+                                legal_sample_results.append(
+                                    behavior_regression.build_legal_sample_result(
+                                        index=li_idx, recorded=recorded,
+                                        outcome=None,
+                                        run_error="legal sample file missing on "
+                                                  "disk at verify time"))
+                                continue
+                            # Fail-closed identity re-check before running.
+                            sha_matched: bool | None = None
+                            recorded_sha = str(recorded.get("sha256") or "")
+                            if recorded_sha:
+                                try:
+                                    # CLI-ingested legal samples carry the full
+                                    # digest; a 16-character display prefix
+                                    # cannot validate that stronger binding.
+                                    on_disk = sha256_hex_prefix(li, length=64)
+                                    sha_matched = _hash_matches(on_disk, recorded_sha)
+                                except OSError as exc:
+                                    logger.warning(
+                                        "legal sample %d could not be hashed: %s",
+                                        li_idx, exc)
+                                    legal_sample_results.append(
+                                        behavior_regression.build_legal_sample_result(
+                                            index=li_idx, recorded=recorded,
+                                            outcome=None,
+                                            run_error=f"legal sample could not "
+                                                      f"be hashed: {exc}"))
+                                    continue
+                                if not sha_matched:
+                                    legal_sample_results.append(
+                                        behavior_regression.build_legal_sample_result(
+                                            index=li_idx, recorded=recorded,
+                                            outcome=None, sha256_matched=False))
+                                    continue
                             legal_work = work / "fixed" / "legal" / f"sample-{li_idx}"
                             legal_work.mkdir(parents=True, exist_ok=True)
-                            lr = self._run(fixed_bin, li, legal_work)
+                            try:
+                                t_legal = time.monotonic()
+                                lr = self._invoke_run(
+                                    fixed_bin, li, legal_work,
+                                    timeout_s=(
+                                        timeout_s
+                                        if budget_remaining_ms is not None else None
+                                    ))
+                            except Exception as exc:  # one bad sample never kills
+                                logger.exception(
+                                    "legal sample %d runner crashed: %s", li_idx, exc)
+                                legal_sample_results.append(
+                                    behavior_regression.build_legal_sample_result(
+                                        index=li_idx, recorded=recorded,
+                                        outcome=None,
+                                        run_error=f"legal sample runner "
+                                                  f"exception: {exc}"))
+                                continue
+                            finally:
+                                if "t_legal" in locals():
+                                    budget_remaining_ms = self._settle_run_budget(
+                                        budget_remaining_ms,
+                                        (time.monotonic() - t_legal) * 1000)
+                                    self._budget_settlement.set(budget_remaining_ms)
                             legal_runs.append({
+                                "label": f"fixed-legal[{li_idx}]",
+                                "executed": lr.executed,
+                                "timed_out": lr.timed_out,
                                 "return_code": lr.return_code,
                                 "stdout": lr.stdout or "",
                                 "stderr": lr.stderr or "",
                             })
-                    # R3 / P0-D: hand the fixed source text to the pseudo-fix
-                    # scanner so a direct early-return patch is detected even
-                    # when legal runs happen to exit cleanly.
-                    fixed_source_text = "\n".join(
-                        p.read_text(encoding="utf-8", errors="replace")
-                        for p in fixed_sources if p.is_file()
-                    ) or None
-                    if legal_runs:
+                            # G4: seal produced files AFTER this sample ran so
+                            # the oracle judges this sample's output, not the
+                            # pre-loop state and not a prior sample's residue.
+                            produced_files = dict(
+                                getattr(lr, "produced_files", {}) or {})
+                            if not produced_files:
+                                produced_files = self._seal_produced_files(legal_work)
+                            produced_files_by_sample.append(produced_files)
+                            legal_sample_results.append(
+                                behavior_regression.build_legal_sample_result(
+                                    index=li_idx, recorded=recorded, outcome=lr,
+                                    produced_files=produced_files,
+                                    sha256_matched=sha_matched,
+                                    global_oracles=global_oracles))
+                        legal_regression = behavior_regression.aggregate_legal_regression(
+                            legal_sample_results)
+                        w6_review["legal_regression"] = {
+                            "declared": legal_regression["declared"],
+                            "all_required_passed": legal_regression["all_required_passed"],
+                            "any_required_failed": legal_regression["any_required_failed"],
+                            "any_required_unknown": legal_regression["any_required_unknown"],
+                            "run_id": independent_run_id,
+                            "samples": legal_regression["results"],
+                        }
+                        # Stage D: the declared BehaviorOracle suite is the ONLY way
+                        # to credit "the fixed build still works".  Exit-code 0 with
+                        # a fuzzer banner is not functional correctness.  Missing /
+                        # un-runnable oracles leave fix_confirmed = None (unknown).
+                        # P1: the fixed-build PoV observation is a CRASH-REPRO
+                        # check, NOT a functional sample -- the oracle suite only
+                        # evaluates DECLARED legal samples.
+                        # File oracles were evaluated against each sample's own
+                        # sealed root above. Do not evaluate a global file
+                        # oracle against a union/last-sample view that could let
+                        # one sample borrow another's output.
+                        task_oracles = [
+                            item for item in (global_oracles or [])
+                            if isinstance(item, dict)
+                            and item.get("oracle_type") != behavior_oracle.ORACLE_KIND_OUTPUT_FILE
+                        ]
+                        suite = behavior_oracle.evaluate_oracle_suite(
+                            task_oracles,
+                            observations=[
+                                *[
+                                    behavior_oracle.RunObservation(
+                                        label=item["label"],
+                                        executed=bool(item["executed"]),
+                                        timed_out=bool(item["timed_out"]),
+                                        return_code=item["return_code"],
+                                        stdout=item["stdout"],
+                                        stderr=item["stderr"],
+                                    )
+                                    for item in legal_runs
+                                ],
+                            ],
+                            produced_files={},
+                        )
+                        w6_review["behavior_oracle"] = {
+                            "status": suite.status,
+                            "per_oracle": [
+                                {"kind": v.kind, "status": v.status,
+                                 "reasons": list(v.reasons)}
+                                for v in suite.per_oracle
+                            ],
+                            "declared": suite.declared,
+                        }
+                        # R3 / P0-D: hand the fixed source text to the pseudo-fix
+                        # scanner so a direct early-return patch is detected even
+                        # when legal runs happen to exit cleanly.
+                        fixed_source_text = "\n".join(
+                            p.read_text(encoding="utf-8", errors="replace")
+                            for p in fixed_sources if p.is_file()
+                        ) or None
                         legitimacy = evaluate_fix_legitimacy(
                             pov_fixed_return_code=frun.return_code,
                             pov_fixed_terminal=fixed_terminal_state,
-                            legal_runs=legal_runs,
+                            legal_runs=legal_runs or None,
                             fixed_source_text=fixed_source_text,
                         )
                         w6_review["fix_legitimacy"] = {
                             "kind": legitimacy.kind,
                             "genuine": legitimacy.genuine,
                             "reasons": list(legitimacy.reasons),
-                            "legal_inputs_checked": True,
+                            "legal_inputs_checked": bool(legal_runs),
                         }
-                        if legitimacy.fix_validated:
+                        pseudo_kinds = {
+                            "pseudo_harness_return",
+                            "pseudo_reject_all_input",
+                            "pseudo_entry_bail",
+                        }
+                        # Stage C gate: a fix may be credited ONLY when EVERY
+                        # required legal sample completed AND passed.  A failed
+                        # required sample -> the fix broke functional behaviour
+                        # (NOT confirmed); a missing/timeout/oracle-budget
+                        # unknown -> functional behaviour UNMEASURED (not
+                        # credited).  The PoV clean-exit alone never proves the
+                        # fixed build still works.
+                        # G4: when no global behavior_oracles are declared
+                        # (suite.declared is False), the global suite is empty
+                        # and must NOT block fix_confirmed -- the per-sample
+                        # oracles already gate functional correctness.  Only
+                        # configured global invariants can block.
+                        legal_ok = legal_regression["all_required_passed"]
+                        global_oracles_ok = (
+                            not suite.declared
+                            or suite.status == behavior_oracle.OracleStatus.PASS
+                        )
+                        if (global_oracles_ok
+                                and legitimacy.fix_validated and legal_ok):
                             fix_confirmed = True
                             fix_notes.append(
                                 "fixed build completed normally (rc=0) on the "
-                                "same input and legal regression inputs still parse"
+                                "same input, the declared BehaviorOracle suite "
+                                "passed on legal samples, every required legal "
+                                "sample passed, and the fix-legitimacy review "
+                                "validated the patch"
                             )
-                        else:
+                        elif legal_regression["any_required_failed"]:
                             fix_confirmed = False
                             fix_notes.append(
-                                "fixed build exited normally on the PoV but is "
-                                f"NOT a genuine fix ({legitimacy.kind}): "
+                                "a REQUIRED legal regression sample FAILED on "
+                                "the fixed build (functional regression broken); "
+                                "fix NOT credited"
+                            )
+                        elif suite.status == behavior_oracle.OracleStatus.FAIL:
+                            fix_confirmed = False
+                            fix_notes.append(
+                                "declared BehaviorOracle FAILED on the fixed "
+                                "build (functional correctness not demonstrated)"
+                            )
+                        elif legitimacy.kind in pseudo_kinds:
+                            fix_confirmed = False
+                            fix_notes.append(
+                                f"fixed build is a pseudo-fix ({legitimacy.kind}): "
                                 + "; ".join(legitimacy.reasons)
                             )
+                        else:
+                            fix_confirmed = None
+                            if not legal_regression["declared"]:
+                                why = (
+                                    "no required legal regression sample was "
+                                    "supplied; normal functionality UNVERIFIED"
+                                )
+                            elif legal_regression["any_required_unknown"]:
+                                why = (
+                                    "a required legal regression sample was "
+                                    "missing / timed out / oracle misconfigured / "
+                                    "budget exhausted (unknown); normal "
+                                    "functionality UNVERIFIED"
+                                )
+                            else:
+                                why = (
+                                    f"the BehaviorOracle suite did not pass "
+                                    f"(status={suite.status})"
+                                )
+                            fix_notes.append(
+                                "fixed build exited normally (rc=0) on the same "
+                                f"input, but {why}; fix not credited"
+                            )
                     else:
-                        # R3 / P0-D: NO legal regression samples were supplied.
-                        # "fixed exits normally on the PoV" only proves the same
-                        # input no longer crashes; it does NOT prove the patch
-                        # preserved normal functionality (a direct early return or
-                        # a reject-all guard exits 0 on the PoV too).  We MUST NOT
-                        # fabricate genuine=True / fix_confirmed=True here -- the
-                        # four-tuple keeps "normal functionality maintained" as
-                        # unknown and the verdict stays UNCERTAIN (故障重现、修复
-                        # 未验证) until a real legal regression run is supplied.
-                        fix_confirmed = None
-                        w6_review.setdefault("fix_legitimacy", {})
-                        w6_review["fix_legitimacy"] = {
-                            "kind": "genuine_not_assumed_legal_regression_missing",
-                            "genuine": False,
-                            "reasons": [
-                                "fixed build normal on the PoV, but NO legal "
-                                "regression sample was supplied; a direct return "
-                                "or reject-all pseudo-fix cannot be ruled out, so "
-                                "the fix is NOT credited as genuine"
-                            ],
-                            "legal_inputs_checked": False,
-                        }
+                        # ASSERT / UNKNOWN / LOAD_ERROR: nonzero exit, no
+                        # recognized fault signature -> the fix attempt FAILED,
+                        # not validated (section 4-D: abnormal exit = False).
+                        fix_confirmed = False
                         fix_notes.append(
-                            "fixed build exited normally (rc=0) on the same "
-                            "input, but no legal regression evidence was provided; "
-                            "normal functionality UNVERIFIED, fix not credited"
+                            f"fixed build ended in {fixed_terminal_state} "
+                            f"(rc={frun.return_code}, no recognized fault "
+                            "signature); fix NOT validated (abnormal exit)"
                         )
-                else:
-                    # ASSERT / UNKNOWN / LOAD_ERROR: nonzero exit, no
-                    # recognized fault signature -> the fix attempt FAILED,
-                    # not validated (section 4-D: abnormal exit = False).
-                    fix_confirmed = False
-                    fix_notes.append(
-                        f"fixed build ended in {fixed_terminal_state} "
-                        f"(rc={frun.return_code}, no recognized fault "
-                        "signature); fix NOT validated (abnormal exit)"
-                    )
 
         verification_evidence_ids = [item.evidence_id for item in generated_evidence]
         # Section 4-D four-tuple: fix_validated is True ONLY when a fixed
@@ -1046,6 +1920,12 @@ class ReplayVerifier:
                 _sha256_16(vuln_bin) if vuln_bin.is_file() else None
             ),
             fixed_build_hash=fixed_build_hash,
+            vuln_binary_sha256=vuln_binary_sha256,
+            fixed_binary_sha256=fixed_binary_sha256,
+            binary_reproducibility_status=binary_reproducibility["status"],
+            discovery_binary_sha256=(
+                binary_reproducibility["discovery_binary_sha256"]
+            ),
             replay_output_path=str(output_file),
             notes=tuple(fix_notes),
             fault_reproduced=True,
@@ -1117,9 +1997,22 @@ class ReplayVerifier:
         rebuild at all.
         """
         recorded_input_sha = cfg.get("input_sha256")
+        from_crash_manifest = cfg.get("from_crash_manifest") is True
+        if from_crash_manifest and not recorded_input_sha:
+            return (
+                "input_identity_unavailable",
+                "crash manifest did not seal the discovery-time input digest; "
+                "a digest measured later cannot replace the missing identity",
+            )
         if recorded_input_sha:
-            on_disk = sha256_hex_prefix(input_path)
-            if on_disk != str(recorded_input_sha):
+            recorded_input_sha = str(recorded_input_sha).strip()
+            if re.fullmatch(r"[0-9a-f]{8,64}", recorded_input_sha) is None:
+                return (
+                    "input_identity_invalid",
+                    "recorded input sha256 is not a valid hexadecimal digest",
+                )
+            on_disk = sha256_hex_prefix(input_path, length=64)
+            if not _hash_matches(on_disk, recorded_input_sha):
                 return (
                     "input_identity_mismatch",
                     "input_tampered: recorded sha256 != on-disk sha256 "
@@ -1129,13 +2022,37 @@ class ReplayVerifier:
                 )
 
         recorded_src = cfg.get("vuln_sources_sha256")
+        if from_crash_manifest and (
+            not isinstance(recorded_src, dict) or not recorded_src
+        ):
+            return (
+                "source_identity_unavailable",
+                "crash manifest did not seal discovery-time vulnerable source "
+                "digests; current files cannot replace the missing identity",
+            )
+        if from_crash_manifest and not vuln_sources:
+            return (
+                "source_identity_unavailable",
+                "crash manifest replay has no vulnerable source files to bind",
+            )
         if isinstance(recorded_src, dict) and recorded_src:
             for src in vuln_sources:
                 recorded = recorded_src.get(str(src))
                 if not recorded:
+                    if from_crash_manifest:
+                        return (
+                            "source_identity_unavailable",
+                            f"crash manifest has no discovery-time digest for {src}",
+                        )
                     continue
-                on_disk = sha256_hex_prefix(src)
-                if on_disk != str(recorded):
+                recorded = str(recorded).strip()
+                if re.fullmatch(r"[0-9a-f]{8,64}", recorded) is None:
+                    return (
+                        "source_identity_invalid",
+                        f"recorded source sha256 is invalid for {src}",
+                    )
+                on_disk = sha256_hex_prefix(src, length=64)
+                if not _hash_matches(on_disk, recorded):
                     return (
                         "source_identity_mismatch",
                         "source_tampered: recorded sha256 != on-disk sha256 for "
@@ -1163,6 +2080,49 @@ class ReplayVerifier:
                         "to build the fixed comparison against a swapped fixed "
                         "tree",
                     )
+        if from_crash_manifest:
+            build_material = cfg.get("build_material")
+            if not isinstance(build_material, dict):
+                return (
+                    "build_identity_unavailable",
+                    "crash manifest did not seal build provenance materials; "
+                    "current files cannot replace the missing identity",
+                )
+            build_identity_error = validate_build_identity(
+                build_id=str(cfg.get("build_id") or ""),
+                binary_sha256=str(build_material.get("binary_sha256") or ""),
+                harness_sha256=str(build_material.get("harness_sha256") or ""),
+                build_log_sha256=str(build_material.get("build_log_sha256") or ""),
+                source_snapshot_id=str(cfg.get("source_snapshot_id") or ""),
+                build_command=str(build_material.get("command") or ""),
+            )
+            if build_identity_error:
+                category = (
+                    "build_identity_mismatch"
+                    if "does not match" in build_identity_error
+                    else "build_identity_invalid"
+                )
+                return (
+                    category,
+                    f"crash manifest build identity is incomplete or invalid: "
+                    f"{build_identity_error}",
+                )
+            recorded_harness_files = cfg.get("harness_files_sha256")
+            harness_hashes = [
+                value for value in recorded_harness_files.values()
+                if isinstance(value, str)
+            ] if isinstance(recorded_harness_files, dict) else []
+            if isinstance(recorded_src, dict):
+                harness_hashes.extend(
+                    value for value in recorded_src.values()
+                    if isinstance(value, str)
+                )
+            if build_material.get("harness_sha256") not in harness_hashes:
+                return (
+                    "build_identity_harness_unbound",
+                    "crash manifest build Harness digest is not among the "
+                    "discovery-time source file digests",
+                )
         return None
 
     @staticmethod
@@ -1178,6 +2138,17 @@ class ReplayVerifier:
         """
         has_input = bool(cfg.get("input_sha256"))
         has_sources = bool(cfg.get("vuln_sources_sha256"))
+        if cfg.get("from_crash_manifest") is True:
+            material = cfg.get("build_material")
+            if not isinstance(material, dict) or validate_build_identity(
+                build_id=str(cfg.get("build_id") or ""),
+                binary_sha256=str(material.get("binary_sha256") or ""),
+                harness_sha256=str(material.get("harness_sha256") or ""),
+                build_log_sha256=str(material.get("build_log_sha256") or ""),
+                source_snapshot_id=str(cfg.get("source_snapshot_id") or ""),
+                build_command=str(material.get("command") or ""),
+            ) is not None:
+                return "provenance_incomplete"
         if has_input and has_sources:
             return "identity_bound"
         if not cfg:
@@ -1231,6 +2202,99 @@ class ReplayVerifier:
                     )
         return None
 
+    @staticmethod
+    def _check_minimized_replay_binding(
+        candidate: VulnerabilityCandidate,
+        context: VerificationContext,
+        cfg: dict,
+    ) -> tuple[str, str] | None:
+        """Require a minimized replay input to match its raw parent and Evidence.
+
+        This check runs before either compiler or Runner callbacks. The raw
+        crash input remains separately checked by ``_check_identity_binding``.
+        """
+        values = (
+            cfg.get("replay_input_path"),
+            cfg.get("replay_input_sha256"),
+            cfg.get("replay_input_evidence_id"),
+            cfg.get("replay_input_source_sha256"),
+        )
+        if not any(values):
+            return None
+        if not all(values):
+            return (
+                "minimized_replay_identity_incomplete",
+                "minimized replay requires a path, full digest, parent digest, "
+                "and Evidence ID",
+            )
+
+        replay_path = Path(str(cfg["replay_input_path"])).resolve()
+        minimized_sha256 = str(cfg["replay_input_sha256"])
+        source_sha256 = str(cfg["replay_input_source_sha256"])
+        raw_sha256 = str(cfg.get("input_sha256") or "")
+        if (re.fullmatch(r"[0-9a-f]{64}", minimized_sha256) is None
+                or re.fullmatch(r"[0-9a-f]{64}", source_sha256) is None
+                or re.fullmatch(r"[0-9a-f]{64}", raw_sha256) is None
+                or source_sha256 != raw_sha256):
+            return (
+                "minimized_replay_identity_invalid",
+                "minimized replay digest or its raw crash parent identity is invalid",
+            )
+        if not replay_path.is_file():
+            return (
+                "minimized_replay_artifact_missing",
+                "the sealed minimized replay sample is missing before independent build",
+            )
+        if sha256_hex_prefix(replay_path, length=64) != minimized_sha256:
+            return (
+                "minimized_replay_artifact_tampered",
+                "the minimized replay sample no longer matches its sealed SHA-256",
+            )
+
+        project = candidate.metadata.get("project_replay")
+        if isinstance(project, dict) and project.get("workspace"):
+            workspace = Path(str(project["workspace"])).resolve()
+            if not replay_path.is_relative_to(workspace):
+                return (
+                    "minimized_replay_path_escape",
+                    "the minimized replay sample escapes its authorized project workspace",
+                )
+
+        evidence_id = str(cfg["replay_input_evidence_id"])
+        if evidence_id not in candidate.evidence_ids:
+            return (
+                "minimized_replay_evidence_mismatch",
+                "the minimized replay Evidence ID is not attached to this candidate",
+            )
+        evidence = next(
+            (item for item in context.evidence if item.evidence_id == evidence_id),
+            None,
+        )
+        if evidence is None or not evidence.artifact_path:
+            return (
+                "minimized_replay_evidence_missing",
+                "the minimized replay Evidence artifact is unavailable",
+            )
+        evidence_path = Path(evidence.artifact_path).resolve()
+        data = evidence.data if isinstance(evidence.data, dict) else {}
+        minimized = candidate.metadata.get("minimized_poc")
+        minimized = minimized if isinstance(minimized, dict) else {}
+        if (
+            evidence_path != replay_path
+            or data.get("artifact_sha256") != minimized_sha256
+            or data.get("minimized_input_sha256") != minimized_sha256
+            or data.get("source_input_sha256") != source_sha256
+            or minimized.get("identity_status") != "verified"
+            or minimized.get("artifact_sha256") != minimized_sha256
+            or minimized.get("source_input_sha256") != source_sha256
+            or minimized.get("evidence_id") != evidence_id
+        ):
+            return (
+                "minimized_replay_evidence_mismatch",
+                "minimized sample, candidate metadata, and sealed Evidence do not agree",
+            )
+        return None
+
     # -- helpers -----------------------------------------------------------
     def _verdict(
         self,
@@ -1279,6 +2343,12 @@ class ReplayVerifier:
                 "fixed_terminal_state": replay.fixed_terminal_state,
                 "vuln_build_hash": replay.vuln_build_hash,
                 "fixed_build_hash": replay.fixed_build_hash,
+                "vuln_binary_sha256": replay.vuln_binary_sha256,
+                "fixed_binary_sha256": replay.fixed_binary_sha256,
+                "binary_reproducibility_status": (
+                    replay.binary_reproducibility_status
+                ),
+                "discovery_binary_sha256": replay.discovery_binary_sha256,
                 "replay_output_path": replay.replay_output_path,
                 "notes": list(replay.notes),
                 # section 4-D four-tuple, surfaced separately (never collapsed
@@ -1306,6 +2376,12 @@ class ReplayVerifier:
                 notes=notes,
             )
         metadata["verification_record"] = record.to_metadata_dict()
+        metadata["crash_lifecycle"] = _build_crash_lifecycle(
+            candidate,
+            record,
+            replay,
+            independent_run_id=independent_run_id,
+        )
         if verification_evidence_ids:
             evidence_ids = list(verification_evidence_ids)
         else:

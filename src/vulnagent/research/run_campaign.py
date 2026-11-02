@@ -31,8 +31,11 @@ identity-scoped and never blocks a probe once the episode started.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import math
 
 from vulnagent.research.mutator_corpus import (
     CorpusStore,
@@ -80,6 +83,16 @@ class RunBudget:
     crashes: int = 0
     skipped_by_negative_memory: int = 0
     wall_cap: float | None = None
+    _started_monotonic: float = field(
+        default_factory=time.monotonic, init=False, repr=False,
+    )
+    #: Wall-clock already charged before the current process was started.
+    #: Restored only from a validated task snapshot; keeping it separate from
+    #: ``wall_seconds`` preserves the distinction between measured actions and
+    #: elapsed coordination/downtime.
+    _elapsed_before_resume: float = field(default=0.0, init=False, repr=False)
+    _wall_seconds_before_resume: float = field(default=0.0, init=False, repr=False)
+    _spent_seconds_before_resume: float = field(default=0.0, init=False, repr=False)
     #: W5: per-stage dimensional cost. stage -> {wall_seconds, calls, tokens}.
     stage_wall: dict[str, float] = field(default_factory=dict)
     stage_calls: dict[str, int] = field(default_factory=dict)
@@ -152,6 +165,270 @@ class RunBudget:
         return sum(self.reserved.values())
 
     @property
+    def elapsed_wall_seconds(self) -> float:
+        """Actual elapsed time since this Task ledger was created."""
+        return self._elapsed_before_resume + max(
+            0.0, time.monotonic() - self._started_monotonic,
+        )
+
+    @classmethod
+    def restore_from_task_snapshot(
+        cls,
+        snapshot: dict[str, object],
+        *,
+        task_id: str,
+        run_id: str,
+        execution_identity: dict[str, object],
+        expected_wall_cap: float,
+        now: datetime | None = None,
+    ) -> "RunBudget":
+        """Restore the shared ledger from one identity-bound Task snapshot.
+
+        The caller must first establish that the surrounding Task/Context and
+        Evidence checkpoint is trusted. This method validates the budget
+        envelope itself, then charges every second since ``snapshot_at`` to
+        elapsed wall time. It never accepts legacy or partial snapshots and
+        does not authorize replay of any in-progress action.
+        """
+
+        def invalid(reason: str) -> ValueError:
+            return ValueError(f"research budget snapshot rejected: {reason}")
+
+        if not isinstance(snapshot, dict):
+            raise invalid("snapshot_not_object")
+        if snapshot.get("schema") != "research-task-budget-snapshot/3":
+            raise invalid("unsupported_schema")
+        if (
+            not isinstance(task_id, str) or not task_id.strip()
+            or not isinstance(run_id, str) or not run_id.strip()
+        ):
+            raise invalid("expected_identity_missing")
+        if snapshot.get("task_id") != task_id or snapshot.get("task_run_id") != run_id:
+            raise invalid("task_or_run_identity_mismatch")
+        if snapshot.get("task_execution_identity_status") != "verified":
+            raise invalid("task_execution_identity_unverified")
+        if not isinstance(execution_identity, dict):
+            raise invalid("execution_identity_not_object")
+        if (
+            execution_identity.get("schema") != "task-execution/2"
+            or execution_identity.get("task_id") != task_id
+            or execution_identity.get("run_id") != run_id
+        ):
+            raise invalid("execution_identity_mismatch")
+
+        def aware_timestamp(value: object, field_name: str) -> datetime:
+            if not isinstance(value, str) or not value:
+                raise invalid(f"{field_name}_missing")
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise invalid(f"{field_name}_invalid") from exc
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise invalid(f"{field_name}_timezone_missing")
+            return parsed
+
+        execution_started = aware_timestamp(
+            execution_identity.get("started_at"), "execution_started_at",
+        )
+        execution_deadline = aware_timestamp(
+            execution_identity.get("deadline_at"), "execution_deadline_at",
+        )
+        execution_budget = execution_identity.get("requested_budget_seconds")
+        if type(execution_budget) is not int or execution_budget <= 0:
+            raise invalid("execution_budget_invalid")
+        if abs((execution_deadline - execution_started).total_seconds() - execution_budget) > 1e-6:
+            raise invalid("execution_budget_envelope_invalid")
+
+        def finite_nonnegative(value: object, field_name: str) -> float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise invalid(f"{field_name}_invalid")
+            number = float(value)
+            if not math.isfinite(number) or number < 0:
+                raise invalid(f"{field_name}_invalid")
+            return number
+
+        def nonnegative_int(value: object, field_name: str) -> int:
+            if type(value) is not int or value < 0:
+                raise invalid(f"{field_name}_invalid")
+            return value
+
+        wall_cap = finite_nonnegative(snapshot.get("wall_cap"), "wall_cap")
+        if wall_cap <= 0:
+            raise invalid("wall_cap_invalid")
+        expected = finite_nonnegative(expected_wall_cap, "expected_wall_cap")
+        if not math.isclose(wall_cap, expected, rel_tol=0.0, abs_tol=1e-6):
+            raise invalid("wall_cap_mismatch")
+        if wall_cap > execution_budget:
+            raise invalid("wall_cap_exceeds_task_budget")
+
+        stamp_raw = snapshot.get("snapshot_at")
+        if not isinstance(stamp_raw, str) or not stamp_raw:
+            raise invalid("snapshot_time_missing")
+        stamp = aware_timestamp(stamp_raw, "snapshot_time")
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None or current.utcoffset() is None:
+            raise invalid("current_time_timezone_missing")
+        if stamp < execution_started or stamp > execution_deadline:
+            raise invalid("snapshot_time_outside_task_envelope")
+        downtime = (current - stamp).total_seconds()
+        if not math.isfinite(downtime) or downtime < 0:
+            raise invalid("snapshot_time_in_future")
+
+        deadline_raw = snapshot.get("task_deadline_at")
+        deadline = aware_timestamp(deadline_raw, "task_deadline")
+        if deadline != execution_deadline:
+            raise invalid("task_deadline_mismatch")
+        if deadline <= current:
+            raise invalid("task_deadline_expired")
+        requested_budget = snapshot.get("requested_task_budget_seconds")
+        if type(requested_budget) is not int or requested_budget <= 0:
+            raise invalid("requested_task_budget_invalid")
+        if requested_budget != execution_budget:
+            raise invalid("requested_task_budget_mismatch")
+
+        wall_seconds = finite_nonnegative(snapshot.get("wall_seconds"), "wall_seconds")
+        elapsed = finite_nonnegative(
+            snapshot.get("elapsed_wall_seconds"), "elapsed_wall_seconds",
+        )
+        available = finite_nonnegative(snapshot.get("available"), "available")
+        committed = finite_nonnegative(
+            snapshot.get("committed_reserved"), "committed_reserved",
+        )
+        reserved_raw = snapshot.get("reserved")
+        if not isinstance(reserved_raw, dict):
+            raise invalid("reserved_invalid")
+        reserved: dict[str, float] = {}
+        for key, value in reserved_raw.items():
+            if not isinstance(key, str) or not key:
+                raise invalid("reserved_key_invalid")
+            reserved[key] = finite_nonnegative(value, "reserved_value")
+        if not math.isclose(
+            sum(reserved.values()), committed, rel_tol=0.0, abs_tol=2e-6,
+        ):
+            raise invalid("reserved_total_mismatch")
+        resume_state = snapshot.get("resume_state")
+        resume_fields = {
+            "elapsed_before_resume_seconds",
+            "wall_seconds_before_resume",
+            "spent_seconds_before_resume",
+        }
+        if resume_state is None:
+            # Earlier /3 snapshots predate process-epoch restoration and had
+            # no prior downtime to account for.
+            resume_state = {}
+        if (
+            not isinstance(resume_state, dict)
+            or (resume_state and set(resume_state) != resume_fields)
+        ):
+            raise invalid("resume_state_invalid")
+        elapsed_before_resume = finite_nonnegative(
+            resume_state.get("elapsed_before_resume_seconds", 0.0),
+            "elapsed_before_resume_seconds",
+        )
+        wall_seconds_before_resume = finite_nonnegative(
+            resume_state.get("wall_seconds_before_resume", 0.0),
+            "wall_seconds_before_resume",
+        )
+        spent_seconds_before_resume = finite_nonnegative(
+            resume_state.get("spent_seconds_before_resume", 0.0),
+            "spent_seconds_before_resume",
+        )
+        if (
+            elapsed_before_resume > elapsed + 2e-6
+            or wall_seconds_before_resume > wall_seconds + 2e-6
+            or spent_seconds_before_resume > wall_cap + 2e-6
+        ):
+            raise invalid("resume_state_exceeds_snapshot")
+        # Every completed process epoch is charged by the larger of measured
+        # action wall time and elapsed wall time.  The cumulative charge at a
+        # resume boundary therefore cannot be smaller than either cumulative
+        # counter already written into that boundary.  Without this invariant,
+        # a self-consistent but damaged snapshot could lower
+        # spent_seconds_before_resume and raise available in tandem, silently
+        # restoring budget that had already been consumed.
+        if spent_seconds_before_resume + 2e-6 < max(
+            elapsed_before_resume, wall_seconds_before_resume,
+        ):
+            raise invalid("resume_prior_spend_understates_history")
+        expected_available = max(
+            0.0,
+            wall_cap
+            - spent_seconds_before_resume
+            - max(
+                wall_seconds - wall_seconds_before_resume,
+                elapsed - elapsed_before_resume,
+            )
+            - committed,
+        )
+        if not math.isclose(available, expected_available, rel_tol=0.0, abs_tol=2e-6):
+            raise invalid("available_balance_mismatch")
+
+        stage_wall_raw = snapshot.get("stage_wall")
+        stage_calls_raw = snapshot.get("stage_calls")
+        stage_tokens_raw = snapshot.get("stage_tokens")
+        if not all(isinstance(item, dict) for item in (
+            stage_wall_raw, stage_calls_raw, stage_tokens_raw,
+        )):
+            raise invalid("stage_ledger_invalid")
+        stage_wall: dict[str, float] = {}
+        stage_calls: dict[str, int] = {}
+        stage_tokens: dict[str, int] = {}
+        for key, value in stage_wall_raw.items():
+            if not isinstance(key, str) or not key:
+                raise invalid("stage_wall_key_invalid")
+            stage_wall[key] = finite_nonnegative(value, "stage_wall_value")
+        for key, value in stage_calls_raw.items():
+            if not isinstance(key, str) or not key:
+                raise invalid("stage_calls_key_invalid")
+            stage_calls[key] = nonnegative_int(value, "stage_calls_value")
+        for key, value in stage_tokens_raw.items():
+            if not isinstance(key, str) or not key:
+                raise invalid("stage_tokens_key_invalid")
+            stage_tokens[key] = nonnegative_int(value, "stage_tokens_value")
+        unknown_tokens_raw = snapshot.get("stage_tokens_unknown")
+        if (
+            not isinstance(unknown_tokens_raw, list)
+            or any(not isinstance(stage, str) or not stage for stage in unknown_tokens_raw)
+            or len(set(unknown_tokens_raw)) != len(unknown_tokens_raw)
+        ):
+            raise invalid("stage_tokens_unknown_invalid")
+        if sum(stage_wall.values()) > wall_seconds + 2e-6:
+            raise invalid("stage_wall_exceeds_total")
+        if any(
+            stage not in stage_wall or stage not in stage_calls
+            for stage in unknown_tokens_raw
+        ):
+            raise invalid("unknown_token_stage_missing")
+
+        ledger = cls(
+            probes=nonnegative_int(snapshot.get("probes"), "probes"),
+            executions=nonnegative_int(snapshot.get("executions"), "executions"),
+            llm_calls=nonnegative_int(snapshot.get("llm_calls"), "llm_calls"),
+            wall_seconds=wall_seconds,
+            crashes=nonnegative_int(snapshot.get("crashes"), "crashes"),
+            skipped_by_negative_memory=nonnegative_int(
+                snapshot.get("skipped_by_negative_memory"),
+                "skipped_by_negative_memory",
+            ),
+            wall_cap=wall_cap,
+            stage_wall=stage_wall,
+            stage_calls=stage_calls,
+            stage_tokens=stage_tokens,
+            reserved=reserved,
+            stage_tokens_unknown=set(unknown_tokens_raw),
+        )
+        current_epoch_wall = max(0.0, wall_seconds - wall_seconds_before_resume)
+        current_epoch_elapsed = max(0.0, elapsed - elapsed_before_resume)
+        ledger._elapsed_before_resume = elapsed + downtime
+        ledger._wall_seconds_before_resume = wall_seconds
+        ledger._spent_seconds_before_resume = (
+            spent_seconds_before_resume
+            + max(current_epoch_wall, current_epoch_elapsed)
+            + downtime
+        )
+        return ledger
+
+    @property
     def available(self) -> float | None:
         """Seconds still spendable on this Task after bookings + reservations.
 
@@ -161,7 +438,18 @@ class RunBudget:
         """
         if self.wall_cap is None:
             return None
-        return max(0.0, self.wall_cap - self.wall_seconds - self._committed)
+        epoch_elapsed = max(0.0, time.monotonic() - self._started_monotonic)
+        return self._available_for_epoch_elapsed(epoch_elapsed)
+
+    def _available_for_epoch_elapsed(self, epoch_elapsed: float) -> float:
+        """Compute balance against a captured current-process elapsed value."""
+        # Within a process epoch, ``max`` avoids charging serial work twice in
+        # measured actions and elapsed coordination. Validated process downtime
+        # is already included in ``_spent_seconds_before_resume``.
+        epoch_booked = max(0.0, self.wall_seconds - self._wall_seconds_before_resume)
+        spent = self._spent_seconds_before_resume + max(epoch_booked, epoch_elapsed)
+        assert self.wall_cap is not None
+        return max(0.0, self.wall_cap - spent - self._committed)
 
     def reserve(self, stage: str, seconds: float) -> float:
         """Reserve up to ``seconds`` of the REMAINING balance for ``stage``.
@@ -195,7 +483,7 @@ class RunBudget:
 
     @property
     def exhausted(self) -> bool:
-        return self.wall_cap is not None and self.wall_seconds >= self.wall_cap
+        return self.available is not None and self.available <= 0.0
 
     def snapshot(self) -> dict[str, float]:
         """Projection of the ledger. Numbers must match the counters exactly."""
@@ -204,6 +492,7 @@ class RunBudget:
             "executions": self.executions,
             "llm_calls": self.llm_calls,
             "wall_seconds": round(self.wall_seconds, 6),
+            "elapsed_wall_seconds": round(self.elapsed_wall_seconds, 6),
             "crashes": self.crashes,
             "skipped_by_negative_memory": self.skipped_by_negative_memory,
             "wall_cap": self.wall_cap,
@@ -216,11 +505,21 @@ class RunBudget:
         minimize/verify) plus the shared totals and remaining balance. This is a
         pure projection of the ledger; nothing is cached.
         """
+        epoch_elapsed = max(0.0, time.monotonic() - self._started_monotonic)
+        available = (
+            self._available_for_epoch_elapsed(epoch_elapsed)
+            if self.wall_cap is not None else None
+        )
         return {
+            "snapshot_at": datetime.now(timezone.utc).isoformat(),
             "wall_cap": self.wall_cap,
             "wall_seconds": round(self.wall_seconds, 6),
-            "available": (round(self.available, 6) if self.available is not None else None),
+            "elapsed_wall_seconds": round(
+                self._elapsed_before_resume + epoch_elapsed, 6,
+            ),
+            "available": round(available, 6) if available is not None else None,
             "committed_reserved": round(self._committed, 6),
+            "reserved": {k: round(v, 6) for k, v in self.reserved.items()},
             "probes": self.probes,
             "executions": self.executions,
             "llm_calls": self.llm_calls,
@@ -230,6 +529,17 @@ class RunBudget:
             "stage_calls": dict(self.stage_calls),
             "stage_tokens": dict(self.stage_tokens),
             "stage_tokens_unknown": sorted(self.stage_tokens_unknown),
+            "resume_state": {
+                "elapsed_before_resume_seconds": round(
+                    self._elapsed_before_resume, 6,
+                ),
+                "wall_seconds_before_resume": round(
+                    self._wall_seconds_before_resume, 6,
+                ),
+                "spent_seconds_before_resume": round(
+                    self._spent_seconds_before_resume, 6,
+                ),
+            },
         }
 
 
@@ -351,17 +661,23 @@ class CampaignSession:
         source_hash: str = "",
         harness_hash: str = "",
         config: str = "",
+        seed_hash: str = "",
+        action_type: str = "",
+        failure_category: str = "",
     ) -> bool:
-        """True when this sink x cwe already failed for the same target identity.
+        """True when this experiment identity already failed.
 
         Books the skip into the budget so avoided work is visible in the
-        summary. Identity fields must match exactly; a different target version
-        or harness is a new experiment, not a repeat.
+        summary. The five-key identity (target/source + harness hash + seed hash
+        + action type + failure category) must match; a different harness, seed
+        or action is a new experiment, not a repeat.
         """
         if self.negative_memory.is_repeated(
             sink, cwe,
             target=target, source_hash=source_hash,
             harness_hash=harness_hash, config=config,
+            seed_hash=seed_hash, action_type=action_type,
+            failure_category=failure_category,
         ):
             self.budget.note_skipped_by_negative_memory()
             return True
@@ -377,11 +693,16 @@ class CampaignSession:
         source_hash: str = "",
         harness_hash: str = "",
         config: str = "",
+        seed_hash: str = "",
+        action_type: str = "",
+        failure_category: str = "",
     ) -> None:
         self.negative_memory.remember(
             sink, cwe, reason,
             target=target, source_hash=source_hash,
             harness_hash=harness_hash, config=config,
+            seed_hash=seed_hash, action_type=action_type,
+            failure_category=failure_category,
         )
 
     # -- LLM calls are line items, not free overhead ------------------------

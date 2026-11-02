@@ -56,16 +56,16 @@ class FeedbackPolicy:
                 truncated=False,
             )
         artifact_path = self._persist(text, label)
-        head = text[: self.max_feedback_chars]
-        if artifact_path is None:
-            compact = (
-                f"{head}…[truncated {len(text) - self.max_feedback_chars} chars]"
-            )
+        # ``artifact_path`` is a separate structured field, so never append
+        # an absolute filesystem path to model-facing text.  Windows paths in
+        # particular can be longer than the entire feedback budget.  Reserve
+        # room for a compact marker and guarantee the configured hard limit.
+        suffix = f"…[truncated {len(text) - self.max_feedback_chars} chars]"
+        if len(suffix) >= self.max_feedback_chars:
+            compact = suffix[: self.max_feedback_chars]
         else:
-            compact = (
-                f"{head}…[truncated {len(text) - self.max_feedback_chars} chars; "
-                f"full output: {artifact_path}]"
-            )
+            head_chars = self.max_feedback_chars - len(suffix)
+            compact = text[:head_chars] + suffix
         return CompactFeedback(
             text=compact,
             artifact_path=artifact_path,

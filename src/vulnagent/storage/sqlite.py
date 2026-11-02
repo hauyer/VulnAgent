@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -57,8 +58,69 @@ class SQLiteRepository:
                     payload TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS task_leases (
+                    task_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    lease_until REAL NOT NULL
+                );
                 """
             )
+
+    def acquire_task_lease(
+        self,
+        task_id: str,
+        owner_id: str,
+        *,
+        lease_seconds: float = 300.0,
+    ) -> bool:
+        """Atomically acquire an execution lease or take over an expired one."""
+        if not owner_id or lease_seconds <= 0:
+            raise ValueError("owner_id and positive lease_seconds are required")
+        now = time.time()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                """
+                INSERT INTO task_leases(task_id, owner_id, lease_until)
+                VALUES (?, ?, ?)
+                ON CONFLICT(task_id) DO UPDATE SET
+                    owner_id = excluded.owner_id,
+                    lease_until = excluded.lease_until
+                WHERE task_leases.lease_until <= ?
+                """,
+                (task_id, owner_id, now + lease_seconds, now),
+            )
+            return cursor.rowcount == 1
+
+    def refresh_task_lease(
+        self,
+        task_id: str,
+        owner_id: str,
+        *,
+        lease_seconds: float = 300.0,
+    ) -> bool:
+        """Extend a still-owned lease; an expired lease cannot be revived."""
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
+        now = time.time()
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE task_leases SET lease_until = ?
+                WHERE task_id = ? AND owner_id = ? AND lease_until > ?
+                """,
+                (now + lease_seconds, task_id, owner_id, now),
+            )
+            return cursor.rowcount == 1
+
+    def release_task_lease(self, task_id: str, owner_id: str) -> bool:
+        """Release only the lease still owned by this execution."""
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM task_leases WHERE task_id = ? AND owner_id = ?",
+                (task_id, owner_id),
+            )
+            return cursor.rowcount == 1
 
     @staticmethod
     def _payload(value: Any) -> str:
@@ -127,6 +189,32 @@ class SQLiteRepository:
             )
         return updated.model_copy(deep=True)
 
+    def replace_metadata(
+        self,
+        task_id: str,
+        metadata: dict[str, Any],
+    ) -> Task:
+        """Replace the complete metadata map under one transaction.
+
+        Mirrors ``InMemoryTaskManager.replace_metadata``; ``update_task``
+        only merges, so key removal needs this explicit narrow method.
+        """
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT payload FROM tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown task: {task_id}")
+            updated = Task.model_validate_json(row[0])
+            updated.metadata = dict(metadata)
+            updated.updated_at = utc_now()
+            connection.execute(
+                "UPDATE tasks SET payload = ?, updated_at = ? WHERE task_id = ?",
+                (self._payload(updated), updated.updated_at.isoformat(), task_id),
+            )
+        return updated.model_copy(deep=True)
+
     def add(self, evidence: Evidence) -> Evidence:
         """Backward-compatible alias for ``save``."""
         return self.save(evidence)
@@ -135,6 +223,16 @@ class SQLiteRepository:
         """Persist evidence with semantic de-duplication across restarts."""
         fingerprint = self._evidence_fingerprint(evidence)
         with self._lock, self._connect() as connection:
+            by_id = connection.execute(
+                "SELECT fingerprint, payload FROM evidence WHERE evidence_id = ?",
+                (evidence.evidence_id,),
+            ).fetchone()
+            if by_id is not None:
+                if by_id[0] != fingerprint:
+                    raise ValueError(
+                        f"Evidence ID {evidence.evidence_id} is immutable"
+                    )
+                return Evidence.model_validate_json(by_id[1])
             duplicate = connection.execute(
                 "SELECT payload FROM evidence WHERE fingerprint = ?",
                 (fingerprint,),
@@ -146,11 +244,6 @@ class SQLiteRepository:
                 INSERT INTO evidence(
                     evidence_id, task_id, fingerprint, payload, created_at
                 ) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(evidence_id) DO UPDATE SET
-                    task_id = excluded.task_id,
-                    fingerprint = excluded.fingerprint,
-                    payload = excluded.payload,
-                    created_at = excluded.created_at
                 """,
                 (
                     evidence.evidence_id,
@@ -221,6 +314,134 @@ class SQLiteRepository:
                 ),
             )
         return snapshot.model_copy(deep=True)
+
+    def _write_context_bundle(
+        self,
+        connection: sqlite3.Connection,
+        snapshot: AnalysisContext,
+    ) -> None:
+        """Write a validated Context and its Evidence using an open transaction."""
+        task_id = snapshot.task.task_id
+        by_id: dict[str, Evidence] = {}
+        for evidence in snapshot.evidence:
+            if evidence.task_id != task_id:
+                raise ValueError("context Evidence belongs to another Task")
+            previous = by_id.get(evidence.evidence_id)
+            if previous is not None:
+                if self._evidence_fingerprint(previous) != self._evidence_fingerprint(evidence):
+                    raise ValueError(
+                        "Context contains conflicting objects for one Evidence ID"
+                    )
+                continue
+            by_id[evidence.evidence_id] = evidence
+
+        for evidence in by_id.values():
+            fingerprint = self._evidence_fingerprint(evidence)
+            existing = connection.execute(
+                "SELECT fingerprint, payload FROM evidence WHERE evidence_id = ?",
+                (evidence.evidence_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing[0] != fingerprint:
+                    raise ValueError(
+                        f"Evidence ID {evidence.evidence_id} is immutable"
+                    )
+                continue
+            duplicate = connection.execute(
+                "SELECT evidence_id FROM evidence WHERE fingerprint = ?",
+                (fingerprint,),
+            ).fetchone()
+            if duplicate is not None:
+                raise ValueError(
+                    "Context Evidence semantically duplicates a different ID; "
+                    "refusing a dangling Context reference"
+                )
+            connection.execute(
+                """
+                INSERT INTO evidence(
+                    evidence_id, task_id, fingerprint, payload, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    evidence.evidence_id,
+                    evidence.task_id,
+                    fingerprint,
+                    self._payload(evidence),
+                    evidence.created_at.isoformat(),
+                ),
+            )
+        connection.execute(
+            """
+            INSERT INTO contexts(task_id, payload, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                payload = excluded.payload,
+                updated_at = excluded.updated_at
+            """,
+            (
+                task_id,
+                self._payload(snapshot),
+                snapshot.task.updated_at.isoformat(),
+            ),
+        )
+
+    def save_context_with_evidence(
+        self,
+        context: AnalysisContext,
+    ) -> AnalysisContext:
+        """Atomically persist a context and every Evidence object it references.
+
+        The regular repository ports keep Evidence and Context independently
+        usable. The formal SQLite composition also implements this stronger
+        progress boundary so a process restart cannot observe an Evidence row
+        without its matching Context link, or a Context link without its row.
+        Conflicting IDs and semantic deduplication to another ID fail the whole
+        transaction instead of silently producing dangling references.
+        """
+        snapshot = context.model_copy(deep=True)
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._write_context_bundle(connection, snapshot)
+        return snapshot.model_copy(deep=True)
+
+    def update_task_with_context(
+        self,
+        context: AnalysisContext,
+        *,
+        status: TaskStatus,
+        error: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[Task, AnalysisContext]:
+        """Atomically advance Task status with its matching evidence/context snapshot."""
+        snapshot = context.model_copy(deep=True)
+        task_id = snapshot.task.task_id
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT payload FROM tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown task: {task_id}")
+            updated = Task.model_validate_json(row[0])
+            if updated.target != snapshot.task.target:
+                raise ValueError("Context target differs from persisted Task")
+            updated.status = status
+            if error is not None:
+                updated.error = error
+            elif status is not TaskStatus.FAILED:
+                updated.error = None
+            if metadata is not None:
+                updated.metadata.update(metadata)
+            updated.updated_at = utc_now()
+            snapshot.task = updated.model_copy(deep=True)
+
+            connection.execute(
+                "UPDATE tasks SET payload = ?, updated_at = ? WHERE task_id = ?",
+                (self._payload(updated), updated.updated_at.isoformat(), task_id),
+            )
+            self._write_context_bundle(connection, snapshot)
+        return updated.model_copy(deep=True), snapshot.model_copy(deep=True)
 
     def get_context(self, task_id: str) -> AnalysisContext | None:
         """Load a final context for API queries after process restart."""

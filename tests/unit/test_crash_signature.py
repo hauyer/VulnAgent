@@ -7,6 +7,7 @@ from vulnagent.verification.crash_signature import (
     SANITIZER_ASAN,
     SANITIZER_UBSAN,
     count_sanitizer_traces,
+    classify_crash_log,
     crash_root_cause_key,
     detect_sanitizer_fault,
     normalize_frame,
@@ -73,6 +74,24 @@ class TestRootCauseKey:
     def test_infers_fault_kind_from_header_when_omitted(self) -> None:
         key = crash_root_cause_key(REPORT_A)
         assert key.startswith("heap-buffer-overflow | ")
+
+    def test_classifier_binds_both_ids_to_one_normalized_frame_sequence(self) -> None:
+        a = classify_crash_log(REPORT_A)
+        b = classify_crash_log(REPORT_B)
+        assert a.frames == b.frames == ("cJSON_Parse", "cJSON_strdup", "cJSON_Print")
+        assert a.root_cause_key == b.root_cause_key
+        assert a.root_cause_fingerprint == b.root_cause_fingerprint
+        assert a.event_fingerprint == b.event_fingerprint
+        assert a.identity_status == "attributed_frames"
+
+    def test_untrusted_or_unsymbolized_stack_has_no_merge_fingerprint(self) -> None:
+        identity = classify_crash_log(
+            "ERROR: libFuzzer: timeout in thread", fault_kind="timeout",
+        )
+        assert identity.root_cause_key == "timeout | unknown-target"
+        assert identity.root_cause_fingerprint == ""
+        assert identity.event_fingerprint == ""
+        assert identity.identity_status == "unattributed_stack"
 
 
 class TestNormalizeFrame:

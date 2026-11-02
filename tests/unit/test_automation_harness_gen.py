@@ -11,7 +11,7 @@ from vulnagent.automation.harness_gen import (
     select_entry_candidates,
     validate_harness,
 )
-from vulnagent.automation.target_ingest import EntryFunction, TargetSpec
+from vulnagent.automation.target_ingest import EntryFunction, TargetSpec, TargetIngestor
 
 
 class FakeOllamaDown(OllamaClient):
@@ -116,10 +116,70 @@ def test_template_degradation_when_ollama_down():
     assert "libx" in art.dict_text and art.dict_text.count('"') >= 2
 
 
+def test_ingested_single_source_target_connects_to_harness_and_build_gates(tmp_path: Path):
+    """The formal ingest -> harness path must handle a headerless C parser."""
+    project = tmp_path / "single-source"
+    project.mkdir()
+    (project / "parser with spaces.c").write_text(
+        "#include <stddef.h>\n"
+        "#include <string.h>\n"
+        "int luma_chunk_parse(const unsigned char *data, size_t size) {\n"
+        "  unsigned char out[8] = {0};\n"
+        "  if (size > sizeof(out)) return -1;\n"
+        "  if (size) memcpy(out, data, size);\n"
+        "  return out[0];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    spec = TargetIngestor(tmp_path / "workspace").ingest(str(project)).spec
+    artifact = HarnessGenerator(spec, client=FakeOllamaDown()).generate()
+
+    assert artifact.generator == "template"
+    assert "extern int luma_chunk_parse(const unsigned char *data, size_t size);" in artifact.harness_c
+    assert "luma_chunk_parse((const unsigned char *)data, size)" in artifact.harness_c
+    assert "direct single-translation-unit C build" in artifact.build_sh
+    assert '"$SRC"/\'parser with spaces.c\'' in artifact.build_sh
+    assert 'LIB="$B/libsingle-source.a"' in artifact.build_sh
+    assert "direct single-translation-unit C coverage build" in artifact.build_cov_sh
+    assert '"$SRC"/\'parser with spaces.c\'' in artifact.build_cov_sh
+
+
+def test_intentionally_disabled_model_uses_template_without_degradation():
+    class DisabledClient:
+        def is_available(self):
+            return False, "model generation disabled"
+
+    art = HarnessGenerator(_spec(), client=DisabledClient()).generate()
+    assert art.generator == "template"
+    assert art.degraded is False
+    assert art.degradation_reason == ""
+    assert "LLVMFuzzerTestOneInput" in art.harness_c
+
+
+def test_model_generation_policy_bypasses_available_client():
+    class AvailableClient(FakeOllamaUp):
+        generate_calls = 0
+
+        def generate(self, prompt, model):
+            self.generate_calls += 1
+            return super().generate(prompt, model)
+
+    client = AvailableClient()
+    art = HarnessGenerator(
+        _spec(), client=client, allow_model_generation=False,
+    ).generate()
+
+    assert client.generate_calls == 0
+    assert art.generator == "template"
+    assert art.degraded is False
+    assert "x_parse" in art.harness_c
+
+
 def test_ollama_path_labeled_and_used():
     art = HarnessGenerator(_spec(), client=FakeOllamaUp()).generate()
     assert art.degraded is False
-    assert art.generator.startswith("ollama:")
+    assert art.generator.startswith("model:")
     assert "LLVMFuzzerTestOneInput" in art.harness_c
 
 
@@ -131,6 +191,7 @@ def test_ollama_output_unusable_falls_back():
     art = HarnessGenerator(_spec(), client=BadUp()).generate()
     assert art.degraded is True
     assert art.generator == "template"
+    assert art.degradation_reason.startswith("model output rejected:")
     # fallback template is a complete harness, not an empty shell
     assert "LLVMFuzzerTestOneInput" in art.harness_c
     assert "x_parse" in art.harness_c
@@ -466,5 +527,42 @@ def test_template_harness_emits_real_call_skeleton_for_out_param_heavy_entry():
     # Out-parameter style API: the storage variable is OURS and we hand its
     # address over. Passing a bare NULL (the old skeleton) compiled but
     # onig_new dereferenced it on the first seed.
-    assert "OnigRegex onig_new_out0;" in call
+    assert "OnigRegex onig_new_out0 = {0};" in call
     assert "&onig_new_out0" in call
+
+
+def test_template_harness_uses_local_structs_and_skips_standalone_teardown():
+    from vulnagent.automation.harness_gen import _template_harness
+
+    entries = (
+        EntryFunction(
+            name="route_table_parse", header="include/route_table.h",
+            signature="int route_table_parse(const uint8_t *data, size_t size, RouteTable *out)",
+            return_type="int",
+        ),
+        EntryFunction(
+            name="route_table_lookup", header="include/route_table.h",
+            signature="int route_table_lookup(const RouteTable *table, const uint8_t *key, size_t key_length)",
+            return_type="int",
+        ),
+        EntryFunction(
+            name="route_table_reset", header="include/route_table.h",
+            signature="void route_table_reset(RouteTable *table)",
+            return_type="void",
+        ),
+    )
+    spec = TargetSpec(
+        name="route_table", source_url="local", workspace=Path("/tmp/ws"),
+        language="c", build_system="cmake",
+        header_files=("include/route_table.h",), entry_functions=entries,
+        source_snapshot_id="snap-route-table", include_roots=("include",),
+    )
+
+    harness = _template_harness(spec)
+
+    assert "route_table_parse((const uint8_t *)data, size, &route_table_parse_out2)" in harness
+    assert "RouteTable route_table_parse_out2 = {0};" in harness
+    assert "RouteTable route_table_lookup_arg0 = {0};" in harness
+    assert "route_table_lookup(&route_table_lookup_arg0" in harness
+    assert "route_table_reset" not in harness
+    assert "route_table_reset((void *)data)" not in harness

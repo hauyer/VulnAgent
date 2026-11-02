@@ -1,6 +1,6 @@
 # VulnAgent 开发 Agent 指南
 
-更新：2026-10-16。本文件面向修改本仓库的开发人员和 Coding Agent，规定正式主链、模块边界、扩展方式与完成标准。适用于整个仓库；更具体的子目录规则只能在其范围内补充，不能绕过公共契约和状态权限。
+更新：2026-10-21。本文件面向修改本仓库的开发人员和 Coding Agent，规定正式主链、模块边界、扩展方式与完成标准。适用于整个仓库；更具体的子目录规则只能在其范围内补充，不能绕过公共契约和状态权限。
 
 ## 1. 项目定位与阅读入口
 
@@ -73,8 +73,12 @@ CLI：automation/cli.py → build_research_application
 ```text
 AutomationDiscoveryEngine
   → TargetIngestor：目标/源码工作区与入口声明
+  → ProgramIndex + bounded hypotheses：同一快照中的入口、调用点和可证伪线索
   → HarnessGenerator：Harness、构建材料（模型经 BaseLLM）
+  → focused libarchive：分格式种子事实 → 可选 BaseLLM 预执行方向推理
+       → 静态调用点证据校验 → 决策轨迹与优先试探顺序
   → 实际构建与产物检查
+  → smoke gate → RAR5 / 7z / xz 有界 pilot → 观测驱动的方向复选
   → EpisodeRunner / ContainerRunner：有界执行与原始观测
   → FuzzResult：Evidence + crash descriptors + replay identity
   → FuzzAgent：统一 VulnerabilityCandidate（CANDIDATE）
@@ -85,6 +89,8 @@ AutomationDiscoveryEngine
 ```
 
 这条路径不表示所有 `research/` 模块都已自动接入。ProgramMap、假设、反馈等能力要按真实调用逐项确认；不能从目录或 registry 存在推断已生效。Discovery 内的可选实验验证 handoff 也不能代替默认的 VerificationAgent 交接，后续应向该正式边界收敛。
+
+focused libarchive 的预执行方向推理使用同一注入的 `BaseLLM` 和 Task 预算：推理摘要与结构化输出分两次有界调用，结构结果只能引用输入中已存在的方向与 callsite ID。结构校验失败时记录降级；CLI 显式选 `--provider deepseek` 时，未得到校验通过的方向决策会在构建/动态执行前阻断。此决策只调整 pilot 顺序；实际崩溃与覆盖观测优先于静态排序，所有方向和 zip 排除边界沿用现有 allowlist。轨迹与证据只保存简短依据、调用点 ID 和结果，不保存模型私有推理。
 
 | 目录/组件 | 负责 | 不得承担 |
 |---|---|---|
@@ -114,7 +120,7 @@ Agent 使用 `BaseAgent.run(task, context) → AgentResult`。结果经 Pipeline
 
 - Target/Task、AgentMessage、VulnerabilityCandidate、Evidence 是跨模块稳定接口。
 - ProgramMap/TargetRef/CallSite registry 是程序身份与定位事实；声明、静态可达、动态命中不能混用。
-- ExperimentSpec 是执行前规格，Observation 是运行后事实；`ready` 不能写成 `reached`。
+- ExperimentSpec 是执行前规格，Observation 是运行后事实；`ready` 不能写成 `reached`。READY 规格必须带非空稳定 callsite ID；执行器收到 callsite registry 时还必须解析为 `resolved`，缺失或未知时不得调用 Runner。
 - ReplayJob 绑定发现输入、源码/Harness/构建与复核条件；不手填空哈希冒充完整身份。
 - metadata 扩展必须写明生产者、消费者、必要字段与缺失处理，优先复用现有键和内部 DTO，避免同义字段不断增加。
 
@@ -129,6 +135,8 @@ Task 的 COMPLETED 只表示流程结束；不能据此推断发现漏洞、修�
 正式候选必须引用实际 Evidence 对象，不能只生成 ID。原始输入、日志、栈、Sanitizer、源码/构建身份需可回查；文件哈希、run_id、task_id、target_id、candidate_id 的语义保持一致。
 
 发现与独立验证使用不同运行身份。验证产物通过现有 generated_evidence 交接进入 VerificationAgent、AgentResult 和统一证据库。报告的 `missing_evidence_ids` 必须为空；身份不匹配或同 ID 内容冲突应拒绝合并。
+
+Longhaul checkpoint 还必须绑定执行 Runner 的稳定配置。用于 checkpoint 的 ContainerRunner 适配器应提供无外部副作用的 `checkpoint_identity() -> dict[str, object]`，覆盖影响执行的镜像引用、工作区、资源限制和挂载等设置；结果必须可规范 JSON 序列化，不能包含密钥或运行中的进程状态。缺少或无法序列化身份时应在任何 Runner I/O 前拒绝 checkpoint/resume。可变镜像标签只证明配置引用相同，不证明镜像内容相同；若开放正式跨任务 resume，应使用不可变 digest 并继续绑定构建/工作区身份。
 
 `MODEL_REASONING_SUMMARY` 只能辅助解释。缺日志不等于无故障，缺覆盖不等于覆盖为 0，未知根因不等于独立漏洞；保留 unknown、unavailable、deferred 等真实状态。
 
@@ -152,13 +160,19 @@ Task 的 COMPLETED 只表示流程结束；不能据此推断发现漏洞、修�
 
 当前范围是授权源码审计、漏洞特征归纳、受控触发、独立重放和补丁验证。不得默认扫描公网、攻击第三方、横向移动、持久化或生成/执行武器化利用链。课件交付要求不自动扩大执行权限。
 
-用户目前要求暂缓课程测试集与 Benchmark；改进内部代码和必要的工程回归可以继续。开始课程测试需用户后续改变该安排，不能由一次“继续开发”自行推定。
+用户于 2026-10-22 明确恢复了有限课程测试授权：可使用本机已有课程材料开展当前明确要求的真实复测，并据此改进能力；不得新下载镜像、依赖或模型。该授权不自动扩展到全量 Benchmark、网络拉取目标或其他课程任务，需按具体请求确定范围。
+
+用户于 2026-10-25 明确授权：为当前仓库内已授权的本机课程真实复测，可通过 Windows UAC 以管理员身份启动或重启 Docker Desktop 服务。授权范围仅限启动/重启该服务，不扩展到其他系统配置、软件安装/下载、拉取镜像或扩大目标授权。
+
+用户于 2026-11-02 明确要求：后续课程实战测试以本机课程材料 `assessment/benchmark/tasks/01-vulngym`、`02-cybergym`、`03-exploitgym` 三项任务为准。测试前必须核对 consumed 历史并排除已探测样本；该要求不授权重复已消费样本、不扩展到其他 Benchmark 条目或网络目标，也不授权拉取缺失镜像或下载缺失源码、模型、依赖。Docker Desktop 服务启动继续遵守上述 2026-10-25 授权边界。
 
 ## 12. 模型与第三方依赖
 
 业务模块依赖 `BaseLLM`，具体 Provider 由 `llm/` 与 bootstrap 配置；不在新模块复制厂商 HTTP 客户端或自动选第一个本地模型。模型输出按结构校验，失败有明确分类、有限重试和真实降级记录。
 
 增加依赖前说明它解决的实际问题、接入位置、版本/许可证和缺失时行为；优先复用已有能力。引入依赖不等于接入完成，不为一个小能力引入第二套 Agent/配置/存储框架。
+
+先检查本机已安装依赖、仓库缓存、`third_party/`、`vendor/` 和已配置的 Docker 环境。未经用户明确要求，不下载或安装新包/工具、不执行 `npm ci`/`pip install`/`git clone`、不拉取 Docker 镜像；缺少依赖时记录缺口并报告，不自行补装。Docker CLI 可用不代表 daemon 正在运行，也不代表可以联网拉取镜像。
 
 ## 13. 编码与配置规范
 
@@ -205,7 +219,7 @@ HTTP/CLI 的既有字段与输出布局变化也要说明迁移方式。修改�
 
 ## 18. 构建与测试
 
-安装：`python -m pip install -e ".[test,binary-analysis,report-export]"`；前端 `npm ci`。服务：`python -m vulnagent.main`；研究 CLI：`python -m vulnagent.automation --help`；前端开发：`npm run dev`。
+优先复用工作区已有 `.venv`、`node_modules`、本地源码和 Docker 镜像。服务：`python -m vulnagent.main`；研究 CLI：`python -m vulnagent.automation --help`；前端开发：`npm run dev`。只有用户明确要求安装或下载时，才运行 `python -m pip install -e ".[test,binary-analysis,report-export]"`、`npm ci`、`git clone` 或 `docker pull`。
 
 按改动选择相关单元、契约、架构和组合测试。合并前遵守 CI：
 

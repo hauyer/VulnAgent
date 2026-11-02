@@ -35,6 +35,9 @@ async def test_report_builds_software_code_dossier() -> None:
             "rule_id": "VA-NATIVE-BOUNDS-001",
             "cfg_path": [{"node_id": "n1", "line": 10}],
             "taint_path": ["source:api_parameter:index@4", "sink:index@10"],
+            # Stage-D: dossier stats read the authoritative verification grade.
+            "severity_assessment": {"grade": "high", "evidence_based": True,
+                                     "rationale": ["controlled boundary write"], "facts": {}},
         },
     )
     evidence = [

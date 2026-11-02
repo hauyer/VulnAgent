@@ -96,6 +96,10 @@ class LonghaulPlan:
     #: consecutive flat chunks (no coverage delta, no new units, no crash)
     #: before the planner declares stop-no-progress.
     stall_chunks: int = 3
+    #: Stable campaign seed. The execution adapter derives one fixed seed per
+    #: chunk so a resumed campaign repeats neither completed chunks nor the
+    #: next chunk's randomness. ``None`` preserves the caller's libFuzzer default.
+    random_seed: int | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.total_seconds, bool) or not isinstance(self.total_seconds, int):
@@ -114,6 +118,10 @@ class LonghaulPlan:
             raise ValueError("stall_chunks must be positive")
         if self.jobs <= 0:
             raise ValueError("jobs must be positive")
+        if (self.random_seed is not None
+                and (type(self.random_seed) is not int
+                     or not 0 <= self.random_seed <= 0x7FFFFFFF)):
+            raise ValueError("random_seed must be an integer in 0..2147483647")
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +178,8 @@ class FinalStats:
     corpus_bytes: int | None
     edges: int | None
     features: int | None
+    executed_units_source: str | None = None
+    executed_units_complete: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +268,7 @@ def build_libfuzzer_cmd(
     crash_dir: str,
     chunk_seconds: int | None = None,
     resume: bool = False,
+    seed: int | None = None,
 ) -> str:
     """Build one sh-executable libFuzzer invocation for a single chunk.
 
@@ -269,6 +280,8 @@ def build_libfuzzer_cmd(
     secs = chunk_seconds if chunk_seconds is not None else plan.chunk_seconds
     if secs <= 0:
         raise ValueError("chunk_seconds must be positive")
+    if seed is not None and (type(seed) is not int or not 0 <= seed <= 0x7FFFFFFF):
+        raise ValueError("seed must be an integer in 0..2147483647")
 
     parts: list[str] = [_quote(binary)]
     # Working corpus FIRST (writable). Seed corpus second (read-only) only on a
@@ -279,6 +292,8 @@ def build_libfuzzer_cmd(
 
     parts.append(f"-max_total_time={int(secs)}")
     parts.append("-print_final_stats=1")
+    if seed is not None:
+        parts.append(f"-seed={seed}")
 
     if plan.use_value_profile:
         parts.append("-use_value_profile=1")
@@ -302,7 +317,9 @@ def build_libfuzzer_cmd(
         parts.append(f"-max_len={int(plan.max_len)}")
 
     parts.append("-handle_segv=1")
-    parts.append("-handle_abort=1")
+    # LLVM's libFuzzer spelling is `handle_abrt` (SIGABRT), not `handle_abort`.
+    # The latter causes a fatal "unrecognized flag" before fuzzing begins.
+    parts.append("-handle_abrt=1")
     parts.append("-handle_bus=1")
     if plan.detect_leaks_off:
         parts.append("-detect_leaks=0")
@@ -383,15 +400,46 @@ def parse_final_stats(text: str) -> FinalStats:
         return int(m.group(1)) if m else None
 
     executed = _first(r"stat::number_of_executed_units:\s*(\d+)")
+    executed_source = "final_stats" if executed is not None else None
+    executed_complete = executed is not None
     if executed is None:
-        # pulse form: "#12345 pulse: ... exec/s: 890"
-        m = re.search(r"#(\d+)\s+(?:INITED|DONE|pulse)", text)
-        executed = int(m.group(1)) if m else None
+        # Explicit completion footers are exact; progress counters below are
+        # useful observations but can lag the final few inputs.
+        done = re.findall(r"^\s*Done\s+(\d+)\s+runs\b", text, re.MULTILINE)
+        if done:
+            executed = int(done[-1])
+            executed_source = "completion_footer"
+            executed_complete = True
+    if executed is None:
+        done_markers = re.findall(r"^\s*#(\d+)\s+DONE\b", text, re.MULTILINE)
+        if done_markers:
+            executed = int(done_markers[-1])
+            executed_source = "done_marker"
+            executed_complete = True
+    if executed is None:
+        # Fork-mode libFuzzer emits progress lines such as
+        # "#12345: cov: ..." but may omit stat::number_of_executed_units.
+        # Preserve the last observed count and label it as a progress snapshot.
+        progress = re.findall(r"^\s*#(\d+):\s+cov:", text, re.MULTILINE)
+        if progress:
+            executed = int(progress[-1])
+            executed_source = "progress_counter"
+            executed_complete = False
+    if executed is None:
+        # Older libFuzzer pulse/initialization format.
+        markers = re.findall(r"^\s*#(\d+)\s+(?:INITED|pulse)\b", text, re.MULTILINE)
+        if markers:
+            executed = int(markers[-1])
+            executed_source = "progress_marker"
+            executed_complete = False
 
-    execs_per_sec = _first(r"stat::executed_per_sec:\s*(\d+)")
-    if execs_per_sec is None:
-        m = re.search(r"exec/s:\s*(\d+)", text)
-        execs_per_sec = int(m.group(1)) if m else None
+    # Progress/init lines may report a different rate from the final DONE
+    # line. Use the last provider-reported value in the same log so the metric
+    # describes the completed round rather than its early warm-up snapshot.
+    stats_rates = re.findall(r"stat::executed_per_sec:\s*(\d+)", text)
+    progress_rates = re.findall(r"exec/s:\s*(\d+)", text)
+    reported_rates = stats_rates or progress_rates
+    execs_per_sec = int(reported_rates[-1]) if reported_rates else None
 
     corpus_entries = _first(r"stat::corpus_size:\s*(\d+)")
     if corpus_entries is None:
@@ -417,6 +465,8 @@ def parse_final_stats(text: str) -> FinalStats:
         corpus_bytes=corpus_bytes,
         edges=edges,
         features=features,
+        executed_units_source=executed_source,
+        executed_units_complete=executed_complete,
     )
 
 
@@ -452,11 +502,15 @@ def checkpoint_state(
     coverage_count: int,
     chunk_index: int,
     new_crashes: list[str] | None = None,
+    source_hash: str = "",
+    harness_hash: str = "",
+    build_hash: str = "",
 ) -> RuntimeState:
     """Snapshot corpus (file + sha), crash list, budget and coverage to disk.
 
     The persisted working corpus and crash dir live on the mounted workspace,
-    so they survive container restarts; the checkpoint binds them to ``run_id``.
+    so they survive container restarts; the checkpoint binds them to ``run_id``
+    plus the source/harness/build identity fingerprints for resume validation.
     """
     corpus_entries: list[str] = []
     wd = Path(working_corpus_dir)
@@ -478,6 +532,9 @@ def checkpoint_state(
             "crash_count": len(crash_files),
         },
         round_id=int(chunk_index),
+        source_hash=source_hash,
+        harness_hash=harness_hash,
+        build_hash=build_hash,
     )
     checkpoint.save(state, checkpoint_path)
     return state
@@ -491,15 +548,27 @@ def resume_plan(
     total_seconds: int,
     chunk_seconds: int,
     merge_every_chunks: int = 3,
+    source_hash: str = "",
+    harness_hash: str = "",
+    build_hash: str = "",
 ) -> ResumeResult | None:
     """Load a checkpoint and compute remaining work.
 
     Returns ``None`` when the checkpoint is missing OR when its ``run_id`` does
     not match (source/harness/build changed — refuse to resume a different run).
+    G5: when the caller supplies ``source_hash``/``harness_hash``/``build_hash``,
+    the checkpoint must match them exactly; a mismatch returns ``None`` so the
+    caller refuses to resume a different run rather than silently falling back.
     """
     if total_seconds <= 0 or chunk_seconds <= 0:
         raise ValueError("total_seconds and chunk_seconds must be positive")
-    loaded = checkpoint.load(checkpoint_path, expected_run_id=run_id)
+    loaded = checkpoint.load(
+        checkpoint_path,
+        expected_run_id=run_id,
+        expected_source_hash=source_hash,
+        expected_harness_hash=harness_hash,
+        expected_build_hash=build_hash,
+    )
     if loaded is None:
         return None
 
@@ -509,8 +578,23 @@ def resume_plan(
     remaining_chunks: tuple[Chunk, ...] = ()
     needs_merge = False
     if remaining > 0:
+        planned = plan_chunks(remaining, chunk_seconds, merge_every=merge_every_chunks)
+        # G5: offset chunk indices by the already-completed chunks so the
+        # resumed chunk indices continue from the checkpoint's last chunk index.
+        # The checkpoint's round_id is the LAST completed chunk index (0-based).
+        # start_seconds remains relative to the remaining budget (0-based) so
+        # the caller can schedule chunks against the remaining wall clock.
+        completed = int(loaded.round_id) + 1  # number of completed chunks
         remaining_chunks = tuple(
-            plan_chunks(remaining, chunk_seconds, merge_every=merge_every_chunks)
+            Chunk(
+                index=completed + c.index,
+                start_seconds=c.start_seconds,
+                end_seconds=c.end_seconds,
+                duration_seconds=c.duration_seconds,
+                do_checkpoint=c.do_checkpoint,
+                do_merge=c.do_merge,
+            )
+            for c in planned
         )
         # After a resume we always want one merge to fold the persisted working
         # corpus against the seed baseline before continuing to mutate.

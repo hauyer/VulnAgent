@@ -21,6 +21,7 @@ class AgentMessageType(str, Enum):
     FUZZ_REQUEST = "fuzz_request"
     FUZZ_RESULT = "fuzz_result"
     EVIDENCE_UPDATE = "evidence_update"
+    TOOL_RESULT = "tool_result"
     REVIEW_REQUEST = "review_request"
     REVIEW_RESULT = "review_result"
     REPORT_REQUEST = "report_request"
@@ -46,6 +47,7 @@ class AgentResult(ContractModel):
     verifications: list[VerificationResult] = Field(default_factory=list)
     reports: list[ReportResult] = Field(default_factory=list)
     artifacts: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
 
 class AnalysisContext(ContractModel):
