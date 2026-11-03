@@ -80,6 +80,33 @@ def test_parse_error_captured_when_no_success() -> None:
     assert "something failed" in (stats.error or "")
 
 
+def test_parse_throughput_features_and_completeness() -> None:
+    out = (
+        "INFO: Seed: 7\n"
+        "#2\tINITED cov: 5 ft: 8 corp: 4/20b exec/s: 0 rss: 40Mb\n"
+        "#30000\tDONE cov: 12 ft: 40 corp: 7/42b lim: 64 exec/s: 100 rss: 41Mb\n"
+        "Done 30000 runs in 300 second(s)\n"
+    )
+    stats = parse_libfuzzer_output(out, "")
+    assert stats.execs_per_sec == 100
+    assert stats.features == 40
+    assert stats.initial_features == 8
+    assert stats.stats_complete is True
+
+
+def test_parse_cov_zero_is_measured_not_missing() -> None:
+    stats = parse_libfuzzer_output(
+        "#2\tINITED cov: 0 ft: 0 corp: 0/0b exec/s: 0\n", ""
+    )
+    assert stats.stats_complete is True
+    assert stats.coverage == 0
+
+
+def test_parse_absent_stats_is_incomplete() -> None:
+    stats = parse_libfuzzer_output("", "")
+    assert stats.stats_complete is False
+
+
 # -- unavailability honesty --------------------------------------------------
 
 
