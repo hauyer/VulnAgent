@@ -266,3 +266,8 @@
 5. `NATIVE-01` 规格仍标"仅规格、未实施"，但工作区已出现未提交的 `NativeCampaignEngine` 等实现（另一会话在写）；本轮未验收，**不得**在交付材料中表述为已具备，需在该实现合并并通过组合测试后另行更新本节。
 6. 历史 `type_origin` 缺失导致 uavs3d/vvdec 在正式门禁下会被判 `unknown` 并阻断 CONFIRMED；若要让这些案例进入正式口径，需要重新跑带 `type_origin` 记录的重放。
 7. 两例 CONFIRMED 的 `replay_job.discovery_log_path=build/crash_replay.log` 在当前目录不存在（原始日志只剩 `workspace/…`），若要求"原始日志可回查"，需补齐或修正 `replay_job` 的日志路径；本轮不改 `artifacts/`，仅上报。
+8. `docs/current/seed_sources_2026-10-18.json` 的 libmspack 条目（第 119 行）仍含 `CVE-2019-1010305`。已核查读取方并保守处置：
+   - **读取方清单**：唯一代码读取方是 `src/vulnagent/automation/seed_harvester.py::download_seed_sources`（`:718`），由 `src/vulnagent/automation/discovery.py:6521-6526` 在 metadata 提供 `seed_sources_manifest` 时调用；`docs/current/README.md:36` 只是文档链接，不是读取方；`tests/unit/test_stage_b_executor.py:138` 使用的是测试内临时合成 manifest，不回读本文件；`artifacts/` 下的同名键均为历史快照，不读取本 JSON。
+   - **校验方式**：`download_seed_sources` 只用 `json.loads` + `isinstance(data, list)` + `raw.get("name" / "target" / "fetch_command" / "vcs_or_http")` 逐键取值（`seed_harvester.py:742-764`），未知字段被自然忽略；无 pydantic `extra="forbid"`、无 JSON Schema、无 `dataclass(**data)` 构造。`src/` 内 `additionalProperties: false` 只出现在 `research/model_helpers.py` 的模型输出 schema，与种子清单无关。
+   - **判定与实际改动**：属**宽松读取**，因此在原条目新增 `"cve_verified": false`（原编号与文字保留，未改）。定向验证：`python -m pytest tests/unit/test_stage_b_executor.py -q`（该文件用临时 manifest，验证读取路径未被本字段破坏；未跑全量套件）。
+   - 若后续有读取方改为严格 schema，应迁移为在 JSON 中保留 `cve_verified` 并在 schema 中显式声明该字段，而不是删编号。

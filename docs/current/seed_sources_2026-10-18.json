@@ -117,6 +117,7 @@
     "size_estimate": "cabextract/ 下含多个测试 CAB/CHM 样例",
     "fetch_command": "git clone --depth 1 https://github.com/kyz/libmspack.git; find libmspack -iname '*.cab' -o -iname '*.chm' | head -20",
     "high_value_reason": "已知 CVE-2019-1010305 复现目标；官方测试压缩包是解压路径种子。",
+    "cve_verified": false,
     "contains_cidfont": false
   },
   {
