@@ -19,6 +19,7 @@ from typing import Any
 from ...contracts.common import ContractModel
 from ..aci import AciGuard
 from ..backend import KernelObservation
+from ..images import DEFAULT_RESEARCH_IMAGE, require_image_available
 
 
 class DockerRunSpec(ContractModel):
@@ -63,7 +64,7 @@ class WslDockerBackend:
     def __init__(
         self,
         docker_bin: str = "docker",
-        image: str = "research-base:m0",
+        image: str = DEFAULT_RESEARCH_IMAGE,
         exec_timeout_s: float = 60.0,
     ) -> None:
         self.docker_bin = docker_bin
@@ -197,6 +198,8 @@ class WslDockerBackend:
         self._last_argv = argv
         if dry_run:
             return container
+        # Fail-closed: the image must exist locally before the first docker call.
+        await require_image_available(image, docker_bin=self.docker_bin)
         # Fail-closed: refuse to run when the container is already running.
         probe = await self._run_process(
             [self.docker_bin, "inspect", container], timeout=10

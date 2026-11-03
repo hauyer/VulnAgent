@@ -21,6 +21,8 @@ except ImportError:  # pragma: no cover
 
 REPO = Path(__file__).resolve().parents[2]
 
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE  # noqa: E402
+
 TARGET = sys.argv[1] if len(sys.argv) > 1 else "yajl-2.1.0"
 REGISTRY = REPO / "configs" / "research" / "holdout_targets.yaml"
 
@@ -45,7 +47,7 @@ def main() -> int:
         "docker", "run", "--rm", "--network", "none",
         "--entrypoint", "clang++-18" if is_cpp else "clang-18",
         "-v", f"{REPO}:/repo", "-w", "/repo",
-        "research-base:m1",
+        DEFAULT_RESEARCH_IMAGE,
         *compiler_flags,
         *include_args,
         f"/repo/{harness_rel}",

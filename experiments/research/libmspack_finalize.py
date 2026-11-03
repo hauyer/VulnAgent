@@ -9,6 +9,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
+
 WS = Path(r"D:\课程设计小学期\VulnAgent\artifacts\libmspack_longhaul_2026-10-15\workspace")
 
 
@@ -70,7 +72,7 @@ quad = {
 verdict = {
     "date": "2026-10-15",
     "target": "libmspack v1.0 (oldest available tag) CHM decompression path",
-    "image": "research-base:m1",
+    "image": DEFAULT_RESEARCH_IMAGE,
     "network": "none during fuzz",
     "authorization": "local course target, self-contained source tarball, isolated container",
     "rounds": analysis["rounds"],

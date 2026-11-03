@@ -28,6 +28,7 @@ from vulnagent.contracts.research import (  # noqa: E402
     ExperimentPlan,
     HypothesisRecord,
 )
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE  # noqa: E402
 from vulnagent.research.decision_trace import DecisionTrace  # noqa: E402
 from vulnagent.research.evidence_gate import (  # noqa: E402
     check_hypothesis_evidence,
@@ -178,7 +179,7 @@ def main() -> None:
         runner = PatchContrastRunner(
             compiler="clang",
             flags=["-g", "-fsanitize=address", "-O1"],
-            docker_image="research-base:m1",
+            docker_image=DEFAULT_RESEARCH_IMAGE,
             work_dir=work,
         )
         contrast = runner.run(

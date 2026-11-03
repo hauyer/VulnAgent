@@ -17,7 +17,7 @@ def _find_identity_json(ws: Path) -> Path:
     return next(ws.glob("*/run_identity.json"))
 
 
-def test_executed_records_r9_identity(tmp_path):
+def test_executed_records_r9_identity(tmp_path, git_repo):
     runner_kwargs = {"crashes_per_round": {0: ["crash-abc"]}}
     engine = _engine(tmp_path, FakeLLM(), runner_kwargs=runner_kwargs)
     res = _run(engine, _make_target(tmp_path))

@@ -369,6 +369,16 @@ class TestReplayJobBuilder:
 
 # -- fail-closed identity binding inside ReplayVerifier ----------------------
 
+_WORK_ROOT: Path | None = None
+
+
+@pytest.fixture(autouse=True)
+def _isolated_replay_work_root(tmp_path: Path) -> None:
+    """Point replay scratch at pytest's out-of-worktree tmp root."""
+    global _WORK_ROOT
+    _WORK_ROOT = tmp_path
+
+
 def _run_verifier(
     cfg: dict, compiles=None, runs=None,
     candidate: VulnerabilityCandidate | None = None,
@@ -378,7 +388,7 @@ def _run_verifier(
     verifier = ReplayVerifier(
         compile_fn=compiles or _Compiles(),
         run_fn=runs or _Runs(),
-        work_root=Path("."),
+        work_root=_WORK_ROOT,
     )
     context = VerificationContext(task_id="t1")
     return asyncio.run(verifier.verify(cand, context))

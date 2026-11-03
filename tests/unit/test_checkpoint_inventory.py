@@ -1,8 +1,17 @@
 import hashlib
 import json
+import threading
 from types import SimpleNamespace
 
-from vulnagent.core.checkpoint import validate_evidence_artifact_identities
+import pytest
+
+from vulnagent.core.checkpoint import (
+    _material,
+    _validate_transient_fields,
+    component_fingerprint,
+    validate_checkpoint_identity,
+    validate_evidence_artifact_identities,
+)
 
 
 def test_inventory_rejects_changed_file_and_traversal(tmp_path):
@@ -144,6 +153,91 @@ def test_episode_manifest_reconstructs_crash_and_build_identity(tmp_path):
     )
     assert _restore_longhaul_episode_record(tmp_path, evidence) == record
     crash.write_bytes(b"changed")
-    import pytest
     with pytest.raises(ValueError, match="artifact validation"):
         _restore_longhaul_episode_record(tmp_path, evidence)
+
+
+class _UndeclaredLockHolder:
+    """Fake Agent that never declares its mutex as transient."""
+
+    def __init__(self) -> None:
+        self.model = "deepseek"
+        self._guard = threading.RLock()
+
+
+class _DeclaredLockHolder:
+    """Fake Agent that declares only runtime bookkeeping as transient."""
+
+    __checkpoint_transient_fields__ = ("_guard", "_inflight")
+
+    def __init__(self) -> None:
+        self.model = "deepseek"
+        self._guard = threading.RLock()
+        self._inflight: dict[str, object] = {}
+
+
+def test_undeclared_runtime_lock_still_blocks_resume_identity() -> None:
+    """The transient mechanism is not a blanket exemption.
+
+    A live lock that is *not* declared keeps the component fingerprint
+    incomplete, so resume stays refused exactly as before.
+    """
+    fingerprint = component_fingerprint(_UndeclaredLockHolder())
+    assert fingerprint["complete"] is False
+    material, exact = _material(_UndeclaredLockHolder())
+    assert exact is False
+    assert material["fields"]["_guard"]["opaque"] == "_thread.RLock"
+
+    class _Runtime:
+        _agents = {"fuzz": _UndeclaredLockHolder()}
+        tool_registry = None
+
+    current = {
+        "schema": "task-checkpoint-identity/1",
+        "task_spec_hash": "x", "target_tree_hash": "t", "code_tree_hash": "c",
+        "runtime_global_hash": "g", "runtime_global_complete": True,
+        "agent_components": {
+            "fuzz": component_fingerprint(_UndeclaredLockHolder()),
+        },
+        "tool_components": {},
+    }
+    problems = validate_checkpoint_identity(
+        dict(current), current, completed_agents=[], runtime=_Runtime(),
+    )
+    assert "agent_identity_incomplete:fuzz" in problems
+
+
+def test_declared_runtime_bookkeeping_is_complete() -> None:
+    fingerprint = component_fingerprint(_DeclaredLockHolder())
+    assert fingerprint["complete"] is True
+    other = _DeclaredLockHolder()
+    other.model = "another-provider"
+    assert component_fingerprint(other)["digest"] != fingerprint["digest"]
+
+
+@pytest.mark.parametrize("hidden", ["_image", "_model", "_timeout", "_prompt", "_path"])
+def test_transient_fields_may_not_hide_configuration(hidden: str) -> None:
+    """Configuration-semantic names are rejected, not silently dropped."""
+
+    class _Sneaky:
+        __checkpoint_transient_fields__ = (hidden,)
+
+        def __init__(self) -> None:
+            self._image = "img:v1"
+            self.model = "deepseek"
+
+    with pytest.raises(ValueError, match="configuration semantics"):
+        _validate_transient_fields(_Sneaky, _Sneaky.__checkpoint_transient_fields__)
+    fingerprint = component_fingerprint(_Sneaky())
+    assert fingerprint["complete"] is False
+    assert fingerprint["reason"].startswith("ValueError")
+    assert hidden in fingerprint["reason"]
+
+
+@pytest.mark.parametrize("declared", [("image",), ("model",), ("_ok", "timeout")])
+def test_transient_fields_must_be_underscore_prefixed(declared: tuple[str, ...]) -> None:
+    class _Invalid:
+        __checkpoint_transient_fields__ = declared
+
+    with pytest.raises(ValueError, match="underscore-prefixed"):
+        _validate_transient_fields(_Invalid, _Invalid.__checkpoint_transient_fields__)

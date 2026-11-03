@@ -14,9 +14,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
+
 REPO = Path(__file__).resolve().parents[2]
 
-IMAGE = "research-base:m1"
+IMAGE = DEFAULT_RESEARCH_IMAGE
 SRC_VULN = "artifacts/cve_repro/src/yajl-2.1.0"
 SRC_FIXED = "artifacts/cve_repro/src/yajl-2.1.0-fixed"
 HARNESS = "experiments/research/harness/fuzz_yajl.c"

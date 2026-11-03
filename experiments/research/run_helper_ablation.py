@@ -34,6 +34,7 @@ from vulnagent.automation.cli import (  # noqa: E402
     validate_target_input_constraints,
 )
 from vulnagent.bootstrap import ApplicationServices, build_research_application  # noqa: E402
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE  # noqa: E402
 from vulnagent.llm.base import normalize_provider_identity  # noqa: E402
 from vulnagent.llm.ollama_local import (  # noqa: E402
     OllamaLocalClient,
@@ -2076,7 +2077,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum combined Task budget across all four arms (default: 4800).",
     )
     parser.add_argument("--random-seed", type=int, required=True)
-    parser.add_argument("--image", default="research-base:m1")
+    parser.add_argument("--image", default=DEFAULT_RESEARCH_IMAGE)
     parser.add_argument(
         "--target-input-constraints", type=Path, default=None,
         help="Bounded local recipe JSON copied into the immutable experiment root and shared by all arms.",

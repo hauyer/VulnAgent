@@ -216,6 +216,7 @@ def build_tool_registry(
     capabilities: CapabilityBundle,
     *,
     experimental_tools: bool = True,
+    research_tools: bool = False,
 ) -> ToolRegistry:
     """Build the single provider-neutral logical capability registry."""
 
@@ -337,6 +338,9 @@ def build_tool_registry(
         from .agent_runtime.transcendence_tools import register_transcendence_tools
         register_transcendence_tools(registry)
 
+    # Research logical tools are independent from the experimental bundle: the
+    # research profile exposes reachability tools without opening transcendence.
+    if research_tools or experimental_tools:
         from .agent_runtime.research_tools import register_research_tools
         register_research_tools(registry)
 
@@ -942,7 +946,11 @@ def build_research_application(*, settings: Settings | None = None,
     return build_application(capabilities, settings=resolved, llm=model,
                              model_policy=model_policy,
                              model_call_recorder=model_call_recorder,
-                             tool_registry=build_tool_registry(capabilities, experimental_tools=False),
+                             tool_registry=build_tool_registry(
+                                 capabilities,
+                                 research_tools=True,
+                                 experimental_tools=False,
+                             ),
                              course_task_executor=course_task_executor,
                              execution_profile=RESEARCH_PROFILE)
 

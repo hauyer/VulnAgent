@@ -70,6 +70,12 @@ from vulnagent.verification import behavior_oracle
 from vulnagent.verification import behavior_regression
 from vulnagent.utils.build_identity import validate_build_identity
 
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+# Independent replay scratch lives in the project's runtime directory, NEVER
+# in the repository root: root-level run output is part of the working tree
+# that `code_tree_hash` hashes and would break checkpoint resume.
+_DEFAULT_WORK_ROOT = _REPOSITORY_ROOT / "artifacts" / "independent_verify"
+
 # NOTE: harness-validity normalization lives in automation/harness_validity.py;
 # importing it eagerly pulls automation/__init__ -> project_replay ->
 # replay_backed_verifier -> replay_verifier (cycle).  Import lazily at call time.
@@ -774,7 +780,7 @@ class ReplayVerifier:
         return cfg
 
     def _new_workdir(self, task_id: str, vulnerability_id: str) -> Path:
-        base = self._work_root or Path("artifacts") / "independent_verify"
+        base = self._work_root or _DEFAULT_WORK_ROOT
         tag = hashlib.sha256(
             f"{task_id}|{vulnerability_id}|{uuid.uuid4().hex}".encode()
         ).hexdigest()[:12]

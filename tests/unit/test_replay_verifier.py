@@ -35,6 +35,16 @@ from vulnagent.verification.replay_verifier import (
 from vulnagent.verification.verification_record import VerificationRecord
 
 
+_WORK_ROOT: Path | None = None
+
+
+@pytest.fixture(autouse=True)
+def _isolated_replay_work_root(tmp_path: Path) -> None:
+    """Point replay scratch at pytest's out-of-worktree tmp root."""
+    global _WORK_ROOT
+    _WORK_ROOT = tmp_path
+
+
 def _candidate(vuln_id: str = "cand-h-1", cwe: str = "CWE-122") -> VulnerabilityCandidate:
     return VulnerabilityCandidate(
         vulnerability_id=vuln_id,
@@ -145,7 +155,7 @@ def _verify(
     verifier = ReplayVerifier(
         compile_fn=compiles or _Compiles(),
         run_fn=runs or _Runs(),
-        work_root=Path("."),
+        work_root=_WORK_ROOT,
     )
     return asyncio.run(verifier.verify(candidate, context))
 
@@ -549,7 +559,7 @@ class TestReplayVerifier:
     def test_no_replay_config_is_uncertain(self, tmp_path: Path) -> None:
         cand = _candidate()
         context = VerificationContext(task_id="t1")
-        verifier = ReplayVerifier(work_root=Path("."))
+        verifier = ReplayVerifier(work_root=tmp_path)
         result = asyncio.run(verifier.verify(cand, context))
         assert result.status is VulnerabilityStatus.UNCERTAIN
 

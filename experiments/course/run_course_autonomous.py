@@ -49,6 +49,7 @@ from vulnagent.benchmark.course_autonomous import (
     write_index,
     build_index,
 )
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
 
 REPO = Path(__file__).resolve().parents[2]
 CASES_DIR = REPO / "benchmarks" / "course_cases"
@@ -131,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
             from vulnagent.automation.episode_runner import SubprocessDockerRunner
 
             runner = SubprocessDockerRunner(
-                host_workspace=case_dir, image="research-base:m1",
+                host_workspace=case_dir, image=DEFAULT_RESEARCH_IMAGE,
                 cpus=2.0, memory="4g",
             )
             compiler = ContainerCompilerPort(runner, case_dir)

@@ -81,9 +81,10 @@ from vulnagent.research.coverage_gaps import (  # noqa: E402
     summarize_gap,
 )
 from dataclasses import replace  # noqa: E402
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE  # noqa: E402
 import run_full_track as full  # noqa: E402
 
-CONTAINER_IMAGE = "research-base:m1"
+CONTAINER_IMAGE = DEFAULT_RESEARCH_IMAGE
 FMT_BY_TARGET = {
     "cjson-1.7.18": "json",
     "yajl-2.1.0": "json",

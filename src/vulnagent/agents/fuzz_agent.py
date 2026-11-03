@@ -22,6 +22,7 @@ from vulnagent.contracts import (
     VulnerabilityCandidate,
     VulnerabilityLocation,
 )
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
 from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id, new_vulnerability_id
 from vulnagent.utils.task_progress import (
@@ -65,7 +66,7 @@ class FuzzAgent(BaseAgent):
             result = recover(
                 task_id=task.task_id,
                 run_id=run_id,
-                image=str(task.target.metadata.get("image") or "research-base:m1"),
+                image=str(task.target.metadata.get("image") or DEFAULT_RESEARCH_IMAGE),
             )
             if (
                 isinstance(result, dict)
@@ -132,7 +133,7 @@ class FuzzAgent(BaseAgent):
             task_id=task.task_id,
             target_id=task.target.target_id,
             run_id=run_id,
-            image=str(task.target.metadata.get("image") or "research-base:m1"),
+            image=str(task.target.metadata.get("image") or DEFAULT_RESEARCH_IMAGE),
             task_execution=task_execution,
             discovery_evidence=list(discovery_evidence),
         ))

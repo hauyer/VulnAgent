@@ -52,5 +52,12 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "--basetemp=artifacts/local_scratch/pytest_tmp/default"
-cache_dir = "artifacts/local_scratch/pytest_cache"
+# Run scratch must stay OUTSIDE the repository worktree: `code_tree_hash`
+# hashes every file under the repo root (except the recorded ignore rules),
+# so in-tree pytest output changes the checkpoint identity and turns a
+# resume into `identity_mismatch:code_tree_hash`.  With no `--basetemp`
+# override pytest uses its default `%TEMP%/pytest-of-<user>/pytest-N`
+# directory, which is already outside the repo; `conftest.py` rejects an
+# in-tree `--basetemp` explicitly.  The cache is redirected to the user
+# cache dir instead of `./.pytest_cache` for the same reason.
+cache_dir = "~/.cache/vulnagent/pytest_cache"

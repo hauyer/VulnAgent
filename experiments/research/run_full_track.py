@@ -37,6 +37,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from vulnagent.contracts.research import Budget  # noqa: E402
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE  # noqa: E402
 from vulnagent.research.container_policy import DEFAULT_POLICY, validate_mounts  # noqa: E402
 from vulnagent.research.driver import ResearchDriver  # noqa: E402
 from vulnagent.research.loop import ResearchLoop, ResearchState  # noqa: E402
@@ -44,7 +45,7 @@ from vulnagent.research.guided_seeds import write_seeds  # noqa: E402
 from vulnagent.research.program_model import ProgramModelProvider  # noqa: E402
 import run_holdout_track as holdout  # noqa: E402
 
-CONTAINER_IMAGE = "research-base:m1"
+CONTAINER_IMAGE = DEFAULT_RESEARCH_IMAGE
 
 # target key -> data format for hypothesis-guided seed generation.
 _FORMAT_BY_TARGET = {

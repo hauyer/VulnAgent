@@ -31,7 +31,9 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-IMAGE = "research-base:m1"
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE  # noqa: E402
+
+IMAGE = DEFAULT_RESEARCH_IMAGE
 sys.path.insert(0, str(REPO_ROOT / "experiments" / "research"))
 
 # Reuse the AST whitelist + wrapper + docker helper from the MVP loop.

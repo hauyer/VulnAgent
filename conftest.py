@@ -12,6 +12,60 @@ unchanged.
 from __future__ import annotations
 
 import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parent
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Reject a pytest scratch directory that would land inside the worktree.
+
+    ``code_tree_hash`` hashes the repository working tree, so a ``--basetemp``
+    under the repo root silently changes the checkpoint identity and makes
+    every resume fail with ``identity_mismatch:code_tree_hash``.  Failing
+    closed here keeps that regression from being reintroduced by a one-off
+    command line.
+    """
+    basetemp = getattr(config.option, "basetemp", None)
+    if basetemp is None:
+        return
+    candidate = Path(os.path.normcase(os.path.abspath(str(basetemp))))
+    repository = Path(os.path.normcase(str(_REPOSITORY_ROOT)))
+    if candidate.is_relative_to(repository):
+        raise pytest.UsageError(
+            "--basetemp must stay outside the repository worktree: in-tree "
+            "pytest output changes code_tree_hash and breaks checkpoint resume"
+        )
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> Path:
+    """Initialize the test's ``tmp_path`` as a git repository with one commit.
+
+    Tests that assert a *known target commit* need the target to live inside
+    a repository.  Initializing one here keeps pytest scratch outside the
+    project worktree (see ``pytest_configure``) without weakening those
+    assertions.
+    """
+    subprocess.run(
+        ["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True,
+    )
+    (tmp_path / "README.md").write_text("repo\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", "README.md"], cwd=tmp_path, check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-c", "user.name=vulnagent-test",
+         "-c", "user.email=test@vulnagent.local",
+         "commit", "-q", "-m", "init"],
+        cwd=tmp_path, check=True, capture_output=True,
+    )
+    return tmp_path
+
 
 if os.name == "nt":
     _ORIGINAL_MKDIR = os.mkdir

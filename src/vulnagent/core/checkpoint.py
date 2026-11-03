@@ -42,6 +42,68 @@ _VOLATILE_FIELDS = {
     "cancel_event", "_cancel_event", "cancelled", "_cancelled",
 }
 
+#: ``__checkpoint_transient_fields__`` may only name ``_``-prefixed runtime
+#: bookkeeping (locks, in-flight handles, cancellation state). A
+#: configuration-semantic name would let two runtimes with different images,
+#: models, prompts, timeouts or paths share one checkpoint identity, so it is
+#: rejected instead of silently dropped.
+_CONFIG_SEMANTIC_TRANSIENT_NAMES = frozenset({
+    "image", "images", "model", "models", "provider", "providers",
+    "policy", "prompt", "prompts", "timeout", "timeouts", "path", "paths",
+    "endpoint", "url", "command", "commands", "binary", "binaries", "seed",
+    "seeds", "budget", "budgets", "workspace", "root", "port", "container",
+    "build", "llm", "env", "environment", "args", "workdir", "config",
+    "settings", "options", "metadata", "target", "targets", "mode", "version",
+})
+
+#: Task metadata keys that describe the execution contract and therefore stay
+#: in ``task_spec_hash``. The allowlist is explicit on purpose: "everything
+#: that is not blacklisted" would silently pull every future metadata key into
+#: the identity, and the next mutable one would recreate the AUD-05 bug.
+_SPEC_TASK_METADATA_FIELDS = frozenset({
+    "analysis_mode", "course_task", "course_execution_authorized", "execute",
+    "local_authorized", "fuzz_authorized", "dynamic_validation",
+    "dynamic_allowed", "generate_harness", "llm_seed_generation_enabled",
+    "core_reasoning_required", "required_model_provider", "focus_symbols",
+    "excluded_symbols", "target_input_constraints", "legal_samples", "rounds",
+    "time_budget_seconds", "seed_dir", "max_executions",
+    "per_input_timeout_seconds", "exec_args", "symbolize_frames",
+    "agent_workspace", "experiment_protocol", "target_manifest_id", "origin",
+    "lifecycle", "llm_scan_id", "llm_scan_authorized", "model_name",
+    "source_commit", "import_id", "imported_case_id", "test_lab_category",
+})
+
+#: Task metadata written by the run itself or by post-terminal bookkeeping.
+#: None of it changes what the execution would do; keeping it in the identity
+#: would make the API's post-run ``run_id`` write unresumable.
+_VOLATILE_TASK_METADATA_FIELDS = frozenset({
+    "run_id", "execution_profile", "evidence_grade", "acceptance_batch_ids",
+    "controlled_poc_bundle_ids", "legacy_origin_added",
+    "legacy_lifecycle_bypass", "termination", "last_recovery", "resume_count",
+    "runtime_checkpoint",
+})
+
+
+def _task_spec_metadata(metadata: Any) -> tuple[dict[str, Any], list[str]]:
+    """Select identity-bearing Task metadata and report unclassified keys.
+
+    Volatile keys are dropped; allowlisted keys are kept; anything else fails
+    the identity closed instead of being silently ignored.
+    """
+    if not isinstance(metadata, dict):
+        return {}, ["task_metadata_malformed"]
+    spec: dict[str, Any] = {}
+    unclassified: list[str] = []
+    for key in sorted(metadata, key=str):
+        name = str(key)
+        if name in _VOLATILE_TASK_METADATA_FIELDS:
+            continue
+        if name not in _SPEC_TASK_METADATA_FIELDS:
+            unclassified.append(name)
+            continue
+        spec[name] = metadata[key]
+    return spec, [f"task_metadata_unclassified:{name}" for name in unclassified]
+
 
 def _is_secret_field(name: str, value: Any) -> bool:
     """Exclude credentials while retaining explicit numeric token limits."""
@@ -72,6 +134,31 @@ def _digest(value: Any) -> str:
 def _class_name(value: object) -> str:
     cls = type(value)
     return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _validate_transient_fields(cls: type, transient: Any) -> tuple[str, ...]:
+    """Return declared transient fields or raise on a configuration hide-out.
+
+    The mechanism exists for ``_``-prefixed runtime bookkeeping only. Any
+    other shape -- a non-underscore name or a name whose remainder matches
+    execution configuration such as ``_image`` / ``_model`` -- is a
+    programmer error and fails loudly rather than weakening the identity.
+    """
+    label = f"{cls.__module__}.{cls.__qualname__}.__checkpoint_transient_fields__"
+    if not isinstance(transient, tuple):
+        raise ValueError(f"{label} must be a tuple of field names")
+    for name in transient:
+        if not isinstance(name, str) or not name.startswith("_"):
+            raise ValueError(
+                f"{label} entry {name!r} must be an underscore-prefixed "
+                "runtime field"
+            )
+        if name.lstrip("_").casefold() in _CONFIG_SEMANTIC_TRANSIENT_NAMES:
+            raise ValueError(
+                f"{label} entry {name!r} carries configuration semantics and "
+                "must stay in the checkpoint identity"
+            )
+    return transient
 
 
 def _material(value: Any, *, depth: int = 0, seen: set[int] | None = None) -> tuple[Any, bool]:
@@ -155,12 +242,9 @@ def _material(value: Any, *, depth: int = 0, seen: set[int] | None = None) -> tu
 
     attributes = getattr(value, "__dict__", None)
     if isinstance(attributes, dict):
-        transient = getattr(type(value), "__checkpoint_transient_fields__", ())
-        if not isinstance(transient, tuple) or any(
-            not isinstance(name, str) or not name.startswith("_")
-            for name in transient
-        ):
-            return {"class": _class_name(value), "transient_fields_invalid": True}, False
+        transient = _validate_transient_fields(
+            type(value), getattr(type(value), "__checkpoint_transient_fields__", ()),
+        )
         selected: dict[str, Any] = {}
         for key, item in attributes.items():
             if (
@@ -183,7 +267,9 @@ def component_fingerprint(value: Any) -> dict[str, Any]:
         material, complete = _material(value)
         return {"digest": _digest(material), "complete": bool(complete)}
     except (TypeError, ValueError, RecursionError) as exc:
-        return {"digest": None, "complete": False, "reason": type(exc).__name__}
+        detail = str(exc).strip()
+        reason = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+        return {"digest": None, "complete": False, "reason": reason}
 
 
 def create_task_execution_identity(task: Any) -> dict[str, Any]:
@@ -1205,12 +1291,17 @@ def build_checkpoint_identity(
     execution_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build compact identity material without persisting source or secrets."""
+    task_metadata, metadata_problems = _task_spec_metadata(task.metadata)
     task_spec = {
         "target": task.target.model_dump(mode="json"),
-        "task_metadata": task.metadata,
+        "task_metadata": task_metadata,
         "execution_identity": execution_identity,
     }
     target_tree_hash, target_problem = _target_content_identity(task.target.path)
+    if target_tree_hash is None:
+        # Fail closed: an uncomputable target content identity can never be
+        # treated as "equal to whatever was recorded".
+        target_problem = target_problem or "target_identity_unavailable"
 
     try:
         code_tree_hash = _application_code_tree_hash()
@@ -1254,7 +1345,9 @@ def build_checkpoint_identity(
         ),
         "agent_components": agents,
         "tool_components": tool_components,
-        "problems": [problem for problem in (target_problem, code_problem) if problem],
+        "problems": [
+            problem for problem in (target_problem, code_problem) if problem
+        ] + metadata_problems,
     }
     identity["identity_hash"] = _digest(identity)
     return identity

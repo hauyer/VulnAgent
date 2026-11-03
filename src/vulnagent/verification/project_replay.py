@@ -23,6 +23,7 @@ from vulnagent.contracts import (
     VulnerabilityStatus,
     VulnerabilityVerifier,
 )
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
 from vulnagent.sandbox.compiler import CompileResult
 from vulnagent.verification.evidence_verifier import EvidenceVerifier
 from vulnagent.verification.replay_backed_verifier import ReplayBackedVerifier
@@ -206,7 +207,7 @@ class _ProjectBuildRun:
         fixed = project.get("fixed_workspace")
         self.fixed_workspace = Path(fixed).resolve() if fixed else None
         self.binary_name = str(project["binary_name"])
-        self.image = str(project.get("image") or "research-base:m1")
+        self.image = str(project.get("image") or DEFAULT_RESEARCH_IMAGE)
         self.replay = replay
         # Versioned jobs rebuild from the hash-bound harness-v{N} snapshot;
         # legacy jobs fall back to the promoted-view build script discovery

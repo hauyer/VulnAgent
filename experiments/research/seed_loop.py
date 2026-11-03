@@ -23,7 +23,9 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-IMAGE = "research-base:m1"
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE  # noqa: E402
+
+IMAGE = DEFAULT_RESEARCH_IMAGE
 
 ALLOWED_IMPORTS = {"string", "random", "struct", "math", "json", "itertools"}
 FORBIDDEN_CALLS = {"open", "exec", "eval", "__import__", "input", "compile", "exit", "quit"}

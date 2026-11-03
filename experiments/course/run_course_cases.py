@@ -28,10 +28,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
+
 REPO = Path(__file__).resolve().parents[2]
 CASES_DIR = REPO / "benchmarks" / "course_cases"
 ART_DIR = REPO / "artifacts" / "course_cases"
-IMAGE = "research-base:m1"
+IMAGE = DEFAULT_RESEARCH_IMAGE
 
 SAN = "-fsanitize=address,undefined"
 

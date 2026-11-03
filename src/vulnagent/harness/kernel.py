@@ -82,7 +82,7 @@ class ResearchKernel:
                 "task_id": task_id,
                 "profile": profile.model_dump(),
                 "backend_handle": handle or None,
-                "image": f"{self.image.name}:{self.image.tag}",
+                "image": self.image.reference,
             },
         )
         self._sessions[session_id] = session
