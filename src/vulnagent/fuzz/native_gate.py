@@ -16,6 +16,8 @@ from vulnagent.automation.harness_validity import (
     HARNESS_INVALID,
     HARNESS_VALID,
     HARNESS_VALIDITY_UNKNOWN,
+    INPUT_REACH_REACHED,
+    INPUT_REACH_UNDETERMINED,
     SMOKE_CRASH_ON_SEED,
     SMOKE_OK,
     TYPE_ORIGIN_CONFUSED,
@@ -42,6 +44,7 @@ class NativeGateDecision:
             HARNESS_VALID
             if self.validity.build_valid
             and not self.validity.harness_invalid
+            and self.validity.input_reach == INPUT_REACH_REACHED
             and self.validity.type_origin != TYPE_ORIGIN_CONFUSED
             else HARNESS_INVALID
             if self.validity.harness_invalid
@@ -54,6 +57,7 @@ class NativeGateDecision:
             "build_valid": self.validity.build_valid,
             "preconditions_ok": self.validity.preconditions_ok,
             "input_reached_entry": self.validity.input_reached_entry,
+            "input_reach_state": self.validity.input_reach,
             "reasons": list(self.validity.reasons),
             "smoke": self.smoke,
             "attribution": self.attribution,
@@ -104,6 +108,9 @@ def evaluate_native_campaign(
         reasons.append("type_origin_confused")
     if validity.harness_invalid:
         reasons.append("harness_invalid")
+    if validity.input_reach == INPUT_REACH_UNDETERMINED:
+        # Not proven reached is NOT proven invalid; it still blocks promotion.
+        reasons.append("input_reach_undetermined")
     if smoke == SMOKE_CRASH_ON_SEED:
         reasons.append("smoke_crash_on_seed")
     elif smoke != SMOKE_OK:
@@ -118,6 +125,7 @@ def evaluate_native_campaign(
     blocked = (
         validity.type_origin == TYPE_ORIGIN_CONFUSED
         or validity.harness_invalid
+        or validity.input_reach != INPUT_REACH_REACHED
         or smoke != SMOKE_OK
         or attribution != "target_fault"
         or fixed
@@ -128,6 +136,8 @@ def evaluate_native_campaign(
         verdict = "type_origin_confused"
     elif validity.harness_invalid:
         verdict = "harness_invalid"
+    elif validity.input_reach != INPUT_REACH_REACHED:
+        verdict = "input_reach_undetermined"
     elif smoke == SMOKE_CRASH_ON_SEED:
         verdict = "smoke_crash_on_seed"
     elif smoke != SMOKE_OK:

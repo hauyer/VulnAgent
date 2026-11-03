@@ -8,7 +8,10 @@ inside the target must NOT be dismissed.
 from __future__ import annotations
 
 from vulnagent.automation.harness_validity import (
+    HARNESS_INVALID,
     HARNESS_VALIDITY_UNKNOWN,
+    INPUT_REACH_NOT_REACHED_PROVEN,
+    INPUT_REACH_UNDETERMINED,
     SMOKE_CRASH_ON_SEED,
     SMOKE_OK,
     SMOKE_UNKNOWN,
@@ -410,3 +413,137 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         })
         assert norm is not None
         assert norm.state == HARNESS_VALIDITY_UNKNOWN
+
+
+#: The real uavs3d harness shape: the fuzz bytes are forwarded through a helper
+#: (``feed``), so the static pass cannot prove they reach a target entry -- and
+#: it equally cannot prove they do not.
+FEED_INDIRECT_HARNESS = """\
+#include <stdint.h>
+#include <stddef.h>
+static void feed(const unsigned char *bs, int len) {
+    (void)bs;
+    (void)len;
+}
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    if (size < 16) {
+        return 0;
+    }
+    feed(data, (int)size);
+    return 0;
+}
+"""
+
+#: Provably non-consuming: the fuzz params are only void-cast markers.
+EMPTY_BODY_HARNESS = """\
+#include <stdint.h>
+#include <stddef.h>
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    (void)data;
+    (void)size;
+    return 0;
+}
+"""
+
+
+class TestInputReachTriState:
+    """AUD-14 follow-up: "not proven reached" must never be reported as
+    "proven invalid", while failure-closed blocking is preserved."""
+
+    def test_helper_indirection_is_undetermined_not_invalid(self):
+        v = static_harness_validity(
+            FEED_INDIRECT_HARNESS,
+            known_entries=frozenset({"uavs3d_create", "uavs3d_decode"}),
+        )
+        assert v.input_reach_state == INPUT_REACH_UNDETERMINED
+        assert v.input_reached_entry is False
+        assert not v.harness_invalid
+        assert any("input_reach_undetermined" in r for r in v.reasons)
+        # Attribution of a crash through an unproven route stays unknown,
+        # never "harness_invalid" and never a target finding.
+        assert attribute_crash(
+            crash_log=REAL_TARGET_CRASH_LOG, validity=v, smoke=SMOKE_OK,
+        ) == "precondition_unknown"
+
+        norm = normalize_harness_validity({
+            "build_valid": True,
+            "preconditions_ok": True,
+            "input_reached_entry": False,
+            "input_reach_state": v.input_reach_state,
+            "reasons": list(v.reasons),
+            "smoke": SMOKE_OK,
+        })
+        assert norm is not None
+        assert norm.state == HARNESS_VALIDITY_UNKNOWN
+        assert norm.state != HARNESS_INVALID
+        assert "input_reach_undetermined" in norm.reasons
+
+    def test_legacy_reached_false_record_is_not_invalid(self):
+        # Old producers only wrote the boolean.  Without proof that the input
+        # never arrives, the record must not be upgraded to INVALID.
+        norm = normalize_harness_validity({
+            "build_valid": True,
+            "preconditions_ok": True,
+            "input_reached_entry": False,
+            "reasons": ["input_never_reaches_public_entry"],
+            "smoke": SMOKE_OK,
+        })
+        assert norm is not None
+        assert norm.state == HARNESS_VALIDITY_UNKNOWN
+        assert "input_reach_undetermined" in norm.reasons
+
+    def test_truly_empty_harness_is_proven_invalid(self):
+        v = static_harness_validity(
+            EMPTY_BODY_HARNESS, known_entries=frozenset({"deflate_decompress"}),
+        )
+        assert v.input_reach_state == INPUT_REACH_NOT_REACHED_PROVEN
+        assert v.input_reached_entry is False
+        assert v.harness_invalid
+        assert any(
+            "input_never_reaches_public_entry" in r for r in v.reasons
+        )
+        norm = normalize_harness_validity({
+            "build_valid": True,
+            "preconditions_ok": True,
+            "input_reached_entry": False,
+            "input_reach_state": v.input_reach_state,
+            "reasons": list(v.reasons),
+            "smoke": SMOKE_OK,
+        })
+        assert norm is not None
+        assert norm.state == HARNESS_INVALID
+
+    def test_dead_copy_harness_is_proven_invalid(self):
+        # libdeflate v3 shape: input is copied into a buffer used nowhere else.
+        v = static_harness_validity(
+            EMPTY_HARNESS, known_entries=frozenset({"deflate_decompress"}),
+        )
+        assert v.input_reach_state == INPUT_REACH_NOT_REACHED_PROVEN
+        assert v.harness_invalid
+        norm = normalize_harness_validity({
+            "build_valid": True,
+            "preconditions_ok": True,
+            "input_reached_entry": False,
+            "input_reach_state": v.input_reach_state,
+            "reasons": list(v.reasons),
+            "smoke": SMOKE_OK,
+        })
+        assert norm is not None
+        assert norm.state == HARNESS_INVALID
+
+    def test_confused_type_origin_stays_invalid(self):
+        v = static_harness_validity(
+            CAST_CONFUSION_HARNESS,
+            known_entries=frozenset({"duk_peval_string"}),
+        )
+        assert v.type_origin == TYPE_ORIGIN_CONFUSED
+        assert v.harness_invalid
+        norm = normalize_harness_validity({
+            "build_valid": True,
+            "preconditions_ok": True,
+            "input_reached_entry": True,
+            "type_origin": TYPE_ORIGIN_CONFUSED,
+            "smoke": SMOKE_OK,
+        })
+        assert norm is not None
+        assert norm.state == HARNESS_INVALID

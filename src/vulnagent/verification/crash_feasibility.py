@@ -129,13 +129,21 @@ def classify_crash_feasibility(
         )
     else:
         pre = bool(harness_validity.get("preconditions_ok", True))
-        reached = bool(harness_validity.get("input_reached_entry", True))
+        reached = harness_validity.get("input_reached_entry")
         build_ok = bool(harness_validity.get("build_valid", True))
         smoke = str(harness_validity.get("smoke", "") or "")
+        reach_state = str(
+            harness_validity.get("input_reach_state") or "").strip().lower()
         # Stage D: structural defects are PROVEN harness misuse.  A smoke
         # crash-on-seed on an otherwise well-formed harness is NOT proven
         # misuse -- it may be a real target fault on benign input -- so it
         # stays "unknown" rather than being attributed to the harness.
+        #
+        # AUD-14 follow-up: "input reach was not statically proven" (the
+        # harness forwards bytes through a helper the static pass cannot
+        # follow) is missing information, NOT proof the input never arrives.
+        # It stays ``None`` -- precondition unknown, which blocks confirmation
+        # without auto-rejecting the crash as harness-induced.
         if not build_ok:
             reasons.append("harness did not build validly")
             harness_valid = False
@@ -145,9 +153,18 @@ def classify_crash_feasibility(
                 "internal-API cast)"
             )
             harness_valid = False
-        elif not reached:
-            reasons.append("fuzz input never reaches a public entry")
+        elif reach_state == "not_reached_proven":
+            reasons.append(
+                "fuzz input never reaches a public entry (proven: the fuzzer "
+                "body does not read the incoming bytes)"
+            )
             harness_valid = False
+        elif not (reach_state == "reached" or (reach_state == "" and reached is True)):
+            reasons.append(
+                "input reach not statically proven (helper indirection); "
+                "not a proven harness defect"
+            )
+            harness_valid = None
         else:
             harness_valid = True
         if smoke == "harness_crash_on_seed":

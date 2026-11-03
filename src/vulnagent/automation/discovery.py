@@ -863,6 +863,7 @@ from vulnagent.automation.episode_runner import (
 from vulnagent.automation.budgeted_runner import TaskBudgetedContainerRunner
 from vulnagent.automation.harness_gen import HarnessGenerator, validate_harness
 from vulnagent.automation.harness_validity import (
+    INPUT_REACH_UNDETERMINED,
     SMOKE_CRASH_ON_SEED,
     SMOKE_OK,
     SMOKE_UNKNOWN,
@@ -8059,6 +8060,7 @@ class AutomationDiscoveryEngine:
                     "build_valid": harness_validity.build_valid,
                     "preconditions_ok": harness_validity.preconditions_ok,
                     "input_reached_entry": harness_validity.input_reached_entry,
+                    "input_reach_state": harness_validity.input_reach_state,
                     "type_origin": harness_validity.type_origin,
                     "lifecycle_profile": harness_validity.lifecycle_profile,
                     "reasons": list(harness_validity.reasons),
@@ -10023,6 +10025,7 @@ class AutomationDiscoveryEngine:
                     "build_valid": harness_validity.build_valid,
                     "preconditions_ok": harness_validity.preconditions_ok,
                     "input_reached_entry": harness_validity.input_reached_entry,
+                    "input_reach_state": harness_validity.input_reach_state,
                     "type_origin": harness_validity.type_origin,
                     "lifecycle_profile": harness_validity.lifecycle_profile,
                     "reasons": list(harness_validity.reasons),
@@ -15150,6 +15153,26 @@ class AutomationDiscoveryEngine:
                     stages["harness_rejected_crashes"] = stages.get("harness_rejected_crashes", 0) + 1
                     logger.info(
                         "crash %s attributed to harness_invalid: not promoted to candidate",
+                        crash.input_name)
+                    continue
+                if (attribution == "precondition_unknown"
+                        and harness_validity.input_reach == INPUT_REACH_UNDETERMINED):
+                    # AUD-14 follow-up: unproven input reach is missing
+                    # information, not a proven harness defect.  It is NOT
+                    # promoted to a target candidate (failure-closed, same as
+                    # the previous harness_invalid blocking), but it is also
+                    # NOT mislabelled "harness_invalid".
+                    record(f"harness-reach-unproven-{index}", {
+                        "status": "input_reach_undetermined",
+                        "input": crash.input_name,
+                        "root_cause_key": crash.root_cause_key,
+                        "reasons": list(harness_validity.reasons),
+                    })
+                    stages["harness_reach_unproven_crashes"] = (
+                        stages.get("harness_reach_unproven_crashes", 0) + 1
+                    )
+                    logger.info(
+                        "crash %s has unproven input reach: not promoted to candidate",
                         crash.input_name)
                     continue
                 candidate_metadata: dict = {"authorized": True, "run_id": run_id,

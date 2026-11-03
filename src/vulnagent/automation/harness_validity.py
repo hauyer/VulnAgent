@@ -51,6 +51,11 @@ __all__ = [
     "TYPE_ORIGIN_CLEAN",
     "TYPE_ORIGIN_CONFUSED",
     "TYPE_ORIGIN_UNDETERMINED",
+    # Input-reach tri-state (AUD-14 follow-up).
+    "INPUT_REACH_REACHED",
+    "INPUT_REACH_NOT_REACHED_PROVEN",
+    "INPUT_REACH_UNDETERMINED",
+    "INPUT_REACH_STATES",
 ]
 
 #: Smoke outcomes.
@@ -91,6 +96,30 @@ HARNESS_VALIDITY_UNKNOWN = "unknown"
 TYPE_ORIGIN_CLEAN = "clean"
 TYPE_ORIGIN_CONFUSED = "confused"
 TYPE_ORIGIN_UNDETERMINED = "undetermined"
+
+#: Input-reach tri-state (AUD-14 follow-up). "not proven" is NOT "proven not":
+#:
+#: ``reached``
+#:     a call to an ingested non-void entry consumes the fuzz bytes, directly
+#:     or through a buffer copied from them.
+#: ``not_reached_proven``
+#:     the fuzzer body provably never reads the input: the byte/size params are
+#:     not referenced at all (empty body, direct ``return``), or the only
+#:     references are copies into buffers that appear nowhere else (dead
+#:     copies).  Only this state may be called a harness defect.
+#: ``undetermined``
+#:     the bytes escape through a helper/indirection the static pass cannot
+#:     follow (``feed(data, size)`` and similar).  It is neither proof of
+#:     misuse nor proof of legality: it must never be promoted to ``invalid``
+#:     nor to ``valid``.
+INPUT_REACH_REACHED = "reached"
+INPUT_REACH_NOT_REACHED_PROVEN = "not_reached_proven"
+INPUT_REACH_UNDETERMINED = "undetermined"
+INPUT_REACH_STATES = frozenset({
+    INPUT_REACH_REACHED,
+    INPUT_REACH_NOT_REACHED_PROVEN,
+    INPUT_REACH_UNDETERMINED,
+})
 
 #: Which evidence produced the classification.
 VALIDITY_SOURCES = frozenset({
@@ -155,16 +184,33 @@ def normalize_harness_validity(raw) -> "NormalizedValidity | None":
     reached = raw.get("input_reached_entry")
     build = raw.get("build_valid")
     smoke = str(raw.get("smoke") or "")
+    reach_state = str(raw.get("input_reach_state") or "").strip().lower()
 
-    if pre is False or reached is False or build is False:
-        why: list[str] = []
-        if pre is False:
-            why.append("harness_violates_object_preconditions")
-        if reached is False:
-            why.append("input_never_reaches_public_entry")
-        if build is False:
-            why.append("harness_build_invalid")
+    # Only PROVEN defects may be labelled ``invalid``.  "input reach was not
+    # statically proven" is missing information, not proof that the input never
+    # reaches the target: it stays ``unknown`` (failure-closed -- it still
+    # blocks confirmation) and no longer claims harness misuse.
+    why: list[str] = []
+    if pre is False:
+        why.append("harness_violates_object_preconditions")
+    if build is False:
+        why.append("harness_build_invalid")
+    if reach_state == INPUT_REACH_NOT_REACHED_PROVEN:
+        why.append("input_never_reaches_public_entry")
+    if why:
         return NormalizedValidity(HARNESS_INVALID, "static_gate", tuple(why))
+
+    reach_proven = (
+        reach_state == INPUT_REACH_REACHED
+        or (reach_state == "" and reached is True)
+    )
+    if reach_state == INPUT_REACH_UNDETERMINED or reached is False:
+        # Preserve the producer's findings for traceability, then name the
+        # actual status: not proven reached, not proven absent.
+        return NormalizedValidity(
+            HARNESS_VALIDITY_UNKNOWN, "static_gate",
+            raw_reasons + ("input_reach_undetermined",),
+        )
 
     if smoke == SMOKE_CRASH_ON_SEED:
         # The harness is structurally well-formed (it obtained handles and
@@ -177,7 +223,7 @@ def normalize_harness_validity(raw) -> "NormalizedValidity | None":
             ("harness_crashed_on_bootstrap_seed",),
         )
 
-    if (pre is True and reached is True and build is True
+    if (pre is True and reach_proven and build is True
             and smoke == SMOKE_OK):
         return NormalizedValidity(HARNESS_VALID, "smoke", ())
 
@@ -224,7 +270,12 @@ class HarnessValidity:
     ``preconditions_ok``: no NULL-handle casts into object APIs; an official
         lifecycle was applied (when a profile exists for the family).
     ``input_reached_entry``: the fuzz bytes (directly or via a memcpy buffer)
-        reach a function ingest discovered -- an empty harness fails this.
+        reach a function ingest discovered -- ``False`` means only that this
+        was not PROVEN, not that it was disproven.
+    ``input_reach_state``: input-reach tri-state
+        (``reached`` / ``not_reached_proven`` / ``undetermined``).  Empty
+        means a legacy record: derive it from ``input_reached_entry``
+        (``True`` -> reached, ``False`` -> undetermined, never invalid).
     ``lifecycle_profile``: which mined lifecycle was applied, "" otherwise.
     ``type_origin``: AUD-01 tri-state on whether fuzz bytes are treated as a
         non-byte container object (clean / confused / undetermined).
@@ -237,12 +288,29 @@ class HarnessValidity:
     lifecycle_profile: str = ""
     type_origin: str = TYPE_ORIGIN_CLEAN
     reasons: tuple[str, ...] = field(default_factory=tuple)
+    input_reach_state: str = ""
+
+    @property
+    def input_reach(self) -> str:
+        """Input-reach tri-state, with legacy records derived conservatively."""
+        if self.input_reach_state in INPUT_REACH_STATES:
+            return self.input_reach_state
+        return (
+            INPUT_REACH_REACHED if self.input_reached_entry
+            else INPUT_REACH_UNDETERMINED
+        )
 
     @property
     def harness_invalid(self) -> bool:
-        """The harness itself is defective: it cannot create a valid target
-        state. A crash recorded under this condition is NEVER a target finding."""
-        return not self.preconditions_ok or not self.input_reached_entry
+        """The harness is PROVEN defective: it cannot create a valid target
+        state.  A crash recorded under this condition is NEVER a target
+        finding.  Merely failing to prove that input reaches an entry is NOT
+        proof of misuse, so ``undetermined`` stays out of this predicate."""
+        return (
+            not self.preconditions_ok
+            or self.type_origin == TYPE_ORIGIN_CONFUSED
+            or self.input_reach == INPUT_REACH_NOT_REACHED_PROVEN
+        )
 
 
 #: Type words dropped while extracting the parameter names of the
@@ -565,6 +633,113 @@ def _fuzzer_body(text: str) -> str:
     return text[brace + 1:] if brace != -1 else text
 
 
+def _exact_fuzzer_body(text: str) -> str:
+    """The brace-matched body of ``LLVMFuzzerTestOneInput`` only.
+
+    ``_fuzzer_body`` deliberately returns the whole tail so the AUD-01 cast scan
+    keeps seeing helper functions; reach *proof* must not: a helper defined
+    after the entry cannot consume the bytes unless the body calls it.
+    """
+    m = re.search(r"LLVMFuzzerTestOneInput\s*\(", text)
+    if not m:
+        return ""
+    brace = text.find("{", m.end())
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(text)):
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace + 1:i]
+    return text[brace + 1:]
+
+
+_COPY_CALL_RE = re.compile(r"\b(?:memcpy|memmove|strncpy)\s*\(")
+
+
+def _remove_input_copy_calls(text: str, sources: set[str]) -> str:
+    """Drop copy calls whose source side carries a fuzz-derived value.
+
+    ``memcpy(scratch, data, size);`` disappears entirely; a call that consumes
+    the bytes anywhere except a copy (``feed(data, size)``) or an assignment
+    (``ctx->buf = data``) stays -- which is exactly what makes a reach claim
+    undecidable rather than disproven.
+    """
+    pieces: list[str] = []
+    last = 0
+    for m in _COPY_CALL_RE.finditer(text):
+        if m.start() < last:
+            continue
+        depth = 1
+        i = m.end()
+        while i < len(text) and depth > 0:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+            i += 1
+        if depth > 0:
+            continue
+        args = _split_top_level_args(text[m.end(): i - 1])
+        if len(args) < 2 or not _mentions_source(" ".join(args[1:]), sources):
+            continue
+        pieces.append(text[last:m.start()])
+        last = i
+    pieces.append(text[last:])
+    return "".join(pieces)
+
+
+def _proven_no_input_read(text: str) -> bool:
+    """True only when the fuzzer body PROVABLY never reads the input.
+
+    Proof means: after removing ``(void)param;`` markers and copy calls that
+    merely duplicate the bytes into buffers, no fuzz byte/size parameter (nor
+    any buffer copied from them) is referenced anywhere in the body.  A body
+    that hands the bytes to a helper stays ``undetermined`` -- the static pass
+    cannot see inside the helper.
+    """
+    stripped = _strip_comments(text)
+    body = _exact_fuzzer_body(stripped)
+    if not body:
+        return True
+    params = _fuzz_param_names(stripped) or {"data", "size"}
+    for param in params:
+        body = re.sub(rf"\(\s*void\s*\)\s*{re.escape(param)}\s*;", " ", body)
+    sources = set(params) | _memcpy_buffers_from_input(body, set(params))
+    body = _remove_input_copy_calls(body, sources)
+    # A destination buffer's own declaration is not a read of the input.
+    for name in sources:
+        body = re.sub(
+            rf"\b[A-Za-z_]\w*\s+[*]?{re.escape(name)}\s*\[[^\]]*\]\s*;", " ", body)
+        body = re.sub(
+            rf"\b[A-Za-z_]\w*\s+[*]?{re.escape(name)}\s*;", " ", body)
+    return not any(re.search(rf"\b{re.escape(src)}\b", body) for src in sources)
+
+
+def _classify_input_reach(
+    text: str,
+    known_entries: frozenset[str],
+    non_void_entries: frozenset[str],
+    *,
+    has_fuzzer_entry: bool,
+) -> str:
+    """Return the input-reach tri-state (see ``INPUT_REACH_*``)."""
+    if not has_fuzzer_entry:
+        # No fuzzer entry exists, so nothing can consume the fuzz bytes.
+        return INPUT_REACH_NOT_REACHED_PROVEN
+    if _input_reaches_known_entry(
+        text, known_entries, non_void_entries=non_void_entries,
+    ):
+        return INPUT_REACH_REACHED
+    if _proven_no_input_read(text):
+        return INPUT_REACH_NOT_REACHED_PROVEN
+    return INPUT_REACH_UNDETERMINED
+
+
 def _iter_entry_calls(text: str, entries: frozenset[str]):
     """Yield ``(entry_name, raw_argument_list)`` for calls to known entries."""
     if not entries:
@@ -668,8 +843,9 @@ def static_harness_validity(
     the W1 research notes). Runs before any docker build."""
     reasons: list[str] = []
     type_origin = TYPE_ORIGIN_CLEAN
+    has_fuzzer_entry = "LLVMFuzzerTestOneInput" in harness_c
 
-    if "LLVMFuzzerTestOneInput" not in harness_c:
+    if not has_fuzzer_entry:
         reasons.append("missing_llvmfuzzer_entry")
         preconditions_ok = False
     else:
@@ -702,11 +878,16 @@ def static_harness_validity(
         if type_origin == TYPE_ORIGIN_CONFUSED:
             preconditions_ok = False
 
-    input_reached = _input_reaches_known_entry(
-        harness_c, known_entries, non_void_entries=non_void_entries,
+    input_reach_state = _classify_input_reach(
+        harness_c, known_entries, non_void_entries,
+        has_fuzzer_entry=has_fuzzer_entry,
     )
-    if not input_reached:
+    input_reached = input_reach_state == INPUT_REACH_REACHED
+    if input_reach_state == INPUT_REACH_NOT_REACHED_PROVEN:
         reasons.append("input_never_reaches_public_entry")
+    elif input_reach_state == INPUT_REACH_UNDETERMINED:
+        # Not proof of misuse: the static pass cannot follow helper indirection.
+        reasons.append("input_reach_undetermined")
 
     if lifecycle_profile:
         reasons.append(f"lifecycle_applied:{lifecycle_profile}")
@@ -718,6 +899,7 @@ def static_harness_validity(
         lifecycle_profile=lifecycle_profile,
         type_origin=type_origin,
         reasons=tuple(reasons),
+        input_reach_state=input_reach_state,
     )
 
 
@@ -783,19 +965,30 @@ def attribute_crash(
 
     Returns one of:
 
-    * ``"harness_invalid"`` -- the static check already proved the harness uses
-      uninitialized handles, or the smoke died on the bootstrap seed. The crash
-      is a harness defect: discovery records it but MUST NOT create a target
-      candidate.
+    * ``"harness_invalid"`` -- the static check PROVED a harness defect
+      (uninitialized handles into object APIs, boundary/type confusion, or a
+      fuzzer body that never reads the input). The crash is a harness defect:
+      discovery records it but MUST NOT create a target candidate.
     * ``"precondition_unknown"`` -- the harness calls an internal object API
-      whose precondition we cannot prove; the crash cannot be trusted as a
-      target fault and cannot be dismissed either.
+      whose precondition we cannot prove, or the fuzz bytes are forwarded
+      through a helper the static pass cannot follow (so neither "input
+      reached" nor "input never reached" is proven); the crash cannot be
+      trusted as a target fault and cannot be dismissed either.
     * ``"target_fault"`` -- the harness is valid (lifecycle applied or no
       precondition defect detected) and the crash comes from the target run.
       This still only yields a CANDIDATE; VerificationAgent owns confirmation.
     """
     if not validity.preconditions_ok:
         return "harness_invalid"
+    if validity.input_reach == INPUT_REACH_NOT_REACHED_PROVEN:
+        # Proven: the fuzzer body never reads the incoming bytes, so a crash
+        # here cannot be a target fault.
+        return "harness_invalid"
+    if validity.input_reach == INPUT_REACH_UNDETERMINED:
+        # Not proven reached and not proven absent: the route is unverifiable,
+        # so the crash is neither a trusted target fault nor a proven harness
+        # defect.  Failure-closed: this still blocks candidate promotion.
+        return "precondition_unknown"
     if validity.type_origin == TYPE_ORIGIN_UNDETERMINED:
         # AUD-01: a suspicious non-byte cast whose source could not be resolved
         # is neither proven harness misuse nor a trusted target fault.
