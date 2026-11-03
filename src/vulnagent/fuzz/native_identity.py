@@ -120,7 +120,10 @@ def build_run_identity(
         },
         "build": {
             "plan_fingerprint": build.build_command_sha256,
-            "forced_flags": "-fsanitize=fuzzer,address -g -O0 -fno-omit-frame-pointer",
+            # Optimisation level is part of the identity: two builds that differ
+            # only in ``-O0``/``-O1`` must not share a config fingerprint.
+            "optimization_level": build.optimization_level,
+            "forced_flags": build.forced_flags,
             "extra_flags": list(spec.compiler_flags),
             "defs": dict(spec.defines),
             "binary_sha256": binary_sha,

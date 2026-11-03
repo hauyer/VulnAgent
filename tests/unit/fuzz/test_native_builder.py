@@ -122,7 +122,7 @@ def test_build_uses_absolute_clang_and_asan(tmp_path):
     argv = runner.calls[0]
     assert argv[0] == toolchain.clang_path
     assert "-fsanitize=fuzzer,address" in argv
-    assert "-O0" in argv
+    assert native_builder.DEFAULT_OPT_LEVEL in argv
     assert "-I" in argv and str(snapshot.include_dirs[0]) in argv
     assert Path(result.binary_path).is_file()
     assert (Path(result.binary_path).parent / ASAN_DLL_NAME).is_file()
@@ -224,6 +224,34 @@ def test_prebuilt_binary_skips_build_and_records_sha(tmp_path):
     assert result.reused_prebuilt is True
     assert result.binary_path == str(prebuilt)
     assert spec.prebuilt_binary_sha256 == native_builder._file_sha256(prebuilt)
+
+
+def test_build_records_requested_optimization_level(tmp_path):
+    target = _target(tmp_path, libarchive=False)
+    spec = load_native_campaign_spec(_request(target, _raw()))
+    snapshot = snapshot_sources(spec, tmp_path / "run")
+    runner = BuildRunner()
+
+    result = build_native_campaign(
+        spec,
+        snapshot,
+        tmp_path / "run",
+        _toolchain(tmp_path),
+        command_runner=runner,
+        optimization_level="-O1",
+    )
+    assert "-O1" in runner.calls[0]
+    assert "-O0" not in runner.calls[0]
+    assert result.optimization_level == "-O1"
+    assert result.forced_flags == native_builder.forced_flag_text("-O1")
+
+
+def test_default_optimization_level_is_frozen():
+    # Decision 2026-11-04 (clean A/B on the 7z libarchive target): -O1 gained
+    # only +8.8% / +5.1% exec/s, below the 20% threshold that would justify
+    # diverging from the uniform -O0 instrumentation profile. Do not flip this
+    # without re-running the measurement recorded in progress.md.
+    assert native_builder.DEFAULT_OPT_LEVEL == "-O0"
 
 
 def test_stage_runtime_failure_is_explicit(tmp_path):

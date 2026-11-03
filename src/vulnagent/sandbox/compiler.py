@@ -98,9 +98,22 @@ def compile_libfuzzer_target(
 ) -> CompileResult:
     """Compile a libFuzzer + sanitizer target for local authorized runs.
 
-    ``-O0`` is the default on Windows: verified locally that ``-O1``
-    optimizes away the instrumented stack accesses (ASan reports nothing
-    for the same overflow at ``-O1``), while ``-O0`` detects them reliably.
+    DELIBERATE TRADE-OFF -- READ THIS BEFORE CHANGING THE DEFAULT.
+    ``-O0`` is kept on purpose. It buys uniform, well-tested instrumentation at
+    the cost of throughput. Measured on the 7z libarchive target (same corpus,
+    ``-max_len=4096``, 60 s, no competing fuzz process): ``-O0`` 11.1k-11.5k
+    exec/s vs ``-O1`` 12.1k exec/s, i.e. only +5~9%. That is below the 20%
+    threshold needed to justify a different build profile, so the default must
+    not be raised casually.
+
+    The earlier note claiming that ``-O1`` "optimizes away the instrumented
+    stack accesses so ASan reports nothing" was a FALSE NEGATIVE: the probe
+    itself was eliminated by dead-code elimination. Re-measured with a probe
+    that performs a real read-back, ``-O1`` still reports
+    ``AddressSanitizer: heap-buffer-overflow``, and an ``-O1`` libFuzzer target
+    still catches the crash. The ASan preflight probe in
+    :mod:`vulnagent.sandbox.native_toolchain` therefore stays pinned to ``-O0``
+    independently of any future default change here.
 
     Returns ``CompileResult(compiled=False, reason=...)`` when the toolchain
     is missing, the source is invalid, or the build fails.
@@ -216,7 +229,9 @@ def compile_fuzz_target(
         clang: explicit compiler executable; ``None`` resolves via
             :func:`locate_clang`.
         flags: compiler flags; default keeps the fuzzer+ASan instrumented
-            build used by the fuzz harness pipeline.
+            build used by the fuzz harness pipeline. The default ``-O0`` is a
+            deliberate trade-off -- see :func:`compile_libfuzzer_target` for the
+            measured reason; do not raise it without re-running the A/B.
         timeout: compile wall-clock timeout in seconds, including fractions.
     """
 

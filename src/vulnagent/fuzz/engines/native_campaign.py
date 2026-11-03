@@ -774,7 +774,7 @@ def _replay_context(
         "vuln_sources_sha256": {
             path: _file_sha256(Path(path)) for path in vuln_sources
         },
-        "build_flags": "-fsanitize=fuzzer,address -g -O0",
+        "build_flags": build.forced_flags,
         "expected_location": "",
         "discovery_log_path": str(run_root / "logs" / "campaign.log"),
         "fixed_sources_sha256": {

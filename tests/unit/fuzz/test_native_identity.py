@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+from vulnagent.fuzz import native_builder
 from vulnagent.fuzz.native_builder import NativeBuildResult
 from vulnagent.fuzz.native_identity import build_run_identity, write_run_identity
 from vulnagent.fuzz.native_spec import NATIVE_SPEC_SCHEMA, load_native_campaign_spec, snapshot_sources
@@ -176,6 +178,35 @@ def test_identity_round_trips_as_json(tmp_path):
     assert path.is_file()
     loaded = json.loads(path.read_text(encoding="utf-8"))
     assert loaded == identity
+
+
+def test_optimization_level_is_part_of_the_run_identity(tmp_path):
+    spec, snapshot, build = _setup(tmp_path)
+    build = replace(
+        build,
+        optimization_level="-O0",
+        forced_flags=native_builder.forced_flag_text("-O0"),
+    )
+    first = _identity(spec, snapshot, build)
+    second = _identity(
+        spec,
+        snapshot,
+        replace(
+            build,
+            optimization_level="-O1",
+            forced_flags=native_builder.forced_flag_text("-O1"),
+        ),
+    )
+    assert first["build"]["optimization_level"] == "-O0"
+    assert second["build"]["optimization_level"] == "-O1"
+    assert first["build"]["forced_flags"].split() == [
+        "-fsanitize=fuzzer,address", "-g", "-O0", "-fno-omit-frame-pointer",
+    ]
+    assert second["build"]["forced_flags"].split() == [
+        "-fsanitize=fuzzer,address", "-g", "-O1", "-fno-omit-frame-pointer",
+    ]
+    # Optimization level is part of the identity, not a cosmetic field.
+    assert first["config_fingerprint"] != second["config_fingerprint"]
 
 
 def _raw_from(spec) -> dict:

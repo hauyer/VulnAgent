@@ -25,6 +25,10 @@ from vulnagent.sandbox.native_toolchain import (
 from .native_spec import NativeCampaignSpec, SourceSnapshot
 
 _PER_COMMAND_TIMEOUT_S = 300.0
+#: Optimization level for the campaign build itself (the fuzz target). The ASan
+#: preflight probe deliberately does NOT follow this value; see
+#: ``vulnagent.sandbox.native_toolchain`` where every probe is pinned to ``-O0``.
+DEFAULT_OPT_LEVEL = "-O0"
 _BASE_LINK_LIBS = (
     "-lbcrypt",
     "-lws2_32",
@@ -57,6 +61,12 @@ class NativeBuildResult:
     compiled_units: int
     reused_prebuilt: bool
     toolchain_fingerprint: str
+    #: Exact optimisation level used for the campaign build; ``not_applicable``
+    #: for a reused prebuilt binary. Recorded in the run identity.
+    optimization_level: str = "unknown"
+    #: Semantic flag line (no include paths) recorded in identity and replay
+    #: context, e.g. ``-fsanitize=fuzzer,address -g -O0 -fno-omit-frame-pointer``.
+    forced_flags: str = ""
 
 
 def build_native_campaign(
@@ -67,6 +77,7 @@ def build_native_campaign(
     *,
     msvc_toolset_root: Path | None = None,
     command_runner: CommandRunner | None = None,
+    optimization_level: str = DEFAULT_OPT_LEVEL,
 ) -> NativeBuildResult:
     """Build ``spec`` from ``snapshot`` or reuse an explicitly declared binary."""
 
@@ -90,6 +101,8 @@ def build_native_campaign(
             compiled_units=0,
             reused_prebuilt=True,
             toolchain_fingerprint=toolchain.fingerprint,
+            optimization_level="not_applicable",
+            forced_flags="prebuilt_binary_reused",
         )
 
     msvc_root = msvc_toolset_root or _discover_msvc_root()
@@ -106,7 +119,7 @@ def build_native_campaign(
     binary = build_dir / "bin" / spec.binary_name
     binary.parent.mkdir(parents=True, exist_ok=True)
 
-    common = _common_flags(toolchain, msvc_root)
+    common = _common_flags(toolchain, msvc_root, optimization_level)
     log_lines: list[str] = []
     commands: list[list[str]] = []
     objects: list[Path] = []
@@ -183,15 +196,33 @@ def build_native_campaign(
         compiled_units=len(library_sources) + len(harness_sources),
         reused_prebuilt=False,
         toolchain_fingerprint=toolchain.fingerprint,
+        optimization_level=optimization_level,
+        forced_flags=forced_flag_text(optimization_level),
     )
 
 
-def _common_flags(toolchain: NativeToolchainStatus, msvc_root: Path) -> list[str]:
+def forced_flag_text(optimization_level: str) -> str:
+    """Return the semantic build-flag line recorded in the run identity.
+
+    Include/library search paths are deliberately excluded: they are
+    machine-local and belong to the build log, while this line must stay
+    comparable across runs and be reproducible in a replay context.
+    """
+
+    return (
+        "-fsanitize=fuzzer,address -g "
+        f"{optimization_level} -fno-omit-frame-pointer"
+    )
+
+
+def _common_flags(
+    toolchain: NativeToolchainStatus, msvc_root: Path, optimization_level: str
+) -> list[str]:
     sdk = Path(toolchain.sdk_root)
     version = toolchain.sdk_version
     include = sdk / "Include" / version
     flags = [
-        "-O0",
+        optimization_level,
         "-g",
         "-fno-omit-frame-pointer",
         "-fsanitize=fuzzer,address",
