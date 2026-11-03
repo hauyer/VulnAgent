@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from vulnagent.api import dossiers, experiments
@@ -22,6 +23,7 @@ from vulnagent.api.routes import (
     verifications,
 )
 from vulnagent.bootstrap import ApplicationServices, build_profile_application
+from vulnagent.sandbox.native_toolchain import NativeToolchainUnavailable
 from vulnagent.settings import Settings, get_settings
 from vulnagent.testlab import TestLabService
 from vulnagent.testlab.llm_vuln_scanner import LLMVulnerabilityScanner
@@ -96,9 +98,17 @@ def create_app(
 ) -> FastAPI:
     """Create an isolated API backed by one canonical service graph."""
     resolved_settings = settings if settings is not None else get_settings()
-    resolved_services = (
-        services if services is not None else build_profile_application(resolved_settings)
-    )
+    native_preflight_error: NativeToolchainUnavailable | None = None
+    if services is None:
+        try:
+            resolved_services = build_profile_application(resolved_settings)
+        except NativeToolchainUnavailable as exc:
+            # Explicit native profile only: fail closed with a structured 503
+            # instead of starting a graph on a different evidence trust root.
+            resolved_services = None
+            native_preflight_error = exc
+    else:
+        resolved_services = services
     application = FastAPI(title=resolved_settings.app_name, version="0.4.0")
     application.add_middleware(
         CORSMiddleware,
@@ -108,6 +118,23 @@ def create_app(
         allow_headers=["Content-Type", "Accept"],
     )
     _install_error_envelope(application)
+    if native_preflight_error is not None:
+        payload = {
+            "detail": {
+                "code": native_preflight_error.code,
+                "message": native_preflight_error.detail,
+                "repair": native_preflight_error.repair_hint,
+                "profile": "native",
+            }
+        }
+
+        @application.middleware("http")
+        async def _native_preflight_blocked(request, call_next):
+            return JSONResponse(status_code=503, content=payload)
+
+        application.state.native_preflight_error = payload["detail"]
+        application.state.services = None
+        return application
     application.state.services = resolved_services
     application.state.task_manager = resolved_services.task_manager
     application.state.evidence_store = resolved_services.evidence_store

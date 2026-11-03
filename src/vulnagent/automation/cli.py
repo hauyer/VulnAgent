@@ -26,13 +26,20 @@ import shutil
 import stat
 import uuid
 from collections.abc import Mapping
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
 from vulnagent.bootstrap import (
+    NATIVE_PROFILE,
     REPOSITORY_ROOT,
     ApplicationServices,
+    build_native_application,
     build_research_application,
+)
+from vulnagent.sandbox.native_toolchain import (
+    NativeToolchainUnavailable,
+    probe_native_toolchain,
 )
 from vulnagent.automation.legacy_scan_migration import (
     MigrationResult,
@@ -47,6 +54,7 @@ from vulnagent.cases.course_import_service import ImportReport
 from vulnagent.contracts import (
     ANALYSIS_MODE_COURSE_TASK,
     ANALYSIS_MODE_KEY,
+    ANALYSIS_MODE_NATIVE_FUZZ,
     ANALYSIS_MODE_RESEARCH,
     AgentMessageType,
     Target,
@@ -711,6 +719,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument('--out', default=None)
     parser.add_argument(
+        '--profile',
+        choices=('mock', 'v03-source', 'research', 'native'),
+        default=None,
+        help='Explicitly select the application profile; native never falls '
+             'back to the Docker backend.',
+    )
+    parser.add_argument(
+        'command',
+        nargs='?',
+        choices=('native-preflight',),
+        default=None,
+        help='Optional standalone command; native-preflight prints the pinned '
+             'toolchain probe as JSON and exits 2 on refusal.',
+    )
+    parser.add_argument(
+        '--native-spec', default=None,
+        help='JSON native campaign specification required by --profile native.',
+    )
+    parser.add_argument(
         '--resume-task-id', default=None,
         help='Resume an existing persisted Task from a validated Agent boundary.',
     )
@@ -982,7 +1009,13 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
                 )
         else:
             settings = _research_settings(args, out)
-        services = build_research_application(settings=settings)
+        if getattr(args, 'profile', None) == NATIVE_PROFILE:
+            settings = settings.model_copy(
+                update={'vulnagent_profile': NATIVE_PROFILE}
+            )
+            services = build_native_application(settings=settings)
+        else:
+            services = build_research_application(settings=settings)
     if args.resume_task_id:
         task = services.task_manager.get_task(args.resume_task_id)
         if task is None:
@@ -1026,6 +1059,28 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
                 },
             }
             target_path = str(course_task_dir)
+        elif getattr(args, 'profile', None) == NATIVE_PROFILE:
+            native_spec_path = getattr(args, 'native_spec', None)
+            if not native_spec_path:
+                raise ValueError(
+                    '--profile native requires --native-spec'
+                )
+            spec_payload = _load_bounded_json_file(
+                Path(native_spec_path),
+                limit=1_048_576,
+                label='native campaign spec',
+            )
+            if not isinstance(spec_payload, dict):
+                raise ValueError('native campaign spec must be a JSON object')
+            target_metadata = {
+                ANALYSIS_MODE_KEY: ANALYSIS_MODE_NATIVE_FUZZ,
+                'execute': args.execute,
+                'local_authorized': args.execute,
+                'fuzz_authorized': args.execute,
+                'dynamic_validation': args.execute,
+                'native_campaign': spec_payload,
+            }
+            target_path = args.target
         else:
             target_metadata = {
                 ANALYSIS_MODE_KEY: ANALYSIS_MODE_RESEARCH,
@@ -1493,11 +1548,63 @@ def _run_course_import(
     return 2 if report.n_blocked else 0
 
 
+def _run_native_preflight() -> int:
+    """Run the REAL pinned-toolchain probe and print the result as JSON.
+
+    Exit 2 means the native backend refused to start; the printed ``code`` and
+    ``repair`` are the fail-closed instructions. There is no Docker fallback.
+    """
+
+    settings = get_settings()
+    try:
+        status = probe_native_toolchain(settings)
+    except NativeToolchainUnavailable as exc:
+        print(json.dumps(
+            {
+                'ok': False,
+                'code': exc.code,
+                'detail': exc.detail,
+                'repair': exc.repair_hint,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        ))
+        return 2
+    payload = {'ok': True}
+    payload.update(asdict(status))
+    print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def _run_with_native_error_mapping(
+    args: argparse.Namespace,
+    services: ApplicationServices | None,
+) -> int:
+    """Run one Task; an unavailable native backend exits 2 with instructions."""
+
+    try:
+        return asyncio.run(_run(args, services))
+    except NativeToolchainUnavailable as exc:
+        print(json.dumps(
+            {
+                'ok': False,
+                'code': exc.code,
+                'detail': exc.detail,
+                'repair': exc.repair_hint,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        ))
+        return 2
+
+
 def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices | None = None) -> int:
     """Create or recover one formal Task and export its official records."""
     parser = build_parser()
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING)
+    if args.command == 'native-preflight':
+        return _run_native_preflight()
     if args.resume_wait_seconds is not None:
         if not args.resume_task_id:
             parser.error('--resume-wait-seconds requires --resume-task-id')
@@ -1638,7 +1745,7 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             parser.error('--out must be outside the course task and evaluator answers tree')
         args.target = str(resolved_task_dir)
         args.course_task_dir = str(resolved_task_dir)
-        return asyncio.run(_run(args, services))
+        return _run_with_native_error_mapping(args, services)
     if args.resume_task_id:
         conflicting = (
             args.target is not None
@@ -1678,7 +1785,7 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             )
         if args.out is None:
             parser.error('--resume-task-id requires --out for the recovered export')
-        return asyncio.run(_run(args, services))
+        return _run_with_native_error_mapping(args, services)
     if (
         args.course_retest
         or getattr(args, 'course_retest_context_manifest', False)
@@ -1707,7 +1814,7 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             parser.error(str(exc))
     else:
         args.legal_samples_data = None
-    return asyncio.run(_run(args, services))
+    return _run_with_native_error_mapping(args, services)
 
 
 if __name__ == '__main__':

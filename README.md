@@ -34,6 +34,23 @@ python -m vulnagent.main
 
 后端默认地址为 `http://127.0.0.1:8000`，OpenAPI 为 `/docs`。若需前端开发模式，在另一终端运行 `npm run dev`。环境变量样例在 `.env.example`；真实密钥只能放在本地环境配置中，不得提交或写入日志。
 
+### 执行 profile
+
+`build_profile_application` 支持以下 profile，默认 `v03-source`（既有行为不变）：
+
+| profile | 用途 | 信任根 | 与相邻 profile 的差异 |
+|---|---|---|---|
+| `mock` | 确定性替代能力，供架构/契约与无外部工具环境使用 | 无外部工具 | 不能作为真实发现证据 |
+| `v03-source` | 源码/二进制分析、可选受控动态测试、正式验证与报告 | Docker 隔离执行 | 默认 profile |
+| `research` | 项目准入、Harness、构建与回合执行 Adapter | Docker 隔离执行 | 研究任务需 `metadata.analysis_mode="research"` |
+| `native` | 本机 Windows 原生 clang/ASan/libFuzzer 发现侧 | 固定绝对路径的 MSVC-target 工具链（不读 PATH） | 必须显式开启（`--profile native` + `analysis_mode="native_fuzz"`），且**不会**自动回退到 Docker |
+
+`native` profile 在启动期执行真实预检；工具链、ASan 运行时或故意越界探针任一不通过即结构化拒绝启动。预检命令：
+
+```bash
+python -m vulnagent.automation native-preflight
+```
+
 已有课程案例材料可通过正式 automation CLI 导入共享 Task/Evidence/Context 仓库：
 
 ```bash

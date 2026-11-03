@@ -15,6 +15,13 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .native_toolchain import (
+    ASAN_DLL_NAME,
+    CommandRunner,
+    NativeToolchainUnavailable,
+    subprocess_runner,
+)
+
 SANITIZER_FLAGS = ("-fsanitize=fuzzer,address",)
 
 _LLVM_BIN_CANDIDATES = (
@@ -23,7 +30,7 @@ _LLVM_BIN_CANDIDATES = (
     Path("C:/Program Files (x86)/LLVM/bin"),
 )
 
-_ASAN_DLL_NAME = "clang_rt.asan_dynamic-x86_64.dll"
+_ASAN_DLL_NAME = ASAN_DLL_NAME
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,7 +160,13 @@ def compile_libfuzzer_target(
             stderr=(proc.stderr or b"").decode(errors="replace")[:4096],
         )
 
-    _stage_asan_runtime(binary.parent)
+    staging_failure = _stage_or_fail(binary.parent, resolved_clang)
+    if staging_failure is not None:
+        return CompileResult(
+            compiled=False,
+            reason=f"{staging_failure.code}: {staging_failure.detail}",
+            engine_version=clang_version(resolved_clang),
+        )
 
     return CompileResult(
         compiled=True,
@@ -163,12 +176,30 @@ def compile_libfuzzer_target(
     )
 
 
+def _stage_or_fail(
+    build_dir: Path, clang: Path
+) -> NativeToolchainUnavailable | None:
+    """Stage the ASan runtime, returning the refusal instead of raising.
+
+    A missing runtime DLL used to be a silent no-op; the compiled binary would
+    then exit ``0xC0000135`` at runtime with no sanitizer report. Callers fold
+    the returned refusal into ``CompileResult(compiled=False, reason=...)`` so
+    the existing result contract stays intact while the degradation is visible.
+    """
+
+    try:
+        _stage_asan_runtime(build_dir, clang)
+    except NativeToolchainUnavailable as exc:
+        return exc
+    return None
+
+
 def compile_fuzz_target(
     sources: list[Path],
     output_path: Path,
     *,
     clang: Path | None = None,
-    flags: tuple[str, ...] = ("-fsanitize=fuzzer,address", "-g", "-O1"),
+    flags: tuple[str, ...] = ("-fsanitize=fuzzer,address", "-g", "-O0"),
     timeout: float = 120,
 ) -> CompileResult:
     """Compile multiple C/C++ sources (library + generated harness) into one
@@ -240,7 +271,13 @@ def compile_fuzz_target(
             stderr=(proc.stderr or b"").decode(errors="replace")[:4096],
         )
 
-    _stage_asan_runtime(output_path.parent)
+    staging_failure = _stage_or_fail(output_path.parent, resolved_clang)
+    if staging_failure is not None:
+        return CompileResult(
+            compiled=False,
+            reason=f"{staging_failure.code}: {staging_failure.detail}",
+            engine_version=clang_version(resolved_clang),
+        )
 
     return CompileResult(
         compiled=True,
@@ -250,29 +287,72 @@ def compile_fuzz_target(
     )
 
 
-def _stage_asan_runtime(build_dir: Path) -> None:
+def _stage_asan_runtime(
+    build_dir: Path,
+    clang: Path,
+    *,
+    command_runner: CommandRunner | None = None,
+) -> Path:
     """Copy the Windows dynamic ASan runtime next to the executable.
 
     clang links ASan dynamically on Windows; the DLL must sit beside the
-    binary or the process fails with STATUS_DLL_NOT_FOUND.
+    binary or the process fails with STATUS_DLL_NOT_FOUND. The runtime
+    directory comes from the compiler itself (``-print-runtime-dir``), never
+    from a hard-coded ``lib/clang/<version>`` path. A missing DLL or a byte
+    mismatch is an explicit refusal, never a silent success.
     """
 
-    clang = locate_clang()
-    if clang is None:
-        return
-    dll = clang.parent / _ASAN_DLL_NAME
-    if not dll.is_file():
-        # Fall back to the runtime directory shipped with the toolchain.
-        alt = (
-            clang.parent.parent
-            / "lib"
-            / "clang"
-            / "23"
-            / "lib"
-            / "windows"
-            / _ASAN_DLL_NAME
+    runner = command_runner or subprocess_runner
+    result = runner([str(clang), "-print-runtime-dir"], 30.0)
+    value = result.stdout.strip().splitlines()[0].strip() if result.stdout.strip() else ""
+    if result.returncode != 0 or not value:
+        raise NativeToolchainUnavailable(
+            "asan_runtime_missing",
+            "clang -print-runtime-dir did not return a resource directory",
+            "Reinstall LLVM with the compiler-rt/ASan runtime components.",
         )
-        if alt.is_file():
-            dll = alt
-    if dll.is_file():
-        shutil.copy2(dll, build_dir / dll.name)
+    runtime_dir = Path(value)
+    dll = _find_asan_dll(runtime_dir)
+    if dll is None:
+        raise NativeToolchainUnavailable(
+            "asan_runtime_missing",
+            f"{_ASAN_DLL_NAME} not found under {runtime_dir}",
+            "Reinstall LLVM 23 so lib\\clang\\<version>\\lib\\windows contains "
+            "the dynamic ASan runtime.",
+        )
+
+    build_dir.mkdir(parents=True, exist_ok=True)
+    target = build_dir / _ASAN_DLL_NAME
+    try:
+        shutil.copy2(dll, target)
+    except OSError as exc:
+        raise NativeToolchainUnavailable(
+            "asan_runtime_stage_failed",
+            f"could not copy {_ASAN_DLL_NAME}: {exc}",
+            "Check write permissions on the build output directory.",
+        )
+    if _file_sha256(target) != _file_sha256(dll):
+        raise NativeToolchainUnavailable(
+            "asan_runtime_stage_failed",
+            "staged ASan DLL bytes differ from the compiler runtime",
+            "Check disk corruption and rebuild.",
+        )
+    return target
+
+
+def _find_asan_dll(runtime_dir: Path) -> Path | None:
+    for candidate in (
+        runtime_dir / _ASAN_DLL_NAME,
+        runtime_dir.parent / "windows" / _ASAN_DLL_NAME,
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

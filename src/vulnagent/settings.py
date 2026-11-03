@@ -3,7 +3,7 @@
 from functools import lru_cache
 from urllib.parse import urlsplit
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import (
     BaseSettings,
     SettingsConfigDict,
@@ -93,6 +93,34 @@ class Settings(BaseSettings):
     binary_reverse_max_functions: int = 24
     binary_reverse_max_pseudocode_chars: int = 12000
 
+    # Native host fuzz backend (profile ``native``). The clang path is pinned
+    # explicitly because the PATH ``clang`` is LLVM-MinGW (windows-gnu) on the
+    # supported host; an empty value selects the MSVC-target whitelist only.
+    native_clang_path: str = Field(
+        default="",
+        validation_alias=AliasChoices("VULNAGENT_NATIVE_CLANG", "NATIVE_CLANG_PATH"),
+    )
+    native_sdk_root: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "VULNAGENT_NATIVE_SDK_ROOT", "NATIVE_SDK_ROOT"
+        ),
+    )
+    native_run_root: str = Field(
+        default="artifacts/native_fuzz",
+        validation_alias=AliasChoices(
+            "VULNAGENT_NATIVE_RUN_ROOT", "NATIVE_RUN_ROOT"
+        ),
+    )
+    native_max_seconds: int = Field(
+        default=600,
+        validation_alias=AliasChoices("NATIVE_MAX_SECONDS",),
+    )
+    native_max_execs: int = Field(
+        default=0,
+        validation_alias=AliasChoices("NATIVE_MAX_EXECS",),
+    )
+
     max_agent_steps: int = 15
     max_route_repeats: int = 2
     max_analysis_retries: int = 1
@@ -151,6 +179,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",
+        populate_by_name=True,
     )
 
     @field_validator(
@@ -318,6 +347,13 @@ class Settings(BaseSettings):
         """Allow Ollama auto placement, bounded layer counts, or CPU-only."""
         if value < -1 or value > 256:
             raise ValueError("research_helper_num_gpu must be -1..256")
+        return value
+
+    @field_validator("native_max_seconds", "native_max_execs")
+    @classmethod
+    def _require_non_negative_native_budget(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 0:
+            raise ValueError("native fuzz budgets must be non-negative")
         return value
 
 

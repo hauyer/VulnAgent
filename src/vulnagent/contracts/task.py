@@ -10,6 +10,7 @@ ANALYSIS_MODE_COURSE_TASK = "course_task"
 ANALYSIS_MODE_RESEARCH = "research"
 ANALYSIS_MODE_COURSE_IMPORT = "course_import"
 ANALYSIS_MODE_LLM_VULNERABILITY = "llm_vulnerability"
+ANALYSIS_MODE_NATIVE_FUZZ = "native_fuzz"
 
 TASK_ORIGIN_LLM_VULNERABILITY = "llm_vulnerability_scanner"
 TASK_LIFECYCLE_ORCHESTRATOR = "orchestrator"

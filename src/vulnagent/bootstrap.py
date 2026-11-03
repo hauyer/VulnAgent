@@ -93,6 +93,11 @@ from vulnagent.evidence.store import (
 )
 from vulnagent.fuzz.mock import MockFuzzEngine
 from vulnagent.fuzz.engine import ControlledFuzzEngine
+from vulnagent.fuzz.engines import NativeCampaignEngine
+from vulnagent.sandbox.native_toolchain import (
+    NativeToolchainUnavailable,
+    probe_native_toolchain,
+)
 from vulnagent.llm.base import BaseLLM
 from vulnagent.llm.agent_observability import AgentModelCallObserver
 from vulnagent.llm.observability import ModelCallRecorder
@@ -118,7 +123,10 @@ from vulnagent.verification.replay_backed_verifier import ReplayBackedVerifier
 MOCK_PROFILE = "mock"
 V03_SOURCE_PROFILE = "v03-source"
 RESEARCH_PROFILE = "research"
-SUPPORTED_PROFILES = frozenset({MOCK_PROFILE, V03_SOURCE_PROFILE, RESEARCH_PROFILE})
+NATIVE_PROFILE = "native"
+SUPPORTED_PROFILES = frozenset(
+    {MOCK_PROFILE, V03_SOURCE_PROFILE, RESEARCH_PROFILE, NATIVE_PROFILE}
+)
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -777,6 +785,34 @@ def build_v03_source_application(
     )
 
 
+def build_native_application(
+    *,
+    settings: Settings | None = None,
+) -> ApplicationServices:
+    """Build the explicit native (host) libFuzzer backend application.
+
+    Startup is fail-closed: the pinned toolchain must pass its REAL
+    ASan/libFuzzer probe before any Task is admitted. There is deliberately no
+    fallback to the Docker/container backend -- an unavailable native backend
+    refuses to start instead of silently changing the evidence trust root.
+    """
+
+    resolved_settings = settings if settings is not None else get_settings()
+    # Probe now, before the Runtime exists. A missing clang, a non-msvc target,
+    # a missing SDK/ASan DLL, or an ASan that silently does not fire all raise
+    # NativeToolchainUnavailable from here.
+    probe_native_toolchain(resolved_settings)
+    capabilities = replace(
+        build_v03_source_capabilities(resolved_settings),
+        fuzz_engine=NativeCampaignEngine(resolved_settings),
+    )
+    return build_application(
+        capabilities,
+        settings=resolved_settings,
+        execution_profile=NATIVE_PROFILE,
+    )
+
+
 def build_binary_reverse_workflow(settings: Settings) -> BinaryReverseWorkflow:
     """Compose the offline reverse tools from repository-relative settings."""
 
@@ -813,6 +849,8 @@ def build_profile_application(
         return build_v03_source_application(settings=resolved_settings)
     if profile == RESEARCH_PROFILE:
         return build_research_application(settings=resolved_settings)
+    if profile == NATIVE_PROFILE:
+        return build_native_application(settings=resolved_settings)
     raise ValueError(
         f"Unsupported VULNAGENT_PROFILE {profile!r}; "
         f"expected one of {sorted(SUPPORTED_PROFILES)}"

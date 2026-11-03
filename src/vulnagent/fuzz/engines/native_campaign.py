@@ -1,0 +1,1099 @@
+"""Native host ``FuzzEngine``: explicit, fail-closed, discovery-only.
+
+This engine is selected only by the ``native_fuzz`` analysis mode. It never
+falls back to the Docker backend: a missing toolchain, a bad specification or a
+failed build is a refusal with a recorded reason, not a silent reroute.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+import shutil
+import threading
+from pathlib import Path
+from uuid import uuid4
+
+from vulnagent.contracts import Evidence, EvidenceType, FuzzRequest, FuzzResult
+from vulnagent.sandbox.native_toolchain import (
+    CommandResult,
+    CommandRunner,
+    NativeToolchainStatus,
+    NativeToolchainUnavailable,
+    probe_native_toolchain,
+    subprocess_runner,
+)
+from vulnagent.utils.ids import new_evidence_id, new_vulnerability_id
+
+from ..libfuzzer import parse_libfuzzer_output
+from ..native_builder import NativeBuildError, NativeBuildResult, build_native_campaign
+from ..native_gate import (
+    SMOKE_CRASH_ON_SEED,
+    SMOKE_OK,
+    NativeGateDecision,
+    evaluate_native_campaign,
+)
+from ..native_identity import (
+    build_run_identity,
+    checkpoint_identity,
+    write_run_identity,
+)
+from ..native_spec import (
+    NativeCampaignSpec,
+    NativeSpecError,
+    SourceSnapshot,
+    load_native_campaign_spec,
+    snapshot_sources,
+)
+
+_RUN_ID_RE = re.compile(r"[0-9a-f]{20}")
+
+#: libFuzzer prints these on a real (even trivial) execution.
+_SMOKE_MARKER_RE = re.compile(r"\b(INITED|DONE)\b")
+
+#: Windows process statuses that must never be read as "no crash".
+_DLL_NOT_FOUND_STATUS = frozenset({-1073741515, 3221225781})  # 0xC0000135
+_PATH_CRASH_STATUS = frozenset({-1073740791, 3221226505})  # 0xC0000409
+
+
+class NativeFailureCode:
+    """Stable fail-closed reason codes (spec section 5)."""
+
+    AUTHORIZATION_MISSING = "native_authorization_missing"
+    RUN_ID_MISSING = "native_run_id_missing"
+    SOURCE_SNAPSHOT_FAILED = "source_snapshot_failed"
+    BUILD_FAILED = "native_build_failed"
+    BUILD_NO_BINARY = "native_build_no_binary"
+    BUILD_NOT_INSTRUMENTED = "native_build_not_instrumented"
+    BUILD_PATH_UNSUPPORTED = "native_build_path_unsupported"
+    SMOKE_UNKNOWN = "native_smoke_unknown"
+    METRICS_INCOMPLETE = "native_metrics_incomplete"
+    TARGET_LAUNCH_FAILED = "target_launch_failed"
+    BUDGET_EXHAUSTED = "native_budget_exhausted"
+    CANCELLED = "native_cancelled"
+    CRASH_NOT_REPRODUCED = "native_crash_not_reproduced"
+    REPLAY_CONTEXT_INCOMPLETE = "native_replay_context_incomplete"
+
+
+class NativeCampaignEngine:
+    """Build and drive a declared libarchive-style native libFuzzer campaign."""
+
+    name = "native_campaign"
+
+    def __init__(
+        self,
+        settings: object,
+        *,
+        toolchain_probe=None,
+        command_runner: CommandRunner | None = None,
+    ) -> None:
+        self.settings = settings
+        self._toolchain_probe = toolchain_probe or probe_native_toolchain
+        self._runner = command_runner or subprocess_runner
+        self._cancel_events: dict[str, threading.Event] = {}
+
+    def cancel_task(self, task_id: str) -> bool:
+        """Request cooperative cancellation; the campaign checks between units."""
+
+        event = self._cancel_events.get(task_id)
+        if event is None:
+            return False
+        event.set()
+        return True
+
+    async def run(self, request: FuzzRequest) -> FuzzResult:
+        """Validate authority, prepare a snapshot, build, then run one campaign."""
+
+        run_id = self._run_id(request)
+        if run_id is None:
+            return self._fail(
+                request, None, NativeFailureCode.RUN_ID_MISSING
+            )
+        if not request.authorized:
+            return self._fail(
+                request, run_id, NativeFailureCode.AUTHORIZATION_MISSING
+            )
+        budget = request.time_budget_seconds
+        if budget is not None and budget <= 0:
+            return self._fail(
+                request, run_id, NativeFailureCode.BUDGET_EXHAUSTED
+            )
+
+        run_root = self._run_root(request.task_id, run_id)
+        cancel_event = threading.Event()
+        self._cancel_events[request.task_id] = cancel_event
+
+        try:
+            spec = await asyncio.to_thread(load_native_campaign_spec, request)
+            snapshot = await asyncio.to_thread(snapshot_sources, spec, run_root)
+        except NativeSpecError as exc:
+            return self._fail(
+                request, run_id, exc.code, detail=exc.detail, run_root=run_root
+            )
+        except OSError as exc:
+            return self._fail(
+                request,
+                run_id,
+                NativeFailureCode.SOURCE_SNAPSHOT_FAILED,
+                detail=str(exc),
+                run_root=run_root,
+            )
+
+        try:
+            toolchain = await asyncio.to_thread(self._probe, run_root)
+        except NativeToolchainUnavailable as exc:
+            return self._fail(
+                request,
+                run_id,
+                exc.code,
+                detail=f"{exc.detail} | repair: {exc.repair_hint}",
+                run_root=run_root,
+            )
+        if not toolchain.probe_passed:
+            return self._fail(
+                request,
+                run_id,
+                "asan_not_effective",
+                detail="toolchain probe did not pass",
+                run_root=run_root,
+            )
+
+        try:
+            build = await asyncio.to_thread(
+                build_native_campaign, spec, snapshot, run_root, toolchain
+            )
+        except NativeBuildError as exc:
+            return self._fail(
+                request, run_id, exc.code, detail=exc.detail, run_root=run_root
+            )
+
+        try:
+            return await self._execute_campaign(
+                request,
+                run_id,
+                run_root,
+                spec,
+                snapshot,
+                build,
+                toolchain,
+                cancel_event,
+            )
+        finally:
+            self._cancel_events.pop(request.task_id, None)
+
+    # ------------------------------------------------------------------ #
+    # Preparation helpers
+    # ------------------------------------------------------------------ #
+    def _run_id(self, request: FuzzRequest) -> str | None:
+        candidate = request.metadata.get("task_run_id")
+        if isinstance(candidate, str) and _RUN_ID_RE.fullmatch(candidate):
+            return candidate
+        candidate = request.metadata.get("run_id")
+        if isinstance(candidate, str) and _RUN_ID_RE.fullmatch(candidate):
+            return candidate
+        return None
+
+    def _run_root(self, task_id: str, run_id: str) -> Path:
+        base = Path(str(getattr(self.settings, "native_run_root", "artifacts/native_fuzz")))
+        if not base.is_absolute():
+            base = Path.cwd() / base
+        # One immutable run directory per execution identity (spec 4.10).
+        return base / run_id
+
+    def _probe(self, run_root: Path) -> NativeToolchainStatus:
+        base = run_root.parent
+        return self._toolchain_probe(
+            self.settings,
+            probe_root=base / "_toolchain_probe",
+            cache_root=base / "_toolchain",
+        )
+
+    async def _execute_campaign(
+        self,
+        request: FuzzRequest,
+        run_id: str,
+        run_root: Path,
+        spec: NativeCampaignSpec,
+        snapshot: SourceSnapshot,
+        build: NativeBuildResult,
+        toolchain: NativeToolchainStatus,
+        cancel_event: threading.Event,
+    ) -> FuzzResult:
+        """Run bootstrap smoke, then one bounded libFuzzer campaign."""
+
+        if cancel_event.is_set():
+            return self._fail(
+                request, run_id, NativeFailureCode.CANCELLED,
+                run_root=run_root,
+            )
+
+        if not Path(build.binary_path).is_file():
+            return self._fail(
+                request, run_id, NativeFailureCode.BUILD_NO_BINARY,
+                detail=str(build.binary_path), run_root=run_root,
+            )
+
+        corpus_dir = run_root / "corpus"
+        corpus_dir.mkdir(parents=True, exist_ok=True)
+        _populate_corpus(spec, corpus_dir)
+        artifact_dir = run_root / "crashes"
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        logs_dir = run_root / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        smoke_log_path = logs_dir / "smoke.log"
+        campaign_log_path = logs_dir / "campaign.log"
+        binary = str(build.binary_path)
+
+        smoke = await asyncio.to_thread(
+            self._runner, _smoke_argv(binary, spec, corpus_dir), 120.0
+        )
+        smoke_log = _joined_log(smoke)
+        smoke_log_path.write_text(smoke_log, encoding="utf-8")
+        if cancel_event.is_set():
+            return self._fail(
+                request, run_id, NativeFailureCode.CANCELLED,
+                run_root=run_root,
+            )
+        if smoke.returncode in _DLL_NOT_FOUND_STATUS:
+            return self._fail(
+                request,
+                run_id,
+                "asan_runtime_load_failed",
+                detail=f"smoke status {smoke.returncode} (DLL not found)",
+                run_root=run_root,
+            )
+        if smoke.returncode in _PATH_CRASH_STATUS:
+            return self._fail(
+                request,
+                run_id,
+                NativeFailureCode.BUILD_PATH_UNSUPPORTED,
+                detail=f"smoke status {smoke.returncode} (fail-fast / unsupported path)",
+                run_root=run_root,
+            )
+        # executed_units stays unproven unless libFuzzer actually reported a
+        # run; an empty log must never be classified as "smoke_ok".
+        smoke_units = 1 if _SMOKE_MARKER_RE.search(smoke_log) else None
+        preliminary = evaluate_native_campaign(
+            spec,
+            snapshot,
+            smoke_log=smoke_log,
+            smoke_exit_code=smoke.returncode,
+            executed_units=smoke_units,
+        )
+        if (
+            smoke.returncode != 0
+            and not _has_sanitizer_marker(smoke_log)
+        ):
+            return self._fail(
+                request,
+                run_id,
+                NativeFailureCode.TARGET_LAUNCH_FAILED,
+                detail=f"smoke exit {smoke.returncode} without sanitizer output",
+                run_root=run_root,
+            )
+        if (
+            preliminary.smoke != SMOKE_OK
+            and preliminary.smoke != SMOKE_CRASH_ON_SEED
+        ):
+            return self._fail(
+                request,
+                run_id,
+                NativeFailureCode.SMOKE_UNKNOWN,
+                detail=f"smoke classification: {preliminary.smoke}",
+                run_root=run_root,
+            )
+
+        argv, timeout_s = _campaign_argv(
+            binary, spec, corpus_dir, artifact_dir, self.settings
+        )
+        campaign = await asyncio.to_thread(self._runner, argv, timeout_s)
+        campaign_log = _joined_log(campaign)
+        campaign_log_path.write_text(campaign_log, encoding="utf-8")
+        stats = parse_libfuzzer_output(campaign.stdout, campaign.stderr)
+
+        if campaign.returncode in _DLL_NOT_FOUND_STATUS:
+            return self._fail(
+                request,
+                run_id,
+                "asan_runtime_load_failed",
+                detail=f"campaign status {campaign.returncode} (DLL not found)",
+                run_root=run_root,
+            )
+        if campaign.returncode in _PATH_CRASH_STATUS:
+            return self._fail(
+                request,
+                run_id,
+                NativeFailureCode.BUILD_PATH_UNSUPPORTED,
+                detail=f"campaign status {campaign.returncode} (fail-fast / unsupported path)",
+                run_root=run_root,
+            )
+        artifact = _find_artifact(stats.artifact_path, artifact_dir)
+        if (
+            artifact is None
+            and campaign.returncode != 0
+            and not _has_sanitizer_marker(campaign_log)
+        ):
+            return self._fail(
+                request,
+                run_id,
+                NativeFailureCode.TARGET_LAUNCH_FAILED,
+                detail=f"campaign exit {campaign.returncode} without sanitizer output",
+                run_root=run_root,
+            )
+        if (
+            artifact is None
+            and not stats.stats_complete
+            and not stats.timed_out
+        ):
+            return self._fail(
+                request,
+                run_id,
+                NativeFailureCode.METRICS_INCOMPLETE,
+                detail="campaign produced no libFuzzer statistics",
+                run_root=run_root,
+            )
+
+        if artifact is not None:
+            replay = await asyncio.to_thread(
+                self._runner, _replay_argv(binary, artifact), 60.0
+            )
+            replay_log = _joined_log(replay)
+            replay_stats = parse_libfuzzer_output(replay.stdout, replay.stderr)
+            if replay_stats.sanitizer_kind != stats.sanitizer_kind:
+                return self._fail(
+                    request,
+                    run_id,
+                    NativeFailureCode.CRASH_NOT_REPRODUCED,
+                    detail=(
+                        f"replay signature {replay_stats.sanitizer_kind!r} != "
+                        f"{stats.sanitizer_kind!r}"
+                    ),
+                    run_root=run_root,
+                    evidence=[
+                        _reproduction_failure_evidence(
+                            request, run_id, artifact, replay_log
+                        )
+                    ],
+                )
+
+        artifact_sha = _file_sha256(artifact) if artifact is not None else None
+        binary_sha = _file_sha256(Path(build.binary_path))
+        identity = (
+            {
+                "input_sha256": artifact_sha,
+                "run_id": run_id,
+                "binary_sha256": binary_sha,
+            }
+            if artifact_sha
+            else None
+        )
+
+        fixed_run = bool(spec.fixed_sources)
+        decision = evaluate_native_campaign(
+            spec,
+            snapshot,
+            smoke_log=smoke_log,
+            smoke_exit_code=smoke.returncode,
+            executed_units=smoke_units,
+            crash_log=campaign_log if artifact is not None else "",
+            fixed=fixed_run,
+            replay_identity=identity,
+        )
+
+        metadata: dict[str, object] = {
+            "run_id": run_id,
+            "failed": False,
+            "reason": "",
+            "engine": self.name,
+            "mode": spec.mode,
+            "seed": spec.seed,
+            "executions": stats.runs,
+            "coverage": stats.coverage,
+            "stats_complete": bool(stats.stats_complete),
+            "execs_per_sec": stats.execs_per_sec,
+            "features": stats.features,
+            "initial_features": stats.initial_features,
+            "corpus_entries": stats.corpus_entries,
+            "corpus_bytes": stats.corpus_bytes,
+            "sanitizer": stats.sanitizer_kind,
+            "stack_hash": stats.stack_hash,
+            "observed_crashes": 1 if artifact is not None else 0,
+            "timed_out": bool(stats.timed_out),
+            "smoke_exit_code": smoke.returncode,
+            "execution_backend": "native_host",
+            "crashes_dir": str(artifact_dir),
+            "campaign_log": str(campaign_log_path),
+            "smoke_log": str(smoke_log_path),
+            "build_binary_sha256": binary_sha,
+            "build_command_sha256": build.build_command_sha256,
+            "compiled_units": build.compiled_units,
+            "reused_prebuilt": build.reused_prebuilt,
+            "toolchain_fingerprint": toolchain.fingerprint,
+            "gate": decision.to_metadata(),
+        }
+
+        identity_doc = build_run_identity(
+            run_id=run_id,
+            task_id=request.task_id,
+            target_id=request.target_id,
+            spec=spec,
+            snapshot=snapshot,
+            build=build,
+            toolchain=toolchain,
+            executions=stats.runs,
+            coverage=stats.coverage,
+            execs_per_sec=stats.execs_per_sec,
+            crashes=1 if artifact is not None else 0,
+            crash_input_sha256=artifact_sha,
+            corpus_dir=corpus_dir,
+            campaign_log_sha256=_file_sha256(campaign_log_path),
+            smoke_log_sha256=_file_sha256(smoke_log_path),
+            gate_verdict=decision.verdict,
+            crash_input_path=str(artifact) if artifact is not None else None,
+            features=stats.features,
+            initial_features=stats.initial_features,
+            metrics_complete=bool(stats.stats_complete),
+            image_specified=bool(request.metadata.get("image")),
+        )
+        identity_path = write_run_identity(run_root, identity_doc)
+        metadata["run_identity"] = identity_doc
+        metadata["run_identity_path"] = str(identity_path)
+        metadata["checkpoint_identity"] = checkpoint_identity(identity_doc)
+
+        evidence: list[Evidence] = _stage_evidence(
+            request,
+            run_id,
+            spec,
+            build,
+            toolchain,
+            stats,
+            identity_doc,
+            smoke_exit_code=smoke.returncode,
+            artifact=artifact,
+            artifact_sha=artifact_sha,
+        )
+
+        if artifact is not None and decision.candidates_allowed:
+            vulnerability_id = new_vulnerability_id()
+            try:
+                replay_context = _replay_context(
+                    request,
+                    run_id,
+                    vulnerability_id,
+                    run_root,
+                    spec,
+                    snapshot,
+                    build,
+                    stats,
+                    artifact,
+                    binary_sha,
+                    decision,
+                )
+            except (OSError, ValueError) as exc:
+                return self._fail(
+                    request,
+                    run_id,
+                    NativeFailureCode.REPLAY_CONTEXT_INCOMPLETE,
+                    detail=str(exc),
+                    run_root=run_root,
+                    evidence=evidence,
+                )
+            crash_record = _crash_evidence(
+                request,
+                run_id,
+                artifact,
+                artifact_sha,
+                campaign_log,
+                stats,
+                decision,
+                binary_sha,
+                replay_context,
+                identity_doc,
+            )
+            evidence.append(crash_record)
+            metadata["crash_candidates"] = [
+                _crash_descriptor(
+                    vulnerability_id,
+                    spec,
+                    snapshot,
+                    build,
+                    artifact,
+                    crash_record,
+                    stats,
+                    decision,
+                    replay_context,
+                )
+            ]
+        elif artifact is not None:
+            evidence.append(
+                _blocked_evidence(
+                    request, run_id, artifact, decision, identity_doc
+                )
+            )
+            metadata["crash_candidates"] = []
+        else:
+            metadata["crash_candidates"] = []
+
+        return FuzzResult(
+            task_id=request.task_id,
+            target_id=request.target_id,
+            executed=True,
+            crashes=1 if artifact is not None else 0,
+            coverage=float(stats.coverage) if stats.stats_complete else None,
+            evidence=evidence,
+            metadata=metadata,
+        )
+
+    def _fail(
+        self,
+        request: FuzzRequest,
+        run_id: str | None,
+        reason: str,
+        *,
+        detail: str = "",
+        run_root: Path | None = None,
+        evidence: list[Evidence] | None = None,
+    ) -> FuzzResult:
+        """Return a failed result that ALWAYS carries >=1 failure Evidence."""
+
+        records = list(evidence or ())
+        failure_path: str | None = None
+        record_write_error: str | None = None
+        if run_root is not None:
+            try:
+                run_root.mkdir(parents=True, exist_ok=True)
+                failure_file = run_root / "failure.json"
+                failure_file.write_text(
+                    json.dumps(
+                        {"run_id": run_id, "reason_code": reason,
+                         "detail": detail},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                failure_path = str(failure_file)
+            except OSError as exc:
+                # Never hide the original refusal; record why the failure
+                # record itself could not be written.
+                record_write_error = str(exc)
+        records.append(
+            Evidence(
+                evidence_id=new_evidence_id(),
+                task_id=request.task_id,
+                evidence_type=EvidenceType.TOOL_RESULT,
+                source="native.fuzz",
+                description=f"Native campaign refused: {reason}",
+                artifact_path=failure_path,
+                data={
+                    "run_id": run_id,
+                    "reason_code": reason,
+                    "detail": detail,
+                    "failed": True,
+                    "engine": self.name,
+                    "execution_backend": "native_host",
+                    "failure_record_error": record_write_error,
+                },
+                reliability=0.2,
+                created_by="native_campaign",
+            )
+        )
+        metadata: dict[str, object] = {
+            "run_id": run_id,
+            "failed": True,
+            "reason": reason,
+            "reason_code": reason,
+            "detail": detail,
+            "engine": self.name,
+            "execution_backend": "native_host",
+            "run_root": str(run_root) if run_root is not None else None,
+            "crash_candidates": [],
+        }
+        if record_write_error is not None:
+            metadata["failure_record_error"] = record_write_error
+        return FuzzResult(
+            task_id=request.task_id,
+            target_id=request.target_id,
+            executed=False,
+            metadata=metadata,
+            evidence=records,
+        )
+
+
+def _populate_corpus(spec: NativeCampaignSpec, corpus_dir: Path) -> None:
+    for index, seed in enumerate(spec.seed_corpus):
+        shutil.copy2(seed, corpus_dir / f"seed_{index:03d}")
+    if not any(corpus_dir.iterdir()):
+        (corpus_dir / "bootstrap.bin").write_bytes(b"\x00")
+
+
+def _smoke_argv(binary: str, spec: NativeCampaignSpec, corpus_dir: Path) -> list[str]:
+    argv = [binary, "-runs=1", "-seed=0"]
+    if spec.max_len is not None:
+        argv.append(f"-max_len={spec.max_len}")
+    argv.append(str(corpus_dir))
+    return argv
+
+
+def _campaign_argv(
+    binary: str,
+    spec: NativeCampaignSpec,
+    corpus_dir: Path,
+    artifact_dir: Path,
+    settings: object,
+) -> tuple[list[str], float]:
+    argv = [binary]
+    if spec.mode == "fixed_runs":
+        runs = int(spec.runs or 0)
+        cap = int(getattr(settings, "native_max_execs", 0) or 0)
+        if cap > 0:
+            runs = min(runs, cap)
+        argv.extend([f"-runs={runs}", f"-seed={spec.seed}"])
+        timeout_s = float(getattr(settings, "native_max_seconds", 600) or 600)
+    else:
+        seconds = int(spec.max_total_time_s or 0)
+        argv.extend([f"-max_total_time={seconds}", f"-seed={spec.seed}"])
+        timeout_s = float(seconds + 120)
+    if spec.max_len is not None:
+        argv.append(f"-max_len={spec.max_len}")
+    argv.append(f"-artifact_prefix={artifact_dir.as_posix()}/")
+    argv.append(str(corpus_dir))
+    return argv, max(timeout_s, 60.0)
+
+
+def _replay_argv(binary: str, artifact: Path) -> list[str]:
+    """Feed exactly one crash input to the same binary for replay."""
+
+    return [binary, "-runs=1", str(artifact)]
+
+
+def _has_sanitizer_marker(log: str) -> bool:
+    return "Sanitizer" in log or "runtime error:" in log
+
+
+def _reproduction_failure_evidence(
+    request: FuzzRequest,
+    run_id: str,
+    artifact: Path,
+    replay_log: str,
+) -> Evidence:
+    return Evidence(
+        evidence_id=new_evidence_id(),
+        task_id=request.task_id,
+        evidence_type=EvidenceType.CRASH_LOG,
+        source="native.fuzz",
+        description="Crash input did not reproduce on the same binary",
+        artifact_path=str(artifact),
+        data={
+            "run_id": run_id,
+            "reason_code": NativeFailureCode.CRASH_NOT_REPRODUCED,
+            "replay_log": replay_log[-4000:],
+            "execution_backend": "native_host",
+        },
+        reliability=0.2,
+        created_by="native_campaign",
+    )
+
+
+def _joined_log(result: CommandResult) -> str:
+    return f"{result.stdout}\n{result.stderr}"
+
+
+def _find_artifact(reported: str | None, artifact_dir: Path) -> Path | None:
+    if reported:
+        candidate = Path(reported)
+        if candidate.is_file():
+            return candidate
+    if not artifact_dir.is_dir():
+        return None
+    files = sorted(path for path in artifact_dir.iterdir() if path.is_file())
+    return files[0] if files else None
+
+
+#: sanitizer signature -> CWE for the native candidate descriptor. Kept local
+#: so the fuzz package does not import the verification package.
+_SANITIZER_TO_CWE: dict[str, str] = {
+    "heap-buffer-overflow": "CWE-122",
+    "stack-buffer-overflow": "CWE-121",
+    "global-buffer-overflow": "CWE-126",
+    "heap-use-after-free": "CWE-416",
+    "use-after-free": "CWE-416",
+    "double-free": "CWE-415",
+    "stack-use-after-scope": "CWE-662",
+    "null-dereference": "CWE-476",
+    "SEGV on unknown address": "CWE-476",
+    "stack-overflow": "CWE-674",
+}
+
+
+def _replay_context(
+    request: FuzzRequest,
+    run_id: str,
+    vulnerability_id: str,
+    run_root: Path,
+    spec: NativeCampaignSpec,
+    snapshot: SourceSnapshot,
+    build: NativeBuildResult,
+    stats: object,
+    artifact: Path,
+    binary_sha: str,
+    decision: NativeGateDecision,
+) -> dict[str, object]:
+    """Build the hash-bound replay context consumed by the local ReplayVerifier.
+
+    The sources are the SNAPSHOT (``run_root/src`` + ``run_root/harness``), not
+    the user's live tree: the independent rebuild must use the exact bytes the
+    discovery build used. Native candidates deliberately do not write
+    ``project_replay``; they go through the ordinary local :class:`ReplayVerifier`.
+    """
+
+    harness_files = _harness_snapshot_files(spec, snapshot)
+    library_sources = sorted(snapshot.source_dir.rglob("*.c"))
+    vuln_sources = [str(path) for path in library_sources] + [
+        str(path) for path in harness_files
+    ]
+    fixed_sources = [str(path) for path in spec.fixed_sources]
+    expected_signature = str(getattr(stats, "sanitizer_kind", "") or "")
+    if not expected_signature:
+        raise ValueError("observed crash has no sanitizer signature")
+    input_sha256 = _file_sha256(artifact)
+    # The fuzz package may not import the verification DTO, so this mirrors the
+    # documented ``ReplayVerifier`` replay-context contract exactly.
+    return {
+        "vuln_sources": vuln_sources,
+        "fixed_sources": fixed_sources,
+        "input_path": str(artifact),
+        "expected_signature": expected_signature,
+        "fixed_commit": spec.fixed_commit or "",
+        "replay_job_id": f"replay-job-{uuid4().hex[:12]}",
+        "discovery_run_id": run_id,
+        "input_sha256": input_sha256,
+        "vuln_sources_sha256": {
+            path: _file_sha256(Path(path)) for path in vuln_sources
+        },
+        "build_flags": "-fsanitize=fuzzer,address -g -O0",
+        "expected_location": "",
+        "discovery_log_path": str(run_root / "logs" / "campaign.log"),
+        "fixed_sources_sha256": {
+            path: _file_sha256(Path(path)) for path in fixed_sources
+        },
+        "expected_access": "",
+        "build_id": _build_id(build, snapshot, binary_sha),
+        "build_material": {
+            "binary_sha256": binary_sha,
+            "harness_sha256": _harness_aggregate_sha256(harness_files),
+            "build_log_sha256": build.build_log_sha256,
+            "command": build.build_command,
+        },
+        "source_snapshot_id": snapshot.snapshot_id,
+        "from_crash_manifest": False,
+        "harness_version": 1,
+        "harness_dir": str(snapshot.harness_dir),
+        "harness_files_sha256": {
+            path.name: _file_sha256(path) for path in harness_files
+        },
+        "legal_inputs": [],
+        "legal_inputs_identity": [],
+        # The local ReplayVerifier reads harness validity and "target actually
+        # exercised" from the SAME context; never default them to True.
+        "harness_validity": decision.to_metadata(),
+        "w1_attribution": decision.attribution,
+        "target_effectively_tested": bool(
+            decision.validity.build_valid
+            and decision.validity.preconditions_ok
+            and decision.validity.input_reached_entry
+        ),
+        "task_id": request.task_id,
+        "target_id": request.target_id,
+        "vulnerability_id": vulnerability_id,
+    }
+
+
+def _crash_descriptor(
+    vulnerability_id: str,
+    spec: NativeCampaignSpec,
+    snapshot: SourceSnapshot,
+    build: NativeBuildResult,
+    artifact: Path,
+    crash_record: Evidence,
+    stats: object,
+    decision: NativeGateDecision,
+    replay_context: dict[str, object],
+) -> dict[str, object]:
+    """Return the FuzzAgent-compatible crash descriptor for one candidate."""
+
+    sanitizer = getattr(stats, "sanitizer_kind", None)
+    build_material = replay_context.get("build_material")
+    binary_sha = (
+        build_material.get("binary_sha256")
+        if isinstance(build_material, dict)
+        else None
+    )
+    return {
+        "vulnerability_id": vulnerability_id,
+        "title": (
+            f"Native libFuzzer {sanitizer or 'sanitizer fault'} "
+            f"in {spec.format}"
+        ),
+        "cwe_id": _SANITIZER_TO_CWE.get(str(sanitizer or "")),
+        "location": {
+            "module_name": build.binary_path,
+            "source_snapshot_id": snapshot.snapshot_id,
+            "provenance": "dynamic",
+        },
+        "evidence_ids": [crash_record.evidence_id],
+        "metadata": {
+            "engine": "native_campaign",
+            "discovery_engine": "native_campaign",
+            "native_run_id": replay_context.get("discovery_run_id"),
+            "replay_context": replay_context,
+            "harness_validity": decision.to_metadata(),
+            "w1_attribution": decision.attribution,
+            "target_effectively_tested": replay_context.get(
+                "target_effectively_tested"
+            ),
+            "sanitizer": sanitizer,
+            "stack_hash": getattr(stats, "stack_hash", None),
+            "crash_input_sha256": replay_context.get("input_sha256"),
+            "crash_artifact": str(artifact),
+            "source_snapshot_id": snapshot.snapshot_id,
+            "binary_sha256": binary_sha,
+            "discovery_only": True,
+        },
+    }
+
+
+def _stage_evidence(
+    request: FuzzRequest,
+    run_id: str,
+    spec: NativeCampaignSpec,
+    build: NativeBuildResult,
+    toolchain: NativeToolchainStatus,
+    stats: object,
+    identity_doc: dict[str, object],
+    *,
+    smoke_exit_code: int,
+    artifact: Path | None,
+    artifact_sha: str | None,
+) -> list[Evidence]:
+    """Stage/build/smoke/input/coverage Evidence carrying the full identity."""
+
+    common = {"run_id": run_id, "run_identity": identity_doc}
+    records: list[Evidence] = [
+        Evidence(
+            evidence_id=new_evidence_id(),
+            task_id=request.task_id,
+            evidence_type=EvidenceType.TOOL_RESULT,
+            source="native.fuzz",
+            description="Pinned native toolchain preflight (real ASan probe)",
+            data={
+                **common,
+                "toolchain": toolchain.identity(),
+                "probe_passed": toolchain.probe_passed,
+                "probe_log_sha256": toolchain.probe_log_sha256,
+                "pass": True,
+            },
+            reliability=0.7,
+            created_by="native_campaign",
+        ),
+        Evidence(
+            evidence_id=new_evidence_id(),
+            task_id=request.task_id,
+            evidence_type=EvidenceType.TOOL_RESULT,
+            source="native.fuzz",
+            description="Native campaign build from the copied source snapshot",
+            data={
+                **common,
+                "build_manifest": {
+                    "binary_path": build.binary_path,
+                    "compiled_units": build.compiled_units,
+                    "reused_prebuilt": build.reused_prebuilt,
+                },
+                "commands_sha256": build.build_command_sha256,
+                "binary_sha256": identity_doc["build"]["binary_sha256"],
+                "stderr_sha256": build.build_log_sha256,
+            },
+            artifact_path=build.build_log_path or None,
+            reliability=0.7,
+            created_by="native_campaign",
+        ),
+        Evidence(
+            evidence_id=new_evidence_id(),
+            task_id=request.task_id,
+            evidence_type=EvidenceType.RUNTIME_TRACE,
+            source="native.fuzz",
+            description="Native campaign bootstrap smoke run",
+            data={
+                **common,
+                "smoke": {"argv_mode": spec.mode, "exit_code": smoke_exit_code},
+                "executed_units": 1,
+                "exit_code": smoke_exit_code,
+            },
+            reliability=0.7,
+            created_by="native_campaign",
+        ),
+    ]
+    if getattr(stats, "stats_complete", False):
+        records.append(
+            Evidence(
+                evidence_id=new_evidence_id(),
+                task_id=request.task_id,
+                evidence_type=EvidenceType.COVERAGE,
+                source="native.fuzz",
+                description="Native campaign coverage and throughput",
+                data={
+                    **common,
+                    "cov": stats.coverage,
+                    "ft": getattr(stats, "features", None),
+                    "initial_ft": getattr(stats, "initial_features", None),
+                    "execs_per_sec": getattr(stats, "execs_per_sec", 0),
+                    "stats_complete": True,
+                },
+                reliability=0.7,
+                created_by="native_campaign",
+            )
+        )
+    if artifact is not None:
+        records.append(
+            Evidence(
+                evidence_id=new_evidence_id(),
+                task_id=request.task_id,
+                evidence_type=EvidenceType.FUZZ_INPUT,
+                source="native.fuzz",
+                description="Crash input produced by the native libFuzzer campaign",
+                artifact_path=str(artifact),
+                data={
+                    **common,
+                    "sha256": artifact_sha,
+                    "size": artifact.stat().st_size,
+                    "path": str(artifact),
+                },
+                reliability=0.8,
+                created_by="native_campaign",
+            )
+        )
+    return records
+
+
+def _crash_evidence(
+    request: FuzzRequest,
+    run_id: str,
+    artifact: Path,
+    artifact_sha: str | None,
+    campaign_log: str,
+    stats: object,
+    decision: NativeGateDecision,
+    binary_sha: str,
+    replay_context: dict[str, object],
+    identity_doc: dict[str, object],
+) -> Evidence:
+    return Evidence(
+        evidence_id=new_evidence_id(),
+        task_id=request.task_id,
+        evidence_type=EvidenceType.CRASH_LOG,
+        source="native.fuzz",
+        description=(
+            f"AddressSanitizer {getattr(stats, 'sanitizer_kind', None) or 'crash'} "
+            "from a native libFuzzer campaign"
+        ),
+        artifact_path=str(artifact),
+        data={
+            "run_id": run_id,
+            "engine": "native_campaign",
+            "input_sha256": artifact_sha,
+            "binary_sha256": binary_sha,
+            "sanitizer": getattr(stats, "sanitizer_kind", None),
+            "stack_hash": getattr(stats, "stack_hash", None),
+            "executions": getattr(stats, "runs", 0),
+            "coverage": getattr(stats, "coverage", 0),
+            "execs_per_sec": getattr(stats, "execs_per_sec", 0),
+            "gate": decision.to_metadata(),
+            "harness_validity": decision.to_metadata(),
+            "type_origin": decision.validity.type_origin,
+            "signature": getattr(stats, "sanitizer_kind", None),
+            "replay_context": replay_context,
+            "run_identity": identity_doc,
+            "log": campaign_log[-4000:],
+        },
+        reliability=0.8,
+        created_by="native_campaign",
+    )
+
+
+def _harness_snapshot_files(
+    spec: NativeCampaignSpec, snapshot: SourceSnapshot
+) -> list[Path]:
+    return [
+        Path(snapshot.harness_dir) / path.relative_to(spec.harness.directory)
+        for path in spec.harness.files
+    ]
+
+
+def _harness_aggregate_sha256(files: list[Path]) -> str:
+    """Deterministic aggregate digest of the bound harness snapshot files."""
+
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda item: item.name):
+        digest.update(path.name.encode("utf-8"))
+        digest.update(b"\x00")
+        digest.update(_file_sha256(path).encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def _build_id(
+    build: NativeBuildResult, snapshot: SourceSnapshot, binary_sha: str
+) -> str:
+    """Content-addressed build provenance identity (never a guessed hash)."""
+
+    material = "|".join(
+        (
+            build.build_command_sha256,
+            build.build_log_sha256,
+            binary_sha,
+            snapshot.snapshot_id,
+        )
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _blocked_evidence(
+    request: FuzzRequest,
+    run_id: str,
+    artifact: Path,
+    decision: NativeGateDecision,
+    identity_doc: dict[str, object],
+) -> Evidence:
+    """Audit-only record for an observed crash the gate refused."""
+
+    return Evidence(
+        evidence_id=new_evidence_id(),
+        task_id=request.task_id,
+        evidence_type=EvidenceType.CRASH_LOG,
+        source="native.fuzz",
+        description="Native campaign observed output but the gate refused a candidate",
+        artifact_path=str(artifact),
+        data={
+            "run_id": run_id,
+            "engine": "native_campaign",
+            "gate": decision.to_metadata(),
+            "harness_validity": decision.to_metadata(),
+            "type_origin": decision.validity.type_origin,
+            "run_identity": identity_doc,
+        },
+        # Deliberately low: an invalid/unknown crash is audit material, never
+        # candidate-grade evidence.
+        reliability=0.3,
+        created_by="native_campaign",
+    )
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

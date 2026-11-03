@@ -36,6 +36,9 @@ _ARTIFACT_PATTERN = re.compile(r"Test unit written to\s+(\S+)", re.IGNORECASE)
 _RUNS_PATTERN = re.compile(r"#(\d+)\s+(INITED|DONE|REDUCE|pulse)", re.IGNORECASE)
 _COV_PATTERN = re.compile(r"cov:\s*(\d+)", re.IGNORECASE)
 _CORP_PATTERN = re.compile(r"corp:\s*(\d+)/(\d+)b", re.IGNORECASE)
+_EXEC_PER_SEC_PATTERN = re.compile(r"exec/s:\s*(\d+)", re.IGNORECASE)
+_FEATURES_PATTERN = re.compile(r"ft:\s*(\d+)", re.IGNORECASE)
+_INITIAL_FEATURES_PATTERN = re.compile(r"INITED.*?ft:\s*(\d+)", re.IGNORECASE)
 # Windows ASan frames look like "#0 0x7ff... (D:\...\target.exe+0x2b597)";
 # POSIX frames include "in function". Extract a stable frame token either way.
 _STACK_FRAME_PATTERN = re.compile(
@@ -55,6 +58,9 @@ class LibFuzzerRunStats:
     coverage: int = 0
     corpus_entries: int = 0
     corpus_bytes: int = 0
+    execs_per_sec: int = 0
+    features: int = 0
+    initial_features: int = 0
     sanitizer_kind: str | None = None
     crash_signature: str | None = None
     stack_hash: str | None = None
@@ -62,6 +68,9 @@ class LibFuzzerRunStats:
     timed_out: bool = False
     oom: bool = False
     error: str | None = None
+    #: True only when a real libFuzzer statistics line was parsed; keeps
+    #: "coverage missing" separate from a genuine ``cov: 0``.
+    stats_complete: bool = False
 
     @property
     def crashed(self) -> bool:
@@ -84,10 +93,20 @@ def parse_libfuzzer_output(
 
     for cov_match in _COV_PATTERN.finditer(text):
         stats.coverage = max(stats.coverage, int(cov_match.group(1)))
+        stats.stats_complete = True
 
     for corp_match in _CORP_PATTERN.finditer(text):
         stats.corpus_entries = max(stats.corpus_entries, int(corp_match.group(1)))
         stats.corpus_bytes = max(stats.corpus_bytes, int(corp_match.group(2)))
+
+    for exec_match in _EXEC_PER_SEC_PATTERN.finditer(text):
+        stats.execs_per_sec = max(stats.execs_per_sec, int(exec_match.group(1)))
+
+    for feat_match in _FEATURES_PATTERN.finditer(text):
+        stats.features = max(stats.features, int(feat_match.group(1)))
+
+    for init_match in _INITIAL_FEATURES_PATTERN.finditer(text):
+        stats.initial_features = max(stats.initial_features, int(init_match.group(1)))
 
     artifact_match = _ARTIFACT_PATTERN.search(text)
     if artifact_match:

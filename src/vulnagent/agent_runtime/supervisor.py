@@ -8,6 +8,7 @@ from vulnagent.contracts import (
     ANALYSIS_MODE_COURSE_TASK,
     ANALYSIS_MODE_KEY,
     ANALYSIS_MODE_LLM_VULNERABILITY,
+    ANALYSIS_MODE_NATIVE_FUZZ,
     ANALYSIS_MODE_RESEARCH,
     AnalysisContext,
     TargetType,
@@ -59,6 +60,7 @@ class Supervisor:
                 ANALYSIS_MODE_RESEARCH,
                 ANALYSIS_MODE_COURSE_IMPORT,
                 ANALYSIS_MODE_LLM_VULNERABILITY,
+                ANALYSIS_MODE_NATIVE_FUZZ,
             }
             if len(known_modes) > 1:
                 return RouteDecision(
@@ -81,6 +83,11 @@ class Supervisor:
                 return RouteDecision(
                     AgentRoute.FUZZ,
                     "research discovery adapter prepares or executes the admitted project",
+                )
+            if ANALYSIS_MODE_NATIVE_FUZZ in modes:
+                return RouteDecision(
+                    AgentRoute.FUZZ,
+                    "explicit native campaign backend requested",
                 )
             if ANALYSIS_MODE_LLM_VULNERABILITY in modes:
                 if self._available(AgentRoute.LLM_VULNERABILITY, task):
@@ -156,6 +163,12 @@ class Supervisor:
                 "course result is recorded; continue through formal verification/report stages",
             )
         if current == AgentRoute.VERIFICATION.value:
+            if ANALYSIS_MODE_NATIVE_FUZZ in self._analysis_modes(task):
+                # Frozen Q2=A: the native route is Fuzz -> Verification -> Report.
+                return RouteDecision(
+                    AgentRoute.REPORT,
+                    "native campaign verification is ready for the formal report",
+                )
             verification_messages = [
                 message
                 for message in context.messages
