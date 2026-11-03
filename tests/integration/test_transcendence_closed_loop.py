@@ -1,7 +1,7 @@
 """End-to-end transcendence closed-loop test.
 
 Proves the V1.0 frontier modules are wired into one closed loop:
-ProgramMap → taint_track → entrypoint_coverage → patch_extract →
+ProgramMap → taint_track → patch_extract →
 variant_generate → reflexion → fp_gate → poc_execute → patch_generate →
 stats_compare.
 
@@ -14,7 +14,6 @@ from vulnagent.analyzers.source.api_knowledge_base import APIKnowledgeBase
 from vulnagent.analyzers.source.semantic_query import SemanticQuery, SemanticQueryEngine
 from vulnagent.analyzers.source.taint_tracker import TaintTracker
 from vulnagent.research.coverage_feedback import CoverageFeedback
-from vulnagent.research.entrypoint_coverage import EntryPointCoverageAnalyzer
 from vulnagent.research.patch_analyzer import PatchAnalyzer
 from vulnagent.research.program_model import ProgramMap, RepoSnapshot, SymbolRef
 from vulnagent.research.reflexion_loop import FuzzOutcome, run_reflexion
@@ -72,11 +71,6 @@ class TestTranscendenceClosedLoop:
         q = SemanticQuery(from_clause="CallSite", where_clause='api = "strcpy"', select_clause="*")
         result = engine.execute(q, cg)
         assert any("strcpy" in row for row in result.rows)
-
-        # --- Stage 4: Entry point coverage check ---
-        cov_analyzer = EntryPointCoverageAnalyzer()
-        cov = cov_analyzer.compute(cg, entry_points={"read_input"})
-        assert cov.coverage_pct == 100.0
 
         # --- Stage 5: Patch analyzer extracts a fix pattern ---
         diff = (

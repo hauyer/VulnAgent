@@ -28,7 +28,6 @@ from ..llm.adapters.deepseek_adapter import DeepSeekAdapter
 from ..llm.debate_panel import DebatePanel
 from ..research.coverage_feedback import CoverageFeedback
 from ..research.cross_project_engine import CrossProjectEngine, CrossProjectTarget
-from ..research.entrypoint_coverage import EntryPointCoverageAnalyzer
 from ..research.patch_analyzer import PatchAnalyzer
 from ..research.precise_call_distance import PreciseCallDistance
 from ..research.symbolic_path_explorer import SymbolicPathExplorer
@@ -80,18 +79,6 @@ async def _api_kb_lookup(api_name: str) -> dict:
 # ---------------------------------------------------------------------------
 # Stage B: reachability
 # ---------------------------------------------------------------------------
-
-async def _entrypoint_coverage(call_graph: dict[str, list[str]], entry_points: list[str]) -> dict:
-    analyzer = EntryPointCoverageAnalyzer()
-    cg = {k: tuple(v) for k, v in call_graph.items()}
-    result = analyzer.compute(cg, set(entry_points))
-    return {
-        "total_sinks": result.total_dangerous_sinks,
-        "covered_sinks": result.covered_sinks,
-        "coverage_pct": result.coverage_pct,
-        "missing_entries": list(result.missing_entries),
-    }
-
 
 async def _symbolic_explore(function_name: str, max_depth: int = 3) -> dict:
     explorer = SymbolicPathExplorer()
@@ -366,8 +353,6 @@ def register_transcendence_tools(registry: ToolRegistry) -> list[str]:
         ToolSpec(name="analysis.api_kb_lookup", description="Look up dangerous API risk level and CWE.",
                  adapter=_api_kb_lookup, owner="analyzers", capability_type="analysis"),
         # Stage B
-        ToolSpec(name="research.entrypoint_coverage", description="Compute what fraction of dangerous sinks entry points cover.",
-                 adapter=_entrypoint_coverage, owner="research", capability_type="analysis"),
         ToolSpec(name="research.symbolic_explore", description="Generate path constraints for key functions.",
                  adapter=_symbolic_explore, owner="research", capability_type="discovery"),
         ToolSpec(name="research.precise_distance", description="BFS shortest call distance between two functions.",

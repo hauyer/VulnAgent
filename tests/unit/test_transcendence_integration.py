@@ -24,7 +24,7 @@ class TestTranscendenceToolsRegistered:
     def test_tools_registered_in_registry(self) -> None:
         registry = ToolRegistry()
         names = register_transcendence_tools(registry)
-        assert len(names) == 23
+        assert len(names) == 22
         for name in names:
             assert registry.contains(name), f"tool {name} not registered"
 
@@ -38,18 +38,6 @@ class TestTranscendenceToolsRegistered:
         )
         data = _data(result)
         assert data["count"] >= 1
-
-    @pytest.mark.asyncio
-    async def test_entrypoint_coverage_callable(self) -> None:
-        registry = ToolRegistry()
-        register_transcendence_tools(registry)
-        result = await registry.invoke(
-            "research.entrypoint_coverage",
-            call_graph={"main": ["parse"], "parse": ["strcpy"], "strcpy": []},
-            entry_points=["main"],
-        )
-        data = _data(result)
-        assert data["coverage_pct"] == 100.0
 
     @pytest.mark.asyncio
     async def test_patch_extract_callable(self) -> None:
