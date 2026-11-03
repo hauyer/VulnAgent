@@ -39,6 +39,12 @@ _REASONING_NOTES = {
 }
 _UNVERIFIED_NOTE = "该发现尚未经过独立验证，不能作为确认结论。"
 
+#: Report-level effective status for a finding without an independent
+#: ``VerificationResult``.  It is deliberately NOT one of ``VulnerabilityStatus``:
+#: the discovery side may have stamped ``candidate``/``confirmed``, but the report
+#: must never present that as an verification outcome.
+UNVERIFIED_STATUS = "unverified"
+
 
 def generate_report(context: AnalysisContext) -> dict[str, Any]:
     """Compatibility helper for callers that hold an ``AnalysisContext``."""
@@ -109,7 +115,26 @@ MockReportGenerator = StructuredReportGenerator
 
 def _build_content(request: ReportRequest) -> dict[str, Any]:
     evidence_by_id = {item.evidence_id: item for item in request.evidence}
-    verifications_by_finding = {item.vulnerability_id: item for item in request.verifications}
+    # AUD-06: ``request.verifications`` is an append-only history.  Keeping the
+    # last entry per finding is what makes a CONFIRMED -> UNCERTAIN re-verification
+    # visible; the earlier verdicts are preserved in ``superseded_by`` instead of
+    # silently overwriting them (a dict comprehension used to drop them).
+    verifications_by_finding: dict[str, VerificationResult] = {}
+    superseded_by_finding: dict[str, list[dict[str, Any]]] = {}
+    for index, item in enumerate(request.verifications):
+        previous = verifications_by_finding.get(item.vulnerability_id)
+        if previous is not None:
+            superseded_by_finding.setdefault(item.vulnerability_id, []).append({
+                "status": previous.status.value,
+                "confidence": previous.confidence,
+                "rationale": previous.rationale,
+                "evidence_ids": list(previous.evidence_ids),
+                # Position in the append-only request list, so a reader can tell
+                # which verdict came first.
+                "verification_index": index - 1,
+            })
+        verifications_by_finding[item.vulnerability_id] = item
+
     missing_evidence_ids: set[str] = set()
     findings: list[dict[str, Any]] = []
     validated_case_pack_count = 0
@@ -139,7 +164,8 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         ]
 
         effective_status = _effective_status(finding, verification)
-        rank = severity_rank(_authoritative_severity(finding))
+        rank = severity_rank(_authoritative_severity(finding, verification))
+
         severity_by_finding[finding.vulnerability_id] = rank
         effective_status_by_finding[finding.vulnerability_id] = effective_status
 
@@ -160,7 +186,14 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
             # by the verification boundary.  This is the ONLY authority for
             # report ordering, statistics and overview; never re-grade from
             # title/CWE here.
-            "severity_assessment": _severity_assessment_block(finding),
+            "severity_assessment": _severity_assessment_block(finding, verification),
+            # AUD-06: where the displayed status comes from.  ``discovery`` means
+            # "no independent VerificationResult exists" and the status shown is
+            # ``unverified``; it never promotes the discovery-side status.
+            "status_authority": _status_authority(verification),
+            # Older verdicts of the same finding, newest-first preserved order.
+            "superseded_by": list(superseded_by_finding.get(finding.vulnerability_id, [])),
+
             # R7: per-finding case-pack integrity built from formal context.
             "case_pack": _case_pack_block(finding, verification, related_evidence, request.task),
             "reasoning": _reasoning_block(finding, verification, effective_status, evidence_by_id),
@@ -197,7 +230,10 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
             else:
                 validated_case_pack_count += 1
 
+    # AUD-06: ``unverified`` is a report-level bucket, not a VulnerabilityStatus.
     statuses = {status.value: 0 for status in VulnerabilityStatus}
+    statuses[UNVERIFIED_STATUS] = 0
+
 
     for finding in request.findings:
         verification = verifications_by_finding.get(
@@ -209,25 +245,41 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         )
         statuses[effective_status] += 1
 
+    model_info, model_info_incomplete = _build_model_info(
+        request.task, request.evidence,
+    )
+
     content: dict[str, Any] = {
         "compliance_notice": COMPLIANCE_NOTICE,
         "task": request.task.model_dump(mode="json"),
         "summary": {
             "finding_count": len(request.findings),
             "evidence_count": len(request.evidence),
-            "verification_count": len(request.verifications),
+            # AUD-06: deduplicated per finding.  ``verification_entry_count``
+            # keeps the raw append-only history size so nothing is hidden.
+            "verification_count": len(verifications_by_finding),
+            "verification_entry_count": len(request.verifications),
+            "superseded_verification_count": sum(
+                len(items) for items in superseded_by_finding.values()
+            ),
             "findings_by_status": statuses,
-            "findings_by_severity": _build_severity_distribution(request.findings),
-            "severity_ordered_finding_ids": _build_severity_ordered_ids(request.findings),
+            "findings_by_severity": _build_severity_distribution(
+                request.findings, verifications_by_finding,
+            ),
+            "severity_ordered_finding_ids": _build_severity_ordered_ids(
+                request.findings, verifications_by_finding,
+            ),
             # R7: independent root causes (multi-dimensional dedup, not stack hash)
             # and how many per-finding case packs cleared the integrity gate.
             "independent_root_cause_count": _independent_root_cause_count(request.findings),
             "case_pack_complete_count": validated_case_pack_count,
         },
         "findings": findings,
-        "cwe_classification": _build_cwe_classification(request.findings),
+        "cwe_classification": _build_cwe_classification(
+            request.findings, verifications_by_finding,
+        ),
         "evidence_timeline": _build_evidence_timeline(request.evidence, request.findings, request.verifications),
-        "risk_summary": _build_risk_summary(request.findings, effective_status_by_finding, severity_by_finding, request.evidence, request.task),
+        "risk_summary": _build_risk_summary(request.findings, effective_status_by_finding, severity_by_finding, request.evidence, request.task, verifications_by_finding),
         "binary_protection_analysis": _build_binary_protection_analysis(request.evidence),
         "software_code_security": _build_software_code_security(
             request.findings,
@@ -242,11 +294,19 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         # F2/F3: three-layer coverage projection read from shared evidence.
         # Never recomputed here; ft edge counts are NOT folded into line coverage.
         "coverage": _build_coverage_block(request.evidence),
+        # Independent projection of the frozen reachability summary. It is NOT
+        # merged into the coverage denominator and never re-classifies sinks.
+        "sink_reachability": _build_sink_reachability_block(request.evidence),
         # WP0-F: project the durable decision/action/observation journal from
         # the same Task Evidence consumed by every report surface.
         "research_activity": _build_research_activity(
             request.evidence, report_task_id=request.task.task_id,
         ),
+        # AUD-06: course-facing model disclosure (version / parameters / call
+        # mode).  Projected from Task metadata + model-call Evidence + a
+        # read-only Settings projection; unresolvable values stay null and are
+        # listed in ``limitations.model_info_incomplete`` instead of invented.
+        "model_info": model_info,
         "limitations": {
             "missing_evidence_ids": sorted(missing_evidence_ids),
             # Honesty gate: the projection may only claim the evidence chain is
@@ -261,6 +321,8 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
                 for finding in request.findings
                 if finding.vulnerability_id not in verifications_by_finding
             ),
+            # AUD-06: which model_info fields could not be resolved for this run.
+            "model_info_incomplete": model_info_incomplete,
         }
     }
 
@@ -270,7 +332,9 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         # metadata, so historical Tasks without this key stay backward
         # compatible and the projection has exactly one producer.
         content["llm_vulnerability_scan"] = scan_projection
-    return content
+    # Hard security gate: no credential-shaped string may reach any report
+    # surface, including values copied from Task/finding/evidence metadata.
+    return _redact_secrets(content)
 
 
 def _llm_scan_projection(evidence: list[Evidence]) -> dict[str, Any] | None:
@@ -626,11 +690,12 @@ def _build_software_code_security(
     type_counts: dict[str, int] = {}
     dossiers: list[dict[str, Any]] = []
     for finding in selected:
-        # Stage-D: dossier stats use the authoritative verification grade.
-        severity_counts[severity_label(_authoritative_severity(finding))] += 1
+        verification = verifications.get(finding.vulnerability_id)
+        # Stage-D / AUD-06: dossier stats use the verification-bound grade, and
+        # an unverified dossier lands in its own bucket.
+        severity_counts[_severity_bucket(finding, verification)] += 1
         classified_type = str(finding.metadata.get("risk_subtype") or finding.vulnerability_type)
         type_counts[classified_type] = type_counts.get(classified_type, 0) + 1
-        verification = verifications.get(finding.vulnerability_id)
         related = _evidence_for_finding(finding, verification, evidence)
         model_assessment = next(
             (
@@ -679,7 +744,7 @@ def _build_software_code_security(
         generic_remediation = _remediation_block(
             finding,
             _effective_status(finding, verification),
-            severity_rank(_authoritative_severity(finding)),
+            severity_rank(_authoritative_severity(finding, verification)),
         )
         dossiers.append(
             {
@@ -691,7 +756,9 @@ def _build_software_code_security(
                 "title": finding.title,
                 # Stage-D: authoritative grade from the verification boundary;
                 # the discovery-side raw suggestion is kept separately.
-                "risk_level": severity_label(_authoritative_severity(finding)),
+                "risk_level": severity_label(
+                    _authoritative_severity(finding, verification)
+                ),
                 "risk_level_raw_discovery": severity_label(finding.severity),
                 "status": _effective_status(finding, verification),
                 "source_location": location,
@@ -819,9 +886,20 @@ def _build_binary_protection_analysis(evidence: list[Evidence]) -> dict[str, Any
 
 
 def _effective_status(finding: VulnerabilityCandidate, verification: VerificationResult | None) -> str:
+    """AUD-06: the report status is the verification status or ``unverified``.
+
+    It must never fall back to ``finding.status``: an imported case or a
+    hand-written VerificationResult-less finding can carry a discovery-side
+    ``confirmed`` that no independent verification ever produced.
+    """
     if verification is not None:
         return verification.status.value
-    return finding.status.value
+    return UNVERIFIED_STATUS
+
+
+def _status_authority(verification: VerificationResult | None) -> str:
+    """AUD-06: which authority backs the displayed status."""
+    return "verification" if verification is not None else "discovery"
 
 
 def _severity_block(value: str | None) -> dict[str, Any]:
@@ -833,9 +911,16 @@ def _severity_block(value: str | None) -> dict[str, Any]:
     }
 
 
-def _authoritative_severity(finding: VulnerabilityCandidate) -> str | None:
-    """Stage-D: the verification-bound ``severity_assessment.grade`` is the
-    SINGLE authority for report ordering, statistics and overview.
+def _authoritative_severity(
+    finding: VulnerabilityCandidate,
+    verification: VerificationResult | None,
+) -> str | None:
+    """Stage-D / AUD-06: the verification-bound grade is the SINGLE authority.
+
+    The grade is read from the verification result first (``verification.metadata``
+    is the sealed verdict produced by the evidence-based verifier); the copy the
+    verification agent stamps onto ``finding.metadata`` is the same value and is
+    used only when the verification object itself carries no assessment.
 
     The discovery-side ``finding.severity`` is only a raw suggestion and is
     projected separately in the per-finding ``severity`` block.  When the
@@ -844,35 +929,64 @@ def _authoritative_severity(finding: VulnerabilityCandidate) -> str | None:
     the UNKNOWN bucket (rank 0) -- the report must NOT fall back to the
     discovery-side guess to fill the gap.
     """
-    sa = finding.metadata.get("severity_assessment")
-    if isinstance(sa, dict):
-        grade = sa.get("grade")
-        if isinstance(grade, str):
-            cleaned = grade.strip()
-            if cleaned and cleaned.lower() not in ("unknown", "unassessed", "n/a", ""):
-                return cleaned
+    if verification is None:
+        return None
+    grade = _grade_from_metadata(verification.metadata)
+    if grade is None:
+        grade = _grade_from_metadata(finding.metadata)
+    return grade
+
+
+def _grade_from_metadata(metadata: Any) -> str | None:
+    if not isinstance(metadata, dict):
+        return None
+    sa = metadata.get("severity_assessment")
+    if not isinstance(sa, dict):
+        return None
+    grade = sa.get("grade")
+    if isinstance(grade, str):
+        cleaned = grade.strip()
+        if cleaned and cleaned.lower() not in ("unknown", "unassessed", "n/a", ""):
+            return cleaned
     return None
 
 
-def _severity_assessment_block(finding: VulnerabilityCandidate) -> dict[str, Any]:
+def _severity_assessment_block(
+    finding: VulnerabilityCandidate,
+    verification: VerificationResult | None,
+) -> dict[str, Any]:
     """Project the evidence-based severity assessment sealed upstream.
 
-    The report never re-grades: it reads ``finding.metadata["severity_assessment"]``
-    produced by the verification boundary.  When absent (e.g. a candidate that
-    never reached the structured verifier), the grade is reported as
-    ``unassessed`` rather than inferred from the title/CWE.
+    The report never re-grades: it reads the assessment produced by the
+    verification boundary (``verification.metadata`` first, then the copy on
+    ``finding.metadata``).  ``authority`` tells the reader where it came from;
+    when no verification exists the grade is ``unassessed`` rather than inferred
+    from the title/CWE.
     """
-    sa = finding.metadata.get("severity_assessment")
+    source = None
+    if verification is not None and isinstance(
+        verification.metadata.get("severity_assessment"), dict,
+    ):
+        sa = verification.metadata["severity_assessment"]
+        source = "verification"
+    else:
+        sa = finding.metadata.get("severity_assessment")
+        if verification is None:
+            source = "discovery_metadata" if isinstance(sa, dict) else "none"
+        else:
+            source = "finding_metadata" if isinstance(sa, dict) else "none"
     if not isinstance(sa, dict):
         return {
             "grade": "unassessed",
             "evidence_based": False,
+            "authority": source,
             "rationale": ["severity not evidence-assessed by the verification boundary"],
             "facts": {},
         }
     return {
         "grade": sa.get("grade", "unknown"),
         "evidence_based": bool(sa.get("evidence_based", False)),
+        "authority": source,
         "rationale": list(sa.get("rationale", [])),
         "facts": sa.get("facts", {}) or {},
     }
@@ -1402,29 +1516,59 @@ def _remediation_block(finding: VulnerabilityCandidate, effective_status: str, r
 
 
 def _severity_labels() -> list[str]:
-    return [*SEVERITY_ORDER, "UNKNOWN"]
+    # ``UNVERIFIED`` is its own bucket: a finding without an independent
+    # VerificationResult is not "unknown severity", it is "not verified at all".
+    return [*SEVERITY_ORDER, "UNKNOWN", "UNVERIFIED"]
 
 
-def _build_severity_distribution(findings: list[VulnerabilityCandidate]) -> dict[str, int]:
-    """Stage-D: distribution counts the authoritative verification-bound grade.
-    Findings never evidence-assessed land in UNKNOWN -- the discovery-side
-    raw suggestion is NOT folded into the statistic."""
+def _severity_bucket(
+    finding: VulnerabilityCandidate,
+    verification: VerificationResult | None,
+) -> str:
+    """AUD-06: verification-bound grade, or the ``UNVERIFIED`` bucket."""
+    if verification is None:
+        return "UNVERIFIED"
+    return severity_label(_authoritative_severity(finding, verification))
+
+
+def _build_severity_distribution(
+    findings: list[VulnerabilityCandidate],
+    verifications_by_finding: dict[str, VerificationResult] | None = None,
+) -> dict[str, int]:
+    """Stage-D / AUD-06: distribution counts the verification-bound grade.
+
+    Findings with no independent verification land in ``UNVERIFIED`` instead of
+    UNKNOWN, so an imported case can no longer borrow the "unknown severity"
+    label; findings that WERE verified but never evidence-assessed stay in
+    UNKNOWN.  The discovery-side raw suggestion is NOT folded in."""
+    mapping = verifications_by_finding or {}
     counts = {label: 0 for label in _severity_labels()}
     for finding in findings:
-        counts[severity_label(_authoritative_severity(finding))] += 1
+        counts[_severity_bucket(finding, mapping.get(finding.vulnerability_id))] += 1
     return counts
 
 
-def _build_severity_ordered_ids(findings: list[VulnerabilityCandidate]) -> list[str]:
+def _build_severity_ordered_ids(
+    findings: list[VulnerabilityCandidate],
+    verifications_by_finding: dict[str, VerificationResult] | None = None,
+) -> list[str]:
     """Stage-D: ordering uses the authoritative verification-bound grade."""
+    mapping = verifications_by_finding or {}
     ordered = sorted(
         findings,
-        key=lambda f: (-severity_rank(_authoritative_severity(f)), f.vulnerability_id),
+        key=lambda f: (
+            -severity_rank(_authoritative_severity(f, mapping.get(f.vulnerability_id))),
+            f.vulnerability_id,
+        ),
     )
     return [finding.vulnerability_id for finding in ordered]
 
 
-def _build_cwe_classification(findings: list[VulnerabilityCandidate]) -> dict[str, Any]:
+def _build_cwe_classification(
+    findings: list[VulnerabilityCandidate],
+    verifications_by_finding: dict[str, VerificationResult] | None = None,
+) -> dict[str, Any]:
+    mapping = verifications_by_finding or {}
     buckets: dict[str | None, dict[str, Any]] = {}
     for finding in findings:
         canonical = normalize_cwe(finding.cwe_id)
@@ -1436,11 +1580,13 @@ def _build_cwe_classification(findings: list[VulnerabilityCandidate]) -> dict[st
             "severity_counts": {label: 0 for label in _severity_labels()},
             "_members": [],
         })
-        # Stage-D: CWE bucket stats use the authoritative verification grade.
-        rank = severity_rank(_authoritative_severity(finding))
+        verification = mapping.get(finding.vulnerability_id)
+        # Stage-D / AUD-06: CWE bucket stats use the verification-bound grade.
+        severity = _authoritative_severity(finding, verification)
+        rank = severity_rank(severity)
         bucket["count"] += 1
         bucket["max_severity_rank"] = max(bucket["max_severity_rank"], rank)
-        bucket["severity_counts"][severity_label(_authoritative_severity(finding))] += 1
+        bucket["severity_counts"][_severity_bucket(finding, verification)] += 1
         bucket["_members"].append((rank, finding.vulnerability_id))
 
     groups: list[dict[str, Any]] = []
@@ -1752,21 +1898,91 @@ def _build_coverage_block(evidence: list[Evidence]) -> dict[str, Any]:
     }
 
 
+def _build_sink_reachability_block(evidence: list[Evidence]) -> dict[str, Any]:
+    """Project the frozen sink-reachability summary from shared evidence.
+
+    The reachability Evidence (``source == "research.discovery"`` and
+    ``data["stage"] == "reachability"``) is the only source. When it is absent
+    the block reports ``unavailable`` with a reason -- never fabricated zeros.
+    ``reachable_unobserved_count`` is read verbatim; when the coverage
+    improvement has not measured the intersection yet it stays ``None``.
+    """
+
+    reachability: Evidence | None = None
+    for item in reversed(evidence):
+        if item.source != "research.discovery":
+            continue
+        if item.data.get("stage") != "reachability":
+            continue
+        reachability = item
+        break
+    if reachability is None:
+        return {
+            "status": "unavailable",
+            "reason": "no reachability evidence in shared context",
+        }
+
+    data = reachability.data or {}
+    reachable_sinks = data.get("reachable_sinks")
+    if not isinstance(reachable_sinks, list):
+        reachable_sinks = []
+    unknown_sinks = data.get("unknown_sinks")
+    if not isinstance(unknown_sinks, list):
+        unknown_sinks = []
+
+    unobserved_count = data.get("reachable_unobserved_count")
+    if not isinstance(unobserved_count, int):
+        unobserved_count = None
+        for item in reversed(evidence):
+            if item.data.get("stage") != "harness_coverage_improvement":
+                continue
+            value = item.data.get("reachable_unobserved_count")
+            if isinstance(value, int):
+                unobserved_count = value
+                break
+
+    truncated = data.get("truncated")
+    unattributed = data.get("unattributed_callsites")
+    scope = data.get("scope")
+    return {
+        "status": data.get("status", "unknown"),
+        "reachable_count": len(reachable_sinks),
+        "unknown_count": len(unknown_sinks),
+        "truncated": truncated if isinstance(truncated, bool) else None,
+        "unattributed_callsites": (
+            unattributed if isinstance(unattributed, int) else None
+        ),
+        "scope": scope if isinstance(scope, str) else "unknown",
+        "index_digest": str(data.get("index_digest", "") or ""),
+        "reachable_unobserved_count": unobserved_count,
+    }
+
+
 def _build_risk_summary(
     findings: list[VulnerabilityCandidate],
     effective_status_by_finding: dict[str, str],
     severity_by_finding: dict[str, int],
     evidence: list[Evidence] | None = None,
     task: Any = None,
+    verifications_by_finding: dict[str, VerificationResult] | None = None,
 ) -> dict[str, Any]:
+    mapping = verifications_by_finding or {}
     by_status = {status.value: 0 for status in VulnerabilityStatus}
+    by_status[UNVERIFIED_STATUS] = 0
     for finding in findings:
         by_status[effective_status_by_finding[finding.vulnerability_id]] += 1
 
     total = len(findings)
     confirmed = by_status["confirmed"]
     rejected = by_status["rejected"]
-    pending = by_status["candidate"] + by_status["verifying"] + by_status["uncertain"]
+    # AUD-06: a finding with no independent verification is still unresolved;
+    # it counts as pending rather than borrowing the discovery-side status.
+    pending = (
+        by_status["candidate"]
+        + by_status["verifying"]
+        + by_status["uncertain"]
+        + by_status[UNVERIFIED_STATUS]
+    )
     actionable = total - rejected
 
     exec_state, exec_reasons = _derive_research_execution_state(evidence or [])
@@ -1780,15 +1996,29 @@ def _build_risk_summary(
         for finding in findings
         if effective_status_by_finding[finding.vulnerability_id] != "rejected"
     ]
-    overall_rank = max(
-        (severity_by_finding[finding.vulnerability_id]
-         for finding in actionable_findings),
-        default=0,
-    )
-    if actionable_findings:
+    # AUD-06b: only findings that actually reached the independent verification
+    # boundary may drive the report-level risk level.  An ``unverified`` finding
+    # is a discovery-side statement; letting it set the headline would present
+    # an unverified grade as a conclusion.
+    verified_actionable = [
+        finding
+        for finding in actionable_findings
+        if mapping.get(finding.vulnerability_id) is not None
+    ]
+    unverified_count = len(actionable_findings) - len(verified_actionable)
+    if verified_actionable:
+        overall_rank = max(
+            severity_by_finding[finding.vulnerability_id]
+            for finding in verified_actionable
+        )
         overall_level = severity_label_from_rank(overall_rank)
         overall_level_cn = severity_cn(overall_level)
+    elif actionable_findings:
+        overall_rank = 0
+        overall_level = "no_verified_finding"
+        overall_level_cn = "未验证（不计风险等级）"
     else:
+        overall_rank = 0
         overall_level = "NONE"
         overall_level_cn = "无"
     ordered = sorted(
@@ -1804,7 +2034,9 @@ def _build_risk_summary(
         {
             "vulnerability_id": finding.vulnerability_id,
             "title": finding.title,
-            "severity": severity_label(_authoritative_severity(finding)),
+            "severity": severity_label(
+                _authoritative_severity(finding, mapping.get(finding.vulnerability_id))
+            ),
             "severity_rank": severity_by_finding[finding.vulnerability_id],
             "status": effective_status_by_finding[finding.vulnerability_id],
             "cwe_id": normalize_cwe(finding.cwe_id),
@@ -1857,6 +2089,7 @@ def _build_risk_summary(
                 "rejected": rejected,
                 "pending": pending,
                 "actionable": actionable,
+                "unverified": unverified_count,
                 "by_status": by_status,
             },
             "top_risks": top_risks,
@@ -1895,18 +2128,36 @@ def _build_risk_summary(
         )
     else:
         conclusion = "has_actionable"
+        # ``pending`` already contains the unverified findings; when the
+        # headline describes the verified part it must not double-count them.
+        verified_pending = pending - unverified_count
         detail_parts = []
         if confirmed:
             detail_parts.append(f"已确认 {confirmed} 项")
         if rejected:
             detail_parts.append(f"已排除 {rejected} 项")
-        if pending:
-            detail_parts.append(f"另有 {pending} 项待复核")
-        headline = (
-            f"本次分析共 {total} 项发现，最高风险等级为“{overall_level_cn}”；"
-            + ("、".join(detail_parts) if detail_parts else "尚无确认结论")
-            + "。"
-        )
+        if verified_pending:
+            detail_parts.append(f"另有 {verified_pending} 项待复核")
+        if unverified_count and not verified_actionable:
+            rejected_note = f"其中 {rejected} 项已经独立复核排除；" if rejected else ""
+            headline = (
+                f"本次分析共 {total} 项发现，{rejected_note}"
+                f"其余 {unverified_count} 项均无独立验证记录、处于待复核状态："
+                "报告不判定最高风险等级（no_verified_finding）；发现仅来自发现侧，"
+                "其状态与等级需独立复核后才能作为漏洞结论。"
+            )
+        elif unverified_count:
+            headline = (
+                f"本次分析共 {total} 项发现；已验证部分最高风险等级为“{overall_level_cn}”（"
+                + ("、".join(detail_parts) if detail_parts else "尚无确认结论")
+                + f"）；另有 {unverified_count} 项未独立验证，未计入最高风险等级。"
+            )
+        else:
+            headline = (
+                f"本次分析共 {total} 项发现，最高风险等级为“{overall_level_cn}”；"
+                + ("、".join(detail_parts) if detail_parts else "尚无确认结论")
+                + "。"
+            )
 
     return {
         "overall_level": overall_level,
@@ -1927,7 +2178,260 @@ def _build_risk_summary(
             "rejected": rejected,
             "pending": pending,
             "actionable": actionable,
+            "unverified": unverified_count,
             "by_status": by_status,
         },
         "top_risks": top_risks,
     }
+
+
+# ---------------------------------------------------------------------------
+# AUD-06: model disclosure + credential redaction
+# ---------------------------------------------------------------------------
+
+#: Model-call evidence stages that describe an actual LLM invocation.
+_MODEL_CALL_STAGES = frozenset({"model_call", "model_call_started"})
+
+#: Settings attribute that holds the endpoint for a known provider.
+_BASE_URL_SETTINGS = {
+    "deepseek": "deepseek_base_url",
+    "glm": "glm_base_url",
+    "kimi": "kimi_base_url",
+    "ollama": "ollama_base_url",
+}
+
+#: Fields projected from a model-call Evidence record written by the formal
+#: producers (``llm.agent_observability`` / ``research.discovery``).  Values the
+#: producer did not record stay ``None``; the report never reads them back from
+#: a private log path outside the Evidence contract.
+_MODEL_CALL_FIELDS = (
+    "provider", "model", "call_mode", "max_output_tokens", "temperature",
+    "reasoning_effort", "usage", "status", "purpose", "route_role", "run_id",
+)
+
+_MODEL_INFO_FIELDS = (
+    "provider", "model", "base_url", "max_tokens", "reasoning_effort",
+    "temperature", "call_mode", "run_id", "total_tokens",
+)
+
+# Credential-shaped strings (OpenAI-compatible ``sk-`` keys).  Replaced on every
+# report surface so a key pasted into Task metadata can never leak.  The
+# negative lookbehind keeps ordinary identifiers such as ``task-<uuid>`` intact.
+_SECRET_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{8,}")
+_REDACTED_SECRET = "sk-<redacted>"
+
+
+def _redact_secrets(value: Any) -> Any:
+    """Recursively replace credential-shaped strings in report content."""
+    if isinstance(value, str):
+        return _SECRET_PATTERN.sub(_REDACTED_SECRET, value)
+    if isinstance(value, dict):
+        return {
+            _redact_secrets(key) if isinstance(key, str) else key: _redact_secrets(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_secrets(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_secrets(item) for item in value)
+    return value
+
+
+def _build_model_info(
+    task: Any, evidence: list[Evidence],
+) -> tuple[dict[str, Any], list[str]]:
+    """Project provider/model/parameters/call-mode from durable facts.
+
+    Sources, in order:
+    1. ``model_call`` / ``model_call_started`` Evidence written by the formal
+       producers (``llm.agent_observability`` for the async agent path,
+       ``research.discovery`` for the sync discovery path); the per-call
+       parameters/usage the producer recorded live there;
+    2. Task metadata (``model_name`` / ``required_model_provider`` / ``run_id``);
+    3. a read-only Settings projection for ``base_url`` only, and only when the
+       run recorded exactly one provider.
+
+    Anything unresolvable stays ``None`` and is returned as a missing-field name;
+    this function never guesses a value.
+    """
+    records = _model_call_records(evidence)
+    metadata = getattr(task, "metadata", {}) or {}
+
+    providers = _distinct(record.get("provider") for record in records)
+    models = _distinct(record.get("model") for record in records)
+
+    provider = providers[0] if len(providers) == 1 else None
+    if provider is None:
+        recorded = metadata.get("required_model_provider")
+        if isinstance(recorded, str) and recorded.strip() and not providers:
+            provider = recorded.strip()
+    model = models[0] if len(models) == 1 else None
+    if model is None and not models:
+        recorded = metadata.get("model_name")
+        if isinstance(recorded, str) and recorded.strip():
+            model = recorded.strip()
+
+    base_url, base_url_source = (
+        _base_url_for_provider(provider) if provider else (None, None)
+    )
+
+    call_modes = _distinct(_record_call_mode(record) for record in records)
+    total_tokens, usage_available, usage_missing = _sum_usage(records)
+    run_id = next(
+        (record["run_id"] for record in records
+         if isinstance(record.get("run_id"), str) and record["run_id"]),
+        None,
+    )
+    if run_id is None:
+        recorded = metadata.get("run_id")
+        if isinstance(recorded, str) and recorded.strip():
+            run_id = recorded.strip()
+
+    model_info: dict[str, Any] = {
+        "status": "recorded" if records else "no_model_calls",
+        "provider": provider,
+        "providers": providers,
+        "model": model,
+        "models": models,
+        "base_url": base_url,
+        "base_url_source": base_url_source,
+        "max_tokens": _distribution(records, "max_output_tokens"),
+        "reasoning_effort": _distribution(records, "reasoning_effort"),
+        "temperature": _distribution(records, "temperature"),
+        "call_mode": call_modes[0] if len(call_modes) == 1 else (
+            "mixed" if call_modes else None
+        ),
+        "run_id": run_id,
+        "sample_count": len(records),
+        "usage_available_calls": usage_available,
+        "usage_missing_calls": usage_missing,
+        "total_tokens": total_tokens,
+        "sources": [record["evidence_id"] for record in records][:64],
+    }
+
+    incomplete = [
+        field for field in _MODEL_INFO_FIELDS
+        if _missing_model_field(model_info, field)
+    ]
+    return model_info, incomplete
+
+
+def _missing_model_field(model_info: dict[str, Any], field: str) -> bool:
+    value = model_info.get(field)
+    if field in {"max_tokens", "reasoning_effort", "temperature"}:
+        # An empty distribution means "no call recorded this parameter".
+        return not value
+    return value is None
+
+
+def _distinct(values: Any) -> list[str]:
+    seen: list[str] = []
+    for value in values:
+        if isinstance(value, str) and value.strip() and value.strip() not in seen:
+            seen.append(value.strip())
+    return seen
+
+
+def _record_call_mode(record: dict[str, Any]) -> str | None:
+    explicit = record.get("call_mode")
+    if isinstance(explicit, str) and explicit in {"async", "sync"}:
+        return explicit
+    # Producer mapping: the observability observer wraps ``generate_async``;
+    # discovery calls the synchronous ``generate`` gateway.
+    if record.get("producer") == "llm.agent_observability":
+        return "async"
+    if record.get("producer") == "research.discovery":
+        return "sync"
+    return None
+
+
+def _distribution(records: list[dict[str, Any]], field: str) -> list[dict[str, Any]]:
+    """Group one parameter by call site (``purpose``/``route_role``).
+
+    Calls that never recorded the parameter are skipped: an absent value is
+    reported through ``limitations`` rather than as a ``null`` distribution row.
+    """
+    grouped: dict[tuple[str, Any], int] = {}
+    for record in records:
+        value = record.get(field)
+        if value is None:
+            continue
+        purpose = record.get("purpose") or record.get("route_role") or "unspecified"
+        key = (str(purpose), value)
+        grouped[key] = grouped.get(key, 0) + 1
+    return [
+        {"purpose": purpose, "value": value, "calls": calls}
+        for (purpose, value), calls in sorted(
+            grouped.items(), key=lambda item: (item[0][0], str(item[0][1])),
+        )
+    ]
+
+
+def _sum_usage(
+    records: list[dict[str, Any]],
+) -> tuple[dict[str, int] | None, int, int]:
+    """Sum token usage; ``None`` when no record carried a usage block."""
+    prompt = completion = total = 0
+    available = missing = 0
+    for record in records:
+        usage = record.get("usage")
+        if not isinstance(usage, dict):
+            missing += 1
+            continue
+        available += 1
+        prompt += int(usage.get("prompt_tokens") or 0)
+        completion += int(usage.get("completion_tokens") or 0)
+        total += int(usage.get("total_tokens") or 0)
+    if available == 0:
+        return None, 0, missing
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": total,
+    }, available, missing
+
+
+def _model_call_records(evidence: list[Evidence]) -> list[dict[str, Any]]:
+    """Merge started/completed model-call Evidence, preferring the completed one."""
+    merged: dict[str, dict[str, Any]] = {}
+    for item in evidence:
+        data = item.data if isinstance(item.data, dict) else {}
+        stage = data.get("stage")
+        if stage not in _MODEL_CALL_STAGES:
+            continue
+        call_id = str(data.get("call_id") or item.evidence_id)
+        record: dict[str, Any] = {
+            "evidence_id": item.evidence_id,
+            "producer": item.source,
+            "stage": stage,
+        }
+        for field in _MODEL_CALL_FIELDS:
+            if field in data:
+                record[field] = data[field]
+        existing = merged.get(call_id)
+        if existing is not None and existing.get("stage") == "model_call":
+            # A later "started" record must not downgrade the completed one.
+            continue
+        merged[call_id] = record
+    return sorted(merged.values(), key=lambda item: item["evidence_id"])
+
+
+def _base_url_for_provider(provider: str) -> tuple[str | None, str | None]:
+    """Read-only Settings projection of the provider endpoint."""
+    attribute = _BASE_URL_SETTINGS.get(provider.lower())
+    if attribute is None:
+        return None, None
+    try:
+        # Imported lazily: the report layer must not depend on settings at
+        # import time, and an invalid/deployed environment must not break
+        # report generation.
+        from vulnagent.settings import Settings
+
+        settings = Settings()
+    except Exception:
+        return None, "settings_unavailable"
+    value = getattr(settings, attribute, None)
+    if isinstance(value, str) and value.strip():
+        return value.strip(), "settings_projection"
+    return None, "settings_empty"
+

@@ -74,7 +74,11 @@ async def test_report_builds_software_code_dossier() -> None:
     chapter = report.content["software_code_security"]
     assert report.content["compliance_notice"] == COMPLIANCE_NOTICE
     assert chapter["finding_count"] == 1
-    assert chapter["risk_level_distribution"]["HIGH"] == 1
+    # AUD-06: this candidate never reached an independent verifier, so its
+    # dossier lands in the UNVERIFIED bucket instead of borrowing HIGH from
+    # the discovery-side metadata.
+    assert chapter["risk_level_distribution"]["UNVERIFIED"] == 1
+    assert chapter["risk_level_distribution"]["HIGH"] == 0
     dossier = chapter["dossiers"][0]
     assert dossier["source_location"]["line_start"] == 10
     assert dossier["control_flow_path"][-1]["line"] == 10

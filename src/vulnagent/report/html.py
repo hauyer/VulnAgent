@@ -14,6 +14,9 @@ _STATUS_CN = {
     "uncertain": "待人工复核",
     "candidate": "候选",
     "verifying": "复核中",
+    # AUD-06: no independent VerificationResult exists; discovery status is
+    # never promoted into a conclusion.
+    "unverified": "未独立验证",
 }
 _RESEARCH_ACTIVITY_CN = {
     "decision_only": "已记录决策，未记录动作开始",
@@ -21,6 +24,12 @@ _RESEARCH_ACTIVITY_CN = {
     "failed_unknown": "动作失败，结果可能未知",
     "interrupted_unknown": "动作开始后没有观察结果",
     "conflict": "事件身份或引用冲突",
+}
+#: AUD-06b: a report without any verified finding must not advertise a
+#: "highest risk level"; the machine token stays visible to readers.
+_OVERALL_LEVEL_DISPLAY = {
+    "no_verified_finding": "未验证（不计风险等级）",
+    "NONE": "无",
 }
 
 
@@ -64,6 +73,91 @@ def _guidance(value: Any) -> str:
     return f"<p>{_escape(value)}</p>"
 
 
+_CALL_MODE_CN = {
+    "async": "异步（async）",
+    "sync": "同步（sync）",
+    "mixed": "混合（同步 + 异步）",
+}
+
+
+def _recorded(value: Any) -> str:
+    """Model-info cells: a missing value reads 未记录, never ``null`` or ``—``."""
+
+    if value is None or value == "":
+        return "未记录"
+    return _escape(value)
+
+
+def _recorded_distribution(value: Any) -> str:
+    items = _list(value)
+    parts = []
+    for raw in items:
+        item = _mapping(raw)
+        parts.append(
+            f"{_escape(item.get('value'))} ×{_escape(item.get('calls', item.get('count')))}"
+        )
+    return "、".join(parts) or "未记录"
+
+
+def _recorded_tokens(value: Any) -> str:
+    item = _mapping(value)
+    parts = [
+        f"{key} {_escape(item[key])}"
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        if item.get(key) is not None
+    ]
+    return " / ".join(parts) or "未记录"
+
+
+def _model_info_panel(report: Mapping[str, Any]) -> str:
+    """Course requirement: disclose model version, parameters and call mode."""
+
+    info = _mapping(report.get("model_info"))
+    if not info:
+        return ""
+    limitations = _mapping(report.get("limitations"))
+    incomplete = _list(limitations.get("model_info_incomplete"))
+    no_calls = info.get("status") == "no_model_calls"
+    call_mode = info.get("call_mode")
+    rows = [
+        ("提供方", _recorded(info.get("provider"))),
+        ("模型", _recorded(info.get("model"))),
+        ("接口地址", _recorded(info.get("base_url"))),
+        ("max_tokens", _recorded_distribution(info.get("max_tokens"))),
+        ("reasoning_effort", _recorded_distribution(info.get("reasoning_effort"))),
+        ("temperature", _recorded_distribution(info.get("temperature"))),
+        (
+            "调用方式",
+            _CALL_MODE_CN.get(str(call_mode), _recorded(call_mode))
+            if call_mode
+            else "未记录",
+        ),
+        ("Run ID", _recorded(info.get("run_id"))),
+        ("采样条数", _recorded(info.get("sample_count"))),
+        ("总 tokens", _recorded_tokens(info.get("total_tokens"))),
+    ]
+    notice = (
+        '<p class="muted">本次任务没有记录模型调用，以上参数无法回查。</p>'
+        if no_calls
+        else ""
+    )
+    incomplete_note = (
+        '<p class="muted">未记录字段：{}（历史运行可能没有记录模型参数或用量）。</p>'.format(
+            "、".join(f"<code>{_escape(item)}</code>" for item in incomplete)
+        )
+        if incomplete
+        else ""
+    )
+    return """
+<section class="panel model-info"><h2>模型调用信息</h2>
+{notice}<table><thead><tr><th>字段</th><th>值</th></tr></thead><tbody>{rows}</tbody></table>
+{incomplete_note}</section>""".format(
+        notice=notice,
+        rows="".join(f"<tr><td>{label}</td><td>{value}</td></tr>" for label, value in rows),
+        incomplete_note=incomplete_note,
+    )
+
+
 def _finding_cards(rows: list[Any]) -> str:
     if not rows:
         return '<div class="empty">本次报告没有漏洞发现。</div>'
@@ -83,6 +177,37 @@ def _finding_cards(rows: list[Any]) -> str:
         location = _mapping(finding.get("location"))
         status = str(reasoning.get("status") or finding.get("status") or "candidate")
         status_label = _STATUS_CN.get(status, status)
+        # AUD-06b: surface WHERE the status came from.  A discovery-side status
+        # must never look like an independent verification outcome.
+        authority = str(
+            row.get("status_authority")
+            or ("verification" if verification else "discovery")
+        )
+        if authority == "verification":
+            authority_badge = (
+                '<span class="authority authority-verification">已独立验证</span>'
+            )
+        else:
+            authority_badge = (
+                '<span class="authority authority-discovery">未验证 · 仅发现侧</span>'
+            )
+        superseded_items = []
+        for raw_superseded in _list(row.get("superseded_by")):
+            previous = _mapping(raw_superseded)
+            previous_status = str(previous.get("status") or "unknown")
+            superseded_items.append(
+                "{}（已被 {} 取代）".format(
+                    _escape(_STATUS_CN.get(previous_status, previous_status)),
+                    _escape(status_label),
+                )
+            )
+        superseded_html = (
+            '<p class="superseded">历史判定：{}</p>'.format(
+                "；".join(superseded_items)
+            )
+            if superseded_items
+            else ""
+        )
         evidence_rows = []
         for evidence in _list(row.get("evidence")):
             item = _mapping(evidence)
@@ -119,11 +244,12 @@ def _finding_cards(rows: list[Any]) -> str:
 <article class="finding">
   <div class="finding-head">
     <div><span class="index">#{index}</span><h3>{title}</h3></div>
-    <div class="badges"><span class="severity severity-{severity_class}">{severity}</span><span class="status status-{status_class}">{status_label}</span></div>
+    <div class="badges"><span class="severity severity-{severity_class}">{severity}</span><span class="status status-{status_class}">{status_label}</span>{authority_badge}</div>
   </div>
   <div class="facts">
     <span><b>{cwe}</b></span><span><b>类型</b> {kind}</span><span><b>置信度</b> {confidence}</span><span><b>位置</b> {location}</span>
   </div>
+  {superseded_html}
   <p>{description}</p>
   <div class="two-col">
     <section><h4>独立复核</h4><p>{note}</p><p><b>依据：</b>{rationale}</p><p><b>复核置信度：</b>{verification_confidence}</p><p><b>分项状态：</b>{assessment_summary}</p><p><b>Crash 生命周期：</b>{lifecycle_summary}</p></section>
@@ -138,6 +264,8 @@ def _finding_cards(rows: list[Any]) -> str:
                 severity=_escape(severity.get("label") or finding.get("severity") or "UNKNOWN"),
                 status_class=_escape(status.casefold()),
                 status_label=_escape(status_label),
+                authority_badge=authority_badge,
+                superseded_html=superseded_html,
                 cwe=_escape(finding.get("cwe_id")),
                 kind=_escape(finding.get("vulnerability_type")),
                 confidence=_escape(finding.get("confidence")),
@@ -459,7 +587,9 @@ h1{{margin:0 0 8px;font-size:28px}}h2{{font-size:19px;margin:30px 0 12px}}h3{{di
 .metric,.panel,.finding{{background:var(--card);border:1px solid var(--line);border-radius:14px}}.metric{{padding:14px}}.metric b{{display:block;font-size:24px;color:#183b9a}}.metric span,.muted{{color:var(--muted);font-size:12px}}
 .panel{{padding:18px;margin:12px 0}}.finding{{padding:20px;margin:12px 0}}.finding-head{{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}}.index{{color:var(--brand);font-weight:700;margin-right:8px}}
 .badges{{display:flex;gap:7px}}.severity,.status{{border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700}}.severity-critical{{background:#fee2e2;color:#991b1b}}.severity-high{{background:#ffedd5;color:#9a3412}}.severity-medium{{background:#fef3c7;color:#92400e}}.severity-low,.severity-info,.severity-unknown{{background:#e8eef8;color:#385070}}
-.status-confirmed{{background:#dcfce7;color:#166534}}.status-rejected{{background:#e5e7eb;color:#374151}}.status-uncertain,.status-candidate,.status-verifying{{background:#e0e7ff;color:#3730a3}}
+.status-confirmed{{background:#dcfce7;color:#166534}}.status-rejected{{background:#e5e7eb;color:#374151}}.status-uncertain,.status-candidate,.status-verifying,.status-unverified{{background:#e0e7ff;color:#3730a3}}
+.authority{{border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700}}.authority-verification{{background:#dcfce7;color:#166534;border:1px solid #86efac}}.authority-discovery{{background:#fff7ed;color:#9a3412;border:1px dashed #fb923c}}
+.superseded{{margin:8px 0;padding:8px 10px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:6px;color:#7c2d12;font-size:12px}}
 .facts{{display:flex;flex-wrap:wrap;gap:8px 18px;margin:13px 0;color:#475569}}.two-col{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}}.two-col section{{background:#f8fafc;border-radius:10px;padding:13px}}
 table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td{{border-bottom:1px solid #e8edf5;padding:8px;text-align:left;vertical-align:top}}th{{color:#526078;background:#f8fafc}}code{{overflow-wrap:anywhere;color:#2648a8}}details{{margin-top:12px}}summary{{cursor:pointer;font-weight:650;color:#2848a2}}.notice{{margin:12px 0;padding:12px;background:#fff4ce;border:1px solid #f2d16b;border-radius:10px}}.empty{{color:var(--muted);padding:12px}}ul{{margin:7px 0;padding-left:22px}}.guidance{{margin:7px 0;padding-left:20px}}
 @media(max-width:760px){{.grid{{grid-template-columns:repeat(2,1fr)}}.two-col{{grid-template-columns:1fr}}.finding-head{{display:block}}.badges{{margin-top:8px}}}}
@@ -472,6 +602,7 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
 <div class="metric"><b>{finding_count}</b><span>Findings</span></div><div class="metric"><b>{evidence_count}</b><span>Evidence</span></div><div class="metric"><b>{confirmed}</b><span>Confirmed</span></div><div class="metric"><b>{rejected}</b><span>Rejected</span></div><div class="metric"><b>{overall}</b><span>最高风险</span></div>
 </section>
 <section class="panel"><h2>任务与风险摘要</h2><p>{headline}</p><p><b>目标路径：</b><code>{target_path}</code></p><p><b>创建时间：</b>{created_at}</p></section>
+{model_info_panel}
 {binary_protection_panel}
 {coverage_panel}
 {software_code_panel}
@@ -491,10 +622,14 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
         evidence_count=_escape(summary.get("evidence_count", 0)),
         confirmed=_escape(counts.get("confirmed", 0)),
         rejected=_escape(counts.get("rejected", 0)),
-        overall=_escape(risk.get("overall_level") or "NONE"),
+        overall=_escape(_OVERALL_LEVEL_DISPLAY.get(
+            str(risk.get("overall_level") or "NONE"),
+            risk.get("overall_level") or "NONE",
+        )),
         headline=_escape(risk.get("headline")),
         target_path=_escape(_display_path(target.get("path"))),
         created_at=_escape(task.get("created_at")),
+        model_info_panel=_model_info_panel(report),
         binary_protection_panel=_binary_protection_panel(report.get("binary_protection_analysis")),
         coverage_panel=_coverage_panel(report.get("coverage")),
         software_code_panel=_software_code_panel(report.get("software_code_security")),

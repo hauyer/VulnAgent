@@ -98,7 +98,16 @@ def _verification(
     confidence: float = 0.9,
     rationale: str = "reproduced in a controlled run",
     evidence_ids: list[str] | None = None,
+    grade: str | None = None,
 ) -> VerificationResult:
+    metadata = {}
+    if grade is not None:
+        metadata["severity_assessment"] = {
+            "grade": grade.lower(),
+            "evidence_based": True,
+            "rationale": ["fixture verification-sealed assessment"],
+            "facts": {},
+        }
     return VerificationResult(
         vulnerability_id=vid,
         task_id="task-1",
@@ -106,7 +115,32 @@ def _verification(
         confidence=confidence,
         rationale=rationale,
         evidence_ids=evidence_ids or [],
+        metadata=metadata,
     )
+
+
+def _verifications_for(
+    findings: list[VulnerabilityCandidate],
+    *,
+    statuses: dict[str, VulnerabilityStatus] | None = None,
+) -> list[VerificationResult]:
+    """AUD-06: a report statistic only trusts a ``VerificationResult``.
+
+    The fixture findings seal their grade in metadata; this helper mirrors it
+    into a verification object so the statistics exercise the real authority
+    path instead of the (no longer accepted) discovery-metadata fallback.
+    """
+    statuses = statuses or {}
+    return [
+        _verification(
+            finding.vulnerability_id,
+            status=statuses.get(
+                finding.vulnerability_id, VulnerabilityStatus.CONFIRMED,
+            ),
+            grade=finding.metadata.get("severity_assessment", {}).get("grade"),
+        )
+        for finding in findings
+    ]
 
 
 async def test_cwe_classification_groups_and_unclassified_bucket_last() -> None:
@@ -115,7 +149,12 @@ async def test_cwe_classification_groups_and_unclassified_bucket_last() -> None:
         _finding("f2", severity="CRITICAL", cwe_id="CWE-89"),
         _finding("f3", severity="LOW", cwe_id=None, status=VulnerabilityStatus.REJECTED),
     ]
-    report = await MockReportGenerator().generate(ReportRequest(task=_task(), findings=findings))
+    report = await MockReportGenerator().generate(ReportRequest(
+        task=_task(), findings=findings,
+        verifications=_verifications_for(
+            findings, statuses={"f3": VulnerabilityStatus.REJECTED},
+        ),
+    ))
 
     groups = report.content["cwe_classification"]["groups"]
     assert len(groups) == 3
@@ -142,7 +181,10 @@ async def test_severity_distribution_ordering_and_input_order_preserved() -> Non
         _finding("fD", severity="INFO"),
         _finding("fE", severity="HIGH"),
     ]
-    report = await MockReportGenerator().generate(ReportRequest(task=_task(), findings=findings))
+    report = await MockReportGenerator().generate(ReportRequest(
+        task=_task(), findings=findings,
+        verifications=_verifications_for(findings),
+    ))
 
     summary = report.content["summary"]
     assert summary["findings_by_severity"] == {
@@ -151,7 +193,10 @@ async def test_severity_distribution_ordering_and_input_order_preserved() -> Non
         "MEDIUM": 1,
         "LOW": 0,
         "INFO": 1,
+        # fC was verified but never evidence-assessed -> UNKNOWN, distinct from
+        # the AUD-06 UNVERIFIED bucket used when no verification exists at all.
         "UNKNOWN": 1,
+        "UNVERIFIED": 0,
     }
     assert summary["severity_ordered_finding_ids"] == ["fA", "fE", "fB", "fD", "fC"]
 
@@ -235,7 +280,9 @@ async def test_per_finding_verification_reasoning_verified_and_unverified() -> N
 
     assert reasoning["f2"]["verification_present"] is False
     assert reasoning["f2"]["verified"] is False
-    assert reasoning["f2"]["status"] == "candidate"
+    # AUD-06: without a VerificationResult the status is ``unverified`` -- the
+    # discovery-side ``candidate`` is never presented as a conclusion.
+    assert reasoning["f2"]["status"] == "unverified"
     assert reasoning["f2"]["confidence"] is None
     assert reasoning["f2"]["rationale"] is None
     assert reasoning["f2"]["based_on_evidence_ids"] == []
@@ -393,12 +440,15 @@ async def test_risk_summary_excludes_rejected_findings() -> None:
         _finding("r2", severity="HIGH"),
         _finding("r3", severity="MEDIUM"),
     ]
-    verification = _verification("r2")
+    verification = _verification("r2", grade="high")
 
     report = await MockReportGenerator().generate(ReportRequest(
         task=_task(),
         findings=findings,
-        verifications=[verification],
+        verifications=[
+            verification,
+            _verification("r1", status=VulnerabilityStatus.REJECTED, grade="critical"),
+        ],
     ))
 
     risk = report.content["risk_summary"]
@@ -425,7 +475,15 @@ async def test_risk_summary_is_none_when_all_findings_rejected() -> None:
         _finding("r1", severity="CRITICAL", status=VulnerabilityStatus.REJECTED),
         _finding("r2", severity="HIGH", status=VulnerabilityStatus.REJECTED),
     ]
-    report = await MockReportGenerator().generate(ReportRequest(task=_task(), findings=findings))
+    report = await MockReportGenerator().generate(ReportRequest(
+        task=_task(), findings=findings,
+        verifications=_verifications_for(
+            findings, statuses={
+                "r1": VulnerabilityStatus.REJECTED,
+                "r2": VulnerabilityStatus.REJECTED,
+            },
+        ),
+    ))
 
     risk = report.content["risk_summary"]
     assert risk["overall_level"] == "NONE"
@@ -451,6 +509,9 @@ async def test_failed_task_preserves_confirmed_risk_projection() -> None:
         findings=[_finding(
             "confirmed-high", severity="HIGH",
             status=VulnerabilityStatus.CONFIRMED,
+        )],
+        verifications=[_verification(
+            "confirmed-high", status=VulnerabilityStatus.CONFIRMED, grade="high",
         )],
     ))
 
@@ -547,7 +608,10 @@ async def test_remediation_priority_sources_and_disclaimer() -> None:
         _finding("c", severity="MEDIUM", cwe_id=None, vulnerability_type="exotic_future"),     # generic, confirmed
         _finding("d", severity="CRITICAL", cwe_id="CWE-120", status=VulnerabilityStatus.REJECTED),
     ]
-    verifications = [_verification("a"), _verification("c")]
+    verifications = [
+        _verification("a"), _verification("c"),
+        _verification("d", status=VulnerabilityStatus.REJECTED),
+    ]
 
     report = await MockReportGenerator().generate(ReportRequest(
         task=_task(),
@@ -563,7 +627,10 @@ async def test_remediation_priority_sources_and_disclaimer() -> None:
     assert remediation["a"]["guidance"]
 
     assert remediation["b"]["knowledge_source"] == "type:command_injection"
-    assert remediation["b"]["priority_label"] == "P2·中"  # HIGH + not-final status is down-weighted
+    # AUD-06: no VerificationResult -> status ``unverified``, so the
+    # verification-bound severity rank is 0 and the priority drops to P4
+    # instead of inheriting the raw discovery-side HIGH.
+    assert remediation["b"]["priority_label"] == "P4·信息"
 
     assert remediation["c"]["knowledge_source"] == "generic"
     assert remediation["c"]["priority_label"] == "P2·中"

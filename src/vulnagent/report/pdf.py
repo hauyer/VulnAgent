@@ -24,6 +24,124 @@ def _text(value: Any) -> str:
     return str(value)
 
 
+_STATUS_CN = {
+    "confirmed": "已确认",
+    "rejected": "已排除",
+    "uncertain": "待人工复核",
+    "candidate": "候选",
+    "verifying": "复核中",
+    "unverified": "未独立验证",
+}
+_CALL_MODE_CN = {
+    "async": "异步（async）",
+    "sync": "同步（sync）",
+    "mixed": "混合（同步 + 异步）",
+}
+#: AUD-06b: no verified finding means no "highest risk level" may be claimed.
+_OVERALL_LEVEL_DISPLAY = {
+    "no_verified_finding": "未验证（不计风险等级）",
+    "NONE": "无",
+}
+
+
+def _recorded(value: Any) -> str:
+    """Model-info cells: a missing value reads 未记录, never ``null`` or ``—``."""
+
+    if value is None or value == "":
+        return "未记录"
+    return _text(value)
+
+
+def _recorded_distribution(value: Any) -> str:
+    parts = []
+    for raw in _list(value):
+        item = _mapping(raw)
+        parts.append(
+            f"{_text(item.get('value'))} ×{_text(item.get('calls', item.get('count')))}"
+        )
+    return "、".join(parts) or "未记录"
+
+
+def _recorded_tokens(value: Any) -> str:
+    item = _mapping(value)
+    parts = [
+        f"{key} {_text(item[key])}"
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        if item.get(key) is not None
+    ]
+    return " / ".join(parts) or "未记录"
+
+
+def model_info_text_rows(model_info: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Plain-text rows of the 模型调用信息 table, in render order.
+
+    This is the exact projection ``write_report_pdf`` turns into paragraphs.
+    It exists because the PDF text cannot be read back in this environment:
+    ``STSong-Light`` is a CID font and reportlab writes no ``ToUnicode`` CMap,
+    so a byte search for either Chinese or ASCII content always fails.  Tests
+    therefore verify the rows the renderer consumes instead of parsing bytes.
+    Missing values read ``未记录`` -- never ``null`` or ``—``.
+    """
+
+    call_mode = model_info.get("call_mode")
+    return [
+        ("提供方 (provider)", _recorded(model_info.get("provider"))),
+        ("模型 (model)", _recorded(model_info.get("model"))),
+        ("接口地址 (base_url)", _recorded(model_info.get("base_url"))),
+        ("max_tokens", _recorded_distribution(model_info.get("max_tokens"))),
+        ("reasoning_effort", _recorded_distribution(model_info.get("reasoning_effort"))),
+        ("temperature", _recorded_distribution(model_info.get("temperature"))),
+        (
+            "调用方式 (call_mode)",
+            _CALL_MODE_CN.get(str(call_mode), _recorded(call_mode))
+            if call_mode
+            else "未记录",
+        ),
+        ("Run ID (run_id)", _recorded(model_info.get("run_id"))),
+        ("采样条数 (sample_count)", _recorded(model_info.get("sample_count"))),
+        ("总 tokens (total_tokens)", _recorded_tokens(model_info.get("total_tokens"))),
+    ]
+
+
+def finding_authority_text(
+    row: Mapping[str, Any], verification: Mapping[str, Any],
+) -> dict[str, str]:
+    """Printed status / authority badge / superseded line for one finding.
+
+    ``write_report_pdf`` consumes these strings directly, so a test on this
+    function checks the same text the reader sees.
+    """
+
+    authority = str(
+        row.get("status_authority")
+        or ("verification" if verification else "discovery")
+    )
+    authority_mark = (
+        "【已独立验证】" if authority == "verification"
+        else "【未验证 · 仅发现侧】"
+    )
+    status_code = str(
+        _mapping(row.get("reasoning")).get("status")
+        or _mapping(row.get("finding")).get("status")
+        or "candidate"
+    )
+    status_cn = _STATUS_CN.get(status_code, status_code)
+    superseded_items = []
+    for raw_superseded in _list(row.get("superseded_by")):
+        previous = _mapping(raw_superseded)
+        previous_status = str(previous.get("status") or "unknown")
+        superseded_items.append(
+            "{}（已被 {} 取代）".format(
+                _STATUS_CN.get(previous_status, previous_status), status_cn,
+            )
+        )
+    return {
+        "status": status_cn,
+        "authority_mark": authority_mark,
+        "superseded_line": "历史判定：" + "；".join(superseded_items) if superseded_items else "",
+    }
+
+
 def write_report_pdf(
     report: Mapping[str, Any],
     output_path: Path,
@@ -166,7 +284,10 @@ def write_report_pdf(
                     para(summary.get("evidence_count", 0)),
                     para(counts.get("confirmed", 0)),
                     para(counts.get("rejected", 0)),
-                    para(risk.get("overall_level") or "NONE"),
+                    para(_OVERALL_LEVEL_DISPLAY.get(
+                        str(risk.get("overall_level") or "NONE"),
+                        risk.get("overall_level") or "NONE",
+                    )),
                 ],
             ],
             [32 * mm] * 5,
@@ -176,6 +297,34 @@ def write_report_pdf(
         para(f"目标路径：{_text(target.get('path'))}", muted),
         para(f"创建时间：{_text(task.get('created_at'))}", muted),
     ]
+
+    # AUD-06b: the course requires the report to disclose model version,
+    # parameters and call mode.  Missing values are printed as 未记录 (never
+    # ``null``) and the incomplete-field list explains why.
+    model_info = _mapping(report.get("model_info"))
+    if model_info:
+        limitations = _mapping(report.get("limitations"))
+        incomplete = _list(limitations.get("model_info_incomplete"))
+        info_rows = [
+            [para("字段", muted), para("值", muted)],
+            *[
+                [para(label, muted), para(value)]
+                for label, value in model_info_text_rows(model_info)
+            ],
+        ]
+        story.extend([
+            para("模型调用信息", heading),
+            table(info_rows, [55 * mm, 105 * mm]),
+            Spacer(1, 3 * mm),
+        ])
+        if model_info.get("status") == "no_model_calls":
+            story.append(para("本次任务没有记录模型调用，以上参数无法回查。", muted))
+        if incomplete:
+            story.append(para(
+                "未记录字段：" + "、".join(_text(item) for item in incomplete)
+                + "（历史运行可能没有记录模型参数或用量）。",
+                muted,
+            ))
 
     activity = _mapping(report.get("research_activity"))
     operations = _list(activity.get("operations"))
@@ -391,12 +540,19 @@ def write_report_pdf(
         verification = _mapping(row.get("verification"))
         remediation = _mapping(row.get("remediation"))
         location = _mapping(finding.get("location"))
+        # AUD-06b: the status origin must be readable in print.  A
+        # discovery-side status carries a dashed badge, never a green
+        # "verified" one.
+        authority_text = finding_authority_text(row, verification)
+        status_cn = authority_text["status"]
+        authority_mark = authority_text["authority_mark"]
         overview = [
             para(f"#{index}  {_text(finding.get('title'))}", finding_heading),
             para(
-                "Severity: {severity}　Status: {status}　CWE: {cwe}　Confidence: {confidence}".format(
+                "Severity: {severity}　Status: {status} {authority}　CWE: {cwe}　Confidence: {confidence}".format(
                     severity=_text(severity.get("label") or finding.get("severity")),
-                    status=_text(reasoning.get("status") or finding.get("status")),
+                    status=_text(status_cn),
+                    authority=_text(authority_mark),
                     cwe=_text(finding.get("cwe_id")),
                     confidence=_text(finding.get("confidence")),
                 ),
@@ -452,6 +608,12 @@ def write_report_pdf(
                 [80 * mm, 80 * mm],
             ),
         ]
+        if authority_text["superseded_line"]:
+            # AUD-06b: which earlier verdict this finding replaced must stay
+            # visible in the printed report, not only in the JSON payload.
+            overview.insert(
+                2, para(authority_text["superseded_line"], muted),
+            )
         evidence_data = [
             [para("Evidence ID", muted), para("类型", muted), para("来源", muted), para("可靠度", muted), para("说明", muted)]
         ]

@@ -28,15 +28,18 @@ def _pm() -> ProgramMap:
 
 
 class TestReportBuilder:
-    def test_report_contains_findings(self) -> None:
+    def test_report_contains_findings(self, tmp_path: Path) -> None:
         from vulnagent.research.loop_executor import run_auto_loop
+
+        artifacts = tmp_path
 
         def runner(seed: str) -> FuzzOutcome:
             # P0-2: a real confirmed claim needs a real artifact to become a
             # candidate (bare booleans are insufficient evidence). WP0: a
             # memory-CWE candidate needs an input AND a sanitizer/stack
-            # artifact.
-            work = Path(".") / ".pytest-tmp-report-builder" / "artifacts"
+            # artifact.  The artifact dir is the pytest tmp root so the
+            # repository worktree is not touched.
+            work = artifacts / "artifacts"
             work.mkdir(parents=True, exist_ok=True)
             inp = work / "seed.bin"
             inp.write_bytes(seed.encode("utf-8"))

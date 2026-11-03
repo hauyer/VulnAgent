@@ -106,7 +106,9 @@ _PRIORITY_LABELS: dict[int, str] = {
 # Non-rejected: severity rank -> urgency code (CRITICAL=P0 ... INFO=P4).
 _URGENCY_FROM_RANK: dict[int, int] = {5: 0, 4: 1, 3: 2, 2: 3, 1: 4}
 # Statuses whose priority is down-weighted because they are not final.
-_UNCONFIRMED_STATUSES = {"candidate", "uncertain"}
+# ``unverified`` is the report-level status for a finding without any
+# independent VerificationResult (AUD-06); it is never a conclusion.
+_UNCONFIRMED_STATUSES = {"candidate", "uncertain", "unverified"}
 
 
 def normalize_cwe(cwe_id: str | None) -> str | None:

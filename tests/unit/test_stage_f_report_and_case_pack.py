@@ -116,11 +116,14 @@ class TestReportFailureStates:
         rs = content["risk_summary"]
         assert rs["conclusion"] == "task_failed"
         # A failed task must still preserve a candidate produced before the
-        # failure so the report does not silently discard useful work. Its
-        # unverified severity stays UNKNOWN and the headline marks it pending.
+        # failure so the report does not silently discard useful work. AUD-06:
+        # without an independent VerificationResult its report status is
+        # ``unverified`` (never the discovery-side ``candidate``) and the
+        # headline marks it pending.
         assert len(rs["top_risks"]) == 1
         assert rs["top_risks"][0]["vulnerability_id"] == "cand-1"
-        assert rs["top_risks"][0]["status"] == "candidate"
+        assert rs["top_risks"][0]["status"] == "unverified"
+        assert content["findings"][0]["status_authority"] == "discovery"
         assert rs["top_risks"][0]["severity"] == "UNKNOWN"
         assert "失败" in rs["headline"]
         assert "尚待独立复核" in rs["headline"]
