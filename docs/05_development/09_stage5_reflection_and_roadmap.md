@@ -95,11 +95,11 @@ L0–L4 口径（复现已知 ≠ 0day；harness 自崩 = 误报；novelty 未�
 ### P0 — 立刻做（本轮阶段6 已落地/将落地）
 
 - **P0-1 修复 reasoner 空 content（已完成，commit `74852ae`）**
-  - 验收：真实 API 冒烟返回非空 notes（已达成：229 字/249 tokens）；新增 3 单测全绿。
+  - 验收：真实 API 冒烟返回非空 notes（已达成：229 字/249 tokens）；新增 3 项单测在该提交点通过（历史记录，未记录 2026-11-03 复跑结果）。
   - 回退：回退该 commit；行为退回确定性 fallback，不影响任何契约。
 - **P0-2 修正 YAML 种子目录 + 建合法种子库（已完成，commit `8e4a3cd`）**
   - 动作：新建 `seeds/yaml/`（映射/序列/锚点别名/标签/块式流式/多文档/标量边界，16 条，PyYAML FullLoader 全过）；`holdout_targets.yaml` libyaml `seed_dir` 改指 yaml；扩充 `seeds/json` 6→14、`seeds/xml` 4→10（DOCTYPE/实体/命名空间），`seeds/zip` 3→7（4 个真实 PK 头 `.zip`）。
-  - 验收（已达成）：容器 5×60s 配对重复，libyaml ft 中位数 30002→37270（+24.2%）、吞吐 +61.3%、Â₁₂=1.0、p=0.0061、0 崩溃/0 自崩；leak_audit 全绿。证据见 `_research/10_stage6_seed_statistics.md`。
+  - 验收（已达成）：容器 5×60s 配对重复，libyaml ft 中位数 30002→37270（+24.2%）、吞吐 +61.3%、Â₁₂=1.0、p=0.0061、0 崩溃/0 自崩；leak_audit 结果 `{"leaks":[]}`。证据见 `_research/10_stage6_seed_statistics.md`。
   - 回退：种子是只读数据，删除新目录/还原 yaml 一行配置即可；任何种子导致 harness 自崩（origin=harness）即剔除该种子（本轮无自崩）。
 - **P0-3 显著性检验工具（已完成，commit `21c9610`）**
   - 动作：新增 `experiments/research/fuzz_stats.py`，对多次覆盖序列计算 Vargha–Delaney Â₁₂ 与 Mann–Whitney U 单侧 p（FuzzBench 口径，含 tie/连续性修正），给"种子/字典是否真提升"的可复现判定。
@@ -141,7 +141,7 @@ L0–L4 口径（复现已知 ≠ 0day；harness 自崩 = 误报；novelty 未�
 |---|---|---|
 | P0-1 reasoner reasoning_content 回退 | `74852ae` | 3 单测 + 真实 API 冒烟 229 字 notes |
 | P0-2 YAML 种子库 + 配置修正 + 语料扩充 | `8e4a3cd` | 5×60s 配对重复：libyaml ft 中位数 30002→37270（+24.2%）、吞吐 36103→58235（+61.3%）、Â₁₂=1.0、单侧 p=0.0061、0 崩溃/0 自崩；详见 `_research/10_stage6_seed_statistics.md` |
-| P0-3 fuzz_stats 显著性工具 | `21c9610` | `tests/experiments/test_fuzz_stats.py` 7 单测全绿（Â₁₂ 严格占优/同分布、MWU 分离组/同组、manifest 提取） |
+| P0-3 fuzz_stats 显著性工具 | `21c9610` | `tests/experiments/test_fuzz_stats.py` 7 单测在该提交点通过（Â₁₂ 严格占优/同分布、MWU 分离组/同组、manifest 提取） |
 | P1-1 LLM 回主回路（T1/T2 分层 + T2 关推理） | `b51d2f7` | cjson 单 episode 由 `h-fallback`→真实接地 `h-lead-1` CWE-125（run_id `run-a05f3c2f4c5b`、llm_error 空、0 崩溃）；详见 `_research/12_stage6_llm_loop_verified.md` |
 
 P0-2 验收口径补充：改进臂与基线臂 ft 分布**完全不重叠**（基线最大 30514 < 改进最小 37033）；n=5 < FuzzBench 推荐的 10，工具已如实标 `low_power_warning`，M1 补 n≥10。该实验仅证明"合法种子显著抬升边覆盖/吞吐"，**0 崩溃，不等于发现漏洞**。

@@ -222,12 +222,12 @@
 
 | 里程碑         | 内容                                                                         | 验收标准（可证伪）                                                                                       | 回退                             |
 | ----------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------ |
-| M1（本轮已部分达成） | LLM 回主回路（74852ae/b51d2f7）、合法种子 + 统计（8e4a3cd/21c9610）、反思路线（0401110/a699aa9） | 真实 API 冒烟非空；cjson 真实接地 `h-lead`（run-a05f3c2f4c5b）；libyaml 5×60s Â₁₂=1.0/p=0.0061；leak\_audit 全绿 | 逐 commit revert                |
+| M1（本轮已部分达成） | LLM 回主回路（74852ae/b51d2f7）、合法种子 + 统计（8e4a3cd/21c9610）、反思路线（0401110/a699aa9） | 真实 API 冒烟非空；cjson 真实接地 `h-lead`（run-a05f3c2f4c5b）；libyaml 5×60s Â₁₂=1.0/p=0.0061；leak\_audit 结果 `{"leaks":[]}` | 逐 commit revert                |
 | M2（1–2 周）   | A 全部（grammaringator/custom mutator / 成熟 corpus）、B1 画像、D4 补 fixed/GT        | 5 目标 n≥10 ft 显著提升；≥1 reachable-uncalled 被首覆盖；三态分级可用                                             | 关 mutator/dict/ 画像，回手写 harness |
 | M3（2–4 周）   | C harness 生成闭环、B2 CodeQL 回灌、D1/D2 验证闭环                                     | 1 个目标自动产出 0 自崩 harness；崩溃自动产出证据包 + 根因 + 分级                                                      | 保留手写 harness；验证层旁路             |
 | M4（4–6 周）   | D3 变体、E 长程统计、F 新目标面 + 过夜长跑                                                 | 出现候选并完整走到 vuln/fixed + 三态；若人工核对维护者未知 → L2 暂停点等用户决策披露                                            | 不披露、不提交上游；维持本地报告               |
 
-**每个里程碑的闸门**：相关测试全绿、阶段全量 `pytest`（mock 环境）通过、`leak_audit {"leaks":[]}`、不碰冻结契约（Task/AgentMessage/VulnerabilityCandidate/Evidence）、所有数字带 run\_id/commit/ 镜像 digest。
+**每个里程碑的闸门（这是验收定义，不是当前实测结论）**：相关测试通过（以当日日志的 passed/failed 计数为准，不用"全绿"概括）、阶段全量 `pytest`（mock 环境）结果按日志计数记录、`leak_audit {"leaks":[]}`、不碰冻结契约（Task/AgentMessage/VulnerabilityCandidate/Evidence）、所有数字带 run\_id/commit/ 镜像 digest。当前实测见 [status.md](../current/status.md) 2026-11-03 节：`tests/unit` 2345 passed / 16 failed。
 
 
 

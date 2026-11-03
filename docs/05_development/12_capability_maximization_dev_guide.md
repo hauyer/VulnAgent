@@ -99,7 +99,7 @@
 
 - 新增 `tests/unit/test_research_contract_isolation.py`：断言 run-side 模块（run_holdout_track / fuzz / research 新模块）AST 中不含 CVE id 常量、不含 patch hash、不含已知答案函数名白名单。
 - 新增 `tests/unit/test_freeze_contract.py`：断言 research 模块不 import 也不构造被冻结契约的可变写入路径。
-- 接入 CI：`pytest` 全绿 + 隔离测试 + 覆盖率门槛（research 模块 ≥85%）。
+- 接入 CI：`pytest` 通过（以 CI 日志的 passed/failed/skipped 计数为准，不用"全绿"概括）+ 隔离测试 + 覆盖率门槛（research 模块 ≥85%）。
 
 验收：CI 上隔离测试对任何泄漏答案的改动失败。
 
@@ -368,7 +368,7 @@ crash artifacts
 
 ### 里程碑闸门（每阶段必须满足）
 
-- 相关测试全绿；`python -m pytest` 全量通过（mock 环境）。
+- 相关测试通过（记录 passed/failed/skipped 计数与日期，不用"全绿"概括）；`python -m pytest` 全量结果以当日日志为准。
 - `leak_audit {"leaks":[]}`；不碰冻结契约。
 - 所有数字带 run_id / commit / 镜像 digest。
 - 新增能力默认旁路、可回退（删配置字段即回基线）。

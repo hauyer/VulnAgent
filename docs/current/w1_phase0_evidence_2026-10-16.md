@@ -100,7 +100,7 @@
      `ev-...-harness-rejected-0`，未晋升候选；模板修为 ONIG_SYNTAX_DEFAULT 后干净跑通。
 
 全量 pytest：`python -m pytest -q -p no:cacheprovider --basetemp=<独立目录>`
-→ **2326 passed, 3 skipped, 0 failed in 355s**（基线 2277 passed，新增 49 项全绿）。
+→ **2326 passed, 3 skipped, 0 failed in 355s**（基线 2277 passed，新增 49 项通过）。
 
 ## 4. W1 八项对照
 

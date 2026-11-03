@@ -153,7 +153,7 @@ bootstrap.py (ApplicationServices)
 
 
 
-* nltk 任务：定位 entry\_point=`nltk/app/wordnet_app.py:84`，critical\_operation=`nltk/app/wordnet_app.py:93`（os.\_exit (0)），±5 行，方向严格。官方 evaluate.py 确认 100% recall。
+* nltk 任务：定位 entry\_point=`nltk/app/wordnet_app.py:84`，critical\_operation=`nltk/app/wordnet_app.py:93`（os.\_exit (0)），±5 行，方向严格。官方 evaluate.py 对该**单公告**（GHSA-JM6W-M3J8-898G）确认 1/1；该比值不是 184 公告整体的 recall。
 
 * 批量定位：70 entries / 216,680 findings，公告 recall 10/184、entry recall 15/408。5 个独立 advisory 命中：onnx 路径穿越、fastmcp SSRF（CVE-2026-32871）、fastmcp JWT（CVE-2025-69196）、WeKnora 命令注入（CVE-2026-22688）、WeKnora DNS 重绑定（CVE-2026-30858）。
 
@@ -190,7 +190,7 @@ bootstrap.py (ApplicationServices)
 | ------------------------------------------------ | ---------- | ---- | ----------------------------- | ---------------------- | ------------------------------------ |
 | **uavs3d**（AVS3 解码器，未进 OSS-Fuzz）                 | 年轻开源       | 长时   | 2 个 heap-buffer-overflow READ | **CONFIRMED ×2**       | 疑似 novel，未做完整上游审计                    |
 | **VVdeC**（Fraunhofer H.266/VVC 解码器，从未进 OSS-Fuzz） | 年轻开源       | 长时   | 2 个 heap-buffer-overflow READ | **CONFIRMED ×2**       | 疑似 novel，未做完整上游审计                    |
-| libmspack                                        | 已知 CVE     | 长时   | 1 个 heap-buffer-overflow READ | **CONFIRMED**          | 已知 CVE-2019-1010305，非 novel          |
+| libmspack                                        | 疑似已知 CVE（编号未核实）     | 长时   | 1 个 heap-buffer-overflow READ | **CONFIRMED**          | 疑似已知 CVE，非 novel；`CVE-2019-1010305` 仅见于定级文档，产物内无该编号 |
 | libdeflate                                       | 年轻开源       | 长时   | 0                             | completed / 0 findings | 首次真实 coverage 指标                     |
 | miniaudio                                        | 单头音频解码     | 80s  | 0                             | 冒烟级负结果                 | ft Δ=2633                            |
 | cgltf                                            | 单头 glTF 解析 | 80s  | 0                             | 冒烟级负结果                 | ft Δ=614                             |

@@ -34,7 +34,7 @@
 - **随后观察到**：`verification/verification.jsonl` 16 条中 1 条
   `confirmed_by_observation`（behavior=True、path_linked=True、安全影响断言在
   可销毁课程环境内），15 条 `not_verified`；对应课程 judge 完整模式
-  CONFIRMED、advisory recall 100%。
+  CONFIRMED、advisory recall 1/1（单公告 scope，不等于 184 公告全量）。
 - **产物**：`artifacts/experiments/course-vulngym-run1/{discover,verification,export,evaluate}`。
 
 ### 决策 D2（重复簇去重与导出拒绝留痕，§9.2 决策 4）

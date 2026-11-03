@@ -94,6 +94,6 @@ T1=deepseek-reasoner。该模型把正文放在 reasoning_content、content 常�
 
 - `0dd64b8` fix(research)：run_longhaul 在预算于 episode 中途耗尽时不再 `illegal transition done->observe` 崩溃；补 mock 回归测试。
 - `525abeb` fix(research)：harness 对齐 3.0.2/v1.14 真实 API（miniz 去掉不存在的 entry_open/read/close，改 bounded heap+callback；pugixml select_nodes→evaluate_node_set）。
-- `leak_audit.py` 全绿 `{"leaks":[]}`；相关 pytest（test_longhaul / test_holdout_track / test_verify_holdout）27+ 通过。
+- `leak_audit.py` 无泄漏 `{"leaks":[]}`；相关 pytest（test_longhaul / test_holdout_track / test_verify_holdout）27+ 通过。
 
 产物：`artifacts/holdout/longhaul_round2/<target>/`（每目标含 longhaul_manifest.json、ep-runs 逐集 manifest+fuzz.log+崩溃证据、yajl replay_report.json）。

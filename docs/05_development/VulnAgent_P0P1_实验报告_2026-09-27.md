@@ -98,7 +98,7 @@ hint 通道已接（observer→消息→runner trace 记录采纳），但无策
 | 项 | 结果 |
 |---|---|
 | `tests/unit` 全量 | **451 passed**（P0 后 406 → 答案隔离 419 → RiskHint 429 → 路由 433 → 反馈 441 → wasm_structure 451） |
-| 全量 pytest（2026-09-28 复核） | **1005 passed, 2 skipped, 0 failed**（旧基线 930 为改动前；+75 新测试全绿）。复核中发现并修复 1 个 P1 遗留跨模块不一致：`DiscoveryPolicy` Protocol 与 `BlindDiscoveryRunner.run` 的 `rng` 参数透传不同步，集成测试 `FixedPolicy` 未适配（`tests/integration/test_blind_runtime_discovery.py`）；已同步 Protocol 签名、测试桩与路由默认。 |
+| 全量 pytest（2026-09-28 复核） | **1005 passed, 2 skipped, 0 failed**（旧基线 930 为改动前；+75 新测试通过）。复核中发现并修复 1 个 P1 遗留跨模块不一致：`DiscoveryPolicy` Protocol 与 `BlindDiscoveryRunner.run` 的 `rng` 参数透传不同步，集成测试 `FixedPolicy` 未适配（`tests/integration/test_blind_runtime_discovery.py`）；已同步 Protocol 签名、测试桩与路由默认。 |
 | 去机理化快照（2026-09-28 新增） | `tests/unit/test_neutral_policy_demechanized.py` 8 用例：NeutralJSPolicy 无 eval-in-arrow/无继承+super+for-in 组合；R1 模板只在 MechanismGuidedJSPolicy；盲态路由不选它 |
 | 演进改动验证（路线 3.2 点名） | `tests/experiments/test_agent_evolution.py` + 相关 unit 通过（并入全量） |
 | 说明 | 测试通过 ≠ 真实目标检测能力提升（按路线不混淆）；全量结论已由 2026-09-28 复核取代旧"未复核"状态 |

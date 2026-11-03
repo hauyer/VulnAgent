@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | `contracts/research.py` | Budget / HypothesisRecord（**强制可执行证伪条件**）/ Journal / ResearchCheckpoint | 契约测试 13 项 |
 | `tools/inventory.py` | ToolInventory 加载 + TargetProfile 过滤（`configs/tools/tool_inventory.yaml`，13 条 / 10 域，每域唯一 primary） | 测试 11 项 |
-| `harness/*` | ResearchKernel 门面、KernelBackend 协议、进程组墙钟硬杀、ACI guard、workspace/snapshot/watcher/audit/session、wsl_docker 命令构造层 + local_subprocess 教学兜底 | `tests/harness/` 全绿 |
+| `harness/*` | ResearchKernel 门面、KernelBackend 协议、进程组墙钟硬杀、ACI guard、workspace/snapshot/watcher/audit/session、wsl_docker 命令构造层 + local_subprocess 教学兜底 | `tests/harness/` 在该记录时点通过（当时未记录 passed 计数，故不写"全绿"） |
 | `docker/research-base/` | Dockerfile + kernel_supervisor + selfcheck + vatools 库 | 镜像待构建（见 §4） |
 | `settings.py` | `research_track_enabled=false`（默认关，课程轨不受影响） | — |
 

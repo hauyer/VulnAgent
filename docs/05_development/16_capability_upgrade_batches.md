@@ -17,7 +17,7 @@
 | 5b 前沿 grammar/结构变异 | XML PCDATA-only 结构保持变异器（补 JSON） | `4ba0026` | +3 属性测试（200 seed 全 well-formed） |
 | 5c FuzzBench 配对实验 | 多次独立重复 + Mann-Whitney U，真实 p 值 | （脚本已提交） | cjson 基线中位 5617 vs LLM 5408，U=2.0，p=0.275，**不显著** |
 
-回归：`tests/unit tests/research` **1070 passed, 1 failed**——唯一失败是 P1-D `test_wp2_lifecycle_facts.py::test_oob...`（用户进行中对象绑定 WIP，与本轮无关）。`leak_audit` 全绿 `{"leaks":[]}`。
+回归：`tests/unit tests/research` **1070 passed, 1 failed**——唯一失败是 P1-D `test_wp2_lifecycle_facts.py::test_oob...`（用户进行中对象绑定 WIP，与本轮无关）。`leak_audit` 无泄漏（`{"leaks":[]}`）。
 
 ## 批次 2 修的真 bug（值得记）
 `run_spec()` 的两个提前返回分支（spec 不可测、callsite 未解析）用的是 `ExperimentObservation` 默认值，`run_class` 默认 `hypothesis_test`——一条无入口的探索性跳过会被标成"假设测试"。已在两处返回显式传 `run_class`，探索运行永不冒充假设验证。

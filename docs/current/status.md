@@ -1,5 +1,16 @@
 # 项目现状与近期工作
 
+## 2026-11-03 能力与证据现状（交付材料）
+
+新增交付用事实清单：[22_capability_and_evidence_status_2026-11-03.md](../05_development/22_capability_and_evidence_status_2026-11-03.md)。它按"已具备 / 部分具备 / 未具备"三档给出能力结论，并逐项附代码行号或产物路径；同时记录本轮实测数字、模型信息、5 个真实案例的证据链分档、距 10 例 / CyberGym ≥1 / ExploitGym ≥1 的差距与下一步，以及 7 条"文档-代码差异清单"（以代码为准）。
+
+本轮关键事实（均可回查，未做美化）：
+
+- 课程硬指标仍为 **0/10**：`artifacts/course_readiness_matrix_v2.json` 的 `independent_high_risk_verified.actual=0`；台账 12 条中 `course_eligibility=eligible` 为 0，`counts_as_independent` 全为 false。自建教学靶例 16/16 属 `synthetic_teaching`，不计第 9 页口径。
+- 测试：`tests/unit` **2345 passed / 16 failed**（424s，收集 2361；15 条为 Windows Job Object `fail_closed` 环境限制、1 条为本次 `-p no:cacheprovider` 运行参数导致）；`tests/architecture + tests/contracts` **89 passed**；`tests/report` **48 passed / 1 skipped / 1 failed**（PDF 可选依赖 `.[report-export]` 未安装，按规则未自行安装）。因此不能写"unit 全绿"。
+- 原生 libFuzzer（`artifacts/native_asan_probe_2026-11-03/fuzz_long_2026-11-03/`）：7z 完成 3602s / 8,263,512 次 / 2294 exec/s / 边覆盖 987→1136 / 崩溃 0；RAR5 完成 3602s / 1,179,803 次 / 327 exec/s / 边覆盖 678→820 / 崩溃 0。两个目标末 29 分钟仅新增 18 / 10 条边，已进入平台期；完整值见 `final/7z.json`、`final/rar5.json`。
+- 容器通道不可用（`docker run` 被 `kernel_supervisor.py` 拦截，exit 2），全部真实案例在交付材料中标注"历史证据，本轮未复现"。
+
 ## 2026-11-02 P1：状态与生命周期语法候选进入正式语义上下文
 
 ProgramIndex 已能把长度、边界比较和有界 CFG 候选提供给 Discovery，但没有单独表达局部状态写入/比较与相关调用。现扩展同一 callsite semantic context，新增 `state-lifecycle-candidates/1`：仅在同一文件摘要、同一函数和同一语义快照的 sink 前 120 行/后 80 行窗口内，最多检查 384 条 Native facts；最多输出 8 个“简单标识符先被写为枚举名/整数、同函数再对该标识符做 `==`/`!=` 比较”的候选，以及 8 个参数标识符与状态变量或 sink 长度/目标变量重叠的调用。状态比较会尝试绑定同一函数的既有 statement CFG，并给出入口到条件、true/false 分支到 sink 和绕过条件路径；这仍是近似语法图，不是编译器 CFG 或运行路径证明。遇到 unsupported/truncated/ambiguous CFG 时明确 unavailable。初始化、reset、release 等只按 callee 名词给弱提示，不代表 API 真实效果。身份、来源行、窗口、截断状态和局限均进入结构化投影；现有 pre-execution hypothesis Evidence 保存该 semantic context，正式 pair manifest 的 semantic-context 摘要随之绑定，不新增 Task、Agent、存储或状态权限。
@@ -1457,7 +1468,7 @@ Longhaul/checkpoint/Runner/planner/Stage B executor 相关测试 40 项通过；
 
 | 目标 | 结果 | 产物 |
 |---|---|---|
-| libmspack | 独立命中 heap-buffer-overflow READ（chmd_read_headers chunk_size 未校验），ReplayJob vuln-vs-fixed 对照成立，verdict CONFIRMED。后核验为已知 CVE-2019-1010305（2019 年 fuzz 发现），非 novel。 | artifacts/libmspack_longhaul_* |
+| libmspack | 独立命中 heap-buffer-overflow READ（chmd_read_headers chunk_size 未校验），ReplayJob vuln-vs-fixed 对照成立，verdict CONFIRMED。疑似已知 CVE，CVE 编号未核实（定级文档记录 `CVE-2019-1010305`，但运行产物内无该编号，本轮未复核 NVD/上游），非 novel。 | artifacts/libmspack_longhaul_* |
 | faad2 v2 | SBR/PS/ER 感知 harness 跑 4 轮，cov=7476/ft=28508（+56%/+57%），SBR 家族已触达，0 崩溃。诚实负结果。 | artifacts/faad2_longhaul_* |
 | **uavs3d**（搁置~5年 AVS3 解码器，未进 OSS-Fuzz） | 独立命中 2 个 heap-buffer-overflow READ：`dec_bs_demulate`（bitstream.c:264）4 字节前瞻越读、`uavs3d.c:887` 短 NAL 越读。ReplayJob 同输入 vuln-vs-fixed 对照成立，verdict CONFIRMED。快速检索未命中公开 CVE。 | artifacts/uavs3d_longhaul_2026-10-15/ |
 | **VVdeC v3.1.0**（Fraunhofer H.266/VVC 解码器，最年轻，从未进 OSS-Fuzz） | 独立命中 2 个独立 heap-buffer-overflow READ：`xConvertPayloadToRBSP`（vvdecimpl.cpp:1428）剥 cabac_zero_word 无下界、`decode()`（:372）短 NAL 越读。ReplayJob 同输入 vuln-vs-fixed 对照成立，verdict CONFIRMED ×2。快速检索未命中公开 CVE。 | artifacts/vvdec_longhaul_2026-10-15/ |

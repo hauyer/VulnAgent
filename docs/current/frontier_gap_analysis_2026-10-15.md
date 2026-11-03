@@ -13,7 +13,7 @@
 | AI 角色 | 本地 ollama 7B 一次性生成 harness（不可靠）；LLM seed loop 四次配对全负；**不做假设修正、不做路径探索、不做 RL 调度、不做崩溃分诊**。 |
 | fuzz 引擎 | libFuzzer + ASan/UBSan；离线变异器（不是在线 custom mutator）；coverage_plateau 自动调预算；reachable_gap 静态 vs 实际覆盖差集。 |
 | 验证 | crash_signature 栈顶≤3 业务帧归约（借鉴 ClusterFuzz）+ ReplayJob vuln-vs-fixed 对照；修复版仍崩时路由 UNCERTAIN。 |
-| 战绩 | libmspack = 已知 CVE-2019-1010305；uavs3d 2 个 heap-OOB READ（疑似 novel，未做完整上游审计）；VVdeC 2 个 heap-OOB READ（疑似 novel，同上）；faad2 诚实负结果。 |
+| 战绩 | libmspack = 疑似已知 CVE（编号未核实；定级文档记录 `CVE-2019-1010305`，产物内无该编号）；uavs3d 2 个 heap-OOB READ（疑似 novel，未做完整上游审计）；VVdeC 2 个 heap-OOB READ（疑似 novel，同上）；faad2 诚实负结果。 |
 
 ---
 
@@ -55,7 +55,7 @@
 - **本质**：我们把 LLM 当"代码生成器"，前沿把 LLM 当"研究员"——研究员要看实验结果再改假设。
 
 ### 差距 2：验证闭环没跑通——crash 到 verdict 之间有断点，4 个 uavs3d/VVdeC 疑似始终停在"疑似"
-- 我们：ReplayJob vuln-vs-fixed 对照在真容器上跑通了（libmspack 已经 CONFIRMED 一个已知 CVE），但：
+- 我们：ReplayJob vuln-vs-fixed 对照在真容器上跑通了（libmspack 已经 CONFIRMED 一个疑似已知 CVE 的复现，编号未核实），但：
   - counts_as_independent=True = 0
   - 修复版仍崩时路由 UNCERTAIN（这个设计是对的，但意味着我们对"真 bug"的判定门极严）
   - 没有自动 minimize（PoC 裁剪）、没有 bisection、没有 crash 聚类去重（GPTrace 那一层）
@@ -95,7 +95,7 @@
   1. harness 生成失败（编译错/链接错/起不来）时，把错误信息回灌给 LLM 重试，最多 N 次（RoboDuck Input Encoder 隔离测试思路）。
   2. harness 跑起来但覆盖率低时，把 reachable_gap 差集（静态说可达但 fuzz 没覆盖的函数）喂给 LLM，让它改 harness 的输入回调路径。
   3. LLM 产物（harness 源码、seed）本身要被执行验证才进 corpus，不直接信。
-  4. 可选：试一次 variant analysis 模式——拿 libmspack 的 CVE-2019-1010305 patch 当 seed，在 HEAD 找同类，看能不能复现 Big Sleep 那条路线的性价比。
+  4. 可选：试一次 variant analysis 模式——拿 libmspack 的疑似已修复补丁（定级文档记为 `CVE-2019-1010305` 的修复 commit `2f084136`，编号与 commit 归属本轮未独立核实）当 seed，在 HEAD 找同类，看能不能复现 Big Sleep 那条路线的性价比。
 
 ---
 
