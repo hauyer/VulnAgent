@@ -774,7 +774,7 @@ def parse_real_bug(root: Path, *, case_id: str, target: str, version: str,
             "系统长程 fuzz (edge coverage 1012 -> 7911) 产出 crash；未手写字节。"
         ),
         human_contribution=(
-            "搭建 research-base:m1 ASan 构建、--network none 重放、输入/二进制身份绑定。"
+            "搭建 research-base ASan 构建、--network none 重放、输入/二进制身份绑定。"
         ),
         input_sha256=actual_poc_sha,
         discovery_run_id=run_id,

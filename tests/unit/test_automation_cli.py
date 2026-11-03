@@ -476,7 +476,9 @@ def test_standalone_cli_resume_requires_persistent_sqlite(
         ])
 
 
-def test_cli_no_execute_writes_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_cli_no_execute_writes_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Path,
+):
     proj = tmp_path / "libx-1.0"
     (proj / "include").mkdir(parents=True)
     (proj / "src").mkdir()

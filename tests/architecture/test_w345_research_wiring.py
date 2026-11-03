@@ -285,6 +285,27 @@ def test_crash_path_hands_candidate_to_verifier_and_writes_facts(tmp_path: Path)
     assert stages["program_index"]["call_sites"] >= 1  # strcpy in libx.c
     ws = next((tmp_path / "ws").rglob("program_index.json")).parent
     assert (ws / "program_index.json").is_file()
+    # AUD-12: reachability is a frozen stage + one tool-result evidence whose
+    # artifact hash is recomputed from the written file.
+    reach_stage = stages["reachability"]
+    assert set(reach_stage) == {
+        "status", "reachable_count", "unknown_count", "truncated",
+        "unattributed_callsites", "index_digest",
+    }
+    reachability_items = [
+        item for item in res.evidence
+        if item.data.get("stage") == "reachability"
+    ]
+    assert len(reachability_items) == 1
+    reachability_ev = reachability_items[0]
+    assert reachability_ev.evidence_type.name == "TOOL_RESULT"
+    assert reachability_ev.source == "research.discovery"
+    assert reachability_ev.data["index_digest"] == reach_stage["index_digest"]
+    reachability_file = Path(reachability_ev.artifact_path)
+    assert reachability_file.is_file()
+    assert reachability_ev.data["artifact_sha256"] == hashlib.sha256(
+        reachability_file.read_bytes()
+    ).hexdigest()
     # W5: dimensional cost ledger persisted.
     campaign = json.loads((ws / "campaign_summary.json").read_text(encoding="utf-8"))
     assert "cost_ledger" in campaign
@@ -306,6 +327,13 @@ def test_no_coverage_no_crash_stops_honestly(tmp_path: Path):
     assert stages["turn_decision"]["action"].startswith("stop_")
     # Three-layer coverage recorded honestly (unavailable/error, not a fake 0).
     assert stages["coverage_layers"]["status"] in {"error", "unavailable", "missing", "ok"}
+    # AUD-12: reachability exists even when no dynamic coverage was measured.
+    reach_items = [
+        item for item in res.evidence
+        if item.data.get("stage") == "reachability"
+    ]
+    assert len(reach_items) == 1
+    assert reach_items[0].data["status"] in {"classified", "unknown"}
 
 
 def test_dict_and_seed_corpus_reach_the_fuzz_command(tmp_path: Path):

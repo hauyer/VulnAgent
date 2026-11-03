@@ -36,6 +36,7 @@ from vulnagent.automation.harness_lifecycle import (
     match_lifecycle_profile,
 )
 from vulnagent.automation.target_ingest import EntryFunction, TargetSpec
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
 
 __all__ = [
     "OllamaClient",
@@ -100,8 +101,6 @@ OS_ONLY_HEADER_BASENAMES = frozenset({
 })
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_IMAGE = "research-base:m1"
 
 _FEW_SHOT_EXAMPLE_TMPL = '''\
 Example of a COMPLETE, compilable harness (mirror this structure):
@@ -953,7 +952,7 @@ fi
     return f'''#!/bin/sh
 # Auto-generated build for {spec.name} (language={spec.language}, build_system={bs}).
 # Builds the target static library, then links the libFuzzer harness into a real
-# fuzz binary. Runs inside {DEFAULT_IMAGE} with /workspace mounted.
+# fuzz binary. Runs inside {DEFAULT_RESEARCH_IMAGE} with /workspace mounted.
 set -e
 export CC=clang
 export CXX=clang++

@@ -16,6 +16,7 @@ from vulnagent.harness.backends.wsl_docker import (
     classify_failure,
 )
 from vulnagent.harness.experiment import CourseExperiment
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
 from vulnagent.harness.run_manifest import (
     AdmissionPolicy,
     AdmissionVerdict,
@@ -35,7 +36,7 @@ def _manifest(**overrides) -> RunManifest:
     data = {
         "task_id": "t1",
         "snapshot_ref": {"snapshot_id": "snap-x", "sha256": "abc123"},
-        "image": "research-base:m0",
+        "image": DEFAULT_RESEARCH_IMAGE,
         "harness_ref": {"harness_path": "h.c", "sha256": "def456"},
         "inputs": {"seed.bin": "111111"},
         "argv": ["/opt/vatools/kernel_supervisor.py"],
@@ -230,7 +231,7 @@ def test_admission_denies_non_none_network() -> None:
 
 def test_build_run_argv_isolated_and_read_only() -> None:
     spec = DockerRunSpec(
-        image="research-base:m0",
+        image=DEFAULT_RESEARCH_IMAGE,
         task_id="t1",
         container_name="va-t1",
         workspace_mount="/workspace",
@@ -266,7 +267,7 @@ def test_start_dry_run_returns_handle_without_daemon() -> None:
     backend = WslDockerBackend(docker_bin="docker-that-does-not-exist")
 
     async def go():
-        return await backend.start("t9", r"D:\tmp\ws", image="research-base:m0", dry_run=True)
+        return await backend.start("t9", r"D:\tmp\ws", image=DEFAULT_RESEARCH_IMAGE, dry_run=True)
 
     handle = asyncio.run(go())
     assert handle == "va-t9"

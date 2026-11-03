@@ -24,6 +24,7 @@ from vulnagent.contracts import (
     FuzzResult,
     Target,
     TargetType,
+    Task,
     TaskStatus,
 )
 from vulnagent.agent_runtime import AgentRoute, RuntimeState
@@ -36,6 +37,7 @@ from vulnagent.core.checkpoint import (
     component_fingerprint,
     create_task_execution_identity,
     restore_verification_reserve_ms,
+    validate_checkpoint_identity,
     validate_task_execution_identity,
     validate_research_budget_snapshots,
 )
@@ -1847,3 +1849,331 @@ async def test_refused_recovery_discards_foreign_task_evidence(
     assert response.json()["content"]["evidence"] == []
     assert response.json()["content"]["task"]["status"] == "failed"
     assert response.json()["content"]["risk_summary"]["conclusion"] == "task_failed"
+
+
+# ---------------------------------------------------------------------------
+# AUD-05: resume identity scope
+# ---------------------------------------------------------------------------
+
+
+def _identity_runtime():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        policy=None,
+        router=None,
+        supervisor=None,
+        llm=None,
+        tool_registry=None,
+        _agents={},
+    )
+
+
+def _identity_task(
+    tmp_path: Path,
+    name: str = "identity-target",
+    **metadata,
+) -> Task:
+    root = tmp_path / name
+    root.mkdir()
+    (root / "sample.c").write_text(
+        "int main(void) { return 0; }\n", encoding="utf-8",
+    )
+    return Task(
+        task_id=f"aud05-{name}",
+        target=Target(
+            target_id="aud05-target",
+            path=str(root),
+            target_type=TargetType.SOURCE,
+            metadata={"analysis_mode": "research"},
+        ),
+        metadata=dict(metadata),
+    )
+
+
+def test_post_run_metadata_does_not_change_task_spec_hash(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "vulnagent.core.checkpoint._application_code_tree_hash",
+        lambda: "synthetic-code-tree",
+    )
+    runtime = _identity_runtime()
+    task = _identity_task(tmp_path)
+    execution = create_task_execution_identity(task)
+    before = build_checkpoint_identity(
+        task, runtime, execution_identity=execution,
+    )
+    after_task = task.model_copy(update={"metadata": {
+        **task.metadata,
+        "run_id": "run-api-after-completion",
+        "evidence_grade": "complete",
+        "acceptance_batch_ids": ["batch-1"],
+        "controlled_poc_bundle_ids": ["bundle-1"],
+        "execution_profile": "mock",
+    }})
+    after = build_checkpoint_identity(
+        after_task, runtime, execution_identity=execution,
+    )
+
+    assert before["task_spec_hash"] == after["task_spec_hash"]
+    assert validate_checkpoint_identity(
+        before, after, completed_agents=[], runtime=runtime,
+    ) == []
+
+
+def test_target_path_drift_still_mismatches(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "vulnagent.core.checkpoint._application_code_tree_hash",
+        lambda: "synthetic-code-tree",
+    )
+    runtime = _identity_runtime()
+    task_a = _identity_task(tmp_path, "drift-a")
+    task_b = _identity_task(tmp_path, "drift-b")
+    (tmp_path / "drift-b" / "extra.c").write_text("int extra;\n", encoding="utf-8")
+    execution = create_task_execution_identity(task_a)
+
+    recorded = build_checkpoint_identity(
+        task_a, runtime, execution_identity=execution,
+    )
+    current = build_checkpoint_identity(
+        task_b, runtime, execution_identity=execution,
+    )
+    problems = validate_checkpoint_identity(
+        recorded, current, completed_agents=[], runtime=runtime,
+    )
+
+    assert "identity_mismatch:task_spec_hash" in problems
+    assert "identity_mismatch:target_tree_hash" in problems
+
+
+def test_analysis_mode_drift_still_mismatches(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "vulnagent.core.checkpoint._application_code_tree_hash",
+        lambda: "synthetic-code-tree",
+    )
+    runtime = _identity_runtime()
+    task = _identity_task(tmp_path, "mode-drift")
+    execution = create_task_execution_identity(task)
+    recorded = build_checkpoint_identity(
+        task, runtime, execution_identity=execution,
+    )
+    drifted = task.model_copy(update={"target": task.target.model_copy(
+        update={"metadata": {
+            **task.target.metadata,
+            "analysis_mode": "course_task",
+        }},
+    )})
+    current = build_checkpoint_identity(
+        drifted, runtime, execution_identity=execution,
+    )
+    problems = validate_checkpoint_identity(
+        recorded, current, completed_agents=[], runtime=runtime,
+    )
+
+    assert "identity_mismatch:task_spec_hash" in problems
+    assert "identity_mismatch:target_tree_hash" not in problems
+
+
+def test_unclassified_task_metadata_fails_closed(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "vulnagent.core.checkpoint._application_code_tree_hash",
+        lambda: "synthetic-code-tree",
+    )
+    runtime = _identity_runtime()
+    task = _identity_task(tmp_path, "unclassified")
+    task.metadata["unexpected_probe_key"] = "probe"
+    execution = create_task_execution_identity(task)
+    identity = build_checkpoint_identity(
+        task, runtime, execution_identity=execution,
+    )
+
+    assert "task_metadata_unclassified:unexpected_probe_key" in identity["problems"]
+    problems = validate_checkpoint_identity(
+        identity, identity, completed_agents=[], runtime=runtime,
+    )
+    assert "task_metadata_unclassified:unexpected_probe_key" in problems
+
+
+def test_missing_target_tree_hash_fails_closed(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "vulnagent.core.checkpoint._application_code_tree_hash",
+        lambda: "synthetic-code-tree",
+    )
+    runtime = _identity_runtime()
+    task = Task(
+        task_id="aud05-missing-target",
+        target=Target(
+            target_id="aud05-missing-target",
+            path=str(tmp_path / "missing"),
+            target_type=TargetType.SOURCE,
+        ),
+    )
+    execution = create_task_execution_identity(task)
+    identity = build_checkpoint_identity(
+        task, runtime, execution_identity=execution,
+    )
+
+    assert identity["target_tree_hash"] is None
+    assert identity["problems"]
+    assert "target_identity_FileNotFoundError" in identity["problems"]
+    problems = validate_checkpoint_identity(
+        identity, identity, completed_agents=[], runtime=runtime,
+    )
+    assert "identity_mismatch:target_tree_hash" in problems
+
+
+@pytest.mark.asyncio
+async def test_profile_services_resume_after_api_run_id_write(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "vulnagent.core.checkpoint._application_code_tree_hash",
+        lambda: "synthetic-code-tree",
+    )
+    database = tmp_path / "resume-api-run-id.db"
+    target_root = tmp_path / "api-run-id-source"
+    target_root.mkdir()
+    (target_root / "sample.c").write_text(
+        "int main(void) { return 0; }\n", encoding="utf-8",
+    )
+    settings = Settings(
+        vulnagent_profile="mock",
+        storage_backend="sqlite",
+        sqlite_path=str(database),
+    )
+    first = build_profile_application(settings)
+    task = first.task_manager.create_task(
+        Target(
+            target_id="api-run-id-target",
+            path=str(target_root),
+            target_type=TargetType.SOURCE,
+        )
+    )
+    task = first.task_manager.update_task(task.task_id, status=TaskStatus.PLANNING)
+    context = AnalysisContext(task=task)
+    context.metadata["task_execution"] = create_task_execution_identity(task)
+    context.metadata["checkpoint_identity"] = build_checkpoint_identity(
+        task, first.orchestrator.runtime,
+        execution_identity=context.metadata["task_execution"],
+    )
+    state = RuntimeState(
+        task_id=task.task_id,
+        current_agent=AgentRoute.PLANNER.value,
+        next_agent=None,
+        step_count=1,
+        route_history=[AgentRoute.PLANNER.value],
+        messages=[],
+        pending_actions=[],
+        completed_agents=[first.orchestrator.runtime._agents[AgentRoute.PLANNER.value].name],
+        runtime_metadata={},
+    )
+    first.orchestrator.runtime._persist_runtime_checkpoint(
+        context, state, phase="ready", route=AgentRoute.PLANNER,
+    )
+    first.task_manager.update_task(
+        task.task_id,
+        metadata={"run_id": "run-api-after-completion"},
+    )
+
+    restarted = build_profile_application(settings)
+    resumed = await restarted.orchestrator.run(task.task_id)
+
+    assert resumed.task.status is TaskStatus.COMPLETED
+    assert resumed.metadata["resume_count"] == 1
+    assert "source_analysis" in resumed.metadata["runtime_checkpoint"]["route_history"]
+    assert resumed.reports
+
+
+@pytest.mark.asyncio
+async def test_profile_services_refuse_cross_profile_resume_on_component_identity(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """AUD-05: dropping execution_profile from task_spec must not allow a
+    mock Task to resume under a v03-source assembly.
+
+    The label itself is not hashed, so this test proves the compensating
+    control: the runtime / Agent component fingerprints must reject it.
+    """
+    monkeypatch.setattr(
+        "vulnagent.core.checkpoint._application_code_tree_hash",
+        lambda: "synthetic-code-tree",
+    )
+    database = tmp_path / "cross-profile.db"
+    target_root = tmp_path / "cross-profile-source"
+    target_root.mkdir()
+    (target_root / "sample.c").write_text(
+        "int main(void) { return 0; }\n", encoding="utf-8",
+    )
+    mock_settings = Settings(
+        vulnagent_profile="mock",
+        storage_backend="sqlite",
+        sqlite_path=str(database),
+    )
+    first = build_profile_application(mock_settings)
+    task = first.task_manager.create_task(
+        Target(
+            target_id="cross-profile-target",
+            path=str(target_root),
+            target_type=TargetType.SOURCE,
+        )
+    )
+    task = first.task_manager.update_task(task.task_id, status=TaskStatus.PLANNING)
+    context = AnalysisContext(task=task)
+    context.metadata["task_execution"] = create_task_execution_identity(task)
+    context.metadata["checkpoint_identity"] = build_checkpoint_identity(
+        task, first.orchestrator.runtime,
+        execution_identity=context.metadata["task_execution"],
+    )
+    state = RuntimeState(
+        task_id=task.task_id,
+        current_agent=AgentRoute.PLANNER.value,
+        next_agent=None,
+        step_count=1,
+        route_history=[AgentRoute.PLANNER.value],
+        messages=[],
+        pending_actions=[],
+        completed_agents=[first.orchestrator.runtime._agents[AgentRoute.PLANNER.value].name],
+        runtime_metadata={},
+    )
+    first.orchestrator.runtime._persist_runtime_checkpoint(
+        context, state, phase="ready", route=AgentRoute.PLANNER,
+    )
+
+    switched = build_profile_application(
+        Settings(
+            vulnagent_profile="v03-source",
+            storage_backend="sqlite",
+            sqlite_path=str(database),
+        )
+    )
+    with pytest.raises(RuntimeError) as excinfo:
+        await switched.orchestrator.run(task.task_id)
+
+    message = str(excinfo.value)
+    assert "recovery refused" in message
+    assert "identity_mismatch:task_spec_hash" not in message
+    assert any(
+        marker in message
+        for marker in (
+            "agent_identity_mismatch:",
+            "agent_identity_missing:",
+            "identity_mismatch:runtime_global_hash",
+            "tool_identity_mismatch:",
+        )
+    ), message

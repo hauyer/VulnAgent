@@ -97,6 +97,12 @@ DELEGATION_SPECS: dict[str, DelegationMessage] = {
         tools_and_sources=("admitted target", "restoration capability"),
         boundaries="Authorized target only; never execute restored artifacts.",
     ),
+    "llm_vulnerability": DelegationMessage(
+        objective="Project the already-authorized vulnerability scan records bound to this Task into candidate findings without re-running or widening the scan.",
+        output_format="CANDIDATE VulnerabilityCandidate list + ordinary Evidence; never a verdict.",
+        tools_and_sources=("read-only authorized scan record", "existing scan artifacts"),
+        boundaries="Read-only scan input; never write Task state, a verification verdict or a report.",
+    ),
 }
 
 

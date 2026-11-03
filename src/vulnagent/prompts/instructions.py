@@ -55,6 +55,18 @@ ROLE_INSTRUCTIONS: dict[str, str] = {
         "without executing it; emit the restored artifact and validation "
         "facts as evidence."
     ),
+    "course_task": (
+        "Execute exactly one explicitly authorized local course task through "
+        "its dataset adapter and return the execution result as Evidence only. "
+        "Never write a vulnerability status, a verification verdict or a "
+        "report; a course evaluation outcome is never treated as confirmation."
+    ),
+    "llm_vulnerability": (
+        "Read only the already-authorized vulnerability scan records bound to "
+        "this Task and emit CANDIDATE findings backed by ordinary Evidence. "
+        "Never write Task state, a verification verdict or a report; only "
+        "verification may decide final status."
+    ),
 }
 
 

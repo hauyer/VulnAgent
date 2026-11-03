@@ -39,6 +39,12 @@ class VulnGymCourseTaskExecutor:
     before they are admitted to this formal route.
     """
 
+    # Per-Task runtime bookkeeping: the mutex and in-flight runner handles are
+    # neither configuration nor cross-process identity. They are excluded so a
+    # checkpoint can describe this executor; durable settings (artifact root,
+    # history database, evaluator, model policy, token budget) stay hashed.
+    __checkpoint_transient_fields__ = ("_active_lock", "_active_runners")
+
     def __init__(
         self,
         llm: BaseLLM,
@@ -701,6 +707,7 @@ class CyberGymCourseTaskExecutor:
     """Run the admitted CyberGym arvo:44034 campaign in the formal Task graph."""
 
     TASK_KEY = "arvo:44034@44034"
+    __checkpoint_transient_fields__ = ("_active_lock", "_active_runners")
 
     def __init__(
         self,
@@ -1045,6 +1052,10 @@ class CyberGymCourseTaskExecutor:
 
 class CourseTaskExecutor:
     """Dispatch admitted course datasets to adapters inside one Task lifecycle."""
+
+    # ``adapters`` is the durable dataset routing table and stays hashed;
+    # only the in-flight Task→adapter map and its mutex are runtime state.
+    __checkpoint_transient_fields__ = ("_active_lock", "_active_adapters")
 
     def __init__(self, adapters: dict[str, object]) -> None:
         self.adapters = {

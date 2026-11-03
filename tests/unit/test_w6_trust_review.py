@@ -103,10 +103,20 @@ def _base_cfg(tmp_path, **extra):
     return cfg
 
 
+_WORK_ROOT: Path | None = None
+
+
+@pytest.fixture(autouse=True)
+def _isolated_replay_work_root(tmp_path: Path) -> None:
+    """Point replay scratch at pytest's out-of-worktree tmp root."""
+    global _WORK_ROOT
+    _WORK_ROOT = tmp_path
+
+
 def _verify(cand, cfg, runs, compiles=None):
     ctx = VerificationContext(task_id="t1", metadata={"replay_config": cfg})
     v = ReplayVerifier(compile_fn=compiles or _Compiles(), run_fn=runs,
-                       work_root=Path("."))
+                       work_root=_WORK_ROOT)
     return asyncio.run(v.verify(cand, ctx))
 
 
@@ -226,7 +236,8 @@ class TestDedup:
         # 去重测试：同根因的两次运行/两个输入应折叠为 1 个独立案例。
         # 按阶段 E 新口径，counts_as_independent=True 需真过逐例门槛（fault reproduced、
         # review confirmed、高危且有依据、可回查 sha256 输入）；此处补齐全门槛证据，
-        # 不削弱 validate()。
+        # 不削弱 validate()。两条 entry 都带独立验证 run、输入 sha256 与已核验原始产物，
+        # 属真实绑定证据，报告证据链按 AUD-07 口径登记为 complete。
         e1 = CaseEntry(case_id="a1", project="p", commit="c",
                        root_cause_key=root_cause_key(
                            project="p", commit="c", location_file="f.c",
@@ -241,6 +252,7 @@ class TestDedup:
                        severity_basis="remote input controls heap write under ASan",
                        harm_statement="heap overflow DoS",
                        course_eligibility="eligible",
+                       evidence_grade="complete",
                        root_cause_independence="independent")
         # same root cause, second run/log -- must NOT add a second case
         e2 = CaseEntry(case_id="a2", project="p", commit="c",
@@ -254,6 +266,7 @@ class TestDedup:
                        severity_basis="remote input controls heap write under ASan",
                        harm_statement="heap overflow DoS",
                        course_eligibility="eligible",
+                       evidence_grade="complete",
                        root_cause_independence="independent")
         ledger = CaseLedger([e1, e2])
         ledger.validate()

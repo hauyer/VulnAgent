@@ -22,12 +22,14 @@ structure. It carries no CVE id, no answer, no trigger shape.
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass, field
 
 from vulnagent.research.program_model import ProgramMap, SymbolRef
 from vulnagent.research.call_site import CallSiteRef, extract_call_sites
-from vulnagent.research.reachability import classify_reachable
+from vulnagent.research.reachability import (
+    classify_reachable,
+    reachable_function_names,
+)
 from vulnagent.research.sink_catalog import (
     DANGEROUS_SINKS,
     SinkSite,
@@ -122,30 +124,14 @@ class CoverageProfile:
         return "\n".join(parts)
 
 
-def _entry_names(pm: ProgramMap) -> set[str]:
-    names: set[str] = set()
-    for ep in pm.entry_points:
-        if isinstance(ep, dict):
-            for key in ("name", "qualified_name", "symbol"):
-                v = ep.get(key)
-                if isinstance(v, str) and v:
-                    names.add(v)
-    return names
-
-
 def _reachable_from_entries(pm: ProgramMap) -> set[str]:
-    """BFS over the static call graph starting from entry points."""
-    seen: set[str] = set()
-    queue: deque[str] = deque(_entry_names(pm))
-    while queue:
-        fn = queue.popleft()
-        if fn in seen:
-            continue
-        seen.add(fn)
-        for callee in pm.call_graph.get(fn, ()):
-            if callee not in seen:
-                queue.append(callee)
-    return seen
+    """BFS over the static call graph starting from entry points.
+
+    Thin compatibility shell: the traversal lives in
+    :func:`~vulnagent.research.reachability.reachable_function_names` so the
+    repository keeps exactly one reachability BFS.
+    """
+    return reachable_function_names(pm)
 
 
 def _is_function(sym: SymbolRef) -> bool:

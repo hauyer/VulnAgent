@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from vulnagent.contracts import (
     VerificationContext, VulnerabilityStatus,
 )
@@ -22,11 +24,21 @@ from tests.unit.test_replay_verifier import (
 )
 
 
+_WORK_ROOT: Path | None = None
+
+
+@pytest.fixture(autouse=True)
+def _isolated_replay_work_root(tmp_path: Path) -> None:
+    """Point replay scratch at pytest's out-of-worktree tmp root."""
+    global _WORK_ROOT
+    _WORK_ROOT = tmp_path
+
+
 def _verify(*, cfg, runs=None):
     cand = _candidate()
     context = VerificationContext(task_id="t1", metadata={"replay_config": cfg})
     verifier = ReplayVerifier(compile_fn=_Compiles(), run_fn=runs or _Runs(),
-                              work_root=Path("."))
+                              work_root=_WORK_ROOT)
     return asyncio.run(verifier.verify(cand, context))
 
 

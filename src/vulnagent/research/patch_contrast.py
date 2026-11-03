@@ -78,19 +78,21 @@ class PatchContrastReport(ContractModel):
 class PatchContrastRunner:
     """Compile-and-run one input against vulnerable and fixed sources.
 
-    ``docker_image`` (e.g. ``research-base:m1``) runs the whole
+    ``docker_image`` (e.g. ``research-base:m1``) is REQUIRED: the caller owns
+    the image choice, so this module never contributes a third "default image"
+    path next to the guarded Docker execution adapters.  A string runs the whole
     compile-and-run inside that container with the work dir mounted at
-    ``/work`` — the path used by the course CVE-repro experiments.  With
-    ``docker_image=None`` the host toolchain is used directly.
+    ``/work`` — the path used by the course CVE-repro experiments.  ``None``
+    explicitly selects the host toolchain.
     """
 
+    docker_image: str | None
     compiler: str = "clang"
     flags: list[str] = field(
         default_factory=lambda: ["-g", "-fsanitize=address", "-O1"]
     )
     timeout_s: float = 30.0
     work_dir: Path | None = None  # None -> temp dir
-    docker_image: str | None = "research-base:m1"
 
     def run(
         self,

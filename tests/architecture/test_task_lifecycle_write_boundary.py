@@ -208,3 +208,89 @@ def test_detector_flags_a_synthetic_lifecycle_write(tmp_path: Path) -> None:
     )
     assert find_update_task_status_calls(tmp_path) == ["synthetic_writer.py"]
     assert find_task_status_assignments(tmp_path) == ["synthetic_writer.py"]
+
+
+# ---------------------------------------------------------------------------
+# AUD-05: target.metadata is a frozen creation-time input
+# ---------------------------------------------------------------------------
+
+#: Production modules that build a ``Target(metadata=...)``.  Every entry is a
+#: Task-creation site, i.e. it runs before ``build_checkpoint_identity``; the
+#: target metadata is part of the identity and must never be mutated afterwards.
+TARGET_METADATA_CONSTRUCTOR_SITES = {
+    "api/routes/tasks.py": "API creates the Task target from the admitted payload",
+    "automation/cli.py": "CLI creates the Task target from explicit flags",
+    "benchmark/agent_run.py": "benchmark entry creates the Task target",
+    "cases/course_import_adapter.py": "course import creates the target with an imported marker",
+    "testlab/llm_vuln_scanner.py": "scanner creates the Task target from its scan spec",
+    "testlab/service.py": "test lab creates the Task target from the lab spec",
+}
+
+
+def _is_target_metadata(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "metadata"
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "target"
+    )
+
+
+def find_target_metadata_writes(root: Path) -> list[str]:
+    """Return production files that mutate ``*.target.metadata`` in place."""
+    violations: list[str] = []
+    mutating_calls = {"update", "setdefault", "pop", "popitem", "clear", "__setitem__"}
+    for path in sorted(root.rglob("*.py")):
+        tree = _parse(path)
+        for node in ast.walk(tree):
+            flagged = False
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                flagged = any(
+                    (isinstance(target, ast.Subscript) and _is_target_metadata(target.value))
+                    or _is_target_metadata(target)
+                    for target in targets
+                )
+            elif isinstance(node, ast.Delete):
+                flagged = any(
+                    (isinstance(target, ast.Subscript) and _is_target_metadata(target.value))
+                    or _is_target_metadata(target)
+                    for target in node.targets
+                )
+            elif isinstance(node, ast.Call):
+                flagged = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr in mutating_calls
+                    and _is_target_metadata(node.func.value)
+                )
+            if flagged:
+                violations.append(_relative(path, root))
+                break
+    return violations
+
+
+def test_production_code_never_mutates_target_metadata() -> None:
+    violations = find_target_metadata_writes(SOURCE_ROOT)
+    # Non-vacuous: reads are common, writes are not.
+    assert violations == []
+
+
+def test_target_metadata_write_detector_is_not_vacuous(tmp_path: Path) -> None:
+    module = tmp_path / "synthetic_target_writer.py"
+    module.write_text(
+        "def write(task):\n"
+        "    task.target.metadata['run_id'] = 'late'\n"
+        "    task.target.metadata.update({'image': 'x'})\n"
+        "    task.target.metadata = {}\n"
+        "    del task.target.metadata['seed_dir']\n",
+        encoding="utf-8",
+    )
+    assert find_target_metadata_writes(tmp_path) == ["synthetic_target_writer.py"]
+
+
+def test_target_metadata_constructor_sites_exist_and_document_reasons() -> None:
+    for relative, reason in TARGET_METADATA_CONSTRUCTOR_SITES.items():
+        assert (SOURCE_ROOT / relative).is_file(), (
+            f"stale constructor entry: {relative} does not exist"
+        )
+        assert reason.strip(), f"constructor entry {relative} has no reason"

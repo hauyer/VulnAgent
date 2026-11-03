@@ -23,6 +23,16 @@ from vulnagent.utils.research_operation import bind_research_operation
 from vulnagent.core.checkpoint import validate_evidence_artifact_identities
 
 
+@pytest.fixture(autouse=True)
+def _image_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests fake Docker; the image probe is covered in tests/harness."""
+    monkeypatch.setattr(
+        episode_runner_module,
+        "require_image_available_sync",
+        lambda *args, **kwargs: None,
+    )
+
+
 def test_keyboard_interrupt_removes_only_the_active_container(tmp_path, monkeypatch):
     class InterruptedProcess:
         returncode = None

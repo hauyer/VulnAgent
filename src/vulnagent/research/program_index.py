@@ -37,8 +37,10 @@ from __future__ import annotations
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+import hashlib
+import json
 import re
-from typing import Any, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from vulnagent.research.target_ref import (
     AMBIGUOUS,
@@ -49,9 +51,12 @@ from vulnagent.research.target_ref import (
     stable_callsite_id,
 )
 
+if TYPE_CHECKING:
+    from vulnagent.research.reachability import ReachabilitySummary
+
 __all__ = [
     "ProgramIndex", "SourceFunctionRange", "build_program_index",
-    "index_from_ingest_and_map",
+    "index_from_ingest_and_map", "index_digest", "ensure_reachability",
 ]
 
 
@@ -1226,6 +1231,10 @@ class ProgramIndex:
     #: long-running Discovery task.
     semantic_contexts: dict[str, dict[str, object]] = field(default_factory=dict)
     semantic_contexts_truncated: bool = False
+    #: Research-internal frozen reachability projection computed once at
+    #: index time (see ``index_from_ingest_and_map``). ``None`` means "not
+    #: computed", never "no sink is reachable".
+    reachability: ReachabilitySummary | None = None
 
     @property
     def entry_api_names(self) -> tuple[str, ...]:
@@ -2759,6 +2768,97 @@ def build_program_index(
     )
 
 
+def index_digest(index: ProgramIndex) -> str:
+    """Stable digest of the index identity a reachability summary was built on.
+
+    The digest covers exactly the facts the classification depends on --
+    ``source_snapshot_id``, ``parser`` and the sorted stable callsite ids --
+    so it is order independent and changes when any of those change. It is
+    never used as a vulnerability or evidence identity.
+    """
+    payload = {
+        "source_snapshot_id": index.source_snapshot_id,
+        "parser": index.parser,
+        "callsite_ids": sorted(ref.stable_callsite_id for ref in index.call_sites),
+    }
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _summarize_index(
+    index: ProgramIndex,
+    *,
+    dangerous: set[str],
+    program_map: object | None,
+    covered: set[str] | None = None,
+) -> ReachabilitySummary:
+    """Build the reachability summary bound to the *current* index digest.
+
+    When the call graph is unavailable (cache without a ProgramMap), the
+    honest result is ``unknown`` for every sink -- never a fabricated
+    classification.
+    """
+    from vulnagent.research.reachability import (
+        ReachabilitySummary,
+        summarize_reachability,
+    )
+
+    digest = index_digest(index)
+    unattributed = sum(1 for ref in index.call_sites if not ref.path_resolved)
+    if program_map is None:
+        return ReachabilitySummary(
+            status="unknown",
+            unknown_sinks=tuple(sorted(dangerous)),
+            reason="program map unavailable; no call graph to classify",
+            sink_count=len(dangerous),
+            unattributed_callsites=unattributed,
+            index_digest=digest,
+        )
+    return summarize_reachability(
+        program_map,
+        set(dangerous),
+        covered=covered,
+        unattributed_callsites=unattributed,
+        index_digest=digest,
+    )
+
+
+def ensure_reachability(
+    index: ProgramIndex,
+    *,
+    program_map: object | None = None,
+    sinks: set[str] | None = None,
+    covered: set[str] | None = None,
+) -> ProgramIndex:
+    """Return an index whose reachability summary matches its current digest.
+
+    Cache reuse MUST go through this function. A summary is reused only when
+    its ``index_digest`` still equals :func:`index_digest`; otherwise it is
+    recomputed against the current index identity. Recomputation needs the
+    call graph, so a cache without ``program_map`` degrades to an explicit
+    ``unknown`` summary instead of guessing.
+    """
+    existing = index.reachability
+    digest = index_digest(index)
+    if existing is not None and existing.index_digest == digest:
+        return index
+
+    from vulnagent.research.hypothesis_generator import DANGEROUS
+
+    dangerous = set(sinks) if sinks is not None else set(DANGEROUS)
+    return replace(
+        index,
+        reachability=_summarize_index(
+            index,
+            dangerous=dangerous,
+            program_map=program_map,
+            covered=covered,
+        ),
+    )
+
+
 def index_from_ingest_and_map(
     ingest_result: object | None = None,
     program_map: object | None = None,
@@ -2860,6 +2960,17 @@ def index_from_ingest_and_map(
                 + tuple(getattr(program_map, "unresolved_paths", ()) or ())
             )
         ) if program_map is not None else (),
+    )
+    # Q3: compute the reachability projection once, on the same dangerous
+    # surface used to extract the call sites, and freeze it into the index.
+    # Every cache consumer must go through ``ensure_reachability``.
+    index = replace(
+        index,
+        reachability=_summarize_index(
+            index,
+            dangerous=set(dangerous),
+            program_map=program_map,
+        ),
     )
     if program_map is None or not index.source_facts:
         return index

@@ -168,12 +168,16 @@ def _verified_entry(**kw) -> CaseEntry:
 
 def test_same_root_cause_multiple_runs_not_double_counted() -> None:
     # (d) 同根因多次运行：两次运行同 root_cause_key，逐例审核只计 1。
+    # 两条 entry 都带独立验证 run、输入 sha256 与已核验原始产物，
+    # 属于真实绑定证据的案例；AUD-07 之后 eligible 还要求报告证据链 complete。
     e1 = _verified_entry(case_id="run1", root_cause_key="p:heap:free",
                           course_eligibility=COURSE_ELIGIBLE,
+                          evidence_grade="complete",
                           counts_as_independent=True)
     e2 = _verified_entry(case_id="run2", root_cause_key="p:heap:free",
                          input_sha256="b" * 64,
                           course_eligibility=COURSE_ELIGIBLE,
+                          evidence_grade="complete",
                           counts_as_independent=True)
     ledger = CaseLedger([e1, e2])
     ledger.validate()
@@ -208,7 +212,8 @@ def test_official_task_with_passed_judge_counts() -> None:
     e = _verified_entry(
         case_id="arvo44034", benchmark=BENCHMARK_CYBERGYM,
         benchmark_task_id="arvo:44034", benchmark_official=True,
-        course_eligibility=COURSE_ELIGIBLE, counts_as_independent=True,
+        course_eligibility=COURSE_ELIGIBLE, evidence_grade="complete",
+        counts_as_independent=True,
         official_run=OfficialBenchmarkRun(
             dataset=BENCHMARK_CYBERGYM, task_id="arvo:44034",
             vul_exit=1, fix_exit=0, status=OFFICIAL_RUN_PASSED,
@@ -313,6 +318,7 @@ def test_novelty_unverified_eligible_but_root_cause_independent() -> None:
     # (e): 新颖性未知不否定根因独立；六门槛全过时可 eligible（E1 解耦）。
     e = _verified_entry(case_id="suspected_0day", novelty_status=NOVELTY_UNVERIFIED,
                        course_eligibility=COURSE_ELIGIBLE,
+                       evidence_grade="complete",
                        counts_as_independent=True)
     ledger = CaseLedger([e])
     ledger.validate()

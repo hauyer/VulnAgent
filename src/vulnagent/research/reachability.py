@@ -17,11 +17,25 @@ triggerable.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
 from vulnagent.research.program_model import ProgramMap
 
-__all__ = ["ReachChain", "reachable_chains", "classify_reachable"]
+__all__ = [
+    "ReachChain",
+    "ReachabilitySummary",
+    "SCOPE_FUNCTION_LEVEL_STATIC_ONLY",
+    "reachable_chains",
+    "reachable_function_names",
+    "classify_reachable",
+    "summarize_reachability",
+]
+
+#: Fixed vocabulary for the capability boundary of a reachability summary.
+#: Static call-graph reachability is function-level only; a summary may never
+#: claim callsite-level or dynamic reachability under a free-text scope.
+SCOPE_FUNCTION_LEVEL_STATIC_ONLY = "function_level_static_only"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +56,28 @@ def _entry_names(pm: ProgramMap) -> list[str]:
                 if isinstance(v, str) and v:
                     names.append(v)
     return names
+
+
+def reachable_function_names(pm: ProgramMap) -> set[str]:
+    """BFS over the static call graph starting from declared entry points.
+
+    This is the single reachability traversal in the codebase: the coverage
+    profile delegates here instead of keeping a second BFS. Entry names are the
+    declarations recorded in ``ProgramMap.entry_points`` (``name``,
+    ``qualified_name`` or ``symbol``); reachability stays function-level and
+    says nothing about data flow or actual triggerability.
+    """
+    seen: set[str] = set()
+    queue: deque[str] = deque(_entry_names(pm))
+    while queue:
+        fn = queue.popleft()
+        if fn in seen:
+            continue
+        seen.add(fn)
+        for callee in pm.call_graph.get(fn, ()):
+            if callee not in seen:
+                queue.append(callee)
+    return seen
 
 
 def reachable_chains(
@@ -137,3 +173,64 @@ def classify_reachable(
         "reason": "",
         "truncated": truncated,
     }
+
+
+@dataclass(frozen=True, slots=True)
+class ReachabilitySummary:
+    """Frozen, research-internal projection of one reachability classification.
+
+    ``status`` is ``classified`` only when the call graph had usable entry
+    points; otherwise it is ``unknown`` and every sink is reported as unknown.
+    ``unknown`` never means unreachable. ``scope`` is a fixed vocabulary value
+    (see :data:`SCOPE_FUNCTION_LEVEL_STATIC_ONLY`); the summary makes no
+    callsite-level or dynamic reachability claim.
+    """
+
+    status: str
+    reachable_sinks: tuple[str, ...] = ()
+    unknown_sinks: tuple[str, ...] = ()
+    truncated: bool = False
+    reason: str = ""
+    entry_count: int = 0
+    sink_count: int = 0
+    unattributed_callsites: int = 0
+    index_digest: str = ""
+    scope: str = SCOPE_FUNCTION_LEVEL_STATIC_ONLY
+
+    def __post_init__(self) -> None:
+        if self.scope != SCOPE_FUNCTION_LEVEL_STATIC_ONLY:
+            raise ValueError(
+                "ReachabilitySummary.scope must be "
+                f"{SCOPE_FUNCTION_LEVEL_STATIC_ONLY!r}"
+            )
+
+
+def summarize_reachability(
+    pm: ProgramMap,
+    sinks: set[str],
+    *,
+    covered: set[str] | None = None,
+    unattributed_callsites: int = 0,
+    index_digest: str = "",
+) -> ReachabilitySummary:
+    """Project :func:`classify_reachable` into one frozen summary.
+
+    No traversal is added here: classification (and therefore path
+    enumeration) is delegated to the single classifier. ``covered=None`` keeps
+    the coverage state unknown and makes no ``reachable_uncalled`` claim.
+    ``unattributed_callsites`` records how many indexed call sites had no
+    entry->callsite path; it is a coverage gap, not evidence of unreachability.
+    """
+    entry_count = len(_entry_names(pm))
+    classified = classify_reachable(pm, sinks, covered=covered)
+    return ReachabilitySummary(
+        status="unknown" if classified["reason"] else "classified",
+        reachable_sinks=tuple(classified["reachable"]),
+        unknown_sinks=tuple(classified["unknown"]),
+        truncated=bool(classified["truncated"]),
+        reason=str(classified["reason"]),
+        entry_count=entry_count,
+        sink_count=len(sinks),
+        unattributed_callsites=max(0, int(unattributed_callsites)),
+        index_digest=str(index_digest),
+    )

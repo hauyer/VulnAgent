@@ -54,6 +54,7 @@ from vulnagent.contracts import (
     TaskStatus,
 )
 from vulnagent.core.orchestrator import TaskLeaseBusyError
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
 from vulnagent.settings import get_settings
 from vulnagent.research.input_recipe import (
     parse_binary_length_condition,
@@ -791,7 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
         '--random-seed', type=int, default=None,
         help='Pin the research fuzz seed for reproducible paired experiments.',
     )
-    parser.add_argument('--image', default='research-base:m1')
+    parser.add_argument('--image', default=DEFAULT_RESEARCH_IMAGE)
     parser.add_argument('--fixed-source', default=None)
     parser.add_argument('--variant-patch', default=None,
                         help='Optional path to a fix-patch diff; runs variant analysis entry.')
@@ -1357,7 +1358,7 @@ def _migration_conflicts(args: argparse.Namespace) -> bool:
         or bool(args.exclude_symbol)
         or args.rounds != '60,60,90,120'
         or args.random_seed is not None
-        or args.image != 'research-base:m1'
+        or args.image != DEFAULT_RESEARCH_IMAGE
         or args.fixed_source is not None
         or args.variant_patch is not None
         or args.execute
@@ -1529,7 +1530,7 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             or args.out is not None
             or args.ollama_url is not None
             or args.rounds != '60,60,90,120'
-            or args.image != 'research-base:m1'
+            or args.image != DEFAULT_RESEARCH_IMAGE
             or args.execute
             or args.generate_harness
             or args.no_llm_guided_seeds
@@ -1599,7 +1600,7 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             or args.rounds != '60,60,90,120'
             or args.time_budget is not None
             or args.random_seed is not None
-            or args.image != 'research-base:m1'
+            or args.image != DEFAULT_RESEARCH_IMAGE
             or args.fixed_source is not None
             or args.variant_patch is not None
             or args.chunk_seconds != 1800
@@ -1661,7 +1662,7 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             or args.rounds != '60,60,90,120'
             or args.time_budget is not None
             or args.random_seed is not None
-            or args.image != 'research-base:m1'
+            or args.image != DEFAULT_RESEARCH_IMAGE
             or args.fixed_source is not None
             or args.variant_patch is not None
             or args.chunk_seconds != 1800

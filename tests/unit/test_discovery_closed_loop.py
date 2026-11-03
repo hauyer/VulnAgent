@@ -60,6 +60,27 @@ def test_libfuzzer_focus_rejection_is_narrowly_classified() -> None:
         "ERROR: AddressSanitizer: heap-buffer-overflow"
     )
 
+def _assert_reachability_evidence(result: Any) -> None:
+    """Existence + hash check for the AUD-12 reachability stage evidence."""
+    stage = result.metadata["stages"]["reachability"]
+    assert set(stage) == {
+        "status", "reachable_count", "unknown_count", "truncated",
+        "unattributed_callsites", "index_digest",
+    }
+    items = [
+        item for item in result.evidence
+        if item.data.get("stage") == "reachability"
+    ]
+    assert len(items) == 1
+    evidence = items[0]
+    assert evidence.evidence_type is EvidenceType.TOOL_RESULT
+    assert evidence.source == "research.discovery"
+    assert evidence.data["index_digest"] == stage["index_digest"]
+    artifact = Path(evidence.artifact_path)
+    recomputed = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    assert evidence.data["artifact_sha256"] == recomputed
+
+
 CRASH_LOG = (
     "ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000010\n"
     "#0 0x41b2c0 in x_parse /workspace/src/libx.c:42:13\n"
@@ -3762,6 +3783,7 @@ def test_crash_carries_llm_root_cause(tmp_path: Path):
     runner_kwargs = {"crashes_per_round": {0: ["crash-abc"]}}
     engine = _engine(tmp_path, llm, runner_kwargs=runner_kwargs)
     res = _run(engine, _make_target(tmp_path))
+    _assert_reachability_evidence(res)
     cands = res.metadata["crash_candidates"]
     assert len(cands) >= 1
     rc = cands[-1]["metadata"].get("llm_root_cause")

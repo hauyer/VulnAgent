@@ -16,6 +16,7 @@ import base64
 from pathlib import Path
 from typing import Any
 
+from ..harness.images import DEFAULT_RESEARCH_IMAGE
 from ..research.call_site import extract_call_sites
 from ..research.container_policy import DEFAULT_POLICY, validate_mounts
 from ..research.crash_cluster import cluster
@@ -226,12 +227,16 @@ async def _run_auto_loop(program_map: Any, fuzz_runner: Any = None, **kw) -> dic
 async def _patch_contrast(
     source_vuln: str, source_fixed: str, *,
     input_path: str = "", input_data_b64: str = "",
-    docker_image: str | None = "research-base:m1",
+    docker_image: str | None = None,
 ) -> dict:
     """Independent before/after contrast: one fixed input, two builds.
 
     Returns the bounded verdict for THIS input and THESE builds only —
     never a general 'formally fixed' claim.
+
+    The tool adapter owns the image default: ``PatchContrastRunner`` requires
+    ``docker_image``, so the fallback to ``DEFAULT_RESEARCH_IMAGE`` lives here
+    at the explicit call site instead of in a research module default.
     """
     if input_data_b64:
         input_data = base64.b64decode(input_data_b64)
@@ -239,7 +244,8 @@ async def _patch_contrast(
         input_data = Path(input_path).read_bytes()
     else:
         return {"error": "no input provided; pass input_path or input_data_b64"}
-    runner = PatchContrastRunner(docker_image=docker_image)
+    image = docker_image or DEFAULT_RESEARCH_IMAGE
+    runner = PatchContrastRunner(docker_image=image)
     report = runner.run(Path(source_vuln), Path(source_fixed), input_data=input_data)
     return {
         "input_sha256": report.input_sha256,

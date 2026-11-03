@@ -166,8 +166,8 @@ async def test_execution_profile_bound_before_identity_and_metadata_preserved() 
     assert stored.metadata["fuzz_authorized"] is False
     assert context.reports[0].content["mock"] is True
 
-    # Resume smoke: the persisted key participates in the identity hash, so a
-    # recomputation of the same task must stay identical.
+    # Resume smoke: the persisted key is bookkeeping, so a recomputation of the
+    # same task must stay identical and dropping it must not change the spec.
     first = build_checkpoint_identity(stored, orch.runtime, execution_identity=None)
     again = build_checkpoint_identity(
         manager.get_task(task.task_id), orch.runtime, execution_identity=None,
@@ -175,9 +175,14 @@ async def test_execution_profile_bound_before_identity_and_metadata_preserved() 
     assert first["task_spec_hash"] == again["task_spec_hash"]
     without_profile = stored.model_copy(deep=True)
     without_profile.metadata.pop("execution_profile")
+    # AUD-05: execution_profile is a post-binding assembly label rather than an
+    # execution-contract input; a real profile change still surfaces through the
+    # runtime/agent component fingerprints.  Original assertion expected the
+    # label inside task_spec_hash, which made the API's post-run metadata writes
+    # unresumable; expectation changed to the fact-aligned one.
     assert (
         build_checkpoint_identity(without_profile, orch.runtime, execution_identity=None)["task_spec_hash"]
-        != first["task_spec_hash"]
+        == first["task_spec_hash"]
     )
 
 

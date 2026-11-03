@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
+
 logger = logging.getLogger(__name__)
 
 
@@ -970,6 +972,8 @@ from vulnagent.automation.longhaul_campaign import (
 from vulnagent.research.run_campaign import CampaignSession, RunBudget
 from vulnagent.research.research_memory import ResearchMemoryRepository
 from vulnagent.research.program_facts import build_sync_program_index, mask_source_code
+from vulnagent.research.program_index import ensure_reachability
+from vulnagent.research.reachability import ReachabilitySummary
 from vulnagent.research.input_recipe import (
     materialize_experiment_inputs,
     resolve_binary_length_recipe,
@@ -1259,6 +1263,56 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _record_reachability_stage(
+    summary: ReachabilitySummary,
+    *,
+    workspace: Path,
+    record: Callable[..., Evidence],
+) -> tuple[dict[str, object], Evidence]:
+    """Persist the frozen reachability projection as one tool-result evidence.
+
+    The JSON file is the artifact of record: ``record`` hashes its bytes into
+    ``artifact_sha256``, and the same ``index_digest`` is echoed in the stage
+    payload so a consumer can join the projection to the exact index snapshot.
+    """
+    data = {
+        "index_digest": summary.index_digest,
+        "status": summary.status,
+        "reachable_sinks": list(summary.reachable_sinks),
+        "unknown_sinks": list(summary.unknown_sinks),
+        "truncated": summary.truncated,
+        "reason": summary.reason,
+        "entry_count": summary.entry_count,
+        "sink_count": summary.sink_count,
+        "unattributed_callsites": summary.unattributed_callsites,
+        "scope": summary.scope,
+    }
+    path = workspace / "reachability_summary.json"
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8", newline="\n",
+    )
+    stage = {
+        "status": summary.status,
+        "reachable_count": len(summary.reachable_sinks),
+        "unknown_count": len(summary.unknown_sinks),
+        "truncated": summary.truncated,
+        "unattributed_callsites": summary.unattributed_callsites,
+        "index_digest": summary.index_digest,
+    }
+    return stage, record("reachability", data, path)
+
+
+def _reachable_unobserved_sinks(
+    summary: ReachabilitySummary | None,
+    uncovered: set[str],
+) -> list[str]:
+    """Intersect reachable sinks with the uncovered function set (read-only)."""
+    if summary is None:
+        return []
+    return sorted(set(summary.reachable_sinks) & set(uncovered))
 
 
 def _runner_output_artifacts(
@@ -2562,7 +2616,7 @@ class AutomationDiscoveryEngine:
         Discovery Evidence cursor, and seals every newly completed chunk before
         allowing Longhaul to start the next one.
         """
-        image = str(request.metadata.get("image") or "research-base:m1")
+        image = str(request.metadata.get("image") or DEFAULT_RESEARCH_IMAGE)
         prepared = self._prepare_longhaul_campaign_resume(
             task_id=request.task_id,
             target_id=request.target_id,
@@ -4979,6 +5033,10 @@ class AutomationDiscoveryEngine:
                 source_dir=src_dir, ingest_result=ingest,
                 source_snapshot_id=str(spec.source_snapshot_id or "snap-unknown"),
             )
+            # Q3: use only the frozen projection. A digest mismatch without a
+            # usable graph stays explicitly ``unknown`` -- never reuse an older
+            # classification from a different snapshot.
+            program_index = ensure_reachability(program_index)
             index_payload = {
                 "source_snapshot_id": program_index.source_snapshot_id,
                 "declared_entries": len(program_index.declared_entries),
@@ -5001,6 +5059,16 @@ class AutomationDiscoveryEngine:
                 workspace / "program_index.json",
             )
 
+            # Q6: reachability is one independent projection over the same
+            # snapshot. It is recorded BEFORE any hypothesis so every lead can
+            # cite the status, and it never filters a candidate.
+            reachability_stage, _reachability_evidence = _record_reachability_stage(
+                program_index.reachability,
+                workspace=workspace,
+                record=record,
+            )
+            stages["reachability"] = reachability_stage
+
             # --- Stage C1: the bounded pre-execution candidate hypothesis set.
             # Built from ProgramIndex facts ONLY, BEFORE any harness generation,
             # build, seed or fuzz action, and persisted as the FIRST decision-
@@ -5008,7 +5076,8 @@ class AutomationDiscoveryEngine:
             # preconditions / expected observation / falsification / evidence
             # refs / kept_unknown. It is a lead set, never a verdict.
             pre_hyp_set = build_pre_execution_hypothesis_set(
-                program_index, run_id=run_id, max_hypotheses=8)
+                program_index, run_id=run_id, max_hypotheses=8,
+                reachability=program_index.reachability)
             (workspace / "pre_execution_hypotheses.json").write_text(
                 json.dumps(pre_hyp_set.to_dict(), ensure_ascii=False, indent=2,
                            sort_keys=True),
@@ -6591,7 +6660,7 @@ class AutomationDiscoveryEngine:
                     )
                     if model_generation_enabled else {}
                 )
-                image_name = str(metadata.get("image") or "research-base:m1")
+                image_name = str(metadata.get("image") or DEFAULT_RESEARCH_IMAGE)
                 image_digest = collect_image_digest(image_name)
                 input_constraints_identity = (
                     collect_target_input_constraints_identity(
@@ -6823,7 +6892,7 @@ class AutomationDiscoveryEngine:
                 mode: dict(details) for mode, details in cmake_probe_memos.items()
             }
 
-            runner = self.runner_factory(workspace, str(metadata.get("image") or "research-base:m1"))
+            runner = self.runner_factory(workspace, str(metadata.get("image") or DEFAULT_RESEARCH_IMAGE))
             # G5: the seed corpus dir must be mounted read-only in Docker so a
             # fuzz round cannot mutate the initial seed set by mistake.  The
             # whole /workspace is mounted rw; we overlay the seed dir with a
@@ -7212,7 +7281,7 @@ class AutomationDiscoveryEngine:
                     if (harness / "build_cov.sh").is_file() else ""
                 )
                 corpus_hash, corpus_count = _corpus_identity(host_corpus)
-                image_name = str(metadata.get("image") or "research-base:m1")
+                image_name = str(metadata.get("image") or DEFAULT_RESEARCH_IMAGE)
                 if not all((source_hash, harness_hash, build_script_hash,
                             cov_script_hash, corpus_hash)):
                     return json.dumps({
@@ -10367,6 +10436,9 @@ class AutomationDiscoveryEngine:
                         status="skipped_no_coverage",
                         note=f"fresh coverage unavailable: {layers.reason or layers.status}")
                 uncovered = set(layers.static_reachable) - set(layers.dynamic_observed)
+                reachable_unobserved_sinks = _reachable_unobserved_sinks(
+                    program_index.reachability, uncovered,
+                )
                 if not uncovered:
                     return finish_improvement(
                         {"status": "not_needed", "reason": "no_uncovered_functions"},
@@ -10412,7 +10484,12 @@ class AutomationDiscoveryEngine:
                         status="harness_pair_prepare_failed",
                         note=f"paired Harness comparison not started: {snapshot_error}")
 
-                top_uncovered = sorted(uncovered)[:40]
+                # Reachable-but-unobserved sinks lead the improvement targets:
+                # they are the highest-value calls the current harness misses.
+                top_uncovered = (
+                    reachable_unobserved_sinks
+                    + sorted(uncovered - set(reachable_unobserved_sinks))
+                )[:40]
                 source_facts: list[str] = []
                 seen_sites: set[str] = set()
                 for ref in program_index.call_sites:
@@ -10508,6 +10585,7 @@ class AutomationDiscoveryEngine:
                     "readonly_seed_corpus_sha256": pre_readonly_seed_hash,
                     "target_callsite_ids": pre_memory_callsite_ids,
                     "uncovered_functions": top_uncovered,
+                    "reachable_unobserved_sinks": reachable_unobserved_sinks,
                     "round_seconds": _HARNESS_PAIR_ROUND_SECONDS,
                 }
                 pre_pair_seed = int(hashlib.sha256(json.dumps(
@@ -10711,7 +10789,7 @@ class AutomationDiscoveryEngine:
                 pair_source_tree_hash = pre_source_tree_hash
                 memory_callsite_ids = pre_memory_callsite_ids
                 pair_build_identity = {
-                    "image": str(metadata.get("image") or "research-base:m1"),
+                    "image": str(metadata.get("image") or DEFAULT_RESEARCH_IMAGE),
                     "image_digest": image_digest,
                     "build_script_sha256": pre_build_script_hash,
                     "coverage_build_script_sha256": pre_coverage_script_hash,
@@ -10754,6 +10832,7 @@ class AutomationDiscoveryEngine:
                     "candidate_patch_sha256": _sha256_file(candidate_patch_path),
                     "candidate_patch_path": str(candidate_patch_path),
                     "uncovered_functions": top_uncovered,
+                    "reachable_unobserved_sinks": reachable_unobserved_sinks,
                     "target_callsite_ids": sorted(seen_sites),
                     "memory_target_callsite_ids": memory_callsite_ids,
                     "source_facts": source_facts,
@@ -11282,6 +11361,10 @@ class AutomationDiscoveryEngine:
                         "after_target_count": after_target_count,
                         "gained_functions": gained_functions,
                         "lost_functions": lost_functions,
+                        "reachable_unobserved_sinks": reachable_unobserved_sinks,
+                        "reachable_unobserved_count": len(
+                            reachable_unobserved_sinks
+                        ),
                         "feature_count_baseline": before_ft,
                         "feature_count_candidate": after_ft,
                         "throughput": pair_manifest.get("comparison", {}).get(
@@ -14680,7 +14763,7 @@ class AutomationDiscoveryEngine:
                 seed_hash = _sha256_file(bootstrap_seed) if bootstrap_seed.is_file() else ""
                 llm_model = getattr(self.llm, "model", "") or getattr(self.llm, "model_name", "") or ""
                 llm_provider = llm_provider_identity(self.llm)
-                image_name = str(metadata.get("image") or "research-base:m1")
+                image_name = str(metadata.get("image") or DEFAULT_RESEARCH_IMAGE)
                 # Best-effort environment probes: image digest from host docker,
                 # toolchain version from inside the container.  Fail -> "unavailable:…".
                 image_digest = collect_image_digest(image_name)
@@ -15779,7 +15862,7 @@ class AutomationDiscoveryEngine:
                         candidate_metadata["project_replay"] = {
                             "workspace": str(workspace),
                             "binary_name": binary_name,
-                            "image": str(metadata.get("image") or "research-base:m1"),
+                            "image": str(metadata.get("image") or DEFAULT_RESEARCH_IMAGE),
                             "authorized": True,
                             **({"fixed_workspace": str(fixed_root)}
                                if fixed_root is not None else {}),

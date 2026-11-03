@@ -39,6 +39,10 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Callable, ClassVar, Protocol, Sequence
 
+from vulnagent.harness.images import (
+    DEFAULT_RESEARCH_IMAGE,
+    require_image_available_sync,
+)
 from vulnagent.research import reachable_gap
 from vulnagent.research.coverage_plateau import (
     RoundObservation,
@@ -890,12 +894,12 @@ class SubprocessDockerRunner:
 
     Attributes:
         host_workspace: the host dir mounted at ``/workspace`` in the container.
-        image: fuzz image, default ``research-base:m1``.
+        image: fuzz image, default ``DEFAULT_RESEARCH_IMAGE``.
         docker_bin: override when docker is not on PATH.
     """
 
     host_workspace: Path
-    image: str = "research-base:m1"
+    image: str = DEFAULT_RESEARCH_IMAGE
     docker_bin: str = "docker"
     cpus: float = 2.0
     memory: str = "2g"
@@ -2043,6 +2047,9 @@ class SubprocessDockerRunner:
             return output_manifest
 
         try:
+            # Fail-closed: refuse to launch a container for an image that is not
+            # present locally; never fall back to another image.
+            require_image_available_sync(self.image, docker_bin=self.docker_bin)
             # Persist the exact invocation identity before Docker can create a
             # container. If the host process is interrupted between Popen and
             # marker creation, a running container would otherwise be orphaned

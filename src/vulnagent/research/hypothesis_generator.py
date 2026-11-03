@@ -37,6 +37,7 @@ from vulnagent.research.localized_candidates import (
 )
 from vulnagent.research.program_model import ProgramMap
 from vulnagent.research.program_index import ProgramIndex
+from vulnagent.research.reachability import ReachabilitySummary
 
 __all__ = [
     "generate_hypotheses",
@@ -536,6 +537,7 @@ def build_pre_execution_hypothesis_set(
     *,
     run_id: str,
     max_hypotheses: int = 8,
+    reachability: ReachabilitySummary | None = None,
 ) -> PreExecutionHypothesisSet:
     """Assemble the bounded candidate hypothesis set from ProgramIndex facts.
 
@@ -543,11 +545,19 @@ def build_pre_execution_hypothesis_set(
     dynamic observation may happen before this set is established and persisted.
 
     Ranking: call sites with an explicit entry-to-site path come first, then
-    direct declared-entry sites, then sites whose path remains unresolved.
+    call sites whose callee is statically reachable from a declared entry even
+    though the concrete path is unresolved, then direct declared-entry sites,
+    then sites whose path remains unresolved. Reachability only re-orders leads:
+    ``unknown`` never lowers a site and never removes a hypothesis.
+
     The set is hard-capped at ``max_hypotheses`` -- the unbounded cartesian
     product is exactly what C1 forbids.
     """
     entries = program_index.entry_api_names
+    reachable_sinks = (
+        {name.casefold() for name in reachability.reachable_sinks}
+        if reachability is not None else set()
+    )
     site_ids: set[str] = set()
     ranked: list = []
     excluded_non_product_site_count = 0
@@ -564,10 +574,12 @@ def build_pre_execution_hypothesis_set(
         enc = ref.enclosing_function or ""
         if getattr(ref, "path_resolved", False):
             rank = 0
-        elif enc in entries:
+        elif ref.callee_name.casefold() in reachable_sinks:
             rank = 1
-        else:
+        elif enc in entries:
             rank = 2
+        else:
+            rank = 3
         ranked.append((rank, ref))
     ranked.sort(key=lambda t: (t[0], t[1].file, t[1].line or 0))
 
@@ -623,6 +635,11 @@ def build_pre_execution_hypothesis_set(
                 "refutation"
             ),
             kept_unknown=kept_unknown,
+            reachability_status=(
+                "reachable"
+                if ref.callee_name.casefold() in reachable_sinks
+                else "unknown"
+            ),
         ))
         evidence_refs.append({
             "hypothesis_id": f"hyp-pre-{run_id}-{n + 1}",
@@ -635,6 +652,11 @@ def build_pre_execution_hypothesis_set(
             "entry_api": str(getattr(ref, "entry_api", "") or ""),
             "entry_to_callsite_path": list(static_path),
             "path_resolved": resolved_path,
+            "reachability_status": (
+                "reachable"
+                if ref.callee_name.casefold() in reachable_sinks
+                else "unknown"
+            ),
             "semantic_context": program_index.semantic_context_for_callsite(
                 ref.stable_callsite_id,
             ),

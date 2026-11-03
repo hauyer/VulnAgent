@@ -26,6 +26,19 @@ from vulnagent.automation.episode_runner import (
 )
 from vulnagent.utils.research_operation import bind_research_operation
 
+
+@pytest.fixture(autouse=True)
+def _image_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the runner tests docker-free; the probe is tested in tests/harness."""
+    import vulnagent.automation.episode_runner as episode_runner_module
+
+    monkeypatch.setattr(
+        episode_runner_module,
+        "require_image_available_sync",
+        lambda *args, **kwargs: None,
+    )
+
+
 SAMPLE_ROUND_LOG = """INFO: Running with 16 jobs
 #0      READ units/executed : 0 exec/s
 #1      INITED cov: 12 ft: 35 corp: 1/1b

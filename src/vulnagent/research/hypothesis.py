@@ -50,12 +50,21 @@ class Hypothesis:
     #: Which independent counterexample refutes it, and which situations can
     #: only stay unknown.
     kept_unknown: str = ""
+    #: Reachability status for the target sink in the current static snapshot.
+    #: Fixed vocabulary: ``reachable`` / ``unknown``. A bounded static analysis
+    #: never claims ``unreachable`` and never rejects a candidate.
+    reachability_status: str = "unknown"
 
     def __post_init__(self) -> None:
         if not self.falsification or not self.falsification.strip():
             raise HypothesisError(
                 "hypothesis must carry a falsification condition; "
                 "state what seed to run and what outcome proves it wrong"
+            )
+        if self.reachability_status not in {"reachable", "unknown"}:
+            raise HypothesisError(
+                "reachability_status must be 'reachable' or 'unknown'; "
+                "static reachability never rejects a hypothesis"
             )
 
     def to_dict(self) -> dict:
@@ -78,4 +87,5 @@ class Hypothesis:
             harness_executes=str(data.get("harness_executes", "")),
             expected_observation=str(data.get("expected_observation", "")),
             kept_unknown=str(data.get("kept_unknown", "")),
+            reachability_status=str(data.get("reachability_status", "unknown")),
         )
