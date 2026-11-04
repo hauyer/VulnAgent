@@ -1,0 +1,120 @@
+"""AUD-15 T4: every taint cap fails closed with its own counter name.
+
+The fixture is squeezed so each cap is guaranteed to be exceeded; the summary
+MUST report ``budget_exhausted`` with ``taint_budget_exhausted:<counter>`` and
+must never degrade to an empty ``no_path`` result.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from vulnagent.research.program_index import index_from_ingest_and_map
+from vulnagent.research.program_model import ProgramModelProvider
+from vulnagent.research.taint import (
+    REASON_BUDGET_PREFIX,
+    REASON_NATIVE_FACTS_UNAVAILABLE,
+    TaintCaps,
+    build_taint_summary,
+)
+
+_PROJECT = """\
+#include <string.h>
+#include <stdint.h>
+static const uint8_t *g_cur;
+static uint8_t g_buf[64];
+void copy(uint8_t *dst, const uint8_t *src, size_t n) {
+  memcpy(dst, src, n);
+  memcpy(dst, src, 1);
+}
+static uint8_t *passthrough(const uint8_t *in) {
+  return (uint8_t *)in;
+}
+void parse(uint8_t *out, const uint8_t *in, size_t n, size_t off) {
+  copy(out, in + off, n);
+}
+void clear_global(void) {
+  g_cur = 0;
+}
+void load_global(const uint8_t *in) {
+  g_cur = in;
+}
+void store_global(size_t n) {
+  memcpy(g_buf, g_cur, n);
+}
+void entry(uint8_t *out, const uint8_t *in, size_t n) {
+  passthrough(in);
+  parse(out, in, n, 0);
+  clear_global();
+  load_global(in);
+  store_global(n);
+}
+"""
+
+#: (caps field, value) chosen so that each counter is definitely exceeded.
+_CAP_CASES = (
+    ("max_functions", 1),
+    ("max_steps_per_function", 0),
+    ("max_summary_depth", 0),
+    ("max_paths_per_source", 1),
+    ("max_total_paths", 1),
+    ("max_path_len", 1),
+    ("max_global_flows", 0),
+)
+
+
+async def _index_for(tmp_path: Path):
+    (tmp_path / "lib.c").write_text(_PROJECT, encoding="utf-8")
+    pm = await ProgramModelProvider(token_budget=4000).build(tmp_path)
+    entry = pm.symbol("entry")
+    assert entry is not None
+    pm = replace(pm, entry_points=({"name": entry.qualified_name},))
+    index = index_from_ingest_and_map(None, pm)
+    return pm, replace(index, source_facts=pm.call_facts)
+
+
+class TestCapsFailClosed:
+    @pytest.mark.parametrize("field,value", _CAP_CASES)
+    async def test_cap_hit_reports_budget_exhausted_with_its_counter(
+        self, tmp_path: Path, field: str, value: int,
+    ) -> None:
+        pm, index = await _index_for(tmp_path)
+        caps = TaintCaps(**{field: value})
+        summary = build_taint_summary(index, program_map=pm, caps=caps)
+
+        assert summary.status == "budget_exhausted"
+        assert summary.reason == f"{REASON_BUDGET_PREFIX}{field}"
+        assert summary.truncated is True
+        assert summary.caps[field] == value
+        # Fail closed: never an empty success, never ``no_path``.
+        assert summary.status != "no_path"
+        assert summary.reason != ""
+        assert "no_path" not in summary.paths_by_callsite.values()
+        assert all(
+            status == "budget_exhausted"
+            for status in summary.paths_by_callsite.values()
+        )
+
+    async def test_default_caps_still_find_the_write_path(self, tmp_path: Path) -> None:
+        pm, index = await _index_for(tmp_path)
+        summary = build_taint_summary(index, program_map=pm, caps=TaintCaps())
+
+        assert summary.status == "path_found"
+        assert summary.truncated is False
+        assert any(path.sink.tier == "write" for path in summary.paths)
+
+
+class TestUnavailableIsNotBudget:
+    async def test_regex_parser_is_unavailable_not_budget(self, tmp_path: Path) -> None:
+        pm, index = await _index_for(tmp_path)
+        summary = build_taint_summary(
+            replace(index, parser="regex-static-v2"), program_map=pm
+        )
+
+        assert summary.status == "unavailable"
+        assert summary.reason == REASON_NATIVE_FACTS_UNAVAILABLE
+        assert summary.paths == ()
+        assert summary.paths_by_callsite == {}

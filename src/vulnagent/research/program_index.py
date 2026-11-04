@@ -53,10 +53,12 @@ from vulnagent.research.target_ref import (
 
 if TYPE_CHECKING:
     from vulnagent.research.reachability import ReachabilitySummary
+    from vulnagent.research.taint import TaintCaps, TaintSummary
 
 __all__ = [
     "ProgramIndex", "SourceFunctionRange", "build_program_index",
     "index_from_ingest_and_map", "index_digest", "ensure_reachability",
+    "ensure_taint",
 ]
 
 
@@ -1235,6 +1237,11 @@ class ProgramIndex:
     #: index time (see ``index_from_ingest_and_map``). ``None`` means "not
     #: computed", never "no sink is reachable".
     reachability: ReachabilitySummary | None = None
+    #: AUD-15 cross-procedure taint projection, computed ONCE at index time
+    #: while ``source_facts`` is still present (the tuple is released below to
+    #: bound long-running memory). ``None`` means "not computed"; consumers
+    #: must go through :func:`ensure_taint`, never read raw facts again.
+    taint: TaintSummary | None = None
 
     @property
     def entry_api_names(self) -> tuple[str, ...]:
@@ -2859,12 +2866,49 @@ def ensure_reachability(
     )
 
 
+def ensure_taint(
+    index: ProgramIndex,
+    *,
+    caps: TaintCaps | None = None,
+    program_map: object | None = None,
+) -> ProgramIndex:
+    """Return an index whose taint summary matches its current identity.
+
+    Cache reuse MUST go through this function (mirrors
+    :func:`ensure_reachability`). The cached summary is valid while its
+    ``taint_digest`` still equals :func:`taint_digest_for` under the requested
+    caps; otherwise it is recomputed. After ``source_facts`` has been released,
+    recomputation without raw facts degrades to an explicit ``unavailable``
+    instead of silently reusing a stale summary or guessing.
+    """
+    from vulnagent.research.taint import (
+        TaintCaps,
+        build_taint_summary,
+        taint_digest_for,
+    )
+
+    active_caps = caps if isinstance(caps, TaintCaps) else TaintCaps()
+    existing = index.taint
+    if (
+        existing is not None
+        and existing.taint_digest == taint_digest_for(index, active_caps)
+    ):
+        return index
+    return replace(
+        index,
+        taint=build_taint_summary(
+            index, program_map=program_map, caps=active_caps,
+        ),
+    )
+
+
 def index_from_ingest_and_map(
     ingest_result: object | None = None,
     program_map: object | None = None,
     *,
     dangerous_names: set[str] | None = None,
     source_snapshot_id: str | None = None,
+    taint_caps: TaintCaps | None = None,
 ) -> ProgramIndex:
     """Fold the ingest result (declared entries) and a ProgramMap (AST call
     facts) into ONE index under ONE snapshot identity.
@@ -2970,6 +3014,19 @@ def index_from_ingest_and_map(
             index,
             dangerous=set(dangerous),
             program_map=program_map,
+        ),
+    )
+    # AUD-15 T5: the cross-procedure taint projection must be computed HERE,
+    # while ``source_facts`` is still on the index. Computing it after the
+    # final ``source_facts=()`` replace would see no facts and make every
+    # production index report ``unavailable`` (see the guard test in
+    # ``tests/research/test_taint_index_wiring.py``).
+    from vulnagent.research.taint import build_taint_summary
+
+    index = replace(
+        index,
+        taint=build_taint_summary(
+            index, program_map=program_map, caps=taint_caps,
         ),
     )
     if program_map is None or not index.source_facts:

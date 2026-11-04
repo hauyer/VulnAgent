@@ -1,8 +1,8 @@
-# AUD-15 实施进度（T1 复验回合）
+# AUD-15 实施进度（D-6 / T3 / T4 / T5）
 
 - 批次日期：2026-11-04
-- 本回合范围：**只做 T1**（复核 `native_parser` 追加事实 + 定向测试 + 解析/索引回归）。
-- 说明：T1 代码与测试在上一个回合已落盘；本回合未再改动源码，仅重跑验证并把结果追加到本文件。T2 的 `sink_catalog.py` / `hypothesis_generator.py` 改动亦来自上一个回合，本回合未触碰。
+- 本回合范围：**只做 T5**（索引期接线 + 失败关闭护栏 + 兼容性回归 + 耗时对照）。
+- 提交基线：`dd746e5`（T1/T2）、`d2f67e8`（case_pack 修复）。
 - 未执行：Docker、pull、依赖安装、`.env`、git 写操作、全量 pytest。
 
 ## T 状态表
@@ -10,10 +10,10 @@
 | T | 状态 | 改动 | 定向验证 | 备注 |
 |---|---|---|---|---|
 | T1 解析器事实补齐 | done（本回合复验） | `native_parser.py`：`return` fact + `write_targets` | 7 passed；解析/索引回归 88 passed | 纯追加，既有字段值逐项断言不变 |
-| T2 Sink 分层 | done（上一回合） | `sink_catalog.py`：tier/subtype/danger_arg_index/pattern + 尾部 exec/path/privilege/leak 条目；`hypothesis_generator.py`：派生 `DANGEROUS`、`_cwe_for` 取 catalog | 24 passed；消费方回归 71 passed | 本回合未触碰；原 16 条位置/顺序/arg_index/cwe 不变 |
-| T3 摘要核心 | pending | 待做 | — | 等本批确认后开始 |
-| T4 前向传播 + 预算 | pending | — | — | — |
-| T5 索引期接线 | pending | — | — | 必须早于 `source_facts` 清空 |
+| T2 Sink 分层 | done（含 D-6 修订） | `sink_catalog.py`：tier/subtype/`danger_arg_indices`/pattern + 尾部 exec/path/privilege/leak 条目；`hypothesis_generator.py`：派生 `DANGEROUS`、`_cwe_for` 取 catalog | D-6 后 25 passed；消费方回归 71 passed | 原 16 条位置/顺序/arg_index/cwe 不变 |
+| T3 摘要核心 | done | 新建 `src/vulnagent/research/taint.py`：§3.1 DTO + `TaintCaps` + `FunctionSummary` + `taint_digest` + SCC 骨架；`build_taint_summary` 只做“形参→直接 sink/return” | 9 passed；邻接回归 65 passed | 未接索引、未建路径、未产候选 |
+| T4 前向传播 + 预算 | done | `taint.py`：SCC 自底向上摘要回代、入口源前向路径、7 caps 失败关闭、read 延后、全局 `via_global/low`；新增 2 个专项测试文件 | 15 passed；邻接回归 34 passed；`tests/research` 505 passed | 索引期接线仍属 T5 |
+| T5 索引期接线 | done | `program_index.py`：新只读字段 `taint`、`ensure_taint` 缓存、清空 `source_facts` 前调用 `build_taint_summary` | 定向 29 passed；research+architecture+contracts 599 passed；耗时 155 函数 +8.9%、820 函数 +5.1% | 未加惰性开关（数字已上报） |
 | T6 假设契约 | pending | — | — | `sink_tier` 字段在此才出现 |
 | T7 stage/Evidence | pending | — | — | — |
 | T8 报告投影 | pending | — | — | `sink_reachability` 不改 |
@@ -54,12 +54,177 @@
 
 执行前 `Get-Process` 检查：无 python/pytest/clang/gcc/cmake/msbuild 进程在跑。
 
+## D-6 迁移（danger_arg_indices 权威）
+
+- `Sink` 新增权威字段 `danger_arg_indices: tuple[int, ...] = ()`；`danger_arg_index` 改为**只读 property**，返回 `danger_arg_indices[0]`，空元组返回 `None`。
+- `memcpy/memmove/bcopy → (0, 1)`；`scanf → (1,)`、`sscanf → (2,)`（`pattern="varargs"` 仅表示危险集合从首项起开放）；`execv/execvp → (0,1)`、`execve → (0,1,2)`；`rename → (0,1)`；`chmod → (0,1)`、`fchmod → (1,)`、`chown → (0,1,2)`、`fchown → (1,2)`；`printf/fprintf/vfprintf/syslog` 保持固定格式串下标且 `pattern="call"`。
+- 唯一真值来源是 `danger_arg_indices`；`kind` / `pattern` 只作分类标签。测试通过 `dataclasses.fields(Sink)` 断言单值字段已不存在、派生值等于元组首项。
+
+```
+> python -m pytest tests/unit/test_sink_catalog.py tests/unit/test_sink_catalog_tiers.py tests/unit/test_hypothesis_generator.py -q --basetemp=C:\Users\17875\AppData\Local\Temp\va_aud15_d6
+.........................                                                [100%]
+25 passed in 0.74s
+
+> python -m pytest tests/unit/test_coverage_profile.py tests/unit/test_call_site.py tests/unit/test_r8_localized_candidates.py tests/unit/test_r8_mainline_wiring.py tests/unit/test_stage_c_closed_loop.py tests/research/test_callsite_registry.py tests/research/test_reachability_wiring.py -q --basetemp=C:\Users\17875\AppData\Local\Temp\va_aud15_d6reg
+.......................................................................  [100%]
+71 passed in 10.36s
+```
+
+## T3 摘要核心（`src/vulnagent/research/taint.py`）
+
+- DTO：`TaintSource / SinkRef / TaintStep / TaintPath / FunctionSummary / TaintSummary`，`scope` 固定 `bounded_static_cross_procedure`。
+- `TaintCaps` 七项可注入上限（T3 只进 `taint_digest`，不启用失败关闭）。
+- 数据来源仅 `index.source_facts`；按 `qualified_function` 分组，`parameter.parameter_position` 建立形参表。
+- 直接摘要：call fact 的 callee 基名（去 `::`/`.`、casefold）命中 `SINK_BY_NAME`，按 `danger_arg_indices` 取实参标识符；命中形参即写 `param_to_sinks`。`memcpy` arg1 归 `read`，其余按 `Sink.tier`。`pattern="varargs"` 从首项展开到实参尾部（`scanf/sscanf/exec*`）。
+- `param_to_return`：`return.expression_identifiers ∩ 形参` → `(position,"value")`。
+- 调用点身份：只按 `(file,line,callee 基名,enclosing_function)` 匹配 `index.call_sites`，匹配不到就不记录，绝不臆造 callsite id。
+- `taint_digest`：`index_digest + caps + sorted(qualified_function,file,file_hash) + sorted(name,tier)` 的 sha256。
+- 失败模式：`parser != tree_sitter` 或 facts 为空 ⇒ `status="unavailable"`、`reason="native_ast_facts_unavailable"`；任一函数缺 `file_hash` ⇒ `FunctionSummary.completeness="partial"`、`reason="function_identity_missing"`。
+- 刻意未做（留给 T4/T5）：跨函数实参代入、路径与 `paths_by_callsite`、预算失败关闭、索引期调用、候选/Evidence。
+
+```
+> python -m pytest tests/research/test_taint_summary_core.py -q --basetemp=C:\Users\17875\AppData\Local\Temp\va_aud15_t3b
+.........                                                                [100%]
+9 passed in 0.40s
+
+> python -m pytest tests/research/test_program_index.py tests/research/test_reachability_wiring.py tests/architecture/test_no_reachability_candidate_rejection.py tests/contracts -q --basetemp=C:\Users\17875\AppData\Local\Temp\va_aud15_t3reg
+.................................................................        [100%]
+65 passed in 9.71s
+```
+
+## T4 跨过程回代与预算（`src/vulnagent/research/taint.py`）
+
+实现位置（当前行号）：
+
+- SCC 缩点：`_components`（L336-391，Tarjan；被调者组件先于调用者弹出）。
+- 可达性剪枝：`_reachable_names`（L767-788）复用既有 `reachable_function_names`；先把 `call_graph` 投影到名字级（键为文件限定名、值为裸名，投影只是加宽，不会漏掉真实可达函数）。
+- 名字级调用图重绑定：`_normalized_call_graph`（L729-765），仅保留 analyzed 子集内、基名唯一的边；歧义/外部边直接丢弃，不猜。
+- 入口身份连接：`_entry_functions`（L704-727），精确 qualified 优先，其次基名唯一；多义不解析。
+- 摘要回代：`_substitute`（L410-476），按 `_components` 顺序先被调者后调用者；`param_to_sinks/param_to_return` 回代到调用者形参；`max_steps_per_function`（L448）、`max_summary_depth`（L456）在此抛出。
+- 前向路径：`_Tracer`（L502-688）。`_walk`（L538-630）逐 fact：assignment 传播（`assign` 步）、sink 调用按 `danger_arg_indices` 命中发射、非 sink 调用绑定被调形参并递归（`call_arg` 步）；`visited` 防环；`max_path_len`（L617）、`max_global_flows`（L640）、`max_paths_per_source`（L686）各自抛 `_BudgetExceeded(<counter>)`。
+- 全局流：`_tainted_arg`（L632-643）把全局名当低信任命中并计数；`_emit`（L645-688）在跨界点插入 `global` 步，`confidence="low"`。
+- read 延后：`build_taint_summary`（L790-）在 L957-962 先收集 write/exec/leak，再按剩余 `max_total_paths` 补 read；read 不参与 write 判定。
+- 失败关闭：`build_taint_summary` 捕获 `_BudgetExceeded` 后返回 `status="budget_exhausted"`、`reason="taint_budget_exhausted:<counter>"`、`truncated=True`，并把 `paths_by_callsite` 全部标 `budget_exhausted`；不会退化为 `no_path`/空成功。
+
+真实解析暴露并已修复的两处集成问题（均在 `taint.py` 内处理，未动 `program_index.py`）：
+
+- `qualified_function` 是 `lib.parse`（文件前缀），而 `ProgramMap.call_graph` 的值是裸名：可达性与 SCC 不能直接拿两种名字做集合运算，改为上述“名字级投影 + 基名唯一重绑定”。
+- 形参指针形状在 `declarator`（`*out`），`type` 只有 `uint8_t`：`_source_of`（L690-702）同时看 `type` 与 `declarator`，否则 `const uint8_t *data` 会被误判为 length。
+
+三层样例实际输出（`entry -> parse -> copy -> memcpy`）：
+
+```
+PATH tier=write sink=memcpy@lib.copy:6 len=3 conf=medium control=unknown src=entry_param_buffer:lib.entry:out
+  STEP call_arg lib.entry L25 'parse(out, in, n, 0)' via_global= False
+  STEP call_arg lib.parse L12 'copy(out, in + off, n)' via_global= False
+  STEP call_arg lib.copy L6 'memcpy(dst, src, n)' via_global= False
+PATH tier=read sink=memcpy@lib.copy:6 len=3 conf=medium control=unknown src=entry_param_buffer:lib.entry:in
+  STEP call_arg lib.entry L25 'parse(out, in, n, 0)' via_global= False
+  STEP call_arg lib.parse L12 'copy(out, in + off, n)' via_global= False
+  STEP call_arg lib.copy L6 'memcpy(dst, src, n)' via_global= False
+PATH tier=read sink=memcpy@lib.store_global:21 len=2 conf=low control=unknown src=entry_param_length:lib.entry:n
+  STEP call_arg lib.entry L28 'store_global(n)' via_global= False
+  STEP global lib.store_global L21 'memcpy(g_buf, g_cur, n)' via_global= True
+  STEP call_arg lib.store_global L21 'memcpy(g_buf, g_cur, n)' via_global= True
+COUNTERS {'functions_analyzed': 7, 'steps': 5, 'paths': 3, 'global_flows': 1}
+BY_CS {'cs-2fa8f1944176': 'path_found', 'cs-a113c9c60ac7': 'path_found'}
+```
+
+负向“可达但无流”实际返回：
+
+```
+STATUS no_path REASON '' TRUNCATED False PATHS ()
+COUNTERS {'functions_analyzed': 2, 'steps': 2, 'paths': 0, 'global_flows': 0}
+BY_CS {'cs-c0b730024234': 'no_path'}
+SUMMARY lib.sink_only direct_sinks ('cs-c0b730024234',) complete complete
+```
+
+即：函数可达、sink 仍在假设面，但确实无数据流 → `no_path`（不误报 write）。
+
+预算用例（`tests/research/test_taint_budget.py::TestCapsFailClosed`，参数化七项）：
+
+| caps 字段 | 强制值 | 断言 counter |
+|---|---|---|
+| `max_functions` | 1 | `taint_budget_exhausted:max_functions` |
+| `max_steps_per_function` | 0 | `taint_budget_exhausted:max_steps_per_function` |
+| `max_summary_depth` | 0 | `taint_budget_exhausted:max_summary_depth` |
+| `max_paths_per_source` | 1 | `taint_budget_exhausted:max_paths_per_source` |
+| `max_total_paths` | 1 | `taint_budget_exhausted:max_total_paths` |
+| `max_path_len` | 1 | `taint_budget_exhausted:max_path_len` |
+| `max_global_flows` | 0 | `taint_budget_exhausted:max_global_flows` |
+
+核心断言原文：
+
+```python
+assert summary.status == "budget_exhausted"
+assert summary.reason == f"{REASON_BUDGET_PREFIX}{field}"
+assert summary.truncated is True
+assert summary.caps[field] == value
+assert summary.status != "no_path"
+assert summary.reason != ""
+assert "no_path" not in summary.paths_by_callsite.values()
+```
+
+```
+> python -m pytest tests/research/test_taint_propagation.py tests/research/test_taint_budget.py -q -p no:cacheprovider --basetemp=C:\Users\17875\AppData\Local\Temp\pytest-t4-a
+...............                                                          [100%]
+15 passed, 1 warning in 0.69s
+
+> python -m pytest tests/research/test_taint_summary_core.py tests/unit/test_sink_catalog_tiers.py tests/unit/test_sink_catalog.py tests/unit/test_hypothesis_generator.py -q -p no:cacheprovider --basetemp=C:\Users\17875\AppData\Local\Temp\pytest-t4-b
+..................................                                       [100%]
+34 passed, 1 warning in 0.72s
+
+> python -m pytest tests/research -q -p no:cacheprovider --basetemp=C:\Users\17875\AppData\Local\Temp\pytest-t4-c
+505 passed, 1 warning in 26.33s
+```
+
+执行前 `Get-Process` 检查：无 pytest 进程在跑（仅定向 + `tests/research`，未动 Docker/网络/依赖）。
+
+## T5 索引期接线（`program_index.py`）
+
+接线位置与上下文：
+
+- `ProgramIndex` 仅追加只读字段 `taint: TaintSummary | None = None`（L1238-1244），默认 `None`，所有既有构造点不受影响。
+- `ensure_taint`（L2869-2901）：缓存锚为 `taint_digest`（与 `taint_digest_for(index, caps)` 相等才复用）；不相等则用 `build_taint_summary` 重算；清空后重算只能 `unavailable`，不返回旧值、不猜。
+- `index_from_ingest_and_map` 新增仅关键字可选参数 `taint_caps: TaintCaps | None = None`（L2911）；接线调用在 L3014-3032，位于 `reachability` 组装之后、`if program_map is None or not index.source_facts: return index`（L3034）之前，更在最终 `replace(..., source_facts=())`（L3070）之前。
+- 内存边界不变：`source_facts` 仍在同一位置清空；只是“先算投影、后释放事实”。`taint` 存 DTO 与路径摘要，不持有原始 facts。
+
+测试 `tests/research/test_taint_index_wiring.py`（6 条）：
+
+1. `test_production_index_is_not_unavailable`：生产入口直接构建索引，断言 `index.taint.status == "path_found"`、有 write 路径、`source_facts == ()`。**护栏意图写在测试注释里**：如果把 `build_taint_summary` 挪到最终 `source_facts=()` 之后，本测试会因 `unavailable` 变红；没有真的挪动生产代码。
+2. `test_late_build_after_release_is_unavailable`：对已释放 facts 的索引直接补算，复现“挪错位置”的红灯形态（`unavailable` + `native_ast_facts_unavailable`），不依赖改生产代码。
+3. `test_budget_hit_still_produces_a_usable_index`：`taint_caps=TaintCaps(max_functions=1)` 时索引照常成功（`call_sites`/`reachability` 非空、facts 已释放），`taint.status == "budget_exhausted"`、`reason == "taint_budget_exhausted:max_functions"`、`truncated is True`。
+4. `test_matching_digest_reuses_the_cached_summary`：`ensure_taint(index) is index`。
+5. `test_stale_identity_after_facts_released_fails_closed`：改变 snapshot 身份后缓存失效，重算为 `unavailable`，旧索引仍保持 `path_found`（不复用旧值）。
+
+```
+> python -m pytest tests/research/test_taint_index_wiring.py tests/research/test_taint_propagation.py tests/research/test_taint_budget.py tests/research/test_taint_summary_core.py -q -p no:cacheprovider --basetemp=C:\Users\17875\AppData\Local\Temp\pytest-t5-a
+.............................                                            [100%]
+29 passed, 1 warning in 1.22s
+
+> python -m pytest tests/research tests/architecture tests/contracts -q -p no:cacheprovider --basetemp=C:\Users\17875\AppData\Local\Temp\pytest-t5-b
+........................................................................ [ 12%]
+... (略) ...
+599 passed, 1 warning in 29.98s
+```
+
+索引耗时对照（同一份合成源码、同一 `ProgramMap`、排除解析时间；`time.perf_counter` 单次 `index_from_ingest_and_map`，各 7 次交错采样取中位数；“before”用 mock 把 `build_taint_summary` 替换为 `None` 模拟未接线）：
+
+| 规模 | before | after | 差值 |
+|---|---|---|---|
+| 5 文件 × 30 函数（155 符号 / 2110 facts / 300 边） | 86.76 ms | 94.51 ms | +7.75 ms（+8.9%） |
+| 20 文件 × 40 函数（820 符号 / 11240 facts / 1600 边） | 2391.98 ms | 2512.83 ms | +120.86 ms（+5.1%） |
+
+结论：增量随规模摊薄（+5% 量级），未加惰性开关，等待指令决定是否需要。
+
 ## 红灯清单
 
 - 无测试红灯。
-- 待确认（表示形式，非设计变更）：`danger_arg_index` 为单值，无法同时表达 `memcpy` 的 dst(0)/src(1) 与 `scanf` 的“格式串之后每个输出实参”。当前约定：`kind="memcpy"` 隐含 src=1；`pattern="varargs"` 表示 `danger_arg_index..最后一个实参` 均相关。T3/T4 将按此消费；若需要显式多索引字段，需在 T3 前裁定。
+- ~~`danger_arg_index` 单值表示不足~~：D-6 已裁定为 `danger_arg_indices` 元组，权威字段落盘。
+- ~~T3 观察（非红灯，仍是 T5 前提）~~：`build_taint_summary` 在索引构造完成后拿不到 facts；T5 已把调用点放在清空前（`program_index.py:3014-3032`），并由接线护栏测试覆盖。
+- T4 观察（非红灯）：`ProgramMap.call_graph` 键为文件限定名、值为裸名，T4 已在 `taint.py` 内做名字级投影与基名唯一重绑定；若将来 `call_graph` 统一到 qualified 名，`_normalized_call_graph` / `_reachable_names` 需要再复核一次，不需要改契约。
 
 ## 下一步
 
-1. T2 起手（不执行，等指令）：先核对 `src/vulnagent/research/sink_catalog.py` 是否已有 `tier/subtype/danger_arg_index/pattern` 与尾部 exec/path/privilege/leak 条目（上一回合已落盘），再跑 `python -m pytest tests/unit/test_sink_catalog.py tests/unit/test_sink_catalog_tiers.py tests/unit/test_hypothesis_generator.py -q`；若确认齐备则 T2 只需复验，否则按 D-1 补条款目与 `DANGEROUS` 派生。
-2. T3 前复核 `ProgramIndex.source_facts` 生命周期（`program_index.py:2955` 赋值、`3011-3013` 清空），确保摘要构建点在清空之前（T5 接线）。
+1. T6：假设契约（`sink_tier` 字段）消费已冻结的 `TaintSummary`；不新增第二套状态。
+2. T7-T10 按 tasks.md 原序推进。

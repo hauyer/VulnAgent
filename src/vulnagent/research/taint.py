@@ -1,0 +1,1024 @@
+"""AUD-15 §3.1/§2.5-§2.7: bounded cross-procedure taint summary.
+
+Data source: ``ProgramIndex.source_facts`` (the full native fact set retained
+with ``ProgramMap.call_facts``), never a new parser. A summary is a *lead*, not
+a verdict: it never writes ``confirmed``/``rejected``/``uncertain``.
+
+T4 adds: SCC-ordered bottom-up substitution, entry-parameter sources, forward
+path construction with per-step :class:`TaintStep`s, tier ordering
+(``write > exec > leak > read``), global-variable flows and all seven caps with
+failure-closing (``status="budget_exhausted"``, never an empty ``no_path``).
+Indexing-time wiring and caching stay in T5.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field, replace
+
+from vulnagent.research.program_index import ProgramIndex, index_digest
+from vulnagent.research.program_model import ProgramMap
+from vulnagent.research.reachability import reachable_function_names
+from vulnagent.research.sink_catalog import SINK_BY_NAME, Sink
+
+__all__ = [
+    "TaintCaps",
+    "TaintSource",
+    "SinkRef",
+    "TaintStep",
+    "TaintPath",
+    "FunctionSummary",
+    "TaintSummary",
+    "TAINT_SCOPE",
+    "build_taint_summary",
+    "taint_digest_for",
+]
+
+TAINT_SCOPE = "bounded_static_cross_procedure"
+
+#: Fixed reason codes (free text is forbidden).
+REASON_NO_ENTRY_POINTS = "no_entry_points"
+REASON_NATIVE_FACTS_UNAVAILABLE = "native_ast_facts_unavailable"
+REASON_FUNCTION_IDENTITY_MISSING = "function_identity_missing"
+REASON_RECURSIVE_INCOMPLETE = "recursive_incomplete"
+REASON_BUDGET_PREFIX = "taint_budget_exhausted:"
+
+#: Tier processing order (§2.3): high tiers first, ``read`` deferred.
+_TIER_ORDER: tuple[str, ...] = ("write", "exec", "leak", "read")
+
+
+@dataclass(frozen=True, slots=True)
+class TaintCaps:
+    """Injection-friendly caps (§2.7); every counter can be hit on purpose."""
+
+    max_functions: int = 4096
+    max_steps_per_function: int = 256
+    max_summary_depth: int = 8
+    max_paths_per_source: int = 32
+    max_total_paths: int = 256
+    max_path_len: int = 16
+    max_global_flows: int = 64
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "max_functions": self.max_functions,
+            "max_steps_per_function": self.max_steps_per_function,
+            "max_summary_depth": self.max_summary_depth,
+            "max_paths_per_source": self.max_paths_per_source,
+            "max_total_paths": self.max_total_paths,
+            "max_path_len": self.max_path_len,
+            "max_global_flows": self.max_global_flows,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TaintSource:
+    kind: str
+    name: str
+    function: str
+    file: str
+    line: int
+    callsite_id: str
+    trust_level: str
+
+
+@dataclass(frozen=True, slots=True)
+class SinkRef:
+    callsite_id: str
+    sink_name: str
+    tier: str
+    subtype: str
+    cwe: str
+    file: str
+    line: int
+    function: str
+
+
+@dataclass(frozen=True, slots=True)
+class TaintStep:
+    kind: str
+    function: str
+    file: str
+    line: int
+    expression: str
+    via_global: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TaintPath:
+    path_id: str
+    source: TaintSource
+    sink: SinkRef
+    steps: tuple[TaintStep, ...]
+    path_len: int
+    confidence: str
+    control_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class FunctionSummary:
+    """Per-function summary; tuples are sorted and deduplicated."""
+
+    function: str
+    file: str
+    file_hash: str
+    #: (parameter_position, return_shape) -- shape is ``value|pointee|field``.
+    param_to_return: tuple[tuple[int, str], ...] = ()
+    #: (parameter_position, argument_position, shape) for output parameters.
+    param_to_out: tuple[tuple[int, int, str], ...] = ()
+    #: (parameter_position, sink_callsite_id, tier) -- after substitution.
+    param_to_sinks: tuple[tuple[int, str, str], ...] = ()
+    #: (source_kind, return_shape) for sources originating in this function.
+    source_to_return: tuple[tuple[str, str], ...] = ()
+    #: Sink callsites directly present in this function.
+    direct_sinks: tuple[str, ...] = ()
+    completeness: str = "complete"
+    reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TaintSummary:
+    status: str
+    taint_digest: str
+    index_digest: str
+    paths: tuple[TaintPath, ...] = ()
+    paths_by_callsite: dict[str, str] = field(default_factory=dict)
+    summary_table: dict[str, FunctionSummary] = field(default_factory=dict)
+    truncated: bool = False
+    reason: str = ""
+    counters: dict[str, int] = field(default_factory=dict)
+    caps: dict[str, int] = field(default_factory=dict)
+    scope: str = TAINT_SCOPE
+
+
+class _BudgetExceeded(Exception):
+    """Internal signal: a cap was hit, the result MUST be fail-closed."""
+
+    def __init__(self, counter: str) -> None:
+        super().__init__(counter)
+        self.counter = counter
+
+
+def _callee_base(callee: str) -> str:
+    """Last C/C++ name segment, case folded (``std::memcpy`` -> ``memcpy``)."""
+
+    return (
+        str(callee or "").replace("::", ".").rsplit(".", 1)[-1].strip().casefold()
+    )
+
+
+def _tier_for_argument(sink: Sink, index: int) -> str:
+    """Per-argument bucket. Only ``memcpy`` splits its arguments by hazard."""
+
+    if sink.subtype == "memcpy_dst" and index == 1:
+        return "read"
+    return sink.tier
+
+
+def _digest(index: ProgramIndex, caps: TaintCaps) -> str:
+    """Explicit ``taint_digest`` (§2.5): a superset anchor of ``index_digest``."""
+
+    functions = sorted(
+        (item.qualified_name or item.name, item.file, item.file_hash)
+        for item in index.function_ranges
+    )
+    sink_surface = sorted((sink.name, sink.tier) for sink in SINK_BY_NAME.values())
+    payload = {
+        "index_digest": index_digest(index),
+        "caps": caps.to_dict(),
+        "functions": functions,
+        "sink_surface": sink_surface,
+    }
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def taint_digest_for(index: ProgramIndex, caps: TaintCaps | None = None) -> str:
+    """Recompute the cache anchor from the index alone (no raw facts needed).
+
+    ``_digest`` only reads ``index.function_ranges``, ``index.call_sites`` and
+    the fixed sink surface, so ``ensure_taint`` can validate a cached summary
+    after ``source_facts`` has been released.
+    """
+
+    return _digest(index, caps or TaintCaps())
+
+
+def _entry_names(program_map: ProgramMap) -> list[str]:
+    names: list[str] = []
+    for entry in program_map.entry_points:
+        if isinstance(entry, dict):
+            for key in ("name", "qualified_name", "symbol"):
+                value = entry.get(key)
+                if isinstance(value, str) and value:
+                    names.append(value)
+    return names
+
+
+class _CallResolver:
+    """Callsite identity lookup: only real ``index.call_sites`` entries."""
+
+    def __init__(self, index: ProgramIndex) -> None:
+        self._refs: dict[tuple[str, int, str], list[str]] = {}
+        for ref in index.call_sites:
+            key = (ref.file, int(ref.line or 0), _callee_base(ref.callee_name))
+            self._refs.setdefault(key, []).append(ref.stable_callsite_id)
+
+    def resolve(
+        self, *, file: str, line: int, function: str, callee: str,
+    ) -> str:
+        ids = self._refs.get((file, int(line), _callee_base(callee)))
+        if not ids:
+            return ""
+        return sorted(ids)[0]
+
+
+def _facts_by_function(source_facts: tuple[dict, ...]) -> dict[str, list[dict]]:
+    grouped: dict[str, list[dict]] = {}
+    for fact in source_facts:
+        name = str(fact.get("qualified_function") or fact.get("function") or "")
+        if not name or fact.get("kind") == "control_flow_summary":
+            continue
+        grouped.setdefault(name, []).append(fact)
+    return grouped
+
+
+def _parameters(facts: list[dict]) -> dict[str, int]:
+    params: dict[str, int] = {}
+    for fact in facts:
+        if fact.get("kind") == "parameter":
+            name = str(fact.get("name") or "")
+            position = fact.get("parameter_position")
+            if name and type(position) is int and position >= 0:
+                params[name] = position
+    return params
+
+
+def _identity(facts: list[dict]) -> tuple[str, str, str]:
+    function = str(
+        facts[0].get("qualified_function") or facts[0].get("function") or ""
+    )
+    file = str(facts[0].get("file") or "")
+    hashes = sorted(
+        str(fact.get("file_hash") or "")
+        for fact in facts
+        if str(fact.get("file_hash") or "")
+    )
+    return function, file, (hashes[0] if hashes else "")
+
+
+def _sink_of(fact: dict) -> tuple[Sink, str] | None:
+    base = _callee_base(str(fact.get("callee") or ""))
+    sink = SINK_BY_NAME.get(base)
+    return (sink, base) if sink is not None else None
+
+
+def _danger_indices(sink: Sink, arguments: list) -> list[int]:
+    indices = list(sink.danger_arg_indices)
+    if sink.pattern == "varargs" and indices:
+        indices = list(range(indices[0], len(arguments)))
+    return indices
+
+
+def _direct_summary(
+    resolver: _CallResolver,
+    facts: list[dict],
+) -> FunctionSummary:
+    """Direct (intra-procedural) summary: params -> sink / return only."""
+
+    function, file, file_hash = _identity(facts)
+    params = _parameters(facts)
+
+    param_to_sinks: set[tuple[int, str, str]] = set()
+    param_to_return: set[tuple[int, str]] = set()
+    direct_sinks: set[str] = set()
+
+    for fact in facts:
+        kind = fact.get("kind")
+        if kind == "call":
+            found = _sink_of(fact)
+            if found is None:
+                continue
+            sink, _ = found
+            callsite_id = resolver.resolve(
+                file=str(fact.get("file") or file),
+                line=int(fact.get("line") or 0),
+                function=function,
+                callee=str(fact.get("callee") or ""),
+            )
+            if not callsite_id:
+                continue
+            direct_sinks.add(callsite_id)
+            arguments = list(fact.get("argument_identifiers") or ())
+            for position in _danger_indices(sink, arguments):
+                if position >= len(arguments):
+                    continue
+                tier = _tier_for_argument(sink, position)
+                for identifier in arguments[position] or ():
+                    parameter_position = params.get(str(identifier))
+                    if parameter_position is not None:
+                        param_to_sinks.add((parameter_position, callsite_id, tier))
+        elif kind == "return":
+            for identifier in fact.get("expression_identifiers") or ():
+                parameter_position = params.get(str(identifier))
+                if parameter_position is not None:
+                    param_to_return.add((parameter_position, "value"))
+
+    reasons: list[str] = []
+    if not file_hash:
+        reasons.append(REASON_FUNCTION_IDENTITY_MISSING)
+
+    return FunctionSummary(
+        function=function,
+        file=file,
+        file_hash=file_hash,
+        param_to_return=tuple(sorted(param_to_return)),
+        param_to_out=(),
+        param_to_sinks=tuple(sorted(param_to_sinks)),
+        source_to_return=(),
+        direct_sinks=tuple(sorted(direct_sinks)),
+        completeness="partial" if reasons else "complete",
+        reasons=tuple(reasons),
+    )
+
+
+def _components(
+    call_graph: dict[str, tuple[str, ...]], names: set[str],
+) -> list[list[str]]:
+    """Tarjan SCC over the analysed subset (callees finish before callers)."""
+
+    index_of: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    output: list[list[str]] = []
+    counter = 0
+
+    def walk(root: str) -> None:
+        nonlocal counter
+        work = [(root, iter(call_graph.get(root, ())))]
+        index_of[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, children = work[-1]
+            advanced = False
+            for child in children:
+                if child not in names:
+                    continue
+                if child not in index_of:
+                    index_of[child] = low[child] = counter
+                    counter += 1
+                    stack.append(child)
+                    on_stack.add(child)
+                    work.append((child, iter(call_graph.get(child, ()))))
+                    advanced = True
+                    break
+                if child in on_stack:
+                    low[node] = min(low[node], index_of[child])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index_of[node]:
+                component: list[str] = []
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    component.append(member)
+                    if member == node:
+                        break
+                output.append(component)
+
+    for name in sorted(names):
+        if name not in index_of:
+            walk(name)
+    return output
+
+
+def _global_names(grouped: dict[str, list[dict]]) -> set[str]:
+    """D-5: a name written in >= 2 different functions is a cross-function global."""
+
+    writers: dict[str, set[str]] = {}
+    for function, facts in grouped.items():
+        params = _parameters(facts)
+        for fact in facts:
+            if fact.get("kind") != "assignment":
+                continue
+            for target in fact.get("write_targets") or ():
+                base = str(target.get("base") or "")
+                if not base or base in params:
+                    continue
+                writers.setdefault(base, set()).add(function)
+    return {name for name, owners in writers.items() if len(owners) >= 2}
+
+
+def _substitute(
+    function: str,
+    facts: list[dict],
+    summaries: dict[str, FunctionSummary],
+    by_base: dict[str, list[str]],
+    caps: TaintCaps,
+    depth: dict[str, int],
+    steps: dict[str, int],
+) -> FunctionSummary:
+    """Bottom-up substitution of callee summaries into this caller."""
+
+    current = summaries[function]
+    params = _parameters(facts)
+    param_to_sinks = set(current.param_to_sinks)
+    param_to_return = set(current.param_to_return)
+
+    for fact in facts:
+        if fact.get("kind") != "call":
+            continue
+        found = _sink_of(fact)
+        if found is not None:
+            continue  # direct sink already handled
+        base = _callee_base(str(fact.get("callee") or ""))
+        targets = by_base.get(base, ())
+        if len(targets) != 1:
+            continue  # ambiguous or external: never guess
+        callee = targets[0]
+        if callee == function:
+            continue  # recursion handled by the SCC check
+        callee_summary = summaries.get(callee)
+        if callee_summary is None:
+            continue
+        arguments = list(fact.get("argument_identifiers") or ())
+        for position, callsite_id, tier in callee_summary.param_to_sinks:
+            if position >= len(arguments):
+                continue
+            steps[function] = steps.get(function, 0) + 1
+            if steps[function] > caps.max_steps_per_function:
+                raise _BudgetExceeded("max_steps_per_function")
+            for identifier in arguments[position] or ():
+                parameter_position = params.get(str(identifier))
+                if parameter_position is not None:
+                    param_to_sinks.add((parameter_position, callsite_id, tier))
+        if callee_summary.param_to_return:
+            depth[function] = max(depth.get(function, 0), depth.get(callee, 0) + 1)
+            if depth[function] > caps.max_summary_depth:
+                raise _BudgetExceeded("max_summary_depth")
+            for assigned in fact.get("assigned_to") or ():
+                target = str(assigned)
+                parameter_position = params.get(target)
+                if parameter_position is None:
+                    continue
+                for position, shape in callee_summary.param_to_return:
+                    if position >= len(arguments):
+                        continue
+                    if any(
+                        params.get(str(identifier)) == parameter_position
+                        for identifier in arguments[position] or ()
+                    ):
+                        param_to_return.add((parameter_position, shape))
+
+    return replace(
+        current,
+        param_to_sinks=tuple(sorted(param_to_sinks)),
+        param_to_return=tuple(sorted(param_to_return)),
+    )
+
+
+def _step(fact: dict, kind: str, *, via_global: bool = False, function: str = "") -> TaintStep:
+    return TaintStep(
+        kind=kind,
+        function=str(fact.get("qualified_function") or fact.get("function") or function),
+        file=str(fact.get("file") or ""),
+        line=int(fact.get("line") or 0),
+        expression=str(fact.get("text") or "")[:160],
+        via_global=via_global,
+    )
+
+
+def _path_id(source: TaintSource, sink: SinkRef, steps: tuple[TaintStep, ...]) -> str:
+    payload = [
+        source.kind,
+        source.name,
+        source.function,
+        sink.callsite_id,
+        *[(step.kind, step.function, str(step.line), step.expression) for step in steps],
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+class _Tracer:
+    """Forward symbolic traversal from one entry parameter."""
+
+    def __init__(
+        self,
+        *,
+        grouped: dict[str, list[dict]],
+        summaries: dict[str, FunctionSummary],
+        by_base: dict[str, list[str]],
+        resolver: _CallResolver,
+        globals_: set[str],
+        caps: TaintCaps,
+        source: TaintSource,
+    ) -> None:
+        self.grouped = grouped
+        self.summaries = summaries
+        self.by_base = by_base
+        self.resolver = resolver
+        self.globals = globals_
+        self.caps = caps
+        self.source = source
+        self.paths: dict[str, list[TaintPath]] = {tier: [] for tier in _TIER_ORDER}
+        self.global_flows = 0
+        self.per_source = 0
+        self.steps_per_function: dict[str, int] = {}
+
+    def trace(self, function: str, parameter_name: str) -> None:
+        self._walk(
+            function,
+            {parameter_name},
+            steps=(),
+            edges=0,
+            visited=frozenset({function}),
+            via_global=False,
+        )
+
+    def _walk(
+        self,
+        function: str,
+        tainted: set[str],
+        *,
+        steps: tuple[TaintStep, ...],
+        edges: int,
+        visited: frozenset[str],
+        via_global: bool,
+    ) -> None:
+        facts = self.grouped.get(function, ())
+        for fact in facts:
+            # §2.7: per-function step budget, checked before every fact.
+            self.steps_per_function[function] = (
+                self.steps_per_function.get(function, 0) + 1
+            )
+            if self.steps_per_function[function] > self.caps.max_steps_per_function:
+                raise _BudgetExceeded("max_steps_per_function")
+
+            kind = fact.get("kind")
+            if kind == "assignment":
+                identifiers = {str(item) for item in fact.get("expression_identifiers") or ()}
+                if not identifiers & tainted:
+                    continue
+                targets = {str(item) for item in fact.get("targets") or ()}
+                if not targets:
+                    continue
+                tainted |= targets
+                steps = steps + (_step(fact, "assign", via_global=via_global),)
+            elif kind == "call":
+                arguments = [list(item or ()) for item in fact.get("argument_identifiers") or ()]
+                callee = _callee_base(str(fact.get("callee") or ""))
+
+                found = _sink_of(fact)
+                if found is not None:
+                    sink, _ = found
+                    callsite_id = self.resolver.resolve(
+                        file=str(fact.get("file") or ""),
+                        line=int(fact.get("line") or 0),
+                        function=function,
+                        callee=str(fact.get("callee") or ""),
+                    )
+                    if not callsite_id:
+                        continue
+                    for position in _danger_indices(sink, arguments):
+                        if position >= len(arguments):
+                            continue
+                        hit, used_global = self._tainted_arg(
+                            arguments[position], tainted,
+                        )
+                        if not hit:
+                            continue
+                        tier = _tier_for_argument(sink, position)
+                        self._emit(
+                            fact, function, sink, tier, callsite_id,
+                            steps, edges, via_global, used_global,
+                        )
+                    continue
+
+                targets = self.by_base.get(callee, ())
+                if len(targets) != 1 or targets[0] in visited:
+                    continue
+                callee_name = targets[0]
+                callee_facts = self.grouped.get(callee_name, ())
+                callee_params = _parameters(callee_facts)
+                bound: set[str] = set()
+                used_global = False
+                for name, position in callee_params.items():
+                    if position >= len(arguments):
+                        continue
+                    hit, from_global = self._tainted_arg(
+                        arguments[position], tainted,
+                    )
+                    if hit:
+                        bound.add(name)
+                        used_global = used_global or from_global
+                if not bound:
+                    continue
+                if edges + 1 > self.caps.max_path_len:
+                    raise _BudgetExceeded("max_path_len")
+                crossing = steps
+                if used_global and (not steps or steps[-1].kind != "global"):
+                    crossing = steps + (_step(fact, "global", via_global=True),)
+                self._walk(
+                    callee_name,
+                    bound,
+                    steps=crossing + (_step(
+                        fact, "call_arg", via_global=via_global or used_global,
+                    ),),
+                    edges=edges + 1,
+                    visited=visited | {callee_name},
+                    via_global=via_global or used_global,
+                )
+
+    def _tainted_arg(self, identifiers: list, tainted: set[str]) -> tuple[bool, bool]:
+        """Return ``(hit, used_global)``; a global read counts as a low-trust hit."""
+
+        hits = {str(item) for item in identifiers} & tainted
+        used_global = False
+        for identifier in {str(item) for item in identifiers} & self.globals:
+            self.global_flows += 1
+            if self.global_flows > self.caps.max_global_flows:
+                raise _BudgetExceeded("max_global_flows")
+            hits.add(identifier)
+            used_global = True
+        return bool(hits), used_global
+
+    def _emit(
+        self,
+        fact: dict,
+        function: str,
+        sink: Sink,
+        tier: str,
+        callsite_id: str,
+        steps: tuple[TaintStep, ...],
+        edges: int,
+        via_global: bool,
+        used_global: bool,
+    ) -> None:
+        full_steps = steps
+        if used_global and (not full_steps or full_steps[-1].kind != "global"):
+            full_steps = full_steps + (_step(fact, "global", via_global=True),)
+        final = _step(
+            fact, "call_arg", via_global=via_global or used_global, function=function,
+        )
+        full_steps = full_steps + (final,)
+        low_trust = via_global or used_global
+        sink_ref = SinkRef(
+            callsite_id=callsite_id,
+            sink_name=sink.name,
+            tier=tier,
+            subtype=sink.subtype,
+            cwe=sink.cwe,
+            file=str(fact.get("file") or ""),
+            line=int(fact.get("line") or 0),
+            function=function,
+        )
+        path = TaintPath(
+            path_id=_path_id(self.source, sink_ref, full_steps),
+            source=self.source,
+            sink=sink_ref,
+            steps=full_steps,
+            path_len=edges + 1,
+            confidence="low" if low_trust else "medium",
+            control_status="unknown",
+        )
+        self.per_source += 1
+        if self.per_source > self.caps.max_paths_per_source:
+            raise _BudgetExceeded("max_paths_per_source")
+        self.paths[tier].append(path)
+
+
+def _source_of(function: str, name: str, fact: dict, position: int) -> TaintSource:
+    shape = f"{fact.get('type') or ''} {fact.get('declarator') or ''}"
+    kind = "entry_param_buffer" if "*" in shape or "[" in shape else "entry_param_length"
+    return TaintSource(
+        kind=kind,
+        name=name,
+        function=function,
+        file=str(fact.get("file") or ""),
+        line=int(fact.get("line") or 0),
+        callsite_id="",
+        trust_level="attacker",
+    )
+
+
+def _entry_functions(entries: list[str], analyzed: set[str]) -> tuple[str, ...]:
+    """Join declared entry names to parsed function identities (no guessing).
+
+    Call facts qualify names with the file prefix (``lib.c:parse``), while the
+    graph/reachability layer uses the name level. An entry is accepted when
+    its identity is exact, or when exactly ONE analysed function shares its
+    name segment; ambiguity stays unresolved.
+    """
+
+    resolved: list[str] = []
+    for entry in entries:
+        if entry in analyzed:
+            resolved.append(entry)
+            continue
+        base = _callee_base(entry)
+        matches = [name for name in analyzed if _callee_base(name) == base]
+        if len(matches) == 1:
+            resolved.append(matches[0])
+    unique: list[str] = []
+    for name in resolved:
+        if name not in unique:
+            unique.append(name)
+    return tuple(unique)
+
+
+def _normalized_call_graph(
+    program_map: ProgramMap,
+    analyzed: set[str],
+    by_base: dict[str, list[str]],
+) -> dict[str, tuple[str, ...]]:
+    """Bounded graph over analysed qualified names only.
+
+    Raw ``ProgramMap.call_graph`` keys are qualified while its values are bare
+    names; edges are re-bound through ``by_base`` and dropped when the callee
+    is ambiguous or outside the analysed subset -- never guessed.
+    """
+
+    raw = {
+        str(key): tuple(str(item) for item in value)
+        for key, value in program_map.call_graph.items()
+    }
+    keys_by_base: dict[str, list[str]] = {}
+    for key in raw:
+        keys_by_base.setdefault(_callee_base(key), []).append(key)
+
+    graph: dict[str, tuple[str, ...]] = {}
+    for caller in analyzed:
+        if caller in raw:
+            raw_keys: list[str] = [caller]
+        else:
+            candidates = keys_by_base.get(_callee_base(caller), [])
+            raw_keys = candidates if len(candidates) == 1 else []
+        resolved: set[str] = set()
+        for key in raw_keys:
+            for callee in raw.get(key, ()):
+                targets = by_base.get(_callee_base(callee), ())
+                if len(targets) == 1:
+                    resolved.add(targets[0])
+        if resolved:
+            graph[caller] = tuple(sorted(resolved))
+    return graph
+
+
+def _reachable_names(program_map: ProgramMap, entries: list[str]) -> set[str]:
+    """Name-level reachability, delegated to the single existing BFS.
+
+    ``ProgramMap.call_graph`` keys are file-qualified while its values (and
+    declared entry names) are bare; :func:`reachable_function_names` is defined
+    at the function-name level, so the graph is projected to that level before
+    the one traversal. Projection over-approximates (same-named functions in
+    different files collapse), which can only widen the analysed subset.
+    """
+
+    name_graph: dict[str, set[str]] = {}
+    for caller, callees in program_map.call_graph.items():
+        name_graph.setdefault(_callee_base(str(caller)), set()).update(
+            _callee_base(str(callee)) for callee in callees
+        )
+    shim = replace(
+        program_map,
+        call_graph={key: tuple(sorted(value)) for key, value in name_graph.items()},
+        entry_points=tuple({"name": _callee_base(entry)} for entry in entries),
+    )
+    return reachable_function_names(shim)
+
+
+def build_taint_summary(
+    index: ProgramIndex,
+    *,
+    program_map: ProgramMap | None = None,
+    caps: TaintCaps | None = None,
+) -> TaintSummary:
+    """Build the frozen bounded summary for the *current* index.
+
+    Reads ``index.source_facts`` only. Without ``program_map`` every function
+    gets its direct summary and no path is claimed (T3 behaviour).
+    """
+
+    caps = caps or TaintCaps()
+    digest = _digest(index, caps)
+
+    if index.parser != "tree_sitter" or not index.source_facts:
+        return TaintSummary(
+            status="unavailable",
+            taint_digest=digest,
+            index_digest=index_digest(index),
+            reason=REASON_NATIVE_FACTS_UNAVAILABLE,
+            counters={"functions_analyzed": 0, "steps": 0, "paths": 0},
+            caps=caps.to_dict(),
+        )
+
+    grouped = _facts_by_function(index.source_facts)
+    resolver = _CallResolver(index)
+    summaries: dict[str, FunctionSummary] = {
+        name: _direct_summary(resolver, facts) for name, facts in grouped.items()
+    }
+    counters = {
+        "functions_analyzed": 0,
+        "steps": 0,
+        "paths": 0,
+        "global_flows": 0,
+    }
+
+    if program_map is None:
+        return TaintSummary(
+            status="unknown",
+            taint_digest=digest,
+            index_digest=index_digest(index),
+            summary_table=summaries,
+            reason=(
+                REASON_FUNCTION_IDENTITY_MISSING
+                if any(item.completeness != "complete" for item in summaries.values())
+                else ""
+            ),
+            counters={**counters, "functions_analyzed": len(summaries)},
+            caps=caps.to_dict(),
+        )
+
+    entries = _entry_names(program_map)
+    if not entries:
+        return TaintSummary(
+            status="unknown",
+            taint_digest=digest,
+            index_digest=index_digest(index),
+            summary_table=summaries,
+            reason=REASON_NO_ENTRY_POINTS,
+            counters={**counters, "functions_analyzed": len(summaries)},
+            caps=caps.to_dict(),
+        )
+
+    reachable = _reachable_names(program_map, entries)
+    reachable_bases = {_callee_base(item) for item in reachable}
+    analyzed = {
+        name for name in grouped
+        if name in reachable or _callee_base(name) in reachable_bases
+    }
+    if len(analyzed) > caps.max_functions:
+        return TaintSummary(
+            status="budget_exhausted",
+            taint_digest=digest,
+            index_digest=index_digest(index),
+            truncated=True,
+            reason=REASON_BUDGET_PREFIX + "max_functions",
+            counters={**counters, "functions_analyzed": 0},
+            caps=caps.to_dict(),
+        )
+
+    by_base: dict[str, list[str]] = {}
+    for name in sorted(analyzed):
+        by_base.setdefault(_callee_base(name), []).append(name)
+
+    entry_functions = _entry_functions(entries, analyzed)
+    if not entry_functions:
+        return TaintSummary(
+            status="unknown",
+            taint_digest=digest,
+            index_digest=index_digest(index),
+            summary_table=summaries,
+            reason=REASON_FUNCTION_IDENTITY_MISSING,
+            counters={**counters, "functions_analyzed": len(analyzed)},
+            caps=caps.to_dict(),
+        )
+
+    call_graph = _normalized_call_graph(program_map, analyzed, by_base)
+    depth: dict[str, int] = {}
+    steps_per_function: dict[str, int] = {}
+    budget: str = ""
+    recursive: set[str] = set()
+    try:
+        for component in _components(call_graph, analyzed):
+            if len(component) > 1 or any(
+                name in call_graph.get(name, ()) for name in component
+            ):
+                recursive.update(component)
+                for name in component:
+                    summaries[name] = replace(
+                        summaries[name],
+                        reasons=tuple(
+                            sorted(
+                                set(summaries[name].reasons)
+                                | {REASON_RECURSIVE_INCOMPLETE}
+                            )
+                        ),
+                        completeness="partial",
+                    )
+                continue
+            for name in component:
+                summaries[name] = _substitute(
+                    name,
+                    grouped[name],
+                    summaries,
+                    by_base,
+                    caps,
+                    depth,
+                    steps_per_function,
+                )
+    except _BudgetExceeded as exc:
+        budget = exc.counter
+
+    analyzed_summaries = {name: summaries[name] for name in analyzed}
+    sink_ids: set[str] = set()
+    for name, summary in analyzed_summaries.items():
+        sink_ids.update(summary.direct_sinks)
+
+    global_names = _global_names({name: grouped[name] for name in analyzed})
+    subset = {name: grouped[name] for name in analyzed}
+    paths: list[TaintPath] = []
+    if not budget:
+        try:
+            for entry in entry_functions:
+                entry_facts = subset[entry]
+                for fact in entry_facts:
+                    if fact.get("kind") != "parameter":
+                        continue
+                    position = fact.get("parameter_position")
+                    if type(position) is not int or position < 0:
+                        continue
+                    name = str(fact.get("name") or "")
+                    source = _source_of(entry, name, fact, position)
+                    tracer = _Tracer(
+                        grouped=subset,
+                        summaries=analyzed_summaries,
+                        by_base=by_base,
+                        resolver=resolver,
+                        globals_=global_names,
+                        caps=caps,
+                        source=source,
+                    )
+                    tracer.trace(entry, name)
+                    counters["global_flows"] += tracer.global_flows
+                    # High tiers first; ``read`` is deferred and cannot eat budget.
+                    for tier in ("write", "exec", "leak"):
+                        paths.extend(tracer.paths[tier])
+                    read_paths = list(tracer.paths["read"])
+                    if len(paths) + len(read_paths) > caps.max_total_paths:
+                        read_paths = []
+                    paths.extend(read_paths)
+                    if len(paths) > caps.max_total_paths:
+                        raise _BudgetExceeded("max_total_paths")
+        except _BudgetExceeded as exc:
+            budget = exc.counter
+
+    paths_by_callsite: dict[str, str] = {}
+    found = {path.sink.callsite_id for path in paths}
+    analysis_complete = not budget and all(
+        summary.completeness == "complete" for summary in analyzed_summaries.values()
+    )
+    for callsite_id in sorted(sink_ids):
+        if budget:
+            paths_by_callsite[callsite_id] = "budget_exhausted"
+        elif callsite_id in found:
+            paths_by_callsite[callsite_id] = "path_found"
+        elif analysis_complete:
+            paths_by_callsite[callsite_id] = "no_path"
+        else:
+            paths_by_callsite[callsite_id] = "unknown"
+
+    counters["functions_analyzed"] = len(analyzed_summaries)
+    counters["steps"] = sum(steps_per_function.values())
+    counters["paths"] = len(paths)
+
+    if budget:
+        status, truncated, reason = "budget_exhausted", True, REASON_BUDGET_PREFIX + budget
+    elif paths:
+        status, truncated, reason = "path_found", False, ""
+    elif analysis_complete:
+        status, truncated, reason = "no_path", False, ""
+    else:
+        status, truncated = "unknown", False
+        reason = (
+            REASON_FUNCTION_IDENTITY_MISSING
+            if any(
+                item.completeness != "complete" for item in analyzed_summaries.values()
+            )
+            else REASON_RECURSIVE_INCOMPLETE
+        )
+
+    return TaintSummary(
+        status=status,
+        taint_digest=digest,
+        index_digest=index_digest(index),
+        paths=tuple(sorted(paths, key=lambda item: item.path_id)),
+        paths_by_callsite=paths_by_callsite,
+        summary_table=analyzed_summaries,
+        truncated=truncated,
+        reason=reason,
+        counters=counters,
+        caps=caps.to_dict(),
+    )
