@@ -16,10 +16,17 @@ import pytest
 
 from vulnagent.fuzz.engines.native_campaign import (
     _campaign_argv,
+    _focus_flags,
+    _focus_receipt,
     _seed_worker_corpora,
     _worker_commands,
     _worker_seed,
     plan_worker_layout,
+)
+from vulnagent.fuzz.focus_plan import (
+    FOCUS_READY,
+    FOCUS_UNAVAILABLE,
+    FocusPlan,
 )
 from vulnagent.fuzz.native_spec import (
     DEFAULT_WORKERS,
@@ -222,6 +229,197 @@ def test_invalid_workers_rejected(tmp_path, workers):
 def test_worker_layout_rejects_invalid_counts(tmp_path, workers):
     with pytest.raises(ValueError):
         plan_worker_layout(workers, tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# F02.2: declarative focus argv wiring
+# ---------------------------------------------------------------------------
+
+
+def _focus_request(**metadata) -> SimpleNamespace:
+    return SimpleNamespace(target_path="", metadata=dict(metadata))
+
+
+def _plan(
+    functions=(),
+    *,
+    status=FOCUS_READY,
+    applied=None,
+    rejected=(),
+    reason="taint_summary:path_found",
+) -> FocusPlan:
+    return FocusPlan(
+        status=status,
+        reason=reason,
+        functions=tuple(functions),
+        applied=len(functions) if applied is None else applied,
+        rejected_function_name=tuple(rejected),
+        evidence={"taint_digest": "td-1", "index_digest": "ix-1"},
+    )
+
+
+def _argv_for(spec, corpus_dir, artifact_dir, flags):
+    argv, _ = _campaign_argv(
+        BINARY, spec, corpus_dir, artifact_dir, _settings(), focus_flags=flags)
+    return argv
+
+
+def test_focus_switch_off_keeps_golden_argv(tmp_path):
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1)))
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+    request = _focus_request()
+
+    argv = _argv_for(
+        spec, corpus_dir, artifact_dir,
+        _focus_flags(request, _plan(("copy_into", "run_cmd"))))
+
+    assert argv == _golden_argv(corpus_dir, artifact_dir)
+    receipt = _focus_receipt(request, _plan(("copy_into", "run_cmd")))
+    assert receipt["status"] == "off"
+    assert receipt["reason"] == "focus_disabled"
+
+
+def test_focus_enabled_without_plan_keeps_golden_argv(tmp_path):
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1)))
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+    request = _focus_request(focus_enabled=True)
+
+    argv = _argv_for(
+        spec, corpus_dir, artifact_dir, _focus_flags(request, None))
+
+    assert argv == _golden_argv(corpus_dir, artifact_dir)
+    receipt = _focus_receipt(request, None)
+    assert receipt["status"] == FOCUS_UNAVAILABLE
+    assert receipt["reason"] == "focus_plan_missing"
+
+
+def test_focus_unavailable_keeps_golden_argv(tmp_path):
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1)))
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+    request = _focus_request(focus_enabled=True)
+    plan = _plan(status=FOCUS_UNAVAILABLE, reason="taint_summary:no_path")
+
+    argv = _argv_for(spec, corpus_dir, artifact_dir, _focus_flags(request, plan))
+
+    assert argv == _golden_argv(corpus_dir, artifact_dir)
+    receipt = _focus_receipt(request, plan)
+    assert receipt["status"] == FOCUS_UNAVAILABLE
+    assert receipt["reason"] == "taint_summary:no_path"
+    assert receipt["applied"] == 0
+    assert receipt["functions"] == []
+
+
+def test_focus_flags_only_when_provided(tmp_path):
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1)))
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+    request = _focus_request(focus_enabled=True)
+
+    argv = _argv_for(
+        spec, corpus_dir, artifact_dir,
+        _focus_flags(request, _plan(("copy_into", "run_cmd"))))
+
+    assert argv == [
+        BINARY,
+        "-runs=100",
+        "-seed=7",
+        f"-artifact_prefix={artifact_dir.as_posix()}/",
+        "-focus_function=copy_into",
+        "-focus_function=run_cmd",
+        str(corpus_dir),
+    ]
+
+
+def test_focus_flag_order_matches_plan_functions_verbatim(tmp_path):
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1)))
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+    request = _focus_request(focus_enabled=True)
+
+    # Deliberately unsorted: the engine must not re-sort or de-duplicate.
+    plan = _plan(("zeta_fn", "alpha_fn"))
+    argv = _argv_for(spec, corpus_dir, artifact_dir, _focus_flags(request, plan))
+
+    flags = [arg for arg in argv if arg.startswith("-focus_function=")]
+    assert flags == ["-focus_function=zeta_fn", "-focus_function=alpha_fn"]
+    assert flags == list(plan.focus_flags())
+
+
+def test_invalid_identifiers_never_reach_argv(tmp_path):
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1)))
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+    request = _focus_request(focus_enabled=True)
+    plan = _plan(("safe_copy",), rejected=("bad-name", "if"))
+
+    argv = _argv_for(spec, corpus_dir, artifact_dir, _focus_flags(request, plan))
+
+    assert argv == [
+        BINARY,
+        "-runs=100",
+        "-seed=7",
+        f"-artifact_prefix={artifact_dir.as_posix()}/",
+        "-focus_function=safe_copy",
+        str(corpus_dir),
+    ]
+    assert not any("bad-name" in arg for arg in argv)
+    assert not any(arg == "-focus_function=if" for arg in argv)
+    receipt = _focus_receipt(request, plan)
+    assert receipt["rejected_function_name"] == ["bad-name", "if"]
+    assert receipt["requested"] == 3
+
+
+def test_budget_exhausted_records_reason_without_blocking(tmp_path):
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1)))
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+    request = _focus_request(focus_enabled=True)
+    plan = _plan(
+        status=FOCUS_UNAVAILABLE, reason="taint_summary:budget_exhausted")
+
+    # Not blocked: the campaign keeps the plain argv instead of refusing.
+    assert _focus_flags(request, plan) == ()
+    argv = _argv_for(spec, corpus_dir, artifact_dir, _focus_flags(request, plan))
+    assert argv == _golden_argv(corpus_dir, artifact_dir)
+
+    receipt = _focus_receipt(request, plan)
+    assert receipt["reason"] == "taint_summary:budget_exhausted"
+    assert receipt["status"] == FOCUS_UNAVAILABLE
+    assert receipt["applied"] == 0
+
+
+def test_focus_receipt_fields_are_stable_and_json_safe(tmp_path):
+    import json
+
+    request = _focus_request(focus_enabled=True)
+    receipt = _focus_receipt(request, _plan(("copy_into",), rejected=("if",)))
+
+    assert set(receipt) == {
+        "status", "reason", "functions", "applied",
+        "rejected_function_name", "requested", "taint_digest", "index_digest",
+    }
+    assert receipt == {
+        "status": FOCUS_READY,
+        "reason": "taint_summary:path_found",
+        "functions": ["copy_into"],
+        "applied": 1,
+        "rejected_function_name": ["if"],
+        "requested": 2,
+        "taint_digest": "td-1",
+        "index_digest": "ix-1",
+    }
+    assert json.loads(json.dumps(receipt)) == receipt
+
 
 
 def test_no_dict_flag_without_dict_path(tmp_path):

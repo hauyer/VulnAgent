@@ -34,6 +34,7 @@ from ..corpus import (
     load_manifest_corpus,
     materialize_corpus,
 )
+from ..focus_plan import FOCUS_READY, FocusPlan
 from ..libfuzzer import LibFuzzerRunStats, parse_libfuzzer_output
 from ..native_builder import NativeBuildError, NativeBuildResult, build_native_campaign
 from ..native_gate import (
@@ -103,11 +104,15 @@ class NativeCampaignEngine:
         toolchain_probe=None,
         command_runner: CommandRunner | None = None,
         progress_runner: ProgressCommandRunner | None = None,
+        focus_plan: FocusPlan | None = None,
     ) -> None:
         self.settings = settings
         self._toolchain_probe = toolchain_probe or probe_native_toolchain
         self._runner = command_runner or subprocess_runner
         self._progress_runner = progress_runner or streaming_subprocess_runner
+        # Declarative only: the plan is produced upstream from the stored
+        # TaintSummary (F02.1). The engine never re-derives focus itself.
+        self._focus_plan = focus_plan
         self._cancel_events: dict[str, threading.Event] = {}
 
     def cancel_task(self, task_id: str) -> bool:
@@ -333,7 +338,10 @@ class NativeCampaignEngine:
                 run_root=run_root,
             )
 
-        commands = _worker_commands(binary, spec, self.settings, worker_layout)
+        commands = _worker_commands(
+            binary, spec, self.settings, worker_layout,
+            focus_flags=_focus_flags(request, self._focus_plan),
+        )
         stall_seconds = _watchdog_stall_seconds(self.settings)
         if stall_seconds > 0:
             outcomes = await asyncio.gather(
@@ -539,6 +547,7 @@ class NativeCampaignEngine:
             "reused_prebuilt": build.reused_prebuilt,
             "toolchain_fingerprint": toolchain.fingerprint,
             "gate": decision.to_metadata(),
+            "focus": _focus_receipt(request, self._focus_plan),
         }
 
         identity_doc = build_run_identity(
@@ -718,6 +727,7 @@ class NativeCampaignEngine:
             "execution_backend": "native_host",
             "run_root": str(run_root) if run_root is not None else None,
             "crash_candidates": [],
+            "focus": _focus_receipt(request, self._focus_plan),
         }
         if record_write_error is not None:
             metadata["failure_record_error"] = record_write_error
@@ -767,6 +777,77 @@ def _smoke_argv(binary: str, spec: NativeCampaignSpec, corpus_dir: Path) -> list
     return argv
 
 
+#: Only a literal ``True`` switches declarative focus on. A missing key keeps
+#: the campaign argv byte-identical to the pre-F02 golden command.
+FOCUS_SWITCH_KEY = "focus_enabled"
+
+
+def _focus_enabled(request: FuzzRequest) -> bool:
+    return request.metadata.get(FOCUS_SWITCH_KEY) is True
+
+
+def _focus_flags(
+    request: FuzzRequest, plan: FocusPlan | None,
+) -> tuple[str, ...]:
+    """One ``-focus_function=`` per planned function, in ``plan.functions`` order."""
+    if not _focus_enabled(request) or plan is None:
+        return ()
+    if plan.status != FOCUS_READY or plan.applied <= 0:
+        return ()
+    return plan.focus_flags()
+
+
+def _focus_receipt(
+    request: FuzzRequest, plan: FocusPlan | None,
+) -> dict[str, object]:
+    """JSON-safe record persisted as ``FuzzResult.metadata['focus']``.
+
+    ``budget_exhausted`` keeps its own ``reason`` (it is a budget refusal, not
+    a measured "no sink") and never blocks the campaign: the round still runs
+    with the plain argv and the degradation stays readable in the result.
+    """
+    unavailable = {
+        "status": "focus_unavailable",
+        "reason": "",
+        "functions": [],
+        "applied": 0,
+        "rejected_function_name": [],
+        "requested": 0,
+        "taint_digest": "",
+        "index_digest": "",
+    }
+    if not _focus_enabled(request):
+        unavailable["reason"] = "focus_disabled"
+        unavailable["status"] = "off"
+        return unavailable
+    if plan is None:
+        unavailable["reason"] = "focus_plan_missing"
+        return unavailable
+    if plan.status != FOCUS_READY or plan.applied <= 0:
+        # Includes taint_summary:no_path / taint_summary:budget_exhausted and
+        # the empty-focus refusal; the reason is never blank.
+        unavailable.update({
+            "status": plan.status,
+            "reason": plan.reason or "focus_reason_missing",
+            "rejected_function_name": list(plan.rejected_function_name),
+            "requested": plan.applied + len(plan.rejected_function_name),
+            "taint_digest": plan.evidence.get("taint_digest", ""),
+            "index_digest": plan.evidence.get("index_digest", ""),
+        })
+        return unavailable
+    return {
+        "status": plan.status,
+        "reason": plan.reason,
+        "functions": list(plan.functions),
+        "applied": plan.applied,
+        "rejected_function_name": list(plan.rejected_function_name),
+        # Emitted + rejected; FocusPlan does not keep the pre-truncation count.
+        "requested": plan.applied + len(plan.rejected_function_name),
+        "taint_digest": plan.evidence.get("taint_digest", ""),
+        "index_digest": plan.evidence.get("index_digest", ""),
+    }
+
+
 #: libFuzzer ``-seed`` is a 32-bit value; derived seeds stay in
 #: ``[0, 2**31 - 1)`` so every worker gets a legal, distinct seed.
 _SEED_MODULUS: int = (1 << 31) - 1
@@ -802,6 +883,7 @@ def _campaign_argv(
     settings: object,
     *,
     worker_id: int = 0,
+    focus_flags: tuple[str, ...] = (),
 ) -> tuple[list[str], float]:
     # workers == 1 keeps the declared seed verbatim (byte-identical argv);
     # parallel workers must never share one mutation sequence.
@@ -827,6 +909,9 @@ def _campaign_argv(
     if _watchdog_stall_seconds(settings) > 0:
         argv.append("-timeout=0")
     argv.append(f"-artifact_prefix={artifact_dir.as_posix()}/")
+    # F02.2: one flag per planned function, appended verbatim in plan order.
+    # No comma joining, no dedupe, no second sort; empty flags change nothing.
+    argv.extend(focus_flags)
     argv.append(str(corpus_dir))
     return argv, max(timeout_s, 60.0)
 
@@ -918,6 +1003,8 @@ def _worker_commands(
     spec: NativeCampaignSpec,
     settings: object,
     layout: tuple[WorkerLayout, ...],
+    *,
+    focus_flags: tuple[str, ...] = (),
 ) -> list[tuple[list[str], float]]:
     """One independent libFuzzer process per worker (option (a)).
 
@@ -934,6 +1021,7 @@ def _worker_commands(
             worker.crash_dir,
             settings,
             worker_id=worker.worker_id,
+            focus_flags=focus_flags,
         )
         for worker in layout
     ]
