@@ -14,10 +14,14 @@ from vulnagent.fuzz.engines.native_campaign import (
     NativeCampaignEngine,
 )
 from vulnagent.fuzz.focus_plan import (
+    DEGRADED_NATIVE_AST_FACTS,
+    DEGRADED_TAINT_BUDGET,
+    DEGRADED_TAINT_PARSER,
     FOCUS_READY,
     FOCUS_UNAVAILABLE,
     FocusPlan,
     focus_functions_from_taint,
+    focus_plan_from_loader,
 )
 from vulnagent.research.taint import SinkRef, TaintPath, TaintSource, TaintSummary
 
@@ -178,6 +182,7 @@ def test_focus_unavailable_is_persisted():
     assert metadata["focus"]["reason"] == "taint_summary:no_path"
     assert metadata["focus"]["applied"] == 0
     assert metadata["focus"]["degraded"] is True
+    assert metadata["focus"]["degraded_reason"] == ""
     assert metadata["reason_code"] == "native_run_id_missing"
 
 
@@ -208,3 +213,62 @@ def test_inconsistent_unavailable_plan_never_reports_applied():
     assert receipt["functions"] == []
     assert plan.focus_flags() == ()
     assert receipt["degraded"] is True
+
+
+# ---------------------------------------------------------------------------
+# F02.4: unavailable taint degrades explicitly; loader errors never escape
+# ---------------------------------------------------------------------------
+
+
+def test_unavailable_taint_marks_degraded():
+    # Reverse acceptance: deleting index.taint makes the loader raise. The
+    # mapping must degrade to focus_unavailable and never crash the campaign.
+    def missing_taint():
+        raise AttributeError("index.taint")
+
+    plan = focus_plan_from_loader(missing_taint)
+
+    assert plan.status == FOCUS_UNAVAILABLE
+    assert plan.applied == 0
+    assert plan.functions == ()
+    assert plan.degraded_reason == DEGRADED_NATIVE_AST_FACTS
+
+    receipt = _focus_receipt(_receipt_request(focus_enabled=True), plan)
+    assert receipt["degraded"] is True
+    assert receipt["degraded_reason"] == DEGRADED_NATIVE_AST_FACTS
+    assert receipt["applied"] == 0
+    assert receipt["reason"].startswith("taint_summary:loader_failed")
+
+
+@pytest.mark.parametrize(("status", "degraded_reason"), [
+    ("unavailable", DEGRADED_TAINT_PARSER),
+    ("parser_unsupported", DEGRADED_TAINT_PARSER),
+    ("budget_exhausted", DEGRADED_TAINT_BUDGET),
+    ("missing", DEGRADED_NATIVE_AST_FACTS),
+    ("loader_failed", DEGRADED_NATIVE_AST_FACTS),
+])
+def test_degraded_reason_tracks_taint_status(status, degraded_reason):
+    plan = focus_functions_from_taint(_summary(status))
+    assert plan.degraded_reason == degraded_reason
+    receipt = _focus_receipt(_receipt_request(focus_enabled=True), plan)
+    assert receipt["degraded"] is True
+    assert receipt["degraded_reason"] == degraded_reason
+
+
+def test_measured_no_path_is_unavailable_without_degraded_reason():
+    # ``no_path`` is a measured fact, not an unavailable one: the round is
+    # still marked degraded (it never ran as a directed fuzz, F02.3) but none
+    # of the three F02.4 degradation causes applies.
+    plan = focus_functions_from_taint(_summary("no_path"))
+    assert plan.degraded_reason == ""
+    receipt = _focus_receipt(_receipt_request(focus_enabled=True), plan)
+    assert receipt["degraded"] is True
+    assert receipt["degraded_reason"] == ""
+    assert receipt["reason"] == "taint_summary:no_path"
+
+
+def test_loader_none_summary_is_unavailable_not_crash():
+    plan = focus_plan_from_loader(lambda: None)
+    assert plan.status == FOCUS_UNAVAILABLE
+    assert plan.degraded_reason == DEGRADED_NATIVE_AST_FACTS
+    assert plan.focus_flags() == ()

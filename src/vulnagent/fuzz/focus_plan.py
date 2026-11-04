@@ -12,6 +12,7 @@ vulnerability status.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from vulnagent.research.taint import TaintSummary
@@ -26,6 +27,27 @@ DEFAULT_MAX_FOCUS = 8
 
 FOCUS_READY = "focus_ready"
 FOCUS_UNAVAILABLE = "focus_unavailable"
+
+#: The only reasons that may mark a focus round as degraded (spec F02.4).
+#: ``reason`` keeps the F02.1 form ``taint_summary:<status>``; these values say
+#: *why* the taint fact was missing, so a report can never call this round a
+#: successful "directed fuzz".
+DEGRADED_NATIVE_AST_FACTS = "native_ast_facts_unavailable"
+DEGRADED_TAINT_BUDGET = "taint_budget_exhausted"
+DEGRADED_TAINT_PARSER = "taint_parser_unsupported"
+DEGRADED_REASONS: tuple[str, ...] = (
+    DEGRADED_NATIVE_AST_FACTS,
+    DEGRADED_TAINT_BUDGET,
+    DEGRADED_TAINT_PARSER,
+)
+
+_DEGRADED_BY_STATUS: dict[str, str] = {
+    "missing": DEGRADED_NATIVE_AST_FACTS,
+    "loader_failed": DEGRADED_NATIVE_AST_FACTS,
+    "budget_exhausted": DEGRADED_TAINT_BUDGET,
+    "unavailable": DEGRADED_TAINT_PARSER,
+    "parser_unsupported": DEGRADED_TAINT_PARSER,
+}
 
 #: C keywords that are never valid function names (``str.isidentifier`` alone
 #: would accept them).
@@ -54,6 +76,7 @@ class FocusPlan:
     functions: tuple[str, ...] = ()
     applied: int = 0
     rejected_function_name: tuple[str, ...] = ()
+    degraded_reason: str = ""
     evidence: dict[str, str] = field(default_factory=dict)
 
     def focus_flags(self) -> tuple[str, ...]:
@@ -69,7 +92,7 @@ class FocusPlan:
 
 def _unavailable(
     summary: TaintSummary | None, status: str,
-    *, rejected: tuple[str, ...] = (),
+    *, rejected: tuple[str, ...] = (), degraded_reason: str = "",
 ) -> FocusPlan:
     evidence: dict[str, str] = {}
     if summary is not None:
@@ -81,10 +104,31 @@ def _unavailable(
         status=FOCUS_UNAVAILABLE,
         reason=f"taint_summary:{status}",
         functions=(),
+        degraded_reason=degraded_reason,
         applied=0,
         rejected_function_name=rejected,
         evidence=evidence,
     )
+
+
+def focus_plan_from_loader(
+    loader: Callable[[], TaintSummary | None],
+    *, max_focus: int = DEFAULT_MAX_FOCUS,
+) -> FocusPlan:
+    """Map the taint summary produced by ``loader``, never letting it crash.
+
+    ``loader`` is the injection point for ``ensure_taint(index).taint``. A
+    missing ``index.taint``, a broken cache or a tracer failure is an
+    *unavailable fact*, not a reason to abort the campaign: the round degrades
+    to a plain fuzz and says so through ``degraded_reason``.
+    """
+    try:
+        summary = loader()
+    except Exception as exc:  # noqa: BLE001 - degrade explicitly, never crash
+        return _unavailable(
+            None, f"loader_failed:{type(exc).__name__}",
+            degraded_reason=DEGRADED_NATIVE_AST_FACTS)
+    return focus_functions_from_taint(summary, max_focus=max_focus)
 
 
 def focus_functions_from_taint(
@@ -102,13 +146,17 @@ def focus_functions_from_taint(
         raise ValueError("max_focus must be positive")
 
     if summary is None:
-        return _unavailable(None, "missing")
+        return _unavailable(
+            None, "missing", degraded_reason=DEGRADED_NATIVE_AST_FACTS)
     if summary.status == "budget_exhausted":
         # The tracer ran out of budget: "no sink" is NOT a measured fact, so
         # this must never be reported as a plain no-target answer.
-        return _unavailable(summary, "budget_exhausted")
+        return _unavailable(
+            summary, "budget_exhausted", degraded_reason=DEGRADED_TAINT_BUDGET)
     if summary.status != "path_found":
-        return _unavailable(summary, summary.status)
+        return _unavailable(
+            summary, summary.status,
+            degraded_reason=_DEGRADED_BY_STATUS.get(summary.status, ""))
 
     candidates: list[tuple[int, str, str, str]] = []
     for path in summary.paths:

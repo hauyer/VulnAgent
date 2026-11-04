@@ -34,7 +34,7 @@ from ..corpus import (
     load_manifest_corpus,
     materialize_corpus,
 )
-from ..focus_plan import FOCUS_READY, FocusPlan
+from ..focus_plan import DEGRADED_NATIVE_AST_FACTS, FOCUS_READY, FocusPlan
 from ..libfuzzer import LibFuzzerRunStats, parse_libfuzzer_output
 from ..native_builder import NativeBuildError, NativeBuildResult, build_native_campaign
 from ..native_gate import (
@@ -816,6 +816,7 @@ def _focus_receipt(
         "rejected_function_name": [],
         "requested": 0,
         "degraded": True,
+        "degraded_reason": DEGRADED_NATIVE_AST_FACTS,
         "taint_digest": "",
         "index_digest": "",
     }
@@ -824,6 +825,7 @@ def _focus_receipt(
         unavailable["status"] = "off"
         # Deliberately disabled is not a degradation.
         unavailable["degraded"] = False
+        unavailable["degraded_reason"] = ""
         return unavailable
     if plan is None:
         unavailable["reason"] = "focus_plan_missing"
@@ -836,6 +838,7 @@ def _focus_receipt(
             "reason": plan.reason or "focus_reason_missing",
             "rejected_function_name": list(plan.rejected_function_name),
             "requested": plan.applied + len(plan.rejected_function_name),
+            "degraded_reason": plan.degraded_reason,
             "taint_digest": plan.evidence.get("taint_digest", ""),
             "index_digest": plan.evidence.get("index_digest", ""),
         })
@@ -849,6 +852,7 @@ def _focus_receipt(
         # Emitted + rejected; FocusPlan does not keep the pre-truncation count.
         "requested": plan.applied + len(plan.rejected_function_name),
         "degraded": False,
+        "degraded_reason": "",
         "taint_digest": plan.evidence.get("taint_digest", ""),
         "index_digest": plan.evidence.get("index_digest", ""),
     }

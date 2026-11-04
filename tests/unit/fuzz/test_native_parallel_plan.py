@@ -407,7 +407,7 @@ def test_focus_receipt_fields_are_stable_and_json_safe(tmp_path):
     assert set(receipt) == {
         "status", "reason", "functions", "applied",
         "rejected_function_name", "requested", "degraded",
-        "taint_digest", "index_digest",
+        "degraded_reason", "taint_digest", "index_digest",
     }
     assert receipt == {
         "status": FOCUS_READY,
@@ -417,6 +417,7 @@ def test_focus_receipt_fields_are_stable_and_json_safe(tmp_path):
         "rejected_function_name": ["if"],
         "requested": 2,
         "degraded": False,
+        "degraded_reason": "",
         "taint_digest": "td-1",
         "index_digest": "ix-1",
     }
