@@ -13,6 +13,7 @@ from .evidence_gap import (
 )
 from .fanout import FanoutBoundError, FanoutManager, FanoutPolicy
 from .feedback import CompactFeedback, FeedbackPolicy
+from .observation_loop import ObservationLoopPlanner
 from .output_guard import DISCOVERY_ROUTES, OutputGuard, TruncationRecord
 from .policies import RuntimePolicy
 from .router import (
@@ -51,6 +52,7 @@ __all__ = [
     "FanoutManager",
     "FanoutPolicy",
     "FeedbackPolicy",
+    "ObservationLoopPlanner",
     "OutputGuard",
     "PlanDecision",
     "PlannedAction",

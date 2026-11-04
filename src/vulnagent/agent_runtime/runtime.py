@@ -299,6 +299,7 @@ class AgentRuntime:
             state: RuntimeState,
         ) -> RuntimeState:
             metadata = dict(state["runtime_metadata"])
+            observation = state.get("observation")
             budget_expired, budget_error = self._task_budget_expired(context)
             recovered_route = next(
                 (name for name in pending_recovered_results if name in self._agents),
@@ -551,6 +552,10 @@ class AgentRuntime:
                     "termination_reason"
                 ] = decision.reason
 
+            self._record_observation_plan(metadata, context, decision)
+            if isinstance(metadata.get("observation_loop"), dict):
+                observation = dict(metadata["observation_loop"])
+
             if decision.execution_failed:
                 metadata["execution_failed"] = True
 
@@ -579,6 +584,8 @@ class AgentRuntime:
                     decision.route.value,
                 "runtime_metadata":
                     metadata,
+                "observation":
+                    observation,
             }
 
         builder.add_node("supervisor", supervise)
@@ -929,6 +936,27 @@ class AgentRuntime:
 
         return execute
 
+    @staticmethod
+    def _record_observation_plan(
+        metadata: dict[str, Any],
+        context: AnalysisContext,
+        decision: RouteDecision,
+    ) -> None:
+        """Expose the observation plan and its termination explanation."""
+
+        plan = decision.metadata.get("observation_loop")
+        if not isinstance(plan, dict):
+            return
+        metadata["observation_loop"] = dict(plan)
+        context.metadata["observation_loop"] = dict(plan)
+        termination = decision.metadata.get("observation_termination")
+        if isinstance(termination, str) and termination:
+            metadata["termination_reason"] = termination
+            metadata["termination_code"] = termination
+            detail = plan.get("termination_detail")
+            if isinstance(detail, str) and detail:
+                metadata["termination_detail"] = detail
+
     def _persist_runtime_checkpoint(
         self,
         context: AnalysisContext,
@@ -959,6 +987,7 @@ class AgentRuntime:
             "pending_actions": list(state.get("pending_actions", [])),
             "completed_agents": list(state.get("completed_agents", [])),
             "runtime_metadata": dict(state.get("runtime_metadata", {})),
+            "observation": state.get("observation"),
         }
         if self._context_checkpoint is not None:
             self._context_checkpoint(context)
@@ -1084,6 +1113,10 @@ class AgentRuntime:
         }
         if delegation is not None:
             payload.update(delegation.as_payload())
+        if route is AgentRoute.FUZZ:
+            plan = context.metadata.get("observation_loop")
+            if isinstance(plan, dict) and isinstance(plan.get("next_target"), dict):
+                payload["observation_target"] = plan["next_target"]
         return AgentMessage(
             message_id=new_message_id(),
             task_id=task_id,

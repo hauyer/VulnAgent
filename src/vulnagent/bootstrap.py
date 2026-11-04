@@ -20,6 +20,7 @@ from vulnagent.agent_runtime import (
     AgentRuntime,
     CapabilityName,
     EvidenceGapPlanner,
+    ObservationLoopPlanner,
     RuntimePolicy,
     Supervisor,
     ToolRegistry,
@@ -682,6 +683,7 @@ def build_application(
             available_routes=set(resolved_agent_registry.list_agents()),
             gap_planner=gap_planner,
             profile_hint_reader=read_profile_routes,
+            observation_planner=ObservationLoopPlanner(),
         ),
     )
 

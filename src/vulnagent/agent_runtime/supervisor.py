@@ -16,6 +16,7 @@ from vulnagent.contracts import (
 )
 
 from .evidence_gap import EvidenceGapPlanner, PlanDecision, PlannedAction
+from .observation_loop import ObservationLoopPlanner
 from .router import AgentRoute, RouteDecision
 from .state import RuntimeState
 
@@ -35,6 +36,7 @@ class Supervisor:
         available_routes: set[str] | None = None,
         gap_planner: EvidenceGapPlanner | None = None,
         profile_hint_reader: Callable[[Task], set[str] | None] | None = None,
+        observation_planner: ObservationLoopPlanner | None = None,
     ) -> None:
         if max_analysis_retries < 0:
             raise ValueError(
@@ -45,6 +47,7 @@ class Supervisor:
         self.available_routes = available_routes
         self.gap_planner = gap_planner
         self.profile_hint_reader = profile_hint_reader
+        self.observation_planner = observation_planner
         self._gap_plan: PlanDecision | None = None
 
     def decide(self, task: Task, context: AnalysisContext, state: RuntimeState) -> RouteDecision:
@@ -156,6 +159,9 @@ class Supervisor:
             AgentRoute.FUZZ.value,
             AgentRoute.LLM_VULNERABILITY.value,
         }:
+            observation = self._observation_decision(task, context, state)
+            if observation is not None:
+                return observation
             return RouteDecision(AgentRoute.VERIFICATION, "dynamic evidence is ready for verification")
         if current == AgentRoute.COURSE_TASK.value:
             return RouteDecision(
@@ -391,3 +397,50 @@ class Supervisor:
             for message in context.messages
         )
         return authorized and suitable and planned
+
+    def _observation_decision(
+        self,
+        task: Task,
+        context: AnalysisContext,
+        state: RuntimeState,
+    ) -> RouteDecision | None:
+        """Request one bounded observation round, or expose why it was suppressed."""
+
+        if self.observation_planner is None:
+            return None
+        if state["current_agent"] != AgentRoute.FUZZ.value:
+            return None
+        if not self._available(AgentRoute.FUZZ, task):
+            return RouteDecision(
+                AgentRoute.VERIFICATION,
+                "dynamic evidence is ready for verification",
+                metadata={"observation_suppressed": "fuzz_route_unavailable"},
+            )
+        modes = self._analysis_modes(task)
+        if not (
+            modes & {ANALYSIS_MODE_RESEARCH, ANALYSIS_MODE_NATIVE_FUZZ}
+            or self._fuzz_requested(task, context)
+        ):
+            return RouteDecision(
+                AgentRoute.VERIFICATION,
+                "dynamic evidence is ready for verification",
+                metadata={"observation_suppressed": "fuzz_not_authorized"},
+            )
+        plan = self.observation_planner.plan(task, context, state)
+        public = plan.to_public_dict()
+        if plan.route is AgentRoute.FUZZ and plan.targets:
+            return RouteDecision(
+                AgentRoute.FUZZ,
+                "observation_loop:bounded_extra_round",
+                metadata={"observation_loop": public},
+            )
+        if plan.termination is not None:
+            return RouteDecision(
+                AgentRoute.VERIFICATION,
+                f"observation_loop:{plan.termination}",
+                metadata={
+                    "observation_loop": public,
+                    "observation_termination": plan.termination,
+                },
+            )
+        return None

@@ -66,6 +66,17 @@ class EvidenceGapKind(str, Enum):
     ENGINE_DISAGREEMENT = "engine_disagreement"
     EVIDENCE_SUFFICIENT = "evidence_sufficient"
     TARGET_BLOCKED = "target_blocked"
+    # AUD-16: observation-driven loop gaps.  Same enum, no parallel vocabulary.
+    OBSERVATION_UNAVAILABLE = "observation_unavailable"
+    HARNESS_BLOCKED = "harness_blocked"
+    INPUT_REACH_UNPROVEN = "input_reach_unproven"
+    EVIDENCE_INCOMPLETE = "evidence_incomplete"
+    EVIDENCE_UNDETERMINED = "evidence_undetermined"
+    COVERAGE_UNMEASURED = "coverage_unmeasured"
+    COVERAGE_PLATEAU = "coverage_plateau"
+    CRASH_ABSENT = "crash_absent"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    NO_GAP = "no_gap"
 
 
 class PlannedAction(str, Enum):
@@ -81,6 +92,11 @@ class PlannedAction(str, Enum):
     VERIFICATION = "verification"
     STOP_BLOCKED = "stop_blocked"
     STOP_UNCERTAIN = "stop_uncertain_missing_evidence"
+    # AUD-16: actions only the observation loop may request.
+    COLLECT_COVERAGE = "collect_coverage"
+    CHANGE_INPUT_STRATEGY = "change_input_strategy"
+    COLLECT_EVIDENCE = "collect_evidence"
+    STOP_BUDGET = "stop_budget"
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +188,34 @@ _ACTION_BINDINGS: dict[PlannedAction, ActionBinding] = {
         permission_required="static_read",
         expected_evidence="verification verdict with missing-evidence list",
         failure_fallback=PlannedAction.STOP_UNCERTAIN,
+    ),
+    PlannedAction.COLLECT_COVERAGE: ActionBinding(
+        action=PlannedAction.COLLECT_COVERAGE,
+        budget_seconds=120,
+        permission_required="dynamic_run",
+        expected_evidence="measured coverage rate and delta",
+        failure_fallback=PlannedAction.STOP_UNCERTAIN,
+    ),
+    PlannedAction.CHANGE_INPUT_STRATEGY: ActionBinding(
+        action=PlannedAction.CHANGE_INPUT_STRATEGY,
+        budget_seconds=300,
+        permission_required="dynamic_run",
+        expected_evidence="new input strategy with measurable delta",
+        failure_fallback=PlannedAction.STOP_UNCERTAIN,
+    ),
+    PlannedAction.COLLECT_EVIDENCE: ActionBinding(
+        action=PlannedAction.COLLECT_EVIDENCE,
+        budget_seconds=120,
+        permission_required="static_read",
+        expected_evidence="concrete evidence for each listed item",
+        failure_fallback=PlannedAction.STOP_UNCERTAIN,
+    ),
+    PlannedAction.STOP_BUDGET: ActionBinding(
+        action=PlannedAction.STOP_BUDGET,
+        budget_seconds=0,
+        permission_required="none",
+        expected_evidence="no further action within the remaining budget",
+        failure_fallback=PlannedAction.STOP_BLOCKED,
     ),
 }
 
