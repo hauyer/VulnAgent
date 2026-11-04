@@ -478,3 +478,47 @@ def test_watchdog_off_keeps_golden_argv(tmp_path):
     argv, _ = _campaign_argv(BINARY, spec, corpus_dir, artifact_dir, settings)
 
     assert argv == _golden_argv(corpus_dir, artifact_dir)
+
+
+def test_dict_flag_only_when_path_present(tmp_path):
+    """F03.2: ``-dict`` appears iff a verified absolute dict file is declared."""
+
+    dict_file = tmp_path / "demo.dict"
+    dict_file.write_text('"DEMO"\n', encoding="utf-8")
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1, dict_path=str(dict_file)))
+    )
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+
+    argv, _ = _campaign_argv(BINARY, spec, corpus_dir, artifact_dir, _settings())
+
+    assert argv == [
+        BINARY,
+        "-runs=100",
+        "-seed=7",
+        f"-dict={dict_file.as_posix()}",
+        f"-artifact_prefix={artifact_dir.as_posix()}/",
+        str(corpus_dir),
+    ]
+
+
+def test_missing_dict_path_is_refused_by_name(tmp_path):
+    """Reverse acceptance: an unreadable dict never silently degrades to no dict."""
+
+    missing = tmp_path / "absent.dict"
+    with pytest.raises(NativeSpecError) as raised:
+        load_native_campaign_spec(
+            _request(_target(tmp_path), _raw(workers=1, dict_path=str(missing)))
+        )
+
+    assert raised.value.code == "native_dict_missing"
+
+
+def test_relative_dict_path_is_refused(tmp_path):
+    with pytest.raises(NativeSpecError) as raised:
+        load_native_campaign_spec(
+            _request(_target(tmp_path), _raw(workers=1, dict_path="demo.dict"))
+        )
+
+    assert raised.value.code == "native_spec_invalid:dict_path"

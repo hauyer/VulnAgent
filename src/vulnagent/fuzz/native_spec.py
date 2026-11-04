@@ -105,6 +105,9 @@ class NativeCampaignSpec:
     corpus_manifest: Path | None = None
     #: ``existing`` (default) keeps today's seed/bootstrap behaviour.
     corpus_mode: str = "existing"
+    #: F03.2: optional libFuzzer ``-dict`` file. ``None`` keeps the argv
+    #: byte-identical to the pre-F03 golden command.
+    dict_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +184,7 @@ def load_native_campaign_spec(request: object) -> NativeCampaignSpec:
             f"corpus_mode={corpus_mode} requires an explicit corpus_manifest",
         )
     format_name = _require_str(raw.get("format"), "format")
+    dict_path = _resolve_dict_path(raw.get("dict_path"))
 
     fixed_sources = _require_absolute_files(
         raw.get("fixed_sources", []), "fixed_sources"
@@ -241,6 +245,7 @@ def load_native_campaign_spec(request: object) -> NativeCampaignSpec:
         prebuilt_binary_sha256=prebuilt_sha,
         corpus_manifest=corpus_manifest,
         corpus_mode=corpus_mode,
+        dict_path=dict_path,
     )
 
 
@@ -625,6 +630,27 @@ def _optional_absolute_file(value: object, field_name: str) -> Path | None:
     if not path.is_file():
         raise NativeSpecError(
             f"native_spec_invalid:{field_name}", f"{value} is not a file"
+        )
+    return path
+
+
+def _resolve_dict_path(value: object) -> Path | None:
+    """F03.2: optional absolute ``-dict`` file, refused by name when missing.
+
+    A declared but unreadable dictionary must never be silently dropped: the
+    campaign would run with no comparison-guided mutations while claiming it
+    used a dictionary, so the refusal code is explicit (``native_dict_missing``).
+    """
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise NativeSpecError(
+            "native_spec_invalid:dict_path", "dict_path must be an absolute path"
+        )
+    path = Path(value)
+    if not path.is_file():
+        raise NativeSpecError(
+            "native_dict_missing", f"dict_path is not a readable file: {value}"
         )
     return path
 

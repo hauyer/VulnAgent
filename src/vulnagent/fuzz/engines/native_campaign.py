@@ -912,6 +912,10 @@ def _campaign_argv(
         timeout_s = float(seconds + 120)
     if spec.max_len is not None:
         argv.append(f"-max_len={spec.max_len}")
+    # F03.2: dictionary guided mutations, only when a verified path is declared.
+    # ``dict_path=None`` leaves the golden argv byte-identical.
+    if spec.dict_path is not None:
+        argv.append(f"-dict={spec.dict_path.as_posix()}")
     # External watchdog owns stopping. libFuzzer's own timer is wall-clock based:
     # a WSL2 clock jump made it print "timeout after -2 seconds" and exit 70,
     # killing 7/8 workers. With the watchdog on we pass -timeout=0; off leaves
