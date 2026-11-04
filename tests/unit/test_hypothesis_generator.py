@@ -50,3 +50,17 @@ class TestHypothesisGenerator:
             entry_points=({"name": "main"},),
         )
         assert generate_hypotheses(pm) == []
+
+    def test_exec_sink_enters_the_lead_surface(self) -> None:
+        pm = ProgramMap(
+            snapshot=RepoSnapshot(
+                snapshot_id="s", project_identity="t", commit="", target_dir=".",
+            ),
+            symbols=(),
+            call_graph={"parse": ("system",)},
+            entry_points=({"name": "parse"},),
+        )
+        hyps = generate_hypotheses(pm)
+        exec_hyp = next(h for h in hyps if h.target_sink == "system")
+        # cwe comes from the sink catalog (exec tier), not a name table.
+        assert exec_hyp.cwe == "CWE-78"

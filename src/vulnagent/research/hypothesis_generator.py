@@ -38,6 +38,7 @@ from vulnagent.research.localized_candidates import (
 from vulnagent.research.program_model import ProgramMap
 from vulnagent.research.program_index import ProgramIndex
 from vulnagent.research.reachability import ReachabilitySummary
+from vulnagent.research.sink_catalog import DANGEROUS_SINKS, SINK_BY_NAME
 
 __all__ = [
     "generate_hypotheses",
@@ -49,11 +50,13 @@ __all__ = [
     "scope_hypotheses_to_instrumented_universe",
 ]
 
-#: The dangerous call surface the discovery layer cares about. Kept in sync
-#: with the sink catalog; this is a *lead surface*, not a vuln verdict.
-DANGEROUS = {
+#: The dangerous call surface the discovery layer cares about. Derived from the
+#: sink catalog (tiers ``write``/``exec``), so the catalog stays the single
+#: source of truth; this is a *lead surface*, not a vuln verdict. The legacy
+#: seven names are kept explicitly: the derivation only ever adds names.
+DANGEROUS: set[str] = {
     "strcpy", "strcat", "sprintf", "memcpy", "memmove", "free", "malloc",
-}
+} | {sink.name for sink in DANGEROUS_SINKS if sink.tier in {"write", "exec"}}
 
 _NON_PRODUCT_PATH_PARTS = frozenset({
     "test", "tests", "testdata", "test_data", "test-utils", "test_utils",
@@ -150,12 +153,17 @@ def reorder_by_feedback(
 
 
 def _cwe_for(sink: str) -> str:
+    """CWE lead for a callee: the sink catalog is authoritative, the legacy
+    name table is only a fallback for names the catalog does not carry."""
+    entry = SINK_BY_NAME.get(sink.casefold())
+    if entry is not None:
+        return entry.cwe
     table = {
         "strcpy": "CWE-120", "strcat": "CWE-120", "sprintf": "CWE-120",
         "memcpy": "CWE-119", "memmove": "CWE-119",
         "free": "CWE-415", "malloc": "CWE-190",
     }
-    return table.get(sink, "CWE-unknown")
+    return table.get(sink.casefold(), "CWE-unknown")
 
 
 # ---------------------------------------------------------------------------

@@ -58,6 +58,7 @@ _MAX_CFG_NODES = 256
 _MAX_CFG_EDGES = 512
 _MAX_CONDITION_AST_NODES = 256
 _MAX_CONDITION_COMPARISONS = 8
+_MAX_WRITE_TARGETS = 8
 _COMPARISON_OPERATORS = frozenset({"<", "<=", ">", ">=", "==", "!="})
 
 
@@ -216,6 +217,109 @@ def _indexed_expressions(
             "node_type": expression.type,
         })
     return indexes, truncated
+
+
+def _unwrap_target(node: Node | None) -> Node | None:
+    """Strip parenthesized wrappers around an assignment LHS."""
+    current = node
+    while current is not None and current.type == "parenthesized_expression":
+        if not current.named_children:
+            return None
+        current = current.named_children[0]
+    return current
+
+
+def _write_targets(node: Node | None, source: bytes) -> list[dict[str, Any]]:
+    """Structured backing-store write targets for one assignment LHS.
+
+    This is an *additive* companion to ``targets`` (which stays a flat list of
+    identifier names for backward compatibility). It records the syntactic
+    shape of the destination so a later taint stage can tell a plain scalar
+    write (``x = tainted``) from an array index write (``buf[i] = tainted``),
+    a struct field write (``s->f = tainted``) or a pointer dereference write
+    (``*p = tainted``). It is bounded syntax evidence only: it does not resolve
+    aliases, types or bounds.
+    """
+    target = _unwrap_target(node)
+    if target is None:
+        return []
+    shape = target.type
+    if shape == "identifier":
+        text = _text(target, source, limit=120)
+        return [{
+            "kind": "name",
+            "base": text,
+            "field_path": [],
+            "index": None,
+            "text": _text(target, source),
+        }]
+    if shape == "field_expression":
+        argument = target.child_by_field_name("argument")
+        field = target.child_by_field_name("field")
+        return [{
+            "kind": "field",
+            "base": _text(argument, source, limit=120),
+            "field_path": [_text(field, source, limit=120)] if field is not None else [],
+            "index": None,
+            "text": _text(target, source),
+        }]
+    if shape in _INDEX_TYPES:
+        container = (
+            target.child_by_field_name("argument")
+            or target.child_by_field_name("operand")
+        )
+        index = target.child_by_field_name("index")
+        base = _text(container, source, limit=120)
+        field_path: list[str] = []
+        if container is not None and container.type == "field_expression":
+            argument = container.child_by_field_name("argument")
+            field = container.child_by_field_name("field")
+            base = _text(argument, source, limit=120)
+            if field is not None:
+                field_path = [_text(field, source, limit=120)]
+        return [{
+            "kind": "index",
+            "base": base,
+            "field_path": field_path,
+            "index": _text(index, source, limit=120) if index is not None else None,
+            "text": _text(target, source),
+        }]
+    if shape == "pointer_expression":
+        argument = target.child_by_field_name("argument")
+        return [{
+            "kind": "deref",
+            "base": _text(argument, source, limit=120),
+            "field_path": [],
+            "index": None,
+            "text": _text(target, source),
+        }]
+    if shape == "array_declarator":
+        declarator = target.child_by_field_name("declarator")
+        return [{
+            "kind": "name",
+            "base": _declarator_name(declarator, source),
+            "field_path": [],
+            "index": None,
+            "text": _text(target, source),
+        }]
+    return []
+
+
+def _return_fact(node: Node, source: bytes) -> dict[str, Any]:
+    """Bounded ``return`` expressions (syntax only; no taint claim)."""
+    values = list(node.named_children)[:_MAX_WRITE_TARGETS]
+    expression = ", ".join(_text(value, source) for value in values)[:_MAX_NODE_TEXT]
+    identifiers: list[str] = []
+    for value in values:
+        for name in _identifier_names(value, source):
+            if name not in identifiers:
+                identifiers.append(name)
+    return {
+        "kind": "return",
+        "expression": expression,
+        "expression_identifiers": identifiers,
+        "text": _text(node, source),
+    }
 
 
 def _declarator_name(node: Node | None, source: bytes) -> str:
@@ -615,6 +719,8 @@ class NativeSourceParser:
                 assignment = self._assignment(node, source)
                 if assignment is not None:
                     facts.append({**base, "kind": "assignment", **assignment})
+            elif node.type == "return_statement":
+                facts.append({**base, **_return_fact(node, source)})
             elif node.type in _CONDITION_TYPES:
                 condition = node.child_by_field_name("condition")
                 if condition is not None:
@@ -675,6 +781,7 @@ class NativeSourceParser:
         priority = {
             "condition": 0,
             "array_declaration": 1,
+            "return": 2,
             "call": 2,
             "assignment": 3,
             "index": 4,
@@ -714,6 +821,7 @@ class NativeSourceParser:
         )
         return {
             "targets": targets,
+            "write_targets": _write_targets(left, source)[:_MAX_WRITE_TARGETS],
             "expression": _text(right, source),
             "expression_identifiers": _identifier_names(right, source),
             "index_expressions": index_expressions,
