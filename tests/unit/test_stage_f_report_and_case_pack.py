@@ -205,6 +205,31 @@ class TestCasePackValidation:
             validate_case_pack_or_raise(pack)
         assert "missing.log" in str(exc.value)
 
+    def test_rejects_ok_false_with_empty_problems(self) -> None:
+        """AUD-13: ok=False 且 problems 为空 ⇒ 不可判定即不可信，必须拒绝。"""
+        pack = self._pack(IntegrityReport(
+            total=0, readable=0, hash_matches=0, problems=(),
+        ))
+        with pytest.raises(CasePackValidationError) as exc:
+            validate_case_pack_or_raise(pack, profile="v03-source")
+        msg = str(exc.value)
+        assert "integrity_unverifiable" in msg
+        assert "total=0" in msg
+        assert "readable=0" in msg
+        assert "hash_matches=0" in msg
+
+    def test_integrity_none_is_not_rejected_by_this_rule(self) -> None:
+        """AUD-13 已知未修分支：pack.integrity=None 时本条完整性规则不生效。
+
+        只作可见性断言，避免把未修分支写成已修；不改变既有行为。
+        """
+        pack = CasePack(
+            case_id="cand-1",
+            dimensions=(DimensionReport(key="target_identity", status="ok"),),
+            integrity=None,
+        )
+        validate_case_pack_or_raise(pack, profile="v03-source")
+
     def test_rejects_missing_required_evidence(self, tmp_path) -> None:
         pack = self._pack(IntegrityReport(
             total=0, readable=0, hash_matches=0, problems=(),
@@ -285,9 +310,13 @@ class TestCasePackValidation:
         assert "mock" in str(exc.value).lower()
 
     def test_real_profile_still_passes(self) -> None:
-        """回归：非 mock 来源运行且无 mock finding 时不因新门槛而拒绝。"""
+        """回归：非 mock 来源运行且无 mock finding 时不因新门槛而拒绝。
+
+        AUD-13: 夹具收紧为真正 ok 的完整性报告；旧的 total=0/problems 空 夹具
+        正是 fail-open 状态，已由 test_rejects_ok_false_with_empty_problems 覆盖。
+        """
         pack = self._pack(IntegrityReport(
-            total=0, readable=0, hash_matches=0, problems=(),
+            total=1, readable=1, hash_matches=1, problems=(),
         ))
         validate_case_pack_or_raise(pack, profile="v03-source", findings=[])
 

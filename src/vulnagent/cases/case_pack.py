@@ -341,7 +341,21 @@ def validate_case_pack_or_raise(
             f"formal cases"
         )
     if pack.integrity is not None and not pack.integrity.ok:
-        problems.extend(pack.integrity.problems)
+        if pack.integrity.problems:
+            problems.extend(pack.integrity.problems)
+        else:
+            # Fail-closed: an integrity report that is not ``ok`` but lists no
+            # problem is UNVERIFIABLE (e.g. no artifact-bearing evidence was
+            # walked at all).  An empty problem list must never be read as a
+            # silent pass.
+            problems.append(
+                "integrity_unverifiable: integrity report is not ok but lists "
+                "no problem "
+                f"(total={pack.integrity.total}, "
+                f"readable={pack.integrity.readable}, "
+                f"hash_matches={pack.integrity.hash_matches}); an unverifiable "
+                "evidence chain cannot be packaged as a formal case"
+            )
 
     ev_list = list(evidence)
     ev_ids = {getattr(e, "evidence_id", "") for e in ev_list}
