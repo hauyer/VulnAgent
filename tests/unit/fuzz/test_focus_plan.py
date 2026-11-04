@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 
+from vulnagent.contracts import FuzzRequest
+from vulnagent.fuzz.engines.native_campaign import (
+    _focus_receipt,
+    NativeCampaignEngine,
+)
 from vulnagent.fuzz.focus_plan import (
     FOCUS_READY,
     FOCUS_UNAVAILABLE,
@@ -134,3 +141,70 @@ def test_plan_carries_no_verdict_or_severity():
     plan = focus_functions_from_taint(
         _summary("path_found", [_path("p1", "exec", "run_cmd")]))
     assert set(plan.evidence) == {"taint_digest", "index_digest"}
+
+
+# ---------------------------------------------------------------------------
+# F02.3: focus_unavailable is persisted, never just logged
+# ---------------------------------------------------------------------------
+
+
+def _receipt_request(**metadata) -> SimpleNamespace:
+    return SimpleNamespace(metadata=dict(metadata))
+
+
+def test_focus_unavailable_is_persisted():
+    plan = FocusPlan(
+        status=FOCUS_UNAVAILABLE,
+        reason="taint_summary:no_path",
+        functions=(),
+        applied=0,
+        rejected_function_name=(),
+        evidence={"taint_digest": "td-1", "index_digest": "ix-1"},
+    )
+    engine = NativeCampaignEngine(SimpleNamespace(), focus_plan=plan)
+    request = FuzzRequest(
+        task_id="task-focus",
+        target_id="target-focus",
+        target_path="target.bin",
+        authorized=True,
+        metadata={"focus_enabled": True},
+    )
+
+    result = asyncio.run(engine.run(request))
+
+    metadata = result.metadata
+    assert metadata["focus"] == metadata["native"]["focus"]
+    assert metadata["focus"]["status"] == FOCUS_UNAVAILABLE
+    assert metadata["focus"]["reason"] == "taint_summary:no_path"
+    assert metadata["focus"]["applied"] == 0
+    assert metadata["focus"]["degraded"] is True
+    assert metadata["reason_code"] == "native_run_id_missing"
+
+
+def test_degraded_flag_set_when_focus_unavailable():
+    request = _receipt_request(focus_enabled=True)
+    no_path = FocusPlan(
+        status=FOCUS_UNAVAILABLE, reason="taint_summary:no_path",
+        evidence={"taint_digest": "td-1", "index_digest": "ix-1"})
+    assert _focus_receipt(request, no_path)["degraded"] is True
+    assert _focus_receipt(request, None)["degraded"] is True
+    assert _focus_receipt(_receipt_request(), no_path)["degraded"] is False
+
+    ready = FocusPlan(
+        status=FOCUS_READY, reason="taint_summary:path_found",
+        functions=("copy_into",), applied=1,
+        evidence={"taint_digest": "td-1", "index_digest": "ix-1"})
+    assert _focus_receipt(request, ready)["degraded"] is False
+
+
+def test_inconsistent_unavailable_plan_never_reports_applied():
+    # Reverse acceptance: an upstream plan claiming applied>0 while unavailable
+    # must not leak a non-zero applied count, and no flag is produced.
+    plan = FocusPlan(
+        status=FOCUS_UNAVAILABLE, reason="taint_summary:no_path",
+        functions=("copy_into",), applied=2)
+    receipt = _focus_receipt(_receipt_request(focus_enabled=True), plan)
+    assert receipt["applied"] == 0
+    assert receipt["functions"] == []
+    assert plan.focus_flags() == ()
+    assert receipt["degraded"] is True

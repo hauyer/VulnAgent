@@ -57,7 +57,13 @@ class FocusPlan:
     evidence: dict[str, str] = field(default_factory=dict)
 
     def focus_flags(self) -> tuple[str, ...]:
-        """Return the exact ``-focus_function=...`` argv fragment (one per name)."""
+        """Return the exact ``-focus_function=...`` argv fragment (one per name).
+
+        Only a ready plan with a positive applied count may emit flags; an
+        inconsistent plan cannot smuggle a focus flag into the argv.
+        """
+        if self.status != FOCUS_READY or self.applied <= 0:
+            return ()
         return tuple(f"-focus_function={name}" for name in self.functions)
 
 

@@ -548,6 +548,7 @@ class NativeCampaignEngine:
             "toolchain_fingerprint": toolchain.fingerprint,
             "gate": decision.to_metadata(),
             "focus": _focus_receipt(request, self._focus_plan),
+            "native": {"focus": _focus_receipt(request, self._focus_plan)},
         }
 
         identity_doc = build_run_identity(
@@ -728,6 +729,7 @@ class NativeCampaignEngine:
             "run_root": str(run_root) if run_root is not None else None,
             "crash_candidates": [],
             "focus": _focus_receipt(request, self._focus_plan),
+            "native": {"focus": _focus_receipt(request, self._focus_plan)},
         }
         if record_write_error is not None:
             metadata["failure_record_error"] = record_write_error
@@ -813,12 +815,15 @@ def _focus_receipt(
         "applied": 0,
         "rejected_function_name": [],
         "requested": 0,
+        "degraded": True,
         "taint_digest": "",
         "index_digest": "",
     }
     if not _focus_enabled(request):
         unavailable["reason"] = "focus_disabled"
         unavailable["status"] = "off"
+        # Deliberately disabled is not a degradation.
+        unavailable["degraded"] = False
         return unavailable
     if plan is None:
         unavailable["reason"] = "focus_plan_missing"
@@ -843,6 +848,7 @@ def _focus_receipt(
         "rejected_function_name": list(plan.rejected_function_name),
         # Emitted + rejected; FocusPlan does not keep the pre-truncation count.
         "requested": plan.applied + len(plan.rejected_function_name),
+        "degraded": False,
         "taint_digest": plan.evidence.get("taint_digest", ""),
         "index_digest": plan.evidence.get("index_digest", ""),
     }
