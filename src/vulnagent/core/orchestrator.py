@@ -1481,6 +1481,7 @@ class Orchestrator:
             pending_actions=list(pending_actions),
             completed_agents=list(completed_agents),
             runtime_metadata=dict(runtime_metadata),
+            observation=checkpoint.get("observation"),
         )
         return context, state, recovered_result, recovery_mode
 
