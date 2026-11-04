@@ -973,8 +973,10 @@ from vulnagent.automation.longhaul_campaign import (
 from vulnagent.research.run_campaign import CampaignSession, RunBudget
 from vulnagent.research.research_memory import ResearchMemoryRepository
 from vulnagent.research.program_facts import build_sync_program_index, mask_source_code
-from vulnagent.research.program_index import ensure_reachability
+from vulnagent.research.program_index import ensure_reachability, ensure_taint
 from vulnagent.research.reachability import ReachabilitySummary
+from vulnagent.research.sink_catalog import SINK_TIER_ORDER
+from vulnagent.research.taint import TaintSummary
 from vulnagent.research.input_recipe import (
     materialize_experiment_inputs,
     resolve_binary_length_recipe,
@@ -1304,6 +1306,108 @@ def _record_reachability_stage(
         "index_digest": summary.index_digest,
     }
     return stage, record("reachability", data, path)
+
+
+def _record_taint_stage(
+    summary: TaintSummary,
+    *,
+    workspace: Path,
+    record: Callable[..., Evidence],
+) -> tuple[dict[str, object], Evidence]:
+    """Persist the frozen taint projection as one tool-result evidence.
+
+    ``status`` and ``reason`` are copied verbatim (a ``budget_exhausted`` hit is
+    never folded into ``no_path`` here); the same ``index_digest`` /
+    ``taint_digest`` are echoed in the stage so a consumer can join this
+    projection to the exact index snapshot and the same summary bytes.
+    """
+    tier_counts: dict[str, int] = {}
+    for taint_path in summary.paths:
+        tier_counts[taint_path.sink.tier] = (
+            tier_counts.get(taint_path.sink.tier, 0) + 1
+        )
+    data = {
+        "index_digest": summary.index_digest,
+        "taint_digest": summary.taint_digest,
+        "status": summary.status,
+        "reason": summary.reason,
+        "truncated": summary.truncated,
+        "scope": summary.scope,
+        "path_count": len(summary.paths),
+        "tier_counts": dict(sorted(tier_counts.items())),
+        "counters": dict(summary.counters),
+        "caps": dict(summary.caps),
+        "paths_by_callsite": dict(summary.paths_by_callsite),
+    }
+    path = workspace / "taint_summary.json"
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8", newline="\n",
+    )
+    stage = {
+        "status": summary.status,
+        "reason": summary.reason,
+        "truncated": summary.truncated,
+        "path_count": len(summary.paths),
+        "tier_counts": dict(sorted(tier_counts.items())),
+        "index_digest": summary.index_digest,
+        "taint_digest": summary.taint_digest,
+    }
+    return stage, record("taint", data, path)
+
+
+def _normalized_source_path(value: str) -> str:
+    text = str(value or "").replace("\\", "/").casefold()
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _taint_context_for_location(
+    summary: TaintSummary | None,
+    *,
+    file: str,
+    line: int,
+) -> dict[str, object] | None:
+    """Return path-backed taint context for a candidate location, or ``None``.
+
+    Association is by the sink callsite's own ``file:line``. A candidate that
+    cannot be tied to a concrete sink callsite gets no context (never a
+    fabricated one); ``budget_exhausted`` / ``unknown`` summaries are not paths.
+    """
+    if summary is None or summary.status != "path_found" or not file or not line:
+        return None
+    target = _normalized_source_path(file)
+    if not target:
+        return None
+    matches = []
+    for taint_path in summary.paths:
+        sink_file = _normalized_source_path(taint_path.sink.file)
+        if taint_path.sink.line != line:
+            continue
+        if (
+            sink_file == target
+            or sink_file.endswith("/" + target)
+            or target.endswith("/" + sink_file)
+        ):
+            matches.append(taint_path)
+    if not matches:
+        return None
+    best = min(matches, key=lambda item: (
+        SINK_TIER_ORDER.index(item.sink.tier)
+        if item.sink.tier in SINK_TIER_ORDER else len(SINK_TIER_ORDER),
+        item.path_len,
+        item.path_id,
+    ))
+    return {
+        "taint_status": "path_found",
+        "path_id": best.path_id,
+        "callsite_id": best.sink.callsite_id,
+        "source_kind": best.source.kind,
+        "sink_tier": best.sink.tier,
+        "sink_subtype": best.sink.subtype,
+        "confidence": best.confidence,
+    }
 
 
 def _reachable_unobserved_sinks(
@@ -5069,6 +5173,18 @@ class AutomationDiscoveryEngine:
                 record=record,
             )
             stages["reachability"] = reachability_stage
+
+            # AUD-15 T7: taint is the second independent projection over the
+            # same snapshot. It is recorded BEFORE any hypothesis so every lead
+            # can cite it, and a budget hit keeps its raw status/reason instead
+            # of becoming a verdict or a "no path" filter.
+            program_index = ensure_taint(program_index)
+            taint_stage, _taint_evidence = _record_taint_stage(
+                program_index.taint,
+                workspace=workspace,
+                record=record,
+            )
+            stages["taint"] = taint_stage
 
             # --- Stage C1: the bounded pre-execution candidate hypothesis set.
             # Built from ProgramIndex facts ONLY, BEFORE any harness generation,
@@ -15743,6 +15859,11 @@ class AutomationDiscoveryEngine:
                                                           "candidates": [], "zero_day_claim": False}
                 fn, file, line = parse_top_frame(log)
                 location = f"{file}:{line}" if file and line else (fn or "")
+                taint_context = _taint_context_for_location(
+                    program_index.taint, file=file, line=line,
+                )
+                if taint_context is not None:
+                    candidate_metadata["taint_context"] = taint_context
                 if signature and crash.root_cause_key != "unattributed":
                     # Independent vulnerable-build replay is useful even when
                     # the user has not supplied a fixed tree.  The formal

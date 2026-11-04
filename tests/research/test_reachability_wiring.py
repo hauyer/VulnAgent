@@ -183,3 +183,18 @@ def test_reachable_unobserved_intersection_excludes_unknown() -> None:
     ) == ["strcpy"]
     assert _reachable_unobserved_sinks(summary, {"sprintf", "other"}) == []
     assert _reachable_unobserved_sinks(None, {"strcpy"}) == []
+
+
+def test_hypotheses_without_taint_summary_default_to_unknown_annotation() -> None:
+    """AUD-15 T6: absent taint must read as ``unknown``, never ``no_path``."""
+    index = _index()
+
+    hypothesis_set = build_pre_execution_hypothesis_set(index, run_id="no-taint")
+
+    assert hypothesis_set.hypotheses
+    for item in hypothesis_set.hypotheses:
+        assert item.taint_status == "unknown"
+        assert item.taint_path == ()
+        assert item.taint_reason == ""
+        assert item.taint_confidence == "unknown"
+        assert item.sink_tier in {"write", "exec", "leak", "read"}

@@ -11,11 +11,14 @@ must not drift:
 
 from __future__ import annotations
 
+import dataclasses
+
 from vulnagent.research.hypothesis_generator import DANGEROUS
 from vulnagent.research.sink_catalog import (
     DANGEROUS_SINKS,
     SINK_BY_NAME,
     SINK_TIER_ORDER,
+    Sink,
 )
 
 _LEGACY = {"strcpy", "strcat", "sprintf", "memcpy", "memmove", "free", "malloc"}
@@ -85,10 +88,23 @@ class TestOriginalEntriesUnchanged:
         memcpy = SINK_BY_NAME["memcpy"]
         # arg_index is the *length* argument (pre-existing semantics).
         assert memcpy.arg_index == 2
-        # danger_arg_index is the written destination.
+        # danger_arg_indices is authoritative: written destination AND source.
+        assert memcpy.danger_arg_indices == (0, 1)
+        # danger_arg_index stays as the legacy first-entry view.
         assert memcpy.danger_arg_index == 0
         assert memcpy.tier == "write"
         assert memcpy.subtype == "memcpy_dst"
+
+    def test_danger_arg_indices_is_the_only_authority(self) -> None:
+        # D-6: the tuple is a real dataclass field; the single value is derived.
+        fields = {item.name for item in dataclasses.fields(Sink)}
+        assert "danger_arg_indices" in fields
+        assert "danger_arg_index" not in fields
+        for sink in DANGEROUS_SINKS:
+            assert isinstance(sink.danger_arg_indices, tuple)
+            assert sink.danger_arg_index == sink.danger_arg_indices[0]
+        # An entry with no declared dangerous argument derives ``None``.
+        assert Sink("noop", "call", 0, "", False).danger_arg_index is None
 
     def test_names_are_unique(self) -> None:
         names = [s.name for s in DANGEROUS_SINKS]
@@ -112,29 +128,38 @@ class TestTierAssignment:
         assert "fprintf" not in DANGEROUS
 
     def test_exec_family_tier_and_danger_argument(self) -> None:
-        for name in (
-            "system", "popen",
-            "execl", "execlp", "execle", "execv", "execvp", "execve",
-            "fopen", "open", "unlink", "rename", "remove", "chdir",
-            "chmod", "fchmod", "chown", "fchown",
-        ):
+        expected_indices = {
+            "system": (0,), "popen": (0,),
+            "execl": (0,), "execlp": (0,), "execle": (0,),
+            "execv": (0, 1), "execvp": (0, 1), "execve": (0, 1, 2),
+            "fopen": (0,), "open": (0,), "unlink": (0,), "remove": (0,),
+            "chdir": (0,), "rename": (0, 1),
+            "chmod": (0, 1), "fchmod": (1,),
+            "chown": (0, 1, 2), "fchown": (1, 2),
+        }
+        for name, indices in expected_indices.items():
             sink = SINK_BY_NAME[name]
             assert sink.tier == "exec"
-            assert sink.danger_arg_index == 0
+            assert sink.danger_arg_indices == indices
+            assert sink.danger_arg_index == indices[0]
         assert SINK_BY_NAME["system"].cwe == "CWE-78"
         assert SINK_BY_NAME["system"].subtype == "command_exec"
         assert SINK_BY_NAME["fopen"].cwe == "CWE-22"
         assert SINK_BY_NAME["fopen"].subtype == "path_traversal"
         assert SINK_BY_NAME["chmod"].subtype == "privilege_change"
 
-    def test_varargs_pattern_marks_trailing_arguments(self) -> None:
-        # scanf/sscanf output buffers start after the format string.
+    def test_open_ended_indices_and_shape_label(self) -> None:
+        # scanf/sscanf output buffers start after the format string; the tuple
+        # is the authority, the label only says the dangerous set is open-ended.
+        assert SINK_BY_NAME["scanf"].danger_arg_indices == (1,)
+        assert SINK_BY_NAME["sscanf"].danger_arg_indices == (2,)
         assert SINK_BY_NAME["scanf"].danger_arg_index == 1
         assert SINK_BY_NAME["sscanf"].danger_arg_index == 2
-        for name in (
-            "scanf", "sscanf", "execl", "execlp", "execle", "printf", "fprintf",
-        ):
+        for name in ("scanf", "sscanf", "execl", "execlp", "execle"):
             assert SINK_BY_NAME[name].pattern == "varargs"
+        # A fixed format format-string position is not an open-ended set.
+        for name in ("printf", "fprintf", "vfprintf", "syslog", "popen"):
+            assert SINK_BY_NAME[name].pattern == "call"
 
 
 class TestDerivedLeadSurface:

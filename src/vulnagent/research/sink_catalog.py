@@ -10,10 +10,12 @@ analyst (II-2) knows *which sinks to aim at*.
 Sink tiers (AUD-15 §2.3) rank the hazard of a sink, highest first:
 ``write`` > ``exec`` > ``leak`` > ``read``. A tier only states *what kind of
 hazard* the call site can express; it is a lead surface, never a vuln verdict.
-``arg_index`` keeps its original meaning (the length/buffer argument); the
-attacker-relevant argument is declared separately by ``danger_arg_index``
-because they differ (``memcpy`` length is arg 2 while the written buffer is
-arg 0).
+``arg_index`` keeps its original meaning (the length/buffer argument).
+
+D-6 (2026-11-04): ``danger_arg_indices`` is the ONLY authority for *which
+arguments* are attacker-relevant. ``kind``/``pattern`` are classification labels
+(function family / call shape) and never carry argument-position semantics.
+``danger_arg_index`` remains as a read-only legacy view of the first entry.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ SINK_TIER_ORDER: tuple[str, ...] = ("write", "exec", "leak", "read")
 
 @dataclass(frozen=True, slots=True)
 class Sink:
-    """One dangerous-call shape, with the argument index that is attacker-relevant."""
+    """One dangerous-call shape, with the authoritative attacker-relevant args."""
 
     name: str
     kind: str  # str_write | memcpy | fmt | alloc | free | exec | path | privilege
@@ -50,13 +52,19 @@ class Sink:
     tier: str = "write"
     #: Fine-grained sub-kind consumed by the taint stage (e.g. ``memcpy_dst``).
     subtype: str = ""
-    #: 0-based index of the attacker-controlled argument. ``None`` when the
-    #: call carries no single relevant argument.
-    danger_arg_index: int | None = None
-    #: Argument shape: ``"call"`` for fixed positions, ``"varargs"`` when every
-    #: argument from ``danger_arg_index`` onwards is attacker-relevant
-    #: (``scanf`` outputs, ``exec*`` argv, ``printf`` family).
+    #: Authoritative attacker-relevant argument positions (D-6). ``kind`` and
+    #: ``pattern`` never select arguments; they only classify the family and
+    #: the call shape. For ``pattern="varargs"`` the first entry is the start
+    #: anchor and every argument from it onwards is attacker-relevant.
+    danger_arg_indices: tuple[int, ...] = ()
+    #: Call shape label: ``"call"`` for a closed argument list, ``"varargs"``
+    #: when the dangerous set is open-ended (``scanf`` outputs, ``exec*``).
     pattern: str = "call"
+
+    @property
+    def danger_arg_index(self) -> int | None:
+        """Legacy single-value view: first authoritative index, else ``None``."""
+        return self.danger_arg_indices[0] if self.danger_arg_indices else None
 
 
 #: Dangerous call -> structured sink (reuses the family already curated).
@@ -64,81 +72,86 @@ class Sink:
 #: AUD-15 only appends exec/path/privilege/leak families at the tail.
 DANGEROUS_SINKS: tuple[Sink, ...] = (
     Sink("strcpy", "str_write", 0, "CWE-120", True,
-         tier="write", subtype="str_write", danger_arg_index=0),
+         tier="write", subtype="str_write", danger_arg_indices=(0,)),
     Sink("strcat", "str_write", 0, "CWE-120", True,
-         tier="write", subtype="str_write", danger_arg_index=0),
+         tier="write", subtype="str_write", danger_arg_indices=(0,)),
     Sink("sprintf", "str_write", 0, "CWE-120", True,
-         tier="write", subtype="str_write", danger_arg_index=0),
+         tier="write", subtype="str_write", danger_arg_indices=(0,)),
     Sink("vsprintf", "str_write", 0, "CWE-120", True,
-         tier="write", subtype="str_write", danger_arg_index=0),
+         tier="write", subtype="str_write", danger_arg_indices=(0,)),
     Sink("gets", "str_write", 0, "CWE-120", True,
-         tier="write", subtype="str_write", danger_arg_index=0),
+         tier="write", subtype="str_write", danger_arg_indices=(0,)),
     Sink("scanf", "str_write", 0, "CWE-120", True,
-         tier="write", subtype="str_write", danger_arg_index=1, pattern="varargs"),
+         tier="write", subtype="str_write", danger_arg_indices=(1,),
+         pattern="varargs"),
     Sink("sscanf", "str_write", 0, "CWE-120", True,
-         tier="write", subtype="str_write", danger_arg_index=2, pattern="varargs"),
+         tier="write", subtype="str_write", danger_arg_indices=(2,),
+         pattern="varargs"),
     Sink("memcpy", "memcpy", 2, "CWE-119", True,
-         tier="write", subtype="memcpy_dst", danger_arg_index=0),
+         tier="write", subtype="memcpy_dst", danger_arg_indices=(0, 1)),
     Sink("memmove", "memcpy", 2, "CWE-119", True,
-         tier="write", subtype="memcpy_dst", danger_arg_index=0),
+         tier="write", subtype="memcpy_dst", danger_arg_indices=(0, 1)),
     Sink("bcopy", "memcpy", 2, "CWE-119", True,
-         tier="write", subtype="memcpy_dst", danger_arg_index=0),
+         tier="write", subtype="memcpy_dst", danger_arg_indices=(0, 1)),
     Sink("printf", "fmt", 0, "CWE-134", False,
-         tier="leak", subtype="format_string", danger_arg_index=0, pattern="varargs"),
+         tier="leak", subtype="format_string", danger_arg_indices=(0,)),
     Sink("fprintf", "fmt", 1, "CWE-134", False,
-         tier="leak", subtype="format_string", danger_arg_index=1, pattern="varargs"),
+         tier="leak", subtype="format_string", danger_arg_indices=(1,)),
     Sink("malloc", "alloc", 0, "CWE-190", True,
-         tier="write", subtype="alloc_size", danger_arg_index=0),
+         tier="write", subtype="alloc_size", danger_arg_indices=(0,)),
     Sink("calloc", "alloc", 1, "CWE-190", True,
-         tier="write", subtype="alloc_size", danger_arg_index=1),
+         tier="write", subtype="alloc_size", danger_arg_indices=(1,)),
     Sink("realloc", "alloc", 1, "CWE-190", True,
-         tier="write", subtype="alloc_size", danger_arg_index=1),
+         tier="write", subtype="alloc_size", danger_arg_indices=(1,)),
     Sink("free", "free", 0, "CWE-415", False,
-         tier="write", subtype="free_operation", danger_arg_index=0),
+         tier="write", subtype="free_operation", danger_arg_indices=(0,)),
     # --- AUD-15 append: exec (command execution) ---
     Sink("system", "exec", 0, "CWE-78", False,
-         tier="exec", subtype="command_exec", danger_arg_index=0),
+         tier="exec", subtype="command_exec", danger_arg_indices=(0,)),
     Sink("popen", "exec", 0, "CWE-78", False,
-         tier="exec", subtype="command_exec", danger_arg_index=0, pattern="varargs"),
+         tier="exec", subtype="command_exec", danger_arg_indices=(0,)),
     Sink("execl", "exec", 0, "CWE-78", False,
-         tier="exec", subtype="command_exec", danger_arg_index=0, pattern="varargs"),
+         tier="exec", subtype="command_exec", danger_arg_indices=(0,),
+         pattern="varargs"),
     Sink("execlp", "exec", 0, "CWE-78", False,
-         tier="exec", subtype="command_exec", danger_arg_index=0, pattern="varargs"),
+         tier="exec", subtype="command_exec", danger_arg_indices=(0,),
+         pattern="varargs"),
     Sink("execle", "exec", 0, "CWE-78", False,
-         tier="exec", subtype="command_exec", danger_arg_index=0, pattern="varargs"),
+         tier="exec", subtype="command_exec", danger_arg_indices=(0,),
+         pattern="varargs"),
     Sink("execv", "exec", 0, "CWE-78", False,
-         tier="exec", subtype="command_exec", danger_arg_index=0),
+         tier="exec", subtype="command_exec", danger_arg_indices=(0, 1)),
     Sink("execvp", "exec", 0, "CWE-78", False,
-         tier="exec", subtype="command_exec", danger_arg_index=0),
+         tier="exec", subtype="command_exec", danger_arg_indices=(0, 1)),
     Sink("execve", "exec", 0, "CWE-78", False,
-         tier="exec", subtype="command_exec", danger_arg_index=0),
+         tier="exec", subtype="command_exec", danger_arg_indices=(0, 1, 2)),
     # --- AUD-15 append: exec (path traversal) ---
     Sink("fopen", "path", 0, "CWE-22", False,
-         tier="exec", subtype="path_traversal", danger_arg_index=0),
+         tier="exec", subtype="path_traversal", danger_arg_indices=(0,)),
     Sink("open", "path", 0, "CWE-22", False,
-         tier="exec", subtype="path_traversal", danger_arg_index=0),
+         tier="exec", subtype="path_traversal", danger_arg_indices=(0,)),
     Sink("unlink", "path", 0, "CWE-22", False,
-         tier="exec", subtype="path_traversal", danger_arg_index=0),
+         tier="exec", subtype="path_traversal", danger_arg_indices=(0,)),
     Sink("rename", "path", 0, "CWE-22", False,
-         tier="exec", subtype="path_traversal", danger_arg_index=0),
+         tier="exec", subtype="path_traversal", danger_arg_indices=(0, 1)),
     Sink("remove", "path", 0, "CWE-22", False,
-         tier="exec", subtype="path_traversal", danger_arg_index=0),
+         tier="exec", subtype="path_traversal", danger_arg_indices=(0,)),
     Sink("chdir", "path", 0, "CWE-22", False,
-         tier="exec", subtype="path_traversal", danger_arg_index=0),
+         tier="exec", subtype="path_traversal", danger_arg_indices=(0,)),
     # --- AUD-15 append: exec (privilege change) ---
     Sink("chmod", "privilege", 0, "CWE-732", False,
-         tier="exec", subtype="privilege_change", danger_arg_index=0),
+         tier="exec", subtype="privilege_change", danger_arg_indices=(0, 1)),
     Sink("fchmod", "privilege", 0, "CWE-732", False,
-         tier="exec", subtype="privilege_change", danger_arg_index=0),
+         tier="exec", subtype="privilege_change", danger_arg_indices=(1,)),
     Sink("chown", "privilege", 0, "CWE-59", False,
-         tier="exec", subtype="privilege_change", danger_arg_index=0),
+         tier="exec", subtype="privilege_change", danger_arg_indices=(0, 1, 2)),
     Sink("fchown", "privilege", 0, "CWE-59", False,
-         tier="exec", subtype="privilege_change", danger_arg_index=0),
+         tier="exec", subtype="privilege_change", danger_arg_indices=(1, 2)),
     # --- AUD-15 append: leak (information disclosure) ---
     Sink("vfprintf", "fmt", 1, "CWE-134", False,
-         tier="leak", subtype="format_string", danger_arg_index=1, pattern="varargs"),
+         tier="leak", subtype="format_string", danger_arg_indices=(1,)),
     Sink("syslog", "fmt", 1, "CWE-134", False,
-         tier="leak", subtype="format_string", danger_arg_index=1, pattern="varargs"),
+         tier="leak", subtype="format_string", danger_arg_indices=(1,)),
 )
 
 SINK_BY_NAME: dict[str, Sink] = {s.name: s for s in DANGEROUS_SINKS}

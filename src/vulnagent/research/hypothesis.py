@@ -14,7 +14,22 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-__all__ = ["Hypothesis", "HypothesisError"]
+__all__ = [
+    "Hypothesis",
+    "HypothesisError",
+    "TAINT_STATUSES",
+    "TAINT_CONFIDENCES",
+    "SINK_TIERS",
+]
+
+#: AUD-15 fixed vocabulary for the taint annotation. It is DELIBERATELY
+#: disjoint from the public vulnerability verdicts (CANDIDATE / VERIFYING /
+#: CONFIRMED / REJECTED / UNCERTAIN): a path here never decides a finding.
+TAINT_STATUSES = frozenset(
+    {"path_found", "no_path", "unknown", "budget_exhausted", "unavailable"}
+)
+TAINT_CONFIDENCES = frozenset({"high", "medium", "low", "unknown"})
+SINK_TIERS = frozenset({"write", "exec", "leak", "read"})
 
 
 class HypothesisError(ValueError):
@@ -54,6 +69,19 @@ class Hypothesis:
     #: Fixed vocabulary: ``reachable`` / ``unknown``. A bounded static analysis
     #: never claims ``unreachable`` and never rejects a candidate.
     reachability_status: str = "unknown"
+    #: AUD-15 taint annotation (one of :data:`TAINT_STATUSES`). This is a
+    #: bounded static lead label, never a finding verdict. Consumers must keep
+    #: ``no_path`` distinct from ``budget_exhausted``/``unavailable``.
+    taint_status: str = "unknown"
+    #: Ordered display chain ``function@file:line``; required iff path_found.
+    taint_path: tuple[str, ...] = ()
+    source_kind: str = ""
+    sink_tier: str = ""
+    sink_subtype: str = ""
+    taint_confidence: str = "unknown"
+    #: Raw builder reason (e.g. ``taint_budget_exhausted:<counter>``) so a
+    #: budget hit is never silently collapsed into ``no_path``.
+    taint_reason: str = ""
 
     def __post_init__(self) -> None:
         if not self.falsification or not self.falsification.strip():
@@ -65,6 +93,34 @@ class Hypothesis:
             raise HypothesisError(
                 "reachability_status must be 'reachable' or 'unknown'; "
                 "static reachability never rejects a hypothesis"
+            )
+        if self.taint_status not in TAINT_STATUSES:
+            raise HypothesisError(
+                "taint_status must be one of "
+                f"{sorted(TAINT_STATUSES)}; taint never expresses a verdict"
+            )
+        if self.sink_tier not in SINK_TIERS | {""}:
+            raise HypothesisError(
+                f"sink_tier must be one of {sorted(SINK_TIERS)} or empty"
+            )
+        if self.taint_confidence not in TAINT_CONFIDENCES:
+            raise HypothesisError(
+                f"taint_confidence must be one of {sorted(TAINT_CONFIDENCES)}"
+            )
+        if self.taint_status == "path_found" and not self.taint_path:
+            raise HypothesisError(
+                "taint_status='path_found' requires a non-empty taint_path"
+            )
+        if self.taint_status != "path_found" and self.taint_path:
+            raise HypothesisError(
+                "taint_path is only valid for taint_status='path_found'"
+            )
+        if (
+            self.taint_status == "budget_exhausted"
+            and not self.taint_reason.startswith("taint_budget_exhausted:")
+        ):
+            raise HypothesisError(
+                "taint_status='budget_exhausted' must carry its counter reason"
             )
 
     def to_dict(self) -> dict:
@@ -88,4 +144,11 @@ class Hypothesis:
             expected_observation=str(data.get("expected_observation", "")),
             kept_unknown=str(data.get("kept_unknown", "")),
             reachability_status=str(data.get("reachability_status", "unknown")),
+            taint_status=str(data.get("taint_status", "unknown")),
+            taint_path=tuple(data.get("taint_path", ())),
+            source_kind=str(data.get("source_kind", "")),
+            sink_tier=str(data.get("sink_tier", "")),
+            sink_subtype=str(data.get("sink_subtype", "")),
+            taint_confidence=str(data.get("taint_confidence", "unknown")),
+            taint_reason=str(data.get("taint_reason", "")),
         )

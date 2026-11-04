@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
 
 from vulnagent.research.call_site import extract_call_sites
 from vulnagent.research.hypothesis import Hypothesis
@@ -39,6 +40,9 @@ from vulnagent.research.program_model import ProgramMap
 from vulnagent.research.program_index import ProgramIndex
 from vulnagent.research.reachability import ReachabilitySummary
 from vulnagent.research.sink_catalog import DANGEROUS_SINKS, SINK_BY_NAME
+
+if TYPE_CHECKING:
+    from vulnagent.research.taint import TaintSummary
 
 __all__ = [
     "generate_hypotheses",
@@ -164,6 +168,85 @@ def _cwe_for(sink: str) -> str:
         "free": "CWE-415", "malloc": "CWE-190",
     }
     return table.get(sink.casefold(), "CWE-unknown")
+
+
+#: AUD-15: tier priority for ranking leads. Higher tiers first; the catalog
+#: is the authority. Unknown/missing tiers sort last but are never dropped.
+_TIER_PRIORITY = {"write": 0, "exec": 1, "leak": 2, "read": 3}
+
+
+def _tier_rank(tier: str) -> int:
+    return _TIER_PRIORITY.get(tier, len(_TIER_PRIORITY))
+
+
+def _taint_annotation(
+    summary: TaintSummary | None,
+    *,
+    callsite_id: str,
+    callee: str,
+) -> dict:
+    """Project one callsite's taint status WITHOUT deciding anything.
+
+    Every status is preserved verbatim (``no_path`` stays ``no_path`` and
+    ``budget_exhausted`` keeps its counter reason); nothing here filters a
+    lead, maps a status to a vulnerability verdict, or bypasses the
+    ``type_origin`` / ``harness_validity`` gates (this layer has no verdict
+    vocabulary at all).
+    """
+    sink = SINK_BY_NAME.get(callee.casefold())
+    annotation = {
+        "taint_status": "unknown",
+        "taint_path": (),
+        "source_kind": "",
+        "sink_tier": sink.tier if sink is not None else "",
+        "sink_subtype": sink.subtype if sink is not None else "",
+        "taint_confidence": "unknown",
+        "taint_reason": "",
+        "path_id": "",
+    }
+    if summary is None:
+        return annotation
+
+    status = summary.paths_by_callsite.get(callsite_id, "")
+    if not status:
+        # A summary-level failure closes the whole analysis: a callsite it
+        # never classified must inherit ``budget_exhausted`` / ``unavailable``
+        # rather than fall through to a fabricated "no flow".
+        status = (
+            summary.status
+            if summary.status in {"budget_exhausted", "unavailable"}
+            else "unknown"
+        )
+    annotation["taint_status"] = status
+    if status in {"budget_exhausted", "unavailable"}:
+        # Keep the raw reason so a budget hit is never read as "no flow".
+        annotation["taint_reason"] = summary.reason
+    if status != "path_found":
+        return annotation
+
+    candidates = [
+        path for path in summary.paths
+        if path.sink.callsite_id == callsite_id
+    ]
+    if not candidates:
+        # Fail closed rather than claim a path the DTO does not carry.
+        annotation["taint_status"] = "unknown"
+        return annotation
+    best = min(
+        candidates,
+        key=lambda path: (_tier_rank(path.sink.tier), path.path_len, path.path_id),
+    )
+    annotation.update({
+        "taint_path": tuple(
+            f"{step.function}@{step.file}:{step.line}" for step in best.steps
+        ),
+        "source_kind": best.source.kind,
+        "sink_tier": best.sink.tier,
+        "sink_subtype": best.sink.subtype,
+        "taint_confidence": best.confidence,
+        "path_id": best.path_id,
+    })
+    return annotation
 
 
 # ---------------------------------------------------------------------------
@@ -546,21 +629,29 @@ def build_pre_execution_hypothesis_set(
     run_id: str,
     max_hypotheses: int = 8,
     reachability: ReachabilitySummary | None = None,
+    taint: TaintSummary | None = None,
 ) -> PreExecutionHypothesisSet:
     """Assemble the bounded candidate hypothesis set from ProgramIndex facts.
 
     Runs on the immutable source snapshot ONLY: no fuzz, no build, no model, no
     dynamic observation may happen before this set is established and persisted.
 
-    Ranking: call sites with an explicit entry-to-site path come first, then
-    call sites whose callee is statically reachable from a declared entry even
-    though the concrete path is unresolved, then direct declared-entry sites,
-    then sites whose path remains unresolved. Reachability only re-orders leads:
+    Ranking: sink tier first (``write`` > ``exec`` > ``leak`` > ``read``), then
+    call sites with an explicit entry-to-site path, then call sites whose
+    callee is statically reachable from a declared entry even though the
+    concrete path is unresolved, then direct declared-entry sites, then sites
+    whose path remains unresolved. Reachability only re-orders leads:
     ``unknown`` never lowers a site and never removes a hypothesis.
+
+    ``taint`` (defaults to ``program_index.taint``) is written as an annotation
+    only: every taint status -- including ``no_path`` and ``budget_exhausted``
+    -- keeps its lead. Nothing here maps taint to a vulnerability verdict, and
+    the ``type_origin`` / ``harness_validity`` gates are untouched.
 
     The set is hard-capped at ``max_hypotheses`` -- the unbounded cartesian
     product is exactly what C1 forbids.
     """
+    summary = taint if taint is not None else program_index.taint
     entries = program_index.entry_api_names
     reachable_sinks = (
         {name.casefold() for name in reachability.reachable_sinks}
@@ -588,12 +679,15 @@ def build_pre_execution_hypothesis_set(
             rank = 2
         else:
             rank = 3
-        ranked.append((rank, ref))
-    ranked.sort(key=lambda t: (t[0], t[1].file, t[1].line or 0))
+        annotation = _taint_annotation(
+            summary, callsite_id=sid, callee=ref.callee_name,
+        )
+        ranked.append((_tier_rank(annotation["sink_tier"]), rank, annotation, ref))
+    ranked.sort(key=lambda t: (t[0], t[1], t[3].file, t[3].line or 0))
 
     hypotheses: list[Hypothesis] = []
     evidence_refs: list[dict] = []
-    for n, (_rank, ref) in enumerate(ranked[:max_hypotheses]):
+    for n, (_tier, _rank, annotation, ref) in enumerate(ranked[:max_hypotheses]):
         loc = f"{ref.file}:{ref.line}" if ref.file and ref.line else (
             ref.enclosing_function or ref.callee_name)
         enc = ref.enclosing_function or "unknown"
@@ -648,6 +742,16 @@ def build_pre_execution_hypothesis_set(
                 if ref.callee_name.casefold() in reachable_sinks
                 else "unknown"
             ),
+            # AUD-15 T6: taint is an annotation, never a verdict. The status is
+            # copied verbatim so ``no_path`` and ``budget_exhausted`` stay
+            # distinguishable for every consumer.
+            taint_status=annotation["taint_status"],
+            taint_path=annotation["taint_path"],
+            source_kind=annotation["source_kind"],
+            sink_tier=annotation["sink_tier"],
+            sink_subtype=annotation["sink_subtype"],
+            taint_confidence=annotation["taint_confidence"],
+            taint_reason=annotation["taint_reason"],
         ))
         evidence_refs.append({
             "hypothesis_id": f"hyp-pre-{run_id}-{n + 1}",
@@ -668,6 +772,17 @@ def build_pre_execution_hypothesis_set(
             "semantic_context": program_index.semantic_context_for_callsite(
                 ref.stable_callsite_id,
             ),
+            # AUD-15 T6: keep the raw taint status + reason on the evidence
+            # ref so downstream (report/verification) never folds a budget hit
+            # into ``no_path``.
+            "taint": {
+                "taint_status": annotation["taint_status"],
+                "path_id": annotation["path_id"],
+                "source_kind": annotation["source_kind"],
+                "sink_tier": annotation["sink_tier"],
+                "confidence": annotation["taint_confidence"],
+                "reason": annotation["taint_reason"],
+            },
         })
 
     unknowns: list[str] = []

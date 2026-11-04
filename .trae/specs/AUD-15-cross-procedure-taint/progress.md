@@ -1,8 +1,8 @@
-# AUD-15 实施进度（D-6 / T3 / T4 / T5）
+# AUD-15 实施进度（D-6 / T3 / T4 / T5 / T6 / T7）
 
 - 批次日期：2026-11-04
-- 本回合范围：**只做 T5**（索引期接线 + 失败关闭护栏 + 兼容性回归 + 耗时对照）。
-- 提交基线：`dd746e5`（T1/T2）、`d2f67e8`（case_pack 修复）。
+- 最近回合范围：**只做 T7**（主链 taint stage/Evidence + 候选 `taint_context` 按 callsite 关联；`status`/`reason` 原样落盘）。
+- 提交基线：`dd746e5`（T1/T2）、`d2f67e8`（case_pack 修复）、`f9f4b6b`（T3-T5 + progress）。`sink_catalog.py` / `test_sink_catalog_tiers.py` 的 D-6 改动仍在工作区，未由本回合提交，也未改动。
 - 未执行：Docker、pull、依赖安装、`.env`、git 写操作、全量 pytest。
 
 ## T 状态表
@@ -14,8 +14,8 @@
 | T3 摘要核心 | done | 新建 `src/vulnagent/research/taint.py`：§3.1 DTO + `TaintCaps` + `FunctionSummary` + `taint_digest` + SCC 骨架；`build_taint_summary` 只做“形参→直接 sink/return” | 9 passed；邻接回归 65 passed | 未接索引、未建路径、未产候选 |
 | T4 前向传播 + 预算 | done | `taint.py`：SCC 自底向上摘要回代、入口源前向路径、7 caps 失败关闭、read 延后、全局 `via_global/low`；新增 2 个专项测试文件 | 15 passed；邻接回归 34 passed；`tests/research` 505 passed | 索引期接线仍属 T5 |
 | T5 索引期接线 | done | `program_index.py`：新只读字段 `taint`、`ensure_taint` 缓存、清空 `source_facts` 前调用 `build_taint_summary` | 定向 29 passed；research+architecture+contracts 599 passed；耗时 155 函数 +8.9%、820 函数 +5.1% | 未加惰性开关（数字已上报） |
-| T6 假设契约 | pending | — | — | `sink_tier` 字段在此才出现 |
-| T7 stage/Evidence | pending | — | — | — |
+| T6 假设契约 | done | `hypothesis.py`：3 个词表常量 + 7 字段 + `__post_init__` 门禁 + `from_dict` 兼容；`hypothesis_generator.py`：`_tier_rank`、`_taint_annotation`、`taint` 参数、tier 排序、7 字段与 `evidence_refs["taint"]` | 定向 25 passed；邻接消费方回归 58 passed | 有解路径只做注释；`no_path`/`budget_exhausted` 保持独立 |
+| T7 stage/Evidence | done | `discovery.py`：`ensure_taint` 接线 + `_record_taint_stage` + `_taint_context_for_location` + 候选 metadata 关联；新增 `tests/research/test_taint_stage_wiring.py` | 定向 5 passed；`tests/research tests/architecture` 572 passed | `status`/`reason` 原样落盘；`+122/-1`，4 hunk |
 | T8 报告投影 | pending | — | — | `sink_reachability` 不改 |
 | T9 负向验收 | pending | — | — | 独立成关 |
 | T10 收口审计 | pending | — | — | — |
@@ -217,14 +217,146 @@ assert "no_path" not in summary.paths_by_callsite.values()
 
 结论：增量随规模摊薄（+5% 量级），未加惰性开关，等待指令决定是否需要。
 
+## T6 假设层契约（`hypothesis.py` + `hypothesis_generator.py`）
+
+改动位置（当前行号）与验收对应：
+
+| 文件:行号 | 改动 | tasks.md T6 验收 |
+|---|---|---|
+| `research/hypothesis.py:25-32` | `TAINT_STATUSES` / `TAINT_CONFIDENCES` / `SINK_TIERS` 三个固定词表，与 `CANDIDATE/VERIFYING/CONFIRMED/REJECTED/UNCERTAIN` 故意不相交 | §3.2 词表；只产候选 |
+| `research/hypothesis.py:72-84` | 7 个新字段：`taint_status` / `taint_path` / `source_kind` / `sink_tier` / `sink_subtype` / `taint_confidence` / `taint_reason`，各有安全默认值 | “七个字段（默认值）” |
+| `research/hypothesis.py:86-124` | `__post_init__`：状态/置信度/档位校验；`path_found` 必须带非空路径；非 `path_found` 必须空路径；`budget_exhausted` 必须带 `taint_budget_exhausted:` 前缀原因 | 失败关闭；no_path ≠ budget |
+| `research/hypothesis.py:147-153` | `from_dict` 读取 7 字段，缺省为 `unknown`/空 | “兼容旧记录” |
+| `research/hypothesis_generator.py:176-179` | `_TIER_PRIORITY = {"write":0,"exec":1,"leak":2,"read":3}` + `_tier_rank` | “排序升级为 tier 优先” |
+| `research/hypothesis_generator.py:182-249` | `_taint_annotation`：按 callsite 投影状态；`budget_exhausted`/`unavailable` 保留原始 `reason`；`paths_by_callsite` 未分类时继承 summary 级失败状态（见下）；`path_found` 选 tier 最优路径，无 DTO 路径则失败关闭为 `unknown` | “把 status/path/... 写入假设” |
+| `research/hypothesis_generator.py:617-645` | 签名新增 `taint: TaintSummary \| None = None`，默认取 `program_index.taint`；docstring 写明只做注释 | “接收 taint” |
+| `research/hypothesis_generator.py:673-677` | 每条 callsite 先算 annotation，`ranked` 改为 `(tier_rank, old_rank, annotation, ref)`，排序 `(tier, old_rank, file, line)`；**不过滤** | “排序 tier 优先，不得过滤” |
+| `research/hypothesis_generator.py:736-745` | `Hypothesis(...)` 写入 7 字段（状态原样复制） | “写入假设” |
+| `research/hypothesis_generator.py:766-777` | `evidence_refs["taint"]` 保留 `taint_status`/`path_id`/`source_kind`/`sink_tier`/`confidence`，并额外保留 `reason`（用户要求的原始 reason） | “evidence_refs[\"taint\"]” |
+
+### “只产候选、不产结论”的证据
+
+- 词表层：`TAINT_STATUSES` 与裁决词表 `{confirmed,rejected,uncertain,candidate,verified}` 不相交；把裁决词传给 `Hypothesis(taint_status=...)` 抛 `HypothesisError`（参数化 5 个裁决词）。
+- 结构层：`dataclasses.fields(Hypothesis)` 与 `fields(PreExecutionHypothesisSet)` 都没有 `status/verdict/confirmed/rejected/uncertain`；`to_dict()` 也没有这些键；`to_dict()` 无 `type_origin` / `harness_validity`。
+- 行为层：`reachability_status` 仍只能是 `reachable|unknown`，污点路径不覆盖可达性门禁；生成器只写 annotation，不按 status 过滤（有/无 taint 两次构建的 `callsite_id` 序列完全一致）。
+- 测试断言原文（`tests/unit/test_hypothesis_taint_fields.py::TestOnlyCandidates`）：
+
+```python
+names = {field.name for field in fields(Hypothesis)}
+assert not names & {"status", "verdict", "confirmed", "rejected", "uncertain"}
+assert not {field.name for field in fields(PreExecutionHypothesisSet)} & {
+    "status", "verdict", "confirmed", "rejected", "uncertain",
+}
+payload = result.hypotheses[0].to_dict()
+assert not {key.casefold() for key in payload} & _VERDICTS
+assert "type_origin" not in payload
+assert "harness_validity" not in payload
+assert result.hypotheses[0].reachability_status in {"reachable", "unknown"}
+```
+
+### `no_path` vs `budget_exhausted` 的逐消费点处理
+
+| 消费点 | 处理方式 |
+|---|---|
+| `_taint_annotation`（`hypothesis_generator.py:210-225`） | `paths_by_callsite.get(sid)` 为空时，若 summary 级状态是 `budget_exhausted`/`unavailable` 则继承该状态；`reason` 原样写入 `taint_reason`。`no_path` 分支保持 `reason=""`。不把任一状态映射成“无候选”。 |
+| tier 排序（`hypothesis_generator.py:673-677`） | 只用 `sink_tier` 参与排序键，**从不读 `taint_status`**；状态不改变假设数量或去留。 |
+| `Hypothesis` 构造（`:736-745`） | 状态原样复制；`budget_exhausted` 若丢 reason 会被 `__post_init__` 拒绝。 |
+| `Hypothesis.to_dict` / `from_dict`（`hypothesis.py:126-153`） | 7 字段全量序列化/反序列化；旧 JSON 默认 `unknown`，不会被误读为 `no_path`。 |
+| `evidence_refs["taint"]`（`:766-777`） | 同时保留 `taint_status` 与 `reason`；报告层可据此区分“已解析范围无流”与“预算截断”。 |
+| 生产调用方 `automation/discovery.py:5079-5081` | 未显式传 `taint`，经默认值消费 `program_index.taint`；不新增第二套状态，也不改变既有调用签名。 |
+| 下游（T7/T8 之前） | 目前无其他 `taint_status` 消费者；`grep` 只命中本批新增行。 |
+
+### 红灯（先红后绿）
+
+1. 实现前的两份红灯（已在前序上下文捕获）：
+   - `tests/unit/test_hypothesis_taint_fields.py` → `ImportError: cannot import name 'TAINT_STATUSES'`（`hypothesis.py` 尚无词表）。
+   - `tests/research/test_reachability_wiring.py` 新增用例 → `AttributeError: 'Hypothesis' object has no attribute 'taint_status'`。
+2. 本回合真实逻辑红灯（预算消费点）：
+   - `TaintCaps(max_functions=1)` 时索引期 `build_taint_summary` 在 `max_functions` 早退（`taint.py:872-881`），没有填 `paths_by_callsite`；生成器原先默认 `unknown`，测试得到：
+   ```text
+   E       AssertionError: assert ['path_found'...h', 'unknown'] == ['path_found'...et_exhausted']
+   E         At index 2 diff: 'unknown' != 'budget_exhausted'
+   ```
+   - 修复即上表 `_taint_annotation` 的 summary 级继承：未分类 callsite 继承 `budget_exhausted` + 原始 `reason`，不伪装成 `no_path`。
+3. 一处新增断言在转绿前自我修正：最初把 tier 方向写成 `exec` 先于 `write`，与 `SINK_TIER_ORDER`（`write > exec > leak > read`）冲突；已改为 `["strcpy","system"]` / `["write","exec"]`，仍是精确顺序断言（收紧，未放宽）。
+
+### 定向验证原文
+
+```
+> python -m pytest tests/unit/test_hypothesis_taint_fields.py tests/unit/test_hypothesis_generator.py tests/research/test_reachability_wiring.py -q -p no:cacheprovider --basetemp=%TEMP%\va-t6c
+.........................                                                [100%]
+25 passed, 1 warning in 1.19s
+
+> python -m pytest tests/unit/test_stage_c_closed_loop.py tests/unit/test_increment2_feedback_budget.py tests/research/test_program_index.py -q -p no:cacheprovider --basetemp=%TEMP%\va-t6reg
+..........................................................               [100%]
+58 passed, 1 warning in 9.74s
+```
+
+执行前 `Get-Process`：无 python/pytest 进程。未跑 Docker、未装依赖、未做 git 写操作。
+
+## T7 主链 stage 与 Evidence
+
+`discovery.py` diff：`+122 / -1`，共 4 个 hunk（唯一非纯新增是 import 行：`ensure_reachability` → `ensure_reachability, ensure_taint`，并新增 `SINK_TIER_ORDER`、`TaintSummary` 两行 import；其余均为新增块）。
+
+| 文件:行号 | 改动 | T7 验收 |
+|---|---|---|
+| `automation/discovery.py:976-979` | 必要的 import：`ensure_taint`、`SINK_TIER_ORDER`、`TaintSummary` | 接线前提 |
+| `automation/discovery.py:1310-1355` | `_record_taint_stage(summary, *, workspace, record)`：写 `workspace/taint_summary.json` 并 `record("taint", data, path)`；`status`/`reason` 原样复制 | 与 `_record_reachability_stage` 同构 |
+| `automation/discovery.py:1358-1406` | `_normalized_source_path` + `_taint_context_for_location`：按 sink callsite 的 `file:line` 关联；tier 优先取最优路径；`budget_exhausted`/`unknown` 不产 context | 候选 `taint_context` 仅按 callsite 关联 |
+| `automation/discovery.py:5171-5187` | `ensure_taint` 紧接 `ensure_reachability`；`stages["taint"] = taint_stage` | 阶段顺序：taint 在假设之前 |
+| `automation/discovery.py:5183-5195` | 既有 Stage C1 假设构建（未改） | taint 记录先于 `build_pre_execution_hypothesis_set` |
+| `automation/discovery.py:15854-15860` | 候选 `candidate_metadata["taint_context"]` 仅当 `_taint_context_for_location` 返回非 None | 不伪造关联 |
+| `tests/research/test_taint_stage_wiring.py` | 5 条测试：stage 键集合、字节重算、双向 digest、budget/no_path 独立、顺序护栏、候选关联 | T7 验收全项 |
+
+阶段顺序证明（源码序）：`ensure_reachability`(5164) → `ensure_taint`(5181) → `stages["taint"]`(5187) → `build_pre_execution_hypothesis_set`(5195)。
+
+stage 键集合固定为：`{status, reason, truncated, path_count, tier_counts, index_digest, taint_digest}`；文件额外含 `scope/counters/caps/paths_by_callsite`。样例（预算命中）：
+
+```json
+{
+  "caps": {"max_functions": 1, "...": "..."},
+  "counters": {"functions_analyzed": 0, "global_flows": 0, "paths": 0, "steps": 0},
+  "index_digest": "4c917a8c0391eca10d067bb4441bfd5a0dca10be705ea81c5e27e8d4c2d53b38",
+  "path_count": 0,
+  "paths_by_callsite": {},
+  "reason": "taint_budget_exhausted:max_functions",
+  "scope": "bounded_static_cross_procedure",
+  "status": "budget_exhausted",
+  "taint_digest": "6b71ffc3271018bd438dbab3bb63b48ae7c98fee2e169974f688f684f761d590",
+  "tier_counts": {},
+  "truncated": true
+}
+```
+
+`no_path` 样例同为 `path_count=0`，但 `status="no_path"`、`reason=""`、`truncated=false`：两者在文件与 stage 中保持可区分。
+
+关键断言原文：
+
+```python
+assert hashlib.sha256(path.read_bytes()).hexdigest() == evidence.data["artifact_sha256"]
+assert stage["index_digest"] == index_digest(index) == summary.index_digest
+assert stage["taint_digest"] == summary.taint_digest == taint_digest_for(index)
+assert stage["status"] == "budget_exhausted" == on_disk["status"]
+assert stage["reason"] == summary.reason == on_disk["reason"]
+assert stage["status"] != "no_path"
+assert _taint_context_for_location(summary, file=sink.file, line=sink.line) is not None
+assert _taint_context_for_location(summary, file=sink.file, line=sink.line + 1) is None
+```
+
+先红后绿：接线前 `ImportError: cannot import name '_record_taint_stage' from 'vulnagent.automation.discovery'`；接线后一次 `FileExistsError`（测试自身 `workspace.mkdir()` 与 `_index` 已建目录冲突，改 `exist_ok=True`），再出现真实逻辑红灯 `AssertionError: '3adddbc77bdd3b1c' != 'c4709c3d0f44b2c0'`（context 未按 tier 选写路径），按 `SINK_TIER_ORDER` 修好后 5 passed。
+
+未写 `task.metadata` 新键；`sink_catalog.py` 未改动。
+
 ## 红灯清单
 
 - 无测试红灯。
 - ~~`danger_arg_index` 单值表示不足~~：D-6 已裁定为 `danger_arg_indices` 元组，权威字段落盘。
 - ~~T3 观察（非红灯，仍是 T5 前提）~~：`build_taint_summary` 在索引构造完成后拿不到 facts；T5 已把调用点放在清空前（`program_index.py:3014-3032`），并由接线护栏测试覆盖。
-- T4 观察（非红灯）：`ProgramMap.call_graph` 键为文件限定名、值为裸名，T4 已在 `taint.py` 内做名字级投影与基名唯一重绑定；若将来 `call_graph` 统一到 qualified 名，`_normalized_call_graph` / `_reachable_names` 需要再复核一次，不需要改契约。
+- T4 观察（非红灯）：`ProgramMap.call_graph` 键为文件限定名、值为裸名；T4 已在 `taint.py` 内做名字级投影与基名唯一重绑定，若将来统一为 qualified 名需再复核，不改契约。
+- T6 观察（非红灯，待 T7/T8 复核）：`build_taint_summary` 在 `max_functions` 超限时早退（`taint.py:872-881`），不填 `paths_by_callsite`。T6 在消费侧由 summary 级状态继承（`hypothesis_generator.py:210-219`）保证不降级为 `no_path`；T7 的 stage 直接落盘 summary 级 `status`/`reason`，报告层（T8）必须读这两个字段，不能默认成 `no_path`。
+- T7 观察（非红灯）：候选 `taint_context` 只按 `file:line` 关联并在同一行上优先 write tier；ASan 顶帧若落在拦截器（无源码行）则不产 context，这是“仅在可关联时补”的预期行为，不是静默降级。
 
 ## 下一步
 
-1. T6：假设契约（`sink_tier` 字段）消费已冻结的 `TaintSummary`；不新增第二套状态。
-2. T7-T10 按 tasks.md 原序推进。
+1. T8：`report/generator.py` 新增独立 `content["taint_reachability"]` 与 `_build_taint_reachability_block`，只消费 `stage="taint"`；缺失即 `unavailable`；`sink_reachability` 一行不改。先写 `tests/report/test_taint_reachability_block.py` 的两态 + 字段不变断言，再接线。
+2. T9/T10 按 tasks.md 原序推进。
