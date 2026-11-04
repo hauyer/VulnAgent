@@ -120,6 +120,13 @@ class Settings(BaseSettings):
         default=0,
         validation_alias=AliasChoices("NATIVE_MAX_EXECS",),
     )
+    #: 0 = watchdog off (argv unchanged). Positive value enables the external
+    #: progress-stall watchdog and passes ``-timeout=0`` to libFuzzer, because
+    #: its wall-clock timer is what a WSL2 clock jump killed on 2026-11-04.
+    native_watchdog_stall_seconds: int = Field(
+        default=0,
+        validation_alias=AliasChoices("NATIVE_WATCHDOG_STALL_SECONDS",),
+    )
 
     max_agent_steps: int = 15
     max_route_repeats: int = 2
@@ -349,7 +356,9 @@ class Settings(BaseSettings):
             raise ValueError("research_helper_num_gpu must be -1..256")
         return value
 
-    @field_validator("native_max_seconds", "native_max_execs")
+    @field_validator(
+        "native_max_seconds", "native_max_execs", "native_watchdog_stall_seconds"
+    )
     @classmethod
     def _require_non_negative_native_budget(cls, value: int) -> int:
         if isinstance(value, bool) or value < 0:

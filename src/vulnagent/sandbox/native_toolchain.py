@@ -14,8 +14,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
@@ -143,6 +145,101 @@ def subprocess_runner(argv: Sequence[str], timeout: float) -> CommandResult:
         stdout=_decode(proc.stdout),
         stderr=_decode(proc.stderr),
         timed_out=False,
+    )
+
+
+#: libFuzzer status pulse, verified against the real 2026-11-04 hunt logs:
+#: ``#1829\tINITED cov: 5837 ft: 15424 corp: 625/...`` and
+#: ``#2048\tpulse  cov: 5837 ft: 15424 ...``.
+_STATUS_RE = re.compile(
+    r"#(\d+)[^\r\n]*?\bcov:\s*(\d+)(?:[^\r\n]*?\bft:\s*(\d+))?"
+)
+
+ProgressReporter = Callable[[int, int], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class StatusPulse:
+    """One parsed libFuzzer status line."""
+
+    runs: int
+    coverage: int
+    features: int | None
+
+
+def parse_status(text: str) -> list[StatusPulse]:
+    """Parse every libFuzzer status pulse in ``text`` (``\n`` or ``\r``)."""
+
+    return [
+        StatusPulse(
+            runs=int(match.group(1)),
+            coverage=int(match.group(2)),
+            features=int(match.group(3)) if match.group(3) else None,
+        )
+        for match in _STATUS_RE.finditer(text)
+    ]
+
+
+def streaming_subprocess_runner(
+    argv: Sequence[str], timeout: float, on_progress: ProgressReporter
+) -> CommandResult:
+    """Run one campaign process, reporting ``(runs, cov)`` while it prints.
+
+    ``on_progress`` returning True kills the process; the external watchdog
+    uses that to stop a stalled run. Stdout/stderr are still captured in full
+    so the evidence tail is real.
+    """
+
+    try:
+        proc = subprocess.Popen(
+            list(argv),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+    except OSError as exc:
+        return CommandResult(returncode=-1, stderr=str(exc))
+
+    stdout_parts: list[str] = []
+    stderr_parts: list[str] = []
+
+    def pump_stdout() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            stdout_parts.append(line)
+            for pulse in parse_status(line):
+                if on_progress(pulse.runs, pulse.coverage):
+                    proc.kill()
+                    return
+
+    def pump_stderr() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            stderr_parts.append(line)
+
+    stdout_thread = threading.Thread(target=pump_stdout, daemon=True)
+    stderr_thread = threading.Thread(target=pump_stderr, daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        proc.wait()
+    stdout_thread.join(timeout=5.0)
+    stderr_thread.join(timeout=5.0)
+
+    return CommandResult(
+        returncode=-1 if timed_out else int(proc.returncode or 0),
+        stdout="".join(stdout_parts),
+        stderr="".join(stderr_parts),
+        timed_out=timed_out,
     )
 
 

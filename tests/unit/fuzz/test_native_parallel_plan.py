@@ -236,3 +236,44 @@ def test_no_dict_flag_without_dict_path(tmp_path):
 
     assert argv == _golden_argv(tmp_path / "corpus", tmp_path / "crashes")
     assert not any(arg.startswith("-dict") for arg in argv)
+
+
+def test_watchdog_on_passes_timeout_zero(tmp_path):
+    settings = SimpleNamespace(
+        native_max_execs=0,
+        native_max_seconds=600,
+        native_watchdog_stall_seconds=120,
+    )
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1))
+    )
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+
+    argv, _ = _campaign_argv(BINARY, spec, corpus_dir, artifact_dir, settings)
+
+    assert argv == [
+        BINARY,
+        "-runs=100",
+        "-seed=7",
+        "-timeout=0",
+        f"-artifact_prefix={artifact_dir.as_posix()}/",
+        str(corpus_dir),
+    ]
+
+
+def test_watchdog_off_keeps_golden_argv(tmp_path):
+    settings = SimpleNamespace(
+        native_max_execs=0,
+        native_max_seconds=600,
+        native_watchdog_stall_seconds=0,
+    )
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1))
+    )
+    corpus_dir = tmp_path / "corpus"
+    artifact_dir = tmp_path / "crashes"
+
+    argv, _ = _campaign_argv(BINARY, spec, corpus_dir, artifact_dir, settings)
+
+    assert argv == _golden_argv(corpus_dir, artifact_dir)

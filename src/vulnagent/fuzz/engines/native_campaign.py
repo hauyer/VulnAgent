@@ -24,6 +24,7 @@ from vulnagent.sandbox.native_toolchain import (
     NativeToolchainStatus,
     NativeToolchainUnavailable,
     probe_native_toolchain,
+    streaming_subprocess_runner,
     subprocess_runner,
 )
 from vulnagent.utils.ids import new_evidence_id, new_vulnerability_id
@@ -53,6 +54,12 @@ from ..native_spec import (
     load_native_campaign_spec,
     snapshot_sources,
 )
+from ..watchdog import (
+    ProgressCommandRunner,
+    ProgressWatchdog,
+    run_with_watchdog,
+    write_hang_evidence,
+)
 
 _RUN_ID_RE = re.compile(r"[0-9a-f]{20}")
 
@@ -81,6 +88,7 @@ class NativeFailureCode:
     CANCELLED = "native_cancelled"
     CRASH_NOT_REPRODUCED = "native_crash_not_reproduced"
     REPLAY_CONTEXT_INCOMPLETE = "native_replay_context_incomplete"
+    HANG_DETECTED = "hang_detected"
 
 
 class NativeCampaignEngine:
@@ -94,10 +102,12 @@ class NativeCampaignEngine:
         *,
         toolchain_probe=None,
         command_runner: CommandRunner | None = None,
+        progress_runner: ProgressCommandRunner | None = None,
     ) -> None:
         self.settings = settings
         self._toolchain_probe = toolchain_probe or probe_native_toolchain
         self._runner = command_runner or subprocess_runner
+        self._progress_runner = progress_runner or streaming_subprocess_runner
         self._cancel_events: dict[str, threading.Event] = {}
 
     def cancel_task(self, task_id: str) -> bool:
@@ -324,12 +334,51 @@ class NativeCampaignEngine:
             )
 
         commands = _worker_commands(binary, spec, self.settings, worker_layout)
-        campaigns = await asyncio.gather(
-            *(
-                asyncio.to_thread(self._runner, argv, timeout_s)
-                for argv, timeout_s in commands
+        stall_seconds = _watchdog_stall_seconds(self.settings)
+        if stall_seconds > 0:
+            outcomes = await asyncio.gather(
+                *(
+                    asyncio.to_thread(
+                        run_with_watchdog,
+                        self._progress_runner,
+                        argv,
+                        timeout_s,
+                        watchdog=ProgressWatchdog(float(stall_seconds)),
+                    )
+                    for argv, timeout_s in commands
+                )
             )
-        )
+            campaigns = [result for result, _ in outcomes]
+            hang_events = [
+                (worker, event)
+                for worker, (_, event) in zip(worker_layout, outcomes)
+                if event is not None
+            ]
+            if hang_events:
+                for worker, event in hang_events:
+                    write_hang_evidence(
+                        event,
+                        logs_dir / f"hang_detected_w{worker.worker_id}.json",
+                        worker_id=worker.worker_id,
+                        argv=commands[worker.worker_id][0],
+                    )
+                return self._fail(
+                    request,
+                    run_id,
+                    NativeFailureCode.HANG_DETECTED,
+                    detail=(
+                        f"workers {[worker.worker_id for worker, _ in hang_events]} "
+                        f"stalled for {stall_seconds}s with unchanged runs/cov"
+                    ),
+                    run_root=run_root,
+                )
+        else:
+            campaigns = await asyncio.gather(
+                *(
+                    asyncio.to_thread(self._runner, argv, timeout_s)
+                    for argv, timeout_s in commands
+                )
+            )
         worker_logs = [_joined_log(result) for result in campaigns]
         if len(worker_logs) == 1:
             campaign_log = worker_logs[0]
@@ -771,9 +820,24 @@ def _campaign_argv(
         timeout_s = float(seconds + 120)
     if spec.max_len is not None:
         argv.append(f"-max_len={spec.max_len}")
+    # External watchdog owns stopping. libFuzzer's own timer is wall-clock based:
+    # a WSL2 clock jump made it print "timeout after -2 seconds" and exit 70,
+    # killing 7/8 workers. With the watchdog on we pass -timeout=0; off leaves
+    # the argv byte-identical to the pre-F03 golden command.
+    if _watchdog_stall_seconds(settings) > 0:
+        argv.append("-timeout=0")
     argv.append(f"-artifact_prefix={artifact_dir.as_posix()}/")
     argv.append(str(corpus_dir))
     return argv, max(timeout_s, 60.0)
+
+
+def _watchdog_stall_seconds(settings: object) -> int:
+    """Configured stall limit; 0 keeps the watchdog (and argv) off."""
+
+    value = getattr(settings, "native_watchdog_stall_seconds", 0) or 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("native_watchdog_stall_seconds must be an integer")
+    return value
 
 
 def _replay_argv(binary: str, artifact: Path) -> list[str]:
