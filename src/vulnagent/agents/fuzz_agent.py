@@ -305,6 +305,14 @@ class FuzzAgent(BaseAgent):
             engine_metadata.pop("_pre_execution_replay_budget_snapshot", None)
             engine_metadata.pop("_resume_longhaul_campaign", None)
             engine_metadata.pop("_longhaul_resume_evidence", None)
+            # Observation-loop handoff: pass the planner's next target through
+            # unchanged. It is read-only wiring for the engine's existing
+            # strategy branches; absent targets leave every field untouched.
+            _observation_loop = context.metadata.get("observation_loop")
+            if isinstance(_observation_loop, dict):
+                _next_target = _observation_loop.get("next_target")
+                if isinstance(_next_target, dict) and _next_target:
+                    engine_metadata["observation_target"] = dict(_next_target)
             recovery = context.metadata.get("last_recovery")
             recovery_mode = (
                 recovery.get("mode") if isinstance(recovery, dict) else None
