@@ -55,6 +55,12 @@ __all__ = [
     "checkpoint_state",
     "resume_plan",
     "plan_after_chunk",
+    "MergeInvariantError",
+    "enforce_merge_invariant",
+    "stop_reason_for_decision",
+    "STOP_REASON_STALL",
+    "STOP_REASON_BUDGET_EXHAUSTED",
+    "STOP_REASON_MERGE_INVARIANT",
 ]
 
 
@@ -142,6 +148,11 @@ DECISION_MERGE = "merge"
 DECISION_CHECKPOINT = "checkpoint"
 DECISION_STOP_BUDGET = "stop_budget_exhausted"
 DECISION_STOP_NO_PROGRESS = "stop_no_progress"
+
+#: Recorded stop reasons. A stall is never reported as ``completed``.
+STOP_REASON_STALL = "stall"
+STOP_REASON_BUDGET_EXHAUSTED = "budget_exhausted"
+STOP_REASON_MERGE_INVARIANT = "merge_invariant_violated"
 
 
 @dataclass(frozen=True, slots=True)
@@ -680,3 +691,45 @@ def plan_after_chunk(
         remaining_seconds=remaining,
         consecutive_flat=flat,
     )
+
+
+# ---------------------------------------------------------------------------
+# Merge invariant / stop reason
+# ---------------------------------------------------------------------------
+
+
+class MergeInvariantError(ValueError):
+    """A corpus merge produced more units than it started with."""
+
+    code = STOP_REASON_MERGE_INVARIANT
+
+    def __init__(self, units_before: int, units_after: int) -> None:
+        self.units_before = units_before
+        self.units_after = units_after
+        super().__init__(
+            f"{self.code}: corpus grew from {units_before} to {units_after}"
+        )
+
+
+def enforce_merge_invariant(units_before: int, units_after: int) -> int:
+    """Accept a merge only if it did not add corpus units; return the after count.
+
+    libFuzzer's ``-merge=1`` minimises into the working corpus, so a growing
+    count means the merge was pointed at the wrong directories or the count
+    was taken from a different corpus. Both are refusals, not warnings.
+    """
+    for name, value in (("units_before", units_before), ("units_after", units_after)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+    if units_after > units_before:
+        raise MergeInvariantError(units_before, units_after)
+    return units_after
+
+
+def stop_reason_for_decision(decision: ChunkDecision) -> str | None:
+    """Map a terminal planner decision onto the reason recorded by the caller."""
+    if decision.kind == DECISION_STOP_NO_PROGRESS:
+        return STOP_REASON_STALL
+    if decision.kind == DECISION_STOP_BUDGET:
+        return STOP_REASON_BUDGET_EXHAUSTED
+    return None

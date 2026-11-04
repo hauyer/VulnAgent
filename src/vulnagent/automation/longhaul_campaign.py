@@ -56,13 +56,16 @@ from vulnagent.automation.episode_runner import (
     parse_round_log,
 )
 from vulnagent.fuzz.longhaul import (
-    DECISION_STOP_BUDGET,
-    DECISION_STOP_NO_PROGRESS,
+    DECISION_MERGE,
     Chunk,
     ChunkOutcome,
     LonghaulPlan,
+    MergeInvariantError,
     build_libfuzzer_cmd,
+    build_merge_cmd,
+    enforce_merge_invariant,
     plan_after_chunk,
+    stop_reason_for_decision,
 )
 from vulnagent.research.crash_identity import new_episode_id
 from vulnagent.utils.research_operation import (
@@ -897,6 +900,12 @@ class LonghaulCampaign:
         self.max_len = max_len
         self.dict_path = dict_path
         self.run_id = run_id
+        #: Why this campaign stopped (``stall`` / ``budget_exhausted`` /
+        #: ``merge_invariant_violated``); ``""`` means no terminal decision was
+        #: observed, never ``completed``.
+        self.stop_reason: str = ""
+        #: Last scheduled merge record (units before/after) for evidence.
+        self.last_merge: dict[str, object] | None = None
 
     def _execution_config_snapshot(self) -> dict[str, object]:
         """Return the bounded, JSON-safe command and runner configuration.
@@ -1072,6 +1081,60 @@ class LonghaulCampaign:
         except Exception as exc:  # noqa: BLE001
             logger.warning("corpus hash probe failed: %s", exc)
             return ""
+
+    # ------------------------------------------------------------------
+
+    def _corpus_unit_count(self) -> int | None:
+        """Count working-corpus entries through the runner.
+
+        ``None`` means unmeasured: an unreadable count is never reported as 0.
+        """
+        try:
+            result = self.runner.run_shell(
+                f"find {shlex.quote(self.working_corpus_dir)} -maxdepth 1 "
+                "-type f 2>/dev/null | wc -l",
+                timeout_s=60,
+            )
+        except Exception as exc:  # noqa: BLE001 - unknown count, never 0
+            logger.warning("corpus unit count failed: %s", exc)
+            return None
+        tokens = (getattr(result, "stdout", "") or "").split()
+        try:
+            return int(tokens[-1]) if tokens else None
+        except ValueError:
+            return None
+
+    def _run_scheduled_merge(self, index: int) -> str:
+        """Run one scheduled ``-merge=1``; return ``""`` or the stop reason."""
+        units_before = self._corpus_unit_count()
+        binary = f"/workspace/build/{self.binary_name}"
+        command = build_merge_cmd(
+            binary, self.working_corpus_dir, self.seed_corpus_dir)
+        try:
+            self.runner.run_shell(command, timeout_s=600)
+        except Exception as exc:  # noqa: BLE001 - a failed merge is recorded
+            logger.warning("corpus merge after chunk %d failed: %s", index, exc)
+            self.last_merge = {
+                "index": index, "status": "runner_failed",
+                "units_before": units_before, "units_after": None,
+            }
+            return ""
+        units_after = self._corpus_unit_count()
+        self.last_merge = {
+            "index": index, "status": "complete",
+            "units_before": units_before, "units_after": units_after,
+        }
+        if units_before is None or units_after is None:
+            # An unmeasured count can neither prove growth nor stability.
+            self.last_merge["status"] = "units_unavailable"
+            return ""
+        try:
+            enforce_merge_invariant(units_before, units_after)
+        except MergeInvariantError as exc:
+            logger.error(
+                "corpus merge invariant violated after chunk %d: %s", index, exc)
+            return exc.code
+        return ""
 
     # ------------------------------------------------------------------
 
@@ -1869,6 +1932,8 @@ class LonghaulCampaign:
             previous_checkpoint_sha256 = digest
 
         self.run_id = identity.run_id
+        self.stop_reason = ""
+        self.last_merge = None
         prior: list[ChunkResult] = []
         known_crashes: set[str] = set()
         crash_baseline: set[str] = set()
@@ -2131,7 +2196,18 @@ class LonghaulCampaign:
                 outcome, self.plan, consecutive_flat=consecutive_flat)
             ft_running = res.ft_after if res.ft_after is not None else ft_running
             consecutive_flat = decision.consecutive_flat
-            if decision.kind in (DECISION_STOP_BUDGET, DECISION_STOP_NO_PROGRESS):
-                logger.info("longhaul stopping: %s", decision.reason)
+            if decision.kind == DECISION_MERGE:
+                merge_stop = self._run_scheduled_merge(chunk.index)
+                if merge_stop:
+                    self.stop_reason = merge_stop
+                    logger.warning(
+                        "longhaul stopping: %s (corpus merge after chunk %d)",
+                        merge_stop, chunk.index)
+                    break
+                continue
+            reason = stop_reason_for_decision(decision)
+            if reason is not None:
+                self.stop_reason = reason
+                logger.info("longhaul stopping: %s (%s)", reason, decision.reason)
                 break
         return results
