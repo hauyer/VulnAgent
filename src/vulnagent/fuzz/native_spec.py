@@ -108,6 +108,9 @@ class NativeCampaignSpec:
     #: F03.2: optional libFuzzer ``-dict`` file. ``None`` keeps the argv
     #: byte-identical to the pre-F03 golden command.
     dict_path: Path | None = None
+    #: F03.3: user opt-in for ``-use_value_profile``; the engine still requires
+    #: a passed flag probe and a landed replay baseline before emitting it.
+    use_value_profile: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +188,12 @@ def load_native_campaign_spec(request: object) -> NativeCampaignSpec:
         )
     format_name = _require_str(raw.get("format"), "format")
     dict_path = _resolve_dict_path(raw.get("dict_path"))
+    use_value_profile = raw.get("use_value_profile", False)
+    if not isinstance(use_value_profile, bool):
+        raise NativeSpecError(
+            "native_spec_invalid:use_value_profile",
+            "use_value_profile must be a boolean",
+        )
 
     fixed_sources = _require_absolute_files(
         raw.get("fixed_sources", []), "fixed_sources"
@@ -246,6 +255,7 @@ def load_native_campaign_spec(request: object) -> NativeCampaignSpec:
         corpus_manifest=corpus_manifest,
         corpus_mode=corpus_mode,
         dict_path=dict_path,
+        use_value_profile=use_value_profile,
     )
 
 

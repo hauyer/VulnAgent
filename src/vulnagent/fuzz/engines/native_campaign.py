@@ -55,6 +55,11 @@ from ..native_spec import (
     load_native_campaign_spec,
     snapshot_sources,
 )
+from ..value_profile_gate import (
+    VALUE_PROFILE_FLAG,
+    ValueProfileGate,
+    value_profile_gate,
+)
 from ..watchdog import (
     ProgressCommandRunner,
     ProgressWatchdog,
@@ -338,9 +343,11 @@ class NativeCampaignEngine:
                 run_root=run_root,
             )
 
+        value_profile = _value_profile_for_request(request, spec)
         commands = _worker_commands(
             binary, spec, self.settings, worker_layout,
             focus_flags=_focus_flags(request, self._focus_plan),
+            value_profile_flags=value_profile.flags(),
         )
         stall_seconds = _watchdog_stall_seconds(self.settings)
         if stall_seconds > 0:
@@ -462,6 +469,8 @@ class NativeCampaignEngine:
                 run_root=run_root,
             )
 
+        quarantined = False
+        quarantine_log = ""
         if artifact is not None:
             replay = await asyncio.to_thread(
                 self._runner, _replay_argv(binary, artifact), 60.0
@@ -469,21 +478,27 @@ class NativeCampaignEngine:
             replay_log = _joined_log(replay)
             replay_stats = parse_libfuzzer_output(replay.stdout, replay.stderr)
             if replay_stats.sanitizer_kind != stats.sanitizer_kind:
-                return self._fail(
-                    request,
-                    run_id,
-                    NativeFailureCode.CRASH_NOT_REPRODUCED,
-                    detail=(
-                        f"replay signature {replay_stats.sanitizer_kind!r} != "
-                        f"{stats.sanitizer_kind!r}"
-                    ),
-                    run_root=run_root,
-                    evidence=[
-                        _reproduction_failure_evidence(
-                            request, run_id, artifact, replay_log
-                        )
-                    ],
-                )
+                if not value_profile.active:
+                    return self._fail(
+                        request,
+                        run_id,
+                        NativeFailureCode.CRASH_NOT_REPRODUCED,
+                        detail=(
+                            f"replay signature {replay_stats.sanitizer_kind!r} != "
+                            f"{stats.sanitizer_kind!r}"
+                        ),
+                        run_root=run_root,
+                        evidence=[
+                            _reproduction_failure_evidence(
+                                request, run_id, artifact, replay_log
+                            )
+                        ],
+                    )
+                # F03.3: it only reproduces with ``-use_value_profile``. That is
+                # an instrumented-search artifact, not evidence about the plain
+                # target: quarantine it and keep it out of the crash list.
+                quarantined = True
+                quarantine_log = replay_log
 
         artifact_sha = _file_sha256(artifact) if artifact is not None else None
         binary_sha = _file_sha256(Path(build.binary_path))
@@ -548,6 +563,8 @@ class NativeCampaignEngine:
             "toolchain_fingerprint": toolchain.fingerprint,
             "gate": decision.to_metadata(),
             "focus": _focus_receipt(request, self._focus_plan),
+            "value_profile": _value_profile_receipt(
+                value_profile, quarantined=quarantined),
             "native": {"focus": _focus_receipt(request, self._focus_plan)},
         }
 
@@ -592,7 +609,14 @@ class NativeCampaignEngine:
             artifact_sha=artifact_sha,
         )
 
-        if artifact is not None and decision.candidates_allowed:
+        if artifact is not None and quarantined:
+            evidence.append(
+                _value_profile_quarantine_evidence(
+                    request, run_id, artifact, artifact_sha, quarantine_log
+                )
+            )
+            metadata["crash_candidates"] = []
+        elif artifact is not None and decision.candidates_allowed:
             vulnerability_id = new_vulnerability_id()
             try:
                 replay_context = _replay_context(
@@ -799,6 +823,38 @@ def _focus_flags(
     return plan.focus_flags()
 
 
+def _value_profile_for_request(
+    request: FuzzRequest, spec: NativeCampaignSpec,
+) -> ValueProfileGate:
+    """F03.3: combine the spec opt-in with recorded probe/baseline facts.
+
+    An absent probe result or baseline is *not* a pass: the gate stays closed
+    and the campaign runs without ``-use_value_profile``.
+    """
+    metadata = request.metadata or {}
+    probe_output = metadata.get("value_profile_probe_output")
+    return value_profile_gate(
+        enabled=spec.use_value_profile,
+        probe_output=probe_output if isinstance(probe_output, str) else "",
+        replay_baseline_ready=(
+            metadata.get("value_profile_replay_baseline_ready") is True),
+    )
+
+
+def _value_profile_receipt(
+    gate: ValueProfileGate, *, quarantined: bool,
+) -> dict[str, object]:
+    """JSON-safe gate/quarantine record persisted in result metadata."""
+    return {
+        "enabled": gate.enabled,
+        "active": gate.active,
+        "reason": gate.reason,
+        "flag": VALUE_PROFILE_FLAG if gate.active else None,
+        "value_profile_only_repro": quarantined,
+        "quarantined_crashes": 1 if quarantined else 0,
+    }
+
+
 def _focus_receipt(
     request: FuzzRequest, plan: FocusPlan | None,
 ) -> dict[str, object]:
@@ -894,6 +950,7 @@ def _campaign_argv(
     *,
     worker_id: int = 0,
     focus_flags: tuple[str, ...] = (),
+    value_profile_flags: tuple[str, ...] = (),
 ) -> tuple[list[str], float]:
     # workers == 1 keeps the declared seed verbatim (byte-identical argv);
     # parallel workers must never share one mutation sequence.
@@ -916,6 +973,9 @@ def _campaign_argv(
     # ``dict_path=None`` leaves the golden argv byte-identical.
     if spec.dict_path is not None:
         argv.append(f"-dict={spec.dict_path.as_posix()}")
+    # F03.3: only an active gate (user opt-in + flag probe + replay baseline)
+    # may add the flag; empty flags keep the golden argv.
+    argv.extend(value_profile_flags)
     # External watchdog owns stopping. libFuzzer's own timer is wall-clock based:
     # a WSL2 clock jump made it print "timeout after -2 seconds" and exit 70,
     # killing 7/8 workers. With the watchdog on we pass -timeout=0; off leaves
@@ -1019,6 +1079,7 @@ def _worker_commands(
     layout: tuple[WorkerLayout, ...],
     *,
     focus_flags: tuple[str, ...] = (),
+    value_profile_flags: tuple[str, ...] = (),
 ) -> list[tuple[list[str], float]]:
     """One independent libFuzzer process per worker (option (a)).
 
@@ -1036,6 +1097,7 @@ def _worker_commands(
             settings,
             worker_id=worker.worker_id,
             focus_flags=focus_flags,
+            value_profile_flags=value_profile_flags,
         )
         for worker in layout
     ]
@@ -1164,6 +1226,37 @@ def _reproduction_failure_evidence(
             "replay_log": replay_log[-4000:],
             "execution_backend": "native_host",
         },
+        reliability=0.2,
+        created_by="native_campaign",
+    )
+
+
+def _value_profile_quarantine_evidence(
+    request: FuzzRequest,
+    run_id: str,
+    artifact: Path,
+    artifact_sha: str | None,
+    replay_log: str,
+) -> Evidence:
+    """Audit record for a crash that only reproduces with ``-use_value_profile``."""
+    return Evidence(
+        evidence_id=new_evidence_id(),
+        task_id=request.task_id,
+        evidence_type=EvidenceType.CRASH_LOG,
+        source="native.fuzz",
+        description=(
+            "Crash input did not reproduce without -use_value_profile; quarantined"
+        ),
+        artifact_path=str(artifact),
+        data={
+            "run_id": run_id,
+            "reason_code": "value_profile_only_repro",
+            "value_profile_only_repro": True,
+            "input_sha256": artifact_sha or "",
+            "replay_log": replay_log[-4000:],
+            "execution_backend": "native_host",
+        },
+        # Audit-only: never a candidate, never handed to Verification.
         reliability=0.2,
         created_by="native_campaign",
     )
