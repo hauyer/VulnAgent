@@ -22,7 +22,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
 
 from vulnagent.research.call_site import extract_call_sites
 from vulnagent.research.hypothesis import Hypothesis
@@ -40,9 +39,7 @@ from vulnagent.research.program_model import ProgramMap
 from vulnagent.research.program_index import ProgramIndex
 from vulnagent.research.reachability import ReachabilitySummary
 from vulnagent.research.sink_catalog import DANGEROUS_SINKS, SINK_BY_NAME
-
-if TYPE_CHECKING:
-    from vulnagent.research.taint import TaintSummary
+from vulnagent.research.taint import STORE_CALLSITE_PREFIX, TaintSummary
 
 __all__ = [
     "generate_hypotheses",
@@ -184,6 +181,7 @@ def _taint_annotation(
     *,
     callsite_id: str,
     callee: str,
+    function: str = "",
 ) -> dict:
     """Project one callsite's taint status WITHOUT deciding anything.
 
@@ -200,12 +198,26 @@ def _taint_annotation(
         "source_kind": "",
         "sink_tier": sink.tier if sink is not None else "",
         "sink_subtype": sink.subtype if sink is not None else "",
+        # T11: store-shape labels observed in the same function. Annotation
+        # only -- they never re-rank, filter or drop this lead.
+        "store_subtypes": (),
         "taint_confidence": "unknown",
         "taint_reason": "",
         "path_id": "",
+        "driven_by": "",
+        "argument_index": None,
+        "field": "",
     }
     if summary is None:
         return annotation
+
+    if function:
+        annotation["store_subtypes"] = tuple(sorted({
+            path.sink.subtype
+            for path in summary.paths
+            if path.sink.callsite_id.startswith(STORE_CALLSITE_PREFIX)
+            and path.sink.function == function
+        }))
 
     status = summary.paths_by_callsite.get(callsite_id, "")
     if not status:
@@ -245,6 +257,11 @@ def _taint_annotation(
         "sink_subtype": best.sink.subtype,
         "taint_confidence": best.confidence,
         "path_id": best.path_id,
+        # T12: enough to explain the lead -- which shape drove it, which
+        # argument position, and the concrete field/argument text.
+        "driven_by": best.sink.driven_by,
+        "argument_index": best.sink.argument_index,
+        "field": best.sink.field,
     })
     return annotation
 
@@ -681,6 +698,7 @@ def build_pre_execution_hypothesis_set(
             rank = 3
         annotation = _taint_annotation(
             summary, callsite_id=sid, callee=ref.callee_name,
+            function=enc,
         )
         ranked.append((_tier_rank(annotation["sink_tier"]), rank, annotation, ref))
     ranked.sort(key=lambda t: (t[0], t[1], t[3].file, t[3].line or 0))
@@ -750,6 +768,7 @@ def build_pre_execution_hypothesis_set(
             source_kind=annotation["source_kind"],
             sink_tier=annotation["sink_tier"],
             sink_subtype=annotation["sink_subtype"],
+            store_subtypes=annotation["store_subtypes"],
             taint_confidence=annotation["taint_confidence"],
             taint_reason=annotation["taint_reason"],
         ))
@@ -782,6 +801,12 @@ def build_pre_execution_hypothesis_set(
                 "sink_tier": annotation["sink_tier"],
                 "confidence": annotation["taint_confidence"],
                 "reason": annotation["taint_reason"],
+                # T11/T12: annotation-only explanation fields.
+                "sink_subtype": annotation["sink_subtype"],
+                "store_subtypes": list(annotation["store_subtypes"]),
+                "driven_by": annotation["driven_by"],
+                "argument_index": annotation["argument_index"],
+                "field": annotation["field"],
             },
         })
 

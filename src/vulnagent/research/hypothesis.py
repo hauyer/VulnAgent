@@ -78,6 +78,10 @@ class Hypothesis:
     source_kind: str = ""
     sink_tier: str = ""
     sink_subtype: str = ""
+    #: Store-shape subtypes observed in the same function (e.g.
+    #: ``array_index_write``). Annotation only: it never ranks, filters or
+    #: drops a lead and never expresses a verdict.
+    store_subtypes: tuple[str, ...] = ()
     taint_confidence: str = "unknown"
     #: Raw builder reason (e.g. ``taint_budget_exhausted:<counter>``) so a
     #: budget hit is never silently collapsed into ``no_path``.
@@ -149,6 +153,7 @@ class Hypothesis:
             source_kind=str(data.get("source_kind", "")),
             sink_tier=str(data.get("sink_tier", "")),
             sink_subtype=str(data.get("sink_subtype", "")),
+            store_subtypes=tuple(data.get("store_subtypes", ())),
             taint_confidence=str(data.get("taint_confidence", "unknown")),
             taint_reason=str(data.get("taint_reason", "")),
         )

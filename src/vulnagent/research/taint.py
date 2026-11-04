@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from vulnagent.research.program_index import ProgramIndex, index_digest
 from vulnagent.research.program_model import ProgramMap
 from vulnagent.research.reachability import reachable_function_names
-from vulnagent.research.sink_catalog import SINK_BY_NAME, Sink
+from vulnagent.research.sink_catalog import ARRAY_INDEX_WRITE, SINK_BY_NAME, Sink
 
 __all__ = [
     "TaintCaps",
@@ -43,6 +43,9 @@ REASON_NATIVE_FACTS_UNAVAILABLE = "native_ast_facts_unavailable"
 REASON_FUNCTION_IDENTITY_MISSING = "function_identity_missing"
 REASON_RECURSIVE_INCOMPLETE = "recursive_incomplete"
 REASON_BUDGET_PREFIX = "taint_budget_exhausted:"
+
+#: Synthetic callsite prefix for assignment stores (no real call site exists).
+STORE_CALLSITE_PREFIX = "store:"
 
 #: Tier processing order (§2.3): high tiers first, ``read`` deferred.
 _TIER_ORDER: tuple[str, ...] = ("write", "exec", "leak", "read")
@@ -93,6 +96,14 @@ class SinkRef:
     file: str
     line: int
     function: str
+    #: Why this path was emitted: ``""`` (destination argument),
+    #: ``"length_argument"`` (memcpy length driven by a field/parameter) or
+    #: ``"indexed_store"`` (assignment store). Explanation only.
+    driven_by: str = ""
+    #: Call argument position that carried the taint (``None`` for stores).
+    argument_index: int | None = None
+    #: The concrete field/argument text (e.g. ``s->len`` / ``out[i]``).
+    field: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +292,55 @@ def _danger_indices(sink: Sink, arguments: list) -> list[int]:
     if sink.pattern == "varargs" and indices:
         indices = list(range(indices[0], len(arguments)))
     return indices
+
+
+def _argument_text(fact: dict, position: int) -> str:
+    """Verbatim argument text for explanation fields (bounded, never guessed)."""
+
+    values = list(fact.get("arguments") or ())
+    if 0 <= position < len(values):
+        return str(values[position] or "").strip()[:120]
+    return ""
+
+
+def _is_field_access(text: str) -> bool:
+    """Syntactic field access only (``s->f`` / ``s.f``); never a name guess."""
+
+    value = str(text or "").strip()
+    return "->" in value or "." in value
+
+
+def _store_target(fact: dict) -> dict | None:
+    """Indexed store target: ``write_targets`` kind in {index, field} WITH an index.
+
+    This is syntactic evidence from the parser (an index expression must exist),
+    never a callee-name heuristic. A plain field write (``s->len = n``) has no
+    index and therefore yields no ``array_index_write``.
+    """
+
+    for target in fact.get("write_targets") or ():
+        if not isinstance(target, dict):
+            continue
+        if target.get("kind") not in {"index", "field"}:
+            continue
+        if not str(target.get("index") or "").strip():
+            continue
+        return target
+    return None
+
+
+def _field_write_step_kind(fact: dict) -> str:
+    """Step label for one assignment: ``index_write`` / ``field_write`` / ``assign``."""
+
+    targets = [
+        item for item in (fact.get("write_targets") or ())
+        if isinstance(item, dict)
+    ]
+    if any(item.get("kind") == "index" and item.get("index") for item in targets):
+        return "index_write"
+    if any(item.get("kind") == "field" for item in targets):
+        return "field_write"
+    return "assign"
 
 
 def _direct_summary(
@@ -575,7 +635,16 @@ class _Tracer:
                 if not targets:
                     continue
                 tainted |= targets
-                steps = steps + (_step(fact, "assign", via_global=via_global),)
+                steps = steps + (
+                    _step(
+                        fact, _field_write_step_kind(fact), via_global=via_global,
+                    ),
+                )
+                store = _store_target(fact)
+                if store is not None:
+                    # T11: an indexed store target is a write-tier sink whose
+                    # shape (not a function name) proves ``array_index_write``.
+                    self._emit_store(fact, function, store, steps, edges, via_global)
             elif kind == "call":
                 arguments = [list(item or ()) for item in fact.get("argument_identifiers") or ()]
                 callee = _callee_base(str(fact.get("callee") or ""))
@@ -591,6 +660,19 @@ class _Tracer:
                     )
                     if not callsite_id:
                         continue
+                    length_driven = self._length_driven(
+                        fact, sink, arguments, tainted,
+                    )
+                    if length_driven is not None:
+                        position, length_text = length_driven
+                        self._emit(
+                            fact, function, sink, sink.tier, callsite_id,
+                            steps, edges, via_global, False,
+                            driven_by="length_argument",
+                            argument_index=position,
+                            field=length_text,
+                        )
+                        continue
                     for position in _danger_indices(sink, arguments):
                         if position >= len(arguments):
                             continue
@@ -603,6 +685,8 @@ class _Tracer:
                         self._emit(
                             fact, function, sink, tier, callsite_id,
                             steps, edges, via_global, used_global,
+                            argument_index=position,
+                            field=_argument_text(fact, position),
                         )
                     continue
 
@@ -654,6 +738,36 @@ class _Tracer:
             used_global = True
         return bool(hits), used_global
 
+    def _length_driven(
+        self,
+        fact: dict,
+        sink: Sink,
+        arguments: list,
+        tainted: set[str],
+    ) -> tuple[int, str] | None:
+        """T12: tainted ``memcpy`` length where the call shape carries a field.
+
+        The length position comes from the catalog's ``arg_index`` (2 for the
+        ``memcpy`` family), never a hard-coded literal. At least one of the
+        destination / length arguments must be a syntactic field access
+        (``s->len`` / ``s.buf``); a plain scalar copy keeps its
+        destination-driven path and is NOT re-labelled here. This is a lead
+        shape, not a verdict, and it never widens a ``no_path``.
+        """
+
+        if sink.kind != "memcpy":
+            return None
+        position = int(sink.arg_index)
+        if position <= 0 or position >= len(arguments):
+            return None
+        destination_text = _argument_text(fact, 0)
+        length_text = _argument_text(fact, position)
+        if not (_is_field_access(destination_text) or _is_field_access(length_text)):
+            return None
+        if not {str(item) for item in arguments[position]} & tainted:
+            return None
+        return position, length_text
+
     def _emit(
         self,
         fact: dict,
@@ -665,6 +779,10 @@ class _Tracer:
         edges: int,
         via_global: bool,
         used_global: bool,
+        *,
+        driven_by: str = "",
+        argument_index: int | None = None,
+        field: str = "",
     ) -> None:
         full_steps = steps
         if used_global and (not full_steps or full_steps[-1].kind != "global"):
@@ -683,6 +801,9 @@ class _Tracer:
             file=str(fact.get("file") or ""),
             line=int(fact.get("line") or 0),
             function=function,
+            driven_by=driven_by,
+            argument_index=argument_index,
+            field=field,
         )
         path = TaintPath(
             path_id=_path_id(self.source, sink_ref, full_steps),
@@ -693,6 +814,50 @@ class _Tracer:
             confidence="low" if low_trust else "medium",
             control_status="unknown",
         )
+        self._record(path, tier)
+
+    def _emit_store(
+        self,
+        fact: dict,
+        function: str,
+        target: dict,
+        steps: tuple[TaintStep, ...],
+        edges: int,
+        via_global: bool,
+    ) -> None:
+        """T11: emit one ``array_index_write`` store path (annotation only)."""
+
+        callsite_id = (
+            f"{STORE_CALLSITE_PREFIX}{str(fact.get('file') or '')}:"
+            f"{int(fact.get('line') or 0)}:{function}"
+        )
+        sink_ref = SinkRef(
+            callsite_id=callsite_id,
+            sink_name=ARRAY_INDEX_WRITE,
+            tier="write",
+            subtype=ARRAY_INDEX_WRITE,
+            cwe="CWE-787",
+            file=str(fact.get("file") or ""),
+            line=int(fact.get("line") or 0),
+            function=function,
+            driven_by="indexed_store",
+            argument_index=None,
+            field=str(target.get("text") or "")[:120],
+        )
+        path = TaintPath(
+            path_id=_path_id(self.source, sink_ref, steps),
+            source=self.source,
+            sink=sink_ref,
+            steps=steps,
+            path_len=edges,
+            confidence="low" if via_global else "medium",
+            control_status="unknown",
+        )
+        self._record(path, "write")
+
+    def _record(self, path: TaintPath, tier: str) -> None:
+        """Count and store one path; every cap hit MUST fail closed."""
+
         self.per_source += 1
         if self.per_source > self.caps.max_paths_per_source:
             raise _BudgetExceeded("max_paths_per_source")

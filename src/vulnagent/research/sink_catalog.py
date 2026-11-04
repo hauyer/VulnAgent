@@ -30,8 +30,16 @@ __all__ = [
     "DANGEROUS_SINKS",
     "SINK_BY_NAME",
     "SINK_TIER_ORDER",
+    "ARRAY_INDEX_WRITE",
     "scan_sinks",
 ]
+
+#: Subtype for an indexed store (``buf[i] = tainted``). It is a *shape* label
+#: under the existing ``write`` tier, not a call name: it never enters
+#: :data:`DANGEROUS_SINKS` and never becomes a second authority. The taint stage
+#: selects it from ``write_targets`` (an index expression must exist), never
+#: from a function name.
+ARRAY_INDEX_WRITE = "array_index_write"
 
 #: Hazard ranking, highest first. Sorting/priority MUST use this order; a
 #: lower tier never drops a candidate on its own.

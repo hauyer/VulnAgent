@@ -1,7 +1,7 @@
-# AUD-15 实施进度（D-6 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10）
+# AUD-15 实施进度（D-6 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10 / T11 / T12）
 
 - 批次日期：2026-11-04
-- 最近回合范围：**只做 T10（架构守卫）+ T8 剩余（门禁只读标注）**：新增 `tests/architecture/test_taint_is_annotation_only.py`、`harness_validity.gate_annotations`、`tests/research/test_taint_gate_no_override.py`，更新 `checklist.md` 签核。
+- 最近回合范围：**T11（`array_index_write` store 子型）+ T12（字段写/长度驱动 `memcpy`）**：改 `research/taint.py`、`research/sink_catalog.py`、`research/hypothesis.py`、`research/hypothesis_generator.py`，新增 `tests/research/test_taint_store_and_length.py`（9 条），勾选 checklist A2/A7。
 - 提交基线：`dd746e5`（T1/T2）、`d2f67e8`（case_pack 修复）、`f9f4b6b`（T3-T5 + progress）。`sink_catalog.py` / `test_sink_catalog_tiers.py` 的 D-6 改动仍在工作区，未改动。
 - 未执行：Docker、pull、依赖安装、`.env`、git 写操作、全量 pytest。
 
@@ -480,9 +480,95 @@ assert after == [("keep","target_fault"), ("drop","harness_invalid"), ...]
 
 ## 下一步
 
-AUD-15 T1–T10 已全部完成。剩余为 checklist 中明确未勾的项，需用户单独授权后才做：
+AUD-15 T1–T12 已完成（A2/A7 已于本回合勾选）。剩余为 checklist 中明确未勾的项，需用户单独授权后才做：
 
-1. A2/A7/A8：`array_index_write` 子型、字段写驱动 `memcpy_dst`、`free` 后写（需扩展 taint 建模，属新增行为）。
+1. A8：`free` 后写 `use_after_free`（需扩展生命周期建模，属新增行为）。
 2. A13：50 函数工程计时专项断言（纯测试可补）。
 3. D4/D5：`no_entry_points` 与“不在可达集 ⇒ unknown”的专门断言（纯测试可补）。
 4. E2/E3：`type_origin=undetermined` 与 `harness_validated=false` 的置信度耦合（会改行为，本轮被明令禁止）。
+
+## T11 索引写子型（`array_index_write`）
+
+改动（`research/` 内，未碰 `agent_runtime/`、`cases/`、`report/`、`automation/`、`sandbox/`、`fuzz/`）：
+
+| 文件:行号 | 改动 |
+|---|---|
+| `research/sink_catalog.py:__all__` + 常量区 | 新增 `ARRAY_INDEX_WRITE = "array_index_write"` 与 `__all__` 一项；**不进入** `DANGEROUS_SINKS`/`SINK_BY_NAME`（不是第二份危险名单） |
+| `research/taint.py:SinkRef` | 新增带默认值字段 `driven_by=""`、`argument_index=None`、`field=""`（解释用，逻辑不依赖） |
+| `research/taint.py` 辅助函数 | `_argument_text`（实参原文，截断 120）、`_is_field_access`（仅看 `->`/`.`）、`_store_target`（`write_targets` 中 `kind in {index,field}` 且 `index` 非空）、`_field_write_step_kind` |
+| `research/taint.py:_walk` assignment 分支 | RHS 被污染后：步骤按形状记为 `index_write`/`field_write`/`assign`；`_store_target` 命中则 `_emit_store` 产 `write` 层路径 |
+| `research/taint.py:_emit_store` | 合成 callsite `store:<file>:<line>:<function>`；`sink_name/subtype=array_index_write`、`cwe=CWE-787`、`driven_by="indexed_store"`、`field=<LHS 文本>` |
+| `research/hypothesis.py` | 新增 `store_subtypes: tuple[str, ...] = ()`（无新词表校验），`from_dict` 兼容读取 |
+| `research/hypothesis_generator.py:_taint_annotation` | 新增 `function` 参数；`store_subtypes` 取同函数内 store 路径的 subtype 集合；annotation/evidence 增加 `sink_subtype/store_subtypes/driven_by/argument_index/field` |
+
+判定依据原文（形状，不看函数名）：
+
+```python
+def _store_target(fact: dict) -> dict | None:
+    for target in fact.get("write_targets") or ():
+        if not isinstance(target, dict):
+            continue
+        if target.get("kind") not in {"index", "field"}:
+            continue
+        if not str(target.get("index") or "").strip():
+            continue
+        return target
+    return None
+```
+
+候选可见但仅注释：`Hypothesis.store_subtypes == ("array_index_write",)`；以 `taint=None`/不传注释两次构建，`callsite_id` 序列完全一致（测试断言）。
+
+## T12 字段写 / 长度驱动 `memcpy`
+
+- `_length_driven`：仅 `sink.kind == "memcpy"` 时启用；长度位取 `sink.arg_index`（catalog 为 2），要求 dest 或 length 实参文本含 `->`/`.`（字段访问），且该实参标识符在污染集中；命中则跳过同一次调用的 destination 分支（一次调用只产 1 条写路径）。
+- `sink.subtype` 保持 `memcpy_dst`（catalog 未改）；解释字段：`driven_by="length_argument"`、`argument_index=2`、`field="s->len"`。
+- 反向：常量长度 `memcpy(buf, "fixed", 4)`、无来源字段 `m.len = 4; memcpy(buf, "fixed", m.len)` 均 `no_path`、`paths == ()`。
+
+端到端正例（`entry → parse → copy → memcpy`，dest/len 均字段）：
+
+```c
+void copy(ctx_t *s, const uint8_t *src) {
+  memcpy(s->buf, src, s->len);
+}
+void parse(ctx_t *s, const uint8_t *in, size_t n) {
+  s->len = n;
+  copy(s, in);
+}
+void entry(const uint8_t *in, size_t n) {
+  ctx_t s;
+  parse(&s, in, n);
+}
+```
+
+断言原文（节选）：
+
+```python
+write_paths = [path for path in summary.paths if path.sink.tier == "write"]
+assert len(write_paths) == 1
+assert path.sink.driven_by == "length_argument"
+assert path.sink.argument_index == 2
+assert path.sink.field == "s->len"
+assert [(step.kind, step.function, step.line) for step in path.steps] == [
+    ("call_arg", "lib.entry", 16),
+    ("field_write", "lib.parse", 11),
+    ("call_arg", "lib.parse", 12),
+    ("call_arg", "lib.copy", 8),
+]
+```
+
+预算失败关闭：`TaintCaps(max_paths_per_source=1)` + 两次索引写 ⇒ `status="budget_exhausted"`、`reason="taint_budget_exhausted:max_paths_per_source"`、`truncated=True`、`paths == ()`（部分结果丢弃），memcpy callsite 为 `budget_exhausted` 且 `!= "no_path"`，假设 `taint_reason` 与 summary 一致。
+
+验证原文：
+
+```
+> python -m pytest tests/research/test_taint_store_and_length.py -q -p no:cacheprovider --basetemp=%TEMP%\va-t11-t12c
+9 passed, 1 warning in 0.79s
+
+> python -m pytest tests/research tests/architecture tests/contracts tests/unit/test_hypothesis_taint_fields.py -q -p no:cacheprovider --basetemp=%TEMP%\va-t11-t12-final
+651 passed, 1 warning in 116.11s
+
+> python -m pytest tests/architecture/test_taint_is_annotation_only.py -q -p no:cacheprovider --basetemp=%TEMP%\va-t11-t12-arch
+6 passed, 1 warning in 11.40s
+```
+
+T11/T12 观察（非红灯）：`tests/unit tests/report` 另有 18 条与本改动无关的环境失败（sandbox/进程用例、`-p no:cacheprovider` 导致的 workspace guard、缺 `reportlab` 的 PDF 用例），失败清单未出现在本轮新增用例中。

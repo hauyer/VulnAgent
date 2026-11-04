@@ -57,12 +57,12 @@
 ## F. 验收断言（逐条对应 spec §5）
 
 - [x] A1 3 层 `main→parse→copy→memcpy` 报 1 条 `write` 路径，`path_len=3`（`test_taint_propagation.py`）
-- [ ] A2 `out[i]=x` 为 `array_index_write`；`y=buf[i]` 落 `read` 且单列（当前只有 `str_write`/`memcpy_dst` 等 subtype，无 `array_index_write`；仅 read/write 分桶有断言）
+- [x] A2 `out[i]=x` 为 `array_index_write`；`y=buf[i]` 落 `read` 且单列（T11：`taint.py` 由 `write_targets`（`kind in {index, field}` 且带 `index`）产出 `write` 层 store 路径；`test_taint_store_and_length.py::test_indexed_store_is_a_write_tier_array_index_write` + `test_indexed_read_lands_in_the_separate_read_tier`）
 - [x] A3 函数可达但无数据流 ⇒ `no_path`，无路径证据，且假设仍保留（不删候选）（`test_taint_negative_acceptance.py::N1`）
 - [x] A4 `max_total_paths=1` ⇒ `budget_exhausted`，非 `no_path`（`test_taint_budget.py` + N4）
 - [x] A5 regex 索引 ⇒ `unavailable`，无 `no_path`（`test_taint_budget.py::TestUnavailableIsNotBudget`）
 - [x] A6 全局传播 `via_global=true`、`confidence=low`（`test_taint_propagation.py::TestGlobalFlow`）
-- [ ] A7 `s->len` 字段写 + 长度污点驱动 `memcpy_dst`（目标 `char buf[16]` 可证大小）（`write_targets` 已解析并用于全局识别，但无该端到端断言）
+- [x] A7 `s->len` 字段写 + 长度污点驱动 `memcpy_dst`（目标 `char buf[16]` 可证大小）（T12：`memcpy` 长度位取自 catalog `arg_index=2`，路径带 `driven_by="length_argument"`/`argument_index=2`/`field="s->len"`；`test_taint_store_and_length.py::test_three_layer_field_driven_copy_reports_one_write_path` + `test_field_length_into_local_array_is_length_driven`，反向 `test_constant_length_is_no_path`/`test_unsourced_field_length_is_no_path`）
 - [ ] A8 `free` 后写 ⇒ `use_after_free`、`tier=write`（catalog 为 `free_operation`/write；无生命周期 "free 后写" 断言）
 - [x] A9 `system(cmd)` ⇒ `tier=exec`、`CWE-78`（`test_sink_catalog_tiers.py` catalog 层断言；taint 未构造 system 样例）
 - [x] A10 两次运行 `taint_digest` 与路径顺序一致；改 hash 后变化；缓存命中不重算（`test_taint_summary_core.py` + `test_taint_index_wiring.py`）
@@ -91,9 +91,9 @@
 
 ## I. 交付声明模板（实施后填写）
 
-- [x] 实现了什么（对应 T 编号）：T1 解析器事实、T2 sink 分层、T3–T5 摘要在索引期计算、T6 假设契约、T7 stage/Evidence、T8 报告投影 + 门禁只读标注、T9 负向验收、T10 架构守卫
+- [x] 实现了什么（对应 T 编号）：T1 解析器事实、T2 sink 分层、T3–T5 摘要在索引期计算、T6 假设契约、T7 stage/Evidence、T8 报告投影 + 门禁只读标注、T9 负向验收、T10 架构守卫、T11 `array_index_write` store 子型、T12 字段写/长度驱动 `memcpy`
 - [x] 接入哪条路径（`src/vulnagent/automation/discovery.py`：`ensure_reachability` → `ensure_taint` → `stages["taint"]` → `build_pre_execution_hypothesis_set`；候选 `metadata["taint_context"]` / `metadata["gate_annotations"]`）
-- [x] 做过何种验证（定向测试文件 + 通过计数）：T10 新增 6 条架构/门禁断言；`tests/architecture tests/research tests/contracts` = 618 passed
-- [x] 剩余限制（F1–F12 中仍为 `unknown` 的场景）：A2/A7/A8/A13 无端到端断言；D4/D5 代码存在但无专门断言；E2/E3 置信度耦合未实现（本轮禁止改行为）
+- [x] 做过何种验证（定向测试文件 + 通过计数）：T10 新增 6 条架构/门禁断言；T11/T12 新增 `tests/research/test_taint_store_and_length.py` 9 条；`tests/research tests/architecture tests/contracts tests/unit/test_hypothesis_taint_fields.py` = 651 passed
+- [x] 剩余限制（F1–F12 中仍为 `unknown` 的场景）：A8/A13 无端到端断言；D4/D5 代码存在但无专门断言；E2/E3 置信度耦合未实现（本轮禁止改行为）
 - [x] 无 git 写操作声明（本回合只读 `git diff/status`，未 add/commit/push）
 - [x] 未改 `verification/`、未改授权边界、未改 `.env`、未跑 Docker（`agent_runtime/` 等改动属并行会话，未触碰）
