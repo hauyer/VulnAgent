@@ -47,6 +47,7 @@ __all__ = [
     "VALIDITY_SOURCES",
     "NormalizedValidity",
     "normalize_harness_validity",
+    "gate_annotations",
     # Type-origin tri-state (AUD-01).
     "TYPE_ORIGIN_CLEAN",
     "TYPE_ORIGIN_CONFUSED",
@@ -231,6 +232,45 @@ def normalize_harness_validity(raw) -> "NormalizedValidity | None":
         HARNESS_VALIDITY_UNKNOWN, "unknown",
         ("incomplete harness-validity evidence",),
     )
+
+
+def gate_annotations(
+    validity: HarnessValidity,
+    *,
+    smoke: str = "",
+) -> dict[str, object]:
+    """Observable gate annotations -- read-only, never a decision input.
+
+    These fields exist so a report or debug trace can show *why* a crash was
+    blocked (``blocked_by_type_origin``) or whether the harness was proven
+    valid (``harness_validated``).  They are a pure projection of the existing
+    tri-state gates: nothing here keeps, drops, or reclassifies a candidate,
+    and the annotation keys are deliberately absent from every ``if`` /
+    ``continue`` / ``break`` decision path.  ``normalize_harness_validity``
+    ignores these keys when they ride along on a discovery-side record, so
+    re-normalising with the annotations yields the same state and reasons.
+
+    ``blocked_by_type_origin`` is True only for the PROVEN AUD-01 state
+    (``type_origin == confused``); ``undetermined`` is missing information and
+    is not a type-origin block.  ``harness_validated`` is True only when the
+    existing three-state projection reaches ``HARNESS_VALID``.
+    """
+    normalized = normalize_harness_validity({
+        "build_valid": validity.build_valid,
+        "preconditions_ok": validity.preconditions_ok,
+        "input_reached_entry": validity.input_reached_entry,
+        "input_reach_state": validity.input_reach_state,
+        "type_origin": validity.type_origin,
+        "smoke": smoke,
+        "reasons": list(validity.reasons),
+    })
+    state = (
+        normalized.state if normalized is not None else HARNESS_VALIDITY_UNKNOWN
+    )
+    return {
+        "blocked_by_type_origin": validity.type_origin == TYPE_ORIGIN_CONFUSED,
+        "harness_validated": state == HARNESS_VALID,
+    }
 
 #: A handle-typed first argument cast from integer 0 -- the signature of a
 #: harness that calls an object API with an uninitialized handle. The old

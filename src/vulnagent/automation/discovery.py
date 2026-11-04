@@ -870,6 +870,7 @@ from vulnagent.automation.harness_validity import (
     attribute_crash,
     blocking_harness_diagnostics,
     classify_smoke,
+    gate_annotations,
     static_harness_validity,
 )
 from vulnagent.verification import crash_signature
@@ -15259,12 +15260,19 @@ class AutomationDiscoveryEngine:
                 # harness defect, never a target fault, regardless of smoke.
                 if bad_harness_diags:
                     attribution = "harness_invalid"
+                # AUD-15 / T8: observable only. These annotations explain the
+                # gate outcome for reports and debugging; they are never read
+                # by the keep/drop conditions below (see
+                # tests/architecture/test_taint_is_annotation_only.py).
+                gate_annotation = gate_annotations(
+                    harness_validity, smoke=smoke_state)
                 if attribution == "harness_invalid":
                     record(f"harness-rejected-{index}", {
                         "status": "harness_invalid", "input": crash.input_name,
                         "root_cause_key": crash.root_cause_key,
                         "reasons": list(harness_validity.reasons),
                         "blocking_diagnostics": bad_harness_diags,
+                        "gate_annotations": gate_annotation,
                     })
                     stages["harness_rejected_crashes"] = stages.get("harness_rejected_crashes", 0) + 1
                     logger.info(
@@ -15283,6 +15291,7 @@ class AutomationDiscoveryEngine:
                         "input": crash.input_name,
                         "root_cause_key": crash.root_cause_key,
                         "reasons": list(harness_validity.reasons),
+                        "gate_annotations": gate_annotation,
                     })
                     stages["harness_reach_unproven_crashes"] = (
                         stages.get("harness_reach_unproven_crashes", 0) + 1
@@ -15297,6 +15306,9 @@ class AutomationDiscoveryEngine:
                                             "fingerprint_kind": crash.fingerprint_kind or "unavailable",
                                             "input_sha256": crash.input_sha256,
                                             "w1_attribution": attribution}
+                # AUD-15 / T8: annotate the kept candidate with the same read-
+                # only gate projection; no consumer may use it to decide.
+                candidate_metadata["gate_annotations"] = gate_annotation
                 signature = detect_signature(log)
                 input_ev = record(f"input-{index}", {"status": "observed"}, input_path, EvidenceType.FUZZ_INPUT)
                 crash_ev = record(f"crash-{index}", {

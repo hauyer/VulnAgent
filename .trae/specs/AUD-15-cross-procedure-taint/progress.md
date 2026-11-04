@@ -1,7 +1,7 @@
-# AUD-15 实施进度（D-6 / T3 / T4 / T5 / T6 / T7 / T8 / T9）
+# AUD-15 实施进度（D-6 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10）
 
 - 批次日期：2026-11-04
-- 最近回合范围：**只做 T9**（负向验收，纯测试：N1 固定实参 / N2 形参 / N3 不参与筛选 / N4 总路径预算；并修正 T8 验证命令的规格漂移）。
+- 最近回合范围：**只做 T10（架构守卫）+ T8 剩余（门禁只读标注）**：新增 `tests/architecture/test_taint_is_annotation_only.py`、`harness_validity.gate_annotations`、`tests/research/test_taint_gate_no_override.py`，更新 `checklist.md` 签核。
 - 提交基线：`dd746e5`（T1/T2）、`d2f67e8`（case_pack 修复）、`f9f4b6b`（T3-T5 + progress）。`sink_catalog.py` / `test_sink_catalog_tiers.py` 的 D-6 改动仍在工作区，未改动。
 - 未执行：Docker、pull、依赖安装、`.env`、git 写操作、全量 pytest。
 
@@ -16,9 +16,9 @@
 | T5 索引期接线 | done | `program_index.py`：新只读字段 `taint`、`ensure_taint` 缓存、清空 `source_facts` 前调用 `build_taint_summary` | 定向 29 passed；research+architecture+contracts 599 passed；耗时 155 函数 +8.9%、820 函数 +5.1% | 未加惰性开关（数字已上报） |
 | T6 假设契约 | done | `hypothesis.py`：3 个词表常量 + 7 字段 + `__post_init__` 门禁 + `from_dict` 兼容；`hypothesis_generator.py`：`_tier_rank`、`_taint_annotation`、`taint` 参数、tier 排序、7 字段与 `evidence_refs["taint"]` | 定向 25 passed；邻接消费方回归 58 passed | 有解路径只做注释；`no_path`/`budget_exhausted` 保持独立 |
 | T7 stage/Evidence | done | `discovery.py`：`ensure_taint` 接线 + `_record_taint_stage` + `_taint_context_for_location` + 候选 metadata 关联；新增 `tests/research/test_taint_stage_wiring.py` | 定向 5 passed；`tests/research tests/architecture` 572 passed | `status`/`reason` 原样落盘；`+122/-1`，4 hunk |
-| T8 报告投影 | done | `report/generator.py`：新增 `_build_taint_reachability_block` + `content["taint_reachability"]`；新增 `tests/report/test_taint_reachability_block.py` | 定向 5 passed；`tests/report tests/architecture` 109 passed / 1 环境失败 / 1 既有 skip | `sink_reachability` 0 删除；`+49/-0`，2 hunk |
+| T8 报告投影 + 门禁标注 | done | `report/generator.py`：`_build_taint_reachability_block` + `content["taint_reachability"]`；`harness_validity.py`：`gate_annotations`（只读投影）；`discovery.py`：两处 drop record 与候选 metadata 写 `gate_annotations` | 报告定向 5 passed；门禁 3 passed | `sink_reachability` 0 删除；`sink_catalog` 未改；行为零变化（`52 insertions / 0 deletions`） |
 | T9 负向验收 | done | 纯测试 `tests/research/test_taint_negative_acceptance.py`：N1/N2/N3/N4；`tasks.md` 修正 T8 验证命令；无生产代码改动 | 定向 4 passed | 失败判据写入注释并可断言 |
-| T10 收口审计 | pending | — | — | — |
+| T10 收口审计 | done | 新增 `tests/architecture/test_taint_is_annotation_only.py`（6 条）；`checklist.md` 签核 | 定向 9 passed（含 T8 门禁 3 条）；`tests/architecture tests/research tests/contracts` 618 passed | 审计三份实现与 catalog 唯一名单，见下 |
 
 ## T1 追加的事实
 
@@ -414,6 +414,54 @@ assert _build_sink_reachability_block(
 
 tier 排序断言确认：只落在 `tests/unit/test_hypothesis_taint_fields.py::TestTierPriorityRanking`（`["strcpy","system"]` / `["write","exec"]`）；既有 `tests/unit/test_hypothesis_generator.py` 无 tier 断言，且其既有顺序用例全是 write tier（`free/strcpy/sprintf/memcpy`），tier 优先不会改变结果，因此旧文件无需改动、也确未改动。
 
+## T8 剩余：门禁只读标注（行为零变化）
+
+源码 diff：`52 insertions(+) / 0 deletions`（`harness_validity.py` +40、`discovery.py` +12），无既有行被改。
+
+| 文件:行号 | 改动 | 说明 |
+|---|---|---|
+| `automation/harness_validity.py:237-270` | 新增 `gate_annotations(validity, *, smoke="")`：读复用 `normalize_harness_validity`，返回 `{"blocked_by_type_origin", "harness_validated"}` | 只读投影；未改既有三态常量/`HarnessValidity`/`normalize_harness_validity` |
+| `automation/discovery.py:873` | import 块增加 `gate_annotations` | 唯一非新增行（import 增一项） |
+| `automation/discovery.py:15262-15275` | `gate_annotation = gate_annotations(harness_validity, smoke=smoke_state)`，并写入 `harness-rejected-{index}` record 的 `gate_annotations` | 判定分支顺序、条件、`attribution` 完全未改 |
+| `automation/discovery.py:15290-15294` | `harness-reach-unproven-{index}` record 增加 `gate_annotations` | 同上 |
+| `automation/discovery.py:15311` | `candidate_metadata["gate_annotations"] = gate_annotation` | 新增 metadata 键，非顶层字段 |
+
+“行为零变化”的双向断言（`tests/research/test_taint_gate_no_override.py`，3 passed）：
+
+```python
+raw = _raw_record(validity, smoke)
+annotations = gate_annotations(validity, smoke=smoke)
+merged = {**raw, **annotations}
+assert normalize_harness_validity(merged) == normalize_harness_validity(raw)
+before = _discovery_decision(_validity_from_record(raw), ...)
+after = _discovery_decision(_validity_from_record(merged), ...)
+assert after == before
+assert after == [("keep","target_fault"), ("drop","harness_invalid"), ...]
+```
+
+- 七组证据：valid / confused / type_origin_undetermined / input_reach_undetermined / input_reach_not_proven / smoke_crash_on_seed / harness_owned_diags。
+- 第三条 AST 断言：`discovery.py` 的任意 `if`/`while`/推导式筛选条件中不出现 `blocked_by_type_origin` / `harness_validated` / `gate_annotations`。
+- 值断言：`blocked_by_type_origin == (type_origin == "confused")`；`harness_validated == (normalize_harness_validity(raw).state == "valid")`；键集合恰为两项。
+
+## T10 收口审计（架构守卫）
+
+`tests/architecture/test_taint_is_annotation_only.py`（6 条，全绿）：
+
+1. `test_taint_status_never_drives_a_drop_decision`：AST 扫描全 `src/vulnagent`，`If/While` 测试引用 `taint_status`（Name/Attribute/Constant 三种形态）且 body 含 `continue/break/return None|False|[]|{}`/`del`/`discard/remove/pop/filter/exclude` ⇒ 违规；`_TAINT_STATUS_EXEMPT == {}` 单独断言。
+2. `test_taint_status_occurrences_are_annotation_sites_only`：实际出现文件 = `{research/hypothesis.py, research/hypothesis_generator.py, automation/discovery.py}`，必须 ⊆ allowlist 且包含必需集合。`report/generator.py` 不在其中：它投影 stage 的 `status`，不拼 `taint_status`。
+3. `test_confirmation_and_runtime_layers_never_read_taint_status`：`verification/`、`agent_runtime/` 文本中零出现。
+4. `test_sink_catalog_owns_the_only_dangerous_name_lists`：`research/` 模块级 `DANGEROUS_SINKS`/`SINK_BY_NAME` 只在 `sink_catalog.py`，`DANGEROUS` 只在 `hypothesis_generator.py`；`SINK_BY_NAME` 是 `DictComp` 且引用 `DANGEROUS_SINKS`；`DANGEROUS` 的 AST 含 `DANGEROUS_SINKS` Name。
+5. `test_no_unregistered_literal_dangerous_list_in_research`：所有“≥3 个 catalog 名字面集合”必须精确等于具名 registry（`hypothesis_generator.DANGEROUS`、`crash_cluster.DEFAULT_COMMON_FRAMES`、`localized_candidates._CWE_FOR_CALLEE`、`root_cause.DANGEROUS_CALLS`、`variant_query.VULN_FAMILIES`），每条含 `role/reason/not_a_second_authority`；新增/过期均失败。
+6. `test_detector_catches_taint_filter_and_allows_annotation`：检测器自检——`if h.taint_status ...: continue`、`row["taint_status"] ...: continue`、推导式筛选均被抓；`sort(key=lambda h: h.taint_status == ...)` 不误报。
+
+三份实现职责边界（写入 checklist G）：
+
+- `analyzers/source/taint_tracker.py`：名字级 legacy 占位，唯一消费者是 `tests/unit/test_taint_tracker.py`，不接主链（D-3）。
+- `analyzers/source/audit/auditor.py`：Python 专用跨过程摘要，保留既有实现，未迁移/未复制。
+- `research/taint.py`：C/C++ 唯一跨过程实现，消费 `ProgramIndex.source_facts`。
+
+验证原文（`tests/architecture tests/research tests/contracts`）：`618 passed, 1 warning in 144.48s`。定向：`9 passed`；`tests/unit/test_harness_validity.py`：`30 passed`。
+
 ## 红灯清单
 
 - 无测试红灯。
@@ -423,10 +471,18 @@ tier 排序断言确认：只落在 `tests/unit/test_hypothesis_taint_fields.py:
 - T6 观察（非红灯，待 T7/T8 复核）：`build_taint_summary` 在 `max_functions` 超限时早退（`taint.py:872-881`），不填 `paths_by_callsite`。T6 在消费侧由 summary 级状态继承（`hypothesis_generator.py:210-219`）保证不降级为 `no_path`；T7 的 stage 直接落盘 summary 级 `status`/`reason`，报告层（T8）必须读这两个字段，不能默认成 `no_path`。
 - T7 观察（非红灯）：候选 `taint_context` 只按 `file:line` 关联并在同一行上优先 write tier；ASan 顶帧若落在拦截器（无源码行）则不产 context，这是“仅在可关联时补”的预期行为，不是静默降级。
 - T8 观察（非红灯）：`tests/report/test_report_export_truth.py::test_pdf_file_is_written_and_structurally_sound` 因本机缺 `reportlab` 失败（环境缺口，非本回合引入）；未安装依赖、未 skip。
-- T8 范围说明：tasks.md T8 还包含 `harness_validity.py` / `discovery.py:8057-8071` 的 `blocked_by_type_origin` / `harness_validated` 注释与 `test_taint_gate_no_override.py`；本回合按用户明确边界（只改 `report/generator.py` + 新增测试，不碰 `automation/`）未实施，留待后续 T 处理。
+- ~~T8 范围说明~~：tasks.md T8 剩余部分（`harness_validity.py` / `discovery.py` 的 `blocked_by_type_origin` / `harness_validated` 注释与 `test_taint_gate_no_override.py`）已在后续回合放行并完成；仅新增只读字段，判定分支未改，源码 diff `52 insertions / 0 deletions`。
 - **规格漂移（已修）**：`tasks.md:110` 原引用的 `tests/report/test_sink_reachability_projection.py` 在仓库不存在；已改为实际存在的 `tests/report/test_taint_reachability_block.py` + `tests/report/test_structured_report.py`，避免以后照着跑不存在的文件。
+
+- T10 观察（非红灯）：`research/` 内除 `sink_catalog.py` 外还有 4 处既有模块级字面表命中 ≥3 个 catalog 名（`crash_cluster.DEFAULT_COMMON_FRAMES`、`localized_candidates._CWE_FOR_CALLEE`、`root_cause.DANGEROUS_CALLS`、`variant_query.VULN_FAMILIES`）。它们都是 crash 去重/CWE 标签/根因提示/变体查询等非 lead 面表，已进具名 registry 并写明 `not_a_second_authority`；新增任何字面表仍会失败，lead 面权威仍是 `sink_catalog` → `hypothesis_generator.DANGEROUS`。
+- T10 观察（非红灯）：`report/generator.py` 不拼 `taint_status`（它投影 stage 的 `status` 到 `content["taint_reachability"]`），因此不在 `taint_status` allowlist；这与 tasks.md 的表述差异已在 checklist 记录。
+- T10 观察（非红灯）：`harness_validity.py` 的 `tests/unit/test_harness_validity.py` 既有三态用例 30 passed；未改既有三态逻辑/常量，仅新增 `gate_annotations` 与 `__all__` 一项。
 
 ## 下一步
 
-1. T10：新增 `tests/architecture/test_taint_is_annotation_only.py`（与 `tests/architecture/test_no_reachability_candidate_rejection.py` 同构），审计 `taint_status` 仅注释、具名豁免表为空；审计三份污点实现（`research/taint.py`、`research/hypothesis_generator.py`、`report/generator.py`）与 `sink_catalog` 唯一危险名单；跑 `tests/architecture tests/research tests/contracts`；更新 `checklist.md` 签核。
-2. 待用户单独放行后，再做 tasks.md T8 剩余部分（`harness_validity.py` / `discovery.py` 的 `blocked_by_type_origin`、`harness_validated` 注释与 `test_taint_gate_no_override.py`，只加注释/元数据、不改行为）。
+AUD-15 T1–T10 已全部完成。剩余为 checklist 中明确未勾的项，需用户单独授权后才做：
+
+1. A2/A7/A8：`array_index_write` 子型、字段写驱动 `memcpy_dst`、`free` 后写（需扩展 taint 建模，属新增行为）。
+2. A13：50 函数工程计时专项断言（纯测试可补）。
+3. D4/D5：`no_entry_points` 与“不在可达集 ⇒ unknown”的专门断言（纯测试可补）。
+4. E2/E3：`type_origin=undetermined` 与 `harness_validated=false` 的置信度耦合（会改行为，本轮被明令禁止）。
