@@ -2312,6 +2312,98 @@ def _semantic_memory_callsite_ids(
     return sorted(result)
 
 
+_FUZZ_TARGET_ACTIONS = frozenset({"bounded_fuzz", "change_input_strategy"})
+
+
+def _observation_target_direction_order(
+    metadata: dict[str, object],
+) -> tuple[tuple[str, ...] | None, dict[str, object] | None]:
+    """Translate one observation target into an existing direction branch.
+
+    The observation loop publishes its ``next_target`` as
+    ``observation_target`` so a later round can change strategy.  Only
+    branches that already exist in this engine are selected here: reordering
+    the focused-libarchive direction probes, which decides the seed corpus
+    mounted for execution.  Anything the planner asks for that has no
+    existing branch is degraded explicitly and recorded, never silently
+    replaced by the default order.
+
+    ``(None, None)`` means the request carried no target at all, so callers
+    add no new stage and keep the legacy order unchanged.
+    """
+    if "observation_target" not in metadata:
+        return None, None
+    target = metadata.get("observation_target")
+    base = tuple(AUTONOMOUS_DIRECTIONS)
+    record: dict[str, object] = {
+        "applied": False,
+        "reason": "observation_target_malformed",
+        "base_order": list(base),
+    }
+    if not isinstance(target, dict):
+        return None, record
+
+    action = target.get("action")
+    action_name = action if isinstance(action, str) else ""
+    target_id = str(target.get("target_id") or "")
+    source_ids = [
+        str(item) for item in target.get("source_observation_ids") or ()
+        if isinstance(item, str) and item
+    ]
+    record.update({
+        "target_id": target_id,
+        "gap_kind": str(target.get("gap_kind") or ""),
+        "action": action_name,
+        "evidence_refs": {
+            "target_id": target_id,
+            "source_observation_ids": source_ids,
+        },
+    })
+
+    if action_name not in _FUZZ_TARGET_ACTIONS:
+        record["reason"] = f"unsupported_action:{action_name or 'missing'}"
+        return None, record
+
+    parameters = target.get("parameters")
+    delta = parameters.get("strategy_delta") if isinstance(parameters, dict) else None
+    if not isinstance(delta, dict) or not delta:
+        record["reason"] = "strategy_delta_absent"
+        return None, record
+
+    excluded = delta.get("preferred_direction_exclude")
+    if isinstance(excluded, (list, tuple)):
+        names = {str(item) for item in excluded if isinstance(item, str)}
+        mapped = tuple(direction for direction in base if direction in names)
+        if mapped:
+            order = (
+                tuple(direction for direction in base if direction not in names)
+                + mapped
+            )
+            record.update({
+                "applied": True,
+                "reason": "preferred_direction_exclude",
+                "preferred_direction_order": list(order),
+                "excluded_directions": list(mapped),
+            })
+            return order, record
+        record["reason"] = "preferred_direction_exclude_not_directions"
+        record["unmapped_exclude"] = sorted(names)[:16]
+        return None, record
+
+    if delta.get("mutation_strategy") == "rotate":
+        order = base[1:] + base[:1]
+        record.update({
+            "applied": True,
+            "reason": "mutation_strategy_rotate",
+            "preferred_direction_order": list(order),
+        })
+        return order, record
+
+    record["reason"] = "strategy_delta_unsupported"
+    record["strategy_delta_keys"] = sorted(str(key) for key in delta)
+    return None, record
+
+
 class AutomationDiscoveryEngine:
     """Use existing intake/harness/episode modules behind one discovery port."""
 
@@ -6054,6 +6146,13 @@ class AutomationDiscoveryEngine:
                 "custom_mutator": custom_mutator_written or "none",
             }
             preferred_direction_order = tuple(AUTONOMOUS_DIRECTIONS)
+            observation_target_order, observation_target_record = (
+                _observation_target_direction_order(metadata)
+            )
+            if observation_target_order is not None:
+                preferred_direction_order = observation_target_order
+            if observation_target_record is not None:
+                stages["observation_target"] = observation_target_record
             core_reasoning_model_call_count = 0
             direction_triage_model_call_count = 0
             direction_route_details: dict[str, list[dict[str, object]]] = {
@@ -6579,6 +6678,15 @@ class AutomationDiscoveryEngine:
                     preferred_direction_order = tuple(
                         str(item["direction"]) for item in triage.ranked_directions
                     )
+                    if (
+                        observation_target_record is not None
+                        and observation_target_record.get("applied") is True
+                    ):
+                        observation_target_record["applied"] = False
+                        observation_target_record["override_reason"] = (
+                            "pre_execution_direction_triage_ranked_directions"
+                        )
+                        observation_target_record["overridden_by"] = triage.source
                 if model_decision:
                     summary_routes = direction_route_details[
                         "reasoning_summary"
