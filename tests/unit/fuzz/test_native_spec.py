@@ -136,10 +136,17 @@ def test_missing_harness_entries_rejected(tmp_path):
     assert excinfo.value.code == "native_spec_invalid:entry_functions"
 
 
-def test_workers_must_be_one(tmp_path):
-    with pytest.raises(NativeSpecError) as excinfo:
-        load_native_campaign_spec(_request(_target(tmp_path), _raw(workers=4)))
-    assert excinfo.value.code == "native_spec_invalid:workers"
+def test_workers_accept_parallel_counts_but_reject_invalid(tmp_path):
+    """F01.1 contract: ``workers >= 1`` (default 8); never falls back to 1."""
+
+    target = _target(tmp_path)
+    spec = load_native_campaign_spec(_request(target, _raw(workers=4)))
+    assert spec.workers == 4
+
+    for invalid in (0, -1, "4", 3.5, True):
+        with pytest.raises(NativeSpecError) as excinfo:
+            load_native_campaign_spec(_request(target, _raw(workers=invalid)))
+        assert excinfo.value.code == "native_spec_invalid:workers"
 
 
 def test_fixed_runs_requires_runs(tmp_path):

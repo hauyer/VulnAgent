@@ -32,6 +32,25 @@ SEALED_CONFIG_HEADER_SHA256 = (
     "b6c82046d47fed475ae13f94199bae1e0636cc2dd63d803c1062cca559e34306"
 )
 
+#: Parallel workers for a native campaign: N INDEPENDENT libFuzzer processes,
+#: each with its own writable corpus and ``-artifact_prefix``.
+#:
+#: Provenance (2026-11-04): the probe summary records
+#: ``"probe": "libarchive 7z parallel scaling (independent processes, no -jobs)"``.
+#: Same corpus and binary, 60 s per point, N independent processes,
+#: 16 vCPU = 8 physical cores + SMT:
+#:   W=1   332,289 execs   5,447 exec/s   ratio 1.00   RSS  322 MB
+#:   W=2   605,844 execs   9,931 exec/s   ratio 1.82   RSS  590 MB
+#:   W=8 1,605,043 execs  26,308 exec/s   ratio 4.83   RSS 2451 MB
+#:   W=16 1,492,637 execs 24,462 exec/s   ratio 4.49   RSS 4606 MB
+#: W=16 is 7% SLOWER than W=8 (per-worker 1,525 vs 3,300 exec/s) and doubles
+#: RSS. Every number above is independent-process scaling: libFuzzer ``-fork``
+#: scaling has NOT been measured, so these figures must never be reused to
+#: justify a ``-fork`` default or to claim ``-fork`` was verified. Never raise
+#: the default to 16 just because ``nproc`` reports 16; pass ``workers=16``
+#: explicitly only for a measured reason.
+DEFAULT_WORKERS: int = 8
+
 
 class NativeSpecError(Exception):
     """Stable refusal for a declared native campaign specification."""
@@ -143,12 +162,7 @@ def load_native_campaign_spec(request: object) -> NativeCampaignSpec:
     runs, max_total_time_s = _require_run_mode(mode, raw)
     seed = _require_int(raw.get("seed"), "seed", minimum=0)
     max_len = _optional_int(raw.get("max_len"), "max_len", minimum=1)
-    workers = _require_int(raw.get("workers", 1), "workers", minimum=1)
-    if workers != 1:
-        raise NativeSpecError(
-            "native_spec_invalid:workers",
-            "native libFuzzer campaigns are single-process; workers must be 1",
-        )
+    workers = _require_int(raw.get("workers", DEFAULT_WORKERS), "workers", minimum=1)
     seed_corpus = _require_absolute_files(
         raw.get("seed_corpus", []), "seed_corpus"
     )

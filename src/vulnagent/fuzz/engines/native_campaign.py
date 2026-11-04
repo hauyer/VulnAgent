@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -32,7 +33,7 @@ from ..corpus import (
     load_manifest_corpus,
     materialize_corpus,
 )
-from ..libfuzzer import parse_libfuzzer_output
+from ..libfuzzer import LibFuzzerRunStats, parse_libfuzzer_output
 from ..native_builder import NativeBuildError, NativeBuildResult, build_native_campaign
 from ..native_gate import (
     SMOKE_CRASH_ON_SEED,
@@ -250,6 +251,13 @@ class NativeCampaignEngine:
             )
         artifact_dir = run_root / "crashes"
         artifact_dir.mkdir(parents=True, exist_ok=True)
+        # F01.2 / option (a): one independent libFuzzer process per worker,
+        # each with its own writable corpus dir and its own crash dir.
+        # workers == 1 keeps the legacy single corpus/ + crashes/ layout.
+        worker_layout = plan_worker_layout(spec.workers, run_root)
+        for worker in worker_layout:
+            worker.crash_dir.mkdir(parents=True, exist_ok=True)
+        _seed_worker_corpora(worker_layout, corpus_dir)
         logs_dir = run_root / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
         smoke_log_path = logs_dir / "smoke.log"
@@ -315,41 +323,73 @@ class NativeCampaignEngine:
                 run_root=run_root,
             )
 
-        argv, timeout_s = _campaign_argv(
-            binary, spec, corpus_dir, artifact_dir, self.settings
+        commands = _worker_commands(binary, spec, self.settings, worker_layout)
+        campaigns = await asyncio.gather(
+            *(
+                asyncio.to_thread(self._runner, argv, timeout_s)
+                for argv, timeout_s in commands
+            )
         )
-        campaign = await asyncio.to_thread(self._runner, argv, timeout_s)
-        campaign_log = _joined_log(campaign)
+        worker_logs = [_joined_log(result) for result in campaigns]
+        if len(worker_logs) == 1:
+            campaign_log = worker_logs[0]
+        else:
+            for worker, worker_log in zip(worker_layout, worker_logs):
+                (logs_dir / f"campaign_w{worker.worker_id}.log").write_text(
+                    worker_log, encoding="utf-8"
+                )
+            campaign_log = "\n".join(
+                f"# worker {worker.worker_id}\n{worker_log}"
+                for worker, worker_log in zip(worker_layout, worker_logs)
+            )
         campaign_log_path.write_text(campaign_log, encoding="utf-8")
-        stats = parse_libfuzzer_output(campaign.stdout, campaign.stderr)
 
-        if campaign.returncode in _DLL_NOT_FOUND_STATUS:
+        parsed = [
+            parse_libfuzzer_output(result.stdout, result.stderr)
+            for result in campaigns
+        ]
+        # Combined executions add up; coverage stays the per-worker maximum
+        # because a cross-process union was never observed (see metadata).
+        stats = parsed[0] if len(parsed) == 1 else _aggregate_stats(parsed)
+        # F01.2: only multi-worker runs add a crash manifest; workers == 1
+        # leaves the artifact tree exactly as before.
+        crash_manifest_path: Path | None = None
+        if spec.workers > 1:
+            build_crash_manifest(run_root, worker_layout)
+            crash_manifest_path = artifact_dir / "crash_manifest.json"
+
+        statuses = {result.returncode for result in campaigns}
+        if statuses & _DLL_NOT_FOUND_STATUS:
             return self._fail(
                 request,
                 run_id,
                 "asan_runtime_load_failed",
-                detail=f"campaign status {campaign.returncode} (DLL not found)",
+                detail=f"campaign status {sorted(statuses)} (DLL not found)",
                 run_root=run_root,
             )
-        if campaign.returncode in _PATH_CRASH_STATUS:
+        if statuses & _PATH_CRASH_STATUS:
             return self._fail(
                 request,
                 run_id,
                 NativeFailureCode.BUILD_PATH_UNSUPPORTED,
-                detail=f"campaign status {campaign.returncode} (fail-fast / unsupported path)",
+                detail=(
+                    f"campaign status {sorted(statuses)} "
+                    "(fail-fast / unsupported path)"
+                ),
                 run_root=run_root,
             )
-        artifact = _find_artifact(stats.artifact_path, artifact_dir)
+        reported = stats.artifact_path if len(campaigns) == 1 else None
+        artifact = _find_artifact(reported, artifact_dir)
         if (
             artifact is None
-            and campaign.returncode != 0
+            and any(result.returncode != 0 for result in campaigns)
             and not _has_sanitizer_marker(campaign_log)
         ):
             return self._fail(
                 request,
                 run_id,
                 NativeFailureCode.TARGET_LAUNCH_FAILED,
-                detail=f"campaign exit {campaign.returncode} without sanitizer output",
+                detail=f"campaign status {sorted(statuses)} without sanitizer output",
                 run_root=run_root,
             )
         if (
@@ -433,8 +473,15 @@ class NativeCampaignEngine:
             "timed_out": bool(stats.timed_out),
             "smoke_exit_code": smoke.returncode,
             "execution_backend": "native_host",
+            "workers": spec.workers,
+            "coverage_aggregation": (
+                "max_per_worker" if spec.workers > 1 else "single_process"
+            ),
             "corpus": corpus_record,
             "crashes_dir": str(artifact_dir),
+            "crash_manifest": (
+                str(crash_manifest_path) if crash_manifest_path else None
+            ),
             "campaign_log": str(campaign_log_path),
             "smoke_log": str(smoke_log_path),
             "build_binary_sha256": binary_sha,
@@ -671,24 +718,56 @@ def _smoke_argv(binary: str, spec: NativeCampaignSpec, corpus_dir: Path) -> list
     return argv
 
 
+#: libFuzzer ``-seed`` is a 32-bit value; derived seeds stay in
+#: ``[0, 2**31 - 1)`` so every worker gets a legal, distinct seed.
+_SEED_MODULUS: int = (1 << 31) - 1
+
+
+def _worker_seed(base_seed: int, worker_id: int) -> int:
+    """Distinct per-worker seed: ``(base_seed + worker_id) % (2**31 - 1)``.
+
+    Why this exists (real 8-way hunt read-out): four 7z workers reported
+    near-identical ``cov`` (6,128 / 6,130 / 6,131 / 6,129) while ``runs``
+    ranged 647k..282k. That divergence came from libFuzzer's default
+    time-based seed, which is not a correctness guarantee. A fixed
+    ``-seed=7`` copied into every process would make all workers replay the
+    same mutation sequence: 8x throughput and zero extra coverage.
+
+    Sum + modulo keeps the value inside libFuzzer's 32-bit range and keeps
+    seeds distinct for ``workers < 2**31``; overflow wraps deterministically
+    instead of producing an illegal value. Negative inputs are rejected.
+    """
+
+    if isinstance(base_seed, bool) or not isinstance(base_seed, int) or base_seed < 0:
+        raise ValueError("base_seed must be an integer >= 0")
+    if isinstance(worker_id, bool) or not isinstance(worker_id, int) or worker_id < 0:
+        raise ValueError("worker_id must be an integer >= 0")
+    return (base_seed + worker_id) % _SEED_MODULUS
+
+
 def _campaign_argv(
     binary: str,
     spec: NativeCampaignSpec,
     corpus_dir: Path,
     artifact_dir: Path,
     settings: object,
+    *,
+    worker_id: int = 0,
 ) -> tuple[list[str], float]:
+    # workers == 1 keeps the declared seed verbatim (byte-identical argv);
+    # parallel workers must never share one mutation sequence.
+    seed = spec.seed if spec.workers == 1 else _worker_seed(spec.seed, worker_id)
     argv = [binary]
     if spec.mode == "fixed_runs":
         runs = int(spec.runs or 0)
         cap = int(getattr(settings, "native_max_execs", 0) or 0)
         if cap > 0:
             runs = min(runs, cap)
-        argv.extend([f"-runs={runs}", f"-seed={spec.seed}"])
+        argv.extend([f"-runs={runs}", f"-seed={seed}"])
         timeout_s = float(getattr(settings, "native_max_seconds", 600) or 600)
     else:
         seconds = int(spec.max_total_time_s or 0)
-        argv.extend([f"-max_total_time={seconds}", f"-seed={spec.seed}"])
+        argv.extend([f"-max_total_time={seconds}", f"-seed={seed}"])
         timeout_s = float(seconds + 120)
     if spec.max_len is not None:
         argv.append(f"-max_len={spec.max_len}")
@@ -701,6 +780,199 @@ def _replay_argv(binary: str, artifact: Path) -> list[str]:
     """Feed exactly one crash input to the same binary for replay."""
 
     return [binary, "-runs=1", str(artifact)]
+
+
+# ---------------------------------------------------------------------------
+# F01.1 / F01.2: worker layout and crash isolation
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerLayout:
+    """Per-worker dirs; ``workers == 1`` keeps the legacy top-level paths."""
+
+    worker_id: int
+    corpus_dir: Path
+    crash_dir: Path
+
+
+class WorkerPlanError(Exception):
+    """Fail-closed refusal while planning parallel worker directories."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        self.code = code
+        self.detail = detail
+        super().__init__(f"{code}: {detail}")
+
+
+def plan_worker_layout(workers: int, run_root: Path) -> tuple[WorkerLayout, ...]:
+    """Deterministic per-worker corpus/crash dirs for ``-fork`` mode.
+
+    ``workers == 1`` returns exactly the current single-process paths
+    (``corpus/`` and ``crashes/``) so the default-off behaviour is unchanged.
+    Above one worker, each gets ``corpus/w<id>/`` and ``crashes/w<id>/``;
+    independent processes must never share a writable corpus dir.
+    """
+
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError("workers must be an integer >= 1")
+    if workers == 1:
+        return (WorkerLayout(0, run_root / "corpus", run_root / "crashes"),)
+    layout = tuple(
+        WorkerLayout(
+            worker_id=worker_id,
+            corpus_dir=run_root / "corpus" / f"w{worker_id}",
+            crash_dir=run_root / "crashes" / f"w{worker_id}",
+        )
+        for worker_id in range(workers)
+    )
+    assert_distinct_worker_dirs(layout)
+    return layout
+
+
+def assert_distinct_worker_dirs(layout: tuple[WorkerLayout, ...]) -> None:
+    """Refuse duplicated corpus/crash dirs across workers."""
+
+    corpora = [worker.corpus_dir.resolve() for worker in layout]
+    if len(set(corpora)) != len(corpora):
+        raise WorkerPlanError(
+            "worker_corpus_dir_shared",
+            "independent workers must not share one output corpus dir: "
+            + ", ".join(str(path) for path in corpora),
+        )
+    crashes = [worker.crash_dir.resolve() for worker in layout]
+    if len(set(crashes)) != len(crashes):
+        raise WorkerPlanError(
+            "worker_crash_dir_shared",
+            "independent workers must not share one crash dir: "
+            + ", ".join(str(path) for path in crashes),
+        )
+
+
+def _worker_commands(
+    binary: str,
+    spec: NativeCampaignSpec,
+    settings: object,
+    layout: tuple[WorkerLayout, ...],
+) -> list[tuple[list[str], float]]:
+    """One independent libFuzzer process per worker (option (a)).
+
+    Each command receives its own writable corpus dir and its own
+    ``-artifact_prefix``; no shared writable dirs and no ``-fork`` flag. This
+    matches the 2026-11-04 scaling probe (independent processes, no ``-fork``).
+    """
+
+    return [
+        _campaign_argv(
+            binary,
+            spec,
+            worker.corpus_dir,
+            worker.crash_dir,
+            settings,
+            worker_id=worker.worker_id,
+        )
+        for worker in layout
+    ]
+
+
+def _seed_worker_corpora(
+    layout: tuple[WorkerLayout, ...], seed_dir: Path
+) -> None:
+    """Copy the populated seed units into every worker's own corpus dir.
+
+    ``workers == 1`` writes straight into ``corpus/`` and needs no copy.
+    """
+
+    if len(layout) == 1:
+        return
+    seeds = [path for path in sorted(seed_dir.iterdir()) if path.is_file()]
+    for worker in layout:
+        worker.corpus_dir.mkdir(parents=True, exist_ok=True)
+        for seed in seeds:
+            shutil.copy2(seed, worker.corpus_dir / seed.name)
+
+
+def _aggregate_stats(results: list[LibFuzzerRunStats]) -> LibFuzzerRunStats:
+    """Combine independent-worker logs without inventing a coverage union.
+
+    Executions and rates add up across processes. Coverage/features/corpus
+    counters keep the per-worker maximum and are labelled as such by the
+    metadata; a union was never observed, so it is not claimed.
+    """
+
+    combined = LibFuzzerRunStats()
+    combined.runs = sum(stats.runs for stats in results)
+    combined.execs_per_sec = sum(stats.execs_per_sec for stats in results)
+    combined.coverage = max((stats.coverage for stats in results), default=0)
+    combined.features = max((stats.features for stats in results), default=0)
+    combined.initial_features = max(
+        (stats.initial_features for stats in results), default=0
+    )
+    combined.corpus_entries = max(
+        (stats.corpus_entries for stats in results), default=0
+    )
+    combined.corpus_bytes = max((stats.corpus_bytes for stats in results), default=0)
+    combined.stats_complete = bool(results) and all(
+        stats.stats_complete for stats in results
+    )
+    combined.done = any(stats.done for stats in results)
+    combined.timed_out = any(stats.timed_out for stats in results)
+    combined.oom = any(stats.oom for stats in results)
+    combined.sanitizer_kind = next(
+        (stats.sanitizer_kind for stats in results if stats.sanitizer_kind), None
+    )
+    combined.stack_hash = next(
+        (stats.stack_hash for stats in results if stats.stack_hash), None
+    )
+    combined.artifact_path = next(
+        (stats.artifact_path for stats in results if stats.artifact_path), None
+    )
+    combined.error = next((stats.error for stats in results if stats.error), None)
+    return combined
+
+
+def build_crash_manifest(run_root: Path, layout: tuple[WorkerLayout, ...]) -> dict:
+    """Group crash artifacts by content sha256 across worker dirs.
+
+    This only deduplicates byte-identical inputs; root-cause grouping remains
+    ``verification.crash_signature.crash_root_cause_key`` and is not re-done
+    here. ``first_seen_worker`` is ``-1`` when a file is not under
+    ``crashes/w<id>/`` (attribution unavailable, not guessed).
+    """
+
+    entries: dict[str, dict] = {}
+    crashes_root = run_root / "crashes"
+    if crashes_root.is_dir():
+        for path in sorted(crashes_root.rglob("*")):
+            if not path.is_file() or path.name == "crash_manifest.json":
+                continue
+            relative = path.relative_to(crashes_root).as_posix()
+            head = relative.split("/", 1)[0]
+            worker_id = int(head[1:]) if head[:1] == "w" and head[1:].isdigit() else -1
+            digest = _file_sha256(path)
+            entry = entries.setdefault(
+                digest,
+                {
+                    "sha256": digest,
+                    "bytes": path.stat().st_size,
+                    "first_seen_worker": worker_id,
+                    "files": [],
+                },
+            )
+            entry["files"].append(relative)
+    document = {
+        "schema": "vulnagent.fuzz.crash_manifest",
+        "version": "1.0",
+        "workers": len(layout),
+        "unique_crashes": len(entries),
+        "entries": [entries[digest] for digest in sorted(entries)],
+    }
+    destination = run_root / "crashes" / "crash_manifest.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return document
 
 
 def _has_sanitizer_marker(log: str) -> bool:
@@ -742,7 +1014,14 @@ def _find_artifact(reported: str | None, artifact_dir: Path) -> Path | None:
             return candidate
     if not artifact_dir.is_dir():
         return None
-    files = sorted(path for path in artifact_dir.iterdir() if path.is_file())
+    # Recursive so ``crashes/w<id>/`` (F01.2) is visible; workers == 1 has no
+    # subdirectories, so its behaviour is unchanged. The manifest is not a
+    # crash input.
+    files = sorted(
+        path
+        for path in artifact_dir.rglob("*")
+        if path.is_file() and path.name != "crash_manifest.json"
+    )
     return files[0] if files else None
 
 
