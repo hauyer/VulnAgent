@@ -222,3 +222,17 @@ def test_invalid_workers_rejected(tmp_path, workers):
 def test_worker_layout_rejects_invalid_counts(tmp_path, workers):
     with pytest.raises(ValueError):
         plan_worker_layout(workers, tmp_path)
+
+
+def test_no_dict_flag_without_dict_path(tmp_path):
+    """F03.1 switch-off: no dict means the argv stays exactly the golden one."""
+
+    spec = load_native_campaign_spec(
+        _request(_target(tmp_path), _raw(workers=1))
+    )
+    argv, _ = _worker_commands(
+        BINARY, spec, _settings(), plan_worker_layout(spec.workers, tmp_path)
+    )[0]
+
+    assert argv == _golden_argv(tmp_path / "corpus", tmp_path / "crashes")
+    assert not any(arg.startswith("-dict") for arg in argv)
