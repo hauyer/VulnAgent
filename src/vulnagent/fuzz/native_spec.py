@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from vulnagent.fuzz.corpus import CORPUS_MODES
+
 NATIVE_SPEC_SCHEMA = "native-campaign-spec/1"
 
 # Q4=C: the only configuration header the native backend may compile with.
@@ -80,6 +82,10 @@ class NativeCampaignSpec:
     config_header_sha256: str | None
     prebuilt_binary: Path | None
     prebuilt_binary_sha256: str | None
+    #: F04.2: optional F04.1 corpus manifest consumed by ``_populate_corpus``.
+    corpus_manifest: Path | None = None
+    #: ``existing`` (default) keeps today's seed/bootstrap behaviour.
+    corpus_mode: str = "existing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +152,20 @@ def load_native_campaign_spec(request: object) -> NativeCampaignSpec:
     seed_corpus = _require_absolute_files(
         raw.get("seed_corpus", []), "seed_corpus"
     )
+    corpus_manifest = _optional_absolute_file(
+        raw.get("corpus_manifest"), "corpus_manifest"
+    )
+    corpus_mode = raw.get("corpus_mode", "existing")
+    if not isinstance(corpus_mode, str) or corpus_mode not in CORPUS_MODES:
+        raise NativeSpecError(
+            "native_spec_invalid:corpus_mode",
+            f"corpus_mode must be one of {CORPUS_MODES}",
+        )
+    if corpus_mode != "existing" and corpus_manifest is None:
+        raise NativeSpecError(
+            "native_spec_invalid:corpus_manifest",
+            f"corpus_mode={corpus_mode} requires an explicit corpus_manifest",
+        )
     format_name = _require_str(raw.get("format"), "format")
 
     fixed_sources = _require_absolute_files(
@@ -205,6 +225,8 @@ def load_native_campaign_spec(request: object) -> NativeCampaignSpec:
         config_header_sha256=config_header_sha,
         prebuilt_binary=prebuilt_binary,
         prebuilt_binary_sha256=prebuilt_sha,
+        corpus_manifest=corpus_manifest,
+        corpus_mode=corpus_mode,
     )
 
 
@@ -575,6 +597,22 @@ def _require_absolute_files(value: object, field_name: str) -> tuple[Path, ...]:
             )
         paths.append(path)
     return tuple(paths)
+
+
+def _optional_absolute_file(value: object, field_name: str) -> Path | None:
+    """One optional absolute file (F04.2 corpus manifest)."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise NativeSpecError(
+            f"native_spec_invalid:{field_name}", f"{field_name} must be an absolute path"
+        )
+    path = Path(value)
+    if not path.is_file():
+        raise NativeSpecError(
+            f"native_spec_invalid:{field_name}", f"{value} is not a file"
+        )
+    return path
 
 
 def _resolve_git_commit(root: Path) -> str | None:

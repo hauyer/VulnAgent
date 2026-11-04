@@ -27,6 +27,11 @@ from vulnagent.sandbox.native_toolchain import (
 )
 from vulnagent.utils.ids import new_evidence_id, new_vulnerability_id
 
+from ..corpus import (
+    CorpusSelectionError,
+    load_manifest_corpus,
+    materialize_corpus,
+)
 from ..libfuzzer import parse_libfuzzer_output
 from ..native_builder import NativeBuildError, NativeBuildResult, build_native_campaign
 from ..native_gate import (
@@ -237,7 +242,12 @@ class NativeCampaignEngine:
 
         corpus_dir = run_root / "corpus"
         corpus_dir.mkdir(parents=True, exist_ok=True)
-        _populate_corpus(spec, corpus_dir)
+        try:
+            corpus_record = _populate_corpus(spec, corpus_dir)
+        except CorpusSelectionError as exc:
+            return self._fail(
+                request, run_id, exc.code, detail=exc.detail, run_root=run_root
+            )
         artifact_dir = run_root / "crashes"
         artifact_dir.mkdir(parents=True, exist_ok=True)
         logs_dir = run_root / "logs"
@@ -423,6 +433,7 @@ class NativeCampaignEngine:
             "timed_out": bool(stats.timed_out),
             "smoke_exit_code": smoke.returncode,
             "execution_backend": "native_host",
+            "corpus": corpus_record,
             "crashes_dir": str(artifact_dir),
             "campaign_log": str(campaign_log_path),
             "smoke_log": str(smoke_log_path),
@@ -623,11 +634,33 @@ class NativeCampaignEngine:
         )
 
 
-def _populate_corpus(spec: NativeCampaignSpec, corpus_dir: Path) -> None:
+def _populate_corpus(spec: NativeCampaignSpec, corpus_dir: Path) -> dict[str, object]:
+    """Fill ``corpus_dir`` and return a JSON-serializable source record.
+
+    With ``spec.corpus_manifest`` the units come from the F04.1 manifest under
+    the F04.2 runtime caps; there is no 1-byte bootstrap fallback, so a
+    manifest that selects nothing fails closed instead of fuzzing a placeholder.
+    Without a manifest the declared seed files are copied, and the existing
+    bootstrap placeholder is kept for the default ``corpus_mode=existing``.
+    """
+
+    if spec.corpus_manifest is not None:
+        selection = load_manifest_corpus(
+            spec.corpus_manifest, corpus_mode=spec.corpus_mode
+        )
+        written = materialize_corpus(selection, corpus_dir)
+        record = selection.record()
+        record["written"] = len(written)
+        return record
     for index, seed in enumerate(spec.seed_corpus):
         shutil.copy2(seed, corpus_dir / f"seed_{index:03d}")
     if not any(corpus_dir.iterdir()):
         (corpus_dir / "bootstrap.bin").write_bytes(b"\x00")
+        return {"source": "bootstrap_placeholder", "corpus_mode": spec.corpus_mode,
+                "units_total": 1, "real_units": 0, "synthetic_units": 0}
+    return {"source": "seed_corpus", "corpus_mode": spec.corpus_mode,
+            "units_total": len(spec.seed_corpus), "real_units": 0,
+            "synthetic_units": 0}
 
 
 def _smoke_argv(binary: str, spec: NativeCampaignSpec, corpus_dir: Path) -> list[str]:

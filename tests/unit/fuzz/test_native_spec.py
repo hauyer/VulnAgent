@@ -79,6 +79,29 @@ def test_invalid_schema_rejected(tmp_path):
     assert excinfo.value.code == "native_spec_invalid:schema"
 
 
+def test_corpus_mode_requires_manifest(tmp_path):
+    target = _target(tmp_path)
+    default = load_native_campaign_spec(_request(target, _raw()))
+    assert default.corpus_mode == "existing"
+    assert default.corpus_manifest is None
+
+    manifest = tmp_path / "corpus_manifest.json"
+    manifest.write_text('{"entries": []}', encoding="utf-8")
+    spec = load_native_campaign_spec(
+        _request(target, _raw(corpus_manifest=str(manifest), corpus_mode="real_primary"))
+    )
+    assert spec.corpus_manifest == manifest
+    assert spec.corpus_mode == "real_primary"
+
+    with pytest.raises(NativeSpecError) as missing:
+        load_native_campaign_spec(_request(target, _raw(corpus_mode="real_primary")))
+    assert missing.value.code == "native_spec_invalid:corpus_manifest"
+
+    with pytest.raises(NativeSpecError) as unknown:
+        load_native_campaign_spec(_request(target, _raw(corpus_mode="bogus")))
+    assert unknown.value.code == "native_spec_invalid:corpus_mode"
+
+
 def test_missing_native_campaign_rejected(tmp_path):
     request = SimpleNamespace(target_path=str(tmp_path), metadata={})
     with pytest.raises(NativeSpecError) as excinfo:
