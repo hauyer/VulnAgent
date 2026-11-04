@@ -1,8 +1,8 @@
-# AUD-15 实施进度（D-6 / T3 / T4 / T5 / T6 / T7）
+# AUD-15 实施进度（D-6 / T3 / T4 / T5 / T6 / T7 / T8 / T9）
 
 - 批次日期：2026-11-04
-- 最近回合范围：**只做 T7**（主链 taint stage/Evidence + 候选 `taint_context` 按 callsite 关联；`status`/`reason` 原样落盘）。
-- 提交基线：`dd746e5`（T1/T2）、`d2f67e8`（case_pack 修复）、`f9f4b6b`（T3-T5 + progress）。`sink_catalog.py` / `test_sink_catalog_tiers.py` 的 D-6 改动仍在工作区，未由本回合提交，也未改动。
+- 最近回合范围：**只做 T9**（负向验收，纯测试：N1 固定实参 / N2 形参 / N3 不参与筛选 / N4 总路径预算；并修正 T8 验证命令的规格漂移）。
+- 提交基线：`dd746e5`（T1/T2）、`d2f67e8`（case_pack 修复）、`f9f4b6b`（T3-T5 + progress）。`sink_catalog.py` / `test_sink_catalog_tiers.py` 的 D-6 改动仍在工作区，未改动。
 - 未执行：Docker、pull、依赖安装、`.env`、git 写操作、全量 pytest。
 
 ## T 状态表
@@ -16,8 +16,8 @@
 | T5 索引期接线 | done | `program_index.py`：新只读字段 `taint`、`ensure_taint` 缓存、清空 `source_facts` 前调用 `build_taint_summary` | 定向 29 passed；research+architecture+contracts 599 passed；耗时 155 函数 +8.9%、820 函数 +5.1% | 未加惰性开关（数字已上报） |
 | T6 假设契约 | done | `hypothesis.py`：3 个词表常量 + 7 字段 + `__post_init__` 门禁 + `from_dict` 兼容；`hypothesis_generator.py`：`_tier_rank`、`_taint_annotation`、`taint` 参数、tier 排序、7 字段与 `evidence_refs["taint"]` | 定向 25 passed；邻接消费方回归 58 passed | 有解路径只做注释；`no_path`/`budget_exhausted` 保持独立 |
 | T7 stage/Evidence | done | `discovery.py`：`ensure_taint` 接线 + `_record_taint_stage` + `_taint_context_for_location` + 候选 metadata 关联；新增 `tests/research/test_taint_stage_wiring.py` | 定向 5 passed；`tests/research tests/architecture` 572 passed | `status`/`reason` 原样落盘；`+122/-1`，4 hunk |
-| T8 报告投影 | pending | — | — | `sink_reachability` 不改 |
-| T9 负向验收 | pending | — | — | 独立成关 |
+| T8 报告投影 | done | `report/generator.py`：新增 `_build_taint_reachability_block` + `content["taint_reachability"]`；新增 `tests/report/test_taint_reachability_block.py` | 定向 5 passed；`tests/report tests/architecture` 109 passed / 1 环境失败 / 1 既有 skip | `sink_reachability` 0 删除；`+49/-0`，2 hunk |
+| T9 负向验收 | done | 纯测试 `tests/research/test_taint_negative_acceptance.py`：N1/N2/N3/N4；`tasks.md` 修正 T8 验证命令；无生产代码改动 | 定向 4 passed | 失败判据写入注释并可断言 |
 | T10 收口审计 | pending | — | — | — |
 
 ## T1 追加的事实
@@ -347,6 +347,73 @@ assert _taint_context_for_location(summary, file=sink.file, line=sink.line + 1) 
 
 未写 `task.metadata` 新键；`sink_catalog.py` 未改动。
 
+## T8 报告层独立投影
+
+`report/generator.py` diff：`+49 / -0`，2 个 hunk，**0 删除行**（第二个 hunk 只增加 `_build_taint_reachability_block`，`_build_sink_reachability_block` 一行未改）。
+
+| 文件:行号 | 改动 | T8 验收 |
+|---|---|---|
+| `report/generator.py:1961-2003` | 新增 `_build_taint_reachability_block`；只读 `stage="taint"` 的 `status/reason/tier_counts/path_count/truncated/index_digest/taint_digest` | 同构、只消费冻结事实 |
+| `report/generator.py:300-303` | `content["taint_reachability"]` 独立键（不并入 `sink_reachability`） | 缺失态显式 `unavailable` |
+| `tests/report/test_taint_reachability_block.py` | 5 条：两态、字段、budget/no_path、verdict 不变、`sink_reachability` 逐字段不变 | A14 |
+
+语义不折叠样例（`json.dumps(content)` 片段）：
+
+```json
+// no_path
+"taint_reachability": {"status": "no_path", "reason": "",
+  "truncated": false, "path_count": 0, "tier_counts": {},
+  "index_digest": "idx-1", "taint_digest": "td-1"}
+
+// budget_exhausted
+"taint_reachability": {"status": "budget_exhausted",
+  "reason": "taint_budget_exhausted:max_functions",
+  "truncated": true, "path_count": 0, "tier_counts": {},
+  "index_digest": "idx-1", "taint_digest": "td-1"}
+```
+
+关键断言原文：
+
+```python
+assert content["taint_reachability"] == {
+    "status": "unavailable",
+    "reason": "no taint evidence in shared context",
+}
+assert budget_block["reason"] == "taint_budget_exhausted:max_functions"
+assert "taint_budget_exhausted:max_functions" in budget_text
+assert "taint_budget_exhausted" not in no_path_text
+assert budget_block["status"] != no_path_block["status"]
+assert with_taint.content["findings"] == baseline.content["findings"]
+assert with_taint.content["summary"]["findings_by_status"] == \
+    baseline.content["summary"]["findings_by_status"]
+assert with_taint.content["summary"]["findings_by_status"]["confirmed"] == 1
+assert _build_sink_reachability_block([_reachability_ev()]) == expected  # 8 键全量
+assert _build_sink_reachability_block(
+    [_reachability_ev(), _taint_ev("path_found", path_count=1)]
+) == expected
+```
+
+`_build_sink_reachability_block` 未变的证明：`git diff --numstat` 为 `49 0`（0 删除），且 `git diff` 两 hunk 均无 `^-` 行；测试用 8 键完整字面量断言其输出，并断言加入 taint stage 后输出仍相同。
+
+先红后绿：实现前 `ImportError: cannot import name '_build_taint_reachability_block' from 'vulnagent.report.generator'`；实现后 5 passed。
+
+回归：`tests/report tests/architecture` → `109 passed, 1 failed, 1 skipped`。唯一失败是既有的可选依赖缺口（`reportlab` 未安装，`src/vulnagent/report/pdf.py:175` 抛 `RuntimeError: PDF export requires ...`），与本回合改动无关；1 skipped 为既有用例。定向测试文件内 skip = 0。
+
+## T9 负向验收（纯测试）
+
+`tests/research/test_taint_negative_acceptance.py`，无生产代码改动：
+
+- N1 `test_n1_fixed_args_yield_no_path_but_keep_the_hypothesis`：`memcpy(buf,"fixed",4)` ⇒ `paths_by_callsite[sid]=="no_path"`；该 callsite 不在任何 path 的 `sink.callsite_id` 中；假设仍保留 1 条，`taint_status=="no_path"`、`taint_path==()`、`taint_reason==""`、`reachability_status=="reachable"`、`target_sink=="memcpy"`。失败判据（注释）：`path_found`/`unknown` 或假设被移除。
+- N2 `test_n2_parameter_flow_yields_path_found`：改形参后 `summary.status=="path_found"`、`paths_by_callsite[sid]=="path_found"`、假设 `taint_status=="path_found"` 且 `taint_path` 非空、`source_kind` 非空、`sink_tier=="write"`。失败判据：仍 `no_path`。
+- N3 `test_n3_taint_status_never_filters_leads`：具名豁免表 `_TAINT_STATUS_FILTER_EXEMPT == {}`；AST 扫描 `taint.py`，`Name/Attribute/Constant` 三种形态的 `taint_status` 出现次数为 0 ⇒ 不可能参与 `continue/break/filter/discard`。
+- N4 `test_n4_total_path_budget_is_budget_exhausted_not_no_path`：两个 sink 产生 2 条 write 路径，`TaintCaps(max_total_paths=1)` ⇒ `summary.status=="budget_exhausted"`、`reason=="taint_budget_exhausted:max_total_paths"`、`truncated is True`；`sink_a` 的 callsite 为 `budget_exhausted` 且 `!= "no_path"`；假设 `taint_status=="budget_exhausted"`、`taint_reason` 与 summary 一致、`taint_path==()`。
+
+“假设仍保留”的证明字段：`[h for h in result.hypotheses if h.callsite_id == sid]` 长度必须为 1；该假设的 `taint_status`/`taint_path`/`reachability_status` 如上，且 `Hypothesis` 构造未被跳过（`target_sink=="memcpy"`）。
+
+红灯说明：T9 是纯测试验收关，没有新增生产改动，因此不存在“先实现后转绿”的红灯；若人为构造红灯需临时改 `taint.py`，违反本回合“不碰生产代码”边界，故未构造。断言均为精确值（同时断言 `!= "no_path"` / `!= path_found` 的反面），非空断言。
+
+tier 排序断言确认：只落在 `tests/unit/test_hypothesis_taint_fields.py::TestTierPriorityRanking`（`["strcpy","system"]` / `["write","exec"]`）；既有 `tests/unit/test_hypothesis_generator.py` 无 tier 断言，且其既有顺序用例全是 write tier（`free/strcpy/sprintf/memcpy`），tier 优先不会改变结果，因此旧文件无需改动、也确未改动。
+
 ## 红灯清单
 
 - 无测试红灯。
@@ -355,8 +422,11 @@ assert _taint_context_for_location(summary, file=sink.file, line=sink.line + 1) 
 - T4 观察（非红灯）：`ProgramMap.call_graph` 键为文件限定名、值为裸名；T4 已在 `taint.py` 内做名字级投影与基名唯一重绑定，若将来统一为 qualified 名需再复核，不改契约。
 - T6 观察（非红灯，待 T7/T8 复核）：`build_taint_summary` 在 `max_functions` 超限时早退（`taint.py:872-881`），不填 `paths_by_callsite`。T6 在消费侧由 summary 级状态继承（`hypothesis_generator.py:210-219`）保证不降级为 `no_path`；T7 的 stage 直接落盘 summary 级 `status`/`reason`，报告层（T8）必须读这两个字段，不能默认成 `no_path`。
 - T7 观察（非红灯）：候选 `taint_context` 只按 `file:line` 关联并在同一行上优先 write tier；ASan 顶帧若落在拦截器（无源码行）则不产 context，这是“仅在可关联时补”的预期行为，不是静默降级。
+- T8 观察（非红灯）：`tests/report/test_report_export_truth.py::test_pdf_file_is_written_and_structurally_sound` 因本机缺 `reportlab` 失败（环境缺口，非本回合引入）；未安装依赖、未 skip。
+- T8 范围说明：tasks.md T8 还包含 `harness_validity.py` / `discovery.py:8057-8071` 的 `blocked_by_type_origin` / `harness_validated` 注释与 `test_taint_gate_no_override.py`；本回合按用户明确边界（只改 `report/generator.py` + 新增测试，不碰 `automation/`）未实施，留待后续 T 处理。
+- **规格漂移（已修）**：`tasks.md:110` 原引用的 `tests/report/test_sink_reachability_projection.py` 在仓库不存在；已改为实际存在的 `tests/report/test_taint_reachability_block.py` + `tests/report/test_structured_report.py`，避免以后照着跑不存在的文件。
 
 ## 下一步
 
-1. T8：`report/generator.py` 新增独立 `content["taint_reachability"]` 与 `_build_taint_reachability_block`，只消费 `stage="taint"`；缺失即 `unavailable`；`sink_reachability` 一行不改。先写 `tests/report/test_taint_reachability_block.py` 的两态 + 字段不变断言，再接线。
-2. T9/T10 按 tasks.md 原序推进。
+1. T10：新增 `tests/architecture/test_taint_is_annotation_only.py`（与 `tests/architecture/test_no_reachability_candidate_rejection.py` 同构），审计 `taint_status` 仅注释、具名豁免表为空；审计三份污点实现（`research/taint.py`、`research/hypothesis_generator.py`、`report/generator.py`）与 `sink_catalog` 唯一危险名单；跑 `tests/architecture tests/research tests/contracts`；更新 `checklist.md` 签核。
+2. 待用户单独放行后，再做 tasks.md T8 剩余部分（`harness_validity.py` / `discovery.py` 的 `blocked_by_type_origin`、`harness_validated` 注释与 `test_taint_gate_no_override.py`，只加注释/元数据、不改行为）。

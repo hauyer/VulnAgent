@@ -297,6 +297,10 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         # Independent projection of the frozen reachability summary. It is NOT
         # merged into the coverage denominator and never re-classifies sinks.
         "sink_reachability": _build_sink_reachability_block(request.evidence),
+        # AUD-15 T8: independent taint projection. It is a separate content key
+        # (never merged into sink_reachability) and carries only frozen facts:
+        # a missing stage is an explicit ``unavailable``, never omitted.
+        "taint_reachability": _build_taint_reachability_block(request.evidence),
         # WP0-F: project the durable decision/action/observation journal from
         # the same Task Evidence consumed by every report surface.
         "research_activity": _build_research_activity(
@@ -1955,6 +1959,51 @@ def _build_sink_reachability_block(evidence: list[Evidence]) -> dict[str, Any]:
         "scope": scope if isinstance(scope, str) else "unknown",
         "index_digest": str(data.get("index_digest", "") or ""),
         "reachable_unobserved_count": unobserved_count,
+    }
+
+
+def _build_taint_reachability_block(evidence: list[Evidence]) -> dict[str, Any]:
+    """Project the frozen cross-procedure taint summary from shared evidence.
+
+    AUD-15 T8: the taint Evidence (``source == "research.discovery"`` and
+    ``data["stage"] == "taint"``) is the only source. When it is absent the
+    block reports ``unavailable`` -- it is never omitted, so a consumer cannot
+    read a missing field as "no problem". ``status`` / ``reason`` are copied
+    verbatim: ``budget_exhausted`` keeps its counter reason and is never folded
+    into ``no_path``. This block never touches verdicts, findings or gates.
+    """
+
+    taint: Evidence | None = None
+    for item in reversed(evidence):
+        if item.source != "research.discovery":
+            continue
+        if item.data.get("stage") != "taint":
+            continue
+        taint = item
+        break
+    if taint is None:
+        return {
+            "status": "unavailable",
+            "reason": "no taint evidence in shared context",
+        }
+
+    data = taint.data or {}
+    raw_tiers = data.get("tier_counts")
+    tier_counts = {
+        str(tier): value
+        for tier, value in raw_tiers.items()
+        if isinstance(value, int)
+    } if isinstance(raw_tiers, dict) else {}
+    path_count = data.get("path_count")
+    truncated = data.get("truncated")
+    return {
+        "status": str(data.get("status", "unknown") or "unknown"),
+        "reason": str(data.get("reason", "") or ""),
+        "truncated": truncated if isinstance(truncated, bool) else None,
+        "path_count": path_count if isinstance(path_count, int) else None,
+        "tier_counts": tier_counts,
+        "index_digest": str(data.get("index_digest", "") or ""),
+        "taint_digest": str(data.get("taint_digest", "") or ""),
     }
 
 

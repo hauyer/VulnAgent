@@ -107,7 +107,7 @@
   - `tests/report/test_taint_reachability_block.py`：A14（有/无 stage 两态、tier 计数、`sink_reachability` 前后逐字段一致）。
   - `tests/research/test_taint_gate_no_override.py`：A11（`type_origin=confused` 时 `blocked_by_type_origin=true`，且既有 REJECTED 结论不变）。
 - 验证命令
-  - `python -m pytest tests/report/test_taint_reachability_block.py tests/report/test_sink_reachability_projection.py tests/report/test_structured_report.py -q`
+  - `python -m pytest tests/report/test_taint_reachability_block.py tests/report/test_structured_report.py -q`
 - 失败判据
   - `sink_reachability` 输出发生任何字段变化 ⇒ T8 失败。
   - 污点结果能改变 `verification` 结论或 `status_authority` ⇒ T8 失败。
