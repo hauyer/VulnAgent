@@ -906,6 +906,8 @@ class LonghaulCampaign:
         self.stop_reason: str = ""
         #: Last scheduled merge record (units before/after) for evidence.
         self.last_merge: dict[str, object] | None = None
+        #: Every scheduled merge record this run observed, in order.
+        self.merge_history: list[dict[str, object]] = []
 
     def _execution_config_snapshot(self) -> dict[str, object]:
         """Return the bounded, JSON-safe command and runner configuration.
@@ -1104,9 +1106,59 @@ class LonghaulCampaign:
         except ValueError:
             return None
 
+    def _unit_names(self, directory: str) -> set[str] | None:
+        """Return the unit filenames directly under ``directory``.
+
+        libFuzzer names each corpus unit by a hash of its bytes, so the
+        filename set is a recomputable watermark: two snapshots can be diffed
+        to attribute exactly which units a merge added. ``None`` means the
+        listing could not be measured -- callers must fall back to counting
+        and must not treat an unavailable listing as "nothing changed".
+        """
+        try:
+            result = self.runner.run_shell(
+                f"find {shlex.quote(directory)} -maxdepth 1 -type f "
+                "-printf '%f\\n' 2>/dev/null | sort",
+                timeout_s=60,
+            )
+        except Exception as exc:  # noqa: BLE001 - unknown listing, never empty
+            logger.warning("unit listing failed for %s: %s", directory, exc)
+            return None
+        text = getattr(result, "stdout", "") or ""
+        names = {line.strip() for line in text.splitlines() if line.strip()}
+        return names or None
+
+    def _corpus_unit_names(self) -> set[str] | None:
+        """Filenames in the writable working corpus, or ``None`` if unknown."""
+        return self._unit_names(self.working_corpus_dir)
+
+    def _seed_unit_names(self) -> set[str] | None:
+        """Filenames in the read-only seed corpus, or ``None`` if unknown."""
+        return self._unit_names(self.seed_corpus_dir)
+
     def _run_scheduled_merge(self, index: int) -> str:
-        """Run one scheduled ``-merge=1``; return ``""`` or the stop reason."""
-        units_before = self._corpus_unit_count()
+        """Run one scheduled ``-merge=1``; return ``""`` or the stop reason.
+
+        A merge minimises the working corpus, so it must never ADD units. The
+        only sanctioned growth is libFuzzer pulling coverage-increasing units
+        out of the READ-ONLY seed corpus, and that is attributable: every new
+        filename must already exist in the seed directory. That case records
+        ``merge_invariant_observed_writes`` and continues. Any new unit that
+        cannot be attributed stays a hard ``merge_invariant_violated`` stop --
+        the guard is narrowed, never removed.
+        """
+        before_names = self._corpus_unit_names()
+        units_before = (
+            len(before_names) if before_names is not None
+            else self._corpus_unit_count()
+        )
+
+        def record(reason: str) -> str:
+            """Append the measured merge record, then return the stop reason."""
+            if self.last_merge is not None:
+                self.merge_history.append(dict(self.last_merge))
+            return reason
+
         binary = f"/workspace/build/{self.binary_name}"
         command = build_merge_cmd(
             binary, self.working_corpus_dir, self.seed_corpus_dir)
@@ -1118,23 +1170,58 @@ class LonghaulCampaign:
                 "index": index, "status": "runner_failed",
                 "units_before": units_before, "units_after": None,
             }
-            return ""
-        units_after = self._corpus_unit_count()
+            return record("")
+        after_names = self._corpus_unit_names()
+        units_after = (
+            len(after_names) if after_names is not None
+            else self._corpus_unit_count()
+        )
         self.last_merge = {
             "index": index, "status": "complete",
             "units_before": units_before, "units_after": units_after,
         }
+        if before_names is not None and after_names is not None:
+            new_units = after_names - before_names
+            seed_names = self._seed_unit_names() if new_units else None
+            attributed = new_units & seed_names if seed_names is not None else set()
+            unattributed = new_units - attributed
+            self.last_merge.update({
+                "new_units": len(new_units),
+                "attributed_units": len(attributed),
+                "unattributed_units": len(unattributed),
+                "attribution_source": "seed_corpus",
+            })
+            if unattributed:
+                self.last_merge["status"] = "merge_invariant_violated"
+                logger.error(
+                    "corpus merge invariant violated after chunk %d: %d "
+                    "unattributed new unit(s) (before=%d after=%d)",
+                    index, len(unattributed), units_before, units_after,
+                )
+                return record(MergeInvariantError.code)
+            if new_units:
+                # Sanctioned: the merge pulled coverage increases out of the
+                # read-only seed corpus. Explicitly recorded, not waved through.
+                self.last_merge["status"] = "merge_invariant_observed_writes"
+                logger.info(
+                    "corpus merge after chunk %d added %d seed-attributed unit(s)",
+                    index, len(attributed),
+                )
+            return record("")
+        # No recomputable watermark: the count-only guard decides, unchanged.
+        self.last_merge["attribution_source"] = "count_fallback"
         if units_before is None or units_after is None:
             # An unmeasured count can neither prove growth nor stability.
             self.last_merge["status"] = "units_unavailable"
-            return ""
+            return record("")
         try:
             enforce_merge_invariant(units_before, units_after)
         except MergeInvariantError as exc:
             logger.error(
                 "corpus merge invariant violated after chunk %d: %s", index, exc)
-            return exc.code
-        return ""
+            self.last_merge["status"] = "merge_invariant_violated"
+            return record(exc.code)
+        return record("")
 
     # ------------------------------------------------------------------
 
@@ -1934,6 +2021,7 @@ class LonghaulCampaign:
         self.run_id = identity.run_id
         self.stop_reason = ""
         self.last_merge = None
+        self.merge_history = []
         prior: list[ChunkResult] = []
         known_crashes: set[str] = set()
         crash_baseline: set[str] = set()

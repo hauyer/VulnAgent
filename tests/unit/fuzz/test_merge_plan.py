@@ -37,14 +37,24 @@ CLEAN_LOG = (
 
 
 class MergeRunner:
-    """Fake container runner with scripted corpus-unit counts.
+    """Fake container runner with scripted corpus-unit counts and name sets.
 
     ``counts`` is consumed in order by the ``wc -l`` probe that brackets a
     scheduled merge; exhausting it means "count unavailable" (empty stdout).
+    ``name_sets`` is consumed in order by the ``-printf '%f\n'`` watermark
+    probe; exhausting it means "listing unavailable". ``seed_names`` answers
+    the read-only seed-corpus listing.
     """
 
-    def __init__(self, counts: list[int] | None = None) -> None:
+    def __init__(
+        self,
+        counts: list[int] | None = None,
+        name_sets: list[set[str]] | None = None,
+        seed_names: set[str] | None = None,
+    ) -> None:
         self.counts = list(counts or [])
+        self.name_sets = list(name_sets or [])
+        self.seed_names = seed_names
         self.commands: list[str] = []
         self.files: dict[str, str] = {}
         self.merge_calls = 0
@@ -62,6 +72,15 @@ class MergeRunner:
         if "-merge=1" in cmd:
             self.merge_calls += 1
             return ExecResult(0, "", "")
+        if "-printf" in cmd:
+            if "/workspace/seed_corpus/" in cmd:
+                names = self.seed_names or set()
+            elif self.name_sets:
+                names = self.name_sets.pop(0)
+            else:
+                return ExecResult(0, "", "")
+            return ExecResult(
+                0, "".join(f"{name}\n" for name in sorted(names)), "")
         if "-maxdepth 1 -type f" in cmd:
             return ExecResult(0, f"{self.counts.pop(0)}\n" if self.counts else "", "")
         if "sha256sum" in cmd and "/workspace/corpus" in cmd:
@@ -104,6 +123,7 @@ def test_merge_never_increases_corpus_size(tmp_path):
     assert runner.merge_calls == 1
     assert campaign.last_merge == {
         "index": 2, "status": "complete", "units_before": 10, "units_after": 10,
+        "attribution_source": "count_fallback",
     }
     assert len(results) == 4
 
@@ -122,6 +142,49 @@ def test_merge_growth_is_refused_with_merge_invariant_violated(tmp_path):
     assert campaign.stop_reason != "completed"
 
 
+def test_merge_seed_attributed_growth_is_recorded_and_continues(tmp_path):
+    # One merge follows chunk 2; it adds two units that both exist in the
+    # read-only seed corpus. That growth is attributed, recorded, and the
+    # campaign continues to the next chunk instead of dying at the merge.
+    runner = MergeRunner(
+        name_sets=[{"u1", "u2"}, {"u1", "u2", "s1", "s2"}],
+        seed_names={"s1", "s2"},
+    )
+    campaign = LonghaulCampaign(runner, "libx_fuzzer", plan=_plan())
+    results = campaign.run_campaign(
+        identity=_identity(), checkpoint_dir=tmp_path / "merge-attributed",
+        chunks=_chunks(3600, 900))
+
+    assert campaign.stop_reason == STOP_REASON_BUDGET_EXHAUSTED
+    assert runner.merge_calls == 1
+    assert campaign.last_merge == {
+        "index": 2, "status": "merge_invariant_observed_writes",
+        "units_before": 2, "units_after": 4,
+        "new_units": 2, "attributed_units": 2, "unattributed_units": 0,
+        "attribution_source": "seed_corpus",
+    }
+    assert len(results) == 4
+
+
+def test_merge_unattributed_growth_still_stops(tmp_path):
+    # The merge adds one unit that is NOT in the seed corpus: never continue.
+    runner = MergeRunner(
+        name_sets=[{"u1", "u2"}, {"u1", "u2", "rogue"}],
+        seed_names={"s1"},
+    )
+    campaign = LonghaulCampaign(runner, "libx_fuzzer", plan=_plan())
+    results = campaign.run_campaign(
+        identity=_identity(), checkpoint_dir=tmp_path / "merge-rogue",
+        chunks=_chunks(3600, 900))
+
+    assert campaign.stop_reason == STOP_REASON_MERGE_INVARIANT
+    assert campaign.last_merge["status"] == "merge_invariant_violated"
+    assert campaign.last_merge["new_units"] == 1
+    assert campaign.last_merge["attributed_units"] == 0
+    assert campaign.last_merge["unattributed_units"] == 1
+    assert [result.index for result in results] == [0, 1, 2]
+
+
 def test_unmeasured_merge_does_not_claim_stability(tmp_path):
     runner = MergeRunner(counts=[])
     campaign = LonghaulCampaign(runner, "libx_fuzzer", plan=_plan())
@@ -132,6 +195,7 @@ def test_unmeasured_merge_does_not_claim_stability(tmp_path):
     assert campaign.last_merge == {
         "index": 2, "status": "units_unavailable",
         "units_before": None, "units_after": None,
+        "attribution_source": "count_fallback",
     }
     assert campaign.stop_reason == STOP_REASON_BUDGET_EXHAUSTED
     assert len(results) == 4
