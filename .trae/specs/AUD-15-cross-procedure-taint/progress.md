@@ -621,20 +621,11 @@ assert hypothesis.sink_subtype == "use_after_free"
 验证原文：
 
 ```
-> python -m pytest tests/research/test_taint_lifecycle.py -q -p no:cacheprovider --basetemp=%LOCALAPPDATA%\Temp\pytest-a8-green2
-5 passed, 1 warning in 0.39s
+> python -m pytest tests/research/test_taint_lifecycle.py -q -p no:cacheprovider --basetemp=%LOCALAPPDATA%\Temp\pytest-a8-lifecycle
+5 passed, 1 warning in 0.48s
 
-> python -m pytest tests/research -q -p no:cacheprovider --basetemp=%LOCALAPPDATA%\Temp\pytest-a8-research
-540 passed, 1 warning in 23.34s
-
-> python -m pytest tests/architecture -q ...
-70 passed, 1 warning in 83.18s
-
-> python -m pytest tests/contracts -q ...
-33 passed, 1 warning in 3.24s
-
-> python -m pytest tests/unit/test_hypothesis_taint_fields.py tests/unit/test_taint_tracker.py -q ...
-19 passed, 1 warning in 0.73s
+> python -m pytest tests/research tests/architecture tests/contracts tests/unit/test_hypothesis_taint_fields.py tests/unit/test_taint_tracker.py -q -p no:cacheprovider --basetemp=%LOCALAPPDATA%\Temp\pytest-a8-final
+662 passed, 1 warning in 140.84s (0:02:20)
 ```
 
 A8 观察（非红灯）：未改 `contracts/`、`discovery.py`、`core/orchestrator.py`；未放宽/skip 任何既有断言（`git diff -U0 -- tests` 删除 assert 行数为 0）。
