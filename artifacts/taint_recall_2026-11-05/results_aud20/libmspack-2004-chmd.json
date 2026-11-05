@@ -1,0 +1,278 @@
+{
+  "case_id": "libmspack-2004-chmd",
+  "source_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\libmspack_longhaul_2026-10-15\\workspace\\src\\x10\\libmspack\\trunk",
+  "snapshot_id": "aud19-libmspack-2004-chmd",
+  "entry_mode": "all_in_scope",
+  "entry_count": 26,
+  "entries": [
+    "chmd_close",
+    "chmd_error",
+    "chmd_extract",
+    "chmd_fast_find",
+    "chmd_fast_open",
+    "chmd_init_decomp",
+    "chmd_open",
+    "chmd_read_headers",
+    "chmd_real_open",
+    "chmd_sys_write",
+    "mspack.chmd.chmd_close",
+    "mspack.chmd.chmd_error",
+    "mspack.chmd.chmd_extract",
+    "mspack.chmd.chmd_fast_find",
+    "mspack.chmd.chmd_fast_open",
+    "mspack.chmd.chmd_init_decomp",
+    "mspack.chmd.chmd_open",
+    "mspack.chmd.chmd_read_headers",
+    "mspack.chmd.chmd_real_open",
+    "mspack.chmd.chmd_sys_write",
+    "mspack.chmd.mspack_create_chm_decompressor",
+    "mspack.chmd.mspack_destroy_chm_decompressor",
+    "mspack.chmd.read_sys_file",
+    "mspack_create_chm_decompressor",
+    "mspack_destroy_chm_decompressor",
+    "read_sys_file"
+  ],
+  "scope_files": [
+    "mspack/chmd.c"
+  ],
+  "status": "path_found",
+  "reason": "",
+  "path_count": 323,
+  "truncated": false,
+  "counters": {
+    "functions_analyzed": 13,
+    "steps": 0,
+    "paths": 323,
+    "global_flows": 264,
+    "scope_files": 1,
+    "scope_defined_functions": 13,
+    "unresolved_entry_names": 0
+  },
+  "elapsed_sec": 2.04,
+  "parser": "tree_sitter",
+  "taint_macro_reads": [
+    "EndGetI32"
+  ],
+  "tier_counts": {
+    "write": 0,
+    "exec": 0,
+    "leak": 0,
+    "read": 323
+  },
+  "subtype_counts": {
+    "lib_read": 40,
+    "macro_read": 85,
+    "array_index_read": 198,
+    "array_index_write": 0
+  },
+  "ground_truth": {
+    "file": "mspack/chmd.c",
+    "line": 374,
+    "function": "chmd_read_headers"
+  },
+  "verdict": {
+    "verdict": "exact",
+    "counts": {
+      "exact": 20,
+      "function": 143,
+      "file": 160,
+      "miss": 0
+    },
+    "examples": {
+      "file": "015b80250b054632",
+      "function": "02295bccc285c923",
+      "exact": "174a97e6cd18bb04"
+    },
+    "witnesses": {
+      "file": {
+        "path_id": "015b80250b054632",
+        "source": {
+          "function": "chmd_init_decomp",
+          "name": "file",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "chmd_init_decomp",
+          "line": 728,
+          "sink_name": "EndGetI32",
+          "tier": "read",
+          "driven_by": ""
+        },
+        "path_len": 1,
+        "confidence": "low"
+      },
+      "function": {
+        "path_id": "02295bccc285c923",
+        "source": {
+          "function": "chmd_real_open",
+          "name": "entire",
+          "kind": "entry_param_length"
+        },
+        "sink": {
+          "function": "chmd_read_headers",
+          "line": 409,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 1,
+        "confidence": "low"
+      },
+      "exact": {
+        "path_id": "174a97e6cd18bb04",
+        "source": {
+          "function": "chmd_fast_open",
+          "name": "base",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "chmd_read_headers",
+          "line": 374,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 2,
+        "confidence": "low"
+      }
+    },
+    "sink_locations": {
+      "chmd_read_headers:374": {
+        "function": "chmd_read_headers",
+        "line": 374,
+        "count": 20
+      },
+      "chmd_read_headers:417": {
+        "function": "chmd_read_headers",
+        "line": 417,
+        "count": 20
+      },
+      "chmd_read_headers:419": {
+        "function": "chmd_read_headers",
+        "line": 419,
+        "count": 20
+      },
+      "chmd_read_headers:420": {
+        "function": "chmd_read_headers",
+        "line": 420,
+        "count": 20
+      },
+      "chmd_read_headers:423": {
+        "function": "chmd_read_headers",
+        "line": 423,
+        "count": 20
+      },
+      "chmd_read_headers:426": {
+        "function": "chmd_read_headers",
+        "line": 426,
+        "count": 20
+      },
+      "chmd_read_headers:376": {
+        "function": "chmd_read_headers",
+        "line": 376,
+        "count": 11
+      },
+      "chmd_read_headers:379": {
+        "function": "chmd_read_headers",
+        "line": 379,
+        "count": 11
+      },
+      "chmd_read_headers:409": {
+        "function": "chmd_read_headers",
+        "line": 409,
+        "count": 11
+      },
+      "chmd_init_decomp:677": {
+        "function": "chmd_init_decomp",
+        "line": 677,
+        "count": 10
+      },
+      "chmd_init_decomp:683": {
+        "function": "chmd_init_decomp",
+        "line": 683,
+        "count": 10
+      },
+      "chmd_init_decomp:685": {
+        "function": "chmd_init_decomp",
+        "line": 685,
+        "count": 10
+      },
+      "chmd_init_decomp:686": {
+        "function": "chmd_init_decomp",
+        "line": 686,
+        "count": 10
+      },
+      "chmd_init_decomp:689": {
+        "function": "chmd_init_decomp",
+        "line": 689,
+        "count": 10
+      },
+      "chmd_init_decomp:690": {
+        "function": "chmd_init_decomp",
+        "line": 690,
+        "count": 10
+      },
+      "chmd_init_decomp:728": {
+        "function": "chmd_init_decomp",
+        "line": 728,
+        "count": 10
+      },
+      "chmd_init_decomp:738": {
+        "function": "chmd_init_decomp",
+        "line": 738,
+        "count": 10
+      },
+      "chmd_init_decomp:739": {
+        "function": "chmd_init_decomp",
+        "line": 739,
+        "count": 10
+      },
+      "chmd_init_decomp:760": {
+        "function": "chmd_init_decomp",
+        "line": 760,
+        "count": 10
+      },
+      "chmd_init_decomp:761": {
+        "function": "chmd_init_decomp",
+        "line": 761,
+        "count": 10
+      },
+      "chmd_init_decomp:762": {
+        "function": "chmd_init_decomp",
+        "line": 762,
+        "count": 10
+      },
+      "chmd_init_decomp:778": {
+        "function": "chmd_init_decomp",
+        "line": 778,
+        "count": 10
+      },
+      "chmd_init_decomp:784": {
+        "function": "chmd_init_decomp",
+        "line": 784,
+        "count": 10
+      },
+      "chmd_init_decomp:785": {
+        "function": "chmd_init_decomp",
+        "line": 785,
+        "count": 10
+      },
+      "chmd_read_headers:377": {
+        "function": "chmd_read_headers",
+        "line": 377,
+        "count": 10
+      },
+      "chmd_init_decomp:736": {
+        "function": "chmd_init_decomp",
+        "line": 736,
+        "count": 5
+      },
+      "chmd_init_decomp:782": {
+        "function": "chmd_init_decomp",
+        "line": 782,
+        "count": 5
+      }
+    }
+  },
+  "ranking": "none: taint paths are a tuple ordered by path_id, not by priority; only set membership is reported"
+}
