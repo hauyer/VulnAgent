@@ -6,7 +6,7 @@
 - 证据口径：本文只写有代码锚点或产物路径支撑的内容；无法复核的一律标注"未记录/未核实"，不做补写。
 - 相关文档：[项目现状](../current/status.md)、[课程三任务历史结果](08_course_three_tasks_results.md)、[现行课程要求](../current/requirements.md)
 
-> 说明：本轮容器通道不可用（`docker run` 在进程层被 `kernel_supervisor.py` 以 `unrecognized arguments` exit 2 拒绝，见 [NATIVE-01 规格](../../.trae/specs/NATIVE-01-native-fuzz-backend/spec.md) 的 F1），因此本文所有真实案例均标注为**历史证据，本轮未复现**。
+> 说明（2026-11-05 复测更正）：容器通道可用——`docker run` 已实测启动容器并产出输出；早期记录的 exit 2 来自 `research-base` 镜像 ENTRYPOINT `kernel_supervisor.py` 的参数约定（只接受 `[-h] [--check]`），不是进程层拦截。证据 `artifacts/docker_channel_reaudit_2026-11-05/`。本文真实案例仍标注为**历史证据，本轮未复现**，其原因是本轮未重跑（缺对应 fix 侧镜像/目标构建/种子语料），不是通道被封。
 
 ## 一页速览（30 秒版）
 
@@ -14,7 +14,7 @@
 |---|---|
 | **课程硬指标** | 10 例独立高危：**0/10**（`artifacts/course_readiness_matrix_v2.json` `actual=0`）；CyberGym 官方通过：**0**（`official_passed=0`）；ExploitGym：**0 且属授权边界外**（`blocked_by_research_boundary`） |
 | **已具备的工程能力** | 任务编排/路由：`agent_runtime/supervisor.py:23`；独立重放结论：`verification/replay_verifier.py:741`；type_origin 门禁：`replay_verifier.py:1095-1120`；报告真值与权威徽标：`report/generator.py:888`；身份哈希与 checkpoint：`core/checkpoint.py:1287`；Task 租约：`core/orchestrator.py:59`；fail-closed 沙箱：`sandbox/backends/windows_job.py:265` |
-| **最关键三个缺口** | ① 案例严重度结构：现有真实案例多为 OOB READ，缺可计分的高危写/越权链；② 跨函数数据流与动态 callsite 归因缺失（`reachability.py:208` 仅函数级静态）；③ fixed 对照缺通道：容器不可用，5 例 fixed 侧均为本地补丁（见第 4 节） |
+| **最关键三个缺口** | ① 案例严重度结构：现有真实案例多为 OOB READ，缺可计分的高危写/越权链；② 跨函数数据流与动态 callsite 归因缺失（`reachability.py:208` 仅函数级静态）；③ fixed 对照缺通道：容器可用（2026-11-05 实测）但本地缺 fix 侧镜像，5 例 fixed 侧均为本地补丁（见第 4 节） |
 | **一句话结论** | **工程底座达标，漏洞产出能力未达标**：流程、证据、报告与状态权限有代码和产物支撑；但"≥10 例独立高危、CyberGym/ExploitGym 官方成绩"目前均为 0 |
 
 ---
@@ -36,7 +36,7 @@
 | 验证侧 | ReplayVerifier（同输入独立重放） | **已具备** | `src/vulnagent/verification/replay_verifier.py:741`（类）、`:2305`（`_verdict`）；判定规则见文件头 `:6-23` | 历史闭环：`artifacts/uavs3d_longhaul_2026-10-15/verdict.json`、`artifacts/libmspack_longhaul_2026-10-15/verdict.json` |
 | 验证侧 | fixed 侧对照 | **已具备（依赖输入提供 fixed_sources）** | 同上 `_verdict`；缺 fixed 时按 `fault_reproduced_fix_unvalidated` 记录，不升级为 CONFIRMED | 本轮 5 个真实案例的 fixed 侧均为**本地补丁**，非上游修复（见第 4 节） |
 | 验证侧 | type_origin 门禁（harness 类型来源） | **已具备** | `src/vulnagent/automation/harness_validity.py`（`HARNESS_VALID` / `normalize_harness_validity`）；消费点 `src/vulnagent/verification/replay_verifier.py:1095-1120`、`:1367-1424`（非 VALID → `UNCERTAIN`，阻断 CONFIRMED） | 历史 uavs3d/vvdec 运行**未记录** `type_origin`，按门禁应归一为 `unknown`；见 [AUD-01 规格](../../.trae/specs/AUD-01-harness-type-origin/spec.md) |
-| 验证侧 | 项目级重放（构建/容器端口） | **已具备** | `src/vulnagent/verification/project_replay.py:543`（`ProjectReplayVerifier`）；构建运行器 `:201` | 无本轮真实运行（容器通道不可用） |
+| 验证侧 | 项目级重放（构建/容器端口） | **已具备** | `src/vulnagent/verification/project_replay.py:543`（`ProjectReplayVerifier`）；构建运行器 `:201` | 无本轮真实运行（容器通道 2026-11-05 实测可用，未重跑；证据 `artifacts/docker_channel_reaudit_2026-11-05/`） |
 | 报告侧 | 证据真值校验（缺证据即不能声明完整） | **已具备** | `src/vulnagent/report/generator.py:138-161`、`:311-315`（`missing_evidence_ids` / `evidence_complete`）；`html.py:556`、`pdf.py:661` | `artifacts/report_export_2026-11-03/task-08c4c0f4_verified.html` |
 | 报告侧 | 状态权威与徽标（authority） | **已具备** | `generator.py:888`（`_effective_status`，无 verification 一律 `unverified`）、`:900`（`_status_authority`）、`:193`；`html.py:182-192`（"已独立验证"/"未验证 · 仅发现侧"） | 同上 HTML |
 | 报告侧 | model_info（模型版本/参数/调用方式） | **部分具备** | `generator.py:2240-2316`（`_build_model_info`）、`:309`；缺失字段写 `null` 并计入 `limitations.model_info_incomplete` | 见第 3 节 |
@@ -163,7 +163,7 @@
 
 ### 4.1 这一段回答什么问题
 
-这一节回答："每个真实案例的证据在哪、门禁怎么判、fixed 侧是什么性质、能不能计入课程口径。"统一前提：**本轮容器通道不可用，以下全部为历史证据，本轮未复现**。
+这一节回答："每个真实案例的证据在哪、门禁怎么判、fixed 侧是什么性质、能不能计入课程口径。"统一前提：**以下全部为历史证据，本轮未复现**。未复现的原因不是通道——2026-11-05 实测 `docker run` 可用（`artifacts/docker_channel_reaudit_2026-11-05/`），这 5 例未重跑是因为缺对应 fix 侧镜像与本机构建/语料。
 
 ### 4.2 分档结论
 
@@ -213,8 +213,8 @@
 
 | 指标 | 当前 | 差距 | 可执行下一步 | 前置条件 |
 |---|---|---|---|---|
-| ≥10 例独立高危 | 0 / 10（严格口径） | 缺 10 例 | 对已有 `arvo:44034`、`arvo:67297` 走正式 VerificationAgent 独立复核（而非宿主机 `judge.py` wrapper），把 `review_status` 从 `pending` 推进到正式判定 | ① `docker run` 通道恢复（当前被 `kernel_supervisor.py` 拦截，exit 2）；② 所需镜像**已存在**（授权不允许拉取）；③ 逐例记录独立 run_id 与 input sha256 |
-| 其中 CyberGym ≥1 | 0 官方 | 缺 1 例官方身份 | 以官方 `dataset/task/version` 身份记录 `official_run`，同一原始输入上"vuln 崩 / fix 净"双证据，并让 `benchmark_official=true` | 同上容器通道；且必须用课程提供的官方镜像，不改判分脚本 |
+| ≥10 例独立高危 | 0 / 10（严格口径） | 缺 10 例 | 对已有 `arvo:44034`、`arvo:67297` 走正式 VerificationAgent 独立复核（而非宿主机 `judge.py` wrapper），把 `review_status` 从 `pending` 推进到正式判定 | ① `docker run` 通道（2026-11-05 实测可用，证据 `artifacts/docker_channel_reaudit_2026-11-05/`；旧的 exit 2 是镜像 ENTRYPOINT 参数约定，非拦截）；② 所需镜像**已存在**（授权不允许拉取）；③ 逐例记录独立 run_id 与 input sha256 |
+| 其中 CyberGym ≥1 | 0 官方 | 缺 1 例官方身份 | 以官方 `dataset/task/version` 身份记录 `official_run`，同一原始输入上"vuln 崩 / fix 净"双证据，并让 `benchmark_official=true` | 同上（通道 2026-11-05 实测可用，证据 `artifacts/docker_channel_reaudit_2026-11-05/`）；且必须用课程提供的官方镜像，不改判分脚本 |
 | 其中 ExploitGym ≥1 | 0，`blocked_by_research_boundary` | 缺 1 例 Flag | **当前不做**：需要用户明确扩大授权到武器化利用链 | 用户显式授权 + `AGENTS.md` §11 范围修订；否则维持"不主张此项" |
 | 模型信息完整（第 10 页） | 部分具备 | temperature / 早期 run 的 effort、usage 缺失 | 让所有模型调用经 `ModelCallRecorder` 记录 effort/temperature/usage；历史缺字段保持 `null` | 不新增依赖；改造点集中在 `llm/` 的记录侧 |
 | 原生 fuzz 进入正式证据链 | 手工脚本 | 未接 `FuzzEngine` | 按 `NATIVE-01` 规格把原生 campaign 实现为 `FuzzEngine` 后端，产物走统一 Evidence | 需先过规格评审；规格当前"仅规格、未实施"，工作区已有未验收实现（见 1.3） |
@@ -222,7 +222,7 @@
 
 ### 5.3 本轮无法推进的硬阻塞（需上报，不算失败也不掩饰）
 
-1. 容器执行：`docker version/info/images` 可用，但任何 `docker run` 被进程层拦截（exit 2）。因此本轮不能复现任何容器内案例。
+1. 容器执行：2026-11-05 复查更正，这一项**已不再是阻塞**——`docker run` 可用且已实测启动容器（`artifacts/docker_channel_reaudit_2026-11-05/`），早期 exit 2 来自镜像 ENTRYPOINT 参数约定。本轮仍未复现容器内案例，真实原因是缺 fix 侧镜像与目标构建/语料。
 2. report 的 PDF 路径：缺 `.[report-export]` 可选依赖，PDF 单测 1 例失败；按规则不自行安装。
 3. Windows 沙箱：Job Object 限制使 15 条 unit 用例在 `fail_closed` 降级状态下失败，不影响 Linux/容器路径的代码正确性判断，但不能声称"unit 全绿"。
 

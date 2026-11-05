@@ -11,8 +11,10 @@ explicit failure rather than a silent pass (fail-closed).
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import shlex
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +44,13 @@ _FAILURE_CLASS_RE: tuple[tuple[str, str], ...] = (
     ("target", r"AddressSanitizer|runtime error:|UndefinedBehaviorSanitizer|==ERROR:|core dumped"),
     ("harness", r"harness error|aci_python|Traceback \(most recent call last\)"),
 )
+
+#: Interpreter candidates probed inside the container, in preference order.
+#: The research image ships ``python3`` only, so ``python`` is a legacy fallback.
+_PYTHON_CANDIDATES: tuple[str, ...] = ("python3", "python")
+
+#: Short probe budget; a probe must not consume the caller's execution timeout.
+_PYTHON_PROBE_TIMEOUT_S: float = 10.0
 
 
 def classify_failure(stderr: str, status: str) -> str:
@@ -73,12 +82,25 @@ class WslDockerBackend:
         self._container_name: str | None = None
         self._guard = AciGuard()
         self._last_argv: list[str] | None = None
+        self._python_interpreter: str | None = None
 
     # -- command layer -----------------------------------------------------
 
-    def build_run_argv(self, spec: DockerRunSpec) -> list[str]:
-        """Return the exact docker run argv for this session."""
-        return [
+    def build_run_argv(
+        self, spec: DockerRunSpec, *, has_image_entrypoint: bool = True
+    ) -> list[str]:
+        """Return the exact docker run argv for this session.
+
+        ``has_image_entrypoint`` mirrors the image's ``Config.Entrypoint``.
+        When the image declares one (``research-base`` declares the kernel
+        supervisor), the command must NOT be repeated after the image name:
+        the ENTRYPOINT already runs it, and a duplicate turns into an
+        ``unrecognized arguments`` exit 2.  Such entrypoints are driven over
+        stdin instead, so ``-i`` keeps the pipe open and the container alive.
+        Images without an ENTRYPOINT receive no extra command either; their
+        own ``Cmd`` is what the image expects.
+        """
+        argv = [
             self.docker_bin,
             "run",
             "-d",
@@ -101,11 +123,45 @@ class WslDockerBackend:
             spec.memory_limit,
             "--cpus",
             str(spec.cpus),
+        ]
+        if has_image_entrypoint:
+            argv.append("-i")
+        argv += [
             "-v",
             spec.workspace_mount,
             spec.image,
-            "/opt/vatools/kernel_supervisor.py",
         ]
+        return argv
+
+    def _image_entrypoint(self, image: str) -> tuple[str, ...]:
+        """Return the image's ``Config.Entrypoint`` (empty tuple when unset).
+
+        This is the single source of the "does the image own an entrypoint"
+        decision; no image name is hardcoded anywhere in this backend.
+        """
+        completed = subprocess.run(
+            [
+                self.docker_bin,
+                "image",
+                "inspect",
+                image,
+                "--format",
+                "{{json .Config.Entrypoint}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError(
+                f"docker image inspect {image} failed: {completed.stderr[:400]}"
+            )
+        raw = completed.stdout.strip() or "null"
+        data = json.loads(raw)
+        if not data:
+            return ()
+        return tuple(str(item) for item in data)
 
     # -- execution layer (WP3) ---------------------------------------------
 
@@ -188,18 +244,25 @@ class WslDockerBackend:
         image = image or self.image
         container = f"va-{task_id}"
         self._container_name = container
+        self._python_interpreter = None
         spec = DockerRunSpec(
             image=image,
             task_id=task_id,
             container_name=container,
             workspace_mount=f"{Path(workspace_root).as_posix()}:/workspace",
         )
-        argv = self.build_run_argv(spec)
-        self._last_argv = argv
         if dry_run:
+            # No daemon: the command layer defaults to the research image
+            # convention (image owns an ENTRYPOINT).
+            argv = self.build_run_argv(spec)
+            self._last_argv = argv
             return container
         # Fail-closed: the image must exist locally before the first docker call.
         await require_image_available(image, docker_bin=self.docker_bin)
+        # The image config, not a hardcoded name, decides the run shape.
+        has_entrypoint = bool(await asyncio.to_thread(self._image_entrypoint, image))
+        argv = self.build_run_argv(spec, has_image_entrypoint=has_entrypoint)
+        self._last_argv = argv
         # Fail-closed: refuse to run when the container is already running.
         probe = await self._run_process(
             [self.docker_bin, "inspect", container], timeout=10
@@ -216,6 +279,33 @@ class WslDockerBackend:
             )
         return container
 
+    async def _resolve_python(self) -> str | None:
+        """Probe ``python3`` then ``python`` inside the container.
+
+        Returns the first interpreter that executes, ``None`` when neither
+        exists.  The result is cached for the container's lifetime.
+        """
+        if self._python_interpreter is not None:
+            return self._python_interpreter
+        if not self._container_name:
+            return None
+        for candidate in _PYTHON_CANDIDATES:
+            probe = await self._run_process(
+                [
+                    self.docker_bin,
+                    "exec",
+                    self._container_name,
+                    candidate,
+                    "-c",
+                    "print(1)",
+                ],
+                timeout=_PYTHON_PROBE_TIMEOUT_S,
+            )
+            if probe.status == "ok":
+                self._python_interpreter = candidate
+                return candidate
+        return None
+
     async def exec_python(
         self, code: str, timeout: float
     ) -> KernelObservation:
@@ -223,9 +313,21 @@ class WslDockerBackend:
             return KernelObservation(
                 status="error", stderr="backend not started", metadata={"failure_class": "harness"}
             )
+        interpreter = await self._resolve_python()
+        if interpreter is None:
+            return KernelObservation(
+                status="error",
+                stderr=(
+                    "no python interpreter in container "
+                    f"{self._container_name}: tried "
+                    f"{', '.join(_PYTHON_CANDIDATES)}"
+                ),
+                returncode=127,
+                metadata={"failure_class": "harness"},
+            )
         argv = [
             self.docker_bin, "exec", "-i", self._container_name,
-            "python", "-c", code,
+            interpreter, "-c", code,
         ]
         return await self._run_process(argv, stdin=code, timeout=timeout)
 
