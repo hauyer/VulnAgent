@@ -396,6 +396,11 @@ class FuzzAgent(BaseAgent):
                     "requested_budget_seconds": execution_identity.get(
                         "requested_budget_seconds",
                     ),
+                    # AUD-18 D2: preparation has its own 600 s bound and is not
+                    # charged to the campaign budget; Discovery re-validates it.
+                    "preparation_budget_seconds": execution_identity.get(
+                        "preparation_budget_seconds",
+                    ),
                     "started_at": execution_identity.get("started_at"),
                     "deadline_at": execution_identity.get("deadline_at"),
                 }

@@ -156,6 +156,7 @@ def _validated_task_execution_envelope(
         "run_id": run_id,
         "budget_source": "unknown",
         "requested_budget_seconds": None,
+        "preparation_budget_seconds": None,
         "started_at": None,
         "deadline_at": None,
     }
@@ -170,6 +171,7 @@ def _validated_task_execution_envelope(
 
     budget_source = value.get("budget_source")
     requested_budget = value.get("requested_budget_seconds")
+    preparation_budget = value.get("preparation_budget_seconds")
     started_at = value.get("started_at")
     deadline_at = value.get("deadline_at")
     if (
@@ -177,6 +179,15 @@ def _validated_task_execution_envelope(
         or not budget_source
         or (requested_budget is not None
             and (type(requested_budget) is not int or requested_budget < 0))
+        or (
+            preparation_budget is not None
+            and (
+                type(preparation_budget) is not int
+                or preparation_budget < 0
+                or preparation_budget > int(_PREPARATION_WALL_CAP_SECONDS)
+                or requested_budget is None
+            )
+        )
         or not isinstance(started_at, str)
         or not started_at
         or (deadline_at is not None and not isinstance(deadline_at, str))
@@ -198,7 +209,10 @@ def _validated_task_execution_envelope(
     ):
         return unavailable, "task_execution_identity_timestamp_invalid"
     if deadline is not None and requested_budget is not None:
-        if (deadline - started).total_seconds() != requested_budget:
+        # AUD-18 D2: preparation has its own 600 s bound; the envelope reserves
+        # that allowance, so the total delta is preparation + campaign budget.
+        expected_delta = requested_budget + (preparation_budget or 0)
+        if (deadline - started).total_seconds() != expected_delta:
             return unavailable, "task_execution_identity_budget_mismatch"
     return {
         "schema": "task-execution/2",
@@ -207,6 +221,7 @@ def _validated_task_execution_envelope(
         "run_id": run_id,
         "budget_source": budget_source[:80],
         "requested_budget_seconds": requested_budget,
+        "preparation_budget_seconds": preparation_budget,
         "started_at": started.astimezone(timezone.utc).isoformat(),
         "deadline_at": (
             deadline.astimezone(timezone.utc).isoformat()

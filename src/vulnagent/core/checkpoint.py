@@ -24,6 +24,8 @@ import re
 from typing import Any
 from uuid import uuid4
 
+from vulnagent.contracts.task import ANALYSIS_MODE_KEY, ANALYSIS_MODE_RESEARCH
+
 logger = logging.getLogger(__name__)
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -272,6 +274,17 @@ def component_fingerprint(value: Any) -> dict[str, Any]:
         return {"digest": None, "complete": False, "reason": reason}
 
 
+# AUD-18 D2: preparation (index build + taint) is a separate bounded phase.
+# Discovery enforces its own 600 s wall cap (``_PREPARATION_WALL_CAP_SECONDS``);
+# the Task envelope must reserve that same allowance, otherwise a 247 s
+# preparation + harness burns the 330 s campaign deadline before the runtime can
+# route to FuzzAgent. Total Task bound is therefore finite and explicit:
+#   PREPARATION_ALLOWANCE_SECONDS + requested campaign budget.
+# The campaign itself is still capped by ``RunBudget.wall_cap`` -- this only
+# keeps preparation from being charged twice.
+PREPARATION_ALLOWANCE_SECONDS = 600
+
+
 def create_task_execution_identity(task: Any) -> dict[str, Any]:
     """Create the stable Task run ID and requested wall-clock budget envelope."""
     metadata = task.target.metadata
@@ -290,9 +303,15 @@ def create_task_execution_identity(task: Any) -> dict[str, Any]:
         else:
             budget_seconds = None
             budget_source = "unspecified"
+    preparation = (
+        PREPARATION_ALLOWANCE_SECONDS
+        if budget_seconds is not None
+        and metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_RESEARCH
+        else None
+    )
     started_at = datetime.now(timezone.utc)
     deadline = (
-        started_at + timedelta(seconds=budget_seconds)
+        started_at + timedelta(seconds=budget_seconds + (preparation or 0))
         if budget_seconds is not None else None
     )
     return {
@@ -301,6 +320,9 @@ def create_task_execution_identity(task: Any) -> dict[str, Any]:
         "run_id": uuid4().hex[:20],
         "budget_source": budget_source,
         "requested_budget_seconds": budget_seconds,
+        # Absent for non-research Tasks: their deadline stays exactly
+        # ``started_at + requested_budget_seconds``, unchanged.
+        "preparation_budget_seconds": preparation,
         "started_at": started_at.isoformat(),
         "deadline_at": deadline.isoformat() if deadline is not None else None,
     }
@@ -330,6 +352,7 @@ def validate_task_execution_identity(
     requested = value.get("requested_budget_seconds")
     started_at = value.get("started_at")
     deadline_at = value.get("deadline_at")
+    preparation = value.get("preparation_budget_seconds")
     if (
         not isinstance(budget_source, str)
         or not budget_source
@@ -342,6 +365,15 @@ def validate_task_execution_identity(
         ))
         or (requested is not None and (type(requested) is not int or requested < 0))
         or ((requested is None) != (deadline_at is None))
+        or (
+            preparation is not None
+            and (
+                type(preparation) is not int
+                or preparation < 0
+                or preparation > PREPARATION_ALLOWANCE_SECONDS
+                or requested is None
+            )
+        )
     ):
         return ["task_execution_identity_fields_invalid"]
     try:
@@ -358,8 +390,10 @@ def validate_task_execution_identity(
         or (deadline is not None and deadline < started)
     ):
         return ["task_execution_identity_timestamp_invalid"]
-    if deadline is not None and (deadline - started).total_seconds() != requested:
-        return ["task_execution_identity_budget_mismatch"]
+    if deadline is not None:
+        expected_delta = requested + (preparation or 0)
+        if (deadline - started).total_seconds() != expected_delta:
+            return ["task_execution_identity_budget_mismatch"]
     return []
 
 
@@ -543,6 +577,36 @@ def validate_research_budget_snapshots(
                     problems.append(
                         f"{label}:resume_spend_understates_history",
                     )
+        campaign_fields = {
+            "started", "elapsed_offset_seconds", "wall_offset_seconds",
+        }
+        campaign_started = False
+        campaign_elapsed_offset = 0.0
+        campaign_wall_offset = 0.0
+        raw_campaign = snapshot.get("campaign")
+        if snapshot_schema == "research-task-budget-snapshot/3" and raw_campaign is not None:
+            if (
+                not isinstance(raw_campaign, dict)
+                or set(raw_campaign) != campaign_fields
+                or type(raw_campaign.get("started")) is not bool
+                or not finite_number(raw_campaign.get("elapsed_offset_seconds"))
+                or not finite_number(raw_campaign.get("wall_offset_seconds"))
+                or float(raw_campaign.get("elapsed_offset_seconds")) < 0
+                or float(raw_campaign.get("wall_offset_seconds")) < 0
+            ):
+                problems.append(f"{label}:campaign_state_invalid")
+            else:
+                campaign_started = bool(raw_campaign["started"])
+                campaign_elapsed_offset = float(raw_campaign["elapsed_offset_seconds"])
+                campaign_wall_offset = float(raw_campaign["wall_offset_seconds"])
+                if not campaign_started and (
+                    campaign_elapsed_offset != 0 or campaign_wall_offset != 0
+                ):
+                    problems.append(f"{label}:campaign_state_invalid")
+                if elapsed is not None and campaign_elapsed_offset > elapsed + 2e-5:
+                    problems.append(f"{label}:campaign_offset_exceeds_snapshot")
+                if wall_seconds is not None and campaign_wall_offset > wall_seconds + 2e-5:
+                    problems.append(f"{label}:campaign_offset_exceeds_snapshot")
         if wall_cap is not None:
             if stable_wall_cap is None:
                 stable_wall_cap = wall_cap
@@ -557,13 +621,21 @@ def validate_research_budget_snapshots(
             wall_cap, wall_seconds, elapsed, available, reserved,
         )):
             if snapshot_schema == "research-task-budget-snapshot/3":
+                # AUD-18 D2: preparation is a separate phase. The campaign
+                # clock starts at ``begin_campaign()``; subtract its offsets
+                # before checking the ledger equation, otherwise a valid
+                # preparation would look like campaign overspend.
                 expected_spend = (
                     resume_state_values["spent_seconds_before_resume"]
                     + max(
+                        0.0,
                         wall_seconds
-                        - resume_state_values["wall_seconds_before_resume"],
+                        - resume_state_values["wall_seconds_before_resume"]
+                        - campaign_wall_offset,
+                        0.0,
                         elapsed
-                        - resume_state_values["elapsed_before_resume_seconds"],
+                        - resume_state_values["elapsed_before_resume_seconds"]
+                        - campaign_elapsed_offset,
                     )
                 )
             else:
