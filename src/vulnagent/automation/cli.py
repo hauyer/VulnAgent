@@ -827,9 +827,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--execute', action='store_true')
     # Stage-3b/A: hour+ long-haul campaign knobs.  --time-budget (seconds) is
     # optional and takes priority over --rounds; when omitted the legacy short
-    # rounds smoke path runs unchanged.
+    # rounds smoke path runs unchanged. LONGHAUL-ROBUST T4: --time-budget bounds
+    # only the fuzz campaign; preparation (admission/index/taint), harness build
+    # and direction triage are charged to the separate preparation allowance
+    # (``PREPARATION_ALLOWANCE_SECONDS``), never to this budget.
     parser.add_argument('--time-budget', type=int, default=None,
-                        help='Long-haul campaign total seconds (e.g. 86400=1d). '
+                        help='Fuzz campaign wall-clock budget in seconds '
+                             '(e.g. 86400=1d). Preparation, harness build and '
+                             'direction triage are NOT charged to it; they use '
+                             'the separate preparation allowance. '
                              'When set, --rounds is ignored.')
     parser.add_argument('--chunk-seconds', type=int, default=1800)
     parser.add_argument('--fork-jobs', type=int, default=2)

@@ -3,7 +3,9 @@
 ``RunBudget.begin_campaign()`` splits the ledger into two clocks:
 
 * preparation (index build + taint + build materials) is bounded by the caller
-  (600 s hard bound in Discovery) and is NOT charged to ``wall_cap``;
+  (``PREPARATION_ALLOWANCE_SECONDS`` = 1200 s hard bound in Discovery, which now
+  also covers harness build and direction triage) and is NOT charged to
+  ``wall_cap``;
 * the fuzz campaign starts from the full remaining cap afterwards.
 
 A ledger that never calls ``begin_campaign`` keeps the historical accounting

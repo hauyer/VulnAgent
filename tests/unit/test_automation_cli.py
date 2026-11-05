@@ -27,6 +27,15 @@ def test_disable_aslr_is_default_on_and_auditable() -> None:
     assert 'setarch x86_64 -R' in parser.format_help()
 
 
+def test_time_budget_help_states_it_bounds_only_the_fuzz_campaign() -> None:
+    """T4: --time-budget is the fuzz budget, not preparation/build/triage."""
+    help_text = build_parser().format_help()
+    normalized = ' '.join(help_text.split())
+
+    assert 'Fuzz campaign wall-clock budget' in normalized
+    assert 'Preparation, harness build and direction triage are NOT charged' in normalized
+
+
 def test_cli_can_explicitly_select_deepseek_as_core_provider(
     tmp_path: Path, monkeypatch,
 ):

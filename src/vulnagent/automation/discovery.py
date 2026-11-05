@@ -209,7 +209,7 @@ def _validated_task_execution_envelope(
     ):
         return unavailable, "task_execution_identity_timestamp_invalid"
     if deadline is not None and requested_budget is not None:
-        # AUD-18 D2: preparation has its own 600 s bound; the envelope reserves
+        # AUD-18 D2: preparation has its own bound; the envelope reserves
         # that allowance, so the total delta is preparation + campaign budget.
         expected_delta = requested_budget + (preparation_budget or 0)
         if (deadline - started).total_seconds() != expected_delta:
@@ -1619,12 +1619,12 @@ def _write_harness_manifest(workspace: Path, active_version: int,
 _RUN_ARTIFACT_DIRS = ("rounds", "crashes", "build")
 _FUZZ_RESULT_CHECKPOINT_SCHEMA = "discovery-fuzz-result-checkpoint/1"
 _FUZZ_RESULT_CHECKPOINT_MAX_BYTES = 1_000_000
-#: AUD-18 D2: preparation (admission + index build + taint) has its own hard
-#: bound and is NOT charged to the fuzz ``wall_cap``. Measured on the real
-#: libarchive workspace (2026-11-05): 404.98 s = 308.4 s non-taint + 96.54 s
-#: taint, while the derived upper bound is 308.4 + 240 = 548.4 s; 600 s keeps
-#: the hard bound above the measured worst case without hiding a real overrun.
-_PREPARATION_WALL_CAP_SECONDS = 600.0
+#: AUD-18 D2 / LONGHAUL-ROBUST T4: preparation now covers admission + index
+#: build + taint + harness build + seed harvest + direction triage, and is NOT
+#: charged to the fuzz ``wall_cap``. Measured on the formal research path
+#: (2026-11-05): 332.4 s + 309.9 s build + 72.0 s triage = 714.3 s; 1200 s keeps
+#: a 1.68x margin above the measured worst case without hiding a real overrun.
+_PREPARATION_WALL_CAP_SECONDS = 1200.0
 
 
 def _preparation_overrun(elapsed_seconds: float) -> bool:
@@ -4728,6 +4728,23 @@ class AutomationDiscoveryEngine:
         # admission must finish inside ``_PREPARATION_WALL_CAP_SECONDS`` and is
         # never charged to the fuzz ``wall_cap`` below.
         preparation_started_at = time.monotonic()
+
+        def preparation_remaining_seconds() -> float | None:
+            """Remaining PREPARATION allowance, never the fuzz wall cap.
+
+            Before ``task_budget.begin_campaign()`` the shared ledger still
+            measures the whole Task, so preparation-stage gates (coverage
+            measurement, pilots, direction selection) must consult their own
+            bound instead of the not-yet-started fuzz balance.
+            """
+            if task_budget.wall_cap is None:
+                return None
+            return max(
+                0.0,
+                _PREPARATION_WALL_CAP_SECONDS
+                - (time.monotonic() - preparation_started_at),
+            )
+
         stages: dict = {}
         evidence: list[Evidence] = []
         descriptors: list[dict] = []
@@ -5418,10 +5435,11 @@ class AutomationDiscoveryEngine:
                     ),
                     failed=True,
                 )
-            # The fuzz balance starts from zero consumption AFTER preparation.
-            task_budget.begin_campaign()
+            # Preparation CONTINUES through taint, harness build, seed harvest
+            # and direction triage. The fuzz clock starts only after all of them
+            # (LONGHAUL-ROBUST T4): their cost must not eat the fuzz wall cap.
             preparation_stage["fuzz_budget_available_seconds"] = (
-                task_budget.available
+                task_budget.wall_cap
             )
             stages["preparation"] = preparation_stage
             record("preparation", preparation_stage)
@@ -5662,7 +5680,7 @@ class AutomationDiscoveryEngine:
                         prompt=prompt,
                         data_policy=task_data_policy,
                         evidence_uncertainty="high",
-                        remaining_budget_seconds=task_budget.available,
+                        remaining_budget_seconds=preparation_remaining_seconds(),
                         max_output_tokens=output_limit,
                         temperature=0.2,
                         allow_primary_fallback=False,
@@ -6614,7 +6632,7 @@ class AutomationDiscoveryEngine:
                                 required_capabilities=("structured_json",),
                                 data_policy=task_data_policy,
                                 evidence_uncertainty="high",
-                                remaining_budget_seconds=task_budget.available,
+                                remaining_budget_seconds=preparation_remaining_seconds(),
                                 max_output_tokens=int(
                                     hypothesis_profile["max_output_tokens"],
                                 ),
@@ -7715,7 +7733,9 @@ class AutomationDiscoveryEngine:
                     if coverage_built_family != family_hash
                     else _COVERAGE_REUSE_RESERVE_S
                 )
-                coverage_budget_available = task_budget.available
+                # Coverage measurement is a PREPARATION-stage cost, so it is
+                # bounded by the preparation allowance, not the fuzz wall cap.
+                coverage_budget_available = preparation_remaining_seconds()
                 if (coverage_budget_available is not None
                         and coverage_budget_available < coverage_budget_required):
                     payload = {
@@ -8646,7 +8666,9 @@ class AutomationDiscoveryEngine:
                         "authoritative": False,
                     }
                     timeout_s = float(probe_seconds + 10)
-                    available = task_budget.available
+                    # Direction pilots are part of preparation: judge them
+                    # against the preparation allowance, not the fuzz cap.
+                    available = preparation_remaining_seconds()
                     if available is not None and available < timeout_s:
                         probe_observations.append(DirectionProbeObservation(
                             format=direction, seed_count=seed_count, status="unavailable",
@@ -8832,7 +8854,8 @@ class AutomationDiscoveryEngine:
                     for direction in preferred_direction_order
                 )
                 if any_fresh_pilot and client.is_available()[0] and (
-                    task_budget.available is None or task_budget.available >= 480.0
+                    preparation_remaining_seconds() is None
+                    or preparation_remaining_seconds() >= 480.0
                 ):
                     model_selector = lambda prompt: (
                         _generate_observed_model_output(
@@ -9059,6 +9082,39 @@ class AutomationDiscoveryEngine:
                     },
                     gap_kind="direction_triage_deferred",
                 )
+
+            # LONGHAUL-ROBUST T4: preparation also covers harness build, seed
+            # harvest and direction triage. The fuzz clock starts only after all
+            # of them finished, so their measured cost never eats the fuzz
+            # ``wall_cap``. A true overrun stays fail-closed: no campaign starts.
+            preparation_elapsed = max(
+                0.0, time.monotonic() - preparation_started_at,
+            )
+            preparation_stage = _preparation_stage(preparation_elapsed)
+            preparation_stage["phases"] = {
+                "admission_index_taint_seconds": (
+                    stages.get("preparation") or {}
+                ).get("elapsed_seconds"),
+                "build_and_direction_triage_included": True,
+            }
+            preparation_stage["fuzz_budget_available_seconds"] = (
+                task_budget.wall_cap
+            )
+            stages["preparation"] = preparation_stage
+            record("preparation_final", preparation_stage)
+            if _preparation_overrun(preparation_elapsed):
+                return finish(
+                    reason=(
+                        "preparation_budget_exhausted: preparation + harness "
+                        "build + direction triage took "
+                        f"{preparation_elapsed:.1f} s > "
+                        f"{_PREPARATION_WALL_CAP_SECONDS:g} s; "
+                        "no fuzz campaign was started"
+                    ),
+                    failed=True,
+                )
+            # The fuzz balance starts from zero consumption only now.
+            task_budget.begin_campaign()
 
             # --- Stage B2: when a long-haul plan exists (budget >= threshold)
             # we EXECUTE it as resumable chunks, not as a single 24h round. Each

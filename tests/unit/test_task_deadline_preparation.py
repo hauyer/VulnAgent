@@ -1,6 +1,7 @@
-"""AUD-18 D2: preparation and campaign are two separately bounded phases.
+"""AUD-18 D2 / LONGHAUL-ROBUST T4: preparation and campaign are separately bounded.
 
-Discovery caps preparation at 600 s and never charges it to the fuzz
+Discovery caps preparation at ``PREPARATION_ALLOWANCE_SECONDS`` (1200 s, which
+also covers harness build and direction triage) and never charges it to the fuzz
 ``wall_cap``. The Task execution envelope must reserve the same allowance,
 otherwise a slow preparation burns the campaign deadline before the runtime can
 route to FuzzAgent (observed: 247.5 s preparation + harness > 330 s deadline).

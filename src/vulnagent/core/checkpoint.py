@@ -282,7 +282,12 @@ def component_fingerprint(value: Any) -> dict[str, Any]:
 #   PREPARATION_ALLOWANCE_SECONDS + requested campaign budget.
 # The campaign itself is still capped by ``RunBudget.wall_cap`` -- this only
 # keeps preparation from being charged twice.
-PREPARATION_ALLOWANCE_SECONDS = 600
+# PREPARATION_ALLOWANCE_SECONDS = 1200
+# Measured on the formal research path (run 2026-11-05): admission + index build
+# + taint 332.4 s, harness build 309.9 s, direction triage 72.0 s = 714.3 s. The
+# allowance keeps a 1.68x margin. Preparation remains separately bounded; it is
+# never charged to the fuzz ``wall_cap``.
+PREPARATION_ALLOWANCE_SECONDS = 1200
 
 
 def create_task_execution_identity(task: Any) -> dict[str, Any]:
