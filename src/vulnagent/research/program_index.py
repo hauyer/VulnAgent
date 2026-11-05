@@ -1242,6 +1242,12 @@ class ProgramIndex:
     #: bound long-running memory). ``None`` means "not computed"; consumers
     #: must go through :func:`ensure_taint`, never read raw facts again.
     taint: TaintSummary | None = None
+    #: AUD-18: the explicit entry population this taint projection was computed
+    #: for, normalized and frozen at index time (empty = the conservative
+    #: fallback chain supplied the names). Frozen here so ``taint_digest_for``
+    #: can re-derive the same anchor after ``source_facts`` is released, and so
+    #: two entry sets on one snapshot can never share a taint digest.
+    taint_entry_basis: tuple[str, ...] = ()
 
     @property
     def entry_api_names(self) -> tuple[str, ...]:
@@ -2909,6 +2915,7 @@ def index_from_ingest_and_map(
     dangerous_names: set[str] | None = None,
     source_snapshot_id: str | None = None,
     taint_caps: TaintCaps | None = None,
+    taint_entry_names: object | None = None,
 ) -> ProgramIndex:
     """Fold the ingest result (declared entries) and a ProgramMap (AST call
     facts) into ONE index under ONE snapshot identity.
@@ -2923,6 +2930,9 @@ def index_from_ingest_and_map(
             the research ``DANGEROUS`` set.
         source_snapshot_id: explicit unified identity. When omitted it is taken
             from the ProgramMap snapshot, else from the ingest spec.
+        taint_entry_names: AUD-18 explicit entry population (target/format
+            knowledge carried by the request). Normalized and frozen into
+            ``taint_entry_basis``; empty/absent keeps the historical fallback.
 
     The declared-entry refs are re-derived under the unified snapshot id so
     both populations share one identity. Indirect entry->callsite paths stay
@@ -3021,8 +3031,17 @@ def index_from_ingest_and_map(
     # final ``source_facts=()`` replace would see no facts and make every
     # production index report ``unavailable`` (see the guard test in
     # ``tests/research/test_taint_index_wiring.py``).
-    from vulnagent.research.taint import build_taint_summary
+    from vulnagent.research.taint import (
+        build_taint_summary,
+        normalize_taint_entry_names,
+    )
 
+    basis = normalize_taint_entry_names(taint_entry_names)
+    if basis:
+        # AUD-18: the explicit entry set is frozen BEFORE the projection so the
+        # same construction call both taints it and records its identity; there
+        # is no "rebuild later with a different entry set" path.
+        index = replace(index, taint_entry_basis=basis)
     index = replace(
         index,
         taint=build_taint_summary(

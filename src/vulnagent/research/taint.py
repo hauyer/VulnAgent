@@ -36,6 +36,8 @@ __all__ = [
     "FunctionSummary",
     "TaintSummary",
     "TAINT_SCOPE",
+    "MAX_TAINT_ENTRY_NAMES",
+    "normalize_taint_entry_names",
     "build_taint_summary",
     "taint_digest_for",
 ]
@@ -48,6 +50,12 @@ REASON_NATIVE_FACTS_UNAVAILABLE = "native_ast_facts_unavailable"
 REASON_FUNCTION_IDENTITY_MISSING = "function_identity_missing"
 REASON_RECURSIVE_INCOMPLETE = "recursive_incomplete"
 REASON_BUDGET_PREFIX = "taint_budget_exhausted:"
+
+#: AUD-18: upper bound on one explicit entry population. Calibrated on the real
+#: libarchive 03b4260 workspace (2026-11-05): the largest admitted population is
+#: 690 declared entries, so 2x = 1380 -> the smallest power of two, 2048.
+#: Exceeding it is a fail-closed ``budget_exhausted`` (never ``no_path``).
+MAX_TAINT_ENTRY_NAMES = 2048
 
 #: Synthetic callsite prefix for assignment stores (no real call site exists).
 STORE_CALLSITE_PREFIX = "store:"
@@ -184,6 +192,13 @@ class TaintSummary:
     counters: dict[str, int] = field(default_factory=dict)
     caps: dict[str, int] = field(default_factory=dict)
     scope: str = TAINT_SCOPE
+    #: AUD-18: canonical digest of the frozen entry basis this summary was
+    #: computed for (``""`` when the conservative fallback supplied the names).
+    #: It is part of ``taint_digest``, so two entry sets on one snapshot can
+    #: never share an anchor. Read-only fact, not a verdict field.
+    entry_basis_digest: str = ""
+    #: Number of explicit entry names carried by the basis (0 = fallback chain).
+    entry_count: int = 0
 
 
 class _BudgetExceeded(Exception):
@@ -210,7 +225,42 @@ def _tier_for_argument(sink: Sink, index: int) -> str:
     return sink.tier
 
 
-def _digest(index: ProgramIndex, caps: TaintCaps) -> str:
+def normalize_taint_entry_names(raw: object) -> tuple[str, ...]:
+    """AUD-18: normalize one entry population (str, drop empty, dedupe, sort).
+
+    Anything that is not a string / sequence of strings is treated as "no
+    clue" (``()``), never as "no entry points".
+    """
+
+    if isinstance(raw, str):
+        items: tuple[object, ...] = (raw,)
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = tuple(raw)
+    else:
+        return ()
+    names = {
+        item.strip() for item in items
+        if isinstance(item, str) and item.strip()
+    }
+    return tuple(sorted(names))
+
+
+def _entry_basis_digest(names: tuple[str, ...]) -> str:
+    """Canonical anchor of an explicit entry basis (``""`` when empty)."""
+
+    if not names:
+        return ""
+    canonical = json.dumps(
+        list(names), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _digest(
+    index: ProgramIndex,
+    caps: TaintCaps,
+    entry_basis_digest: str = "",
+) -> str:
     """Explicit ``taint_digest`` (§2.5): a superset anchor of ``index_digest``."""
 
     functions = sorted(
@@ -224,6 +274,11 @@ def _digest(index: ProgramIndex, caps: TaintCaps) -> str:
         "functions": functions,
         "sink_surface": sink_surface,
     }
+    if entry_basis_digest:
+        # AUD-18: same snapshot + different explicit entry set MUST NOT share
+        # an anchor, otherwise ``ensure_taint`` would accept A's summary for B.
+        # An empty basis keeps the historical digest byte-for-byte identical.
+        payload["entry_basis_digest"] = entry_basis_digest
     canonical = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
@@ -233,12 +288,14 @@ def _digest(index: ProgramIndex, caps: TaintCaps) -> str:
 def taint_digest_for(index: ProgramIndex, caps: TaintCaps | None = None) -> str:
     """Recompute the cache anchor from the index alone (no raw facts needed).
 
-    ``_digest`` only reads ``index.function_ranges``, ``index.call_sites`` and
-    the fixed sink surface, so ``ensure_taint`` can validate a cached summary
-    after ``source_facts`` has been released.
+    ``_digest`` only reads ``index.function_ranges``, ``index.call_sites``, the
+    fixed sink surface and the frozen ``index.taint_entry_basis``, so
+    ``ensure_taint`` can validate a cached summary after ``source_facts`` has
+    been released.
     """
 
-    return _digest(index, caps or TaintCaps())
+    basis = normalize_taint_entry_names(index.taint_entry_basis)
+    return _digest(index, caps or TaintCaps(), _entry_basis_digest(basis))
 
 
 def _entry_names(program_map: ProgramMap) -> list[str]:
@@ -1070,6 +1127,16 @@ def _source_of(function: str, name: str, fact: dict, position: int) -> TaintSour
     )
 
 
+def _resolve_entry(name: str, analyzed: set[str]) -> str:
+    """Exact identity, else the ONE analysed function sharing the name segment."""
+
+    if name in analyzed:
+        return name
+    base = _callee_base(name)
+    matches = [item for item in analyzed if _callee_base(item) == base]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def _entry_functions(entries: list[str], analyzed: set[str]) -> tuple[str, ...]:
     """Join declared entry names to parsed function identities (no guessing).
 
@@ -1079,19 +1146,11 @@ def _entry_functions(entries: list[str], analyzed: set[str]) -> tuple[str, ...]:
     name segment; ambiguity stays unresolved.
     """
 
-    resolved: list[str] = []
-    for entry in entries:
-        if entry in analyzed:
-            resolved.append(entry)
-            continue
-        base = _callee_base(entry)
-        matches = [name for name in analyzed if _callee_base(name) == base]
-        if len(matches) == 1:
-            resolved.append(matches[0])
     unique: list[str] = []
-    for name in resolved:
-        if name not in unique:
-            unique.append(name)
+    for entry in entries:
+        resolved = _resolve_entry(entry, analyzed)
+        if resolved and resolved not in unique:
+            unique.append(resolved)
     return tuple(unique)
 
 
@@ -1161,15 +1220,30 @@ def build_taint_summary(
     *,
     program_map: ProgramMap | None = None,
     caps: TaintCaps | None = None,
+    entries: object | None = None,
 ) -> TaintSummary:
     """Build the frozen bounded summary for the *current* index.
 
     Reads ``index.source_facts`` only. Without ``program_map`` every function
     gets its direct summary and no path is claimed (T3 behaviour).
+
+    AUD-18: ``entries`` is the explicit entry population the caller brought in
+    with the request. When it is empty/absent the frozen
+    ``index.taint_entry_basis`` is used, and only when that is also empty does
+    the historical fallback chain (``ProgramMap.entry_points`` ->
+    ``index.entry_api_names``) apply -- unchanged, including its
+    ``no_entry_points`` outcome.
     """
 
     caps = caps or TaintCaps()
-    digest = _digest(index, caps)
+    explicit = normalize_taint_entry_names(entries)
+    basis = explicit or normalize_taint_entry_names(index.taint_entry_basis)
+    basis_digest = _entry_basis_digest(basis)
+    digest = _digest(index, caps, basis_digest)
+    basis_fields = {
+        "entry_basis_digest": basis_digest,
+        "entry_count": len(basis),
+    }
 
     if index.parser != "tree_sitter" or not index.source_facts:
         return TaintSummary(
@@ -1179,6 +1253,7 @@ def build_taint_summary(
             reason=REASON_NATIVE_FACTS_UNAVAILABLE,
             counters={"functions_analyzed": 0, "steps": 0, "paths": 0},
             caps=caps.to_dict(),
+            **basis_fields,
         )
 
     grouped = _facts_by_function(index.source_facts)
@@ -1206,18 +1281,21 @@ def build_taint_summary(
             ),
             counters={**counters, "functions_analyzed": len(summaries)},
             caps=caps.to_dict(),
+            **basis_fields,
         )
 
-    entries = _entry_names(program_map)
-    if not entries:
+    entry_names: list[str] = list(basis)
+    if not entry_names:
+        entry_names = _entry_names(program_map)
+    if not entry_names:
         # Native C targets carry no ``entry_points`` metadata, so the AST map
         # alone always looked entry-less. The header declarations admitted by
         # ``TargetIngestor`` are the SAME admission projection, kept on the index
         # as ``declared_entries``; reuse them instead of inventing an entry.
         # Both empty still means "no entry points" -- never merged with
         # ``no_path``.
-        entries = [name for name in index.entry_api_names if name]
-    if not entries:
+        entry_names = [name for name in index.entry_api_names if name]
+    if not entry_names:
         return TaintSummary(
             status="unknown",
             taint_digest=digest,
@@ -1226,9 +1304,24 @@ def build_taint_summary(
             reason=REASON_NO_ENTRY_POINTS,
             counters={**counters, "functions_analyzed": len(summaries)},
             caps=caps.to_dict(),
+            **basis_fields,
+        )
+    if len(entry_names) > MAX_TAINT_ENTRY_NAMES:
+        # AUD-18 (the ONLY new fail-closed branch): an entry population too
+        # large to taint within the bounded budget closes the whole projection.
+        # ``budget_exhausted`` is never ``no_path`` and never returns paths.
+        return TaintSummary(
+            status="budget_exhausted",
+            taint_digest=digest,
+            index_digest=index_digest(index),
+            truncated=True,
+            reason=REASON_BUDGET_PREFIX + "max_entry_names",
+            counters={**counters, "functions_analyzed": 0},
+            caps=caps.to_dict(),
+            **basis_fields,
         )
 
-    reachable = _reachable_names(program_map, entries)
+    reachable = _reachable_names(program_map, entry_names)
     reachable_bases = {_callee_base(item) for item in reachable}
     analyzed = {
         name for name in grouped
@@ -1243,13 +1336,20 @@ def build_taint_summary(
             reason=REASON_BUDGET_PREFIX + "max_functions",
             counters={**counters, "functions_analyzed": 0},
             caps=caps.to_dict(),
+            **basis_fields,
         )
 
     by_base: dict[str, list[str]] = {}
     for name in sorted(analyzed):
         by_base.setdefault(_callee_base(name), []).append(name)
 
-    entry_functions = _entry_functions(entries, analyzed)
+    if basis:
+        # AUD-18: only an explicit population can leave names unresolved; the
+        # fallback chain keeps its historical counter set unchanged.
+        counters["unresolved_entry_names"] = sum(
+            1 for name in basis if not _resolve_entry(name, analyzed)
+        )
+    entry_functions = _entry_functions(entry_names, analyzed)
     if not entry_functions:
         return TaintSummary(
             status="unknown",
@@ -1259,6 +1359,7 @@ def build_taint_summary(
             reason=REASON_FUNCTION_IDENTITY_MISSING,
             counters={**counters, "functions_analyzed": len(analyzed)},
             caps=caps.to_dict(),
+            **basis_fields,
         )
 
     call_graph = _normalized_call_graph(program_map, analyzed, by_base)
@@ -1386,4 +1487,5 @@ def build_taint_summary(
         reason=reason,
         counters=counters,
         caps=caps.to_dict(),
+        **basis_fields,
     )

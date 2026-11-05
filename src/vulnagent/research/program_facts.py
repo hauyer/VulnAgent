@@ -297,6 +297,7 @@ def build_sync_program_index(
     source_dir: Path,
     ingest_result: object | None,
     source_snapshot_id: str,
+    taint_entry_names: object | None = None,
 ) -> ProgramIndex:
     """Assemble the one ProgramIndex for this task's immutable source snapshot.
 
@@ -306,6 +307,10 @@ def build_sync_program_index(
 
     Both live under one ``source_snapshot_id``. The result is persisted and
     consumed by hypotheses, coverage layering and the report.
+
+    ``taint_entry_names`` is the AUD-18 explicit entry population carried by the
+    request; it is passed through untouched to ``index_from_ingest_and_map``,
+    which normalizes and freezes it.
     """
     """Build a task-bound index, preferring the native parser and call graph.
 
@@ -331,6 +336,7 @@ def build_sync_program_index(
             return index_from_ingest_and_map(
                 ingest_result, program_map,
                 source_snapshot_id=source_snapshot_id,
+                taint_entry_names=taint_entry_names,
             )
         native_error = "native parser returned no supported source facts"
     except Exception as exc:
@@ -355,4 +361,5 @@ def build_sync_program_index(
     )
     return index_from_ingest_and_map(
         ingest_result, pm, source_snapshot_id=source_snapshot_id,
+        taint_entry_names=taint_entry_names,
     )
