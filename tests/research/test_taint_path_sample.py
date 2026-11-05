@@ -142,3 +142,47 @@ def test_sample_written_next_to_summary(tmp_path: Path) -> None:
     assert on_disk["sample_digest"] == build_taint_path_sample(
         _summary()
     )["sample_digest"]
+
+
+def test_lead_view_written_next_to_summary(tmp_path: Path) -> None:
+    workspace = tmp_path / "leads"
+    workspace.mkdir()
+
+    def _record(stage: str, data: dict, artifact: Path | None = None):
+        return object()
+
+    stage, _ = discovery_module._record_taint_stage(
+        _summary(), workspace=workspace, record=_record,
+    )
+    on_disk = json.loads(
+        (workspace / "taint_leads.json").read_text(encoding="utf-8")
+    )
+
+    assert on_disk["status"] == "triaged"
+    assert on_disk["total_paths"] == len(_summary().paths)
+    assert on_disk["lead_path_count"] + on_disk["suppressed_path_count"] == on_disk["total_paths"]
+    assert stage["lead_view"]["total_paths"] == on_disk["total_paths"]
+    assert "lead_status" not in stage
+
+
+def test_lead_view_failure_marks_stage_without_failing_run(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    def _boom(summary):
+        raise ValueError("triage cannot be recomputed")
+
+    monkeypatch.setattr(discovery_module, "triage_taint_paths", _boom)
+    workspace = tmp_path / "leads-failed"
+    workspace.mkdir()
+
+    def _record(stage: str, data: dict, artifact: Path | None = None):
+        return object()
+
+    stage, _ = discovery_module._record_taint_stage(
+        _summary(), workspace=workspace, record=_record,
+    )
+
+    assert stage["lead_status"] == "failed"
+    assert stage["lead_reason"].startswith("ValueError:")
+    assert (workspace / "taint_summary.json").exists()
+    assert not (workspace / "taint_leads.json").exists()

@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from vulnagent.research.program_index import ensure_taint, index_from_ingest_and_map  # noqa: E402
 from vulnagent.research.program_model import ProgramModelProvider  # noqa: E402
 from vulnagent.research.taint import TaintCaps  # noqa: E402
+from vulnagent.research.taint_triage import triage_taint_paths  # noqa: E402
 
 
 def canonical(value: object) -> str:
@@ -265,6 +266,8 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
     truth = cfg.get("ground_truth")
+    triage = triage_taint_paths(summary)
+    result["triage"] = triage.to_dict()
     if truth:
         truth_file = scope[0]
         result["ground_truth"] = {
@@ -273,6 +276,11 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
             "function": str(truth["function"]),
         }
         result["verdict"] = classify(paths, truth, truth_file)
+        # AUD-21: the same four-level rules, applied to the lead view only.
+        lead_ids = {lead.representative_path_id for lead in triage.leads}
+        lead_paths = [item for item in paths if item.path_id in lead_ids]
+        result["verdict_lead"] = classify(lead_paths, truth, truth_file)
+        result["exact_at_lead"] = bool(result["verdict_lead"]["counts"]["exact"])
         result["ranking"] = (
             "none: taint paths are a tuple ordered by path_id, not by priority; "
             "only set membership is reported"
@@ -280,6 +288,8 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
     else:
         result["ground_truth"] = None
         result["verdict"] = None
+        result["verdict_lead"] = None
+        result["exact_at_lead"] = None
         result["ranking"] = "baseline only; no ground truth"
 
     return result
@@ -307,7 +317,9 @@ def main() -> int:
         print(
             f"[result] {cfg['id']} status={result['status']} paths={result['path_count']} "
             f"truncated={result['truncated']} elapsed={result['elapsed_sec']}s "
-            f"verdict={(result['verdict'] or {}).get('verdict')}",
+            f"verdict={(result['verdict'] or {}).get('verdict')} "
+            f"leads={result['triage']['lead_location_count']} "
+            f"exact_at_lead={result['exact_at_lead']}",
             flush=True,
         )
         print(json.dumps(result["verdict"] if result["verdict"] else {}, ensure_ascii=False), flush=True)

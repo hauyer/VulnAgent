@@ -102,10 +102,14 @@ async def test_taint_stage_keys_and_bidirectional_digests(tmp_path: Path) -> Non
         summary, workspace=workspace, record=recorder,
     )
 
+    # AUD-21 extends the stage with one bounded, read-only lead view; the
+    # authoritative keys above and their meanings stay unchanged.
     assert set(stage) == {
         "status", "reason", "truncated", "path_count", "tier_counts",
-        "index_digest", "taint_digest",
+        "index_digest", "taint_digest", "lead_view",
     }
+    assert stage["lead_view"]["total_paths"] == stage["path_count"]
+    assert stage["lead_view"]["lead_path_count"] <= stage["path_count"]
     # Bidirectional join: index -> summary, summary -> stage.
     assert stage["index_digest"] == index_digest(index) == summary.index_digest
     assert stage["taint_digest"] == summary.taint_digest == taint_digest_for(index)

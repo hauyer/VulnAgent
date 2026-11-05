@@ -1007,6 +1007,7 @@ from vulnagent.research.program_index import ensure_reachability, ensure_taint
 from vulnagent.research.reachability import ReachabilitySummary
 from vulnagent.research.sink_catalog import SINK_TIER_ORDER
 from vulnagent.research.taint import TaintSummary, build_taint_path_sample
+from vulnagent.research.taint_triage import triage_taint_paths
 from vulnagent.research.input_recipe import (
     materialize_experiment_inputs,
     resolve_binary_length_recipe,
@@ -1395,6 +1396,26 @@ def _record_taint_stage(
     except (OSError, TypeError, ValueError, KeyError) as exc:
         stage["sample_status"] = "failed"
         stage["sample_reason"] = f"{type(exc).__name__}: {exc}"[:200]
+    # AUD-21 read-only lead view: the tier ``read`` fan-out is folded to sink
+    # locations. It never edits ``summary.paths``; a triage failure is isolated
+    # here exactly like the sample failure above.
+    try:
+        triage = triage_taint_paths(summary)
+        (workspace / "taint_leads.json").write_text(
+            json.dumps(triage.to_dict(), ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8", newline="\n",
+        )
+        stage["lead_view"] = {
+            "status": triage.status,
+            "total_paths": triage.total_paths,
+            "lead_path_count": triage.lead_path_count,
+            "lead_location_count": triage.lead_location_count,
+            "demoted_location_count": triage.demoted_location_count,
+            "by_reason": dict(triage.by_reason or {}),
+        }
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        stage["lead_status"] = "failed"
+        stage["lead_reason"] = f"{type(exc).__name__}: {exc}"[:200]
     return stage, record("taint", data, path)
 
 
@@ -9730,6 +9751,10 @@ class AutomationDiscoveryEngine:
                         else "executed"
                     )
                     longhaul["execution_metrics"] = longhaul_metrics
+                    # Every scheduled merge and its attribution is public
+                    # evidence: a seed-attributed write is recorded, not hidden.
+                    longhaul["merges"] = list(lh_campaign.merge_history)
+                    longhaul["stop_reason"] = lh_campaign.stop_reason
                     longhaul["chunks"] = [
                         {"index": r.index, "episode_id": r.episode_id,
                          "chunk_id": r.chunk_id,
