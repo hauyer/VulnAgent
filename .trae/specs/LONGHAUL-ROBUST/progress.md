@@ -65,13 +65,14 @@
 - 测试：`tests/report/test_report_failure_wording.py` 新增 2 例（`merge_invariant_violated` 胜出 `no_signal`；`chunk_plan_exhausted` 不落 `completed`），`9 passed`。
 - 说明：`generator.py` 仍含并行 AUD-16 未提交 hunk，提交时用 `git apply --cached` 只暂存本 T 的单个 hunk。
 
-### T2-rev2 截短 / deferred 事实落 verdict（待提交）
+### T2-rev2 截短 / deferred 事实落 verdict（提交 `9a28fa6`）
 
 - run4（3600 s 预算、600 s chunk、W=4、rar5）实测：chunk 4 只执行 327 s（计划 600 s），chunk 5 从未启动；verdict 只有 `stop_reason=budget_exhausted`，chunk 4 仍写 `status=clean`，截短不可回查。
 - 修正：`stages["longhaul"]` 增加 `truncated_chunks` / `deferred_chunks`，每个 chunk 增加 `truncated`；终止码优先级按 spec D2 修订（有 deferred 时 `budget_exhausted` 优先，截短作为成因保留）。
 - 测试：`tests/unit/fuzz/test_merge_plan.py` 新增 1 例，该文件 `19 passed`。
 
-### 待办
+### 已完成
 
-- 最终短验证（2 chunk × 600 s、W=4、rar5）。
-- `artifacts/overnight_20261105_20261106/LONGHAUL_FIX/REPORT.md`。
+- 最终验证 run4（rar5、W=4、fuzz 预算 3600 s、chunk 600 s）：5,734,120 次执行、0 崩溃、cov 36,066、ft 32,588；merge 23/23 归因后继续；终止码 `budget_exhausted`（chunk 4 截短 329/600、chunk 5 deferred）。
+- `artifacts/overnight_20261105_20261106/LONGHAUL_FIX/REPORT.md` 已回填（含改动清单、测试清单、前后对照、复核命令、剩余限制）。
+- 未按字面执行“2×600 s”：`longhaul_threshold` 固定 3600 s，1200 s 预算走短路径（run1 已实证）；已在 REPORT §3/§6 记录。

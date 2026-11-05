@@ -96,7 +96,7 @@
 
 ---
 
-## T2-rev2：截短与 deferred 事实落 verdict（待提交）
+## T2-rev2：截短与 deferred 事实落 verdict ✅ 已提交 `9a28fa6`
 
 **触发**：run4 实测（2026-11-06）chunk 4 只跑了 327 s / 计划 600 s，但 verdict 只有 `stop_reason=budget_exhausted`，chunk 4 仍标 `clean`，`truncated_chunks` 不可见。
 
@@ -110,18 +110,18 @@
 
 ## T3：ASLR 显式入口与留痕 ✅ 已提交 `0ebb601`
 
-**目标**：正式链路可审计地关 ASLR，默认开启，命令层可回查。
+**目标**：正式链路可审计地关 ASLR，默认关闭（opt-in），命令层可回查。
 
 **文件 / 函数**
 - `src/vulnagent/automation/cli.py`
-  - 新增 `--disable-aslr / --no-disable-aslr`（`argparse.BooleanOptionalAction`，默认 `True`）。
+  - 新增 `--disable-aslr / --no-disable-aslr`（`argparse.BooleanOptionalAction`，默认 `False`）。
   - help 原文写明「fuzz chunk 前置 `setarch x86_64 -R` 关闭 ASLR」。
 - `src/vulnagent/automation/longhaul_campaign.py`
   - 构造参数 `command_prefix: str = ""`（校验只允许空或 `setarch x86_64 -R`）。
   - `_chunk_cmd` 在 `ASAN_OPTIONS=...` 与 libFuzzer 命令之间插入前缀；merge 命令不加。
   - `ChunkResult.command_prefix` 字段（默认 `""`）。
 - `src/vulnagent/automation/discovery.py`
-  - 从 `request`/`metadata` 读取 `disable_aslr`（默认 `True`）。
+  - 从 `request`/`metadata` 读取 `disable_aslr`（默认 `False`；2026-11-06 实测修订为 opt-in）。
   - 写 `workspace/launch.json`：`{"aslr_disabled": bool, "aslr_prefix": "setarch x86_64 -R", "applied_to": "fuzz_chunks"}`。
   - task metadata 同步 `fuzz_launch`（同结构 + `image`）。
   - 构造 `LonghaulCampaign(..., command_prefix=...)`。
@@ -129,7 +129,7 @@
 
 **测试**
 - `tests/unit/test_longhaul_runner.py`：`command_prefix` 出现在 chunk 命令、不出现于 merge 命令。
-- `tests/unit/` 中 CLI 参数测试文件：`--no-disable-aslr` 关闭、默认开启。
+- `tests/unit/` 中 CLI 参数测试文件：默认关闭、显式 `--disable-aslr` 开启且可审计。
 
 **验收**：相关测试文件；`--help` 文本含新开关。
 
