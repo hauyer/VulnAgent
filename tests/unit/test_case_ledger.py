@@ -496,3 +496,157 @@ def test_three_sets_not_added_together() -> None:
     assert ledger.count_course_eligible() == 0
     assert ledger.count_official_benchmark_passes("cybergym") == 0
     assert ledger.count_official_benchmark_passes("vulngym") == 1
+
+
+def test_early_gates_keep_field_level_blockers() -> None:
+    """T01.3：rubric/severity 提前返回不得吞掉已发现的字段级 blocker。
+
+    课程 0/10 的复核必须能看到"缺哪一项"（commit/verification/root cause），
+    不能只得到一句笼统的 severity 或 rubric_ambiguous 原因。
+    """
+    from vulnagent.cases import (
+        COURSE_NOT_SEVERITY,
+        COURSE_PENDING_RUBRIC,
+        ROOTCAUSE_UNDETERMINED,
+        evaluate_course_eligibility,
+    )
+
+    # 低危 + commit 待补 + 缺独立验证 + 根因未确认：状态不变，原因必须逐项列出。
+    low = _independent(
+        case_id="low_with_gaps",
+        severity="low",
+        commit="tag (digest 待补)",
+        verification_run_id="",
+        review_status="pending",
+        root_cause_independence=ROOTCAUSE_UNDETERMINED,
+    )
+    low_decision = evaluate_course_eligibility(low)
+    assert low_decision.status == COURSE_NOT_SEVERITY
+    assert any("below course high-risk bar" in r for r in low_decision.reasons)
+    assert "target commit/version not fixed" in low_decision.reasons
+    assert "no independent verification run / root-cause evidence" in low_decision.reasons
+    assert "root cause not independently deduplicated" in low_decision.reasons
+
+    # 判分边界不清同样不能只返回 rubric_ambiguous=True。
+    rubric = _independent(
+        case_id="rubric_with_gaps",
+        rubric_ambiguous=True,
+        commit="tag (digest 待补)",
+        review_status="pending",
+    )
+    rubric_decision = evaluate_course_eligibility(rubric)
+    assert rubric_decision.status == COURSE_PENDING_RUBRIC
+    assert "rubric_ambiguous=True" in rubric_decision.reasons
+    assert "target commit/version not fixed" in rubric_decision.reasons
+    assert "no independent verification run / root-cause evidence" in rubric_decision.reasons
+
+
+def test_replay_confirmed_is_distinct_and_never_raises_eligibility() -> None:
+    """2026-11-04 裁定：本地手工重建复跑不得复用 ``confirmed``。
+
+    ``replay_confirmed`` 只解 ``independent_verification`` 这一格，
+    不改变 severity/eligible 判定，也不能被"confirmed 当结论"的逻辑消费。
+    """
+    from vulnagent.cases import (
+        COURSE_NOT_SEVERITY,
+        COURSE_REVIEW_PENDING,
+        REVIEW_CONFIRMED,
+        REVIEW_REPLAY_CONFIRMED,
+        REVIEW_STATUS_VALUES,
+        evaluate_course_eligibility,
+    )
+
+    # 1) 它是独立于 confirmed 的枚举值，且校验器原生接受（不是就地放宽校验）。
+    assert REVIEW_REPLAY_CONFIRMED == "replay_confirmed"
+    assert REVIEW_REPLAY_CONFIRMED != REVIEW_CONFIRMED
+    assert REVIEW_REPLAY_CONFIRMED in REVIEW_STATUS_VALUES
+
+    # 2) 低危案例：状态与原因与 confirmed 完全一致（verdict 类字段不受影响），
+    #    但 independent_verification 这一格已从 blocker 中消失。
+    confirmed_low = _independent(case_id="low_confirmed", severity="low")
+    replay_low = _independent(
+        case_id="low_replay", severity="low",
+        review_status=REVIEW_REPLAY_CONFIRMED,
+    )
+    confirmed_decision = evaluate_course_eligibility(confirmed_low)
+    replay_decision = evaluate_course_eligibility(replay_low)
+    assert replay_decision.status == COURSE_NOT_SEVERITY
+    assert replay_decision == confirmed_decision
+    assert "no independent verification run / root-cause evidence" not in replay_decision.reasons
+
+    # 3) 即使其余证据齐全，replay_confirmed 也不得单独把案例升为 eligible。
+    complete_replay = _independent(
+        case_id="complete_replay",
+        root_cause_key="p:heap:replay",
+        review_status=REVIEW_REPLAY_CONFIRMED,
+    )
+    complete_decision = evaluate_course_eligibility(complete_replay)
+    assert complete_decision.status == COURSE_REVIEW_PENDING
+    assert any("replay_confirmed" in r for r in complete_decision.reasons)
+
+    # 4) 汇总计数不得因此变正。
+    ledger = CaseLedger([
+        _independent(
+            case_id="low_replay_ledger", severity="low", counts_as_independent=False,
+            course_eligibility="not_eligible_low_severity",
+            review_status=REVIEW_REPLAY_CONFIRMED,
+        ),
+        _independent(
+            case_id="complete_replay_ledger", root_cause_key="p:heap:replay2",
+            counts_as_independent=False, course_eligibility="review_pending",
+            review_status=REVIEW_REPLAY_CONFIRMED,
+        ),
+    ])
+    ledger.validate()
+    assert ledger.count_course_eligible() == 0
+
+
+def test_fixed_compared_local_patch_is_not_consumed_as_fixed() -> None:
+    from vulnagent.cases import (
+        COURSE_NOT_SEVERITY,
+        COURSE_NOT_TEACHING,
+        FIX_FIXED_COMPARED,
+        FIX_FIXED_COMPARED_LOCAL_PATCH,
+        FIX_STATUS_VALUES,
+        REVIEW_REPLAY_CONFIRMED,
+        SOURCE_TEACHING_SAMPLE,
+        evaluate_course_eligibility,
+    )
+
+    # 1) 独立枚举值，与 fixed_compared 严格区分，校验器原生接受。
+    assert FIX_FIXED_COMPARED_LOCAL_PATCH == "fixed_compared_local_patch"
+    assert FIX_FIXED_COMPARED_LOCAL_PATCH != FIX_FIXED_COMPARED
+    assert FIX_FIXED_COMPARED_LOCAL_PATCH in FIX_STATUS_VALUES
+
+    # 2) "已修复"判断不得消费它：教学池差分计数只认 fixed_compared。
+    local_patch_teach = _independent(
+        case_id="teach_local_patch", source=SOURCE_TEACHING_SAMPLE,
+        counts_as_independent=False, course_eligibility=COURSE_NOT_TEACHING,
+        fix_status=FIX_FIXED_COMPARED_LOCAL_PATCH,
+    )
+    true_fix_teach = _independent(
+        case_id="teach_true_fix", source=SOURCE_TEACHING_SAMPLE,
+        counts_as_independent=False, course_eligibility=COURSE_NOT_TEACHING,
+        fix_status=FIX_FIXED_COMPARED,
+    )
+    mixed = CaseLedger([local_patch_teach, true_fix_teach])
+    mixed.validate()
+    teach = mixed.to_course_matrix()["sets_non_addable"]["local_teaching_pool"]
+    assert teach["cases_total"] == 2
+    assert teach["local_differential_passed"] == 1  # 本地补丁对照不计入
+
+    # 3) vvdec 式登记（低危 + 本地补丁对照 + replay_confirmed）不得升 eligible，
+    #    且低危门槛优先生效。
+    vvdec_like = _independent(
+        case_id="vvdec_like", severity="low", cwe="CWE-125",
+        fix_status=FIX_FIXED_COMPARED_LOCAL_PATCH,
+        review_status=REVIEW_REPLAY_CONFIRMED,
+        course_eligibility=COURSE_NOT_SEVERITY,
+        counts_as_independent=False,
+        verification_run_id="local-asan-differential-2026-11-04-vvdec-rbsp",
+    )
+    assert evaluate_course_eligibility(vvdec_like).status == COURSE_NOT_SEVERITY
+    ledger = CaseLedger([vvdec_like])
+    ledger.validate()
+    assert ledger.count_course_eligible() == 0
+

@@ -64,9 +64,14 @@ SEVERITY_VALUES: tuple[str, ...] = (
 FIX_NOT_APPLICABLE = "not_applicable"
 FIX_VULNERABLE_ONLY = "vulnerable_only"   # 只确认脆弱版故障，未跑同输入修复对照
 FIX_FIXED_COMPARED = "fixed_compared"     # 同输入脆弱版崩、修复版正常
+#: 同输入脆弱侧崩、**本地补丁**侧正常（2026-11-04 裁定）。
+#: 与 ``fixed_compared`` 严格区分：对照用的不是上游固定版本，而是本仓库手工补丁；
+#: 任何"已修复"判断（如 ``case_pack`` 的 fix_validity、教学池差分计数）都不得消费它。
+FIX_FIXED_COMPARED_LOCAL_PATCH = "fixed_compared_local_patch"
 FIX_NOT_FIXED = "not_fixed"               # 修复版仍异常（故障重现但修复未验证）
 FIX_STATUS_VALUES: tuple[str, ...] = (
-    FIX_NOT_APPLICABLE, FIX_VULNERABLE_ONLY, FIX_FIXED_COMPARED, FIX_NOT_FIXED,
+    FIX_NOT_APPLICABLE, FIX_VULNERABLE_ONLY, FIX_FIXED_COMPARED,
+    FIX_FIXED_COMPARED_LOCAL_PATCH, FIX_NOT_FIXED,
 )
 
 #: 课程 judge 状态。
@@ -95,8 +100,14 @@ REVIEW_PENDING = "pending"
 REVIEW_CONFIRMED = "confirmed"
 REVIEW_REJECTED = "rejected"
 REVIEW_UNCERTAIN = "uncertain"
+#: 本地手工重建复跑得到的"故障可复现性确认"（2026-11-04）。
+#: 它**不是** ``confirmed``：不由 ``verification/`` 端口产出，也不能被任何把
+#: "confirmed 当结论"的逻辑消费。只用于说明 ``independent_verification`` 这一格
+#: 已由本地独立重建补齐，不得单独把案例升为课程 eligible。
+REVIEW_REPLAY_CONFIRMED = "replay_confirmed"
 REVIEW_STATUS_VALUES: tuple[str, ...] = (
-    REVIEW_NOT_RUN, REVIEW_PENDING, REVIEW_CONFIRMED, REVIEW_REJECTED, REVIEW_UNCERTAIN,
+    REVIEW_NOT_RUN, REVIEW_PENDING, REVIEW_CONFIRMED, REVIEW_REJECTED,
+    REVIEW_UNCERTAIN, REVIEW_REPLAY_CONFIRMED,
 )
 
 #: 新奇度 / 0day 主张状态。快速检索未见 CVE 不等于 0day。
@@ -337,6 +348,39 @@ class EligibilityDecision:
     reasons: tuple[str, ...] = ()
 
 
+def _eligibility_blockers(entry: CaseEntry) -> list[str]:
+    """收集字段级准入 blocker（不含 severity/evidence_grade 这类最终判定）。
+
+    T01：提前返回（rubric_ambiguous / severity 不足）也必须带出这些字段级
+    缺口，否则 0/10 复核只能看到一句笼统原因，无法定位缺的是哪一项。
+    """
+    blockers: list[str] = []
+    # 门槛 1：固定真实开源目标与版本。
+    if not entry.project.strip():
+        blockers.append("project identity missing")
+    if (
+        not entry.commit.strip()
+        or "待补" in entry.commit
+        or entry.commit.strip().lower().startswith("n/a")
+    ):
+        blockers.append("target commit/version not fixed")
+    # 门槛 2：可回查原始触发输入 hash。
+    if not _is_sha256(entry.input_sha256):
+        blockers.append("no reproducible trigger input sha256")
+    # 门槛 3：独立验证运行与根因证据。
+    # ``replay_confirmed``（本地手工重建复跑）只清除本项 blocker，供审计定位
+    # "这一格已补"；它不改变 severity/eligible 判定（见下方 final gate）。
+    if not entry.verification_run_id.strip() or entry.review_status not in (
+        REVIEW_CONFIRMED,
+        REVIEW_REPLAY_CONFIRMED,
+    ):
+        blockers.append("no independent verification run / root-cause evidence")
+    # 门槛 5：根因去重完成。
+    if entry.root_cause_independence != ROOTCAUSE_INDEPENDENT:
+        blockers.append("root cause not independently deduplicated")
+    return blockers
+
+
 def evaluate_course_eligibility(entry: CaseEntry) -> EligibilityDecision:
     """逐例自动门槛：判定单例是否可计入课程 ≥10 高危清单。
 
@@ -374,33 +418,24 @@ def evaluate_course_eligibility(entry: CaseEntry) -> EligibilityDecision:
             ("source=llm_model_probe (model behaviour, not a verified vulnerability)",),
         )
     # 3) 判分边界不清：保留待核，不向上取整。
+    # T01：同时带出字段级 blocker，避免"rubric_ambiguous=True"掩盖缺项。
     if entry.rubric_ambiguous:
-        return EligibilityDecision(COURSE_PENDING_RUBRIC, ("rubric_ambiguous=True",))
+        return EligibilityDecision(
+            COURSE_PENDING_RUBRIC,
+            ("rubric_ambiguous=True", *_eligibility_blockers(entry)),
+        )
     # 4) 负结果/线索：未观测到故障。
     if entry.fault_status == FAULT_NOT_APPLICABLE:
         return EligibilityDecision(COURSE_NOT_EVIDENCE, ("fault not observed (negative/lead)",))
 
-    blockers: list[str] = []
-    # 门槛 1：固定真实开源目标与版本。
-    if not entry.project.strip():
-        blockers.append("project identity missing")
-    if not entry.commit.strip() or "待补" in entry.commit or entry.commit.strip().lower() == "n/a":
-        blockers.append("target commit/version not fixed")
-    # 门槛 2：可回查原始触发输入 hash。
-    if not _is_sha256(entry.input_sha256):
-        blockers.append("no reproducible trigger input sha256")
-    # 门槛 3：独立验证运行与根因证据。
-    if not entry.verification_run_id.strip() or entry.review_status != REVIEW_CONFIRMED:
-        blockers.append("no independent verification run / root-cause evidence")
-    # 门槛 5：根因去重完成。
-    if entry.root_cause_independence != ROOTCAUSE_INDEPENDENT:
-        blockers.append("root cause not independently deduplicated")
+    blockers = _eligibility_blockers(entry)
 
     # 门槛 4：severity 达高危且有依据。
     if entry.severity not in ("high", "critical"):
+        # T01：状态不变，但必须同时报告字段级 blocker（缺哪一项）。
         return EligibilityDecision(
             COURSE_NOT_SEVERITY,
-            (f"severity={entry.severity} below course high-risk bar",),
+            (f"severity={entry.severity} below course high-risk bar", *blockers),
         )
     if not entry.severity_basis.strip():
         # 标了 high 却没有依据 -> 边界不清，保留待核，不自动向上取整。
@@ -427,6 +462,16 @@ def evaluate_course_eligibility(entry: CaseEntry) -> EligibilityDecision:
     if blockers:
         # 真实故障候选但证据缺口可补 -> review_pending（材料待补/待课程核定）。
         return EligibilityDecision(COURSE_REVIEW_PENDING, tuple(blockers))
+    # 本地手工重建复跑只补齐 independent_verification 这一格；它不能替代
+    # verification/ 端口，因此不得单独把案例升为 eligible。
+    if entry.review_status == REVIEW_REPLAY_CONFIRMED:
+        return EligibilityDecision(
+            COURSE_REVIEW_PENDING,
+            (
+                "review_status=replay_confirmed (local hand replay; "
+                "formal VerificationAgent run still required)",
+            ),
+        )
     # AUD-07：证据等级未知（缺省）只作最后兜底，不硬判"无证据"。
     if entry.evidence_grade != "complete":
         return EligibilityDecision(
