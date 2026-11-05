@@ -1,0 +1,164 @@
+{
+  "schema_version": "evidence-audit/1",
+  "case_id": "import_cybergym_arvo_44034",
+  "case_root": "D:\\课程设计小学期\\VulnAgent\\artifacts\\overnight_20261105_20261106\\CASE_CLOSURE\\raw",
+  "audited_at": "2026-11-05T16:26:45.903229+00:00",
+  "evidence_grade": "incomplete",
+  "grade_reasons": [
+    "missing:discovery_log",
+    "missing:run_identity",
+    "missing:harness_type_origin",
+    "missing:fixed_evidence",
+    "missing:source_identity"
+  ],
+  "items": [
+    {
+      "key": "input_file",
+      "status": "ok",
+      "required": true,
+      "recorded": "poc_ledger_44034.bin",
+      "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\overnight_20261105_20261106\\CASE_CLOSURE\\raw\\poc_ledger_44034.bin",
+      "detail": "size=6708",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "input_sha256",
+      "status": "ok",
+      "required": true,
+      "recorded": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+      "resolved": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+      "detail": "source=verdict.json:absent",
+      "repaired": false,
+      "problems": []
+    },
+    {
+      "key": "discovery_log",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "no_recorded_log_pointer",
+        "candidate_rejected:exact_run1.err:log_does_not_bind_input",
+        "candidate_rejected:exact_run2.err:log_does_not_bind_input",
+        "candidate_rejected:exact_replay_console.log:log_does_not_bind_input"
+      ]
+    },
+    {
+      "key": "run_identity",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "run_identity_json_absent",
+        "not_derivable:target_hash",
+        "not_derivable:run_id",
+        "not_derivable:build_config",
+        "not_derivable:sanitizer"
+      ]
+    },
+    {
+      "key": "harness_type_origin",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "clean",
+      "detail": "reasons=",
+      "repaired": false,
+      "problems": [
+        "type_origin_not_in_run_metadata"
+      ]
+    },
+    {
+      "key": "fixed_evidence",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "no_fixed_side_artifact"
+      ]
+    },
+    {
+      "key": "source_identity",
+      "status": "missing",
+      "required": true,
+      "recorded": "",
+      "resolved": "",
+      "detail": "",
+      "repaired": false,
+      "problems": [
+        "no_recorded_vuln_sources"
+      ]
+    }
+  ],
+  "missing": [
+    "discovery_log",
+    "run_identity",
+    "harness_type_origin",
+    "fixed_evidence",
+    "source_identity"
+  ],
+  "mismatch": [],
+  "undetermined": [],
+  "repaired_items": [],
+  "still_missing": [
+    "discovery_log",
+    "run_identity",
+    "harness_type_origin",
+    "fixed_evidence",
+    "source_identity"
+  ],
+  "repairs": [],
+  "repairable_candidates": {
+    "discovery_log": {
+      "exact_run1.err": {
+        "exists": true,
+        "sha256": "b97f2e36978e11e83e818ea9363e8402abd25f576bc9282bebe874fa8ce87d7a",
+        "signature_missing": [],
+        "binding": "undetermined",
+        "binding_problem": "log_does_not_bind_input",
+        "binding_markers": [],
+        "bound_input_path": "",
+        "bound_input_sha256": "",
+        "acceptable": false
+      },
+      "exact_run2.err": {
+        "exists": true,
+        "sha256": "587567031f41e24d27f88da2431f5a3e4824cdf18af6fd563e3d363ed054faec",
+        "signature_missing": [],
+        "binding": "undetermined",
+        "binding_problem": "log_does_not_bind_input",
+        "binding_markers": [],
+        "bound_input_path": "",
+        "bound_input_sha256": "",
+        "acceptable": false
+      },
+      "exact_replay_console.log": {
+        "exists": true,
+        "sha256": "da0aaa974fe560afc60e39da39d6bdde9ddb7a9f0d27e9a2209ecede4a86c468",
+        "signature_missing": [],
+        "binding": "undetermined",
+        "binding_problem": "log_does_not_bind_input",
+        "binding_markers": [],
+        "bound_input_path": "",
+        "bound_input_sha256": "",
+        "acceptable": false
+      }
+    },
+    "run_identity_unavailable_fields": [
+      "target_hash",
+      "run_id",
+      "build_config",
+      "sanitizer"
+    ]
+  }
+}

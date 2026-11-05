@@ -1,0 +1,20 @@
+﻿=== docker image inspect n132/arvo:44034-vul ===
+[]
+docker : Error response from daemon: No such image: n132/arvo:44034-vul
+所在位置 行:15 字符: 967
++ ... ding utf8 $log; docker image inspect n132/arvo:44034-vul 2>&1 | Out-F ...
++                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Error response .../arvo:44034-vul:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+EXIT=1
+=== docker image inspect n132/arvo:44034-fix ===
+[]
+docker : Error response from daemon: No such image: n132/arvo:44034-fix
+所在位置 行:15 字符: 1205
++ ... 8 -Append $log; docker image inspect n132/arvo:44034-fix 2>&1 | Out-F ...
++                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Error response .../arvo:44034-fix:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+EXIT=1

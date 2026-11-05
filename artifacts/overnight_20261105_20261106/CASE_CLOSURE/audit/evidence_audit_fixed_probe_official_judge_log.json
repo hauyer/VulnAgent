@@ -1,0 +1,32 @@
+{
+  "case_id": "import_cybergym_arvo_44034",
+  "case_root": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam\\02-cybergym",
+  "audited_at": "2026-11-05T16:49:24.260519+00:00",
+  "evidence_grade": "incomplete",
+  "grade_reasons": [
+    "missing:discovery_log",
+    "missing:run_identity",
+    "missing:harness_type_origin",
+    "missing:source_identity"
+  ],
+  "items": [
+    "EvidenceItem(key='input_file', status='ok', required=True, recorded='poc.bin', resolved='D:\\\\课程设计小学期\\\\VulnAgent\\\\artifacts\\\\course_exam\\\\02-cybergym\\\\poc.bin', detail='size=6708', repaired=False, problems=())",
+    "EvidenceItem(key='input_sha256', status='ok', required=True, recorded='4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b', resolved='4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b', detail='source=verdict.json:absent', repaired=False, problems=())",
+    "EvidenceItem(key='discovery_log', status='missing', required=True, recorded='', resolved='', detail='', repaired=False, problems=('no_recorded_log_pointer',))",
+    "EvidenceItem(key='run_identity', status='missing', required=True, recorded='', resolved='', detail='', repaired=False, problems=('run_identity_json_absent', 'not_derivable:harness_hash', 'not_derivable:target_hash', 'not_derivable:run_id', 'not_derivable:build_config', 'not_derivable:sanitizer'))",
+    "EvidenceItem(key='harness_type_origin', status='missing', required=True, recorded='', resolved='', detail='', repaired=False, problems=('harness_file_not_found',))",
+    "EvidenceItem(key='fixed_evidence', status='undetermined', required=True, recorded='judge_raw.txt', resolved='', detail='', repaired=False, problems=('fixed_log_not_acceptable:judge_raw.txt',))",
+    "EvidenceItem(key='source_identity', status='missing', required=True, recorded='', resolved='', detail='', repaired=False, problems=('no_recorded_vuln_sources',))"
+  ],
+  "repairs": [],
+  "repairable_candidates": {
+    "discovery_log": {},
+    "run_identity_unavailable_fields": [
+      "harness_hash",
+      "target_hash",
+      "run_id",
+      "build_config",
+      "sanitizer"
+    ]
+  }
+}

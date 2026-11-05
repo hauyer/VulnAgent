@@ -1,0 +1,98 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 1714689108
+INFO: Loaded 3 modules   (182523 inline 8-bit counters): 13708 [0x7b948aab89e0, 0x7b948aabbf6c), 959 [0x7b948ab066e8, 0x7b948ab06aa7), 167856 [0x2d02e50, 0x2d2be00), 
+INFO: Loaded 3 PC tables (182523 PCs): 13708 [0x7b948aabbf70,0x7b948aaf1830), 959 [0x7b948ab06aa8,0x7b948ab0a698), 167856 [0x2479e50,0x2709950), 
+/out/gstoraster_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /tmp/poc
+=================================================================
+==10700==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x7b9489873820 at pc 0x0000004bf1e3 bp 0x7fff93df52b0 sp 0x7fff93df4a70
+WRITE of size 7955 at 0x7b9489873820 thread T0
+SCARINESS: 60 (multi-byte-write-stack-buffer-overflow)
+    #0 0x4bf1e2 in __interceptor_memcpy /src/llvm-project/compiler-rt/lib/asan/../sanitizer_common/sanitizer_common_interceptors.inc:827:5
+    #1 0xf4ed7f in pdfi_open_CIDFont_substitute_file /src/ghostpdl/./pdf/pdf_font.c:332:9
+    #2 0xf4d284 in pdfi_load_font /src/ghostpdl/./pdf/pdf_font.c:761:29
+    #3 0xf5c3e6 in pdfi_read_type0_font /src/ghostpdl/./pdf/pdf_font0.c:277:16
+    #4 0xf4c744 in pdfi_load_font /src/ghostpdl/./pdf/pdf_font.c:656:16
+    #5 0xf522f4 in pdfi_load_dict_font /src/ghostpdl/./pdf/pdf_font.c:824:16
+    #6 0xf56975 in pdfi_load_resource_font /src/ghostpdl/./pdf/pdf_font.c:864:12
+    #7 0xf56975 in pdfi_Tf /src/ghostpdl/./pdf/pdf_font.c:1310:12
+    #8 0xecaba3 in pdfi_interpret_stream_operator /src/ghostpdl/./pdf/pdf_int.c:1624:24
+    #9 0xec90c8 in pdfi_interpret_content_stream /src/ghostpdl/./pdf/pdf_int.c:2103:32
+    #10 0xf23e3f in pdfi_process_page_contents /src/ghostpdl/./pdf/pdf_page.c:126:20
+    #11 0xf23e3f in pdfi_process_one_page /src/ghostpdl/./pdf/pdf_page.c:151:12
+    #12 0xf23e3f in pdfi_page_render /src/ghostpdl/./pdf/pdf_page.c:895:12
+    #13 0xe8b905 in zPDFdrawpage /src/ghostpdl/./psi/zpdfops.c:910:12
+    #14 0xceeddb in interp /src/ghostpdl/./psi/interp.c:1725:40
+    #15 0xceeddb in gs_call_interp /src/ghostpdl/./psi/interp.c:522:12
+    #16 0xceeddb in gs_interpret /src/ghostpdl/./psi/interp.c:479:12
+    #17 0x56912a in gs_main_interpret /src/ghostpdl/./psi/imain.c:257:12
+    #18 0x56912a in gs_main_run_string_end /src/ghostpdl/./psi/imain.c:945:12
+    #19 0x56912a in gs_main_run_string_with_length /src/ghostpdl/./psi/imain.c:889:12
+    #20 0x5645d2 in gs_main_run_string /src/ghostpdl/./psi/imain.c:870:12
+    #21 0x100cb51 in run_string /src/ghostpdl/./psi/imainarg.c:1166:12
+    #22 0x1008b89 in swproc /src/ghostpdl/./psi/imainarg.c:367:20
+    #23 0x1005a6e in gs_main_init_with_args01 /src/ghostpdl/./psi/imainarg.c:224:24
+    #24 0x100c8d9 in gs_main_init_with_args /src/ghostpdl/./psi/imainarg.c:289:16
+    #25 0xcd7454 in psapi_init_with_args /src/ghostpdl/./psi/psapi.c:281:12
+    #26 0x560ae0 in gsapi_init_with_args /src/ghostpdl/./psi/iapi.c:247:12
+    #27 0x55fcb0 in gs_to_raster_fuzz /src/gstoraster_fuzzer.cc:97:8
+    #28 0x55fcb0 in LLVMFuzzerTestOneInput /src/gstoraster_fuzzer.cc:114:2
+    #29 0x457fb3 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) cxa_noexception.cpp
+    #30 0x443802 in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) /src/llvm-project/compiler-rt/lib/fuzzer/FuzzerDriver.cpp:324:6
+    #31 0x44937c in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) cxa_noexception.cpp
+    #32 0x4723b2 in main /src/llvm-project/compiler-rt/lib/fuzzer/FuzzerMain.cpp:20:10
+    #33 0x7b948a4b2082 in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x24082)
+    #34 0x4209fd in _start (/out/gstoraster_fuzzer+0x4209fd)
+
+DEDUP_TOKEN: __interceptor_memcpy--pdfi_open_CIDFont_substitute_file--pdfi_load_font
+Address 0x7b9489873820 is located in stack of thread T0 at offset 4128 in frame
+    #0 0xf4e61f in pdfi_open_CIDFont_substitute_file /src/ghostpdl/./pdf/pdf_font.c:169
+
+DEDUP_TOKEN: pdfi_open_CIDFont_substitute_file
+  This frame has 11 object(s):
+    [32, 4128) 'fontfname' (line 171)
+    [4256, 4264) 's' (line 172) <== Memory access at offset 4128 partially underflows this variable
+    [4288, 4296) 'cidname' (line 173) <== Memory access at offset 4128 partially underflows this variable
+    [4320, 4336) 'fname' (line 174) <== Memory access at offset 4128 partially underflows this variable
+    [4352, 4360) 'mname' (line 179) <== Memory access at offset 4128 partially underflows this variable
+    [4384, 4392) 'csi' (line 180) <== Memory access at offset 4128 partially underflows this variable
+    [4416, 4424) 'csi_reg' (line 184) <== Memory access at offset 4128 partially underflows this variable
+    [4448, 4456) 'csi_ord' (line 184) <== Memory access at offset 4128 partially underflows this variable
+    [4480, 4488) 'reg_ord' (line 190) <== Memory access at offset 4128 partially underflows this variable
+    [4512, 4516) 'defcidfallacklen' (line 215) <== Memory access at offset 4128 partially underflows this variable
+    [4528, 4532) 'len' (line 232) <== Memory access at offset 4128 partially underflows this variable
+HINT: this may be a false positive if your program uses some custom stack unwind mechanism, swapcontext or vfork
+      (longjmp and C++ exceptions *are* supported)
+SUMMARY: AddressSanitizer: stack-buffer-overflow /src/llvm-project/compiler-rt/lib/asan/../sanitizer_common/sanitizer_common_interceptors.inc:827:5 in __interceptor_memcpy
+Shadow bytes around the buggy address:
+  0x0f73113066b0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x0f73113066c0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x0f73113066d0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x0f73113066e0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x0f73113066f0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=>0x0f7311306700: 00 00 00 00[f2]f2 f2 f2 f2 f2 f2 f2 f2 f2 f2 f2
+  0x0f7311306710: f2 f2 f2 f2 00 f2 f2 f2 00 f2 f2 f2 00 00 f2 f2
+  0x0f7311306720: f8 f2 f2 f2 f8 f2 f2 f2 f8 f2 f2 f2 f8 f2 f2 f2
+  0x0f7311306730: f8 f2 f2 f2 f8 f2 f8 f3 f5 f5 f5 f5 f5 f5 f5 f5
+  0x0f7311306740: f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5
+  0x0f7311306750: f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==10700==ABORTING
