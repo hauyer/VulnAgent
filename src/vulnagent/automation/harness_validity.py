@@ -306,18 +306,26 @@ def cap_taint_confidence(
     type_origin: str = "",
     harness_validated: bool = True,
 ) -> str:
-    """E2: cap (never raise) taint confidence for unresolved gate information.
+    """E2/E3: cap (never raise) taint confidence for unresolved gate information.
 
-    ``confidence = min(original, cap)``, computed on the fixed ladder. A
-    ``type_origin == undetermined`` cast is missing information, so the path
-    may remain a lead but must not claim more than ``low`` confidence. This
-    function only returns a lower-or-equal confidence string: it never returns
-    a taint status, never turns ``undetermined`` into ``ok``/``no_path`` and
-    never changes a confirmation-blocking condition.
+    ``confidence = min(original, cap)``, computed on the fixed ladder. Each
+    condition is applied on its own, so either one alone lowers the value to
+    ``low``:
+
+    * E2: a ``type_origin == undetermined`` cast is missing information;
+    * E3: ``harness_validated is False`` means the harness is not proven valid.
+
+    The path may remain a lead either way, but must not claim more than
+    ``low`` confidence. This function only returns a lower-or-equal
+    confidence string: it never returns a taint status, never turns
+    ``undetermined`` into ``ok``/``no_path`` and never changes a
+    confirmation-blocking condition.
     """
 
     capped = _cap_confidence(confidence, "high")
     if str(type_origin or "").strip().lower() == TYPE_ORIGIN_UNDETERMINED:
+        capped = _cap_confidence(capped, TAINT_CONFIDENCE_CAP)
+    if not harness_validated:
         capped = _cap_confidence(capped, TAINT_CONFIDENCE_CAP)
     return capped
 

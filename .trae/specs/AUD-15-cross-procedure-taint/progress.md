@@ -666,3 +666,37 @@ assert summary.status == "path_found"
 ```
 
 E2 观察（非红灯）：未新增危险名单；`sink_catalog.py` 未改；未放宽/skip 既有断言（删除 assert 行数 0）。
+
+## E3 `harness_validated=false` ⇒ 置信度封顶 `low`
+
+- 在 `cap_taint_confidence` 增加**独立**分支：`if not harness_validated: min(原值, low)`。与 E2 各自单独生效，互不依赖；两者同时缺失也只到 `low`，不会叠加降级。
+- 同样只返回置信度字符串；消费者仍是 `_taint_context_for_location` 的 `metadata["taint_context"]["confidence"]`，路径/状态/门禁投影一律不变。
+- 断言原文（节选）：
+
+```python
+for original in TAINT_CONFIDENCE_ORDER:
+    assert _ORDER[capped] <= _ORDER[original]
+assert cap_taint_confidence("high", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=False) == "low"
+assert cap_taint_confidence("unknown", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=False) == "unknown"
+# 独立性：E2 单独、E3 单独、两者同时都到 low；两者都不存在才保持 high
+assert cap_taint_confidence("high", type_origin=TYPE_ORIGIN_UNDETERMINED, harness_validated=True) == "low"
+assert cap_taint_confidence("high", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=False) == "low"
+assert cap_taint_confidence("high", type_origin=TYPE_ORIGIN_UNDETERMINED, harness_validated=False) == "low"
+assert cap_taint_confidence("high", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=True) == "high"
+# 只改 confidence，不降级 status
+assert capped == {**plain, "confidence": "low"}
+assert capped["taint_status"] == "path_found"
+assert annotations == {"blocked_by_type_origin": False, "harness_validated": False}
+```
+
+验证原文：
+
+```
+> python -m pytest tests/research/test_taint_confidence_cap.py -q -p no:cacheprovider
+7 passed, 1 warning in 1.51s
+
+> python -m pytest tests/research tests/architecture tests/contracts -q -p no:cacheprovider
+650 passed, 1 warning in 89.89s (0:01:29)
+```
+
+E3 观察（非红灯）：报告/台账未新增"confidence 低所以不是漏洞"逻辑（仅只读注释字段）；未新增危险名单；未放宽/skip 既有断言（删除 assert 行数 0）。

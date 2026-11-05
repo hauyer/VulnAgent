@@ -149,3 +149,83 @@ def test_cap_leaves_the_gate_projection_and_blocking_unchanged() -> None:
         )
     assert gate_annotations(undetermined, smoke=SMOKE_OK) == before_undetermined
     assert gate_annotations(confused, smoke=SMOKE_OK) == before_confused
+
+
+def test_unvalidated_harness_caps_at_low_and_never_raises() -> None:
+    for original in TAINT_CONFIDENCE_ORDER:
+        capped = cap_taint_confidence(
+            original,
+            type_origin=TYPE_ORIGIN_CLEAN,
+            harness_validated=False,
+        )
+        # min(): the result can never rank ABOVE the input.
+        assert _ORDER[capped] <= _ORDER[original]
+
+    assert cap_taint_confidence(
+        "high", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=False,
+    ) == "low"
+    assert cap_taint_confidence(
+        "medium", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=False,
+    ) == "low"
+    assert cap_taint_confidence(
+        "low", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=False,
+    ) == "low"
+    assert cap_taint_confidence(
+        "unknown", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=False,
+    ) == "unknown"
+
+
+def test_e2_and_e3_are_independent_caps() -> None:
+    # Each condition alone reaches the cap; neither depends on the other.
+    assert cap_taint_confidence(
+        "high", type_origin=TYPE_ORIGIN_UNDETERMINED, harness_validated=True,
+    ) == "low"
+    assert cap_taint_confidence(
+        "high", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=False,
+    ) == "low"
+    assert cap_taint_confidence(
+        "high", type_origin=TYPE_ORIGIN_UNDETERMINED, harness_validated=False,
+    ) == "low"
+    # Neither condition present: the value is untouched.
+    assert cap_taint_confidence(
+        "high", type_origin=TYPE_ORIGIN_CLEAN, harness_validated=True,
+    ) == "high"
+
+
+async def test_candidate_annotation_confidence_is_capped_by_unvalidated_harness(
+    tmp_path: Path,
+) -> None:
+    index = await _index(tmp_path, "e3-context")
+    summary = index.taint
+    assert summary is not None
+
+    plain = _taint_context_for_location(summary, file="lib.c", line=_FREE_LINE)
+    assert plain is not None
+    assert plain["confidence"] == "medium"
+    assert plain["taint_status"] == "path_found"
+
+    capped = _taint_context_for_location(
+        summary, file="lib.c", line=_FREE_LINE,
+        type_origin=TYPE_ORIGIN_CLEAN,
+        harness_validated=False,
+    )
+    assert capped is not None
+    assert capped["confidence"] == "low"
+    # Only the confidence changed; the lead/status is not demoted to no_path.
+    assert capped == {**plain, "confidence": "low"}
+    assert capped["taint_status"] == "path_found"
+
+    annotations = gate_annotations(
+        _validity(
+            type_origin=TYPE_ORIGIN_CLEAN,
+            input_reached_entry=False,
+        ),
+        smoke=SMOKE_OK,
+    )
+    # An unvalidated harness is still not a type-origin block; the cap does
+    # not touch the blocking projection.
+    assert annotations == {
+        "blocked_by_type_origin": False,
+        "harness_validated": False,
+    }
+    assert summary.status == "path_found"
