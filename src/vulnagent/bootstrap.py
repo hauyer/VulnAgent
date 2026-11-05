@@ -879,6 +879,7 @@ def build_research_application(*, settings: Settings | None = None,
     """
     from vulnagent.automation.discovery import AutomationDiscoveryEngine
     from vulnagent.verification.project_replay import ProjectReplayVerifier
+    from vulnagent.verification.sealed_image import SealedImageVerifier
 
     resolved = (settings if settings is not None else get_settings()).model_copy(
         update={"vulnagent_profile": RESEARCH_PROFILE}
@@ -957,10 +958,14 @@ def build_research_application(*, settings: Settings | None = None,
             memo_cache=ResearchMemoCache(memo_path),
             model_call_recorder=model_call_recorder,
         ),
-        verifier=verifier if verifier is not None else ProjectReplayVerifier(
-            fallback=capabilities.verifier,
-            artifact_root=REPOSITORY_ROOT / "artifacts",
+        verifier=verifier if verifier is not None else SealedImageVerifier(
+            fallback=ProjectReplayVerifier(
+                fallback=capabilities.verifier,
+                artifact_root=REPOSITORY_ROOT / "artifacts",
+                work_root=REPOSITORY_ROOT / "artifacts" / "independent_verify",
+            ),
             work_root=REPOSITORY_ROOT / "artifacts" / "independent_verify",
+            artifact_root=REPOSITORY_ROOT / "artifacts",
         ),
     )
     if course_task_executor is None:
