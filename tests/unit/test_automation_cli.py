@@ -18,6 +18,15 @@ from vulnagent.automation.cli import (
 from vulnagent.settings import Settings
 
 
+def test_disable_aslr_is_default_on_and_auditable() -> None:
+    """ASLR is disabled by default; the prefix shows in --help."""
+    parser = build_parser()
+    assert parser.parse_args([]).disable_aslr is True
+    assert parser.parse_args(['--disable-aslr']).disable_aslr is True
+    assert parser.parse_args(['--no-disable-aslr']).disable_aslr is False
+    assert 'setarch x86_64 -R' in parser.format_help()
+
+
 def test_cli_can_explicitly_select_deepseek_as_core_provider(
     tmp_path: Path, monkeypatch,
 ):

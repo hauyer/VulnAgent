@@ -9186,11 +9186,51 @@ class AutomationDiscoveryEngine:
                             else None
                         ),
                     )
+                    disable_aslr = metadata.get("disable_aslr", True) is not False
+                    aslr_prefix = (
+                        "setarch x86_64 -R" if disable_aslr else ""
+                    )
                     lh_campaign = LonghaulCampaign(
                         runner, binary_name, plan=longhaul_plan,
                         working_corpus_dir="/workspace/corpus/",
                         seed_corpus_dir=longhaul_plan.seed_corpus_dir,
                         crash_dir="/workspace/crashes/",
+                        command_prefix=aslr_prefix,
+                    )
+                    # Auditable launch record: whether ASLR was disabled and the
+                    # exact prefix, on disk and in the task stage evidence. The
+                    # prefix is appended to each fuzz chunk, never to a merge.
+                    fuzz_launch_payload = {
+                        "schema": "fuzz-launch/1",
+                        "aslr_disabled": disable_aslr,
+                        "aslr_prefix": aslr_prefix,
+                        "applied_to": "fuzz_chunks",
+                        "image": metadata.get("image"),
+                        "fork_jobs": longhaul_plan.jobs,
+                    }
+                    stages["fuzz_launch"] = dict(fuzz_launch_payload)
+                    longhaul.update({
+                        "aslr_disabled": disable_aslr,
+                        "aslr_prefix": aslr_prefix,
+                    })
+                    launch_path: Path | None = workspace / "launch.json"
+                    try:
+                        launch_path.parent.mkdir(parents=True, exist_ok=True)
+                        launch_path.write_text(
+                            json.dumps(fuzz_launch_payload, ensure_ascii=False,
+                                       indent=2, sort_keys=True),
+                            encoding="utf-8", newline="\n",
+                        )
+                    except OSError as exc:
+                        # The stage/evidence payload below still records the
+                        # decision; only the on-disk copy is unavailable.
+                        logger.warning(
+                            "fuzz launch record could not be written: %s", exc)
+                        launch_path = None
+                    record(
+                        "fuzz_launch",
+                        fuzz_launch_payload,
+                        launch_path,
                     )
                     chunks = plan_chunks(
                         longhaul_plan.total_seconds,

@@ -124,6 +124,10 @@ _SIGNAL_EXIT_CODES = frozenset({134, 135, 136, 139})
 
 _CHECKPOINT_SCHEMA = "stage-b3/12"
 _EXECUTION_CONFIG_MAX_BYTES = 64 * 1024
+#: The only sanctioned command prefix: disable ASLR for the fuzz chunk. WSL2
+#: reports a spurious rc=139 without it (20/20 cold starts failed vs 0/20 with
+#: it), so a fake crash must never be booked as a real finding.
+_DISABLE_ASLR_PREFIX = "setarch x86_64 -R"
 _CREDENTIAL_KEY_MARKERS = (
     "password", "secret", "credential", "apikey", "authorization",
     "bearer", "privatekey", "accesstoken", "refreshtoken",
@@ -597,6 +601,8 @@ class ChunkResult:
     new_crash_names: tuple = ()
     new_crash_sha256: tuple = ()
     command: str = ""
+    #: Audit trail for the ASLR prefix actually applied to this chunk command.
+    command_prefix: str = ""
     crash_listing_status: str = "complete"
     crash_listing_error: str = ""
     operation_id: str = ""
@@ -819,6 +825,7 @@ def _result_from_saved(data: dict) -> ChunkResult:
         new_crash_names=tuple(data.get("new_crash_names") or ()),
         new_crash_sha256=tuple(data.get("new_crash_sha256") or ()),
         command=str(data.get("command", "")),
+        command_prefix=str(data.get("command_prefix", "")),
         crash_listing_status=str(data.get("crash_listing_status", "complete")),
         crash_listing_error=str(data.get("crash_listing_error", "")),
         operation_id=(
@@ -895,11 +902,16 @@ class LonghaulCampaign:
         max_len: int | None = None,
         dict_path: str | None = None,
         run_id: str = "",
+        command_prefix: str = "",
     ) -> None:
         self.runner = runner
         if not re.fullmatch(r"[A-Za-z0-9_.+-]+", binary_name):
             raise ValueError("binary_name must be a simple executable filename")
+        if command_prefix not in ("", _DISABLE_ASLR_PREFIX):
+            raise ValueError(
+                f"command_prefix must be empty or {_DISABLE_ASLR_PREFIX!r}")
         self.binary_name = binary_name
+        self.command_prefix = command_prefix
         self.plan = plan
         self.working_corpus_dir = working_corpus_dir
         self.seed_corpus_dir = seed_corpus_dir
@@ -968,6 +980,9 @@ class LonghaulCampaign:
                 f"{type(self.runner).__module__}.{type(self.runner).__qualname__}"
             ),
             "runner_identity": runner_identity,
+            # Part of the execution identity: a resume that flips the ASLR
+            # prefix is a different execution configuration and must be refused.
+            "command_prefix": self.command_prefix,
         }
         try:
             canonical = json.dumps(
@@ -1255,6 +1270,7 @@ class LonghaulCampaign:
             f"/workspace/rounds/chunk_{chunk.index}_sanitizer."
         )
         chunk_log = self._chunk_log_path(chunk.index)
+        command_prefix = f"{self.command_prefix} " if self.command_prefix else ""
         return (
             "mkdir -p /workspace/rounds "
             f"{shlex.quote(self.working_corpus_dir)} "
@@ -1273,7 +1289,8 @@ class LonghaulCampaign:
             "if [ -n \"$ubsan_options\" ]; then ubsan_options=\"$ubsan_options:\"; fi; "
             "asan_options=\"${asan_options}log_path=$diagnostic_dir/asan\"; "
             "ubsan_options=\"${ubsan_options}log_path=$diagnostic_dir/ubsan\"; "
-            f"ASAN_OPTIONS=\"$asan_options\" UBSAN_OPTIONS=\"$ubsan_options\" {cmd} "
+            f"ASAN_OPTIONS=\"$asan_options\" UBSAN_OPTIONS=\"$ubsan_options\" "
+            f"{command_prefix}{cmd} "
             f"> {shlex.quote(chunk_log)} 2>&1; "
             f"rc=$?; echo chunk_{chunk.index}_exit=$rc; "
             f"find \"$diagnostic_dir\" -type f -print | sort | "
@@ -1431,6 +1448,7 @@ class LonghaulCampaign:
             new_crash_names=tuple(new_crashes),
             new_crash_sha256=tuple(crash_sha),
             command=cmd,
+            command_prefix=self.command_prefix,
             crash_listing_status=crash_listing_status,
             crash_listing_error=crash_listing_error,
         )
@@ -1460,6 +1478,7 @@ class LonghaulCampaign:
             budget_remaining_seconds=max(
                 0, self.plan.total_seconds - budget_consumed_before),
             command="",
+            command_prefix=self.command_prefix,
             crash_listing_status="not_run",
         )
 

@@ -833,6 +833,12 @@ def build_parser() -> argparse.ArgumentParser:
                              'When set, --rounds is ignored.')
     parser.add_argument('--chunk-seconds', type=int, default=1800)
     parser.add_argument('--fork-jobs', type=int, default=2)
+    parser.add_argument('--disable-aslr', action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help='Prefix each fuzz chunk with `setarch x86_64 -R` to '
+                             'disable ASLR (default: enabled; use '
+                             '--no-disable-aslr to opt out). WSL2 reports '
+                             'spurious rc=139 when ASLR stays enabled.')
     parser.add_argument('--entropic', action='store_true',
                         help='Opt-in clang-18 entropic scheduling flag.')
     parser.add_argument('--longhaul-resume', action='store_true',
@@ -1120,6 +1126,7 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
                 'resume_run_id': args.resume_run_id,
                 **({'chunk_seconds': chunk_seconds,
                     'fork_jobs': args.fork_jobs,
+                    'disable_aslr': args.disable_aslr,
                     'entropic': args.entropic}
                    if args.time_budget is not None else {}),
                 **({'fixed_source_path': args.fixed_source}

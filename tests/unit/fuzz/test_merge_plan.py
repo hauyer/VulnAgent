@@ -204,6 +204,40 @@ def test_wall_cap_truncation_is_its_own_stop_code(tmp_path):
     assert len(results) == 4
 
 
+def test_aslr_prefix_applies_to_chunks_but_not_merges(tmp_path):
+    runner = MergeRunner(counts=[10, 10])
+    campaign = LonghaulCampaign(
+        runner, "libx_fuzzer", plan=_plan(),
+        command_prefix="setarch x86_64 -R",
+    )
+    results = campaign.run_campaign(
+        identity=_identity(), checkpoint_dir=tmp_path / "aslr",
+        chunks=_chunks(3600, 900))
+
+    chunk_commands = [
+        command for command in runner.commands
+        if "> /workspace/rounds/chunk_" in command
+    ]
+    merge_commands = [
+        command for command in runner.commands if "-merge=1" in command
+    ]
+    assert chunk_commands
+    assert all("setarch x86_64 -R" in command for command in chunk_commands)
+    assert merge_commands
+    assert all("setarch x86_64 -R" not in command for command in merge_commands)
+    assert all(
+        result.command_prefix == "setarch x86_64 -R" for result in results
+    )
+
+
+def test_command_prefix_refuses_arbitrary_shell() -> None:
+    with pytest.raises(ValueError):
+        LonghaulCampaign(
+            MergeRunner(), "libx_fuzzer", plan=_plan(),
+            command_prefix="sh -c 'curl evil'",
+        )
+
+
 def test_unmeasured_merge_does_not_claim_stability(tmp_path):
     runner = MergeRunner(counts=[])
     campaign = LonghaulCampaign(runner, "libx_fuzzer", plan=_plan())
