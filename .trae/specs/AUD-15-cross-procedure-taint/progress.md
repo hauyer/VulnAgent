@@ -629,3 +629,40 @@ assert hypothesis.sink_subtype == "use_after_free"
 ```
 
 A8 观察（非红灯）：未改 `contracts/`、`discovery.py`、`core/orchestrator.py`；未放宽/skip 任何既有断言（`git diff -U0 -- tests` 删除 assert 行数为 0）。
+
+## E2 `type_origin=undetermined` ⇒ 置信度封顶 `low`
+
+- `harness_validity.py` 新增固定阶梯 `TAINT_CONFIDENCE_ORDER = ("unknown","low","medium","high")` 与 `TAINT_CONFIDENCE_CAP = "low"`；`cap_taint_confidence(confidence, *, type_origin="", harness_validated=True)` 只做 `min`，`unknown` 是地板（封顶不得把它抬成 `low`）。
+- 唯一条件：`type_origin == undetermined` ⇒ `min(原值, low)`；`clean`/`confused`/空值逐项不变。函数只返回置信度字符串，不返回状态，不改任何阻断条件。
+- 消费者：`automation/discovery.py::_taint_context_for_location` 新增 `type_origin`/`harness_validated` 关键字参数并在 `metadata["taint_context"]["confidence"]` 上封顶；调用点传 `harness_validity.type_origin` 与 `gate_annotation["harness_validated"]`。路径、`taint_status`、`sink_tier`、`sink_subtype` 一律不变。
+- 断言原文（节选）：
+
+```python
+# min(): 结果排序永不高过输入
+assert _ORDER[capped] <= _ORDER[original]
+assert cap_taint_confidence("high", type_origin=TYPE_ORIGIN_UNDETERMINED) == "low"
+assert cap_taint_confidence("medium", type_origin=TYPE_ORIGIN_UNDETERMINED) == "low"
+assert cap_taint_confidence("unknown", type_origin=TYPE_ORIGIN_UNDETERMINED) == "unknown"
+# 非 undetermined 不变
+for origin in ("", TYPE_ORIGIN_CLEAN, TYPE_ORIGIN_CONFUSED):
+    for original in TAINT_CONFIDENCE_ORDER:
+        assert cap_taint_confidence(original, type_origin=origin, harness_validated=True) == original
+# 只改 confidence
+assert capped == {**plain, "confidence": "low"}
+assert plain["taint_status"] == "path_found"
+assert summary.status == "path_found"
+```
+
+- 门禁不变：`gate_annotations(undetermined, smoke=SMOKE_OK)` 仍为 `{"blocked_by_type_origin": False, "harness_validated": False}`，`confused` 仍 `blocked=True`；封顶前后逐项相等。
+
+验证原文：
+
+```
+> python -m pytest tests/research/test_taint_confidence_cap.py -q -p no:cacheprovider
+4 passed, 1 warning in 1.69s
+
+> python -m pytest tests/research tests/architecture tests/contracts -q -p no:cacheprovider
+647 passed, 1 warning in 93.66s (0:01:33)
+```
+
+E2 观察（非红灯）：未新增危险名单；`sink_catalog.py` 未改；未放宽/skip 既有断言（删除 assert 行数 0）。

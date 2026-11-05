@@ -869,6 +869,7 @@ from vulnagent.automation.harness_validity import (
     SMOKE_UNKNOWN,
     attribute_crash,
     blocking_harness_diagnostics,
+    cap_taint_confidence,
     classify_smoke,
     gate_annotations,
     static_harness_validity,
@@ -1369,12 +1370,19 @@ def _taint_context_for_location(
     *,
     file: str,
     line: int,
+    type_origin: str = "",
+    harness_validated: bool = True,
 ) -> dict[str, object] | None:
     """Return path-backed taint context for a candidate location, or ``None``.
 
     Association is by the sink callsite's own ``file:line``. A candidate that
     cannot be tied to a concrete sink callsite gets no context (never a
     fabricated one); ``budget_exhausted`` / ``unknown`` summaries are not paths.
+
+    E2/E3: the *annotation* confidence is capped (``min``) when
+    ``type_origin=undetermined`` or the harness was not validated. The
+    underlying path/status are untouched; this is the same information, only
+    rated no higher than ``low``.
     """
     if summary is None or summary.status != "path_found" or not file or not line:
         return None
@@ -1407,7 +1415,11 @@ def _taint_context_for_location(
         "source_kind": best.source.kind,
         "sink_tier": best.sink.tier,
         "sink_subtype": best.sink.subtype,
-        "confidence": best.confidence,
+        "confidence": cap_taint_confidence(
+            best.confidence,
+            type_origin=type_origin,
+            harness_validated=harness_validated,
+        ),
     }
 
 
@@ -15981,6 +15993,10 @@ class AutomationDiscoveryEngine:
                 location = f"{file}:{line}" if file and line else (fn or "")
                 taint_context = _taint_context_for_location(
                     program_index.taint, file=file, line=line,
+                    type_origin=harness_validity.type_origin,
+                    harness_validated=bool(
+                        gate_annotation.get("harness_validated")
+                    ),
                 )
                 if taint_context is not None:
                     candidate_metadata["taint_context"] = taint_context

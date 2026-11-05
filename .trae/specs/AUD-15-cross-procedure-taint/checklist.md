@@ -47,7 +47,7 @@
 ## E. 门禁不绕过
 
 - [x] `type_origin=confused` ⇒ `blocked_by_type_origin=true`，结论仍 REJECTED（`harness_validity.py::gate_annotations`；`test_taint_gate_no_override.py` 断言 drop 与未标注完全一致；REJECTED 由未改动的 `verification/` 产出）
-- [ ] `type_origin=undetermined` ⇒ 置信度上限 `low`，仍阻断 CONFIRMED（本轮明确"只加标注、不改行为"，未做置信度耦合）
+- [x] `type_origin=undetermined` ⇒ 置信度上限 `low`，仍阻断 CONFIRMED（`harness_validity.py::cap_taint_confidence` 只做 `min`；`test_taint_confidence_cap.py::test_undetermined_caps_at_low_and_never_raises` 断言所有原值排序不升、`unknown` 仍 `unknown`；`test_candidate_annotation_confidence_is_capped_only` 断言 `taint_context` 仅 `confidence` 变 `low` 且 `taint_status`/`status` 不变；`test_cap_leaves_the_gate_projection_and_blocking_unchanged` 断言 `undetermined` 仍 `blocked=False`/`harness_validated=False`、`confused` 仍 `blocked=True`）
 - [ ] `harness_validated=false` ⇒ `taint_confidence≤low`（同上；仅产出 `harness_validated` 只读投影）
 - [x] `report/generator.py:1901-1958` 的 `sink_reachability` 逐字段未变（T8 diff `49 0`；8 键字面量断言）
 - [x] 新增 `taint_reachability` 投影缺失时为 `unavailable`，不伪造 0（`test_taint_reachability_block.py`）

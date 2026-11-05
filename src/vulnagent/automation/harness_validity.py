@@ -52,6 +52,10 @@ __all__ = [
     "TYPE_ORIGIN_CLEAN",
     "TYPE_ORIGIN_CONFUSED",
     "TYPE_ORIGIN_UNDETERMINED",
+    # Confidence cap (E2/E3): only lowers, never raises.
+    "TAINT_CONFIDENCE_ORDER",
+    "TAINT_CONFIDENCE_CAP",
+    "cap_taint_confidence",
     # Input-reach tri-state (AUD-14 follow-up).
     "INPUT_REACH_REACHED",
     "INPUT_REACH_NOT_REACHED_PROVEN",
@@ -97,6 +101,13 @@ HARNESS_VALIDITY_UNKNOWN = "unknown"
 TYPE_ORIGIN_CLEAN = "clean"
 TYPE_ORIGIN_CONFUSED = "confused"
 TYPE_ORIGIN_UNDETERMINED = "undetermined"
+
+#: Taint-confidence ladder, weakest first. Used ONLY to cap (``min``); a cap
+#: can never raise a value (unknown is the floor and stays unknown).
+TAINT_CONFIDENCE_ORDER: tuple[str, ...] = ("unknown", "low", "medium", "high")
+
+#: Cap applied when gate information is unresolved (E2 ``undetermined``).
+TAINT_CONFIDENCE_CAP = "low"
 
 #: Input-reach tri-state (AUD-14 follow-up). "not proven" is NOT "proven not":
 #:
@@ -271,6 +282,45 @@ def gate_annotations(
         "blocked_by_type_origin": validity.type_origin == TYPE_ORIGIN_CONFUSED,
         "harness_validated": state == HARNESS_VALID,
     }
+
+
+def _cap_confidence(value: str, cap: str) -> str:
+    """``min(value, cap)`` on :data:`TAINT_CONFIDENCE_ORDER`.
+
+    Unknown is the floor: an already-unknown value stays unknown (raising it to
+    ``low`` would be an upgrade, which a cap must never do).
+    """
+
+    ladder = {name: rank for rank, name in enumerate(TAINT_CONFIDENCE_ORDER)}
+    current = str(value or "unknown").strip().lower()
+    if current not in ladder:
+        current = "unknown"
+    if ladder[current] <= ladder[cap]:
+        return current
+    return cap
+
+
+def cap_taint_confidence(
+    confidence: str,
+    *,
+    type_origin: str = "",
+    harness_validated: bool = True,
+) -> str:
+    """E2: cap (never raise) taint confidence for unresolved gate information.
+
+    ``confidence = min(original, cap)``, computed on the fixed ladder. A
+    ``type_origin == undetermined`` cast is missing information, so the path
+    may remain a lead but must not claim more than ``low`` confidence. This
+    function only returns a lower-or-equal confidence string: it never returns
+    a taint status, never turns ``undetermined`` into ``ok``/``no_path`` and
+    never changes a confirmation-blocking condition.
+    """
+
+    capped = _cap_confidence(confidence, "high")
+    if str(type_origin or "").strip().lower() == TYPE_ORIGIN_UNDETERMINED:
+        capped = _cap_confidence(capped, TAINT_CONFIDENCE_CAP)
+    return capped
+
 
 #: A handle-typed first argument cast from integer 0 -- the signature of a
 #: harness that calls an object API with an uninitialized handle. The old
