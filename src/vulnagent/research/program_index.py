@@ -1248,6 +1248,12 @@ class ProgramIndex:
     #: can re-derive the same anchor after ``source_facts`` is released, and so
     #: two entry sets on one snapshot can never share a taint digest.
     taint_entry_basis: tuple[str, ...] = ()
+    #: AUD-18 scope: the source-file scope this taint projection was computed
+    #: for, normalized and frozen at index time (empty = no scope requested).
+    #: Frozen here so ``taint_digest_for`` can re-derive the same anchor after
+    #: ``source_facts`` is released, and so the same snapshot under two scopes
+    #: can never share a taint digest.
+    taint_scope_files: tuple[str, ...] = ()
 
     @property
     def entry_api_names(self) -> tuple[str, ...]:
@@ -2916,6 +2922,7 @@ def index_from_ingest_and_map(
     source_snapshot_id: str | None = None,
     taint_caps: TaintCaps | None = None,
     taint_entry_names: object | None = None,
+    taint_scope_files: object | None = None,
 ) -> ProgramIndex:
     """Fold the ingest result (declared entries) and a ProgramMap (AST call
     facts) into ONE index under ONE snapshot identity.
@@ -2933,6 +2940,10 @@ def index_from_ingest_and_map(
         taint_entry_names: AUD-18 explicit entry population (target/format
             knowledge carried by the request). Normalized and frozen into
             ``taint_entry_basis``; empty/absent keeps the historical fallback.
+        taint_scope_files: AUD-18 explicit source-file scope (the format source
+            files the request declares). ``None`` means "no scope requested";
+            a requested scope is frozen into ``taint_scope_files`` and only
+            functions defined in those files produce taint facts/paths.
 
     The declared-entry refs are re-derived under the unified snapshot id so
     both populations share one identity. Indirect entry->callsite paths stay
@@ -3034,6 +3045,7 @@ def index_from_ingest_and_map(
     from vulnagent.research.taint import (
         build_taint_summary,
         normalize_taint_entry_names,
+        normalize_taint_scope_files,
     )
 
     basis = normalize_taint_entry_names(taint_entry_names)
@@ -3042,10 +3054,18 @@ def index_from_ingest_and_map(
         # same construction call both taints it and records its identity; there
         # is no "rebuild later with a different entry set" path.
         index = replace(index, taint_entry_basis=basis)
+    if taint_scope_files is not None:
+        scope = normalize_taint_scope_files(taint_scope_files)
+        if scope:
+            # Freeze the scope for the same reason as the basis. An explicitly
+            # empty scope is NOT frozen (it would look like "no scope"); it is
+            # passed through so ``build_taint_summary`` fail-closes it.
+            index = replace(index, taint_scope_files=scope)
     index = replace(
         index,
         taint=build_taint_summary(
             index, program_map=program_map, caps=taint_caps,
+            scope_files=taint_scope_files,
         ),
     )
     if program_map is None or not index.source_facts:

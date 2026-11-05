@@ -38,6 +38,7 @@ __all__ = [
     "TAINT_SCOPE",
     "MAX_TAINT_ENTRY_NAMES",
     "normalize_taint_entry_names",
+    "normalize_taint_scope_files",
     "build_taint_summary",
     "taint_digest_for",
 ]
@@ -50,6 +51,10 @@ REASON_NATIVE_FACTS_UNAVAILABLE = "native_ast_facts_unavailable"
 REASON_FUNCTION_IDENTITY_MISSING = "function_identity_missing"
 REASON_RECURSIVE_INCOMPLETE = "recursive_incomplete"
 REASON_BUDGET_PREFIX = "taint_budget_exhausted:"
+#: AUD-18 scope: a requested scope that cannot be honoured closes the whole
+#: projection. Never an empty ``no_path``.
+REASON_SCOPE_EMPTY = "taint_scope_empty"
+REASON_SCOPE_FILES_MISSING = "taint_scope_files_missing"
 
 #: AUD-18: upper bound on one explicit entry population. Calibrated on the real
 #: libarchive 03b4260 workspace (2026-11-05): the largest admitted population is
@@ -203,6 +208,12 @@ class TaintSummary:
     entry_basis_digest: str = ""
     #: Number of explicit entry names carried by the basis (0 = fallback chain).
     entry_count: int = 0
+    #: AUD-18 scope: canonical digest of the requested file scope (``""`` when
+    #: no scope was requested). Part of ``taint_digest`` so the same snapshot
+    #: under two different scopes cannot share an anchor.
+    scope_basis_digest: str = ""
+    #: The normalized file scope this summary was computed for (``()`` = none).
+    scope_files: tuple[str, ...] = ()
 
 
 class _BudgetExceeded(Exception):
@@ -260,10 +271,53 @@ def _entry_basis_digest(names: tuple[str, ...]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _canonical_source_file(value: object) -> str:
+    """One repository-relative path spelling (``a\\b`` -> ``a/b``, no ``./``)."""
+
+    text = str(value or "").strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def normalize_taint_scope_files(raw: object) -> tuple[str, ...]:
+    """AUD-18 scope: normalize the declared source-file scope.
+
+    Mirrors :func:`normalize_taint_entry_names`: a scalar or a sequence of
+    strings, empty items dropped, deduplicated, sorted. Anything else is "no
+    usable scope" and the caller decides whether that is a fail-closed request
+    (a requested scope) or "no scope" (``None``, never this helper).
+    """
+
+    if isinstance(raw, str):
+        items: tuple[object, ...] = (raw,)
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = tuple(raw)
+    else:
+        return ()
+    files = {
+        _canonical_source_file(item) for item in items
+        if isinstance(item, str) and _canonical_source_file(item)
+    }
+    return tuple(sorted(files))
+
+
+def _scope_basis_digest(files: tuple[str, ...]) -> str:
+    """Canonical anchor of a file scope (``""`` when no scope was requested)."""
+
+    if not files:
+        return ""
+    canonical = json.dumps(
+        list(files), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _digest(
     index: ProgramIndex,
     caps: TaintCaps,
     entry_basis_digest: str = "",
+    scope_basis_digest: str = "",
 ) -> str:
     """Explicit ``taint_digest`` (§2.5): a superset anchor of ``index_digest``."""
 
@@ -283,6 +337,10 @@ def _digest(
         # an anchor, otherwise ``ensure_taint`` would accept A's summary for B.
         # An empty basis keeps the historical digest byte-for-byte identical.
         payload["entry_basis_digest"] = entry_basis_digest
+    if scope_basis_digest:
+        # Same rule for the file scope: a narrower scope produces a different
+        # projection on one snapshot, so it cannot reuse a cached anchor.
+        payload["scope_basis_digest"] = scope_basis_digest
     canonical = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
@@ -293,13 +351,19 @@ def taint_digest_for(index: ProgramIndex, caps: TaintCaps | None = None) -> str:
     """Recompute the cache anchor from the index alone (no raw facts needed).
 
     ``_digest`` only reads ``index.function_ranges``, ``index.call_sites``, the
-    fixed sink surface and the frozen ``index.taint_entry_basis``, so
-    ``ensure_taint`` can validate a cached summary after ``source_facts`` has
-    been released.
+    fixed sink surface and the frozen ``index.taint_entry_basis`` /
+    ``index.taint_scope_files``, so ``ensure_taint`` can validate a cached
+    summary after ``source_facts`` has been released.
     """
 
     basis = normalize_taint_entry_names(index.taint_entry_basis)
-    return _digest(index, caps or TaintCaps(), _entry_basis_digest(basis))
+    scope = normalize_taint_scope_files(index.taint_scope_files)
+    return _digest(
+        index,
+        caps or TaintCaps(),
+        _entry_basis_digest(basis),
+        _scope_basis_digest(scope),
+    )
 
 
 def _entry_names(program_map: ProgramMap) -> list[str]:
@@ -1225,6 +1289,7 @@ def build_taint_summary(
     program_map: ProgramMap | None = None,
     caps: TaintCaps | None = None,
     entries: object | None = None,
+    scope_files: object | None = None,
 ) -> TaintSummary:
     """Build the frozen bounded summary for the *current* index.
 
@@ -1237,17 +1302,52 @@ def build_taint_summary(
     the historical fallback chain (``ProgramMap.entry_points`` ->
     ``index.entry_api_names``) apply -- unchanged, including its
     ``no_entry_points`` outcome.
+
+    AUD-18 scope: ``scope_files`` is the explicit file scope carried by the
+    request (the format source files). ``None`` means "no scope requested" and
+    keeps the historical projection byte-for-byte; a *requested* scope that is
+    empty or resolves to no defined function is fail-closed (``unavailable`` +
+    reason, never ``no_path``). When given, only functions DEFINED in those
+    files produce facts/paths; cross-procedure summaries keep the existing SCC
+    order over that subset.
     """
 
     caps = caps or TaintCaps()
     explicit = normalize_taint_entry_names(entries)
     basis = explicit or normalize_taint_entry_names(index.taint_entry_basis)
     basis_digest = _entry_basis_digest(basis)
-    digest = _digest(index, caps, basis_digest)
+    scope_requested = scope_files is not None
+    scope = (
+        normalize_taint_scope_files(scope_files)
+        if scope_requested
+        else normalize_taint_scope_files(index.taint_scope_files)
+    )
+    scope_digest = _scope_basis_digest(scope)
+    digest = _digest(index, caps, basis_digest, scope_digest)
     basis_fields = {
         "entry_basis_digest": basis_digest,
         "entry_count": len(basis),
     }
+    scope_fields = {
+        "scope_basis_digest": scope_digest,
+        "scope_files": scope,
+    }
+
+    if scope_requested and not scope:
+        # A request that names no usable file is NOT "no scope": it cannot be
+        # honoured, so the whole projection closes instead of silently widening
+        # back to the full program.
+        return TaintSummary(
+            status="unavailable",
+            taint_digest=digest,
+            index_digest=index_digest(index),
+            truncated=True,
+            reason=REASON_SCOPE_EMPTY,
+            counters={"functions_analyzed": 0, "steps": 0, "paths": 0},
+            caps=caps.to_dict(),
+            **basis_fields,
+            **scope_fields,
+        )
 
     if index.parser != "tree_sitter" or not index.source_facts:
         return TaintSummary(
@@ -1258,9 +1358,44 @@ def build_taint_summary(
             counters={"functions_analyzed": 0, "steps": 0, "paths": 0},
             caps=caps.to_dict(),
             **basis_fields,
+            **scope_fields,
         )
 
     grouped = _facts_by_function(index.source_facts)
+    if scope:
+        # A scope file is "present" when the snapshot defines at least one
+        # function in it (parser range) or produced at least one real fact
+        # there. Any requested file that resolves to neither is fail-closed:
+        # analysing only the matched remainder would silently answer a
+        # different question than the request asked.
+        defined_files = {
+            _canonical_source_file(item.file) for item in index.function_ranges
+        } | {
+            _canonical_source_file(fact.get("file")) for fact in index.source_facts
+        }
+        missing = [item for item in scope if item not in defined_files]
+        if missing:
+            return TaintSummary(
+                status="unavailable",
+                taint_digest=digest,
+                index_digest=index_digest(index),
+                truncated=True,
+                reason=REASON_SCOPE_FILES_MISSING,
+                counters={
+                    "functions_analyzed": 0,
+                    "steps": 0,
+                    "paths": 0,
+                    "scope_files_missing": len(missing),
+                },
+                caps=caps.to_dict(),
+                **basis_fields,
+                **scope_fields,
+            )
+        scope_set = set(scope)
+        grouped = {
+            name: facts for name, facts in grouped.items()
+            if _canonical_source_file(_identity(facts)[1]) in scope_set
+        }
     resolver = _CallResolver(index)
     summaries: dict[str, FunctionSummary] = {
         name: _direct_summary(resolver, facts) for name, facts in grouped.items()
@@ -1271,6 +1406,9 @@ def build_taint_summary(
         "paths": 0,
         "global_flows": 0,
     }
+    if scope:
+        counters["scope_files"] = len(scope)
+        counters["scope_defined_functions"] = len(grouped)
 
     if program_map is None:
         return TaintSummary(
@@ -1286,6 +1424,7 @@ def build_taint_summary(
             counters={**counters, "functions_analyzed": len(summaries)},
             caps=caps.to_dict(),
             **basis_fields,
+            **scope_fields,
         )
 
     entry_names: list[str] = list(basis)
@@ -1309,6 +1448,7 @@ def build_taint_summary(
             counters={**counters, "functions_analyzed": len(summaries)},
             caps=caps.to_dict(),
             **basis_fields,
+            **scope_fields,
         )
     if len(entry_names) > MAX_TAINT_ENTRY_NAMES:
         # AUD-18 (the ONLY new fail-closed branch): an entry population too
@@ -1323,6 +1463,7 @@ def build_taint_summary(
             counters={**counters, "functions_analyzed": 0},
             caps=caps.to_dict(),
             **basis_fields,
+            **scope_fields,
         )
 
     reachable = _reachable_names(program_map, entry_names)
@@ -1341,6 +1482,7 @@ def build_taint_summary(
             counters={**counters, "functions_analyzed": 0},
             caps=caps.to_dict(),
             **basis_fields,
+            **scope_fields,
         )
 
     by_base: dict[str, list[str]] = {}
@@ -1364,6 +1506,7 @@ def build_taint_summary(
             counters={**counters, "functions_analyzed": len(analyzed)},
             caps=caps.to_dict(),
             **basis_fields,
+            **scope_fields,
         )
 
     call_graph = _normalized_call_graph(program_map, analyzed, by_base)
@@ -1492,4 +1635,5 @@ def build_taint_summary(
         counters=counters,
         caps=caps.to_dict(),
         **basis_fields,
+        **scope_fields,
     )

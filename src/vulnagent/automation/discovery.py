@@ -5317,6 +5317,11 @@ class AutomationDiscoveryEngine:
                 # passes it through; no second source is consulted here. Absent
                 # / empty keeps the historical conservative fallback.
                 taint_entry_names=metadata.get("taint_entry_names"),
+                # AUD-18 scope (same producer, same intake): the format source
+                # files the entry population is defined in. Absent keeps the
+                # historical whole-program projection; a requested scope is
+                # fail-closed by ``build_taint_summary`` when it cannot resolve.
+                taint_scope_files=metadata.get("taint_scope_files"),
             )
             # Q3: use only the frozen projection. A digest mismatch without a
             # usable graph stays explicitly ``unknown`` -- never reuse an older
@@ -5331,6 +5336,10 @@ class AutomationDiscoveryEngine:
                 # input; record the names here (and only here) so a reviewer can
                 # recompute it without trusting a model summary.
                 "taint_entry_basis": list(program_index.taint_entry_basis),
+                # AUD-18 scope: part of the taint digest identity; recorded
+                # here so a narrow projection can be audited against the
+                # requested format files.
+                "taint_scope_files": list(program_index.taint_scope_files),
                 "parser": program_index.parser,
                 "limitations": list(program_index.limitations),
             }

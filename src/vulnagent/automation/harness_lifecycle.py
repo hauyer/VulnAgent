@@ -45,6 +45,7 @@ __all__ = [
     "build_lifecycle_harness",
     "intake_metadata_with_taint_entries",
     "profile_taint_entry_names",
+    "profile_taint_scope_files",
 ]
 
 
@@ -508,6 +509,19 @@ LIFECYCLE_PROFILES: tuple[LifecycleProfile, ...] = (
 )
 
 
+def _format_profile(target_path: str | Path) -> LifecycleProfile | None:
+    """Return the mined profile whose format table this target declares."""
+
+    lower = str(target_path).lower()
+    for profile in LIFECYCLE_PROFILES:
+        if not profile.format_entry_names:
+            continue
+        if not any(sub in lower for sub in profile.project_substrings):
+            continue
+        return profile
+    return None
+
+
 def profile_taint_entry_names(target_path: str | Path) -> tuple[str, ...]:
     """AUD-18: the format entry population an intake target declares.
 
@@ -517,41 +531,61 @@ def profile_taint_entry_names(target_path: str | Path) -> tuple[str, ...]:
     byte-for-byte unchanged.
     """
 
-    lower = str(target_path).lower()
-    for profile in LIFECYCLE_PROFILES:
-        if not profile.format_entry_names:
-            continue
-        if not any(sub in lower for sub in profile.project_substrings):
-            continue
-        names: list[str] = []
-        seen: set[str] = set()
-        for spec in profile.format_entry_names:
-            for name in spec.entry_names:
-                if name not in seen:
-                    seen.add(name)
-                    names.append(name)
-        # ``> MAX_TAINT_ENTRY_NAMES`` is NOT truncated here: the request carries
-        # the full population and research's existing max_entry_names branch
-        # fail-closes it (``budget_exhausted``, ``paths == ()``).
-        if len(names) > MAX_TAINT_ENTRY_NAMES:
-            logger.warning(
-                "taint entry population exceeds %d names for %s; research will "
-                "fail closed with budget_exhausted:max_entry_names",
-                MAX_TAINT_ENTRY_NAMES,
-                profile.profile_id,
-            )
-        return tuple(names)
-    return ()
+    profile = _format_profile(target_path)
+    if profile is None:
+        return ()
+    names: list[str] = []
+    seen: set[str] = set()
+    for spec in profile.format_entry_names:
+        for name in spec.entry_names:
+            if name not in seen:
+                seen.add(name)
+                names.append(name)
+    # ``> MAX_TAINT_ENTRY_NAMES`` is NOT truncated here: the request carries
+    # the full population and research's existing max_entry_names branch
+    # fail-closes it (``budget_exhausted``, ``paths == ()``).
+    if len(names) > MAX_TAINT_ENTRY_NAMES:
+        logger.warning(
+            "taint entry population exceeds %d names for %s; research will "
+            "fail closed with budget_exhausted:max_entry_names",
+            MAX_TAINT_ENTRY_NAMES,
+            profile.profile_id,
+        )
+    return tuple(names)
+
+
+def profile_taint_scope_files(target_path: str | Path) -> tuple[str, ...]:
+    """AUD-18: the source files the declared format entry population is in.
+
+    Same profile, same producer, same evidence as
+    :func:`profile_taint_entry_names`: the union of ``source_files`` from the
+    matched format table. ``()`` means "no scope knowledge" and the intake
+    producer then never writes the key.
+    """
+
+    profile = _format_profile(target_path)
+    if profile is None:
+        return ()
+    files: list[str] = []
+    seen: set[str] = set()
+    for spec in profile.format_entry_names:
+        for path in spec.source_files:
+            if path not in seen:
+                seen.add(path)
+                files.append(path)
+    return tuple(files)
 
 
 def intake_metadata_with_taint_entries(
     target_path: str | Path,
     metadata: dict[str, object],
 ) -> dict[str, object]:
-    """AUD-18 single producer: inject ``taint_entry_names`` at intake.
+    """AUD-18 single producer: inject the taint basis keys at intake.
 
-    Returns the SAME mapping when the target declares no format table, so the
-    key is absent (not empty) and Discovery keeps the conservative path.
+    Writes ``taint_entry_names`` and the companion ``taint_scope_files``
+    together (same profile, same source evidence). Returns the SAME mapping
+    when the target declares no format table, so both keys stay absent (not
+    empty) and Discovery keeps the conservative path.
     """
 
     names = profile_taint_entry_names(target_path)
@@ -559,6 +593,9 @@ def intake_metadata_with_taint_entries(
         return metadata
     enriched = dict(metadata)
     enriched["taint_entry_names"] = list(names)
+    scope = profile_taint_scope_files(target_path)
+    if scope:
+        enriched["taint_scope_files"] = list(scope)
     return enriched
 
 
@@ -571,10 +608,14 @@ def match_lifecycle_profile(spec: TargetSpec) -> LifecycleProfile | None:
     without js_dostring), and internal-only headers can no longer hijack the
     call sequence.
     """
-    lower = spec.name.lower()
+    # Local admission names the target after the directory it was pointed at, so a
+    # snapshot admitted as ".../libarchive-<rev>/workspace/src" is named "src".
+    # Match the project family against the admitted source identity as well, or
+    # the curated carve-out never applies to a directory-based target.
+    family_text = f"{spec.name} {spec.source_url}".lower()
     entries = {e.name for e in spec.entry_functions}
     for profile in LIFECYCLE_PROFILES:
-        if not any(sub in lower for sub in profile.project_substrings):
+        if not any(sub in family_text for sub in profile.project_substrings):
             continue
         missing = tuple(s for s in profile.required_symbols if s not in entries)
         if missing:
