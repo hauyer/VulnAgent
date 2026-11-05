@@ -93,6 +93,14 @@ class RunBudget:
     _elapsed_before_resume: float = field(default=0.0, init=False, repr=False)
     _wall_seconds_before_resume: float = field(default=0.0, init=False, repr=False)
     _spent_seconds_before_resume: float = field(default=0.0, init=False, repr=False)
+    #: AUD-18 D2: the fuzz campaign clock. Preparation (index build + taint) is
+    #: timed and bounded separately by the caller and must NOT consume
+    #: ``wall_cap``; after :meth:`begin_campaign` the fuzz balance starts from
+    #: the full cap again. Offsets are cumulative totals captured at campaign
+    #: start (0.0 until then, so an un-started ledger charges exactly as before).
+    _campaign_started: bool = field(default=False, init=False, repr=False)
+    _campaign_elapsed_offset: float = field(default=0.0, init=False, repr=False)
+    _campaign_wall_offset: float = field(default=0.0, init=False, repr=False)
     #: W5: per-stage dimensional cost. stage -> {wall_seconds, calls, tokens}.
     stage_wall: dict[str, float] = field(default_factory=dict)
     stage_calls: dict[str, int] = field(default_factory=dict)
@@ -122,6 +130,43 @@ class RunBudget:
 
     def note_skipped_by_negative_memory(self) -> None:
         self.skipped_by_negative_memory += 1
+
+    def begin_campaign(self) -> None:
+        """Start the fuzz budget from zero after preparation (AUD-18 D2).
+
+        Everything booked before this call (index build, taint, build materials)
+        is preparation: the caller bounds it separately and it must not eat the
+        fuzz ``wall_cap``. Idempotent -- only the first call fixes the offsets,
+        so a resumed ledger that already began its campaign cannot re-open it.
+        """
+
+        if self._campaign_started:
+            return
+        self._campaign_started = True
+        self._campaign_elapsed_offset = self.elapsed_wall_seconds
+        self._campaign_wall_offset = self.wall_seconds
+
+    @property
+    def preparation_seconds(self) -> float:
+        """Preparation elapsed measured at campaign start (0 before it)."""
+
+        return self._campaign_elapsed_offset if self._campaign_started else 0.0
+
+    @property
+    def _epoch_wall_start(self) -> float:
+        return (
+            self._campaign_wall_offset
+            if self._campaign_started
+            else self._wall_seconds_before_resume
+        )
+
+    @property
+    def _epoch_elapsed_start(self) -> float:
+        return (
+            self._campaign_elapsed_offset
+            if self._campaign_started
+            else self._elapsed_before_resume
+        )
 
     # -- W5: per-stage dimensional booking / reserve / settle --------------
 
@@ -339,6 +384,44 @@ class RunBudget:
             or spent_seconds_before_resume > wall_cap + 2e-6
         ):
             raise invalid("resume_state_exceeds_snapshot")
+        # AUD-18 D2: the fuzz campaign clock is optional. A snapshot without it
+        # predates the split and MUST validate exactly as before (preparation
+        # charged to ``wall_cap``); once present it is strictly checked.
+        campaign_raw = snapshot.get("campaign")
+        campaign_started = False
+        campaign_elapsed_offset = 0.0
+        campaign_wall_offset = 0.0
+        if campaign_raw is not None:
+            campaign_fields = {
+                "started",
+                "elapsed_offset_seconds",
+                "wall_offset_seconds",
+            }
+            if (
+                not isinstance(campaign_raw, dict)
+                or set(campaign_raw) != campaign_fields
+            ):
+                raise invalid("campaign_state_invalid")
+            if not isinstance(campaign_raw.get("started"), bool):
+                raise invalid("campaign_started_invalid")
+            campaign_started = campaign_raw["started"]
+            campaign_elapsed_offset = finite_nonnegative(
+                campaign_raw.get("elapsed_offset_seconds"),
+                "campaign_elapsed_offset_seconds",
+            )
+            campaign_wall_offset = finite_nonnegative(
+                campaign_raw.get("wall_offset_seconds"),
+                "campaign_wall_offset_seconds",
+            )
+            if not campaign_started and (
+                campaign_elapsed_offset != 0.0 or campaign_wall_offset != 0.0
+            ):
+                raise invalid("campaign_offsets_without_start")
+            if campaign_started and (
+                campaign_elapsed_offset > elapsed + 2e-6
+                or campaign_wall_offset > wall_seconds + 2e-6
+            ):
+                raise invalid("campaign_offset_exceeds_snapshot")
         # Every completed process epoch is charged by the larger of measured
         # action wall time and elapsed wall time.  The cumulative charge at a
         # resume boundary therefore cannot be smaller than either cumulative
@@ -346,17 +429,27 @@ class RunBudget:
         # a self-consistent but damaged snapshot could lower
         # spent_seconds_before_resume and raise available in tandem, silently
         # restoring budget that had already been consumed.
-        if spent_seconds_before_resume + 2e-6 < max(
-            elapsed_before_resume, wall_seconds_before_resume,
-        ):
+        charged_before = max(
+            elapsed_before_resume - campaign_elapsed_offset
+            if campaign_started else elapsed_before_resume,
+            wall_seconds_before_resume - campaign_wall_offset
+            if campaign_started else wall_seconds_before_resume,
+        )
+        if spent_seconds_before_resume + 2e-6 < max(0.0, charged_before):
             raise invalid("resume_prior_spend_understates_history")
         expected_available = max(
             0.0,
             wall_cap
             - spent_seconds_before_resume
             - max(
-                wall_seconds - wall_seconds_before_resume,
-                elapsed - elapsed_before_resume,
+                wall_seconds - (
+                    campaign_wall_offset
+                    if campaign_started else wall_seconds_before_resume
+                ),
+                elapsed - (
+                    campaign_elapsed_offset
+                    if campaign_started else elapsed_before_resume
+                ),
             )
             - committed,
         )
@@ -417,8 +510,20 @@ class RunBudget:
             reserved=reserved,
             stage_tokens_unknown=set(unknown_tokens_raw),
         )
-        current_epoch_wall = max(0.0, wall_seconds - wall_seconds_before_resume)
-        current_epoch_elapsed = max(0.0, elapsed - elapsed_before_resume)
+        current_epoch_wall = max(
+            0.0,
+            wall_seconds - (
+                campaign_wall_offset
+                if campaign_started else wall_seconds_before_resume
+            ),
+        )
+        current_epoch_elapsed = max(
+            0.0,
+            elapsed - (
+                campaign_elapsed_offset
+                if campaign_started else elapsed_before_resume
+            ),
+        )
         ledger._elapsed_before_resume = elapsed + downtime
         ledger._wall_seconds_before_resume = wall_seconds
         ledger._spent_seconds_before_resume = (
@@ -426,6 +531,13 @@ class RunBudget:
             + max(current_epoch_wall, current_epoch_elapsed)
             + downtime
         )
+        if campaign_started:
+            # The resumed process starts a fresh campaign epoch: preparation is
+            # already outside the charge above and must not be subtracted twice,
+            # while a later ``begin_campaign`` stays a no-op.
+            ledger._campaign_started = True
+            ledger._campaign_elapsed_offset = elapsed + downtime
+            ledger._campaign_wall_offset = wall_seconds
         return ledger
 
     @property
@@ -438,15 +550,19 @@ class RunBudget:
         """
         if self.wall_cap is None:
             return None
-        epoch_elapsed = max(0.0, time.monotonic() - self._started_monotonic)
+        # AUD-18 D2: the balance is measured on the fuzz campaign clock, not on
+        # the ledger-creation clock, so preparation never consumes the cap.
+        epoch_elapsed = max(
+            0.0, self.elapsed_wall_seconds - self._epoch_elapsed_start,
+        )
         return self._available_for_epoch_elapsed(epoch_elapsed)
 
     def _available_for_epoch_elapsed(self, epoch_elapsed: float) -> float:
-        """Compute balance against a captured current-process elapsed value."""
+        """Compute balance against a captured current-epoch elapsed value."""
         # Within a process epoch, ``max`` avoids charging serial work twice in
         # measured actions and elapsed coordination. Validated process downtime
         # is already included in ``_spent_seconds_before_resume``.
-        epoch_booked = max(0.0, self.wall_seconds - self._wall_seconds_before_resume)
+        epoch_booked = max(0.0, self.wall_seconds - self._epoch_wall_start)
         spent = self._spent_seconds_before_resume + max(epoch_booked, epoch_elapsed)
         assert self.wall_cap is not None
         return max(0.0, self.wall_cap - spent - self._committed)
@@ -506,8 +622,12 @@ class RunBudget:
         pure projection of the ledger; nothing is cached.
         """
         epoch_elapsed = max(0.0, time.monotonic() - self._started_monotonic)
+        campaign_elapsed = max(
+            0.0,
+            self._elapsed_before_resume + epoch_elapsed - self._epoch_elapsed_start,
+        )
         available = (
-            self._available_for_epoch_elapsed(epoch_elapsed)
+            self._available_for_epoch_elapsed(campaign_elapsed)
             if self.wall_cap is not None else None
         )
         return {
@@ -519,6 +639,11 @@ class RunBudget:
             ),
             "available": round(available, 6) if available is not None else None,
             "committed_reserved": round(self._committed, 6),
+            "campaign": {
+                "started": self._campaign_started,
+                "elapsed_offset_seconds": round(self._campaign_elapsed_offset, 6),
+                "wall_offset_seconds": round(self._campaign_wall_offset, 6),
+            },
             "reserved": {k: round(v, 6) for k, v in self.reserved.items()},
             "probes": self.probes,
             "executions": self.executions,
