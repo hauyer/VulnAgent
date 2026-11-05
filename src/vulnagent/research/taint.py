@@ -61,7 +61,15 @@ class TaintCaps:
     """Injection-friendly caps (§2.7); every counter can be hit on purpose."""
 
     max_functions: int = 4096
-    max_steps_per_function: int = 256
+    #: Per-function fact-scan budget. The tracer counts every fact scan, and a
+    #: callee is re-scanned once per incoming tainted argument, so the bound has
+    #: to clear one full scan of the largest function plus the re-entries allowed
+    #: by ``max_paths_per_source``. Measured on libarchive 03b4260: largest
+    #: function 1814 facts, ~15 re-scans per emitted path, so
+    #: ``1814 + 31 * 15 ~= 2279``; 4096 keeps ~1.8x headroom. The old 256 was
+    #: below 205 real functions' fact counts and made every production trace
+    #: fail closed before a single path was emitted.
+    max_steps_per_function: int = 4096
     max_summary_depth: int = 8
     max_paths_per_source: int = 32
     max_total_paths: int = 256

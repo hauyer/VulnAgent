@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from vulnagent.research import taint
 from vulnagent.research.program_index import index_from_ingest_and_map
 from vulnagent.research.program_model import ProgramModelProvider
 from vulnagent.research.taint import (
@@ -105,6 +106,60 @@ class TestCapsFailClosed:
         assert summary.status == "path_found"
         assert summary.truncated is False
         assert any(path.sink.tier == "write" for path in summary.paths)
+
+
+def _wide_project(statements: int = 300) -> str:
+    """One function with ``statements`` facts and no taint reaching a sink."""
+    body = "\n".join("  g_slot = 0;" for _ in range(statements))
+    return (
+        "#include <stdint.h>\n"
+        "volatile int g_slot;\n"
+        "void wide(uint8_t *dst, const uint8_t *src) {\n"
+        "  (void)dst;\n"
+        "  (void)src;\n"
+        f"{body}\n"
+        "}\n"
+    )
+
+
+async def _wide_index(tmp_path: Path, statements: int = 300):
+    (tmp_path / "lib.c").write_text(_wide_project(statements), encoding="utf-8")
+    pm = await ProgramModelProvider(token_budget=4000).build(tmp_path)
+    entry = pm.symbol("wide")
+    assert entry is not None
+    pm = replace(pm, entry_points=({"name": entry.qualified_name},))
+    index = index_from_ingest_and_map(None, pm)
+    return pm, replace(index, source_facts=pm.call_facts)
+
+
+class TestStepBudgetCoversRealFunctions:
+    """The default step budget must clear a single large real function.
+
+    The tracer counts one step per fact scan, so ``256`` sat below 205 function
+    fact counts measured on libarchive (largest 1814) and every production
+    trace failed closed before emitting a path. This fixture pins the boundary:
+    the old value still fails closed, the raised default clears it.
+    """
+
+    async def test_300_fact_function_clears_default_step_budget(
+        self, tmp_path: Path,
+    ) -> None:
+        pm, index = await _wide_index(tmp_path)
+        facts = len(taint._facts_by_function(index.source_facts).get(
+            pm.symbol("wide").qualified_name, ()
+        ))
+        assert facts > 256
+
+        old = build_taint_summary(
+            index, program_map=pm, caps=TaintCaps(max_steps_per_function=256)
+        )
+        assert old.status == "budget_exhausted"
+        assert old.reason == f"{REASON_BUDGET_PREFIX}max_steps_per_function"
+
+        summary = build_taint_summary(index, program_map=pm, caps=TaintCaps())
+        assert summary.status == "no_path"
+        assert summary.reason == ""
+        assert summary.paths == ()
 
 
 class TestUnavailableIsNotBudget:
