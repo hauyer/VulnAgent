@@ -207,6 +207,36 @@ class TestPathBudgetCoversRealFanout:
         assert len(summary.paths) >= 100
 
 
+#: 2026-11-05 unbounded measurement on the real libarchive 03b4260 workspace:
+#: ``(measured peak, default)``. The default is the smallest power of two that is
+#: >= 2x the peak, taken over the three entry populations.
+_CALIBRATION = {
+    "max_functions": (1_133, 4096),
+    "max_steps_per_function": (1_176_553, 4_194_304),
+    "max_summary_depth": (7, 16),
+    "max_paths_per_source": (40_182, 131_072),
+    "max_total_paths": (435_847, 1_048_576),
+    "max_path_len": (16, 32),
+    "max_global_flows": (67_440, 262_144),
+}
+
+
+class TestCalibratedDefaults:
+    """Defaults are measured, not guessed: 2x peak rounded up to a power of two."""
+
+    @pytest.mark.parametrize("field", sorted(_CALIBRATION))
+    def test_default_is_double_peak_rounded_to_power_of_two(
+        self, field: str,
+    ) -> None:
+        peak, expected = _CALIBRATION[field]
+        value = getattr(TaintCaps(), field)
+
+        assert value == expected
+        assert value >= 2 * peak
+        assert value & (value - 1) == 0  # power of two
+        assert value // 2 < 2 * peak  # and the smallest such power of two
+
+
 class TestUnavailableIsNotBudget:
     async def test_regex_parser_is_unavailable_not_budget(self, tmp_path: Path) -> None:
         pm, index = await _index_for(tmp_path)

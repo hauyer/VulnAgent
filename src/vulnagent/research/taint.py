@@ -60,25 +60,31 @@ _TIER_ORDER: tuple[str, ...] = ("write", "exec", "leak", "read")
 class TaintCaps:
     """Injection-friendly caps (§2.7); every counter can be hit on purpose."""
 
+    # Calibrated 2026-11-05 on the real libarchive 03b4260 workspace: each entry
+    # population (all 690 admitted declarations, 7z/RAR5 only, tar only) was run
+    # once with every cap lifted to ``1 << 31``. Default = smallest power of two
+    # that is >= 2x the measured peak. Peaks below are maxima over those runs.
     max_functions: int = 4096
-    #: Per-function fact-scan budget. The tracer counts every fact scan, and a
-    #: callee is re-scanned once per incoming tainted argument, so the bound has
-    #: to clear one full scan of the largest function plus the re-entries allowed
-    #: by ``max_paths_per_source``. Measured on libarchive 03b4260: largest
-    #: function 1814 facts, ~15 re-scans per emitted path, so
-    #: ``1814 + 31 * 15 ~= 2279``; 4096 keeps ~1.8x headroom. The old 256 was
-    #: below 205 real functions' fact counts and made every production trace
-    #: fail closed before a single path was emitted.
-    max_steps_per_function: int = 4096
-    max_summary_depth: int = 8
-    #: Per-source path budget. One tainted entry parameter can fan out through
-    #: global variables, so 32 dropped every real path of the first source it
-    #: met (measured peak 262 paths from a single RAR5 entry parameter on
-    #: libarchive 03b4260). 512 keeps ~1.95x headroom over that measurement.
-    max_paths_per_source: int = 512
-    max_total_paths: int = 256
-    max_path_len: int = 16
-    max_global_flows: int = 64
+    #: Peak measured: 1133 analyzed functions (all-declared, 2026-11-05);
+    #: 2x = 2266 -> 2**12.
+    #: Per-function fact-scan budget. Peak measured: 1_176_553 scans of one
+    #: function in a single-source trace (unbounded all-declared run,
+    #: 2026-11-05); 2x = 2_353_106 -> 2**22. It counts re-scans, so it follows
+    #: the per-source fan-out rather than the largest single function size.
+    max_steps_per_function: int = 4_194_304
+    #: Peak measured: 7 (2x = 14 -> 2**4).
+    max_summary_depth: int = 16
+    #: Per-source path budget. Peak measured: 40_182 paths from one entry
+    #: parameter (unbounded all-declared run, 2026-11-05); 2x = 80_364 -> 2**17.
+    max_paths_per_source: int = 131_072
+    #: Peak measured: 435_847 paths (all-declared population, 2026-11-05);
+    #: 2x = 871_694 -> 2**20.
+    max_total_paths: int = 1_048_576
+    #: Peak measured: 16 call-chain edges (2x = 32 -> 2**5).
+    max_path_len: int = 32
+    #: Peak measured: 67_440 global flows in one trace (all-declared, 2026-11-05);
+    #: 2x = 134_880 -> 2**18.
+    max_global_flows: int = 262_144
 
     def to_dict(self) -> dict[str, int]:
         return {
