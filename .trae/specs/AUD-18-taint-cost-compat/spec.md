@@ -488,3 +488,63 @@ S 臂 counters：`functions_analyzed=169`、`scope_defined_functions=187`、`ste
 2. 作用域外共享工具代码不再产路径：若真实数据流必须经过作用域外函数，该路径会缺失。这是“按格式收窄”的已知代价，报告只把它当 lead，不作判定。
 3. 若后续 profile 需要按格式分别生效（当前为三格式并集），可把 `taint_scope_files` 拆成每格式一次构造；需单独批准。
 
+## 12. 有界路径样本与 distinct sink 汇总（2026-11-05，代码 `d422449`）
+
+`taint_summary.json` 只有计数，报告无法回查“哪条路径落在哪一行”。本轮只补齐**可回查的样本**与**聚合视图**，不改变污点算法、不抬 cap、不跑全量。
+
+### 12.1 A：有界路径样本（`taint_paths_sample.json`）
+
+- 常量 `MAX_TAINT_PATH_SAMPLE_PER_TIER = 200`（`research/taint.py`）。依据：真实 run 的 `write=51 607`、`read=2 032`，每 tier 200 使证据文件 ≤400 行（约 40 KB），人能读完且仍指认具体 `source -> sink`。**这是样本，不是全量**。
+- 取法：按 tier 分组，tier 名升序（`read` 在前、`write` 在后），组内按 `path_id` 升序取前 N。确定性、可复算。
+- 每条字段：`path_id`、`source_symbol`、`sink_symbol`、`sink_name`、`sink_location`（`file:line`）、`sink_tier`、`path_len`、`confidence`。
+- 顶层同时写 `sampled_of_total`（`"400/53639"`）与 `sample_digest`（`sha256`，覆盖 `taint_digest` + 全部样本行，规范化 JSON）；总数仍以 `taint_summary.json` 为准。
+- fail-closed：样本生成/落盘失败**不让 run 失败**；`stages["taint"]` 追加 `sample_status="failed"` 与 `sample_reason`（截断 200 字符）；`taint_summary.json` 与 `record("taint", ...)` 照常执行。成功路径不新增 stage 键，避免改动既有 stage 键集断言。
+- 5 条测试（`tests/research/test_taint_path_sample.py`）：每 tier 上限与 `sampled_of_total`、`sample_digest` 可复算、默认上限有界、失败只标 stage、成功落盘。
+
+### 12.2 真实 run（不带 `--execute`）
+
+| 项 | 值 |
+|---|---|
+| out dir | `artifacts/aud18_scope_e2e_sample_2026-11-05` |
+| run_id | `9c761706c9164f488933` |
+| `status` / `truncated` / `path_count` | `path_found` / `false` / 53 639 |
+| `scope_defined_functions` | 187 |
+| `taint_digest` | `95583d410c8ce6b519a04d48ee954db29c5c81dec8a082413ffbe3f37c837b09` |
+| 样本 | `per_tier=200`、`sampled=400`、`total=53639`、`sampled_of_total="400/53639"` |
+| `sample_digest` | `c850b45e05a0f65c889253af2094493c6c7e1a1a63254a7e6a7c2b187454952a` |
+
+本 run 的 snapshot 为 `snap-5efc66086e5b`，与上一 run（`snap-1bb3340b1b83`、digest `62be9b…`）不同——工作区被另一条线改动；路径数与 counters 不变。
+
+### 12.3 B：distinct sink 汇总（`artifacts/aud18_sinks_2026-11-05/sinks.md`）
+
+从该 run 冻结的 `ProgramIndex.taint_entry_basis` / `taint_scope_files` 重算，校验重算 digest 与落盘 `taint_summary.json` 相同后聚合。聚合键 = 终点 `file:line` + 终点函数 + `sink_tier`。
+
+| 类别 | 分组数 | 路径数 |
+|---|---|---|
+| `unguarded` | **0** | **0** |
+| `unknown` | 51 | 4 229 |
+| `guarded` | 66 | 49 410 |
+| 合计 | 117 | 53 639 |
+
+- `unknown` 的高位条目几乎全是分配/释放（`free`/`calloc`/`malloc`/`realloc`），它们是 `write` 层计数但不是索引型 sink；按“不许猜”的口径不能写成 `guarded`。
+- 唯一“索引/拷贝写入但本地无断言”的是 `setup_decode_folder` `7zip.c:4200`（158 条）：上界依赖 `extract_pack_stream` 的 `folder_outbytes_remaining` 上限（3762-3764）与 `get_uncompressed_data` 的消费计数这一跨函数不变量，本行无断言 → `unknown`。
+- 结论：本轮**没有可指认的越界写/读落点**；`riscv_Convert:4693` 属 `guarded`（见 §12.4）。该表不改变任何漏洞状态。
+
+### 12.4 C：`riscv_Convert` 只读核查（**有检查**）
+
+冻结工作区 `artifacts/research/workspaces/9c761706c9164f488933/workspace/src/libarchive/archive_read_support_format_7zip.c`：
+
+- `4666-4668`：`if (size < 8) return 0;` 然后 `size -= 8;`。
+- `4671`：`for (i = 0; i <= size; i += 2)` → `i` 最大 `原size - 8`（奇数时为 `原size - 9`），故 `i + 3 <= 原size - 5`，`buf[i+3]` 写入在 `[0, 原size)` 内。
+- 同分支另有 `4688/4690/4693`（写 `i+1/i+2/i+3`）；AUIPC 分支 `4702-4704`（读 `i+1..i+3`）、`4708`/`4730`（读 `i+4..i+7`）、`4738-4739`（写 `i..i+7`），在 `i <= 原size-8` 下均不越界。
+- `buf` 的来路：`decompress` 在 `2057-2058` 调用 `riscv_Convert(zip, buff, *outbytes)`；`buff` 由 `extract_pack_stream` 的 `3741-3744` 给出——`buff_out = uncompressed_buffer + uncompressed_buffer_bytes_remaining`，`bytes_out = uncompressed_buffer_size - uncompressed_buffer_bytes_remaining`。分配在 `3667-3678`（`malloc(UBUFF_SIZE=64 KiB 或 align_size(minimum))`），扩容在 `3701-3708`（`realloc`）；`uncompressed_buffer_bytes_remaining` 不超过 `uncompressed_buffer_size`（`3771-3772`）。
+- 结论：**有检查**（函数内 `size -= 8` + `i <= size` 保证写入上界，调用方保证 `size` 是从 `buf` 到分配末尾的可用长度）。
+
+### 12.5 遗留
+
+1. 样本只覆盖每 tier 前 200 条（按 `path_id`），不能代表全部 53 639 条分布；全量仍只在 `taint_summary.json` 的计数里。
+2. `sinks.md` 的 `guarded/unknown/attacker` 是静态人工判定，绑定这一份 snapshot；工作区变更后需重算，不能跨 snapshot 复用。
+3. `4200` 的 `unknown` 可通过加一条本地断言（`s[i] + bytes <= folder_outbytes_remaining`）转为 `guarded`，但会被 harness/格式线改动影响，本轮不改代码。
+4. `dist_cache_touch` 的 `q[idx]` 初始下标上界（`851`）未见本地检查，本表只标了 `854/856` 的循环下标；是否可达需动态证据。
+
+

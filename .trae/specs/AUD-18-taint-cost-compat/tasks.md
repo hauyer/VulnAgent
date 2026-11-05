@@ -90,6 +90,17 @@
 - [x] 4.6.7 真实同进程探针：S 臂 `path_found` / `truncated=false` / 53 639 / 136.68 s；A 臂 `budget_exhausted:max_steps_per_function` / 155 250 / true / 204.60 s；准备期 ≈187.9 s < 480 s → 判据成立
 - [x] 4.6.8 未抬任何 cap、未碰 harness 构建、未跑 `--execute`；`spec.md` §11 / `tasks.md` / `progress.md` 收口
 
+## T4.7 有界路径样本 + distinct sink 汇总（已完成，代码 `d422449`）
+
+- [x] 4.7.1 `taint.py`：`MAX_TAINT_PATH_SAMPLE_PER_TIER = 200`（依据：真实 run write 51 607 / read 2 032，400 行 ≈ 40 KB）；`build_taint_path_sample(summary, *, per_tier=...)`
+- [x] 4.7.2 每 tier 按 `path_id` 排序取前 N；每条含 `path_id` / 起点 / 终点符号 / 终点 `file:line` / `sink_tier` / `path_len` / `confidence`
+- [x] 4.7.3 落盘同时写 `sample_digest`（锚定 `taint_digest` + 行）与 `sampled_of_total`（`400/53639`）；样本不是全量
+- [x] 4.7.4 fail-closed：样本失败只在 `stages["taint"]` 写 `sample_status=failed` + `sample_reason`，`taint_summary.json` 与 `record` 照常；成功路径不新增 stage 键（不改既有断言）
+- [x] 4.7.5 新增 `tests/research/test_taint_path_sample.py` 5 条；`tests/research` 595 passed, 1 skipped
+- [x] 4.7.6 真实 run `9c761706c9164f488933` 落盘 `taint_paths_sample.json`：`sampled=400`、`total=53639`、`sample_digest=c850b45e…`
+- [x] 4.7.7 `artifacts/aud18_sinks_2026-11-05/sinks.md`：117 组、53 639 条；guarded 66 组/49 410 条、unknown 51 组/4 229 条、unguarded 0
+- [x] 4.7.8 `riscv_Convert` 只读核查：**有检查**（`size<8` 早退 + `size-=8` + `i<=size`）；不改代码、不提 issue
+
 ## T5 单项批准前禁止事项
 
 - [ ] 5.1 不实现 (c) 的任何代码（本规格评审通过后再开 T4）
