@@ -229,6 +229,31 @@ def _unwrap_target(node: Node | None) -> Node | None:
     return current
 
 
+def _index_role(node: Node, body: Node | None) -> str:
+    """Syntactic role of one subscript node: ``store`` (assignment LHS) or ``load``.
+
+    Walks ancestors up to the function body; only the first enclosing
+    assignment decides, and only when this node lies inside its left subtree.
+    This records shape only -- it never resolves aliases, types or bounds.
+    """
+    parent = node.parent
+    while parent is not None and parent != body:
+        if parent.type in _ASSIGNMENT_TYPES:
+            left = (
+                parent.child_by_field_name("left")
+                or parent.child_by_field_name("declarator")
+            )
+            if (
+                left is not None
+                and left.start_byte <= node.start_byte
+                and node.end_byte <= left.end_byte
+            ):
+                return "store"
+            return "load"
+        parent = parent.parent
+    return "load"
+
+
 def _write_targets(node: Node | None, source: bytes) -> list[dict[str, Any]]:
     """Structured backing-store write targets for one assignment LHS.
 
@@ -747,6 +772,7 @@ class NativeSourceParser:
                     {
                         **base,
                         "kind": "index",
+                        "role": _index_role(node, body),
                         "container": _text(container, source),
                         "index": _text(index, source),
                         "index_identifiers": _identifier_names(index, source),

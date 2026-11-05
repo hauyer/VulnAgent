@@ -23,6 +23,7 @@ from vulnagent.research.program_index import index_from_ingest_and_map
 from vulnagent.research.program_model import ProgramModelProvider
 from vulnagent.research.reachability import ReachabilitySummary
 from vulnagent.research.sink_catalog import (
+    ARRAY_INDEX_READ,
     ARRAY_INDEX_WRITE,
     DANGEROUS_SINKS,
     SINK_BY_NAME,
@@ -245,13 +246,26 @@ class TestArrayIndexWriteSubtype:
         read_paths = [
             path for path in summary.paths if path.sink.tier == "read"
         ]
-        # ``y = src[0]`` feeds the memcpy source argument: write and read are
-        # bucketed separately, never merged into one count.
+        # ``y = src[0]`` feeds the memcpy source argument. AUD-20 makes the
+        # indexed load itself a read-tier sink, so this fixture now has TWO
+        # read paths: the ``memcpy`` source argument and ``src[0]``.
         assert len(write_paths) == 1
-        assert len(read_paths) == 1
-        assert read_paths[0].sink.subtype == "memcpy_dst"
-        assert read_paths[0].sink.line == _INDEXED_READ_LINE
-        assert read_paths[0].steps[-1].kind == "call_arg"
+        assert len(read_paths) == 2
+        memcpy_reads = [
+            path for path in read_paths if path.sink.subtype == "memcpy_dst"
+        ]
+        indexed_reads = [
+            path for path in read_paths if path.sink.subtype == ARRAY_INDEX_READ
+        ]
+        assert len(memcpy_reads) == 1
+        assert memcpy_reads[0].sink.line == _INDEXED_READ_LINE
+        assert memcpy_reads[0].steps[-1].kind == "call_arg"
+        assert len(indexed_reads) == 1
+        # ``uint8_t y = src[0];`` is one line above the ``memcpy``.
+        assert indexed_reads[0].sink.line == _INDEXED_READ_LINE - 1
+        assert indexed_reads[0].sink.cwe == "CWE-125"
+        assert indexed_reads[0].sink.callsite_id.startswith("index:")
+        assert indexed_reads[0].steps[-1].kind == "index_read"
 
         callsite = _memcpy_callsite(index, function_contains="sink_read")
         assert summary.paths_by_callsite[callsite.stable_callsite_id] == "path_found"

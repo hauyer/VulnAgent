@@ -62,10 +62,9 @@ class TestTierDefinition:
     def test_every_catalog_entry_declares_a_known_tier(self) -> None:
         tiers = {sink.tier for sink in DANGEROUS_SINKS}
         assert tiers <= set(SINK_TIER_ORDER)
-        # Every hazard tier that can come from a *call* is represented in the
-        # catalog. ``read`` is a taint-side bucket (index/deref reads), not a
-        # call-shaped sink, so it has no catalog entry by design.
-        assert tiers == {"write", "exec", "leak"}
+        # AUD-20: ``read`` is now also call-shaped (the library read family),
+        # so every tier of SINK_TIER_ORDER has a catalog entry.
+        assert tiers == {"write", "exec", "leak", "read"}
 
 
 class TestOriginalEntriesUnchanged:

@@ -31,6 +31,7 @@ __all__ = [
     "SINK_BY_NAME",
     "SINK_TIER_ORDER",
     "ARRAY_INDEX_WRITE",
+    "ARRAY_INDEX_READ",
     "USE_AFTER_FREE",
     "scan_sinks",
 ]
@@ -41,6 +42,13 @@ __all__ = [
 #: selects it from ``write_targets`` (an index expression must exist), never
 #: from a function name.
 ARRAY_INDEX_WRITE = "array_index_write"
+
+#: Subtype for an indexed load (``t = buf[i]`` / ``while (p[-1])``). Mirrors
+#: :data:`ARRAY_INDEX_WRITE` as a *shape* label, but under the ``read`` tier
+#: (CWE-125). It never enters :data:`DANGEROUS_SINKS` and never becomes a
+#: second authority; the taint stage selects it from a parser index fact whose
+#: role is ``load`` plus a tainted container base or index, never from a name.
+ARRAY_INDEX_READ = "array_index_read"
 
 #: Subtype for a same-function ``free(p)`` followed by a ``p->f`` / ``*p``
 #: access. Like :data:`ARRAY_INDEX_WRITE` it is a *shape* label under the
@@ -167,6 +175,28 @@ DANGEROUS_SINKS: tuple[Sink, ...] = (
          tier="leak", subtype="format_string", danger_arg_indices=(1,)),
     Sink("syslog", "fmt", 1, "CWE-134", False,
          tier="leak", subtype="format_string", danger_arg_indices=(1,)),
+    # --- AUD-20 append: read (out-of-bounds read, CWE-125) ---
+    # Closed family: named callees that read pointer arguments and perform no
+    # write to caller memory. Writers (``strncpy``/``memcpy``) stay in the
+    # write families above and are never duplicated here.
+    Sink("strlen", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0,)),
+    Sink("strnlen", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0,)),
+    Sink("strcmp", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0, 1)),
+    Sink("strncmp", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0, 1)),
+    Sink("memcmp", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0, 1)),
+    Sink("memchr", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0, 1)),
+    Sink("strchr", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0,)),
+    Sink("strrchr", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0,)),
+    Sink("strstr", "read", 0, "CWE-125", False,
+         tier="read", subtype="lib_read", danger_arg_indices=(0, 1)),
 )
 
 SINK_BY_NAME: dict[str, Sink] = {s.name: s for s in DANGEROUS_SINKS}

@@ -21,6 +21,7 @@ from vulnagent.research.program_index import ProgramIndex, index_digest
 from vulnagent.research.program_model import ProgramMap
 from vulnagent.research.reachability import reachable_function_names
 from vulnagent.research.sink_catalog import (
+    ARRAY_INDEX_READ,
     ARRAY_INDEX_WRITE,
     SINK_BY_NAME,
     USE_AFTER_FREE,
@@ -66,6 +67,9 @@ MAX_TAINT_ENTRY_NAMES = 2048
 
 #: Synthetic callsite prefix for assignment stores (no real call site exists).
 STORE_CALLSITE_PREFIX = "store:"
+
+#: Synthetic callsite prefix for indexed loads (no real call site exists).
+INDEX_READ_CALLSITE_PREFIX = "index:"
 
 #: Bounded on-disk path sample per sink tier. Rationale (2026-11-05): the
 #: real libarchive run has 51 607 ``write`` and 2 032 ``read`` paths, so a
@@ -323,11 +327,63 @@ def _scope_basis_digest(files: tuple[str, ...]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def normalize_taint_macro_reads(raw: object) -> tuple[str, ...]:
+    """AUD-20: normalize one configured macro-read name list.
+
+    The *names* come from the caller's profile/profile config, never from this
+    module. Normalization mirrors :func:`normalize_taint_entry_names` but
+    deduplicates by casefolded identity (matching :func:`_callee_base`) while
+    keeping the caller's original spelling for the report.
+    """
+
+    names = normalize_taint_entry_names(raw)
+    deduped: dict[str, str] = {}
+    for name in names:
+        deduped.setdefault(name.casefold(), name)
+    return tuple(deduped[key] for key in sorted(deduped))
+
+
+def _macro_reads_digest(names: tuple[str, ...]) -> str:
+    """Canonical anchor of the configured macro-read names (``""`` when empty)."""
+
+    if not names:
+        return ""
+    canonical = json.dumps(
+        sorted(name.casefold() for name in names),
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _macro_read_sinks(names: tuple[str, ...]) -> dict[str, Sink]:
+    """Build the configured macro-read sink surface keyed by casefolded name.
+
+    These sinks are *configured*, not curated: they never enter
+    :data:`DANGEROUS_SINKS`, and an empty configuration yields ``{}`` so the
+    default projection stays byte-for-byte unchanged.
+    """
+
+    return {
+        name.casefold(): Sink(
+            name=name,
+            kind="read",
+            arg_index=0,
+            cwe="CWE-125",
+            needs_length_check=False,
+            tier="read",
+            subtype="macro_read",
+            danger_arg_indices=(0,),
+        )
+        for name in names
+    }
+
+
 def _digest(
     index: ProgramIndex,
     caps: TaintCaps,
     entry_basis_digest: str = "",
     scope_basis_digest: str = "",
+    macro_reads_digest: str = "",
 ) -> str:
     """Explicit ``taint_digest`` (§2.5): a superset anchor of ``index_digest``."""
 
@@ -351,6 +407,10 @@ def _digest(
         # Same rule for the file scope: a narrower scope produces a different
         # projection on one snapshot, so it cannot reuse a cached anchor.
         payload["scope_basis_digest"] = scope_basis_digest
+    if macro_reads_digest:
+        # AUD-20: configured macro-read names change the sink surface, so two
+        # configurations on one snapshot must never share an anchor.
+        payload["macro_reads_digest"] = macro_reads_digest
     canonical = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
@@ -368,11 +428,13 @@ def taint_digest_for(index: ProgramIndex, caps: TaintCaps | None = None) -> str:
 
     basis = normalize_taint_entry_names(index.taint_entry_basis)
     scope = normalize_taint_scope_files(index.taint_scope_files)
+    macro = normalize_taint_macro_reads(index.taint_macro_reads)
     return _digest(
         index,
         caps or TaintCaps(),
         _entry_basis_digest(basis),
         _scope_basis_digest(scope),
+        _macro_reads_digest(macro),
     )
 
 
@@ -491,9 +553,13 @@ def _identity(facts: list[dict]) -> tuple[str, str, str]:
     return function, file, (hashes[0] if hashes else "")
 
 
-def _sink_of(fact: dict) -> tuple[Sink, str] | None:
+def _sink_of(
+    fact: dict, extra_sinks: dict[str, Sink] | None = None,
+) -> tuple[Sink, str] | None:
     base = _callee_base(str(fact.get("callee") or ""))
     sink = SINK_BY_NAME.get(base)
+    if sink is None and extra_sinks:
+        sink = extra_sinks.get(base)
     return (sink, base) if sink is not None else None
 
 
@@ -578,6 +644,7 @@ def _field_write_step_kind(fact: dict) -> str:
 def _direct_summary(
     resolver: _CallResolver,
     facts: list[dict],
+    extra_sinks: dict[str, Sink] | None = None,
 ) -> FunctionSummary:
     """Direct (intra-procedural) summary: params -> sink / return only."""
 
@@ -591,7 +658,7 @@ def _direct_summary(
     for fact in facts:
         kind = fact.get("kind")
         if kind == "call":
-            found = _sink_of(fact)
+            found = _sink_of(fact, extra_sinks)
             if found is None:
                 continue
             sink, _ = found
@@ -719,6 +786,7 @@ def _substitute(
     caps: TaintCaps,
     depth: dict[str, int],
     steps: dict[str, int],
+    extra_sinks: dict[str, Sink] | None = None,
 ) -> FunctionSummary:
     """Bottom-up substitution of callee summaries into this caller."""
 
@@ -730,7 +798,7 @@ def _substitute(
     for fact in facts:
         if fact.get("kind") != "call":
             continue
-        found = _sink_of(fact)
+        found = _sink_of(fact, extra_sinks)
         if found is not None:
             continue  # direct sink already handled
         base = _callee_base(str(fact.get("callee") or ""))
@@ -816,6 +884,7 @@ class _Tracer:
         globals_: set[str],
         caps: TaintCaps,
         source: TaintSource,
+        extra_sinks: dict[str, Sink] | None = None,
     ) -> None:
         self.grouped = grouped
         self.summaries = summaries
@@ -824,6 +893,7 @@ class _Tracer:
         self.globals = globals_
         self.caps = caps
         self.source = source
+        self.extra_sinks = extra_sinks or {}
         self.paths: dict[str, list[TaintPath]] = {tier: [] for tier in _TIER_ORDER}
         self.global_flows = 0
         self.per_source = 0
@@ -903,6 +973,13 @@ class _Tracer:
                     # T11: an indexed store target is a write-tier sink whose
                     # shape (not a function name) proves ``array_index_write``.
                     self._emit_store(fact, function, store, steps, edges, via_global)
+            elif kind == "index":
+                # AUD-20: an indexed LOAD is a read-tier sink (CWE-125). The
+                # role comes from the parser (store = assignment LHS), so a
+                # store never produces a read path and vice versa.
+                self._maybe_index_read(
+                    fact, function, tainted, steps, edges, via_global,
+                )
             elif kind == "call":
                 arguments = [list(item or ()) for item in fact.get("argument_identifiers") or ()]
                 callee = _callee_base(str(fact.get("callee") or ""))
@@ -914,7 +991,7 @@ class _Tracer:
                     function=function, steps=steps, via_global=via_global,
                 )
 
-                found = _sink_of(fact)
+                found = _sink_of(fact, self.extra_sinks)
                 if found is not None:
                     sink, _ = found
                     callsite_id = self.resolver.resolve(
@@ -1234,6 +1311,68 @@ class _Tracer:
         )
         self._record(path, "write")
 
+    def _maybe_index_read(
+        self,
+        fact: dict,
+        function: str,
+        tainted: set[str],
+        steps: tuple[TaintStep, ...],
+        edges: int,
+        via_global: bool,
+    ) -> None:
+        """AUD-20: emit one ``array_index_read`` path for a tainted indexed load.
+
+        Trigger: the parser marked the subscript as a ``load`` AND either the
+        container base is a tainted identifier (``buf[i]`` / ``p->buf[i]`` ->
+        ``p``) or one of the index identifiers is tainted. Anything else stays
+        silent; no names, no types and no bounds are guessed.
+        """
+
+        if str(fact.get("role") or "") != "load":
+            return
+        text = str(fact.get("container") or "").strip()
+        base = text if text.isidentifier() else _deref_base(text)
+        identifiers = [base] if base else []
+        identifiers.extend(
+            str(item) for item in fact.get("index_identifiers") or ()
+            if isinstance(item, str) and item
+        )
+        hit, used_global = self._tainted_arg(identifiers, tainted)
+        if not hit:
+            return
+        low_trust = via_global or used_global
+        callsite_id = (
+            f"{INDEX_READ_CALLSITE_PREFIX}{str(fact.get('file') or '')}:"
+            f"{int(fact.get('line') or 0)}:{function}:"
+            f"{int(fact.get('column') or 0)}"
+        )
+        sink_ref = SinkRef(
+            callsite_id=callsite_id,
+            sink_name=ARRAY_INDEX_READ,
+            tier="read",
+            subtype=ARRAY_INDEX_READ,
+            cwe="CWE-125",
+            file=str(fact.get("file") or ""),
+            line=int(fact.get("line") or 0),
+            function=function,
+            driven_by="indexed_load",
+            argument_index=None,
+            field=str(fact.get("text") or "")[:120],
+        )
+        full_steps = steps + (
+            _step(fact, "index_read", via_global=low_trust, function=function),
+        )
+        path = TaintPath(
+            path_id=_path_id(self.source, sink_ref, full_steps),
+            source=self.source,
+            sink=sink_ref,
+            steps=full_steps,
+            path_len=edges,
+            confidence="low" if low_trust else "medium",
+            control_status="unknown",
+        )
+        self._record(path, "read")
+
     def _record(self, path: TaintPath, tier: str) -> None:
         """Count and store one path; every cap hit MUST fail closed."""
 
@@ -1352,6 +1491,7 @@ def build_taint_summary(
     caps: TaintCaps | None = None,
     entries: object | None = None,
     scope_files: object | None = None,
+    macro_reads: object | None = None,
 ) -> TaintSummary:
     """Build the frozen bounded summary for the *current* index.
 
@@ -1372,6 +1512,11 @@ def build_taint_summary(
     reason, never ``no_path``). When given, only functions DEFINED in those
     files produce facts/paths; cross-procedure summaries keep the existing SCC
     order over that subset.
+
+    AUD-20: ``macro_reads`` is the optional configured macro-read name list
+    (profile data). ``None`` takes the frozen ``index.taint_macro_reads``; an
+    empty list keeps the historical projection byte-for-byte. The names are
+    never interpreted here beyond "this callee reads its first argument".
     """
 
     caps = caps or TaintCaps()
@@ -1385,7 +1530,12 @@ def build_taint_summary(
         else normalize_taint_scope_files(index.taint_scope_files)
     )
     scope_digest = _scope_basis_digest(scope)
-    digest = _digest(index, caps, basis_digest, scope_digest)
+    macro_names = normalize_taint_macro_reads(
+        index.taint_macro_reads if macro_reads is None else macro_reads
+    )
+    macro_digest = _macro_reads_digest(macro_names)
+    extra_sinks = _macro_read_sinks(macro_names)
+    digest = _digest(index, caps, basis_digest, scope_digest, macro_digest)
     basis_fields = {
         "entry_basis_digest": basis_digest,
         "entry_count": len(basis),
@@ -1460,7 +1610,8 @@ def build_taint_summary(
         }
     resolver = _CallResolver(index)
     summaries: dict[str, FunctionSummary] = {
-        name: _direct_summary(resolver, facts) for name, facts in grouped.items()
+        name: _direct_summary(resolver, facts, extra_sinks)
+        for name, facts in grouped.items()
     }
     counters = {
         "functions_analyzed": 0,
@@ -1603,6 +1754,7 @@ def build_taint_summary(
                     caps,
                     depth,
                     steps_per_function,
+                    extra_sinks,
                 )
     except _BudgetExceeded as exc:
         budget = exc.counter
@@ -1635,6 +1787,7 @@ def build_taint_summary(
                         globals_=global_names,
                         caps=caps,
                         source=source,
+                        extra_sinks=extra_sinks,
                     )
                     tracer.trace(entry, name)
                     counters["global_flows"] += tracer.global_flows

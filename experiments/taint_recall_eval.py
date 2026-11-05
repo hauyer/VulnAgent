@@ -189,6 +189,7 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
     program_map = build_program_map(source_dir, snapshot_id)
 
     frozen = cfg.get("frozen_index")
+    macro_reads = cfg.get("taint_macro_reads")
     if frozen:
         frozen_path = (ROOT / frozen).resolve()
         frozen_index = json.loads(frozen_path.read_text(encoding="utf-8"))
@@ -201,6 +202,7 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
             source_snapshot_id=snapshot_id,
             taint_entry_names=entries or None,
             taint_scope_files=scope or None,
+            taint_macro_reads=macro_reads,
         )
     else:
         entry_mode = str(cfg.get("entry_mode") or "all_in_scope")
@@ -222,6 +224,7 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
             source_snapshot_id=snapshot_id,
             taint_entry_names=entries,
             taint_scope_files=scope,
+            taint_macro_reads=macro_reads,
         )
 
     # The index computes the taint projection at construction time and then
@@ -245,6 +248,20 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
         "counters": dict(summary.counters),
         "elapsed_sec": elapsed,
         "parser": getattr(index, "parser", ""),
+        "taint_macro_reads": list(getattr(index, "taint_macro_reads", ()) or ()),
+        "tier_counts": {
+            tier: sum(1 for item in paths if getattr(item.sink, "tier", "") == tier)
+            for tier in ("write", "exec", "leak", "read")
+        },
+        "subtype_counts": {
+            subtype: sum(
+                1 for item in paths
+                if getattr(item.sink, "subtype", "") == subtype
+            )
+            for subtype in (
+                "lib_read", "macro_read", "array_index_read", "array_index_write",
+            )
+        },
     }
 
     truth = cfg.get("ground_truth")

@@ -28,6 +28,7 @@
       "source_dir": "artifacts/libmspack_longhaul_2026-10-15/workspace/src/x10/libmspack/trunk",
       "scope_file": "mspack/chmd.c",
       "entry_mode": "all_in_scope",
+      "taint_macro_reads": ["EndGetI32"],
       "ground_truth": {
         "line": 374,
         "function": "chmd_read_headers"

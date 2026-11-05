@@ -1254,6 +1254,12 @@ class ProgramIndex:
     #: ``source_facts`` is released, and so the same snapshot under two scopes
     #: can never share a taint digest.
     taint_scope_files: tuple[str, ...] = ()
+    #: AUD-20: configured macro-read names (profile data) this taint projection
+    #: treated as read sinks, normalized at index time (empty = no extra macro
+    #: sink). Frozen for the same reason as the entry basis and scope: the
+    #: digest must be re-derivable after ``source_facts`` is released, and two
+    #: macro configurations on one snapshot must never share a taint digest.
+    taint_macro_reads: tuple[str, ...] = ()
 
     @property
     def entry_api_names(self) -> tuple[str, ...]:
@@ -2923,6 +2929,7 @@ def index_from_ingest_and_map(
     taint_caps: TaintCaps | None = None,
     taint_entry_names: object | None = None,
     taint_scope_files: object | None = None,
+    taint_macro_reads: object | None = None,
 ) -> ProgramIndex:
     """Fold the ingest result (declared entries) and a ProgramMap (AST call
     facts) into ONE index under ONE snapshot identity.
@@ -2944,6 +2951,10 @@ def index_from_ingest_and_map(
             files the request declares). ``None`` means "no scope requested";
             a requested scope is frozen into ``taint_scope_files`` and only
             functions defined in those files produce taint facts/paths.
+        taint_macro_reads: AUD-20 configured macro-read names (profile data:
+            a macro whose call reads its first argument). ``None``/empty keeps
+            the historical sink surface; a non-empty list is normalized and
+            frozen into ``taint_macro_reads`` before the projection.
 
     The declared-entry refs are re-derived under the unified snapshot id so
     both populations share one identity. Indirect entry->callsite paths stay
@@ -2954,8 +2965,19 @@ def index_from_ingest_and_map(
         DANGEROUS,
         _is_product_callsite_path,
     )
+    from vulnagent.research.sink_catalog import DANGEROUS_SINKS
+    from vulnagent.research.taint import normalize_taint_macro_reads
 
     dangerous = dangerous_names or DANGEROUS
+    # AUD-20: the call-site registry is the only source of ``file:line``
+    # identities for taint sinks. Its historical surface (write/exec +
+    # reachability leads) therefore withheld ``read``-tier sinks and configured
+    # macro reads: their parser facts existed but the taint resolver could
+    # never bind them, so no path could be emitted. We widen ONLY the
+    # extraction surface here; ``dangerous`` (reachability classification and
+    # lead ranking) stays unchanged.
+    taint_surface = set(dangerous) | {sink.name for sink in DANGEROUS_SINKS}
+    taint_surface |= set(normalize_taint_macro_reads(taint_macro_reads))
 
     # 1. Unified snapshot identity: explicit > ProgramMap > ingest spec.
     unified_id = source_snapshot_id or ""
@@ -2979,7 +3001,7 @@ def index_from_ingest_and_map(
     sites: list[TargetRef] = []
     if program_map is not None:
         unresolved_occurrences: dict[tuple[str, str, str, str], int] = {}
-        for cs in extract_call_sites(program_map, dangerous):
+        for cs in extract_call_sites(program_map, taint_surface):
             entry_api, path = ("", ())
             if cs.resolution_status == "resolved":
                 entry_api, path = _entry_path(
@@ -3045,6 +3067,7 @@ def index_from_ingest_and_map(
     from vulnagent.research.taint import (
         build_taint_summary,
         normalize_taint_entry_names,
+        normalize_taint_macro_reads,
         normalize_taint_scope_files,
     )
 
@@ -3061,6 +3084,11 @@ def index_from_ingest_and_map(
             # empty scope is NOT frozen (it would look like "no scope"); it is
             # passed through so ``build_taint_summary`` fail-closes it.
             index = replace(index, taint_scope_files=scope)
+    macro_names = normalize_taint_macro_reads(taint_macro_reads)
+    if macro_names:
+        # AUD-20: the configured macro surface must be part of the frozen
+        # identity BEFORE tainting, so ``taint_digest_for`` re-derives it.
+        index = replace(index, taint_macro_reads=macro_names)
     index = replace(
         index,
         taint=build_taint_summary(
