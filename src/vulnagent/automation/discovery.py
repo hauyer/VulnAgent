@@ -1558,6 +1558,37 @@ def _write_harness_manifest(workspace: Path, active_version: int,
 _RUN_ARTIFACT_DIRS = ("rounds", "crashes", "build")
 _FUZZ_RESULT_CHECKPOINT_SCHEMA = "discovery-fuzz-result-checkpoint/1"
 _FUZZ_RESULT_CHECKPOINT_MAX_BYTES = 1_000_000
+#: AUD-18 D2: preparation (admission + index build + taint) has its own hard
+#: bound and is NOT charged to the fuzz ``wall_cap``. Measured on the real
+#: libarchive workspace (2026-11-05): 404.98 s = 308.4 s non-taint + 96.54 s
+#: taint, while the derived upper bound is 308.4 + 240 = 548.4 s; 600 s keeps
+#: the hard bound above the measured worst case without hiding a real overrun.
+_PREPARATION_WALL_CAP_SECONDS = 600.0
+
+
+def _preparation_overrun(elapsed_seconds: float) -> bool:
+    """AUD-18 D2: True when preparation exceeded its own hard bound."""
+
+    return elapsed_seconds > _PREPARATION_WALL_CAP_SECONDS
+
+
+def _preparation_stage(elapsed_seconds: float) -> dict:
+    """AUD-18 D2: the preparation record carrying the measured cost.
+
+    ``budget_exhausted`` here is fail-closed evidence, not a degraded success:
+    the caller returns before any fuzz campaign exists.
+    """
+
+    return {
+        "status": (
+            "budget_exhausted"
+            if _preparation_overrun(elapsed_seconds)
+            else "prepared"
+        ),
+        "elapsed_seconds": round(elapsed_seconds, 3),
+        "wall_cap_seconds": _PREPARATION_WALL_CAP_SECONDS,
+        "charged_to_fuzz_cap": False,
+    }
 
 
 def _restore_run_artifacts(workspace: Path, version: int) -> None:
@@ -4632,6 +4663,10 @@ class AutomationDiscoveryEngine:
             )
         else:
             task_budget = RunBudget(wall_cap=float(request.time_budget_seconds))
+        # AUD-18 D2: preparation is timed on its own clock. Index build + taint +
+        # admission must finish inside ``_PREPARATION_WALL_CAP_SECONDS`` and is
+        # never charged to the fuzz ``wall_cap`` below.
+        preparation_started_at = time.monotonic()
         stages: dict = {}
         evidence: list[Evidence] = []
         descriptors: list[dict] = []
@@ -5261,6 +5296,12 @@ class AutomationDiscoveryEngine:
             program_index = build_sync_program_index(
                 source_dir=src_dir, ingest_result=ingest,
                 source_snapshot_id=str(spec.source_snapshot_id or "snap-unknown"),
+                # AUD-18 (c) single producer: the entry population is target /
+                # format knowledge carried by the request (intake ->
+                # ``Target.metadata["taint_entry_names"]``). Discovery only
+                # passes it through; no second source is consulted here. Absent
+                # / empty keeps the historical conservative fallback.
+                taint_entry_names=metadata.get("taint_entry_names"),
             )
             # Q3: use only the frozen projection. A digest mismatch without a
             # usable graph stays explicitly ``unknown`` -- never reuse an older
@@ -5271,22 +5312,55 @@ class AutomationDiscoveryEngine:
                 "declared_entries": len(program_index.declared_entries),
                 "call_sites": len(program_index.call_sites),
                 "entry_api_names": list(program_index.entry_api_names),
+                # AUD-18: the frozen entry basis is the taint digest's identity
+                # input; record the names here (and only here) so a reviewer can
+                # recompute it without trusting a model summary.
+                "taint_entry_basis": list(program_index.taint_entry_basis),
                 "parser": program_index.parser,
                 "limitations": list(program_index.limitations),
             }
             (workspace / "program_index.json").write_text(
                 json.dumps(index_payload, ensure_ascii=False, indent=2, sort_keys=True),
                 encoding="utf-8", newline="\n")
-            # W5: the ONE shared Task budget. build/model/probe/run/minimize/verify
-            # all book against this cap; a retry / improvement / second block never
-            # resets the balance (reserve before, settle after).
-            session = CampaignSession(run_id=run_id, budget=task_budget)
-            turn_events: list[dict] = []
             stages["program_index"] = index_payload
             program_index_evidence = record(
                 "program_index", index_payload,
                 workspace / "program_index.json",
             )
+
+            # AUD-18 D2: preparation (admission + index build + taint) ends
+            # here. It has its own hard bound and is NOT charged to the fuzz
+            # ``wall_cap``. A true overrun is fail-closed -- never "timeout as
+            # success" and never a silent downgrade to an empty campaign.
+            preparation_elapsed = max(
+                0.0, time.monotonic() - preparation_started_at,
+            )
+            preparation_stage: dict = _preparation_stage(preparation_elapsed)
+            if _preparation_overrun(preparation_elapsed):
+                stages["preparation"] = preparation_stage
+                record("preparation", preparation_stage)
+                return finish(
+                    reason=(
+                        "preparation_budget_exhausted: index build + taint took "
+                        f"{preparation_elapsed:.1f} s > "
+                        f"{_PREPARATION_WALL_CAP_SECONDS:g} s; "
+                        "no fuzz campaign was started"
+                    ),
+                    failed=True,
+                )
+            # The fuzz balance starts from zero consumption AFTER preparation.
+            task_budget.begin_campaign()
+            preparation_stage["fuzz_budget_available_seconds"] = (
+                task_budget.available
+            )
+            stages["preparation"] = preparation_stage
+            record("preparation", preparation_stage)
+
+            # W5: the ONE shared Task budget. build/model/probe/run/minimize/verify
+            # all book against this cap; a retry / improvement / second block never
+            # resets the balance (reserve before, settle after).
+            session = CampaignSession(run_id=run_id, budget=task_budget)
+            turn_events: list[dict] = []
 
             # Q6: reachability is one independent projection over the same
             # snapshot. It is recorded BEFORE any hypothesis so every lead can
