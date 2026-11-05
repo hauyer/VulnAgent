@@ -7683,10 +7683,11 @@ class AutomationDiscoveryEngine:
                 if key in coverage_cache:
                     return coverage_cache[key]
 
-                # Coverage build + replay + export can request up to
-                # 1800 + 180 + 300 seconds from the shared Task budget. Do not
-                # start a partial sequence near the deadline; keep the fuzz
-                # result and its evidence intact, and report coverage as
+                # Coverage build + replay + export reserves the measured cost
+                # (see _COVERAGE_BUILD_RESERVE_S); the longer per-step timeouts
+                # remain safety ceilings, not the reservation. Do not start a
+                # partial sequence near the deadline; keep the fuzz result and
+                # its evidence intact, and report coverage as
                 # deferred/unavailable for this run.
                 coverage_budget_required = (
                     _COVERAGE_FRESH_RESERVE_S
