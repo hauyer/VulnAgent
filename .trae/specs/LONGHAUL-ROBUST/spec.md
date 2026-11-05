@@ -12,9 +12,10 @@
 
 - 不删除 `merge_invariant_violated` 守卫，不改成“有增长就继续”。
 - merge 前记录 corpus 水位：`find -maxdepth 1 -type f -printf '%f\n'` 得到的文件名集合（libFuzzer unit 名即内容哈希，可直接复算）。
-- merge 后新增单元若**全部**能与只读 seed corpus 的文件名集合匹配，则可归因为“merge 从只读种子目录并入”，记状态 `merge_invariant_observed_writes`、计数 `attributed_units`、`source=seed_corpus`，并**继续**。
-- 任何无法归因的新增（不在 seed 名单、或水位/名单读取失败）仍按原错误码硬停。
-- 记录 `merge_before_units / merge_after_units / new_units / attributed_units / unattributed_units` 到 merge 结果。
+- merge 后新增单元若能与只读 seed corpus 建立**可复算**的对应关系，则可归因为“merge 从只读种子目录并入”，记状态 `merge_invariant_observed_writes`、计数 `attributed_units`、`attribution_source`，并**继续**。
+- 对应关系有两种（2026-11-06 修订）：① 文件名与 seed 文件名集合相同；② 单元名等于某个 seed 文件的内容 SHA1。第二种是实测必需：libFuzzer 把并入的 seed unit **重命名为内容 SHA1**，仅比对文件名会把 13 个合法并入判为“无法归因”（run3：`before=4722 after=4735`，`seed_files=63` 中恰有 13 个 SHA1 出现在 corpus）。
+- 任何无法归因的新增（既不在 seed 名单、也不等于任何 seed 内容 SHA1，或水位读取失败）仍按原错误码硬停。
+- 记录 `merge_before_units / merge_after_units / new_units / attributed_units / unattributed_units / attribution_source` 到 merge 结果。
 
 ### D2 终止码
 

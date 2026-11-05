@@ -29,9 +29,24 @@
 - `cli.py`：`--disable-aslr / --no-disable-aslr`（`BooleanOptionalAction`，默认开启）。
 - `longhaul_campaign.py`：`command_prefix` 只允许空或 `setarch x86_64 -R`；chunk 命令加前缀，merge 命令不加；前缀纳入执行配置快照（身份可审计）。
 - `discovery.py`：写 `workspace/launch.json` 与 `stages["fuzz_launch"]`（`aslr_disabled` / `aslr_prefix` / `applied_to` / `image` / `fork_jobs`），`longhaul` 结果同步。
-- 测试：`tests/unit/fuzz/test_merge_plan.py`（前缀只进 chunk、拒绝任意 shell）、`tests/unit/test_automation_cli.py`（默认开启 + help 含前缀）。
+- 测试：`tests/unit/fuzz/test_merge_plan.py`（前缀只进 chunk、拒绝任意 shell）、`tests/unit/test_automation_cli.py`（开关可审计；默认值随后由 T3-rev 改为 off）。
 
-### T4 预算记账口径（本轮）
+### T1-rev 按内容 SHA1 归因（提交 `1f5d2c9`）
+
+- run3 实测暴露 T1 归因缺口：merge 后 13 个新增单元被硬停（`before=4722 after=4735`）。逐文件复算：rar5 seed 目录 63 个文件的 SHA1 中恰有 13 个以 unit 名出现在 corpus —— libFuzzer 并入时把 unit 重命名为内容 SHA1，文件名比对永远匹配不上。
+- 修正：`_seed_unit_digests()` 用容器内 `sha1sum` 求 seed 内容摘要（失败返回 `None`，不伪造空集）；归因 = `new ∩ seed_names` ∪ `new ∩ seed_digests`；`attribution_source` 记录 `seed_name` / `content_sha1` 组合。
+- 无法归因（两路都不匹配）仍 `merge_invariant_violated` 硬停；守卫未删除、未放宽。
+- 测试：新增 `test_merge_digest_renamed_seed_units_are_attributed`、`test_merge_digest_unknown_unit_still_stops`；既有归因断言改为 `seed_name`。`18 passed`。
+
+### T3-rev ASLR 默认改为关闭（提交 `6256bbd`）
+
+- 短验证 run2 证伪「默认开启」：容器内 `setarch x86_64 -R` 被 Docker 默认 seccomp 拒绝，原始日志 `setarch: failed to set personality to x86_64: Operation not permitted`，chunk 0 `target_exit_1`，campaign 立即停止（rc=3）。
+- 修正：`--disable-aslr` 默认 **off**；`LonghaulCampaign` 新增 `container_backed` 与 `command_prefix_status`；容器内请求只记录 `unsupported_in_container_seccomp`，命令不加前缀；主机侧（`container_backed=False`）才真正应用。
+- `launch.json` 与 `stages["fuzz_launch"]` 增 `aslr_applied` / `aslr_status` / `applied_to`。
+- 恢复路径从 checkpoint 的生效前缀重建，身份一致性保持。
+- 测试：`tests/unit/fuzz/test_merge_plan.py` 增容器内不应用用例、主机侧用例显式 `container_backed=False`；`tests/unit/test_automation_cli.py` 改为断言默认 off + help 文案。
+
+### T4 预算记账口径（提交 `2573a1f`）
 
 - `core/checkpoint.py`：`PREPARATION_ALLOWANCE_SECONDS` 600 → 1200，注释写实测 714.3 s 与 1.68× 余量。
 - `automation/discovery.py`

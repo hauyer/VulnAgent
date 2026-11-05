@@ -46,7 +46,8 @@ class MergeRunner:
     scheduled merge; exhausting it means "count unavailable" (empty stdout).
     ``name_sets`` is consumed in order by the ``-printf '%f\n'`` watermark
     probe; exhausting it means "listing unavailable". ``seed_names`` answers
-    the read-only seed-corpus listing.
+    the read-only seed-corpus listing, ``seed_digests`` its ``sha1sum`` digests
+    (libFuzzer renames relocated units to their content SHA1).
     """
 
     def __init__(
@@ -55,10 +56,12 @@ class MergeRunner:
         name_sets: list[set[str]] | None = None,
         seed_names: set[str] | None = None,
         available: float | None = None,
+        seed_digests: set[str] | None = None,
     ) -> None:
         self.counts = list(counts or [])
         self.name_sets = list(name_sets or [])
         self.seed_names = seed_names
+        self.seed_digests = seed_digests
         self.available = available
         self.commands: list[str] = []
         self.files: dict[str, str] = {}
@@ -86,6 +89,17 @@ class MergeRunner:
                 return ExecResult(0, "", "")
             return ExecResult(
                 0, "".join(f"{name}\n" for name in sorted(names)), "")
+        if "sha1sum" in cmd:
+            if self.seed_digests is None:
+                return ExecResult(0, "", "")
+            return ExecResult(
+                0,
+                "".join(
+                    f"{digest}  /workspace/seed_corpus/{digest}\n"
+                    for digest in sorted(self.seed_digests)
+                ),
+                "",
+            )
         if "-maxdepth 1 -type f" in cmd:
             return ExecResult(0, f"{self.counts.pop(0)}\n" if self.counts else "", "")
         if "sha256sum" in cmd and "/workspace/corpus" in cmd:
@@ -166,9 +180,52 @@ def test_merge_seed_attributed_growth_is_recorded_and_continues(tmp_path):
         "index": 2, "status": "merge_invariant_observed_writes",
         "units_before": 2, "units_after": 4,
         "new_units": 2, "attributed_units": 2, "unattributed_units": 0,
-        "attribution_source": "seed_corpus",
+        "attribution_source": "seed_name",
     }
     assert len(results) == 4
+
+
+def test_merge_digest_renamed_seed_units_are_attributed(tmp_path):
+    """libFuzzer renames relocated seed units to their content SHA1.
+
+    The observed false stop (run3, 2026-11-06: before=4722 after=4735, 13
+    unattributed) came from matching filenames only. A new unit whose name is a
+    seed file's SHA1 must be attributed from the digest, not dropped.
+    """
+    digest = "a" * 40
+    runner = MergeRunner(
+        name_sets=[{"u1", "u2"}, {"u1", "u2", digest}],
+        seed_names={"seed-1.bin"},
+        seed_digests={digest},
+    )
+    campaign = LonghaulCampaign(runner, "libx_fuzzer", plan=_plan())
+    results = campaign.run_campaign(
+        identity=_identity(), checkpoint_dir=tmp_path / "merge-digest",
+        chunks=_chunks(3600, 900))
+
+    assert campaign.stop_reason == STOP_REASON_CHUNK_PLAN_EXHAUSTED
+    assert campaign.last_merge["status"] == "merge_invariant_observed_writes"
+    assert campaign.last_merge["attributed_units"] == 1
+    assert campaign.last_merge["unattributed_units"] == 0
+    assert campaign.last_merge["attribution_source"] == "seed_name+content_sha1"
+    assert len(results) == 4
+
+
+def test_merge_digest_unknown_unit_still_stops(tmp_path):
+    """A new unit that matches no seed name and no seed digest still stops."""
+    runner = MergeRunner(
+        name_sets=[{"u1", "u2"}, {"u1", "u2", "b" * 40}],
+        seed_names={"seed-1.bin"},
+        seed_digests={"a" * 40},
+    )
+    campaign = LonghaulCampaign(runner, "libx_fuzzer", plan=_plan())
+    results = campaign.run_campaign(
+        identity=_identity(), checkpoint_dir=tmp_path / "merge-digest-rogue",
+        chunks=_chunks(3600, 900))
+
+    assert campaign.stop_reason == STOP_REASON_MERGE_INVARIANT
+    assert campaign.last_merge["unattributed_units"] == 1
+    assert [result.index for result in results] == [0, 1, 2]
 
 
 def test_merge_unattributed_growth_still_stops(tmp_path):

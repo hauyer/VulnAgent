@@ -1185,16 +1185,47 @@ class LonghaulCampaign:
         """Filenames in the read-only seed corpus, or ``None`` if unknown."""
         return self._unit_names(self.seed_corpus_dir)
 
+    def _seed_unit_digests(self) -> set[str] | None:
+        """SHA1 digests of the read-only seed corpus, or ``None`` if unknown.
+
+        libFuzzer names every corpus unit by the SHA1 of its bytes, so a merge
+        that pulls a seed unit into the working corpus renames it to that digest
+        and the filename alone can never match the seed listing. These digests
+        are the recomputable proof that growth came from the read-only seed
+        corpus rather than from an unexpected writer.
+        """
+        try:
+            result = self.runner.run_shell(
+                f"find {shlex.quote(self.seed_corpus_dir)} -maxdepth 1 -type f "
+                "-exec sha1sum {} + 2>/dev/null",
+                timeout_s=120,
+            )
+        except Exception as exc:  # noqa: BLE001 - unknown digests, never empty
+            logger.warning(
+                "seed digest listing failed for %s: %s",
+                self.seed_corpus_dir, exc,
+            )
+            return None
+        text = getattr(result, "stdout", "") or ""
+        digests: set[str] = set()
+        for line in text.splitlines():
+            value = line.strip().split(" ")[0].lower()
+            if re.fullmatch(r"[0-9a-f]{40}", value):
+                digests.add(value)
+        return digests or None
+
     def _run_scheduled_merge(self, index: int) -> str:
         """Run one scheduled ``-merge=1``; return ``""`` or the stop reason.
 
         A merge minimises the working corpus, so it must never ADD units. The
         only sanctioned growth is libFuzzer pulling coverage-increasing units
-        out of the READ-ONLY seed corpus, and that is attributable: every new
-        filename must already exist in the seed directory. That case records
-        ``merge_invariant_observed_writes`` and continues. Any new unit that
-        cannot be attributed stays a hard ``merge_invariant_violated`` stop --
-        the guard is narrowed, never removed.
+        out of the READ-ONLY seed corpus, and that is attributable: libFuzzer
+        renames each relocated unit to its content SHA1, so a new filename is
+        accepted only when it exists in the seed listing or matches a seed
+        content digest. That case records ``merge_invariant_observed_writes``
+        and continues. Any new unit that cannot be attributed stays a hard
+        ``merge_invariant_violated`` stop -- the guard is narrowed, never
+        removed.
         """
         before_names = self._corpus_unit_names()
         units_before = (
@@ -1232,13 +1263,23 @@ class LonghaulCampaign:
         if before_names is not None and after_names is not None:
             new_units = after_names - before_names
             seed_names = self._seed_unit_names() if new_units else None
-            attributed = new_units & seed_names if seed_names is not None else set()
+            seed_digests = (
+                self._seed_unit_digests() if new_units else None
+            )
+            attributed: set[str] = set()
+            sources: list[str] = []
+            if seed_names is not None:
+                attributed |= new_units & seed_names
+                sources.append("seed_name")
+            if seed_digests is not None:
+                attributed |= new_units & seed_digests
+                sources.append("content_sha1")
             unattributed = new_units - attributed
             self.last_merge.update({
                 "new_units": len(new_units),
                 "attributed_units": len(attributed),
                 "unattributed_units": len(unattributed),
-                "attribution_source": "seed_corpus",
+                "attribution_source": "+".join(sources) or "unavailable",
             })
             if unattributed:
                 self.last_merge["status"] = "merge_invariant_violated"
