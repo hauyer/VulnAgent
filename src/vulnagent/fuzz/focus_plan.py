@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from vulnagent.fuzz.direction_hint import HINT_READY, DirectionHint
 from vulnagent.research.taint import TaintSummary
 
 #: Tiers that participate in focus, highest harm first (spec F02.1 rule 2).
@@ -114,6 +115,7 @@ def _unavailable(
 def focus_plan_from_loader(
     loader: Callable[[], TaintSummary | None],
     *, max_focus: int = DEFAULT_MAX_FOCUS,
+    hint_provider: Callable[[TaintSummary | None], DirectionHint | None] | None = None,
 ) -> FocusPlan:
     """Map the taint summary produced by ``loader``, never letting it crash.
 
@@ -121,6 +123,10 @@ def focus_plan_from_loader(
     missing ``index.taint``, a broken cache or a tracer failure is an
     *unavailable fact*, not a reason to abort the campaign: the round degrades
     to a plain fuzz and says so through ``degraded_reason``.
+
+    ``hint_provider`` is optional and defaults to ``None``. When it is ``None``
+    the produced plan is byte-identical to the pre-AUD-17 path; a provider
+    failure is ignored (base order), never allowed to abort the campaign.
     """
     try:
         summary = loader()
@@ -128,17 +134,42 @@ def focus_plan_from_loader(
         return _unavailable(
             None, f"loader_failed:{type(exc).__name__}",
             degraded_reason=DEGRADED_NATIVE_AST_FACTS)
-    return focus_functions_from_taint(summary, max_focus=max_focus)
+    hint: DirectionHint | None = None
+    if hint_provider is not None:
+        try:
+            hint = hint_provider(summary)
+        except Exception:  # noqa: BLE001 - a hint must never break the campaign
+            hint = None
+    return focus_functions_from_taint(
+        summary, max_focus=max_focus, hint=hint)
+
+
+def _hint_rank(
+    hint: object, focusable: tuple[str, ...],
+) -> dict[str, int] | None:
+    """只接受「候选集严格排列」的 ready hint；其余一律按无 hint 处理。"""
+
+    hint_status = getattr(hint, "status", None)
+    hint_functions = getattr(hint, "functions", None)
+    if hint_status != HINT_READY or not isinstance(hint_functions, (tuple, list)):
+        return None
+    if len(hint_functions) != len(focusable):
+        return None
+    if sorted(str(name) for name in hint_functions) != sorted(focusable):
+        return None
+    return {str(name): index for index, name in enumerate(hint_functions)}
 
 
 def focus_functions_from_taint(
     summary: TaintSummary | None, *, max_focus: int = DEFAULT_MAX_FOCUS,
+    hint: DirectionHint | None = None,
 ) -> FocusPlan:
     """Map a stored taint summary onto at most ``max_focus`` sink functions.
 
     Deterministic: same input twice yields field-identical output. Ordering is
     ``(tier_rank, sink.function, path_id)``; duplicate functions keep their
-    first (highest) occurrence.
+    first (highest) occurrence. A ready hint may only re-order functions
+    *within the same tier*; it can never add, drop or promote a tier.
     """
     if isinstance(max_focus, bool) or not isinstance(max_focus, int):
         raise ValueError("max_focus must be an integer")
@@ -165,7 +196,16 @@ def focus_functions_from_taint(
         if rank is None:
             continue
         candidates.append((rank, path.sink.function, path.path_id, tier))
-    candidates.sort()
+
+    focusable = tuple(dict.fromkeys(
+        function for _rank, function, _path_id, _tier in sorted(candidates)))
+    hint_rank = _hint_rank(hint, focusable)
+    if hint_rank is None:
+        candidates.sort()
+    else:
+        # tier 仍是第一键；hint 只重排同 tier 内的函数。
+        candidates.sort(key=lambda item: (
+            item[0], hint_rank.get(item[1], len(hint_rank)), item[1], item[2]))
 
     functions: list[str] = []
     rejected: list[str] = []
