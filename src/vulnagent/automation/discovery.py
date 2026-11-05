@@ -4600,7 +4600,18 @@ class AutomationDiscoveryEngine:
                     "run_id": run_id,
                 },
             )
-        run_dir = self.workspace_root.resolve() / run_id
+        observation_round = metadata.get("observation_round")
+        round_suffix = (
+            f"-r{observation_round}"
+            if isinstance(observation_round, int)
+            and not isinstance(observation_round, bool)
+            and observation_round > 0
+            else ""
+        )
+        # Extra observation-loop rounds share the Task's run_id, but a run
+        # directory is an immutable execution namespace. Give each round its
+        # own directory while the public run identity stays unchanged.
+        run_dir = self.workspace_root.resolve() / f"{run_id}{round_suffix}"
         workspace = run_dir / "workspace"
         # Start the shared research budget before admission/ingestion/indexing
         # work. Its monotonic clock charges preparation time even when no
@@ -4671,7 +4682,15 @@ class AutomationDiscoveryEngine:
             # assigning a distinct content slot to retries/state transitions.
             # Evidence repositories reject same-id/different-payload writes.
             event_stage = stage if event_index == 1 else f"{stage}-{event_index}"
-            eid = f"ev-{run_id}-{event_stage}"
+            observation_round = metadata.get("observation_round")
+            round_tag = (
+                f"-r{observation_round}"
+                if isinstance(observation_round, int)
+                and not isinstance(observation_round, bool)
+                and observation_round > 0
+                else ""
+            )
+            eid = f"ev-{run_id}-{event_stage}{round_tag}"
             payload = {"run_id": run_id, "target_id": request.target_id,
                        "provenance": {"engine": "research.discovery", "run_id": run_id,
                                       "independence_group": f"discovery:{run_id}"},

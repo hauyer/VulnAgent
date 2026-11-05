@@ -547,6 +547,7 @@ def build_application(
     context_repository: ContextRepository | None = None,
     binary_reverse_workflow: BinaryReverseWorkflow | None = None,
     gap_planner: EvidenceGapPlanner | None = None,
+    observation_planner: ObservationLoopPlanner | None = None,
     model_policy: ModelPolicy | None = None,
     model_call_recorder: ModelCallRecorder | None = None,
     model_observer: AgentModelCallObserver | None = None,
@@ -683,7 +684,9 @@ def build_application(
             available_routes=set(resolved_agent_registry.list_agents()),
             gap_planner=gap_planner,
             profile_hint_reader=read_profile_routes,
-            observation_planner=ObservationLoopPlanner(),
+            # AUD-16 stays opt-in: an application built without an explicit
+            # planner keeps the single-round Supervisor (zero coupling).
+            observation_planner=observation_planner,
         ),
     )
 
@@ -758,6 +761,9 @@ def build_mock_application(
         build_mock_capabilities(),
         settings=settings,
         execution_profile=MOCK_PROFILE,
+        # The mock profile is the deterministic architecture/contract harness,
+        # so the bounded observation loop stays explicitly enabled here.
+        observation_planner=ObservationLoopPlanner(),
     )
 
 
@@ -863,7 +869,8 @@ def build_research_application(*, settings: Settings | None = None,
                                llm: BaseLLM | None = None,
                                discovery_engine: Any | None = None,
                                verifier: Any | None = None,
-                               course_task_executor: CourseTaskExecutionPort | None = None) -> ApplicationServices:
+                               course_task_executor: CourseTaskExecutionPort | None = None,
+                               observation_planner: ObservationLoopPlanner | None = None) -> ApplicationServices:
     """Use the existing Task/Runtime/Verification/Report graph for research.
 
     Adapter injection permits full connectivity tests without executing any
@@ -992,6 +999,7 @@ def build_research_application(*, settings: Settings | None = None,
                                  experimental_tools=False,
                              ),
                              course_task_executor=course_task_executor,
+                             observation_planner=observation_planner,
                              execution_profile=RESEARCH_PROFILE)
 
 

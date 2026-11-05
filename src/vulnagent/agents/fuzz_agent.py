@@ -310,6 +310,15 @@ class FuzzAgent(BaseAgent):
             # strategy branches; absent targets leave every field untouched.
             _observation_loop = context.metadata.get("observation_loop")
             if isinstance(_observation_loop, dict):
+                _observation_round = _observation_loop.get("round")
+                if (
+                    isinstance(_observation_round, int)
+                    and not isinstance(_observation_round, bool)
+                    and _observation_round > 0
+                ):
+                    # Extra observation-loop rounds share one run_id, so the
+                    # engine must be able to keep their Evidence IDs apart.
+                    engine_metadata["observation_round"] = _observation_round
                 _next_target = _observation_loop.get("next_target")
                 if isinstance(_next_target, dict) and _next_target:
                     engine_metadata["observation_target"] = dict(_next_target)
