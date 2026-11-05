@@ -682,17 +682,30 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # The authorized libarchive cold build measured 1164.6s for the primary CMake
 # configure alone. Allow 1800s for the coverage configure plus compilation;
-# longhaul reserves the full build, replay, and export/readback sequence or
-# reports coverage as deferred before starting a partial measurement.
+# longhaul reserves the build, replay, and export/readback sequence or reports
+# coverage as deferred before starting a partial measurement.
 _COVERAGE_BUILD_TIMEOUT_S = 1800.0
 _COVERAGE_REPLAY_TIMEOUT_S = 180.0
 _COVERAGE_EXPORT_TIMEOUT_S = 300.0
+# Timeouts are safety ceilings, not expected cost. A coverage configure plus
+# compilation in the container-local /tmp tree measured 99s on
+# research-base:libarchive-2026-10-23-deps; replay and export finish in
+# seconds. Reserving the ceilings (2280s) made every short campaign defer the
+# measurement, so reserve the measured cost with margin instead.
+_COVERAGE_BUILD_RESERVE_S = 240.0
+_COVERAGE_REPLAY_RESERVE_S = 60.0
+_COVERAGE_EXPORT_RESERVE_S = 60.0
 _COVERAGE_FRESH_RESERVE_S = (
-    _COVERAGE_BUILD_TIMEOUT_S
-    + _COVERAGE_REPLAY_TIMEOUT_S
-    + _COVERAGE_EXPORT_TIMEOUT_S
+    _COVERAGE_BUILD_RESERVE_S
+    + _COVERAGE_REPLAY_RESERVE_S
+    + _COVERAGE_EXPORT_RESERVE_S
 )
-_COVERAGE_REUSE_RESERVE_S = _COVERAGE_REPLAY_TIMEOUT_S + _COVERAGE_EXPORT_TIMEOUT_S
+_COVERAGE_REUSE_RESERVE_S = _COVERAGE_REPLAY_RESERVE_S + _COVERAGE_EXPORT_RESERVE_S
+# EpisodeRunner refuses a round unless ``available - 30s overhead - 300s
+# readback`` covers it. Protecting the coverage reserve below this floor would
+# starve the short path's only round, so leave the balance with fuzz and report
+# source coverage as deferred instead.
+_COVERAGE_PROTECT_MIN_ROUND_S = 60.0 + 30.0 + 300.0
 _TURN_ACTION_READBACK_RESERVE_S = 420.0
 _COVERAGE_RESERVE_NAME = "source_coverage"
 _LONGHAUL_RESUME_MIN_BUDGET_S = 360.0
@@ -9801,6 +9814,36 @@ class AutomationDiscoveryEngine:
                         "decision_evidence_id": decision.evidence_id,
                     },
                 )
+                # Rounds start before coverage is measured, so protect the
+                # measured cost of the coverage sequence here; otherwise fuzz
+                # spends the budget the measurement needs and every short
+                # campaign reports source coverage as deferred.
+                reserve_required = (
+                    _COVERAGE_FRESH_RESERVE_S
+                    if not coverage_built_family
+                    else _COVERAGE_REUSE_RESERVE_S
+                )
+                if (
+                    execute and task_budget.available is not None
+                    and task_budget.available
+                    >= reserve_required + _COVERAGE_PROTECT_MIN_ROUND_S
+                ):
+                    protected = runner.protect_reserve(
+                        _COVERAGE_RESERVE_NAME, reserve_required,
+                    )
+                    coverage_reserve_state.update({
+                        "status": (
+                            "protected"
+                            if protected >= reserve_required
+                            else "insufficient_budget_to_protect"
+                        ),
+                        "requested_seconds": reserve_required,
+                        "protected_seconds": round(protected, 3),
+                        "available_before_protection_seconds": round(
+                            task_budget.available, 3),
+                    })
+                    stages["coverage_budget_reserve"] = dict(
+                        coverage_reserve_state)
                 episode_failure_kind: str | None = None
                 try:
                     with bind_research_operation(operation_id) as operation_capture:

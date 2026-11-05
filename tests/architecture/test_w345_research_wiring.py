@@ -400,14 +400,18 @@ def test_longhaul_reserves_coverage_and_projects_chunk_outcome(
     )
 
     stages = result.metadata["stages"]
-    # A fresh coverage measurement requests the measured cold-build, replay,
-    # and export budget (2280s). When that reserve cannot fit, Longhaul may
-    # use the remaining balance and source coverage stays unprotected.
+    # A fresh coverage measurement requests the measured coverage build, replay,
+    # and export cost (360s). Both budgets below leave room for that reserve plus
+    # one short round, so the measurement is protected rather than deferred.
     assert stages["coverage_budget_reserve"]["requested_seconds"] == (
         _COVERAGE_FRESH_RESERVE_S
     )
-    assert stages["coverage_budget_reserve"]["protected_seconds"] == 0.0
-    assert stages["coverage_budget_reserve"]["released_seconds"] == 0.0
+    assert stages["coverage_budget_reserve"]["protected_seconds"] == (
+        _COVERAGE_FRESH_RESERVE_S
+    )
+    assert stages["coverage_budget_reserve"]["released_seconds"] == (
+        _COVERAGE_FRESH_RESERVE_S
+    )
     assert stages["longhaul"]["status"] == "executed"
     assert len(stages["longhaul"]["chunks"]) == expected_chunks
     assert all(chunk["status"] == "clean" for chunk in stages["longhaul"]["chunks"])
@@ -420,7 +424,9 @@ def test_longhaul_reserves_coverage_and_projects_chunk_outcome(
     # are separately recorded in the Longhaul stage and campaign ledger.
     assert len(episodes["rounds"]) == 1
     assert episodes["rounds"][0]["verdict"] == "clean"
-    assert episodes["coverage_status"] == "unavailable"
+    # The fake runner produces no llvm-cov artifacts, so the (now affordable)
+    # coverage export fails explicitly instead of being deferred by budget.
+    assert episodes["coverage_status"] == "error"
     assert metrics["attempted_chunks"] == expected_chunks
     assert metrics["deferred_chunks"] == 0
     assert metrics["observed_fuzz_units"] == fuzz_units
