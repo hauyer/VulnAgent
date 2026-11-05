@@ -12,6 +12,8 @@ import pytest
 from vulnagent.automation.episode_runner import ExecResult
 from vulnagent.automation.longhaul_campaign import (
     ASLR_UNSUPPORTED_IN_CONTAINER,
+    CHUNK_CLEAN,
+    CHUNK_DEFERRED_BUDGET,
     CampaignIdentity,
     LonghaulCampaign,
 )
@@ -260,6 +262,28 @@ def test_wall_cap_truncation_is_its_own_stop_code(tmp_path):
     assert campaign.stop_reason != "completed"
     assert campaign.truncated_chunks == [0, 1, 2, 3]
     assert len(results) == 4
+
+
+def test_truncated_chunks_stay_visible_when_the_plan_cannot_fit(tmp_path):
+    # The plan total (1,200 s) is shorter than the chunk list (3 x 600 s): after
+    # two wall-clock-shortened chunks only 120 s of plan budget is left, so the
+    # third chunk is deferred. The deferred chunk is the campaign-level fact;
+    # the shortening that caused it must not disappear from the record.
+    runner = MergeRunner(available=900.0)
+    campaign = LonghaulCampaign(
+        runner, "libx_fuzzer", plan=_plan(total=1200, chunk=600))
+    results = campaign.run_campaign(
+        identity=_identity(), checkpoint_dir=tmp_path / "trunc-defer",
+        chunks=_chunks(1800, 600))
+
+    assert campaign.stop_reason == STOP_REASON_BUDGET_EXHAUSTED
+    assert campaign.stop_reason != "completed"
+    assert campaign.truncated_chunks == [0, 1]
+    assert campaign.deferred_chunks == [2]
+    # The deferred chunk is part of the record, not silently dropped.
+    assert [(result.index, result.status) for result in results] == [
+        (0, CHUNK_CLEAN), (1, CHUNK_CLEAN), (2, CHUNK_DEFERRED_BUDGET),
+    ]
 
 
 def test_aslr_prefix_applies_to_chunks_but_not_merges(tmp_path):

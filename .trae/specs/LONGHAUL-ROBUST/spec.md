@@ -25,14 +25,15 @@
 |---|---|
 | `merge_invariant_violated` | 合并不变量无法归因，硬停 |
 | `chunk_failed` | 某个 chunk 非 clean 且无更具体原因 |
-| `wall_cap_truncated` | 计划 chunk 被 runner 可用墙钟截短（实际秒 < 计划秒） |
-| `budget_exhausted` | 预算在计划 chunk 之间耗尽 / 有 deferred chunk |
+| `budget_exhausted` | 有 deferred chunk（计划预算不足以跑完计划）；与截短并存时取此码 |
+| `wall_cap_truncated` | 计划 chunk 被 runner 可用墙钟截短（实际秒 < 计划秒），且没有 deferred chunk |
 | `chunk_plan_exhausted` | 所有计划 chunk 按计划跑完（计划本身结束） |
 | `no_productivity_signal` | 仅当所有已执行 chunk 的 ft 无增长（末片 ft ≤ 首片 ft）时使用 |
 
 - `stages["termination_reason"]` 必须取上述事实码，不再由 research turn loop 的 `no_signal` 覆盖。
 - 报告标题（`report/generator.py` 的 `_derive_termination_reason`）对上述码给出“未完整跑满/按计划结束”的准确措辞；**只有** `chunk_plan_exhausted` 且 ft 有增长时允许中性表述，禁止写 `completed` 式结论。
 - 覆盖率事实取自同一 run 的 `seed_gate` / chunk ft 差值，随码一起落 JSON。
+- （2026-11-06 修订，run4 实测）`wall_cap_truncated` 与 `budget_exhausted` 同时成立时，**以 `budget_exhausted` 为准**：只要计划仍有 chunk 未执行，读者最需要知道的是“预算不够跑完计划”，而截短只是其成因。截短不因此消失：verdict 的 `longhaul` 段同时记录 `truncated_chunks`（被 runner 墙钟截短的 chunk 序号）、`deferred_chunks`（从未启动的 chunk 序号）与每个 chunk 的 `truncated` 布尔。仅当**没有** deferred chunk 时，截短才单独成为 `wall_cap_truncated`（既有单测 `test_wall_cap_truncation_is_its_own_stop_code` 覆盖）。
 
 ### D3 ASLR（2026-11-06 修订：默认改为关闭）
 

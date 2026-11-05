@@ -82,7 +82,7 @@
 
 ---
 
-## T2-rev：停止码到达报告（待提交）
+## T2-rev：停止码到达报告 ✅ 已提交 `27305f4`
 
 **目标**：`termination_reason` 与覆盖率事实一致，不再被 turn loop 的 `no_signal` 覆盖。
 
@@ -93,6 +93,18 @@
 **测试**：`tests/report/test_report_failure_wording.py` 新增 2 例（merge 违反胜出 `no_signal`；`chunk_plan_exhausted` 不落 `completed`）。
 
 **验收**：`python -m pytest tests/report/test_report_failure_wording.py -q`（`9 passed`）。
+
+---
+
+## T2-rev2：截短与 deferred 事实落 verdict（待提交）
+
+**触发**：run4 实测（2026-11-06）chunk 4 只跑了 327 s / 计划 600 s，但 verdict 只有 `stop_reason=budget_exhausted`，chunk 4 仍标 `clean`，`truncated_chunks` 不可见。
+
+**改动**
+- `automation/discovery.py`：`stages["longhaul"]` 增加 `truncated_chunks`、`deferred_chunks`，每个 chunk 增加 `truncated` 布尔。
+- 终止码优先级按 spec D2 修订：deferred 存在时 `budget_exhausted` 优先，截短作为成因记录；无 deferred 时才单独 `wall_cap_truncated`。
+
+**测试**：`tests/unit/fuzz/test_merge_plan.py` 新增 `test_truncated_chunks_stay_visible_when_the_plan_cannot_fit`；该文件 `19 passed`。
 
 ---
 

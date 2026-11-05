@@ -9873,6 +9873,15 @@ class AutomationDiscoveryEngine:
                     # evidence: a seed-attributed write is recorded, not hidden.
                     longhaul["merges"] = list(lh_campaign.merge_history)
                     longhaul["stop_reason"] = lh_campaign.stop_reason
+                    # Which planned chunks were shortened by the runner's
+                    # available wall clock, and which never started because the
+                    # plan budget ran out. Both are measured facts; a reader
+                    # must not have to infer them from a start/stop code.
+                    longhaul["truncated_chunks"] = list(
+                        getattr(lh_campaign, "truncated_chunks", []) or [])
+                    truncated_indices = set(longhaul["truncated_chunks"])
+                    longhaul["deferred_chunks"] = list(
+                        getattr(lh_campaign, "deferred_chunks", []) or [])
                     longhaul["chunks"] = [
                         {"index": r.index, "episode_id": r.episode_id,
                          "chunk_id": r.chunk_id,
@@ -9888,6 +9897,7 @@ class AutomationDiscoveryEngine:
                          "executed_units_complete": r.executed_units_complete,
                          "execs_per_sec": r.execs_per_sec,
                          "status": r.status, "reason": r.reason,
+                         "truncated": r.index in truncated_indices,
                          "budget_consumed_seconds": r.budget_consumed_seconds,
                          "budget_remaining_seconds": r.budget_remaining_seconds,
                          "corpus_hash_before": r.corpus_hash_before,

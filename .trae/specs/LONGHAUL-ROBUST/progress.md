@@ -58,12 +58,18 @@
 - 测试：`tests/unit/test_discovery_preparation_gate.py`（新增 allowance 对齐 + `begin_campaign` 位置断言）、`tests/unit/test_task_deadline_preparation.py`（docstring 口径）、`tests/research/test_run_budget_preparation.py`（docstring 口径）、`tests/unit/test_automation_cli.py`（新增 help 断言）。
 - 定向结果：`51 passed`（含 T2 merge/report 回归）；CLI help 实测含新文案。
 
-### T2-rev 停止码真正到达报告（提交见本节末）
+### T2-rev 停止码真正到达报告（提交 `27305f4`）
 
 - run3 实测暴露 T2 残留：`stages["termination_reason"] = merge_invariant_violated`，但 `conclusion.md` 标题是「在未观察到新增覆盖信号时停止」；`task.json` 的 `metadata.termination.termination_code` 为 `null`，报告退回读 `-turn_decision` 证据的 `stopped_reason`（`no_signal`）。
 - 修正：`discovery.py` 把 `longhaul_stop_reason` 写进 `stages["turn_decision"]`（同一证据的 `data`）；`report/generator.py:_derive_termination_reason` 在该证据分支优先读 `longhaul_stop_reason`，命中 `_LONGHAUL_TERMINATION_DETAILS` 即返回事实码，不再退回 `stopped_reason`。
 - 测试：`tests/report/test_report_failure_wording.py` 新增 2 例（`merge_invariant_violated` 胜出 `no_signal`；`chunk_plan_exhausted` 不落 `completed`），`9 passed`。
 - 说明：`generator.py` 仍含并行 AUD-16 未提交 hunk，提交时用 `git apply --cached` 只暂存本 T 的单个 hunk。
+
+### T2-rev2 截短 / deferred 事实落 verdict（待提交）
+
+- run4（3600 s 预算、600 s chunk、W=4、rar5）实测：chunk 4 只执行 327 s（计划 600 s），chunk 5 从未启动；verdict 只有 `stop_reason=budget_exhausted`，chunk 4 仍写 `status=clean`，截短不可回查。
+- 修正：`stages["longhaul"]` 增加 `truncated_chunks` / `deferred_chunks`，每个 chunk 增加 `truncated`；终止码优先级按 spec D2 修订（有 deferred 时 `budget_exhausted` 优先，截短作为成因保留）。
+- 测试：`tests/unit/fuzz/test_merge_plan.py` 新增 1 例，该文件 `19 passed`。
 
 ### 待办
 
