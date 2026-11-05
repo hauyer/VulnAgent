@@ -248,7 +248,9 @@ docker image inspect n132/arvo:44034-fix  -> EXIT=1  No such image
 | `artifacts/course_cases_ledger.json` | 44034 增加 `"evidence_grade": "incomplete"`；`notes` 追加独立复跑 run id 与审计路径 | +2 / -1（单一 hunk） |
 | `artifacts/overnight_20261105_20261106/CASE_CLOSURE/**` | 新建报告、原始日志、审计 JSON、wrapper 脚本 | 新增产物 |
 
-**源码 0 行改动**；未触碰 `src/vulnagent/research/`、`fuzz/`、`harness_gen.py`、前端。**未提交、未 amend、未 `git add -A/-u`**；commit hash：**无**（等待核对后再按显式路径提交）。
+**源码 0 行改动**；未触碰 `src/vulnagent/research/`、`fuzz/`、`harness_gen.py`、前端。未 amend、未 `git add -A/-u`（按显式路径暂存，`git diff --cached --name-only` 已贴于 §7.3）。
+
+**commit hash：`6db7db3`**（分支 `baseline-2026-11-02`，35 files changed，+21275 / −1）。
 
 定向测试：
 - `python -m pytest tests/unit/test_case_ledger.py tests/course_import/test_import_existing_cases.py -q` → **43 passed**
@@ -291,6 +293,48 @@ python "artifacts\overnight_20261105_20261106\CASE_CLOSURE\audit\probe_fixed_evi
 python "artifacts\overnight_20261105_20261106\CASE_CLOSURE\audit\recompute_variants.py"
 # 期望：V1 pending_course_rubric / V2,V3 not_eligible_insufficient_evidence / V4 eligible / V5,V6 review_pending
 ```
+
+### 7.3 提交前 `git diff --cached --name-only` 输出（35 项，全部为显式路径）
+
+```text
+artifacts/course_cases_ledger.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/REPORT.md
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/count_recompute.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/count_recompute_variants.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/evidence_audit_arvo44034.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/evidence_audit_arvo44034_exact.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/evidence_audit_fixed_probe_local_vul_stderr.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/evidence_audit_fixed_probe_official_judge_log.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/evidence_audit_recheck.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/formal_preflight.log
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/image_identity.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/ledger_blockers.json
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/probe_fixed_evidence.py
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/recompute_variants.py
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/RUN_ID.txt
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/RUN_ID_exact.txt
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/compile.log
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/compile_exact.log
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/exact_replay_console.log
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/exact_run1.err
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/exact_run1.out
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/exact_run2.err
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/exact_run2.out
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/gstoraster_fuzzer.cc
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/poc_ledger_44034.bin
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/prior_poc_44034.bin
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/replay_console.log
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/replay_wrapper.sh
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/replay_wrapper_exact_input.sh
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/run1.err
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/run1.out
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/run2.err
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/run2.out
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/run3.err
+artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/run3.out
+```
+
+工作树里其他会话的改动（`src/vulnagent/research/*`、`report/*`、`tests/*`、`.trae/specs/**`、`artifacts/agent_model_calls/**` 等）**未被暂存、未被提交**。
 
 ---
 
