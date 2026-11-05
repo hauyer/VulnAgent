@@ -39,7 +39,19 @@ __all__ = [
     "VERDICT_VERIFICATION_UNAVAILABLE",
     "VERDICT_ROOT_CAUSE_UNCONFIRMED",
     "VERDICT_ROOT_CAUSE_UNAVAILABLE",
+    "is_confirmed_verdict",
 ]
+
+
+def is_confirmed_verdict(result: Any) -> bool:
+    """Return True only for a ``CONFIRMED`` :class:`VerificationResult`.
+
+    Lives in the verification layer so non-verification modules can *read*
+    the decision without naming the public status members themselves.
+    """
+    from vulnagent.contracts import VulnerabilityStatus
+
+    return getattr(result, "status", None) == VulnerabilityStatus.CONFIRMED
 
 #: Verdict labels produced by :meth:`VerificationRecord.verdict_label`.
 #:

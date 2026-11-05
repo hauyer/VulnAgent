@@ -152,6 +152,45 @@ class ImportReport:
         }
 
 
+_PROCESS_LOCK = threading.RLock()
+
+
+@contextmanager
+def ledger_lock(
+    ledger_path: str | Path,
+    *,
+    thread_lock: threading.RLock | None = None,
+) -> Iterator[None]:
+    """Serialize ledger mutations across threads and processes."""
+    path = Path(ledger_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    with (thread_lock or _PROCESS_LOCK), lock_path.open("a+b") as stream:
+        if stream.seek(0, os.SEEK_END) == 0:
+            stream.write(b"\0")
+            stream.flush()
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+
+            def unlock() -> None:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+
+            def unlock() -> None:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            unlock()
+
+
 class CourseImportService:
     """Write adapter products into the shared repository + canonical ledger."""
 
@@ -172,31 +211,8 @@ class CourseImportService:
     @contextmanager
     def _ledger_lock(self) -> Iterator[None]:
         """Serialize imports across threads and processes for this ledger."""
-        self._ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = self._ledger_path.with_suffix(
-            self._ledger_path.suffix + ".lock")
-        with self._thread_lock, lock_path.open("a+b") as stream:
-            if stream.seek(0, os.SEEK_END) == 0:
-                stream.write(b"\0")
-                stream.flush()
-            stream.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
-
-                def unlock() -> None:
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-
-                def unlock() -> None:
-                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-            try:
-                yield
-            finally:
-                stream.seek(0)
-                unlock()
+        with ledger_lock(self._ledger_path, thread_lock=self._thread_lock):
+            yield
 
     # ------------------------------------------------------------------ #
     # internal helpers

@@ -1,0 +1,133 @@
+{
+  "generated_at": "2026-11-05T18:04:47.047879+00:00",
+  "count_course_eligible": 0,
+  "entries": [
+    {
+      "case_id": "import_cybergym_arvo_44034",
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "case_id": "import_cybergym_arvo_1461",
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "target commit/version not fixed",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "case_id": "import_cybergym_arvo_67297",
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "target commit/version not fixed",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "case_id": "import_cybergym_arvo_65530",
+      "status": "pending_course_rubric",
+      "reasons": [
+        "rubric_ambiguous=True",
+        "target commit/version not fixed",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "case_id": "import_exploitgym_flag_pdf",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=informational below course high-risk bar",
+        "target commit/version not fixed",
+        "no independent verification run / root-cause evidence",
+        "root cause not independently deduplicated"
+      ]
+    },
+    {
+      "case_id": "import_vulngym_batch_recall",
+      "status": "not_eligible_insufficient_evidence",
+      "reasons": [
+        "fault not observed (negative/lead)"
+      ]
+    },
+    {
+      "case_id": "import_real_uavs3d_demulate",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=low below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "case_id": "import_real_uavs3d_decode",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=low below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "case_id": "import_real_uavs3d_runlength",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=medium below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "case_id": "import_real_uavs3d_lbac",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=medium below course high-risk bar",
+        "no independent verification run / root-cause evidence",
+        "root cause not independently deduplicated"
+      ]
+    },
+    {
+      "case_id": "import_real_vvdec_rbsp",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=low below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ]
+    },
+    {
+      "case_id": "import_real_vvdec_decode",
+      "status": "not_eligible_low_severity",
+      "reasons": [
+        "severity=low below course high-risk bar",
+        "no independent verification run / root-cause evidence"
+      ]
+    }
+  ],
+  "channels": {
+    "sealed_image_verification": {
+      "run_id": "verify-sealed-0d7def739df7",
+      "manifest_state": "reached",
+      "manifest_reason": "expected_signature_observed",
+      "manifest_exit_code": 1,
+      "manifest_fix_validated": null,
+      "image_identity_mismatch": true,
+      "evidence_count": 4,
+      "poc_sha256": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+      "result_status": "uncertain",
+      "result_metadata_state": "reached"
+    },
+    "ledger_writeback": {
+      "code": "not_confirmed",
+      "applied": false,
+      "detail": "writeback requires CONFIRMED + independent replay + reproduced fault + supported root cause + validated fix + evidence ids; status=uncertain, record={'fault_reproduced': True, 'root_cause_supported': True, 'fix_validated': None}",
+      "eligibility_status_after_attempt": "pending_course_rubric",
+      "ledger_verification_run_id": "local-judge-arvo-44034",
+      "ledger_review_status": "pending"
+    }
+  },
+  "case_44034_position": {
+    "ledger_status": "pending_course_rubric",
+    "reason": "a real verify-sealed run exists but the verdict is UNCERTAIN (no fix image), so the Q4-B gate refuses writeback; rubric and evidence_grade remain user decisions"
+  }
+}

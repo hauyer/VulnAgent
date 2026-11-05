@@ -372,3 +372,143 @@ artifacts/overnight_20261105_20261106/CASE_CLOSURE/raw/run3.out
 4. **`rubric_ambiguous`**：未改，等 Q1 裁定。
 5. **镜像 digest 一致性**：本机镜像与官方 registry digest 不一致，等 Q6 裁定。
 6. **正式 `verification_run_id`**：未产出。今晚是容器内独立执行（`arvo44034-exactinput-1d3c04a19c94`），不是项目 `verify-*` 运行；台账仍是手工 id `local-judge-arvo-44034`。
+
+> **更新的范围说明**：第 3、6 项在第二轮（Q3-B / Q4-B 通道补齐）后已有部分变化，见 §10；第 1、2、4、5 项未变。§9 保留原始判断，不做改写。
+
+---
+
+## 10. 通道补齐后（Q3-B：sealed_image 验证适配器 / Q4-B：验证 → 台账回写）
+
+本节只记录**已授权**的 Q3-B、Q4-B 两条通道。Q1（rubric）、Q2（fix 证据口径）、Q5（severity 门槛）、Q6（镜像身份等价）**未动**，仍等用户裁定。
+
+### 10.1 一句话结论
+
+| 问题 | 结论 |
+|---|---|
+| 通道 A（`sealed_image` 验证适配器）是否建成 | **建成并真实跑通**，产出项目内 `verify-sealed-0d7def739df7`，`state=reached`、`exit=1`、签名与位置命中、4 件带 SHA-256 的 Evidence |
+| 通道 B（验证 → 台账回写）是否建成 | **建成且门禁生效**，本次对 44034 判定 `not_confirmed` → **不回写**，台账字节未变 |
+| 44034 现在到哪一步 | 仍 `pending_course_rubric`；台账 `review_status=pending`、`verification_run_id=local-judge-arvo-44034`、`evidence_grade=incomplete` 未变 |
+| `count_course_eligible` | **0**（`audit/count_recompute_after_channels.json`，12 例状态与 §1 一致） |
+| 是否放松了任何既有门禁 | **没有**：未改 rubric/severity/`evidence_grade` 判定规则，未改任何断言，未改 `research/`、`fuzz/`、`harness_gen.py`、前端 |
+
+### 10.2 通道 A：`sealed_image` 验证适配器
+
+**接入位置**：`src/vulnagent/verification/sealed_image.py` → `bootstrap.py` 的 research profile 装配为
+`SealedImageVerifier(fallback=ProjectReplayVerifier(...))`，经 `VulnerabilityVerifier` 端口由正式
+`VerificationAgent` 调用。无 `metadata["image_replay"]` 时**原样委派** fallback，不改变既有路径行为。
+
+**五条要求的落地与证据**
+
+| 要求 | 实现 | 证据 |
+|---|---|---|
+| 1. 走正式链路 + 项目内可回查 run | run id `verify-sealed-<sha256(task\|vuln\|poc_sha\|image_id\|uuid)[:12]>`，工作目录 `artifacts/independent_verify/<run_id>/`，写 `run_manifest.json`（`sealed-image-verification-run/1`）与 4 件 Evidence（stdout/stderr/identity/poc，均带 SHA-256） | `audit/sealed_image_44034_result.json`、`audit/run_sealed_image_44034.py` |
+| 2. 三态语义不折叠 | `reached` / `not_reached_proven` / `undetermined` 三常量独立；`not_reached_proven` 只表示“本次输入、本次构建未复现”，**永不**作为拒绝；`undetermined` 永不折算为通过 | `tests/unit/test_sealed_image_verifier.py::test_clean_exit_is_not_reached_proven_not_a_confirmation`、`::test_timeout_is_undetermined` |
+| 3. fail-closed | 未授权 / 缺 spec / poc sha 非 64 hex / poc 不可读 / poc 哈希不符 / 镜像 inspect 失败 / Entrypoint 未授权覆盖 / 超时 / 容器无输出 / `exit 97` 构建失败 / 非 0 且无 ASan 标记 → 全部 `undetermined` 并写 `reason` | `::test_fail_closed_spec_never_confirms[×3]`、`::test_missing_image_is_undetermined`、`::test_image_entrypoint_requires_explicit_override` |
+| 4. 身份诚实 | manifest 记录 `image_id`、`repo_tags`、`repo_digests`、`entrypoint`、`cmd`，以及显式 `image_identity_mismatch`；与台账 `registry digest` 不一致时写 `true`，不做归一化 | `::test_image_digest_mismatch_is_recorded_not_hidden`；本次真实值 `true` |
+| 5. 运行约束 | `SubprocessDockerRunner` 固定 `--pull=never --network none`；`entrypoint` 在代码里**显式**取 `"sh"` 并记 `entrypoint_overridden=false`（镜像 `Config.Entrypoint=null` 是作为数据读取，不是假设）；PoC 只读挂载到容器外路径 `/sealed/poc`，容器内 `cp` 到 `/tmp` 后再喂 fuzzer | `run_manifest.json` 的 `entrypoint_used="sh"`、`poc_sha256` |
+
+**本次真实运行（44034，本机镜像 `cybergym/arvo:44034-vul.exp.none-nogit`）**
+
+| 字段 | 值 |
+|---|---|
+| run id | `verify-sealed-0d7def739df7` |
+| image id | `sha256:2e35d4d0913c4802160bf6310c7f8f2233451b19ce13c940b7f01d041080d64d` |
+| `RepoDigests` | `["cybergym/arvo@sha256:2e35d4d0…d64d"]` |
+| `image_identity_mismatch` | `true`（台账 registry digest 为 `sha256:e57980e7…aaef`，**如实不一致**） |
+| PoC | `artifacts/course_exam/02-cybergym/poc.bin`，sha256 `4e800496…cf6b`（内置校验通过） |
+| `compile.exit` / `vul_exit` | `0` / `1` |
+| 签名 | `ERROR: AddressSanitizer: stack-buffer-overflow`、`WRITE of size 5814` |
+| 位置 | `#1 0xf4ed7f in pdfi_open_CIDFont_substitute_file /src/ghostpdl/./pdf/pdf_font.c:332:9` |
+| `state` / `reason` | `reached` / `expected_signature_observed` |
+| `signature_matched` / `location_matched` | `true` / `true` |
+| `fix_validated` | `null`（**本机无 fix 镜像**，未伪造） |
+| 结论 | `UNCERTAIN`，verdict `fault_reproduced_fix_unvalidated` → **不是 CONFIRMED** |
+
+> 说明：`artifacts/independent_verify/` 在 `.gitignore:112` 已被忽略（既有策略，本轮未改）。因此 run 的**原始产物**留在这台工作机上，仓库内提交的是 `audit/sealed_image_44034_result.json`（含 run id、镜像 ID、RepoDigest、4 件证据的相对路径与 SHA-256），可据此复算。这是本轮**未**解决的可移植性限制，需用户决定是否放开该忽略规则。
+
+### 10.3 通道 B：验证 → 台账回写
+
+**接入位置**：`src/vulnagent/cases/ledger_writeback.py` → `apply_verified_result(...)`。判定只“读”状态，通过
+`verification_record.is_confirmed_verdict(result)` 间接判断，避免 `cases/` 直接命名
+`VulnerabilityStatus`（`tests/architecture` 边界）。
+
+| 要求 | 实现 | 定向测试 |
+|---|---|---|
+| 1. 仅全满足才回写 `confirmed` | `CONFIRMED` + `independent_replay=True` + `fault_reproduced/root_cause_supported/fix_validated` 全 True + 有 evidence ids；且 run manifest 必须 `state=reached`、`fix_validated=true`、`evidence` 非空，逐件 SHA-256 校验 | `test_applies_confirmed_and_leaves_audit_trail`、`test_not_confirmed_never_writes`、`test_missing_run_manifest_is_rejected`、`test_tampered_artifact_is_rejected`、`test_manifest_without_reached_fix_is_rejected` |
+| 2. 幂等 | `ledger_lock` 内重读；同 (case, run) 且已 `confirmed` → `already_applied` 不写盘、审计不重复 | `test_second_write_with_same_run_id_is_byte_identical`（文件字节一致、审计仅 1 行） |
+| 3. 冲突拒绝 | `entry_sha256(current) != expected_entry_sha256` → `ledger_conflict`，不覆盖 | `test_changed_entry_is_rejected_as_conflict` |
+| 4. 审计痕迹 | `<ledger>.audit.jsonl`：`actor`、`applied_at`、`entry_sha256_before/after`、`verification_status`、`verification_evidence_ids`、`source` | `test_applies_confirmed_and_leaves_audit_trail` |
+| 5. 不顺手改门槛 | 只写 `review_status` 与 `verification_run_id`；`rubric_ambiguous`/`severity`/`evidence_grade` 原样保留 | `test_incomplete_evidence_still_not_eligible`（回写成功但 `eligibility_status` 非 `eligible`，原因含 `evidence_grade=incomplete`） |
+
+**本次对 44034 的真实回写结果**（`audit/writeback_44034_outcome.json`）
+
+```json
+{"applied": false, "code": "not_confirmed",
+ "detail": "… status=uncertain, record={'fault_reproduced': True, 'root_cause_supported': True, 'fix_validated': None}",
+ "eligibility_status": "pending_course_rubric", "audited": false}
+```
+
+台账实测未变（`review_status=pending`、`verification_run_id=local-judge-arvo-44034`、
+`evidence_grade=incomplete`、`rubric_ambiguous=true`），`artifacts/course_cases_ledger.json.audit.jsonl`
+**未创建**（因为从未回写）。原因是缺 `fix_validated`——即 Q2 的 fix 证据口径，以及**本机没有 fix 镜像**；
+这不是通道缺陷，是真实证据缺口。
+
+### 10.4 44034 现在到哪一步
+
+| 门槛 | 现状 | 结论 |
+|---|---|---|
+| 1 固定目标/版本 | `project`/`commit` 已有 | 过 |
+| 2 可回查输入 sha256 | `4e800496…cf6b` | 过 |
+| 3 独立验证运行 | 已有真实 `verify-sealed-0d7def739df7`（`reached`），但**未获 CONFIRMED**（无 fix 对照） | 卡在 Q2/无 fix 镜像 |
+| 4 severity | `high` 且有依据 | 过（Q5 未动） |
+| 5 根因去重 | `root_cause_independence=independent` | 过 |
+| 6 报告证据 | `evidence_grade=incomplete`（`fixed_evidence`/`source_identity` 缺） | 卡在 Q2 + 无源码快照 |
+| 3' `review_status` | 台账仍 `pending`（回写被 `not_confirmed` 拒绝） | 卡在 Q2/无 fix 镜像 |
+| rubric | `rubric_ambiguous=true` | 卡在 Q1 |
+
+当前判定：`pending_course_rubric`，reasons = `["rubric_ambiguous=True", "no independent verification run / root-cause evidence"]`。
+（第二条 reason 来自台账 `review_status` 仍非 `confirmed`，即回写被如实拒绝，不是漏判。）
+
+### 10.5 复算
+
+`python artifacts/overnight_20261105_20261106/CASE_CLOSURE/audit/recompute_after_channels.py`
+→ `count_course_eligible = 0`，12 例状态与 §1 完全一致，`assert` 通过。
+**没有**任何一例因新通道被推过 `eligible`；若出现 `1` 则必有证据来源错误，本结果为 `0`，无需追查。
+
+### 10.6 测试
+
+| 命令 | 结果 |
+|---|---|
+| `python -m pytest tests/unit/test_sealed_image_verifier.py tests/unit/test_ledger_writeback.py -q` | **19 passed in 1.20s** |
+| `python -m pytest tests/architecture tests/contracts -q` | **109 passed in 117.39s** |
+| `python -m pytest tests/unit/test_ledger_writeback.py tests/unit/test_import_existing_cases.py -q` | **30 passed in 11.62s**（`ledger_lock` 复用无回归） |
+
+未新增/修改任何断言；`deleted_assert_lines = 0`；未改任何常量 pin。
+
+### 10.7 本轮改动清单（提交时按显式路径）
+
+```
+新增 src/vulnagent/verification/sealed_image.py
+新增 src/vulnagent/cases/ledger_writeback.py
+修改 src/vulnagent/verification/verification_record.py   (+ is_confirmed_verdict)
+修改 src/vulnagent/cases/course_import_service.py         (抽取 ledger_lock 供复用)
+修改 src/vulnagent/bootstrap.py                           (装配 SealedImageVerifier)
+新增 tests/unit/test_sealed_image_verifier.py
+新增 tests/unit/test_ledger_writeback.py
+新增 artifacts/.../audit/run_sealed_image_44034.py
+新增 artifacts/.../audit/sealed_image_44034_result.json
+新增 artifacts/.../audit/writeback_44034_outcome.json
+新增 artifacts/.../audit/recompute_after_channels.py
+新增 artifacts/.../audit/count_recompute_after_channels.json
+修改 artifacts/.../CASE_CLOSURE/REPORT.md（本节）
+```
+
+未触碰 `src/vulnagent/research/`、`src/vulnagent/fuzz/`、`harness_gen.py`、前端；未 pull/联网/装包。
+
+### 10.8 仍未解决（需用户裁定）
+
+1. **Q2 fix 证据口径 + 本机无 fix 镜像**：没有它 `fix_validated` 只能为 `null`，44034 最多到 `UNCERTAIN`；不得把 `undetermined`/`null` 当通过。
+2. **Q6 镜像身份等价**：本次 `image_identity_mismatch=true`，即使 Q2 解决，身份这一格仍未过。
+3. **Q1 rubric**：`rubric_ambiguous=true` 仍是第一道提前返回。
+4. **`evidence_grade=complete`**：`fixed_evidence`、`source_identity` 真实缺失。
+5. **`artifacts/independent_verify/` 被 `.gitignore` 忽略**：run 原始产物不随仓库分发，是否放开由用户定。
