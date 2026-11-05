@@ -1,11 +1,11 @@
 # AUD-18 进度快照（2026-11-05 收口）
 
-## 当前状态：T4 / T4.1 / D2 / (c) / Task deadline 分账 / A/B 全部落地
+## 当前状态：T4 / T4.1 / D2 / (c) / deadline 分账 / A/B / 单源预算 / 验收 e2e 全部记录
 
 ## 仓库身份
 
-- `HEAD = 2384e81`（`fix(task): 准备期与 campaign 分账，Task deadline 预留 600 s 准备额`）
-- 本线提交链：`3c0bffa`（T4 research 入口基）→ `e6c571f`（D2 `run_campaign.py`）→ `e40ed6f`（`discovery.py` 透传 + 准备期硬界）→ `8314024`（T4.1 生产者）→ `2384e81`（T4.2 Task deadline 分账）
+- `HEAD = 2482853`（`fix(research): 单源路径上限按已知下界×2 上调至 262 144`）
+- 本线提交链：`3c0bffa`（T4 research 入口基）→ `e6c571f`（D2 `run_campaign.py`）→ `e40ed6f`（`discovery.py` 透传 + 准备期硬界）→ `8314024`（T4.1 生产者）→ `2384e81`（T4.2 Task deadline 分账）→ `2482853`（T4.4 单源预算下界×2）
 - 不属本线的未提交改动（**未带走、未触碰**）：`M report/generator.py|html.py|pdf.py`、`M tests/unit/test_agent_runtime.py`、`M .gitignore`、`M docs/...`、其他 `.trae/specs/*` 与 `artifacts/*`
 
 ## 已完成
@@ -23,8 +23,20 @@
    - 修法：research 任务写 `preparation_budget_seconds=600`（`:306-311`），`deadline_at = started + 600 + requested`；总上界写死 `600 + wall_cap`（`:277-285` 注释）。未选“`begin_campaign()` 重锚”：会改写已持久化身份，破坏 checkpoint 恢复/校验。
    - 同步：`discovery.py` 身份校验、`fuzz_agent.py` envelope 白名单、`checkpoint.py` campaign 偏移复算。
    - 测试：`tests/unit/test_task_deadline_preparation.py` **3 passed（1.14 s）**；定向回归（sqlite_repository + 本测试 + architecture + contracts + research）**748 passed, 1 skipped（124.54 s）**。非 research 任务 deadline 仍为 `started + 330`；准备期超 600 或增量不一致仍 fail-closed。
+6. **T4.4 单源预算重测（`2482853`）**：
+   - 无界测量（17 入口集、七 cap 全 `1<<31`、外部 120 s 硬超时）：`parse_seconds=45.42` 后 `TIMEOUT_AFTER_120s`；逐源日志 0 行（无源完成）→ **无法完成测量**。
+   - 按已知下界×2：131 072 处实测 truncated → `max_paths_per_source=262 144`（2**18），注释保留原句“cap 取已知下界×2，非完整测量，依据为实测 truncated 于 131 072”。
+   - 其余六 cap 与 `max_total_paths=1 048 576` 不动；`budget_exhausted ⇒ paths==()` 语义不动。
+   - 断言变更仅限旧默认值 pin：`test_taint_budget.py` 拆出 `_LOWER_BOUND_CALIBRATION` + 新增 2× 下界断言；optin pin 改 262 144。定向回归 689 passed, 1 skipped（91.63 s / 105.94 s 两次）。
 
-## 真实端到端（唯一一次，libarchive 03b4260，`--profile research`，未 `--execute`）
+## 验收端到端（2026-11-05，`--execute`，代码 `2482853`，`artifacts/aud18_t42_e2e`）
+
+- 任务 `task-e1a98eb6…`；`started_at=10:33:05Z`、`deadline_at=10:48:35Z`（330+600）；`route_history=["planner","fuzz","report"]`。
+- **deadline 修复生效**：preparation `elapsed_seconds=265.371`、`charged_to_fuzz_cap=false`、`fuzz_budget_available_seconds≈330.0`。
+- **污点仍截断**：`status=budget_exhausted`、`reason=taint_budget_exhausted:max_steps_per_function`、`truncated=true`、`path_count=155250`、`caps.max_paths_per_source=262144`；瓶颈已从路径预算转到扫描预算。
+- **fuzz 0 执行**：build 11.46 s 后 `exit_code=1`、`verdict=build_failed`；cmake 缺 `/workspace/src/build/version`、`cmake/` 模块（`CheckFileOffsetBits`/`CheckFuncs`）、zlib/bzip2/lzma/lz4/zstd。`executions=0`、`probes=0`、`crashes=0`。
+
+## 历史端到端（唯一一次未 `--execute`；`2384e81` 之前）
 
 - 生产者生效：`task.json` 的 `target.metadata.taint_entry_names` 为 17 个符号。
 - `stages["preparation"]`：`status=prepared`、`elapsed_seconds=247.51`、`wall_cap_seconds=600.0`、`charged_to_fuzz_cap=false`、`fuzz_budget_available_seconds≈309.0`。
@@ -42,12 +54,15 @@
 
 ## 遗留（已写入 spec §7.3）
 
-1. 全 declared（690 入口）仍昂贵（435 847 路径）；3 格式 17 入口仍触发 `max_paths_per_source`，155 250 是截断值。
-2. 2048 上限当前不会被真实数据打穿（17 条）；扩容到数百格式时才可能触及，届时 research fail-closed（`paths == ()`）。
-3. ~~D2 只移出 fuzz `wall_cap`，未延长 Task deadline~~ **已修（`2384e81`）**：research 任务 deadline = `started + 600 + wall_cap`；准备期/ campaign 各自 fail-closed，非 research 保持 330 s。
-4. 要把 path_count 收到 465 量级只能改成“仅注册 API”（C 臂），与 T4.1“API 及其下游真实入口”冲突，需用户单独拍板。
+1. 全 declared（690 入口）仍昂贵（435 847 路径）；3 格式 17 入口仍截断，155 250 是截断值。
+2. `max_paths_per_source` 上调到 262 144 后，瓶颈转移到 `max_steps_per_function=4 194 304`；`max_global_flows=255 200/262 144` 也已接近上限。若继续上调只能按下界×2（4 194 304→8 388 608、262 144→524 288）并标注下界推导，需用户批准。
+3. 2048 上限当前不会被真实数据打穿（17 条）；扩容到数百格式时才可能触及，届时 research fail-closed（`paths == ()`）。
+4. ~~D2 只移出 fuzz `wall_cap`，未延长 Task deadline~~ **已修（`2384e81`）**：research 任务 deadline = `started + 600 + wall_cap`；准备期/ campaign 各自 fail-closed，非 research 保持 330 s。
+5. 要把 path_count 收到 465 量级只能改成“仅注册 API”（C 臂），与 T4.1“API 及其下游真实入口”冲突；**拍板保持 A，不换 C**。
+6. harness build 卡点：工作区为裁剪源码树，缺 `build/version`、`cmake/` 模块；容器无 zlib/bzip2/lzma/lz4/zstd。与时间预算无关（build 11.46 s，剩 243 s）。修复需要补全工作区/依赖，属新范围。
 
 ## 下一步
 
-- 无代码待办。等用户对“是否采用 C 入口集”给新指令后再开新 T。
+- 等用户决定是否批准 `max_steps_per_function`（及 `max_global_flows`）按下界×2 上调；批准后才可能让 `truncated=false`。
+- harness build 需先解决裁剪源码树/依赖缺失，否则 fuzz 永远 0 执行。
 - docs commit 只含 `.trae/specs/AUD-18-taint-cost-compat/{spec,tasks,progress}.md`。

@@ -371,5 +371,72 @@ python -m pytest -q
 
 **因果解释**：A/B 只差 750 条（<0.5%），说明扇出与是否保留注册 API 无关。扇出发生在 reader 回调 `rar5_read_header/rar5_read_data`、`archive_read_format_7zip_read_header/read_data`，它们进入共享解码/工具代码，扩散到与格式无关的下游；而注册 API 只把函数指针写入结构体、不调用 reader，因此单独运行时可达面极窄（C=465）。此前“7z+RAR5 465”的取法就是 C 的两个注册 API，**不是“已注册回调”**。
 
-**判据执行**：按用户写死的判据——B 臂 `truncated=true` 且量级 15 万（非数百到数千）→ **保持 A，不改 profile 数据表**，如实记录“API 级入口必然扇出”。若未来要把 cost 收到 465，只能把入口集改成 C（只留注册 API），那与 T4.1“API 及其下游真实入口”的要求冲突，需用户单独拍板。
+**判据执行**：按用户写死的判据——B 臂 `truncated=true` 且量级 15 万（非数百到数千）→ **保持 A，不改 profile 数据表**，如实记录“API 级入口必然扇出”。
+
+**拍板 1（2026-11-05，最终）：保持 A，不换 C。** C 的 465 条只覆盖“注册 API → 写函数指针”，路径不携带真实数据流到 sink，对定向 fuzz 没有指导价值；代价小 ≠ 有用。A 的扇出是真实的跨过程数据流，正是 focus 需要的输入。**禁止为数字好看换成 C**。
+
+**拍板 2：进而必须解决截断。** `truncated=true` 会让 `focus_plan` 走 `_unavailable(summary,"budget_exhausted")`（`fuzz/focus_plan.py:197-201`），等于 focus 永久关闭。瓶颈是 `max_paths_per_source` 被单源打穿，不是总量（155 250 远低于 1 048 576）。按定值规则重测，见 §9。
+
+## 9. 单源预算重测与新默认值（2026-11-05）
+
+无界测量（17 入口集，七个 cap 全 `1 << 31`，外部 120 s 硬超时）：
+
+```
+caps={"max_functions": 2147483648, ... , "max_global_flows": 2147483648}
+parse_seconds=45.42
+TIMEOUT_AFTER_120s
+```
+
+- 结果：**无法完成测量**。120 s 到点时 taint 已运行约 74.6 s，逐源日志（`C:\tmp\aud18_unbounded_sources.jsonl`）**0 行**——没有任何入口源完成，因此既无单源峰值也无总量峰值。
+- 按用户规则采用已知下界×2：实测在 131 072 处 `truncated`，取 **262 144（2**18）**。注释与本节保留原句：`cap 取已知下界×2，非完整测量，依据为实测 truncated 于 131 072`。
+- 这是保守上调，不是凑数；**必须标注为下界推导**。
+
+新默认值表：
+
+| cap | 旧默认 | 新默认 | 依据 |
+|---|---|---|---|
+| `max_functions` | 4096 | 4096 | 实测峰值 1 133（2×→2**12） |
+| `max_steps_per_function` | 4 194 304 | 4 194 304 | 实测峰值 1 176 553（2×→2**22） |
+| `max_summary_depth` | 16 | 16 | 实测峰值 7（2×→2**4） |
+| `max_paths_per_source` | 131 072 | **262 144** | **下界推导**：无界测量超时，131 072 处实测 truncated → 2× = 2**18 |
+| `max_total_paths` | 1 048 576 | 1 048 576 | 实测峰值 435 847（2×→2**20） |
+| `max_path_len` | 32 | 32 | 实测峰值 16（2×→2**5） |
+| `max_global_flows` | 262 144 | 262 144 | 实测峰值 67 440（2×→2**18） |
+
+`max_total_paths` 不动；`budget_exhausted ⇒ paths == ()` 与 `truncated=true` 语义不动。既有断言唯一变更：`tests/research/test_taint_budget.py` 的 `_CALIBRATION` 原把 `max_paths_per_source` 的旧默认 131 072 作为期望值，现拆到 `_LOWER_BOUND_CALIBRATION` 并新增 2× 下界断言；`test_taint_real_libarchive_optin.py` 的默认值 pin 同步为 262 144（附下界推导注释）。
+
+## 10. 验收端到端（2026-11-05，`--profile research --execute`，代码 `2482853`）
+
+任务 `task-e1a98eb6-067b-4ed0-83d4-edb6eeab4b8a`，`started_at=10:33:05Z`，`deadline_at=10:48:35Z`（= 330 + 600），产物 `artifacts/aud18_t42_e2e`。
+
+**三件事的真实结果：**
+
+| 验收项 | 结果 | 证据 |
+|---|---|---|
+| Task 路由到 FuzzAgent | ✅ 达成 | `route_history=["planner","fuzz","report"]`；`termination=build_failed`，无 `task_deadline_expired_before_agent_route` |
+| 污点 `truncated=false` / `path_found` | ❌ 未达成 | `status=budget_exhausted`、`truncated=true`、`path_count=155 250`（与 A 臂相同），`reason=taint_budget_exhausted:**max_steps_per_function**` |
+| fuzz 真实执行量与 cov | ❌ 0 执行 | `executions=0`、`probes=0`、`crashes=0`；harness build 11.46 s 后 `exit_code=1`，`verdict=build_failed` |
+
+**deadline 分账已验证生效**：preparation `elapsed_seconds=265.371`（<600）、`charged_to_fuzz_cap=false`、`fuzz_budget_available_seconds≈330.0`——campaign 拿到了完整 `wall_cap`，说明 `2384e81` 的预留额真实起作用。
+
+**截断的归因已变化**：`caps.max_paths_per_source=262 144` 后不再由单源路径上限截断，改为 `max_steps_per_function=4 194 304` 被单函数重扫耗尽（`counters.steps=4 242` 仅统计完成源）。也就是说 2× 下界只把瓶颈从路径预算搬到了扫描预算，`truncated` 仍为 true，`focus_plan` 仍 `_unavailable`。**下一步若继续上调 `max_steps_per_function`，同样只能按下界×2（4 194 304 → 8 388 608 = 2**23）并标注下界推导**，需用户批准；`max_global_flows=255 200/262 144` 也已接近上限，需一起评估。
+
+**fuzz 未真跑的卡点（引擎真实输出）**：
+
+```
+== cmake configure ==
+-- The C compiler identification is Clang 18.1.3
+-- Could NOT find ZLIB ... BZip2 ... LibLZMA ... LIBB2 ... LZ4 ... ZSTD
+-- Configuring incomplete, errors occurred!
+
+CMake Error at CMakeLists.txt:51 (FILE):
+  FILE STRINGS file "/workspace/src/build/version" cannot be read.
+CMake Error at CMakeLists.txt:328 (INCLUDE):
+  INCLUDE could not find requested file: CheckFileOffsetBits
+...
+CMake Error at CMakeLists.txt:733 (CHECK_HEADER_DIRENT):
+  Unknown CMake command "CHECK_HEADER_DIRENT".
+```
+
+卡点在**工作区是裁剪过的源码树**：缺 `build/version`、缺 `cmake/` 模块（`CheckFileOffsetBits` 等），且容器内无 zlib/bzip2/lzma/lz4/zstd。不是时间预算问题——build 只用了 11.46 s，campaign 仍有约 243 s 可用。原始日志：`.vulnagent-runner-logs/1cd40182f6d0476b961e3a58f6c2d0b4/{stdout,stderr}.bin`。
 

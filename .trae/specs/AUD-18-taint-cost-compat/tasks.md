@@ -62,7 +62,22 @@
 ## T4.3 A/B 入口层级（已完成，结论保持 A）
 
 - [x] 4.3.1 A=17 API 级（155 250，truncated）、B=20 注册回调（154 500，truncated）、C=2 注册 API（465，非截断）
-- [x] 4.3.2 结论：扇出源于 reader 回调而非注册 API；按写死判据保持 A；465 只有 C 能复现，需用户另行拍板
+- [x] 4.3.2 结论：扇出源于 reader 回调而非注册 API；按写死判据保持 A
+- [x] 4.3.3 拍板：保持 A、不换 C（C 不携带数据流到 sink，对 focus 无用）；禁止为数字换 C
+
+## T4.4 单源预算重测与上调（已完成）
+
+- [x] 4.4.1 无界测量：17 入口集、七 cap 全 `1<<31`、外部 120 s 硬超时 → `TIMEOUT_AFTER_120s`；parse 45.42 s，逐源日志 0 行（无源完成）
+- [x] 4.4.2 无法完成测量 → 按已知下界×2：131 072 处实测 truncated → `max_paths_per_source=262 144`（下界推导，注释与 spec 均标注）
+- [x] 4.4.3 其余六个 cap 与 `max_total_paths=1 048 576` 不动；`budget_exhausted ⇒ paths==()` 语义不动
+- [x] 4.4.4 既有断言变更仅限 `max_paths_per_source` 的旧默认值 pin（`_CALIBRATION` 拆出 `_LOWER_BOUND_CALIBRATION` + optin pin），新增 2× 下界断言
+- [x] 4.4.5 定向回归 `tests/research + tests/architecture + tests/contracts` = 689 passed, 1 skipped（91.63 s）；提交 `2482853`
+
+## T4.5 验收端到端（`--execute`，代码 `2482853`）
+
+- [x] 4.5.1 Task 真正路由到 FuzzAgent：`route_history=["planner","fuzz","report"]`，preparation 265.371 s、`charged_to_fuzz_cap=false`、fuzz 可用 330.0 s（deadline `2384e81` 生效）
+- [ ] 4.5.2 污点 `truncated=false` 且 `status=path_found`：**未达成**，`status=budget_exhausted`、`reason=taint_budget_exhausted:max_steps_per_function`、`truncated=true`、`path_count=155 250`；需批准 `max_steps_per_function` 下界×2（4 194 304→8 388 608）并评估 `max_global_flows` 255 200/262 144
+- [x] 4.5.3 fuzz 真实执行量：0 执行（`executions=0`、`probes=0`、`crashes=0`）；卡点为 harness build 失败（11.46 s，`exit_code=1`），cmake 缺 `build/version`、`cmake/` 模块与 zlib/bzip2/lzma/lz4/zstd；原始输出已贴 spec §10
 
 ## T5 单项批准前禁止事项
 
