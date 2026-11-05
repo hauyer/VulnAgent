@@ -1,0 +1,331 @@
+# AUD-18 污点成本与任务租约/预算相容性（v3）
+
+状态：**待批准，不实现**（只写规格；不改变 fail-closed 语义）
+日期：2026-11-05
+关联：AUD-15（跨过程污点）、AUD-17（focus_plan，T6/T7 仍关闭）、D3（已落地，见 §5）
+
+## 1. 结论
+
+| 问题 | 结论 | 依据 |
+|---|---|---|
+| Q1 污点在哪一步 | 索引构建期（`index_from_ingest_and_map` 内），在任务执行期的 `_discover` 工作线程中，不在事件循环上 | `discovery.py:4455-4457`、`4496`、`5250-5253`；`program_facts.py:295-334`；`program_index.py:3019-3031` |
+| Q2 96.5 s 是否越租约 | **否**。租约 90 s + 20 s 心跳未过期、无重入、无 cancel、无漏 finalise | 实测：20 次刷新、最大间隔 21.36 s、`expired=False`、`lease_lost=False`、`runtime_cancels=[]`、事件循环最大停顿 3.35 s |
+| Q2 真正的越界点 | **`RunBudget.wall_cap`**：准备期 404.98 s 被计入 fuzz 预算，默认 CLI 330 s / intake 300 s，构建完成即 `available == 0` | `discovery.py:4605-4607`（把准备期计入）、`4623` 建账早于 `5250` 建索引；`run_campaign.py:431-452`、`484-486` |
+| Q3 (a) 索引期按格式收窄 | **否决** | 见 §4.1 |
+| Q3 (b) 落盘缓存 | **明确不采用**（实测覆盖不了唯一要省的场景） | 见 §4.2 |
+| Q3 (c) 入口集由 request 显式带入 | **采纳方向，本规格只定义接口与不变量，不实现** | 见 §4.3 |
+| 预算归属（准备期计入 `wall_cap`） | **仍未修**。D2 未批准、未实施；(c) 不替代 D2 | 见 §4.4 |
+| focus_plan | 已修：限定名归一为裸符号（D3，`792ef8d`）；465 条路径的 `applied=0` 已定位到限定名 | 见 §5 |
+
+## 2. Q1 证据链
+
+| 位置 | 事实 |
+|---|---|
+| `automation/discovery.py:4455-4457` | `asyncio.create_task(asyncio.to_thread(self._discover, ...))` |
+| `automation/discovery.py:4496` | `def _discover(...)`：任务执行期同步函数 |
+| `automation/discovery.py:4605-4607` | 注释：预算在 admission/ingestion/indexing **之前**开始，准备时间计费 |
+| `automation/discovery.py:4623` | `RunBudget(wall_cap=float(request.time_budget_seconds))` |
+| `automation/discovery.py:5250-5253` | `build_sync_program_index(source_dir=..., ingest_result=..., source_snapshot_id=...)` |
+| `automation/discovery.py:5257` / `5294` | `ensure_reachability` / `ensure_taint`（后者只做 digest 校验） |
+| `research/program_facts.py:295-334` | 调用 `index_from_ingest_and_map(...)`，**未传 `taint_caps`** → 默认 `TaintCaps()` |
+| `research/program_index.py:3019-3031` | `build_taint_summary` 在索引组装内、`source_facts` 释放（`:3068-3073`）之前执行 |
+
+所以污点在 90 s 租约覆盖的时间窗内发生，但运行在工作线程，不阻塞心跳协程。
+
+## 3. Q2 实测
+
+`aud15_probe18.py`（真实 libarchive 工作区 + 真实 `Orchestrator._maintain_task_lease`）：
+
+```text
+ingest=3.29s
+build_sync_program_index=404.98s
+taint status=path_found reason='' paths=435847
+ensure_taint(second call)=0.019s status=path_found paths=435847
+lease refreshes=20 gaps=[20.01, ...] max refresh gap=21.36s expired=False
+lease_lost=False runtime_cancels=[]
+loop ticks=1308 max_tick_gap=3.35s
+```
+
+- 丢租约分支（`orchestrator.py:559-563`）未触发 → 未进入跳过 `_finalise_report` 的路径。
+- `ensure_taint` 第二次 0.019 s：索引期已算好，任务期是 digest 命中。
+
+预算缺口（同一实测）：准备期 404.98 s ≈ 非污点 308.4 s + 污点 96.54 s；默认 `wall_cap`：
+
+- CLI：`--rounds` 默认 `60,60,90,120`（`cli.py:817`）→ 330 s（`cli.py:1001`）→ `metadata['time_budget_seconds']=330`（`cli.py:1110`）；
+- intake：300 s（`intake/loader.py:78-80`、`intake/models.py:84`）；
+- 契约兜底 1 s（`contracts/fuzz.py:19`），取值见 `agents/fuzz_agent.py:743-786`。
+
+`available = wall_cap - max(epoch_booked, epoch_elapsed) - committed`（`run_campaign.py:444-452`）在索引构建后归零 → fuzz 拿不到预算，任务“空转”。
+
+**关键判断：`rounds=60,60,90,120` 语义上是 fuzz 回合时长，把 405 s 准备期记入同一 `wall_cap` 是记账口径错误；这不是 fail-closed 语义，是预算归属语义。**
+
+## 4. Q3 选型
+
+三入口集的实测基数（2026-11-05，真实 libarchive 03b4260 工作区，caps 全开到 `1<<31` 只用于测峰值）：
+
+| 入口集 | 路径数 | 污点耗时 | 吞吐 |
+|---|---|---|---|
+| 7z + RAR5 | 465 | 0.45 s | 1 033 paths/s（固定开销占主导） |
+| tar | 105 671 | 22.28 s | 4 743 paths/s |
+| 全 declared（690 条声明入口） | 435 847 | 96.54 s | 4 515 paths/s |
+
+### 4.1 否决 (a)：索引期按目标格式硬收窄
+
+1. 索引期没有“目标格式”输入：`detect_format(spec.name)` 在 `discovery.py:5902`，晚于索引构建 `5250`；且 `focused_libarchive` 只在 harness 生成后才确定（`discovery.py:5877`）。
+2. 在 `research/` 内硬编码 libarchive 的“格式→入口函数”映射会越过 AGENTS §4 模块边界（`research/` 只消费程序事实，不持有产品/格式知识）。
+3. 默认路径无法收窄：`--focus-symbol` 默认空（`cli.py:955`）；把空集当“污点不可用”与 AUD-15 已验收的三入口集 `path_found` 冲突，属语义回退。
+4. 即使收窄到 tar 档，准备期 308.4 + 22.28 ≈ 330.7 s 仍 ≥ CLI 330 s：**(a) 单独不修复预算缺口**。
+
+### 4.2 明确不采用 (b)：落盘缓存
+
+**(b) 的实测结论**（实现已完成、已实测、随后回滚）：
+
+```text
+build#1=326.05s status=path_found paths=435847 taint_digest=5aeb2688bb36b0b4
+cache_write=skipped:path_count_too_large bytes=0
+cache_read=miss:absent
+AssertionError: cache miss: build_taint_summary was called
+```
+
+`_TAINT_CACHE_MAX_PATHS = 131 072`，而全 declared 入口集实测 435 847 条路径 > 131 072 → 缓存 **根本没写**（`bytes=0`），第二次构建仍然全量重算。它唯一想省的场景（“全 declared 首次 96.5 s 之后的重复付费”）不在覆盖范围内。
+
+而 (b) 能覆盖的两个入口集，本来就不值得缓存：
+
+| 入口集 | 路径数 ≤ 131 072 | 污点耗时 | 缓存收益 |
+|---|---|---|---|
+| 7z + RAR5 | 是 | 0.45 s | ≈ 0.45 s，低于一次缓存读写的量级 |
+| tar | 是（105 671） | 22.28 s | 最大 22.28 s，但需序列化 105 671 条路径（>100 MiB） |
+
+**成本收益判定：** 覆盖不了的场景（435 847 > 131 072）正是主要痛点；能覆盖的场景收益近零。若为覆盖它而调大 `_TAINT_CACHE_MAX_PATHS`（≥ 435 847），就要接受 ≥ 400 MiB 级 payload 与同量级 IO，且与进程内 `ensure_taint`（0.019 s）相比净收益为负。
+
+**留档（不是删除）**：
+
+- 补丁：`artifacts/aud18_abandoned_cache/taint_cache_abandoned.patch`（24 510 B，4 个 `diff --git`：`discovery.py`、`program_facts.py`、`program_index.py`、`tests/research/test_taint_cache.py`；`git apply --check` 退出码 0）。
+- 上述 4 个路径已 `git restore`（新测试文件已删除）；**未**改 `_TAINT_CACHE_MAX_PATHS`（源码中已不存在该常量，`Select-String` 计数 0）；**未**提交任何缓存代码。
+- 当前 `src/vulnagent/automation/discovery.py` 的未提交改动属观测闭环线（`observation_round` 证据 ID），**不是**本线改动，未触碰。
+
+### 4.3 采纳方向 (c)：入口集由 request 显式带入
+
+**一句话**：把“入口集”从“索引期无法知道”变成“request 显式带入”；有线索时索引期只对匹配入口集做污点，无线索时按入口数量上限走保守路径，超出即 `budget_exhausted` fail-closed。
+
+#### 4.3.1 接口与数据流（只定义，不实现）
+
+```text
+CLI / intake（automation，持有格式/产品知识）
+  └─ 解析目标格式线索 → request.metadata["taint_entry_names"]: list[str]（可选）
+       ↓（FuzzRequest.metadata，随请求带入；不新增 FuzzRequest 字段）
+AutomationDiscoveryEngine._discover
+  └─ build_sync_program_index(..., taint_entry_names=tuple(...))
+       └─ index_from_ingest_and_map(..., taint_entry_names=...)
+            ├─ ProgramIndex.taint_entry_basis = 归一后的显式入口集（冻结在索引里）
+            └─ build_taint_summary(index, program_map=..., caps=..., entries=index.taint_entry_basis or None)
+                 └─ 仍在 source_facts 释放之前（program_index.py:3019-3031 位置不变）
+ensure_taint(index)：仍只做 digest 校验，不接受任何新参数
+```
+
+- 新键 `metadata["taint_entry_names"]`：`list[str]`；生产者 = 请求构造处（CLI `automation/cli.py:1085-1128` 的 metadata 字典；intake 侧对应构造处）；消费者 = `_discover` → `build_sync_program_index`。缺失 / 非 list / 全空 → 视为**无线索**（不是“无入口”）。
+- 入口集只允许是**已声明/已解析入口总体**的子集：用 `taint._entry_functions(entries, analyzed)` 做名字级 join；解析不到的名字只计入 `counters.unresolved_entry_names`，绝不凭空造入口、绝不加入可达子集。
+- `ProgramIndex` 新增冻结字段 `taint_entry_basis: tuple[str, ...] = ()`（末尾新增、有默认值，`replace`/kwargs 构造兼容）；`taint_digest_for(index, caps)` 的输入增加 `entry_basis_digest`。
+
+#### 4.3.2 三件事
+
+**(i) `source_facts` 释放前必须构建这条不变量怎么保持**
+
+1. 入口集是**构造期参数**，不是“先建索引、再回头重算污点”。`build_taint_summary` 的位置（`program_index.py:3019-3031`，即 `source_facts=()` 的 `replace`（`:3068-3073`）之前）**一字不动**。
+2. 入口集在 `index_from_ingest_and_map` 入口即归一（`str` 化、去空、去重、排序）并冻结到 `ProgramIndex.taint_entry_basis`，同一次构造调用内传给 `build_taint_summary(entries=...)`；不存在“带入口集的迟到重建”。
+3. `ensure_taint`（`program_index.py:2891-2902`）签名不变，判据从 `taint_digest_for(index, caps)` 自动包含 `entry_basis_digest`（因为 basis 在 index 里）。若 digest 不匹配（例如 caps 变更），它仍走现有重算路径；`source_facts` 已释放时 `build_taint_summary` 的第一道守卫仍返回 `unavailable`，**不会**因为多了入口集而变成可重算或可猜测。
+4. 现有守卫测试 `tests/research/test_taint_index_wiring.py`（“污点必须在 `source_facts` 释放前算好，否则生产索引一律 `unavailable`”）必须继续通过，不需要改断言；新增一条：带 `taint_entry_names` 构造后 `source_facts == ()` 且 `taint.status` 与路径数符合预期。
+
+**(ii) 成本上界（写死具体数值 + 实测依据）**
+
+| 项 | 数值 | 依据 |
+|---|---|---|
+| 显式入口名上限 `MAX_TAINT_ENTRY_NAMES` | **2048** | 实测最大入口总体 690 条（全 declared，`taint.py:63-66` 校准注释）→ 2× = 1380 → 取 2 的幂 2048（沿用 caps 的“峰值×2 向上取 2 的幂”方法） |
+| 污点路径上限（沿用） | `max_total_paths = 1 048 576` | 已提交的 `TaintCaps`（`9e8ed00`） |
+| 污点 wall 上界（由上限推出） | **240 s** | 1 048 576 / 4 515 paths/s（全 declared 实测吞吐 435 847 / 96.54 s）= 232.3 s → 取 240 s |
+| 有线索（7z + RAR5） | **0.45 s 实测** | 465 条路径 |
+| 有线索（tar） | **22.28 s 实测** | 105 671 条路径 |
+| 无线索（全 declared 690） | **96.54 s 实测** | 435 847 条路径 |
+| 准备期上界（非污点 + 污点上限） | **308.4 + 240 = 548.4 s** | 非污点 308.4 s 为同一次实测；< 600 s 准备期硬界 |
+
+- 时间**不作为判定条件**引入（不新增 wall clock 检查、不做“超时即失败”）：`budget_exhausted` 仍只由静态计数器（`max_functions` / `max_total_paths` / `max_paths_per_source` / `max_steps_per_function` / `max_global_flows` / `max_path_len` / `max_summary_depth`）触发，保证同输入同输出、`taint_digest` 稳定。240 s 是**由既有上限推出的解释性上界**，不是新开关。
+- 首个实现 PR 必须用真实工作区复算并贴出实际值；若实测超出上表任何一格 > 10%，停止并回报，不调常数。
+
+**(iii) 无线索 / 超限时 fail-closed 语义：一字不变**
+
+| 情形 | 现有行为（AUD-15 已验收） | (c) 之后 |
+|---|---|---|
+| `metadata` 无 `taint_entry_names` | `entries = _entry_names(program_map)` → `index.entry_api_names` | **完全相同**（保守路径） |
+| 键存在但为空 / 非 list | 同上（视为无线索） | **完全相同** |
+| 两者都空 | `unknown` / `no_entry_points`，`paths == ()` | **完全相同** |
+| 显式入口集非空但全部解析不到 | `unknown` / `function_identity_missing` | **完全相同**（只多一个 `counters.unresolved_entry_names`） |
+| 显式入口数 > `MAX_TAINT_ENTRY_NAMES`(2048) | 不存在 | `budget_exhausted` / `taint_budget_exhausted:max_entry_names`、`truncated=True`、`paths == ()`；**不等于** `no_path` |
+| 无线索且入口数 > 2048 | 不存在 | 同上（保守路径也受同一上限约束） |
+| 任一既有 cap 命中 | `budget_exhausted`、`paths == ()`、`reason=taint_budget_exhausted:<cap>` | **完全相同** |
+| `parser != tree_sitter` / 无 `source_facts` | `unavailable` / `native_ast_facts_unavailable` | **完全相同** |
+| 释放后 digest 不匹配 | `unavailable`（不猜、不复用旧结论） | **完全相同** |
+| `ensure_taint` 二次调用 | 0.019 s digest 命中 | **完全相同** |
+
+`FocusPlan` 侧不受影响：`budget_exhausted` 仍映射 `DEGRADED_TAINT_BUDGET`，`no_path` 仍是“已测量但无焦点 sink”，两者不可互换（`fuzz/focus_plan.py:196-203`）。
+
+#### 4.3.3 身份、digest 与迁移
+
+- `taint_digest` 仍是 `index_digest` 的超集，输入增加 `entry_basis_digest`（对排序后的入口集做 canonical JSON + sha256）。**同一快照、不同入口集必须得到不同 digest**，否则 `ensure_taint` 会把 A 入口集的摘要当成 B 的命中——这是本方案唯一的正确性风险点，必须由测试钉住。
+- `TaintSummary` 增加只读回查字段：`entry_basis_digest: str`、`entry_count: int`（不新增判定字段）。完整入口名单（≤ 2048 条）只落 `program_index.json` / taint stage 证据，不塞进公共候选。
+- 迁移：`taint_digest` 值会变（输入多了 basis）→ 任何旧摘要都判不匹配并重算；因为 (b) 已放弃、生产无落盘缓存，代价是一次重算，无数据迁移。API/报告不读 digest 明文，只读 `status/reason/paths`，展示口径不变。
+
+#### 4.3.4 与 (a)/(b) 的对比表
+
+| 维度 | (a) 索引期按格式硬收窄 | (b) 落盘缓存 | **(c) 入口集由 request 显式带入** |
+|---|---|---|---|
+| 想要的场景（全 declared 96.5 s） | 部分（须先知道格式） | **否**（435 847 > 131 072，`cache_write=skipped`，实测） | **是**（有线索时只污点该入口集：0.45 s / 22.28 s 实测） |
+| 首次运行是否受益 | 是（若有格式输入） | 否（只省重复） | 是（有线索时） |
+| 模块边界 | **越界**：`research/` 持有 libarchive 格式→入口映射 | 不越界 | 不越界：`research/` 只消费显式名单；格式知识留在 automation/请求构造处 |
+| 默认路径（无线索） | 空操作或被解释成“不可用”→ 语义回退 | 空操作 | 保守路径，与现状逐字节一致；仅多一个 2048 入口上限 |
+| fail-closed | 有回退风险（空集语义） | 不变 | **不变**（§4.3.2(iii) 逐条对照） |
+| 可回查 | 中 | 中 | 高：`entry_basis_digest` 进 `taint_digest`，名单进证据 |
+| 迁移成本 | 低 | 高（≥400 MiB payload） | 低（digest 变一次，重算一次） |
+
+**为什么 (c) 可行而 (a)/(b) 不行**：(c) 不需要在 `research/` 里硬编码产品知识（避开 (a) 的边界问题），也不依赖“重复付费”这种近零收益（避开 (b) 的覆盖盲区）。它把成本决策放在**已经有格式知识的那一层**，而 `research/` 只增加一个“可选的显式入口集 + 上限 + digest 绑定”，不改变任何既有 fail-closed 分支。
+
+**已知残余问题（必须写进交付说明）**：(c) 只把污点从 96.54 s 压到 0.45–22.28 s；准备期仍 308.9–330.7 s，与 CLI `wall_cap=330 s` 基本持平甚至超出。**(c) 不修预算归属，D2 仍未解决**（§4.4）。
+
+### 4.4 D2 预算归属（已批准、已实施）
+
+**已实施（`e6c571f` / `e40ed6f`）**：`RunBudget.begin_campaign()`；准备期（index build + taint）单独计时、单独硬上界 600 s；超界 fail-closed（`stage="preparation"`、`reason` 前缀 `preparation_budget_exhausted`），不计入 fuzz 的 `wall_cap`；`begin_campaign()` 之后 fuzz 预算从零起算。
+
+原 v2 版本的“准备期独立有界”提案保留在此处作设计依据：`RunBudget.begin_campaign()` 让准备期不占用 fuzz 的 `wall_cap`，准备期另设 `preparation_time_budget_seconds` 硬界（缺省 `max(600, time_budget_seconds)`），超界则不进入 fuzz、返回 `stage="preparation"`、`reason="preparation_budget_exhausted"`。与 (c) 的关系：§4.3.2(ii) 的 548.4 s 上界只有在采用该 600 s 硬界时才自洽；否则 (c) 完成后首次运行仍会撞 `wall_cap`。
+
+## 4.3.5 T4.1 生产者定案：focused-libarchive profile 数据表
+
+**(c) 的接口与消费侧已实现（`3c0bffa` / `e6c571f` / `e40ed6f`），但当时没有生产者，`metadata["taint_entry_names"]` 恒缺失，实测仍走回落链 435 847 条。本节把生产者补完。**
+
+**定案：格式→入口函数映射写进 profile 数据表（`automation/harness_lifecycle.py` 的 `LIFECYCLE_PROFILES`），由 intake 在构造 `Target.metadata` 时写入 `taint_entry_names`；`discovery` 只透传；`research/` 只消费。**
+
+理由（不是"结论先行"）：
+
+1. **知识归属**：格式→入口函数的映射是**格式/产品知识**（"RAR5 的读取入口是 `rar5_read_header` 等"），不是程序事实。AGENTS §4 规定 `research/` 只持有程序事实与假设能力，不得持有具体产品知识；把它放进 `research/` 正是 §4.1 否决 (a) 的同一条理由。
+2. **唯一权威位置**：profile 数据表本来就是"选哪些格式、用哪个生命周期、生成什么 harness"的唯一声明处。入口名单放在同一张表里，可以被审阅、被 diff、被测试，不会散落到 CLI 参数、临时 metadata 或各调用点。
+3. **不引入双源**：CLI `--taint-entry` 之类等价入口会让"同快照不同入口集"出现两条独立来源，`taint_digest` 会在漂移后误命中；默认不批（§4.3.3 已写）。
+4. **可回查**：每一项都带 `source_files`（真实源码文件），测试用正则校验合法 C 符号，杜绝"按格式名猜函数"。
+
+落地约束（实现必须逐条满足）：
+
+- `LifecycleProfile` 新增 `format_entry_names: tuple[FormatEntryNames, ...] = ()`；`FormatEntryNames` 冻结 `format`、`entry_names`、`source_files`。
+- `libarchive-focused` 声明 `rar5` / `7z` / `xz` 三格式；入口名只取真实符号：
+  - `rar5`: `archive_read_support_format_rar5`, `rar5_bid`, `rar5_read_header`, `rar5_read_data`, `rar5_read_data_skip`, `rar5_cleanup`（`archive_read_support_format_rar5.c`）。
+  - `7z`: `archive_read_support_format_7zip`, `archive_read_format_7zip_bid`, `archive_read_format_7zip_read_header`, `archive_read_format_7zip_read_data`, `archive_read_format_7zip_read_data_skip`, `archive_read_format_7zip_cleanup`（`archive_read_support_format_7zip.c`）。
+  - `xz`: `archive_read_support_filter_xz`, `xz_bidder_bid`, `xz_bidder_init`, `xz_filter_read`, `xz_filter_close`（`archive_read_support_filter_xz.c`）。
+- 生产者函数 `intake_metadata_with_taint_entries(target_path, metadata)`：按 `project_substrings` 匹配 profile，入口名去重保序；无 profile / 无格式表 → **不写入键**（回落链保持不变）；超过 `MAX_TAINT_ENTRY_NAMES` **不截断**，键照常写入，由 research 侧既有 `budget_exhausted:max_entry_names` fail-closed（`paths == ()`）。
+- 调用点（intake 边界，共用一个函数，仍是单一生产者）：`automation/cli.py` 的 research `target_metadata`；`api/routes/tasks.py` 的 `Target.metadata`。
+- `discovery.py` 已读 `metadata.get("taint_entry_names")` → `build_sync_program_index`（`e40ed6f`），本 T4.1 不再改 `discovery` 的消费语义。
+
+## 5. focus_plan：D3 已落地
+
+实测（465 条路径的 7z + RAR5 口径）：
+
+```text
+index(focus entries)=113.46s
+taint status=path_found reason='' paths=465 tiers={'write': 415, 'read': 50}
+focus status=focus_unavailable reason='taint_summary:path_found_no_focusable_sink' applied=0 functions=0
+top5 (tier_rank, function, path_id, tier)=
+  (0, 'libarchive.archive_string.archive_string_append', '043e6511eda94314', 'write')
+  (0, 'libarchive.archive_string.archive_string_append', '0b9725d35be6f291', 'write')
+  (0, 'libarchive.archive_string.archive_string_append', '0fe5943f3b5f5b8d', 'write')
+  (0, 'libarchive.archive_string.archive_string_append', '1201ee727d335bf3', 'write')
+  (0, 'libarchive.archive_string.archive_string_append', '15cd45942e07027f', 'write')
+```
+
+根因：`SinkRef.function` 是声明侧的限定名（含 `.`），`function.isidentifier()` 恒为 `False` → 全部 `rejected_function_name` → `functions=()` → `path_found_no_focusable_sink`。
+
+**已修（`792ef8d`）**：`fuzz/focus_plan.py` 的 `_focus_symbol()` 取最后一个 `.` 之后的裸符号再校验、再发 `-focus_function=`；去重键改为裸符号；`path_id` 仍是路径身份。`a.b::g` → `b::g` 仍不合法 → 拒绝并记录。新增 3 个单测（归一、同尾段去重、非法尾段拒绝），`deleted_assert_lines=0`；`tests/unit/fuzz` 226 passed。
+
+## 6. 验证计划（批准后才执行）
+
+定向（(c) 实现时新增）：
+
+```text
+python -m pytest tests/research/test_taint_budget.py tests/research/test_taint_index_wiring.py -q
+python -m pytest tests/research/test_taint_entry_basis.py -q          # 新增
+python -m pytest tests/unit/fuzz/test_focus_plan.py -q
+```
+
+必须覆盖：
+
+- 无 `taint_entry_names` → 结果与现状逐字段相等（`status/reason/paths/counters`）；
+- 空 list / 非 list / 全空字符串 → 同样视为无线索；
+- 同一快照、两个不同入口集 → `taint_digest` 不同，`ensure_taint` 不误命中；
+- 显式入口集全解析不到 → `unknown/function_identity_missing`，`paths == ()`；
+- 显式入口数 2049 → `budget_exhausted/max_entry_names`，`paths == ()`，且**不是** `no_path`；
+- 带 `taint_entry_names` 构造后 `source_facts == ()`，`test_taint_index_wiring` 原有断言不变；
+- `budget_exhausted` 往返后仍 `paths == ()`、`reason` 不变。
+
+回归：
+
+```text
+python -m pytest tests/research -q
+python -m pytest tests/architecture tests/contracts -q
+python -m pytest -q
+```
+
+真实复算（opt-in，`VULNAGENT_AUD15_REAL_TARGET=1`）：同一 libarchive 工作区分别以“无线索 / 7z+RAR5 / tar”三种请求跑生产入口，记录 `status`、`path_count`、`taint_digest`、耗时，并与 §4 的 435 847 / 465 / 105 671 逐一比对；有线索的 `path_count` 必须复现实测值。
+
+门禁：`deleted_assert_lines == 0`；常量重钉在提交正文单列旧/新值；显式路径提交，不 amend，不 `git add -A`/`-u`；不拉镜像、不联网。
+
+## 7. T4.1 实施与真实端到端（2026-11-05）
+
+### 7.1 代码
+
+- `8314024`：`harness_lifecycle.py` 的 `FormatEntryNames` / `format_entry_names`（rar5、7z、xz 三格式，共 17 个真实符号 + `source_files`）；`intake_metadata_with_taint_entries()`；`cli.py` research metadata 与 `api/routes/tasks.py` 两个 intake 调用点。`research/` 零新增格式知识。
+- 新增 `tests/unit/test_intake_taint_entry_names.py` 3 条：①每格式入口非空、合法 C 符号、有源码文件；②intake 写入后 `build_sync_program_index` 冻结为 `index.taint_entry_basis`；③空表/未声明格式 → 键不出现（`notes.txt`、`mujs-1.3.0`）。
+- 定向回归：`tests/research + tests/architecture + tests/contracts` = **689 passed, 1 skipped**（138.71 s）。
+
+### 7.2 真实端到端（唯一一次，`--profile research`，target=libarchive 03b4260 工作区，未 `--execute`）
+
+`task.json` 已证明生产者生效：`target.metadata.taint_entry_names` 为上述 17 个符号。
+
+`stages["preparation"]`（来自 `evidence.json` 的 preparation 记录）：
+
+```json
+{
+  "stage": "preparation",
+  "status": "prepared",
+  "elapsed_seconds": 247.51,
+  "wall_cap_seconds": 600.0,
+  "charged_to_fuzz_cap": false,
+  "fuzz_budget_available_seconds": 308.9999962002039
+}
+```
+
+污点（`stage=taint`）：
+
+```json
+{
+  "status": "budget_exhausted",
+  "reason": "taint_budget_exhausted:max_paths_per_source",
+  "path_count": 155250,
+  "truncated": true,
+  "taint_digest": "f6c9952e2f6f00192b503036d6ebebb544c294d0b13e0669396492beed0b1fb6",
+  "counters": {"functions_analyzed": 657, "unresolved_entry_names": 0},
+  "caps": {"max_paths_per_source": 131072, "max_total_paths": 1048576}
+}
+```
+
+对照：
+
+| 项 | 无线索（本轮之前） | 有生产者（本轮） | 判定 |
+|---|---|---|---|
+| path_count | 435 847 | **155 250（被 `max_paths_per_source=131 072` 截断）** | 已下降，但**未到 spec 预期的 465** |
+| 污点 status | `path_found` | `budget_exhausted` | **未达预期**，按用户要求如实记录、不调常数 |
+| preparation | 404.98 s | **247.51 s** | < 600 s，且 `charged_to_fuzz_cap=false` |
+| fuzz 预算 | 0（被准备期吃光） | **309 s** | 非零，D2 生效 |
+
+**结论：T4.1 生产者已接通（入口集确实进入索引），D2 的“准备期不计入 fuzz 预算”也验证通过；但入口集本身仍触发 `max_paths_per_source`，path_count 未降到 465。按用户指令“`budget_exhausted` 如实写出并停，不许调数字凑通过”，本轮不修、不重跑。**
+
+### 7.3 遗留
+
+1. **全 declared 场景仍昂贵**：690 条声明入口仍会产生 435 847 路径；本轮 3 格式 17 入口也触发 131 072/源上限（计数 155 250 为截断值，真实可达更多）。
+2. **2048 上限是否会被真实数据打穿**：当前 17 条，远低于 2048；只有 profile 数据表被扩到数百格式时才可能触及。届时 research 侧按 `max_entry_names` fail-closed（`paths == ()`），不会静默截断。
+3. **Task 级 deadline 仍是独立约束**：本轮 preparation 247.51 s + harness ≈73 s 后，Task 在 330 s deadline 到期（`task_deadline_expired_before_agent_route`）。D2 只把准备期移出 fuzz `wall_cap`，没有延长 Task deadline；若课程任务要求路由到 FuzzAgent，需另行评估 Task 预算。
+4. 入口列表选择的是“注册 API + 下游 reader 入口”；若后续要把 path_count 收到 465 量级，需要单独批准“只保留注册 API”或按格式进一步收窄，不在本 T 内调。
+
