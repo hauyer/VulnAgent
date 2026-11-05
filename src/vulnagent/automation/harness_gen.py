@@ -802,15 +802,52 @@ _HEADER_ONLY_IMPL: dict[str, tuple[str, str]] = {
 }
 
 
-def _is_libarchive_target(name: str) -> bool:
-    """Return whether an ingested target name identifies libarchive.
+def _is_libarchive_target(spec: TargetSpec) -> bool:
+    """Return whether an ingested target identifies libarchive.
 
-    Local admission prefixes repository names with ``vulnagent-``. Keep the
-    build specialization attached to that canonical project identity instead
-    of relying on an exact display-name match.
+    Local admission names a directory target after its last path component
+    (e.g. ``src``), so a snapshot of libarchive can arrive with a generic name.
+    Keep the build specialization attached to the admitted source identity as
+    well as the display name.
     """
-    normalized = name.strip().lower().removeprefix("vulnagent-")
-    return normalized == "libarchive"
+    return any(
+        "libarchive" in value.strip().lower()
+        for value in (spec.name, spec.source_url)
+        if value
+    )
+
+
+def _snapshot_restore_sh(build_dir: str) -> str:
+    """Shell preamble that rebuilds a complete source tree from an embedded git.
+
+    Admission copies only source-shaped files, so build metadata such as
+    libarchive's ``build/version`` and ``build/cmake`` modules can be absent even
+    though the snapshot carries its ``.git`` directory. Restore HEAD from the
+    local object store (no network) and configure that tree, leaving the admitted
+    snapshot bytes untouched.
+
+    The admitted workspace is a host bind mount, where configure/build file
+    traffic costs roughly three times the wall time of container-local storage.
+    Keep the restored tree and build directory under ``/tmp`` and publish only
+    the final binary plus the CMake probe cache back to ``/workspace/build``.
+    """
+    return f'''# Ingested snapshots can omit build metadata; restore it from the local git object
+# store (no network) and configure the complete tree instead.
+if [ -d "$SRC/.git" ] && command -v git >/dev/null 2>&1; then
+  MISSING=$(git -c safe.directory="$SRC" -C "$SRC" ls-tree --name-only HEAD 2>/dev/null \\
+    | while IFS= read -r p; do [ -e "$SRC/$p" ] || printf '%s\\n' "$p"; done)
+  if [ -n "$MISSING" ]; then
+    echo "== restoring snapshot gaps from git HEAD =="
+    printf '%s\\n' "$MISSING"
+    SCRATCH=/tmp/vulnagent-build
+    mkdir -p "$SCRATCH/src-full"
+    git -c safe.directory="$SRC" -C "$SRC" archive HEAD | tar -x -C "$SCRATCH/src-full"
+    SRC="$SCRATCH/src-full"
+    B="$SCRATCH/{build_dir}"
+    mkdir -p "$B"
+  fi
+fi
+'''
 
 
 def _single_translation_unit(spec: TargetSpec) -> str | None:
@@ -834,7 +871,7 @@ def _build_sh(spec: TargetSpec) -> str:
         f'-I"/workspace/src/{r}"' if r != "." else '-I"/workspace/src"'
         for r in spec.include_roots or (".",)
     )
-    is_libarchive = _is_libarchive_target(name)
+    is_libarchive = _is_libarchive_target(spec)
     single_source = _single_translation_unit(spec)
     if is_libarchive:
         archive_link_setup = '''ARCHIVE_PC="$B/build/pkgconfig/libarchive.pc"
@@ -972,7 +1009,14 @@ B=/workspace/build/cmbuild
 OUT=/workspace/build
 mkdir -p "$B" "$OUT"
 
+{_snapshot_restore_sh("cmbuild")}
 {configure}
+# Publish the probe cache where host-side memo capture reads it even when the
+# build ran in container-local scratch.
+if [ -f "$B/CMakeCache.txt" ] && [ "$B" != "$OUT/cmbuild" ]; then
+  mkdir -p "$OUT/cmbuild"
+  cp "$B/CMakeCache.txt" "$OUT/cmbuild/CMakeCache.txt"
+fi
 echo "== locating built static archive =="
 {lib_find}
 if [ -z "$LIB" ]; then
@@ -1044,7 +1088,7 @@ def _build_cov_sh(spec: TargetSpec) -> str:
         f'-I"/workspace/src/{r}"' if r != "." else '-I"/workspace/src"'
         for r in spec.include_roots or (".",)
     )
-    is_libarchive = _is_libarchive_target(name)
+    is_libarchive = _is_libarchive_target(spec)
     single_source = _single_translation_unit(spec)
     if is_libarchive:
         archive_link_setup = '''ARCHIVE_PC="$B/build/pkgconfig/libarchive.pc"
@@ -1115,7 +1159,12 @@ SRC=/workspace/src
 B=/workspace/build/cmbuild-cov
 OUT=/workspace/build
 mkdir -p "$B" "$OUT"
+{_snapshot_restore_sh("cmbuild-cov")}
 {configure}
+if [ -f "$B/CMakeCache.txt" ] && [ "$B" != "$OUT/cmbuild-cov" ]; then
+  mkdir -p "$OUT/cmbuild-cov"
+  cp "$B/CMakeCache.txt" "$OUT/cmbuild-cov/CMakeCache.txt"
+fi
 {lib_find}
 [ -n "$LIB" ] || {{ echo "ERROR: no coverage static archive" >&2; exit 1; }}
 {archive_link_setup}

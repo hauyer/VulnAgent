@@ -235,6 +235,30 @@ def test_libarchive_profile_targets_only_rar5_7z_and_xz():
     assert "libarchive.a" in artifact.build_sh
 
 
+def test_directory_admitted_libarchive_snapshot_keeps_focused_build():
+    # Admission names a directory target after its last path component, so this
+    # snapshot arrives as "src"; the admitted source identity must still select
+    # the curated harness, the libarchive cmake target and the snapshot restore.
+    base = _libarchive_spec()
+    spec = TargetSpec(
+        name="src",
+        source_url=r"d:\work\research_runs\libarchive-03b4260-static\runs\x\workspace\src",
+        workspace=base.workspace, language=base.language,
+        build_system=base.build_system, header_files=base.header_files,
+        entry_functions=base.entry_functions,
+        source_snapshot_id=base.source_snapshot_id,
+        include_roots=base.include_roots,
+    )
+    profile = match_lifecycle_profile(spec)
+    assert profile is not None and profile.profile_id == "libarchive-focused"
+    for script in (_build_sh(spec), _build_cov_sh(spec)):
+        assert 'cmake --build "$B" --target archive_static --parallel 2' in script
+        assert "Libs.private" in script
+        assert "restoring snapshot gaps from git HEAD" in script
+        assert "SCRATCH=/tmp/vulnagent-build" in script
+        assert 'cp "$B/CMakeCache.txt" "$OUT/' in script
+
+
 def test_ingested_libarchive_name_uses_focused_build_for_fuzz_and_coverage():
     # The production ingestor prefixes local project names with vulnagent-.
     spec = _libarchive_spec("vulnagent-libarchive")
