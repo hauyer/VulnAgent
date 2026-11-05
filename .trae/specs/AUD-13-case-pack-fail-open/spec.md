@@ -76,3 +76,11 @@ if pack.integrity is not None and not pack.integrity.ok:
 - 只改 `src/vulnagent/cases/case_pack.py` 与 `tests/unit/test_stage_f_report_and_case_pack.py`。
 - 不碰 `research/`、`sandbox/`、`fuzz/`、`native_parser` 等其它会话在改的文件。
 - 不改 `.env`、settings 默认值、授权边界、`verification/` 判定分支；不跑 Docker、不装依赖、不做任何 git 写操作。
+
+## 复核记录（本次，2026-11-05）
+
+- 实现状态：fail-closed 分支已随提交 `d2f67e8` 落地（`case_pack.py:343-358`），本次复核 `case_pack.py` 改动 0 行，不重复修改。
+- 探针（同一命令）两次结果：修复前 `ok=False problems=() raised=False`；当前工作区 `raised=True` 且问题含 `integrity_unverifiable`。
+- 可疑组合「空 `evidence` + 手工声明 `IntegrityReport(total=1, readable=1, hash_matches=1)`」实测仍通过；生产路径 `build_case_pack` 自行计算 integrity，不会产生该组合。已用 `test_claimed_ok_integrity_with_no_evidence_still_passes` 如实记录，本轮不修。
+- 全局调用方检索 `validate_case_pack_or_raise`：生产唯一调用方 `src/vulnagent/report/generator.py:1095` 以 `try/except CasePackValidationError` 读取 `validated/validation_problems`，无任何依赖「空包静默通过」的分支；测试调用方 `tests/unit/test_project_replay.py:318` 使用真实产物证据，语义不变。
+

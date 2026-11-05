@@ -28,3 +28,12 @@
 - 文件：`tests/unit/test_stage_d_case_pack_identity.py`、`tests/unit/test_r7_case_pack.py`、`tests/unit/test_r7_report_consumption.py`、`tests/report/test_report_llm_scan_projection.py`、`tests/unit/test_project_replay.py`
 - 内容：确认带真实产物证据的正常案例 `validated` 仍为 True，无新增失败。
 - 验收：上述定向用例全绿；若有失败先上报不改实现。
+
+## T5 复核与补测（2026-11-05）
+
+- 文件：`tests/unit/test_stage_f_report_and_case_pack.py`
+- 内容：
+  - 收紧 `test_rejects_when_integrity_not_ok`：断言原 problem 保留且不被 `integrity_unverifiable` 覆盖；
+  - 新增 `test_claimed_ok_integrity_with_no_evidence_still_passes`：如实记录「空 evidence + 手工 ok=True」现状（本轮不修）。
+- 验收：同一 pytest 命令连续两次全绿；`case_pack.py` diff 为 0 行。
+

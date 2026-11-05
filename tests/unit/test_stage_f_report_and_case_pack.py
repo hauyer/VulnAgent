@@ -204,6 +204,19 @@ class TestCasePackValidation:
         with pytest.raises(CasePackValidationError) as exc:
             validate_case_pack_or_raise(pack)
         assert "missing.log" in str(exc.value)
+        # AUD-13: 有 problems 时必须原样保留，不能被固定 reason 覆盖。
+        assert "integrity_unverifiable" not in str(exc.value)
+
+    def test_claimed_ok_integrity_with_no_evidence_still_passes(self) -> None:
+        """AUD-13 记录项：空 evidence + 手工声明 ok=True 的完整性报告仍通过。
+
+        这是本轮修复范围之外的既有行为（生产路径由 build_case_pack 计算
+        integrity，不会产生该组合）；此处如实断言现状，不臆造期望、不改变实现。
+        """
+        pack = self._pack(IntegrityReport(
+            total=1, readable=1, hash_matches=1, problems=(),
+        ))
+        validate_case_pack_or_raise(pack, evidence=(), profile="v03-source")
 
     def test_rejects_ok_false_with_empty_problems(self) -> None:
         """AUD-13: ok=False 且 problems 为空 ⇒ 不可判定即不可信，必须拒绝。"""
