@@ -1,0 +1,49 @@
+{
+  "case_id": "libarchive-03b4260-baseline",
+  "source_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\research\\workspaces\\9c761706c9164f488933\\workspace\\src",
+  "snapshot_id": "aud19-libarchive-03b4260-baseline",
+  "entry_mode": "frozen_index",
+  "entry_count": 17,
+  "entries": [
+    "archive_read_format_7zip_bid",
+    "archive_read_format_7zip_cleanup",
+    "archive_read_format_7zip_read_data",
+    "archive_read_format_7zip_read_data_skip",
+    "archive_read_format_7zip_read_header",
+    "archive_read_support_filter_xz",
+    "archive_read_support_format_7zip",
+    "archive_read_support_format_rar5",
+    "rar5_bid",
+    "rar5_cleanup",
+    "rar5_read_data",
+    "rar5_read_data_skip",
+    "rar5_read_header",
+    "xz_bidder_bid",
+    "xz_bidder_init",
+    "xz_filter_close",
+    "xz_filter_read"
+  ],
+  "scope_files": [
+    "libarchive/archive_read_support_filter_xz.c",
+    "libarchive/archive_read_support_format_7zip.c",
+    "libarchive/archive_read_support_format_rar5.c"
+  ],
+  "status": "path_found",
+  "reason": "",
+  "path_count": 53639,
+  "truncated": false,
+  "counters": {
+    "functions_analyzed": 169,
+    "steps": 217,
+    "paths": 53639,
+    "global_flows": 45447,
+    "scope_files": 3,
+    "scope_defined_functions": 187,
+    "unresolved_entry_names": 0
+  },
+  "elapsed_sec": 210.25,
+  "parser": "tree_sitter",
+  "ground_truth": null,
+  "verdict": null,
+  "ranking": "baseline only; no ground truth"
+}

@@ -1,0 +1,23 @@
+# AUD-19 run log — 2026-11-05
+# Commands (repo root, offline; no Docker/model/network)
+#   .venv\Scripts\python.exe experiments\taint_recall_eval.py --only <case_id>
+# Authoritative numbers are in results/<case_id>.json.
+
+[case] ghostscript-44034 source_dir=artifacts/taint_recall_2026-11-05/src/ghostscript
+[result] ghostscript-44034 status=path_found paths=610 truncated=False elapsed=19.14s verdict=exact
+{"verdict": "exact", "counts": {"exact": 33, "function": 396, "file": 181, "miss": 0}, "examples": {"function": "000c6cd54a1a8ecd", "file": "003ff885a0cb9288", "exact": "01e1d91cdc6e9c46"}}
+
+[case] ghostscript-44034-real-entry source_dir=artifacts/taint_recall_2026-11-05/src/ghostscript
+[result] ghostscript-44034-real-entry status=path_found paths=72 truncated=False elapsed=19.02s verdict=exact
+{"verdict": "exact", "counts": {"exact": 4, "function": 48, "file": 20, "miss": 0}, "examples": {"function": "013fc8e1264c3855", "file": "07ff7efacc8a44d7", "exact": "431407522a976720"}}
+
+[case] libmspack-2004-chmd source_dir=artifacts/libmspack_longhaul_2026-10-15/workspace/src/x10/libmspack/trunk
+[result] libmspack-2004-chmd status=no_path paths=0 truncated=False elapsed=2.53s verdict=miss
+{"verdict": "miss", "counts": {"exact": 0, "function": 0, "file": 0, "miss": 0}, "examples": {}}
+
+[case] vvdec-3.1.0-rbsp source_dir=artifacts/vvdec_local_diff_2026-11-04/src/vvdec-3.1.0
+[result] vvdec-3.1.0-rbsp status=no_path paths=0 truncated=False elapsed=118.36s verdict=miss
+{"verdict": "miss", "counts": {"exact": 0, "function": 0, "file": 0, "miss": 0}, "examples": {}}
+
+[case] libarchive-03b4260-baseline source_dir=artifacts/research/workspaces/9c761706c9164f488933/workspace/src
+[result] libarchive-03b4260-baseline status=path_found paths=53639 truncated=False elapsed=210.25s verdict=None
