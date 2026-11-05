@@ -124,9 +124,12 @@ _SIGNAL_EXIT_CODES = frozenset({134, 135, 136, 139})
 
 _CHECKPOINT_SCHEMA = "stage-b3/12"
 _EXECUTION_CONFIG_MAX_BYTES = 64 * 1024
-#: The only sanctioned command prefix: disable ASLR for the fuzz chunk. WSL2
-#: reports a spurious rc=139 without it (20/20 cold starts failed vs 0/20 with
-#: it), so a fake crash must never be booked as a real finding.
+#: The only sanctioned command prefix: disable ASLR for the fuzz chunk. A
+#: 2026-11-05 host-side WSL2 probe measured 4/20 startup rc=139 without it vs
+#: 0/20 with it (that build's 43-byte log carried no libFuzzer init line). A
+#: 2026-11-06 container replay of the current build measured 0/503, so rc=139
+#: is never booked as a finding: it maps to ``env_failure`` unless a sanitizer
+#: report or a replayed crash artifact proves a target fault.
 _DISABLE_ASLR_PREFIX = "setarch x86_64 -R"
 #: Docker's default seccomp profile blocks ``personality(ADDR_NO_RANDOMIZE)``.
 #: A container chunk therefore cannot honour the prefix: observed verbatim

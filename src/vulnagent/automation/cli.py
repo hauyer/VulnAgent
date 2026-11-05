@@ -847,8 +847,10 @@ def build_parser() -> argparse.ArgumentParser:
                              'container-backed research chain records the '
                              'request as unsupported_in_container_seccomp and '
                              'does not apply it; it only takes effect for '
-                             'host-side execution. WSL2 host runs report '
-                             'spurious rc=139 when ASLR stays enabled.')
+                             'host-side execution. Host-side WSL2 runs '
+                             'historically reported startup rc=139 when ASLR '
+                             'stayed enabled (4/20); a 2026-11-06 container '
+                             'replay of the current build measured 0/503.')
     parser.add_argument('--entropic', action='store_true',
                         help='Opt-in clang-18 entropic scheduling flag.')
     parser.add_argument('--longhaul-resume', action='store_true',
