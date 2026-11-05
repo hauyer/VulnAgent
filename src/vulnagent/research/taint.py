@@ -71,7 +71,11 @@ class TaintCaps:
     #: fail closed before a single path was emitted.
     max_steps_per_function: int = 4096
     max_summary_depth: int = 8
-    max_paths_per_source: int = 32
+    #: Per-source path budget. One tainted entry parameter can fan out through
+    #: global variables, so 32 dropped every real path of the first source it
+    #: met (measured peak 262 paths from a single RAR5 entry parameter on
+    #: libarchive 03b4260). 512 keeps ~1.95x headroom over that measurement.
+    max_paths_per_source: int = 512
     max_total_paths: int = 256
     max_path_len: int = 16
     max_global_flows: int = 64

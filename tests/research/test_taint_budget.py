@@ -162,6 +162,51 @@ class TestStepBudgetCoversRealFunctions:
         assert summary.paths == ()
 
 
+def _fanout_project(statements: int = 100) -> str:
+    """One entry parameter fanning out to ``statements`` indexed stores."""
+    body = "\n".join(f"  dst[{i}] = src[{i}];" for i in range(statements))
+    return (
+        "#include <stdint.h>\n"
+        "void fanout(uint8_t *dst, const uint8_t *src) {\n"
+        f"{body}\n"
+        "}\n"
+    )
+
+
+async def _fanout_index(tmp_path: Path, statements: int = 100):
+    (tmp_path / "lib.c").write_text(_fanout_project(statements), encoding="utf-8")
+    pm = await ProgramModelProvider(token_budget=4000).build(tmp_path)
+    entry = pm.symbol("fanout")
+    assert entry is not None
+    pm = replace(pm, entry_points=({"name": entry.qualified_name},))
+    index = index_from_ingest_and_map(None, pm)
+    return pm, replace(index, source_facts=pm.call_facts)
+
+
+class TestPathBudgetCoversRealFanout:
+    """The default per-source budget must clear a real single-source fan-out.
+
+    libarchive 03b4260 measured 262 paths from one RAR5 entry parameter; the
+    old default 32 dropped the whole trace (fail closed) so the summary held
+    zero paths. This fixture pins the boundary with 100 indexed stores.
+    """
+
+    async def test_100_paths_from_one_source_survive_default(
+        self, tmp_path: Path,
+    ) -> None:
+        pm, index = await _fanout_index(tmp_path)
+
+        old = build_taint_summary(
+            index, program_map=pm, caps=TaintCaps(max_paths_per_source=32)
+        )
+        assert old.status == "budget_exhausted"
+        assert old.reason == f"{REASON_BUDGET_PREFIX}max_paths_per_source"
+
+        summary = build_taint_summary(index, program_map=pm, caps=TaintCaps())
+        assert summary.status == "path_found"
+        assert len(summary.paths) >= 100
+
+
 class TestUnavailableIsNotBudget:
     async def test_regex_parser_is_unavailable_not_budget(self, tmp_path: Path) -> None:
         pm, index = await _index_for(tmp_path)

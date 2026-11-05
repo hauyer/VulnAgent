@@ -77,7 +77,9 @@ async def test_real_libarchive_entry_populations(tmp_path: Path, monkeypatch) ->
     began = time.perf_counter()
     index = index_from_ingest_and_map(
         ingest, pm, source_snapshot_id=ingest.spec.source_snapshot_id,
-        taint_caps=TaintCaps(),
+        # Legacy profile: pins the previously measured ``max_paths_per_source``
+        # behaviour; the default-cap runs below cover the new 512 setting.
+        taint_caps=TaintCaps(max_paths_per_source=32),
     )
     total = time.perf_counter() - began
 
@@ -88,6 +90,7 @@ async def test_real_libarchive_entry_populations(tmp_path: Path, monkeypatch) ->
     assert index.declared_entries
 
     assert TaintCaps().max_steps_per_function == 4096
+    assert TaintCaps().max_paths_per_source == 512
 
     def assert_next_cap_is_paths_per_source(summary, *, expect_paths: bool) -> None:
         assert summary.status == "budget_exhausted"
@@ -98,11 +101,30 @@ async def test_real_libarchive_entry_populations(tmp_path: Path, monkeypatch) ->
             assert summary.paths
         assert summary.counters["functions_analyzed"] > 0
 
+    def assert_budget_counter(summary, counter: str, *, expect_paths: bool) -> None:
+        assert summary.status == "budget_exhausted"
+        assert summary.reason == f"{REASON_BUDGET_PREFIX}{counter}"
+        if expect_paths:
+            assert summary.paths
+        assert summary.counters["functions_analyzed"] > 0
+
     # A: production entry population (all admitted declarations).
     assert_next_cap_is_paths_per_source(index.taint, expect_paths=True)
 
     pre = captured["index"]
-    caps = TaintCaps()
+    caps = TaintCaps(max_paths_per_source=32)
+
+    # Run A twice on the same index with the shipped defaults: the same caps and
+    # the same input order must yield exactly the same path_id set (budget
+    # consumption is first-come).
+    current = TaintCaps()
+    default_a = original(pre, program_map=pm, caps=current)
+    replay = original(pre, program_map=pm, caps=current)
+    ids_default = {path.path_id for path in default_a.paths}
+    ids_replay = {path.path_id for path in replay.paths}
+    assert ids_default == ids_replay
+    assert not ids_default ^ ids_replay
+    assert_budget_counter(default_a, "max_global_flows", expect_paths=True)
 
     # B: only the 7z/RAR5 public format APIs.
     monkeypatch.setattr(taint, "_entry_names", lambda program_map: list(_FOCUS))
@@ -111,6 +133,8 @@ async def test_real_libarchive_entry_populations(tmp_path: Path, monkeypatch) ->
     focus_elapsed = time.perf_counter() - began
     assert_next_cap_is_paths_per_source(focus, expect_paths=False)
     assert focus_elapsed >= 0
+    focus_default = original(pre, program_map=pm, caps=current)
+    assert_budget_counter(focus_default, "max_global_flows", expect_paths=False)
 
     # C: only the tar tool's admitted entries.
     tar_entries = _tar_entries(index)
@@ -121,10 +145,14 @@ async def test_real_libarchive_entry_populations(tmp_path: Path, monkeypatch) ->
     tar_elapsed = time.perf_counter() - began
     assert_next_cap_is_paths_per_source(tar_summary, expect_paths=True)
     assert tar_elapsed >= 0
+    tar_default = original(pre, program_map=pm, caps=current)
+    assert_budget_counter(tar_default, "max_global_flows", expect_paths=True)
 
     print(
         f"\nreal libarchive: index={total:.2f}s taint={timings['production']:.2f}s "
         f"focus={focus_elapsed:.2f}s tar={tar_elapsed:.2f}s "
-        f"paths A/B/C={len(index.taint.paths)}/{len(focus.paths)}/"
+        f"paths@default A/B/C={len(default_a.paths)}/{len(focus_default.paths)}/"
+        f"{len(tar_default.paths)} "
+        f"paths@legacy32 A/B/C={len(index.taint.paths)}/{len(focus.paths)}/"
         f"{len(tar_summary.paths)}"
     )
