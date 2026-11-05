@@ -39,8 +39,8 @@
 - [x] 任一 cap 命中 ⇒ `status=budget_exhausted` + `reason=taint_budget_exhausted:<counter>`（`test_taint_budget.py` 七项参数化）
 - [x] 受影响 callsite 不写 `no_path`/`unreachable`（同上：全部为 `budget_exhausted`）
 - [x] 非 tree-sitter 或无 facts ⇒ `unavailable` + `native_ast_facts_unavailable`（`test_taint_budget.py::TestUnavailableIsNotBudget`）
-- [ ] 无入口点 ⇒ `unknown` + `no_entry_points`（代码在 `taint.py:857-861`，未见专门断言）
-- [ ] 不在 `reachable_function_names` 内 ⇒ `unknown`，不写 `no_path`（代码在 `taint.py:985-995`，未见专门断言）
+- [x] 无入口点 ⇒ `unknown` + `no_entry_points`（`test_taint_edge_acceptance.py::TestD4NoEntryPoints::test_no_entry_points_is_unknown_and_never_no_path`：断言 `status=="unknown"`、`reason=="no_entry_points"`、`paths==()`、`paths_by_callsite=={}`，且没有任何 `no_path`）
+- [x] 不在 `reachable_function_names` 内 ⇒ `unknown`，不写 `no_path`（`test_taint_edge_acceptance.py::TestD5NotReachableIsUnknown::test_unreachable_callsite_is_unknown_and_cannot_confirm`：整体 `no_path` 但死 callsite 的 `paths_by_callsite` 仍为 `unknown`，假设层 `taint_status=="unknown"` 且无 `confirmed` 字段）
 - [x] 只有"完整分析 + 入口可达 + 未截断"三条件才允许 `no_path`（`test_taint_negative_acceptance.py::N1` 的实际路径）
 - [x] 预算耗尽不被缓存成"完整"摘要（T5 断言；`test_taint_index_wiring.py`）
 
@@ -63,12 +63,12 @@
 - [x] A5 regex 索引 ⇒ `unavailable`，无 `no_path`（`test_taint_budget.py::TestUnavailableIsNotBudget`）
 - [x] A6 全局传播 `via_global=true`、`confidence=low`（`test_taint_propagation.py::TestGlobalFlow`）
 - [x] A7 `s->len` 字段写 + 长度污点驱动 `memcpy_dst`（目标 `char buf[16]` 可证大小）（T12：`memcpy` 长度位取自 catalog `arg_index=2`，路径带 `driven_by="length_argument"`/`argument_index=2`/`field="s->len"`；`test_taint_store_and_length.py::test_three_layer_field_driven_copy_reports_one_write_path` + `test_field_length_into_local_array_is_length_driven`，反向 `test_constant_length_is_no_path`/`test_unsourced_field_length_is_no_path`）
-- [ ] A8 `free` 后写 ⇒ `use_after_free`、`tier=write`（catalog 为 `free_operation`/write；无生命周期 "free 后写" 断言）
+- [x] A8 `free` 后写 ⇒ `use_after_free`、`tier=write`（`test_taint_lifecycle.py`：`test_free_then_field_write_is_one_write_tier_uaf_path` 断言恰 1 条 CWE-416/`write` 路径锚定真实 `free` callsite；`test_hypothesis_gets_the_subtype_but_candidacy_is_unchanged` 断言 `taint_status="path_found"` 且候选集合与空注释逐项一致；`test_free_without_a_later_use_emits_no_path` 断言单独 `free` 为 `no_path`；`test_second_uaf_hits_the_counter_and_never_degrades_to_no_path` 断言预算耗尽报 `taint_budget_exhausted:max_paths_per_source` 且 `paths==()`、callsite 非 `no_path`）
 - [x] A9 `system(cmd)` ⇒ `tier=exec`、`CWE-78`（`test_sink_catalog_tiers.py` catalog 层断言；taint 未构造 system 样例）
 - [x] A10 两次运行 `taint_digest` 与路径顺序一致；改 hash 后变化；缓存命中不重算（`test_taint_summary_core.py` + `test_taint_index_wiring.py`）
 - [x] A11 `type_origin=confused` 下路径保留但不改结论（T6 假设保留注释；`test_taint_gate_no_override.py`）
 - [x] A12 `taint_status` 不参与筛选（豁免表为空）（`test_taint_negative_acceptance.py::N3` + T10 架构守卫）
-- [ ] A13 50 函数工程在 5s 内完成且非 `budget_exhausted`（T5 只记录了 155/820 函数的索引耗时；无 50 函数专项计时断言）
+- [x] A13 50 函数工程在 5s 内完成且非 `budget_exhausted`（`test_taint_edge_acceptance.py::TestA13FiftyFunctionBudget::test_fifty_functions_complete_within_five_seconds`：`perf_counter` 实测构建+索引；断言 50 函数、`status!="budget_exhausted"`、`reason==""`、`truncated is False`、阈值 1.0s（实测约 0.05s，spec 上限 5s））
 - [x] A14 报告 `taint_reachability` 两态正确（`test_taint_reachability_block.py`）
 
 ## G. 重复实现审计

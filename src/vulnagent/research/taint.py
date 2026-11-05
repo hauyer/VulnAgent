@@ -20,7 +20,12 @@ from dataclasses import dataclass, field, replace
 from vulnagent.research.program_index import ProgramIndex, index_digest
 from vulnagent.research.program_model import ProgramMap
 from vulnagent.research.reachability import reachable_function_names
-from vulnagent.research.sink_catalog import ARRAY_INDEX_WRITE, SINK_BY_NAME, Sink
+from vulnagent.research.sink_catalog import (
+    ARRAY_INDEX_WRITE,
+    SINK_BY_NAME,
+    USE_AFTER_FREE,
+    Sink,
+)
 
 __all__ = [
     "TaintCaps",
@@ -308,6 +313,28 @@ def _is_field_access(text: str) -> bool:
 
     value = str(text or "").strip()
     return "->" in value or "." in value
+
+
+def _deref_base(text: str) -> str:
+    """Base pointer of a syntactic dereference (``p->f`` / ``p.f`` / ``*p``).
+
+    Returns ``""`` unless the shape is provable from the text alone; a bare
+    identifier is NOT a dereference and therefore never a use-after-free.
+    """
+
+    value = str(text or "").strip()
+    if not value:
+        return ""
+    if value.startswith("*"):
+        inner = value[1:].strip()
+        return inner if inner.isidentifier() else ""
+    for marker in ("->", "."):
+        position = value.find(marker)
+        if position > 0:
+            head = value[:position].strip()
+            if head.isidentifier():
+                return head
+    return ""
 
 
 def _store_target(fact: dict) -> dict | None:
@@ -618,6 +645,10 @@ class _Tracer:
         via_global: bool,
     ) -> None:
         facts = self.grouped.get(function, ())
+        # A8: lifetimes are per-function. ``pending`` maps a tainted pointer to
+        # ``(free_callsite_id, free_fact, used_global)``; it never crosses a
+        # call boundary (cross-function UAF stays unknown).
+        pending: dict[str, tuple[str, dict, bool]] = {}
         for fact in facts:
             # §2.7: per-function step budget, checked before every fact.
             self.steps_per_function[function] = (
@@ -628,7 +659,29 @@ class _Tracer:
 
             kind = fact.get("kind")
             if kind == "assignment":
-                identifiers = {str(item) for item in fact.get("expression_identifiers") or ()}
+                identifiers = {
+                    str(item) for item in fact.get("expression_identifiers") or ()
+                }
+                # A8: a dereference of a pointer freed earlier in THIS function
+                # is a use-after-free. Checked before the taint gate because a
+                # pending entry is already tainted (an untainted ``free`` never
+                # registers).
+                use = self._uaf_assignment(fact, pending)
+                if use is not None:
+                    pointer, step_kind, text = use
+                    self._emit_use_after_free(
+                        function=function,
+                        freed=pending[pointer],
+                        use_fact=fact,
+                        step_kind=step_kind,
+                        steps=steps,
+                        via_global=via_global,
+                        field=text,
+                    )
+                # Writing the pointer variable itself ends the freed lifetime.
+                for target in fact.get("write_targets") or ():
+                    if isinstance(target, dict) and target.get("kind") == "name":
+                        pending.pop(str(target.get("base") or ""), None)
                 if not identifiers & tainted:
                     continue
                 targets = {str(item) for item in fact.get("targets") or ()}
@@ -649,6 +702,13 @@ class _Tracer:
                 arguments = [list(item or ()) for item in fact.get("argument_identifiers") or ()]
                 callee = _callee_base(str(fact.get("callee") or ""))
 
+                # A8: an argument that dereferences a freed pointer is a read
+                # use-after-free (checked before the fresh lifetime handling).
+                self._uaf_call(
+                    fact, arguments, pending,
+                    function=function, steps=steps, via_global=via_global,
+                )
+
                 found = _sink_of(fact)
                 if found is not None:
                     sink, _ = found
@@ -659,6 +719,23 @@ class _Tracer:
                         callee=str(fact.get("callee") or ""),
                     )
                     if not callsite_id:
+                        continue
+                    if sink.kind == "free":
+                        # A8: a lone ``free`` only ends a lifetime; it never
+                        # emits a path on its own. Only a tainted pointer can
+                        # produce a later use-after-free.
+                        if arguments:
+                            hit, from_global = self._tainted_arg(
+                                arguments[0], tainted,
+                            )
+                            if hit:
+                                for pointer in sorted(
+                                    {str(item) for item in arguments[0]}
+                                    & (tainted | self.globals)
+                                ):
+                                    pending[pointer] = (
+                                        callsite_id, fact, from_global,
+                                    )
                         continue
                     length_driven = self._length_driven(
                         fact, sink, arguments, tainted,
@@ -767,6 +844,103 @@ class _Tracer:
         if not {str(item) for item in arguments[position]} & tainted:
             return None
         return position, length_text
+
+    def _uaf_assignment(
+        self, fact: dict, pending: dict[str, tuple[str, dict, bool]],
+    ) -> tuple[str, str, str] | None:
+        """A8: the freed pointer used by one assignment, if any (write first)."""
+
+        for target in fact.get("write_targets") or ():
+            if not isinstance(target, dict):
+                continue
+            kind = target.get("kind")
+            if kind not in {"field", "deref"}:
+                continue
+            base = str(target.get("base") or "").strip()
+            if base not in pending:
+                continue
+            step_kind = "field_write" if kind == "field" else "deref"
+            return base, step_kind, str(target.get("text") or "")[:120]
+        expression = str(fact.get("expression") or "")
+        base = _deref_base(expression)
+        if base not in pending:
+            return None
+        step_kind = "field_read" if _is_field_access(expression) else "deref"
+        return base, step_kind, expression.strip()[:120]
+
+    def _uaf_call(
+        self,
+        fact: dict,
+        arguments: list,
+        pending: dict[str, tuple[str, dict, bool]],
+        *,
+        function: str,
+        steps: tuple[TaintStep, ...],
+        via_global: bool,
+    ) -> None:
+        """A8: one read use-after-free per argument that dereferences a freed pointer."""
+
+        for position in range(len(arguments)):
+            text = _argument_text(fact, position)
+            pointer = _deref_base(text)
+            if pointer not in pending:
+                continue
+            step_kind = "field_read" if _is_field_access(text) else "deref"
+            self._emit_use_after_free(
+                function=function,
+                freed=pending[pointer],
+                use_fact=fact,
+                step_kind=step_kind,
+                steps=steps,
+                via_global=via_global,
+                field=text,
+            )
+
+    def _emit_use_after_free(
+        self,
+        *,
+        function: str,
+        freed: tuple[str, dict, bool],
+        use_fact: dict,
+        step_kind: str,
+        steps: tuple[TaintStep, ...],
+        via_global: bool,
+        field: str,
+    ) -> None:
+        """A8: one ``use_after_free`` write-tier path anchored on the free site."""
+
+        callsite_id, free_fact, freed_global = freed
+        lifetime = SINK_BY_NAME["free"]
+        low_trust = via_global or freed_global
+        sink_ref = SinkRef(
+            callsite_id=callsite_id,
+            sink_name=lifetime.name,
+            tier="write",
+            subtype=USE_AFTER_FREE,
+            cwe="CWE-416",
+            file=str(free_fact.get("file") or ""),
+            line=int(free_fact.get("line") or 0),
+            function=function,
+            driven_by=USE_AFTER_FREE,
+            argument_index=(
+                int(lifetime.danger_arg_indices[0])
+                if lifetime.danger_arg_indices else None
+            ),
+            field=field,
+        )
+        full_steps = steps + (
+            _step(use_fact, step_kind, via_global=low_trust, function=function),
+        )
+        path = TaintPath(
+            path_id=_path_id(self.source, sink_ref, full_steps),
+            source=self.source,
+            sink=sink_ref,
+            steps=full_steps,
+            path_len=len(full_steps),
+            confidence="low" if low_trust else "medium",
+            control_status="unknown",
+        )
+        self._record(path, "write")
 
     def _emit(
         self,

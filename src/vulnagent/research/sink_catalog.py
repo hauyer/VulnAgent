@@ -31,6 +31,7 @@ __all__ = [
     "SINK_BY_NAME",
     "SINK_TIER_ORDER",
     "ARRAY_INDEX_WRITE",
+    "USE_AFTER_FREE",
     "scan_sinks",
 ]
 
@@ -40,6 +41,12 @@ __all__ = [
 #: selects it from ``write_targets`` (an index expression must exist), never
 #: from a function name.
 ARRAY_INDEX_WRITE = "array_index_write"
+
+#: Subtype for a same-function ``free(p)`` followed by a ``p->f`` / ``*p``
+#: access. Like :data:`ARRAY_INDEX_WRITE` it is a *shape* label under the
+#: existing ``write`` tier, selected from fact order and write-target shape;
+#: it never enters :data:`DANGEROUS_SINKS` and never becomes a second authority.
+USE_AFTER_FREE = "use_after_free"
 
 #: Hazard ranking, highest first. Sorting/priority MUST use this order; a
 #: lower tier never drops a candidate on its own.

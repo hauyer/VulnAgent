@@ -572,3 +572,69 @@ assert [(step.kind, step.function, step.line) for step in path.steps] == [
 ```
 
 T11/T12 观察（非红灯）：`tests/unit tests/report` 另有 18 条与本改动无关的环境失败（sandbox/进程用例、`-p no:cacheprovider` 导致的 workspace guard、缺 `reportlab` 的 PDF 用例），失败清单未出现在本轮新增用例中。
+
+## A8 同函数生命周期：`free(p)` 后写/读 ⇒ `use_after_free`
+
+- `sink_catalog.py` 新增 `USE_AFTER_FREE = "use_after_free"`（仅子型标签，进 `__all__`，不进 `DANGEROUS_SINKS`/`SINK_BY_NAME`，危险名单仍唯一）。
+- `taint.py` 的 `_walk` 每次调用持有私有 `pending`：`free(p)`（`Sink.kind == "free"` 且实参已污染）只登记 `(free_callsite_id, free_fact, used_global)`，**不再**发射 `free_operation` 路径；单独 `free` 因此不再产路径。
+- 后续同函数 `write_targets` 形状为 `field`/`deref` 且 `base ∈ pending` ⇒ 写 UAF（步骤 `field_write`/`deref`）；赋值 RHS 或调用实参的文本形状可证为 `p->f`/`p.f`/`*p` 且 base 在 `pending` ⇒ 读 UAF（步骤 `field_read`/`deref`）。裸标识符（`x = p`）不算解引用，不产路径。
+- 指针变量被重新赋值（`write_targets` kind `name`，base == freed）时清除该 `pending`，避免 `free(p); p = NULL; p->f` 被误判。
+- UAF 路径：`tier="write"`、`subtype="use_after_free"`、`cwe="CWE-416"`、`callsite_id` 锚定真实 `free` callsite（假设层可投影到的同一 callsite），`driven_by="use_after_free"`、`field` 为使用点文本；`path_len=len(steps)`。全部经 `_record`，预算命中照常失败关闭。跨函数 UAF 不建模（`pending` 不跨 `_walk` 调用）。
+
+正例（`free(p); p->len = x`，`entry → consume`）：
+
+```c
+void consume(ctx_t *p, int x) {
+  free(p);
+  p->len = x;
+}
+void entry(ctx_t *p, int x) {
+  consume(p, x);
+}
+```
+
+断言原文（节选）：
+
+```python
+assert len(uaf_paths) == 1
+assert path.sink.tier == "write"
+assert path.sink.cwe == "CWE-416"
+assert path.sink.callsite_id == free_ref.stable_callsite_id
+assert path.sink.sink_name == "free"
+assert path.sink.driven_by == "use_after_free"
+assert path.sink.field == "p->len"
+assert [(step.kind, step.function, step.line) for step in path.steps] == [
+    ("call_arg", "lib.entry", 9),
+    ("field_write", "lib.consume", 6),
+]
+assert summary.status == "path_found"
+assert hypothesis.taint_status == "path_found"
+assert hypothesis.sink_subtype == "use_after_free"
+```
+
+反向：单独 `free(p)`（`release_only`）⇒ `summary.paths == ()`、`status == "no_path"`、该 free callsite 为 `no_path`，且不再出现 `free_operation` 路径。
+
+预算：`TaintCaps(max_paths_per_source=1)` + 两次 `free(p)` 后两次 `p->len = x` ⇒ `status="budget_exhausted"`、`reason="taint_budget_exhausted:max_paths_per_source"`、`truncated=True`、`paths == ()`（部分丢弃），两个 free callsite 均为 `budget_exhausted` 且 `!= "no_path"`。
+
+候选不变：以空注释 `TaintSummary(status="unknown", taint_digest="", index_digest="")` 重建假设集，`(hypothesis_id, callsite_id, cwe, target_sink, reach_chain)` 序列与带 UAF 注释逐项一致（污点只注释，不筛选/判定）。
+
+验证原文：
+
+```
+> python -m pytest tests/research/test_taint_lifecycle.py -q -p no:cacheprovider --basetemp=%LOCALAPPDATA%\Temp\pytest-a8-green2
+5 passed, 1 warning in 0.39s
+
+> python -m pytest tests/research -q -p no:cacheprovider --basetemp=%LOCALAPPDATA%\Temp\pytest-a8-research
+540 passed, 1 warning in 23.34s
+
+> python -m pytest tests/architecture -q ...
+70 passed, 1 warning in 83.18s
+
+> python -m pytest tests/contracts -q ...
+33 passed, 1 warning in 3.24s
+
+> python -m pytest tests/unit/test_hypothesis_taint_fields.py tests/unit/test_taint_tracker.py -q ...
+19 passed, 1 warning in 0.73s
+```
+
+A8 观察（非红灯）：未改 `contracts/`、`discovery.py`、`core/orchestrator.py`；未放宽/skip 任何既有断言（`git diff -U0 -- tests` 删除 assert 行数为 0）。
