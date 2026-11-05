@@ -66,9 +66,17 @@
 
 - A：`build_taint_path_sample` 每 tier 前 200 条（常量 `MAX_TAINT_PATH_SAMPLE_PER_TIER`），落 `taint_paths_sample.json`；成功路径不新增 stage 键，失败只写 `sample_status=failed` + `sample_reason`，不拖垮 run。
 - 真实 run（不带 `--execute`）：`artifacts/aud18_scope_e2e_sample_2026-11-05`，run_id `9c761706c9164f488933`；`path_found` / `truncated=false` / 53 639；样本 `400/53639`，`sample_digest=c850b45e…`，`taint_digest=95583d…`；snapshot `snap-5efc66086e5b`（工作区被另一条线改动，digest 与上一 run 不同，路径数与 counters 不变）。
-- B：`artifacts/aud18_sinks_2026-11-05/sinks.md`，117 组 / 53 639 条；**unguarded 0**、unknown 51 组/4 229 条、guarded 66 组/49 410 条。unknown 高位几乎全是 alloc/free；唯一非生命周期 unknown 是 `setup_decode_folder` `4200`（158 条，依赖跨函数不变量）。
+- B：`artifacts/aud18_sinks_2026-11-05/sinks.md`，117 组 / 53 639 条；**unguarded 0**、unknown 50 组/4 071 条、guarded 67 组/49 568 条。unknown 高位几乎全是 alloc/free；唯一非生命周期 unknown（`4200`，158 条）已由单点复核修订为 `guarded`。
+- **读法**：这张表是 lead 生成器，不是结论。53 639 条路径 ≠ 53 639 个漏洞；`unguarded=0` 只表示静态上未见可疑越界点，不表示漏洞数量或运行时已验证。
 - C：`riscv_Convert` **有检查**：4666-4668 `size<8` 早退且 `size-=8`，4671 `i<=size` → `i+3<=原size-5`；`buf` 由 `extract_pack_stream` 3741-3744 给出 `size - bytes_remaining` 容量，分配在 3667-3678（`UBUFF_SIZE=64 KiB`，291 行）。只读，不改代码。
 - 测试：`tests/research/test_taint_path_sample.py` 5 passed；`tests/research` 595 passed, 1 skipped；既有断言未改。
+
+## 单点复核（2026-11-05，只读，`artifacts/aud18_sink_audit_2026-11-05/audit.md`）
+
+- 点 1 `dist_cache_touch` `q[idx]`（`rar5.c:851`，污点组 `854/856`，不是 7zip.c）：**有界**。`num` ← `decode_number(&ld)`（`3351`，`uint16_t`，`ld` size=306）；`3369/3387/3502/3509/3519` 分支排除后只剩 `num ∈ {258..261}` → `idx ∈ [0,3]`；`q` 是 `int dist_cache[4]`（`280`）。攻击者可决定槽位，不能越界。
+- 点 2 `7zip.c:4200`：**有界**。可证伪断言 A = `s[i]_k + bytes_k ≤ A_i`（`A_i`=4178 malloc 大小），前提 P1-P9 全部有代码依据（`4178`、`4170`、`3661/3764` 只减、`3718/3662/4049` 先归零、`3762/3659` 截断、`4193/3624` 消费=剩余、`4196` bytes<0 返回、`4071` s=0、`4148` i<3）。
+- 上一版 `sinks.md` 口径随之修订：`4200` 由 `unknown` → `guarded`；计数 unknown 50 组/4 071 条、guarded 67 组/49 568 条。
+- 注意：用户示例断言 `s[i]+bytes ≤ folder_outbytes_remaining` 不成立（该字段在 memcpy 前已扣减），`audit.md` 用 `A_i` 版本并写明证伪方式。
 
 ## 遗留（已写入 spec §7.3）
 
@@ -83,6 +91,7 @@
 
 - ~~作用域方案已在同进程探针成立；仍需一次真实端到端（不 `--execute`）~~ **已完成**：run `9c761706c9164f488933` 的 `program_index.json` / `taint_summary.json` / `taint_paths_sample.json` 判据成立。
 - 有界样本只覆盖每 tier 前 200 条，全量分布仍只能从 `taint_summary.json` 计数推断。
-- `sinks.md` 的人工判定绑定 `snap-5efc66086e5b`；工作区变更后必须重算，不能跨 snapshot 复用。
+- `sinks.md` 的人工判定绑定 `snap-5efc66086e5b`；工作区变更后必须重算，不能跨 snapshot 复用。点 1/点 2 的静态结论同理。
+- 两处静态复核都不产生候选、不进台账；若后续要变成 finding，必须先有运行时证据（Sanitizer/崩溃/独立重放）。
 - harness build 需先解决裁剪源码树/依赖缺失，否则 fuzz 永远 0 执行。
-- docs commit 含 `.trae/specs/AUD-18-taint-cost-compat/{spec,tasks,progress}.md`、`artifacts/aud18_sinks_2026-11-05/sinks.md` 与来源 `sink_groups.json`。
+- docs commit 含 `.trae/specs/AUD-18-taint-cost-compat/{spec,tasks,progress}.md`、`artifacts/aud18_sinks_2026-11-05/sinks.md`、`sink_groups.json` 与 `artifacts/aud18_sink_audit_2026-11-05/audit.md`。

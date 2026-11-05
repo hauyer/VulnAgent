@@ -522,13 +522,14 @@ S 臂 counters：`functions_analyzed=169`、`scope_defined_functions=187`、`ste
 | 类别 | 分组数 | 路径数 |
 |---|---|---|
 | `unguarded` | **0** | **0** |
-| `unknown` | 51 | 4 229 |
-| `guarded` | 66 | 49 410 |
+| `unknown` | 50 | 4 071 |
+| `guarded` | 67 | 49 568 |
 | 合计 | 117 | 53 639 |
 
 - `unknown` 的高位条目几乎全是分配/释放（`free`/`calloc`/`malloc`/`realloc`），它们是 `write` 层计数但不是索引型 sink；按“不许猜”的口径不能写成 `guarded`。
-- 唯一“索引/拷贝写入但本地无断言”的是 `setup_decode_folder` `7zip.c:4200`（158 条）：上界依赖 `extract_pack_stream` 的 `folder_outbytes_remaining` 上限（3762-3764）与 `get_uncompressed_data` 的消费计数这一跨函数不变量，本行无断言 → `unknown`。
+- 唯一“索引/拷贝写入但本地无断言”的是 `setup_decode_folder` `7zip.c:4200`（158 条）；随后由 `audit.md` 点 2 复核为 `guarded`（断言 A 及前提 P1-P9 均有代码依据）。
 - 结论：本轮**没有可指认的越界写/读落点**；`riscv_Convert:4693` 属 `guarded`（见 §12.4）。该表不改变任何漏洞状态。
+- **读法**：本表是 lead 生成器，不是结论。**53 639 条路径 ≠ 53 639 个漏洞**；`unguarded=0` 表示“静态上未见可疑越界点”，不表示“没有漏洞”，也不表示这些路径已被运行时验证。
 
 ### 12.4 C：`riscv_Convert` 只读核查（**有检查**）
 
@@ -544,7 +545,15 @@ S 臂 counters：`functions_analyzed=169`、`scope_defined_functions=187`、`ste
 
 1. 样本只覆盖每 tier 前 200 条（按 `path_id`），不能代表全部 53 639 条分布；全量仍只在 `taint_summary.json` 的计数里。
 2. `sinks.md` 的 `guarded/unknown/attacker` 是静态人工判定，绑定这一份 snapshot；工作区变更后需重算，不能跨 snapshot 复用。
-3. `4200` 的 `unknown` 可通过加一条本地断言（`s[i] + bytes <= folder_outbytes_remaining`）转为 `guarded`，但会被 harness/格式线改动影响，本轮不改代码。
-4. `dist_cache_touch` 的 `q[idx]` 初始下标上界（`851`）未见本地检查，本表只标了 `854/856` 的循环下标；是否可达需动态证据。
+3. `4200` 已按 `audit.md` 点 2 的断言 A 复核为 `guarded`；若 `extract_pack_stream` / `get_uncompressed_data` 被另一条线改动，P3-P6 需重算，不能沿用。
+4. `dist_cache_touch` 的 `q[idx]` 已按 `audit.md` 点 1 复核：`rar5.c:280` 定长 4、`rar5.c:3521` 分支夹在 `[0,3]` → **有界**；不再是 unknown。
+
+### 12.6 单点复核（`artifacts/aud18_sink_audit_2026-11-05/audit.md`）
+
+只读，不改代码，不跑 `--execute`。结论两条均为**有界**，不产生静态候选，不进台账。
+
+- 点 1 `dist_cache_touch`（`rar5.c:851`，污点组 `854/856`）：`num` ← `decode_number(&ld)`（`3351`，`uint16_t`，`ld` 大小 306）；分支 `3369 / 3387 / 3502 / 3509 / 3519` 全部排除后只剩 `num ∈ {258..261}`，故 `idx = num - 258 ∈ [0,3]`；`q` 是 `int dist_cache[4]`（`280`）。攻击者可决定“取哪个槽”，但不能越出 `[0,3]`。
+- 点 2 `7zip.c:4200`：可证伪断言 **A**：`s[i]_k + bytes_k ≤ A_i`（`A_i` = `4178` malloc 大小），等价 `Σ bytes ≤ A_i`。前提 P1-P9（分配大小、非负、字段只减、每轮先归零再产出、产出被 `folder_outbytes_remaining` 截断、消费等于剩余、`bytes≥0`、`s[3]={0}`、`i<3`）逐项有代码依据，故 `guarded`。
+- 该结论是静态结论，未运行时验证；`extract_pack_stream` / `get_uncompressed_data` 变更后必须重算。
 
 

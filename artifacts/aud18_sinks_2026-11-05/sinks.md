@@ -17,8 +17,8 @@
 | 类别 | 分组数 | 路径数 |
 |---|---|---|
 | unguarded | 0 | 0 |
-| unknown | 51 | 4229 |
-| guarded | 66 | 49410 |
+| unknown | 50 | 4071 |
+| guarded | 67 | 49568 |
 | **合计** | **117** | **53639** |
 
 `unguarded` 分组数 = 0：本轮没有可指认的越界写/读落点。路径数的 tier 分布（同一行可能同时出现在 write 与 read 层）：见下表。
@@ -32,9 +32,7 @@
 
 分配/释放类 `unknown` 不构成越界候选；下表只保留索引或拷贝型 sink 中判为 `unknown` 的行。
 
-| # | 终点 file:line | 终点函数 | sink | tier | 路径数 | 起点符号数 | ① 边界 | ② 外部输入 | 备注 |
-|---|---|---|---|---|---|---|---|---|---|
-| 1 | libarchive/archive_read_support_format_7zip.c:4200 | setup_decode_folder | memcpy | write | 158 | 3 | unknown | yes | 本地无断言；依赖 extract_pack_stream 3762-3764 的 folder_outbytes_remaining 上限与 get_uncompressed_data 的消费计数 |
+（无）
 
 ## 优先分组（unguarded+write+外部输入 → unknown+write+外部输入 → guarded+write+外部输入 → 其余按条数）
 
@@ -42,60 +40,60 @@
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | libarchive/archive_read_support_format_7zip.c:3977 | setup_decode_folder | free | write | 3476 | 3 | unknown | yes | 释放 BCJ2 子流缓冲；无索引访问 |
 | 2 | libarchive/archive_read_support_format_7zip.c:4178 | setup_decode_folder | malloc | write | 158 | 3 | unknown | yes | 按 folder_outbytes_remaining 分配子流；无索引访问 |
-| 3 | libarchive/archive_read_support_format_7zip.c:4200 | setup_decode_folder | memcpy | write | 158 | 3 | unknown | yes | 本地无断言；依赖 extract_pack_stream 3762-3764 的 folder_outbytes_remaining 上限与 get_uncompressed_data 的消费计数 |
-| 4 | libarchive/archive_read_support_format_7zip.c:4218 | setup_decode_folder | malloc | write | 158 | 3 | unknown | yes | tmp_stream_buff 分配；无索引访问 |
-| 5 | libarchive/archive_read_support_format_7zip.c:3672 | extract_pack_stream | malloc | write | 40 | 1 | unknown | yes | 解压缓冲分配；无索引访问 |
-| 6 | libarchive/archive_read_support_format_7zip.c:3701 | extract_pack_stream | realloc | write | 40 | 1 | unknown | yes | 解压缓冲扩容；无索引访问 |
-| 7 | libarchive/archive_read_support_format_rar5.c:2014 | process_head_file | realloc | write | 36 | 3 | unknown | yes | window_buf 按头部 window_size 重分配；无索引访问 |
-| 8 | libarchive/archive_read_support_format_7zip.c:2263 | read_Digests | calloc | write | 10 | 1 | unknown | yes | 分配 num 个 digests；无索引访问 |
-| 9 | libarchive/archive_read_support_format_7zip.c:2248 | read_Digests | malloc | write | 8 | 1 | unknown | yes | 分配 num 个 defineds；无索引访问 |
-| 10 | libarchive/archive_read_support_format_rar5.c:683 | run_filter | free | write | 8 | 3 | unknown | yes | run_filter 释放旧 filter 缓冲；无索引访问 |
-| 11 | libarchive/archive_read_support_format_7zip.c:2335 | read_PackInfo | calloc | write | 4 | 1 | unknown | yes | 分配 numPackStreams；无索引访问 |
-| 12 | libarchive/archive_read_support_format_7zip.c:2337 | read_PackInfo | calloc | write | 4 | 1 | unknown | yes | 分配 numPackStreams；无索引访问 |
-| 13 | libarchive/archive_read_support_format_7zip.c:2394 | read_Folder | calloc | write | 4 | 1 | unknown | yes | 2390 numCoders<=4 后分配；无索引访问 |
-| 14 | libarchive/archive_read_support_format_7zip.c:2446 | read_Folder | malloc | write | 4 | 1 | unknown | yes | 分配 propertiesSize；无索引访问 |
-| 15 | libarchive/archive_read_support_format_7zip.c:2469 | read_Folder | calloc | write | 4 | 1 | unknown | yes | 分配 bindPairs；无索引访问 |
-| 16 | libarchive/archive_read_support_format_7zip.c:2558 | read_CodersInfo | calloc | write | 4 | 1 | unknown | yes | 分配 folders/unPackSize；无索引访问 |
-| 17 | libarchive/archive_read_support_format_7zip.c:2591 | read_CodersInfo | calloc | write | 4 | 1 | unknown | yes | 分配 folders/unPackSize；无索引访问 |
-| 18 | libarchive/archive_read_support_format_7zip.c:2703 | read_SubStreamsInfo | calloc | write | 4 | 1 | unknown | yes | 分配 unpack_streams 计数缓冲；无索引访问 |
-| 19 | libarchive/archive_read_support_format_7zip.c:2705 | read_SubStreamsInfo | calloc | write | 4 | 1 | unknown | yes | 分配 unpack_streams 计数缓冲；无索引访问 |
-| 20 | libarchive/archive_read_support_format_7zip.c:2707 | read_SubStreamsInfo | calloc | write | 4 | 1 | unknown | yes | 分配 unpack_streams 计数缓冲；无索引访问 |
-| 21 | libarchive/archive_read_support_format_rar5.c:2736 | init_unpack | calloc | write | 4 | 3 | unknown | yes | 按头部声明的 window_size 分配；无索引访问 |
-| 22 | libarchive/archive_read_support_format_rar5.c:2739 | init_unpack | calloc | write | 4 | 3 | unknown | yes | 按头部声明的 window_size 分配；无索引访问 |
-| 23 | libarchive/archive_read_support_format_7zip.c:1073 | archive_read_format_7zip_read_header | realloc | write | 2 | 1 | unknown | yes | symname 扩容；重分配本身无索引访问 |
-| 24 | libarchive/archive_read_support_format_7zip.c:2982 | read_Header | calloc | write | 2 | 1 | unknown | yes | 2979 files_info_numfiles_is_sane 后分配；无索引访问 |
-| 25 | libarchive/archive_read_support_format_7zip.c:3010 | read_Header | calloc | write | 2 | 1 | unknown | yes | 分配 numFiles/empty_streams 布尔位；无索引访问 |
-| 26 | libarchive/archive_read_support_format_7zip.c:3032 | read_Header | calloc | write | 2 | 1 | unknown | yes | 分配 numFiles/empty_streams 布尔位；无索引访问 |
-| 27 | libarchive/archive_read_support_format_7zip.c:3048 | read_Header | calloc | write | 2 | 1 | unknown | yes | 分配 numFiles/empty_streams 布尔位；无索引访问 |
-| 28 | libarchive/archive_read_support_format_7zip.c:3132 | read_Header | calloc | write | 2 | 1 | unknown | yes | 分配 numFiles/empty_streams 布尔位；无索引访问 |
-| 29 | libarchive/archive_read_support_format_7zip.c:4981 | Bcj2_Decode | array_index_write | write | 3660 | 3 | guarded | yes | 4980 odd_bcj_size>0 && outPos<outSize |
-| 30 | libarchive/archive_read_support_format_7zip.c:5003 | Bcj2_Decode | array_index_write | write | 3660 | 3 | guarded | yes | 4996-4998 limit=min(size0-inPos,outSize-outPos)；5001 limit!=0 |
-| 31 | libarchive/archive_read_support_format_7zip.c:1821 | decompress | memcpy | write | 1830 | 3 | guarded | yes | 1820-1822 bytes=min(t_avail_in,t_avail_out) |
-| 32 | libarchive/archive_read_support_format_7zip.c:2078 | decompress | memcpy | write | 1830 | 3 | guarded | yes | 2075-2076 odd_bcj_size<=sizeof(zip->odd_bcj) |
-| 33 | libarchive/archive_read_support_format_7zip.c:3714 | extract_pack_stream | memmove | write | 1830 | 3 | guarded | yes | 3688-3692 used=已消费偏移，remaining=未消费字节 |
-| 34 | libarchive/archive_read_support_format_7zip.c:4379 | x86_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4336 limit=data+size-4；4338 p<limit，写 p[1..4] |
-| 35 | libarchive/archive_read_support_format_7zip.c:4380 | x86_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4336 limit=data+size-4；4338 p<limit，写 p[1..4] |
-| 36 | libarchive/archive_read_support_format_7zip.c:4381 | x86_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4336 limit=data+size-4；4338 p<limit，写 p[1..4] |
-| 37 | libarchive/archive_read_support_format_7zip.c:4382 | x86_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4336 limit=data+size-4；4338 p<limit，写 p[1..4] |
-| 38 | libarchive/archive_read_support_format_7zip.c:4474 | armthumb_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4464 i+4<=size |
-| 39 | libarchive/archive_read_support_format_7zip.c:4475 | armthumb_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4464 i+4<=size |
-| 40 | libarchive/archive_read_support_format_7zip.c:4476 | armthumb_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4464 i+4<=size |
-| 41 | libarchive/archive_read_support_format_7zip.c:4477 | armthumb_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4464 i+4<=size |
-| 42 | libarchive/archive_read_support_format_7zip.c:4637 | powerpc_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4621 size&=~3；4624 i<size，写 i..i+3 |
-| 43 | libarchive/archive_read_support_format_7zip.c:4638 | powerpc_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4621 size&=~3；4624 i<size，写 i..i+3 |
-| 44 | libarchive/archive_read_support_format_7zip.c:4639 | powerpc_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4621 size&=~3；4624 i<size，写 i..i+3 |
-| 45 | libarchive/archive_read_support_format_7zip.c:4641 | powerpc_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4621 size&=~3；4624 i<size，写 i..i+3 |
-| 46 | libarchive/archive_read_support_format_7zip.c:4688 | riscv_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4666-4668 size<8 早退且 size-=8；4671 i<=size，写 i+3<=原size-5 |
-| 47 | libarchive/archive_read_support_format_7zip.c:4690 | riscv_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4666-4668 size<8 早退且 size-=8；4671 i<=size，写 i+3<=原size-5 |
-| 48 | libarchive/archive_read_support_format_7zip.c:4693 | riscv_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4666-4668 size<8 早退且 size-=8；4671 i<=size，写 i+3<=原size-5 |
-| 49 | libarchive/archive_read_support_format_7zip.c:4833 | ia64_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4799 size&=~15；4801 i<size；byte_pos∈{0,5,10}、j<6（4810-4811） |
-| 50 | libarchive/archive_read_support_format_7zip.c:4870 | delta_Decode | array_index_write | write | 1830 | 3 | guarded | yes | 4869 i<size；4871 下标 &0xFF；4872 delta_pos 为 uint8_t（366-367），history[256] |
-| 51 | libarchive/archive_read_support_format_7zip.c:4872 | delta_Decode | array_index_write | write | 1830 | 3 | guarded | yes | 4869 i<size；4871 下标 &0xFF；4872 delta_pos 为 uint8_t（366-367），history[256] |
-| 52 | libarchive/archive_read_support_format_7zip.c:4081 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | 4074-4076 前置 numCoders==4 && numOutStreams==4；下标为常量 0..2 |
-| 53 | libarchive/archive_read_support_format_7zip.c:4082 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | 4074-4076 前置 numCoders==4 && numOutStreams==4；下标为常量 0..2 |
-| 54 | libarchive/archive_read_support_format_7zip.c:4083 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | 4074-4076 前置 numCoders==4 && numOutStreams==4；下标为常量 0..2 |
-| 55 | libarchive/archive_read_support_format_7zip.c:4084 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | 4074-4076 前置 numCoders==4 && numOutStreams==4；下标为常量 0..2 |
-| 56 | libarchive/archive_read_support_format_7zip.c:4178 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | b[i]，i<3（4148/4208 循环） |
+| 3 | libarchive/archive_read_support_format_7zip.c:4218 | setup_decode_folder | malloc | write | 158 | 3 | unknown | yes | tmp_stream_buff 分配；无索引访问 |
+| 4 | libarchive/archive_read_support_format_7zip.c:3672 | extract_pack_stream | malloc | write | 40 | 1 | unknown | yes | 解压缓冲分配；无索引访问 |
+| 5 | libarchive/archive_read_support_format_7zip.c:3701 | extract_pack_stream | realloc | write | 40 | 1 | unknown | yes | 解压缓冲扩容；无索引访问 |
+| 6 | libarchive/archive_read_support_format_rar5.c:2014 | process_head_file | realloc | write | 36 | 3 | unknown | yes | window_buf 按头部 window_size 重分配；无索引访问 |
+| 7 | libarchive/archive_read_support_format_7zip.c:2263 | read_Digests | calloc | write | 10 | 1 | unknown | yes | 分配 num 个 digests；无索引访问 |
+| 8 | libarchive/archive_read_support_format_7zip.c:2248 | read_Digests | malloc | write | 8 | 1 | unknown | yes | 分配 num 个 defineds；无索引访问 |
+| 9 | libarchive/archive_read_support_format_rar5.c:683 | run_filter | free | write | 8 | 3 | unknown | yes | run_filter 释放旧 filter 缓冲；无索引访问 |
+| 10 | libarchive/archive_read_support_format_7zip.c:2335 | read_PackInfo | calloc | write | 4 | 1 | unknown | yes | 分配 numPackStreams；无索引访问 |
+| 11 | libarchive/archive_read_support_format_7zip.c:2337 | read_PackInfo | calloc | write | 4 | 1 | unknown | yes | 分配 numPackStreams；无索引访问 |
+| 12 | libarchive/archive_read_support_format_7zip.c:2394 | read_Folder | calloc | write | 4 | 1 | unknown | yes | 2390 numCoders<=4 后分配；无索引访问 |
+| 13 | libarchive/archive_read_support_format_7zip.c:2446 | read_Folder | malloc | write | 4 | 1 | unknown | yes | 分配 propertiesSize；无索引访问 |
+| 14 | libarchive/archive_read_support_format_7zip.c:2469 | read_Folder | calloc | write | 4 | 1 | unknown | yes | 分配 bindPairs；无索引访问 |
+| 15 | libarchive/archive_read_support_format_7zip.c:2558 | read_CodersInfo | calloc | write | 4 | 1 | unknown | yes | 分配 folders/unPackSize；无索引访问 |
+| 16 | libarchive/archive_read_support_format_7zip.c:2591 | read_CodersInfo | calloc | write | 4 | 1 | unknown | yes | 分配 folders/unPackSize；无索引访问 |
+| 17 | libarchive/archive_read_support_format_7zip.c:2703 | read_SubStreamsInfo | calloc | write | 4 | 1 | unknown | yes | 分配 unpack_streams 计数缓冲；无索引访问 |
+| 18 | libarchive/archive_read_support_format_7zip.c:2705 | read_SubStreamsInfo | calloc | write | 4 | 1 | unknown | yes | 分配 unpack_streams 计数缓冲；无索引访问 |
+| 19 | libarchive/archive_read_support_format_7zip.c:2707 | read_SubStreamsInfo | calloc | write | 4 | 1 | unknown | yes | 分配 unpack_streams 计数缓冲；无索引访问 |
+| 20 | libarchive/archive_read_support_format_rar5.c:2736 | init_unpack | calloc | write | 4 | 3 | unknown | yes | 按头部声明的 window_size 分配；无索引访问 |
+| 21 | libarchive/archive_read_support_format_rar5.c:2739 | init_unpack | calloc | write | 4 | 3 | unknown | yes | 按头部声明的 window_size 分配；无索引访问 |
+| 22 | libarchive/archive_read_support_format_7zip.c:1073 | archive_read_format_7zip_read_header | realloc | write | 2 | 1 | unknown | yes | symname 扩容；重分配本身无索引访问 |
+| 23 | libarchive/archive_read_support_format_7zip.c:2982 | read_Header | calloc | write | 2 | 1 | unknown | yes | 2979 files_info_numfiles_is_sane 后分配；无索引访问 |
+| 24 | libarchive/archive_read_support_format_7zip.c:3010 | read_Header | calloc | write | 2 | 1 | unknown | yes | 分配 numFiles/empty_streams 布尔位；无索引访问 |
+| 25 | libarchive/archive_read_support_format_7zip.c:3032 | read_Header | calloc | write | 2 | 1 | unknown | yes | 分配 numFiles/empty_streams 布尔位；无索引访问 |
+| 26 | libarchive/archive_read_support_format_7zip.c:3048 | read_Header | calloc | write | 2 | 1 | unknown | yes | 分配 numFiles/empty_streams 布尔位；无索引访问 |
+| 27 | libarchive/archive_read_support_format_7zip.c:3132 | read_Header | calloc | write | 2 | 1 | unknown | yes | 分配 numFiles/empty_streams 布尔位；无索引访问 |
+| 28 | libarchive/archive_read_support_format_7zip.c:4981 | Bcj2_Decode | array_index_write | write | 3660 | 3 | guarded | yes | 4980 odd_bcj_size>0 && outPos<outSize |
+| 29 | libarchive/archive_read_support_format_7zip.c:5003 | Bcj2_Decode | array_index_write | write | 3660 | 3 | guarded | yes | 4996-4998 limit=min(size0-inPos,outSize-outPos)；5001 limit!=0 |
+| 30 | libarchive/archive_read_support_format_7zip.c:1821 | decompress | memcpy | write | 1830 | 3 | guarded | yes | 1820-1822 bytes=min(t_avail_in,t_avail_out) |
+| 31 | libarchive/archive_read_support_format_7zip.c:2078 | decompress | memcpy | write | 1830 | 3 | guarded | yes | 2075-2076 odd_bcj_size<=sizeof(zip->odd_bcj) |
+| 32 | libarchive/archive_read_support_format_7zip.c:3714 | extract_pack_stream | memmove | write | 1830 | 3 | guarded | yes | 3688-3692 used=已消费偏移，remaining=未消费字节 |
+| 33 | libarchive/archive_read_support_format_7zip.c:4379 | x86_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4336 limit=data+size-4；4338 p<limit，写 p[1..4] |
+| 34 | libarchive/archive_read_support_format_7zip.c:4380 | x86_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4336 limit=data+size-4；4338 p<limit，写 p[1..4] |
+| 35 | libarchive/archive_read_support_format_7zip.c:4381 | x86_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4336 limit=data+size-4；4338 p<limit，写 p[1..4] |
+| 36 | libarchive/archive_read_support_format_7zip.c:4382 | x86_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4336 limit=data+size-4；4338 p<limit，写 p[1..4] |
+| 37 | libarchive/archive_read_support_format_7zip.c:4474 | armthumb_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4464 i+4<=size |
+| 38 | libarchive/archive_read_support_format_7zip.c:4475 | armthumb_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4464 i+4<=size |
+| 39 | libarchive/archive_read_support_format_7zip.c:4476 | armthumb_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4464 i+4<=size |
+| 40 | libarchive/archive_read_support_format_7zip.c:4477 | armthumb_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4464 i+4<=size |
+| 41 | libarchive/archive_read_support_format_7zip.c:4637 | powerpc_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4621 size&=~3；4624 i<size，写 i..i+3 |
+| 42 | libarchive/archive_read_support_format_7zip.c:4638 | powerpc_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4621 size&=~3；4624 i<size，写 i..i+3 |
+| 43 | libarchive/archive_read_support_format_7zip.c:4639 | powerpc_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4621 size&=~3；4624 i<size，写 i..i+3 |
+| 44 | libarchive/archive_read_support_format_7zip.c:4641 | powerpc_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4621 size&=~3；4624 i<size，写 i..i+3 |
+| 45 | libarchive/archive_read_support_format_7zip.c:4688 | riscv_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4666-4668 size<8 早退且 size-=8；4671 i<=size，写 i+3<=原size-5 |
+| 46 | libarchive/archive_read_support_format_7zip.c:4690 | riscv_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4666-4668 size<8 早退且 size-=8；4671 i<=size，写 i+3<=原size-5 |
+| 47 | libarchive/archive_read_support_format_7zip.c:4693 | riscv_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4666-4668 size<8 早退且 size-=8；4671 i<=size，写 i+3<=原size-5 |
+| 48 | libarchive/archive_read_support_format_7zip.c:4833 | ia64_Convert | array_index_write | write | 1830 | 3 | guarded | yes | 4799 size&=~15；4801 i<size；byte_pos∈{0,5,10}、j<6（4810-4811） |
+| 49 | libarchive/archive_read_support_format_7zip.c:4870 | delta_Decode | array_index_write | write | 1830 | 3 | guarded | yes | 4869 i<size；4871 下标 &0xFF；4872 delta_pos 为 uint8_t（366-367），history[256] |
+| 50 | libarchive/archive_read_support_format_7zip.c:4872 | delta_Decode | array_index_write | write | 1830 | 3 | guarded | yes | 4869 i<size；4871 下标 &0xFF；4872 delta_pos 为 uint8_t（366-367），history[256] |
+| 51 | libarchive/archive_read_support_format_7zip.c:4081 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | 4074-4076 前置 numCoders==4 && numOutStreams==4；下标为常量 0..2 |
+| 52 | libarchive/archive_read_support_format_7zip.c:4082 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | 4074-4076 前置 numCoders==4 && numOutStreams==4；下标为常量 0..2 |
+| 53 | libarchive/archive_read_support_format_7zip.c:4083 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | 4074-4076 前置 numCoders==4 && numOutStreams==4；下标为常量 0..2 |
+| 54 | libarchive/archive_read_support_format_7zip.c:4084 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | 4074-4076 前置 numCoders==4 && numOutStreams==4；下标为常量 0..2 |
+| 55 | libarchive/archive_read_support_format_7zip.c:4178 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | b[i]，i<3（4148/4208 循环） |
+| 56 | libarchive/archive_read_support_format_7zip.c:4200 | setup_decode_folder | memcpy | write | 158 | 3 | guarded | yes | 断言 A（s[i]+bytes ≤ A_i，A_i=4178 malloc 大小）前提 P1-P9 全部有代码依据；见 aud18_sink_audit_2026-11-05 点 2 |
 | 57 | libarchive/archive_read_support_format_7zip.c:4201 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | s[i]，i<3（4148 循环） |
 | 58 | libarchive/archive_read_support_format_7zip.c:4209 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | i<3；4209/4211 的 idx[] 取值为 {0,1,2}（4072/4080） |
 | 59 | libarchive/archive_read_support_format_7zip.c:4210 | setup_decode_folder | array_index_write | write | 158 | 3 | guarded | yes | i<3；4209/4211 的 idx[] 取值为 {0,1,2}（4072/4080） |
@@ -117,7 +115,7 @@
 | 75 | libarchive/archive_read_support_format_rar5.c:844 | dist_cache_push | array_index_write | write | 4 | 3 | guarded | yes | 常量下标 0..3；dist_cache[4] |
 | 76 | libarchive/archive_read_support_format_rar5.c:845 | dist_cache_push | array_index_write | write | 4 | 3 | guarded | yes | 常量下标 0..3；dist_cache[4] |
 | 77 | libarchive/archive_read_support_format_rar5.c:846 | dist_cache_push | array_index_write | write | 4 | 3 | guarded | yes | 常量下标 0..3；dist_cache[4] |
-| 78 | libarchive/archive_read_support_format_rar5.c:854 | dist_cache_touch | array_index_write | write | 4 | 3 | guarded | yes | 853 i>0，q[i-1] 下标非负；注意 851 q[idx] 的 idx 上界未见本地检查 |
+| 78 | libarchive/archive_read_support_format_rar5.c:854 | dist_cache_touch | array_index_write | write | 4 | 3 | guarded | yes | 853 i>0，q[i-1] 下标非负；q 定长 4（280），idx 由 3519-3521 分支夹在 [0,3]；851 q[idx] 同域读取 |
 | 79 | libarchive/archive_read_support_format_rar5.c:856 | dist_cache_touch | array_index_write | write | 4 | 3 | guarded | yes | q[0] 常量下标 |
 | 80 | libarchive/archive_read_support_format_rar5.c:2964 | parse_tables | array_index_write | write | 4 | 3 | guarded | yes | 2923 循环条件 w<HUFF_BC；2914 bit_length[HUFF_BC] |
 | 81 | libarchive/archive_read_support_format_rar5.c:3087 | parse_block_header | memcpy | write | 4 | 3 | guarded | yes | 3840 read_ahead(a,6) 预取；sizeof(compressed_block_header)=2 |
@@ -162,5 +160,5 @@
 
 - 全表按上述优先级排序；同组内按路径数降序。
 - `unknown` 的高位条目多为分配/释放（`free` / `calloc` / `malloc` / `realloc`），它们不是索引型 sink，但按本表口径不能写成 `guarded`。
-- 唯一一条“索引写入但本地无断言”的是 `setup_decode_folder` `7zip.c:4200`（158 条），它的上界是 `extract_pack_stream` 的 `folder_outbytes_remaining` 上限与 `get_uncompressed_data` 的消费计数这一跨函数不变量，未在本行断言，故记 `unknown`。
-- 本表不改变任何漏洞状态；它只是冻结 basis 上的静态聚合，不构成确认或拒绝。
+- 分配/释放类 `unknown` 不构成越界候选；本轮唯一一条索引/拷贝型 `unknown` 已由 `audit.md` 点 2 复核并修订为 `guarded`（`7zip.c:4200`）。
+- 本表不改变任何漏洞状态；它只是冻结 basis 上的静态聚合，不构成确认或拒绝。**53 639 条路径 ≠ 53 639 个漏洞**，本表是 lead 生成器，不是结论。

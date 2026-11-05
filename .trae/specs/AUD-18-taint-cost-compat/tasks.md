@@ -98,8 +98,15 @@
 - [x] 4.7.4 fail-closed：样本失败只在 `stages["taint"]` 写 `sample_status=failed` + `sample_reason`，`taint_summary.json` 与 `record` 照常；成功路径不新增 stage 键（不改既有断言）
 - [x] 4.7.5 新增 `tests/research/test_taint_path_sample.py` 5 条；`tests/research` 595 passed, 1 skipped
 - [x] 4.7.6 真实 run `9c761706c9164f488933` 落盘 `taint_paths_sample.json`：`sampled=400`、`total=53639`、`sample_digest=c850b45e…`
-- [x] 4.7.7 `artifacts/aud18_sinks_2026-11-05/sinks.md`：117 组、53 639 条；guarded 66 组/49 410 条、unknown 51 组/4 229 条、unguarded 0
+- [x] 4.7.7 `artifacts/aud18_sinks_2026-11-05/sinks.md`：117 组、53 639 条；复核后 guarded 67 组/49 568 条、unknown 50 组/4 071 条、unguarded 0
 - [x] 4.7.8 `riscv_Convert` 只读核查：**有检查**（`size<8` 早退 + `size-=8` + `i<=size`）；不改代码、不提 issue
+
+## T4.8 单点只读复核（已完成，docs `audit.md`）
+
+- [x] 4.8.1 点 1 `dist_cache_touch` `q[idx]`（`rar5.c:851`，污点组 `854/856`；更正上一版误写的 7zip）：`num ← decode_number(&ld)`，`3519-3521` 分支只剩 258..261 → `idx∈[0,3]`，`q` 定长 4（`280`）；**有界**
+- [x] 4.8.2 点 2 `7zip.c:4200`：可证伪断言 A = `s[i]+bytes ≤ A_i`（A_i=4178 malloc 大小），前提 P1-P9 逐项有代码依据；**有界**
+- [x] 4.8.3 无静态候选 → 不产出 `candidate.md`，不进台账；`sinks.md` 中 `4200` 由 `unknown` 修订为 `guarded`
+- [x] 4.8.4 未改源码、未改测试、未跑 `--execute`、未碰 harness 构建
 
 ## T5 单项批准前禁止事项
 
