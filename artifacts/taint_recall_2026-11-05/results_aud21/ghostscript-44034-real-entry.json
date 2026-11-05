@@ -1,0 +1,1250 @@
+{
+  "case_id": "ghostscript-44034-real-entry",
+  "source_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\taint_recall_2026-11-05\\src\\ghostscript",
+  "snapshot_id": "aud19-ghostscript-44034-real-entry",
+  "entry_mode": "explicit",
+  "entry_count": 1,
+  "entries": [
+    "pdfi_load_resource_font"
+  ],
+  "scope_files": [
+    "pdf/pdf_font.c"
+  ],
+  "status": "path_found",
+  "reason": "",
+  "path_count": 114,
+  "truncated": false,
+  "counters": {
+    "functions_analyzed": 26,
+    "steps": 38,
+    "paths": 114,
+    "global_flows": 124,
+    "scope_files": 1,
+    "scope_defined_functions": 34,
+    "unresolved_entry_names": 0
+  },
+  "elapsed_sec": 22.83,
+  "parser": "tree_sitter",
+  "taint_macro_reads": [],
+  "tier_counts": {
+    "write": 68,
+    "exec": 0,
+    "leak": 0,
+    "read": 46
+  },
+  "subtype_counts": {
+    "lib_read": 30,
+    "macro_read": 0,
+    "array_index_read": 12,
+    "array_index_write": 0
+  },
+  "triage": {
+    "status": "triaged",
+    "reason": "",
+    "taint_digest": "d9ba849794acd868ff2439e8c28b493b427c9b8390912dc87815ec82618d970e",
+    "total_paths": 114,
+    "lead_path_count": 28,
+    "suppressed_path_count": 86,
+    "location_count": 27,
+    "lead_location_count": 27,
+    "demoted_location_count": 0,
+    "by_reason": {
+      "redundant_fanout": 86,
+      "deep_global_chain": 0
+    },
+    "by_tier": {
+      "write": {
+        "paths": 68,
+        "locations": 17,
+        "lead_locations": 17,
+        "demoted_locations": 0,
+        "redundant_fanout": 51,
+        "deep_global_chain": 0
+      },
+      "read": {
+        "paths": 46,
+        "locations": 10,
+        "lead_locations": 10,
+        "demoted_locations": 0,
+        "redundant_fanout": 35,
+        "deep_global_chain": 0
+      }
+    },
+    "rules": {
+      "deep_chain_min_edges": 8,
+      "max_leads": 4096,
+      "suppressed_sample_per_reason": 20
+    },
+    "leads": [
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 191,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "a1b4296ecdf6ad36",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 192,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "41ea5026eb99d94d",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname + csi_reg->length"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 193,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "a1458dafe51faf73",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname + csi_reg->length + 1"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 224,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "56e676521b2a8704",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 227,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "3a49a9a67719d07a",
+        "confidence": "medium",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "ctx->args.cidsubstpath.size"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 237,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "a76fc27dc3e89618",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname + fsprefixlen"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 241,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "2a30273ebaf52cce",
+        "confidence": "medium",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "ctx->args.cidsubstfont.size"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 261,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "eeda77a2a576b614",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 265,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "str_write",
+        "tier": "write",
+        "representative_path_id": "2b2e4d4e3edf70de",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 302,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "d56f97485f1967f6",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 306,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "str_write",
+        "tier": "write",
+        "representative_path_id": "45a1d54b5c79322f",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 331,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "9c1d10bc036639c7",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 332,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "431407522a976720",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname + fsprefixlen"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 554,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "5686da8ba81b042f",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 575,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "433a202929d9f982",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 596,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "write",
+        "representative_path_id": "0bcd190c4510ec09",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 600,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "subtype": "str_write",
+        "tier": "write",
+        "representative_path_id": "07ff7efacc8a44d7",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 1806,
+        "function": "pdf.pdf_font.pdfi_font_set_internal_string",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "418a720b2c985ff0",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 2,
+        "path_count": 2,
+        "suppressed_path_count": 0,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx",
+          "pdf.pdf_font.pdfi_load_resource_font:point_size"
+        ],
+        "field": "fontname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 196,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "9dde14e21825eff5",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 246,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "574a556e91a20d98",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 335,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "76fcc195916f6196",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 418,
+        "function": "pdf.pdf_font.pdfi_clean_font_name",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "ad8a61d599bf545c",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "pdfi_base_font_names[i]"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 419,
+        "function": "pdf.pdf_font.pdfi_clean_font_name",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0c6c59ec29729784",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "pdfi_base_font_names[i]"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 420,
+        "function": "pdf.pdf_font.pdfi_clean_font_name",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0175b7e51726b222",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "pdfi_base_font_names[i]"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 554,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "subtype": "memcpy_dst",
+        "tier": "read",
+        "representative_path_id": "5686da8ba81b042f",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "((pdf_name *)fontname)->data"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 583,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "3024308245ce5df8",
+        "confidence": "low",
+        "max_path_len": 4,
+        "source_count": 1,
+        "path_count": 4,
+        "suppressed_path_count": 3,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "fontfname"
+      },
+      {
+        "file": "pdf/pdf_font.c",
+        "line": 159,
+        "function": "pdf.pdf_font.pdfi_print_string",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "0b047bec2c8d0607",
+        "confidence": "low",
+        "max_path_len": 5,
+        "source_count": 1,
+        "path_count": 12,
+        "suppressed_path_count": 11,
+        "sources": [
+          "pdf.pdf_font.pdfi_load_resource_font:ctx"
+        ],
+        "field": "str"
+      }
+    ],
+    "demoted_locations": [],
+    "suppressed": [
+      {
+        "path_id": "c22025076d915123",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 554,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 4,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "ca8f06f2ef2c239b",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "lib_read",
+        "file": "pdf/pdf_font.c",
+        "line": 196,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "d0324409bc78ef41",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "lib_read",
+        "file": "pdf/pdf_font.c",
+        "line": 246,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "df6eb3b1152d0161",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 554,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "e213195c3089bfc2",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 227,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 4,
+        "confidence": "medium",
+        "field": "ctx->args.cidsubstpath.size"
+      },
+      {
+        "path_id": "e6ee6cce78c8c185",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 224,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "f01951a4e6656935",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 596,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "fb5f3e985363f0a6",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 261,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 4,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "1077e12fa1df9741",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "lib_read",
+        "file": "pdf/pdf_font.c",
+        "line": 335,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "21958d20ae175080",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "lib_read",
+        "file": "pdf/pdf_font.c",
+        "line": 335,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "2e420d2829339f9f",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 554,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "((pdf_name *)fontname)->data"
+      },
+      {
+        "path_id": "4bd20a614a457ad8",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "pdf/pdf_font.c",
+        "line": 419,
+        "function": "pdf.pdf_font.pdfi_clean_font_name",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "pdfi_base_font_names[i]"
+      },
+      {
+        "path_id": "58b4f6a7e98d7e74",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "str_write",
+        "file": "pdf/pdf_font.c",
+        "line": 600,
+        "function": "pdf.pdf_font.pdfi_open_font_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 4,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "610f40a2bbcda51a",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 224,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 4,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "783fb4788c73ecbf",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 193,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname + csi_reg->length + 1"
+      },
+      {
+        "path_id": "861ae19f734fce4e",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "lib_read",
+        "file": "pdf/pdf_font.c",
+        "line": 159,
+        "function": "pdf.pdf_font.pdfi_print_string",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 7,
+        "confidence": "low",
+        "field": "str"
+      },
+      {
+        "path_id": "8d98c252b2eb82c1",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "str_write",
+        "file": "pdf/pdf_font.c",
+        "line": 306,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 4,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "96169c3470d126a0",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 331,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "a1a2643df7dc1bae",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 191,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname"
+      },
+      {
+        "path_id": "b115e3a7e500b30b",
+        "reason": "redundant_fanout",
+        "tier": "write",
+        "subtype": "memcpy_dst",
+        "file": "pdf/pdf_font.c",
+        "line": 332,
+        "function": "pdf.pdf_font.pdfi_open_CIDFont_substitute_file",
+        "source_function": "pdf.pdf_font.pdfi_load_resource_font",
+        "source_name": "ctx",
+        "source_kind": "entry_param_buffer",
+        "path_len": 6,
+        "confidence": "low",
+        "field": "fontfname + fsprefixlen"
+      }
+    ],
+    "leads_truncated": false
+  },
+  "ground_truth": {
+    "file": "pdf/pdf_font.c",
+    "line": 332,
+    "function": "pdfi_open_CIDFont_substitute_file"
+  },
+  "verdict": {
+    "verdict": "exact",
+    "counts": {
+      "exact": 4,
+      "function": 60,
+      "file": 50,
+      "miss": 0
+    },
+    "examples": {
+      "function": "013fc8e1264c3855",
+      "file": "0175b7e51726b222",
+      "exact": "431407522a976720"
+    },
+    "witnesses": {
+      "function": {
+        "path_id": "013fc8e1264c3855",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_open_CIDFont_substitute_file",
+          "line": 227,
+          "sink_name": "memcpy",
+          "tier": "write",
+          "driven_by": "length_argument"
+        },
+        "path_len": 6,
+        "confidence": "low"
+      },
+      "file": {
+        "path_id": "0175b7e51726b222",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_clean_font_name",
+          "line": 420,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 4,
+        "confidence": "low"
+      },
+      "exact": {
+        "path_id": "431407522a976720",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_open_CIDFont_substitute_file",
+          "line": 332,
+          "sink_name": "memcpy",
+          "tier": "write",
+          "driven_by": ""
+        },
+        "path_len": 4,
+        "confidence": "low"
+      }
+    },
+    "sink_locations": {
+      "pdfi_print_string:159": {
+        "function": "pdfi_print_string",
+        "line": 159,
+        "count": 12
+      },
+      "pdfi_open_font_substitute_file:554": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 554,
+        "count": 8
+      },
+      "pdfi_clean_font_name:418": {
+        "function": "pdfi_clean_font_name",
+        "line": 418,
+        "count": 4
+      },
+      "pdfi_clean_font_name:419": {
+        "function": "pdfi_clean_font_name",
+        "line": 419,
+        "count": 4
+      },
+      "pdfi_clean_font_name:420": {
+        "function": "pdfi_clean_font_name",
+        "line": 420,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:191": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 191,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:192": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 192,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:193": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 193,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:196": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 196,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:224": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 224,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:227": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 227,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:237": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 237,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:241": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 241,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:246": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 246,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:261": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 261,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:265": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 265,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:302": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 302,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:306": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 306,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:331": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 331,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:332": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 332,
+        "count": 4
+      },
+      "pdfi_open_CIDFont_substitute_file:335": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 335,
+        "count": 4
+      },
+      "pdfi_open_font_substitute_file:575": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 575,
+        "count": 4
+      },
+      "pdfi_open_font_substitute_file:583": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 583,
+        "count": 4
+      },
+      "pdfi_open_font_substitute_file:596": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 596,
+        "count": 4
+      },
+      "pdfi_open_font_substitute_file:600": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 600,
+        "count": 4
+      },
+      "pdfi_font_set_internal_string:1806": {
+        "function": "pdfi_font_set_internal_string",
+        "line": 1806,
+        "count": 2
+      }
+    }
+  },
+  "verdict_lead": {
+    "verdict": "exact",
+    "counts": {
+      "exact": 1,
+      "function": 15,
+      "file": 11,
+      "miss": 0
+    },
+    "examples": {
+      "file": "0175b7e51726b222",
+      "function": "2a30273ebaf52cce",
+      "exact": "431407522a976720"
+    },
+    "witnesses": {
+      "file": {
+        "path_id": "0175b7e51726b222",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_clean_font_name",
+          "line": 420,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 4,
+        "confidence": "low"
+      },
+      "function": {
+        "path_id": "2a30273ebaf52cce",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_open_CIDFont_substitute_file",
+          "line": 241,
+          "sink_name": "memcpy",
+          "tier": "write",
+          "driven_by": "length_argument"
+        },
+        "path_len": 4,
+        "confidence": "medium"
+      },
+      "exact": {
+        "path_id": "431407522a976720",
+        "source": {
+          "function": "pdfi_load_resource_font",
+          "name": "ctx",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "pdfi_open_CIDFont_substitute_file",
+          "line": 332,
+          "sink_name": "memcpy",
+          "tier": "write",
+          "driven_by": ""
+        },
+        "path_len": 4,
+        "confidence": "low"
+      }
+    },
+    "sink_locations": {
+      "pdfi_open_font_substitute_file:554": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 554,
+        "count": 2
+      },
+      "pdfi_clean_font_name:418": {
+        "function": "pdfi_clean_font_name",
+        "line": 418,
+        "count": 1
+      },
+      "pdfi_clean_font_name:419": {
+        "function": "pdfi_clean_font_name",
+        "line": 419,
+        "count": 1
+      },
+      "pdfi_clean_font_name:420": {
+        "function": "pdfi_clean_font_name",
+        "line": 420,
+        "count": 1
+      },
+      "pdfi_font_set_internal_string:1806": {
+        "function": "pdfi_font_set_internal_string",
+        "line": 1806,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:191": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 191,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:192": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 192,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:193": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 193,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:196": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 196,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:224": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 224,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:227": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 227,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:237": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 237,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:241": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 241,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:246": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 246,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:261": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 261,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:265": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 265,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:302": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 302,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:306": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 306,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:331": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 331,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:332": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 332,
+        "count": 1
+      },
+      "pdfi_open_CIDFont_substitute_file:335": {
+        "function": "pdfi_open_CIDFont_substitute_file",
+        "line": 335,
+        "count": 1
+      },
+      "pdfi_open_font_substitute_file:575": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 575,
+        "count": 1
+      },
+      "pdfi_open_font_substitute_file:583": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 583,
+        "count": 1
+      },
+      "pdfi_open_font_substitute_file:596": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 596,
+        "count": 1
+      },
+      "pdfi_open_font_substitute_file:600": {
+        "function": "pdfi_open_font_substitute_file",
+        "line": 600,
+        "count": 1
+      },
+      "pdfi_print_string:159": {
+        "function": "pdfi_print_string",
+        "line": 159,
+        "count": 1
+      }
+    }
+  },
+  "exact_at_lead": true,
+  "ranking": "none: taint paths are a tuple ordered by path_id, not by priority; only set membership is reported"
+}

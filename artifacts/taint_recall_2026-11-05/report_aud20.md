@@ -17,13 +17,15 @@
 
 判定沿用 AUD-19 四档（`exact`/`function`/`file`/`miss`），定义与代码未改。
 
-| 案例 | 旧判定 | 新判定 | 旧路径数 | 新路径数 | 旧 exact path_id | 新 exact path_id |
-|---|---|---|---|---|---|---|
-| A Ghostscript 44034（`pdf_font.c:332`，`memcpy`） | exact | exact | 610 | 1019 | `01e1d91cdc6e9c46` | `01e1d91cdc6e9c46`（不变） |
-| A2 Ghostscript 真实入口（同一 sink） | exact | exact | 72 | 114 | `431407522a976720` | `431407522a976720`（不变） |
-| B libmspack 2004（`chmd.c:374`，`EndGetI32` 宏读） | **miss** | **exact** | 0 | 323 | 无 | `174a97e6cd18bb04` |
-| C vvdec 3.1.0（`vvdecimpl.cpp:1428`，`it_write[-1]` 下标读） | **miss** | **exact** | 0 | 375 | 无 | `679fcba9bdeab8ad` |
-| 基线 libarchive 03b4260 | 无 ground truth | 无 ground truth | 53,639 | **180,061** | — | — |
+| 案例 | 旧判定 | 新判定 | 旧路径数 | 新路径数 | 旧 exact path_id | 新 exact path_id | 分诊后是否仍 exact（AUD-21） |
+|---|---|---|---|---|---|---|---|
+| A Ghostscript 44034（`pdf_font.c:332`，`memcpy`） | exact | exact | 610 | 1019 | `01e1d91cdc6e9c46` | `01e1d91cdc6e9c46`（不变） | **exact**（行 332 位置仍在 lead；代表 `1698ba04805452a4`） |
+| A2 Ghostscript 真实入口（同一 sink） | exact | exact | 72 | 114 | `431407522a976720` | `431407522a976720`（不变） | **exact**（代表不变） |
+| B libmspack 2004（`chmd.c:374`，`EndGetI32` 宏读） | **miss** | **exact** | 0 | 323 | 无 | `174a97e6cd18bb04` | **exact**（行 374 位置仍在 lead；代表 `2700c4c9d26a2b88`） |
+| C vvdec 3.1.0（`vvdecimpl.cpp:1428`，`it_write[-1]` 下标读） | **miss** | **exact** | 0 | 375 | 无 | `679fcba9bdeab8ad` | **exact**（代表不变，`path_len=0` 未被抑制） |
+| 基线 libarchive 03b4260 | 无 ground truth | 无 ground truth | 53,639 | **180,061** | — | — | 无 ground truth；lead 视图 180,061 路径 → 1,039 代表 / 369 位置 |
+
+分诊细节与计数见 [report_aud21.md](report_aud21.md)；本表 AUD-20 历史数字未改动。
 
 四档计数（新）：
 
@@ -107,7 +109,7 @@
 
 ## 7. 遗留
 
-1. **races 精度**：read 层噪声（尤其数组下标读）没有排序与抑制，基线 71.3% 的路径是 read 类。下一步应做分诊（例如按 `role=load` + 容器来源、或对常量下标/循环内重复命中做折叠），而不是继续扩类。
+1. **races 精度**：read 层噪声（尤其数组下标读）没有排序与抑制，基线 71.3% 的路径是 read 类。下一步应做分诊（例如按 `role=load` + 容器来源、或对常量下标/循环内重复命中做折叠），而不是继续扩类。**已在 AUD-21 完成（折叠 + 深链降级），见 [report_aud21.md](report_aud21.md)。**
 2. **宏读的适用范围**：只有进入 `index.call_sites` 的宏调用才有身份；宏体不展开，宏内 `sink` 与实参跳转不建模。若后续要支持项目自定义宏，应把宏名单纳入研究 profile 的正式配置（当前只在评估案例 JSON 中）。
 3. **lib_read 的触发条件**未在真实漏洞上验证有效；9 个名字未做误报率评估。
 4. **`extract_call_sites` surface 扩展**会改变 `index.call_sites` 数量（影响 `index_digest` 与任何基于 callsite 计数的一致性检查）；已在 research 测试中通过，但生产 profile 若缓存旧 index 需重算一次。
