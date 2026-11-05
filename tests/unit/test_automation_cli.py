@@ -18,13 +18,15 @@ from vulnagent.automation.cli import (
 from vulnagent.settings import Settings
 
 
-def test_disable_aslr_is_default_on_and_auditable() -> None:
-    """ASLR is disabled by default; the prefix shows in --help."""
+def test_disable_aslr_is_opt_in_and_auditable() -> None:
+    """ASLR is off by default: containers cannot honour it (seccomp)."""
     parser = build_parser()
-    assert parser.parse_args([]).disable_aslr is True
+    assert parser.parse_args([]).disable_aslr is False
     assert parser.parse_args(['--disable-aslr']).disable_aslr is True
     assert parser.parse_args(['--no-disable-aslr']).disable_aslr is False
     assert 'setarch x86_64 -R' in parser.format_help()
+    assert 'unsupported_in_container_seccomp' in ' '.join(
+        parser.format_help().split())
 
 
 def test_time_budget_help_states_it_bounds_only_the_fuzz_campaign() -> None:

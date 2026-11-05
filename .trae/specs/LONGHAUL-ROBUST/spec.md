@@ -33,12 +33,13 @@
 - 报告标题（`report/generator.py` 的 `_derive_termination_reason`）对上述码给出“未完整跑满/按计划结束”的准确措辞；**只有** `chunk_plan_exhausted` 且 ft 有增长时允许中性表述，禁止写 `completed` 式结论。
 - 覆盖率事实取自同一 run 的 `seed_gate` / chunk ft 差值，随码一起落 JSON。
 
-### D3 ASLR
+### D3 ASLR（2026-11-06 修订：默认改为关闭）
 
-- 新增 CLI 开关 `--disable-aslr / --no-disable-aslr`，默认 **开启**（理由：AGENTS 第 11 节环境硬规定 + 本机 20/20 冷启动无 139 但规则要求显式关闭；镜像 `research-base:*` 自带 `setarch`，缺失时 chunk 会以 rc=127 显式失败而不是静默降级）。
-- 只作用于 fuzz chunk 命令（merge 命令不包），前缀原文 `setarch x86_64 -R`。
-- 留痕：`workspace/launch.json` 的 `aslr_disabled`、`aslr_prefix`，以及每个 chunk 结果的 `command_prefix`；task metadata 同步 `fuzz_launch` 段。
-- 不改变二进制哈希/身份校验：前缀在命令层，不参与 harness/build identity。
+- 新增 CLI 开关 `--disable-aslr / --no-disable-aslr`，**默认关闭、显式 opt-in**。原计划默认开启，短验证证伪：正式链路在容器内执行，Docker 默认 seccomp 拒绝 `personality(ADDR_NO_RANDOMIZE)`，chunk 0 原始日志为 `setarch: failed to set personality to x86_64: Operation not permitted`，随后 `target_exit_1` 使整轮 campaign 立即终止（run2，2026-11-06）。默认开启等于默认让每一轮长跑失败，因此改为 opt-in。
+- 语义：请求的前缀 `setarch x86_64 -R` 在**容器执行**下记为 `aslr_status=unsupported_in_container_seccomp`、`aslr_applied=false`，不进入命令；只有主机侧执行（`container_backed=False`）才真正加前缀。容器内不需要该前缀：既有 campaign 在容器内 1,460 万次执行 0 崩溃/0 假失败。
+- 只作用于 fuzz chunk 命令（merge 命令不包）。
+- 留痕：`workspace/launch.json` 的 `aslr_disabled` / `aslr_prefix` / `aslr_applied` / `aslr_status`，以及每个 chunk 结果的 `command_prefix`；task `fuzz_launch` 段同步。
+- 身份语义：只有**实际生效**的前缀进入 `execution_config` 快照（另加 `command_prefix_status`）；请求的原文只留在 launch 记录。恢复时用 checkpoint 里的生效前缀重建，翻转请求不会造成身份歧义。
 
 ### D4 预算口径
 
@@ -67,5 +68,5 @@
 ## 5. 风险与回滚
 
 - D4 改变 deadline 上界与 campaign 起点，影响恢复/证据校验的既有断言：逐条定向测试验证 `research-task-budget-snapshot/3` 的 `campaign.wall_offset` 与 available 等式。
-- D3 默认开启会使所有 chunk 命令多一个前缀，影响命令字符串断言；测试同步更新，提供 `--no-disable-aslr` 回退。
+- D3 默认关闭，不再给所有 chunk 命令加前缀；开关语义与容器能力绑定，测试覆盖「容器内记录但不应用」与「主机侧真正应用」两条路径。
 - 任一 T 的定向测试失败即停在实现前上报，不改设计。

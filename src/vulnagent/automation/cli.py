@@ -840,10 +840,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--chunk-seconds', type=int, default=1800)
     parser.add_argument('--fork-jobs', type=int, default=2)
     parser.add_argument('--disable-aslr', action=argparse.BooleanOptionalAction,
-                        default=True,
-                        help='Prefix each fuzz chunk with `setarch x86_64 -R` to '
-                             'disable ASLR (default: enabled; use '
-                             '--no-disable-aslr to opt out). WSL2 reports '
+                        default=False,
+                        help='Request `setarch x86_64 -R` for fuzz chunks to '
+                             'disable ASLR (default: off). Docker\'s default '
+                             'seccomp profile blocks personality(), so the '
+                             'container-backed research chain records the '
+                             'request as unsupported_in_container_seccomp and '
+                             'does not apply it; it only takes effect for '
+                             'host-side execution. WSL2 host runs report '
                              'spurious rc=139 when ASLR stays enabled.')
     parser.add_argument('--entropic', action='store_true',
                         help='Opt-in clang-18 entropic scheduling flag.')

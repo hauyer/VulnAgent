@@ -11,6 +11,7 @@ import pytest
 
 from vulnagent.automation.episode_runner import ExecResult
 from vulnagent.automation.longhaul_campaign import (
+    ASLR_UNSUPPORTED_IN_CONTAINER,
     CampaignIdentity,
     LonghaulCampaign,
 )
@@ -209,6 +210,7 @@ def test_aslr_prefix_applies_to_chunks_but_not_merges(tmp_path):
     campaign = LonghaulCampaign(
         runner, "libx_fuzzer", plan=_plan(),
         command_prefix="setarch x86_64 -R",
+        container_backed=False,
     )
     results = campaign.run_campaign(
         identity=_identity(), checkpoint_dir=tmp_path / "aslr",
@@ -228,6 +230,25 @@ def test_aslr_prefix_applies_to_chunks_but_not_merges(tmp_path):
     assert all(
         result.command_prefix == "setarch x86_64 -R" for result in results
     )
+
+
+def test_aslr_prefix_is_recorded_but_not_applied_in_containers(tmp_path):
+    """Docker seccomp blocks personality(); emitting setarch would exit 1."""
+    runner = MergeRunner(counts=[10, 10])
+    campaign = LonghaulCampaign(
+        runner, "libx_fuzzer", plan=_plan(),
+        command_prefix="setarch x86_64 -R",
+    )
+
+    assert campaign.requested_command_prefix == "setarch x86_64 -R"
+    assert campaign.command_prefix == ""
+    assert campaign.command_prefix_status == ASLR_UNSUPPORTED_IN_CONTAINER
+
+    results = campaign.run_campaign(
+        identity=_identity(), checkpoint_dir=tmp_path / "aslr-container",
+        chunks=_chunks(3600, 900))
+    assert all("setarch" not in command for command in runner.commands)
+    assert all(result.command_prefix == "" for result in results)
 
 
 def test_command_prefix_refuses_arbitrary_shell() -> None:

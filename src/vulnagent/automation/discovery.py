@@ -2847,6 +2847,12 @@ class AutomationDiscoveryEngine:
                 max_len=saved_plan.max_len,
                 dict_path=saved_plan.dict_path,
                 run_id=run_id,
+                # Resume must rebuild the exact execution configuration that
+                # was checkpointed, including the effective ASLR prefix.
+                command_prefix=str(
+                    execution_config.get("command_prefix") or "",
+                ),
+                container_backed=True,
             )
             validated_checkpoint = campaign.load_and_verify(
                 checkpoint_dir,
@@ -9242,7 +9248,12 @@ class AutomationDiscoveryEngine:
                             else None
                         ),
                     )
-                    disable_aslr = metadata.get("disable_aslr", True) is not False
+                    # Opt-in (default off): Docker's default seccomp profile
+                    # blocks personality(ADDR_NO_RANDOMIZE), so a container
+                    # chunk cannot disable ASLR. The request is still recorded
+                    # verbatim; it just must never be emitted as a prefix that
+                    # makes every chunk exit 1 (observed 2026-11-06).
+                    disable_aslr = metadata.get("disable_aslr", False) is True
                     aslr_prefix = (
                         "setarch x86_64 -R" if disable_aslr else ""
                     )
@@ -9252,15 +9263,24 @@ class AutomationDiscoveryEngine:
                         seed_corpus_dir=longhaul_plan.seed_corpus_dir,
                         crash_dir="/workspace/crashes/",
                         command_prefix=aslr_prefix,
+                        container_backed=True,
                     )
-                    # Auditable launch record: whether ASLR was disabled and the
-                    # exact prefix, on disk and in the task stage evidence. The
-                    # prefix is appended to each fuzz chunk, never to a merge.
+                    # Auditable launch record: the requested prefix, whether it
+                    # actually runs, and why. The prefix is appended to each
+                    # fuzz chunk only when supported, never to a merge.
                     fuzz_launch_payload = {
                         "schema": "fuzz-launch/1",
                         "aslr_disabled": disable_aslr,
                         "aslr_prefix": aslr_prefix,
-                        "applied_to": "fuzz_chunks",
+                        "aslr_applied": (
+                            lh_campaign.command_prefix_status
+                            == "applied"
+                        ),
+                        "aslr_status": lh_campaign.command_prefix_status,
+                        "applied_to": (
+                            "fuzz_chunks"
+                            if lh_campaign.command_prefix else "none"
+                        ),
                         "image": metadata.get("image"),
                         "fork_jobs": longhaul_plan.jobs,
                     }
@@ -9268,6 +9288,8 @@ class AutomationDiscoveryEngine:
                     longhaul.update({
                         "aslr_disabled": disable_aslr,
                         "aslr_prefix": aslr_prefix,
+                        "aslr_applied": fuzz_launch_payload["aslr_applied"],
+                        "aslr_status": lh_campaign.command_prefix_status,
                     })
                     launch_path: Path | None = workspace / "launch.json"
                     try:

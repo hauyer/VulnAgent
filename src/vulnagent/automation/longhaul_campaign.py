@@ -128,6 +128,14 @@ _EXECUTION_CONFIG_MAX_BYTES = 64 * 1024
 #: reports a spurious rc=139 without it (20/20 cold starts failed vs 0/20 with
 #: it), so a fake crash must never be booked as a real finding.
 _DISABLE_ASLR_PREFIX = "setarch x86_64 -R"
+#: Docker's default seccomp profile blocks ``personality(ADDR_NO_RANDOMIZE)``.
+#: A container chunk therefore cannot honour the prefix: observed verbatim
+#: (2026-11-06) ``setarch: failed to set personality to x86_64: Operation not
+#: permitted``, after which the fuzzer exits 1. Record the request instead of
+#: emitting a command that is guaranteed to fail.
+ASLR_UNSUPPORTED_IN_CONTAINER = "unsupported_in_container_seccomp"
+ASLR_STATUS_DISABLED = "disabled"
+ASLR_STATUS_APPLIED = "applied"
 _CREDENTIAL_KEY_MARKERS = (
     "password", "secret", "credential", "apikey", "authorization",
     "bearer", "privatekey", "accesstoken", "refreshtoken",
@@ -903,6 +911,7 @@ class LonghaulCampaign:
         dict_path: str | None = None,
         run_id: str = "",
         command_prefix: str = "",
+        container_backed: bool = True,
     ) -> None:
         self.runner = runner
         if not re.fullmatch(r"[A-Za-z0-9_.+-]+", binary_name):
@@ -911,7 +920,21 @@ class LonghaulCampaign:
             raise ValueError(
                 f"command_prefix must be empty or {_DISABLE_ASLR_PREFIX!r}")
         self.binary_name = binary_name
-        self.command_prefix = command_prefix
+        #: The prefix the caller asked for, kept for the audit trail even when
+        #: it cannot be applied.
+        self.requested_command_prefix = command_prefix
+        if not command_prefix:
+            self.command_prefix_status = ASLR_STATUS_DISABLED
+        elif container_backed:
+            self.command_prefix_status = ASLR_UNSUPPORTED_IN_CONTAINER
+        else:
+            self.command_prefix_status = ASLR_STATUS_APPLIED
+        #: Only the prefix that actually executes is part of the identity and
+        #: of every emitted command; an unsupported request adds no prefix.
+        self.command_prefix = (
+            command_prefix
+            if self.command_prefix_status == ASLR_STATUS_APPLIED else ""
+        )
         self.plan = plan
         self.working_corpus_dir = working_corpus_dir
         self.seed_corpus_dir = seed_corpus_dir
@@ -983,6 +1006,7 @@ class LonghaulCampaign:
             # Part of the execution identity: a resume that flips the ASLR
             # prefix is a different execution configuration and must be refused.
             "command_prefix": self.command_prefix,
+            "command_prefix_status": self.command_prefix_status,
         }
         try:
             canonical = json.dumps(
