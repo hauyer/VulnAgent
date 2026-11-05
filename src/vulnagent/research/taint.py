@@ -1192,6 +1192,14 @@ def build_taint_summary(
 
     entries = _entry_names(program_map)
     if not entries:
+        # Native C targets carry no ``entry_points`` metadata, so the AST map
+        # alone always looked entry-less. The header declarations admitted by
+        # ``TargetIngestor`` are the SAME admission projection, kept on the index
+        # as ``declared_entries``; reuse them instead of inventing an entry.
+        # Both empty still means "no entry points" -- never merged with
+        # ``no_path``.
+        entries = [name for name in index.entry_api_names if name]
+    if not entries:
         return TaintSummary(
             status="unknown",
             taint_digest=digest,
