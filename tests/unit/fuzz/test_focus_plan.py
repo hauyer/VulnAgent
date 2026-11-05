@@ -82,6 +82,39 @@ def test_identifier_rejection_records_reason():
     assert plan.rejected_function_name == ("bad-name", "if")
 
 
+def test_qualified_name_is_reduced_to_bare_symbol():
+    # AUD-18 D3: AUD-15 records the declaration-site name, which is qualified
+    # for nested scopes. libFuzzer's -focus_function takes a symbol, so only
+    # the final segment may be emitted.
+    plan = focus_functions_from_taint(_summary("path_found", [
+        _path("p-write", "write",
+              "libarchive.archive_string.archive_string_append"),
+    ]))
+    assert plan.status == FOCUS_READY
+    assert plan.functions == ("archive_string_append",)
+    assert plan.applied == 1
+    assert plan.focus_flags() == ("-focus_function=archive_string_append",)
+
+
+def test_same_tail_symbol_from_different_qualifiers_deduplicates():
+    plan = focus_functions_from_taint(_summary("path_found", [
+        _path("p-a", "write", "libarchive.first.append"),
+        _path("p-b", "write", "libarchive.second.append"),
+    ]))
+    assert plan.functions == ("append",)
+    assert plan.applied == 1
+
+
+def test_tail_that_is_not_an_identifier_is_rejected_and_recorded():
+    plan = focus_functions_from_taint(_summary("path_found", [
+        _path("p-ns", "write", "a.b::g"),
+        _path("p-ok", "exec", "run_cmd"),
+    ]))
+    assert plan.functions == ("run_cmd",)
+    assert plan.applied == 1
+    assert plan.rejected_function_name == ("b::g",)
+
+
 def test_no_path_yields_focus_unavailable():
     plan = focus_functions_from_taint(_summary("no_path"))
     assert plan.status == FOCUS_UNAVAILABLE

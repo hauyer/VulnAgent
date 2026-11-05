@@ -63,6 +63,19 @@ _C_KEYWORDS: frozenset[str] = frozenset({
 })
 
 
+def _focus_symbol(function: str) -> str:
+    """Reduce a recorded sink function to the bare symbol libFuzzer matches.
+
+    AUD-15 records ``SinkRef.function`` from the declaration site, so a
+    function declared in a nested scope arrives qualified
+    (``libarchive.archive_string.archive_string_append``). ``-focus_function``
+    accepts a symbol name, not a qualified path, so only the final segment can
+    be emitted. ``path_id`` remains the identity of the underlying fact; this
+    projection only changes how a name is spelled in the argv.
+    """
+    return function.rsplit(".", 1)[-1]
+
+
 @dataclass(frozen=True, slots=True)
 class FocusPlan:
     """Result of the taint -> focus mapping.
@@ -168,7 +181,9 @@ def focus_functions_from_taint(
 
     Deterministic: same input twice yields field-identical output. Ordering is
     ``(tier_rank, sink.function, path_id)``; duplicate functions keep their
-    first (highest) occurrence. A ready hint may only re-order functions
+    first (highest) occurrence. Every emitted name is reduced to its final
+    bare symbol (see ``_focus_symbol``), so two qualified names that share a
+    symbol count as one function. A ready hint may only re-order functions
     *within the same tier*; it can never add, drop or promote a tier.
     """
     if isinstance(max_focus, bool) or not isinstance(max_focus, int):
@@ -211,15 +226,16 @@ def focus_functions_from_taint(
     rejected: list[str] = []
     seen: set[str] = set()
     for _rank, function, _path_id, _tier in candidates:
-        if function in seen:
+        symbol = _focus_symbol(function)
+        if symbol in seen:
             continue
-        seen.add(function)
-        if not function.isidentifier() or function in _C_KEYWORDS:
-            rejected.append(function)
+        seen.add(symbol)
+        if not symbol.isidentifier() or symbol in _C_KEYWORDS:
+            rejected.append(symbol)
             continue
         if len(functions) >= max_focus:
             continue
-        functions.append(function)
+        functions.append(symbol)
 
     if not functions:
         # Every candidate was a non-focus tier or rejected; an empty focus list
