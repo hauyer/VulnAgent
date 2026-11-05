@@ -61,6 +61,11 @@ __all__ = [
     "STOP_REASON_STALL",
     "STOP_REASON_BUDGET_EXHAUSTED",
     "STOP_REASON_MERGE_INVARIANT",
+    "STOP_REASON_CHUNK_PLAN_EXHAUSTED",
+    "STOP_REASON_WALL_CAP_TRUNCATED",
+    "STOP_REASON_CHUNK_FAILED",
+    "STOP_REASON_CRASH_LISTING_UNAVAILABLE",
+    "NO_PRODUCTIVITY_SIGNAL",
 ]
 
 
@@ -153,6 +158,17 @@ DECISION_STOP_NO_PROGRESS = "stop_no_progress"
 STOP_REASON_STALL = "stall"
 STOP_REASON_BUDGET_EXHAUSTED = "budget_exhausted"
 STOP_REASON_MERGE_INVARIANT = "merge_invariant_violated"
+#: Every planned chunk ran to completion. This is a terminal FACT, not a
+#: coverage claim: it never means the campaign found (or ruled out) anything.
+STOP_REASON_CHUNK_PLAN_EXHAUSTED = "chunk_plan_exhausted"
+#: The wall clock capped a chunk, so the plan was cut short.
+STOP_REASON_WALL_CAP_TRUNCATED = "wall_cap_truncated"
+#: A chunk ended in a non-clean terminal status.
+STOP_REASON_CHUNK_FAILED = "chunk_failed"
+#: The crash listing could not be read, so later artifacts cannot be attributed.
+STOP_REASON_CRASH_LISTING_UNAVAILABLE = "crash_listing_unavailable"
+#: Reserved for the research turn loop only: it saw no coverage growth.
+NO_PRODUCTIVITY_SIGNAL = "no_signal"
 
 
 @dataclass(frozen=True, slots=True)

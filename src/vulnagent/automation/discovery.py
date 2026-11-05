@@ -15071,11 +15071,21 @@ class AutomationDiscoveryEngine:
             # W5.4: an exhausted / no-signal stop records an explicit
             # termination_reason. Discovery never writes CONFIRMED on exhaustion;
             # any candidate still goes to the independent VerificationAgent.
+            longhaul_stop = (stages.get("longhaul") or {}).get("stop_reason")
             if loop_result.stopped_reason in ("budget_exhausted", "no_signal"):
-                stages["termination_reason"] = (
-                    "budget_exhausted" if (loop_result.stopped_reason == "budget_exhausted"
-                                           or task_budget.exhausted) else "no_productivity_signal"
-                )
+                if isinstance(longhaul_stop, str) and longhaul_stop:
+                    # A measured longhaul stop code wins over the generic turn
+                    # summary: plan-exhaustion, wall-clock truncation, a failed
+                    # chunk and a merge violation are different facts.
+                    stages["termination_reason"] = (
+                        "no_productivity_signal"
+                        if longhaul_stop == "stall" else longhaul_stop
+                    )
+                elif (loop_result.stopped_reason == "budget_exhausted"
+                      or task_budget.exhausted):
+                    stages["termination_reason"] = "budget_exhausted"
+                else:
+                    stages["termination_reason"] = "no_productivity_signal"
             # W5: persist the dimensional cost ledger + turn trace as evidence.
             campaign_summary = session.summary()
             ledger = task_budget.task_snapshot()

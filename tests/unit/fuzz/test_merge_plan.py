@@ -20,8 +20,10 @@ from vulnagent.fuzz.longhaul import (
     DECISION_STOP_BUDGET,
     DECISION_STOP_NO_PROGRESS,
     STOP_REASON_BUDGET_EXHAUSTED,
+    STOP_REASON_CHUNK_PLAN_EXHAUSTED,
     STOP_REASON_MERGE_INVARIANT,
     STOP_REASON_STALL,
+    STOP_REASON_WALL_CAP_TRUNCATED,
     ChunkDecision,
     LonghaulPlan,
     MergeInvariantError,
@@ -51,10 +53,12 @@ class MergeRunner:
         counts: list[int] | None = None,
         name_sets: list[set[str]] | None = None,
         seed_names: set[str] | None = None,
+        available: float | None = None,
     ) -> None:
         self.counts = list(counts or [])
         self.name_sets = list(name_sets or [])
         self.seed_names = seed_names
+        self.available = available
         self.commands: list[str] = []
         self.files: dict[str, str] = {}
         self.merge_calls = 0
@@ -119,7 +123,7 @@ def test_merge_never_increases_corpus_size(tmp_path):
         identity=_identity(), checkpoint_dir=tmp_path / "merge-stable",
         chunks=_chunks(3600, 900))
 
-    assert campaign.stop_reason == STOP_REASON_BUDGET_EXHAUSTED
+    assert campaign.stop_reason == STOP_REASON_CHUNK_PLAN_EXHAUSTED
     assert runner.merge_calls == 1
     assert campaign.last_merge == {
         "index": 2, "status": "complete", "units_before": 10, "units_after": 10,
@@ -155,7 +159,7 @@ def test_merge_seed_attributed_growth_is_recorded_and_continues(tmp_path):
         identity=_identity(), checkpoint_dir=tmp_path / "merge-attributed",
         chunks=_chunks(3600, 900))
 
-    assert campaign.stop_reason == STOP_REASON_BUDGET_EXHAUSTED
+    assert campaign.stop_reason == STOP_REASON_CHUNK_PLAN_EXHAUSTED
     assert runner.merge_calls == 1
     assert campaign.last_merge == {
         "index": 2, "status": "merge_invariant_observed_writes",
@@ -185,6 +189,21 @@ def test_merge_unattributed_growth_still_stops(tmp_path):
     assert [result.index for result in results] == [0, 1, 2]
 
 
+def test_wall_cap_truncation_is_its_own_stop_code(tmp_path):
+    # The runner reports 1,000 s left; overhead + readback reserve leave ~640 s,
+    # so every 900 s chunk is shortened and the plan never runs at full length.
+    runner = MergeRunner(available=1000.0)
+    campaign = LonghaulCampaign(runner, "libx_fuzzer", plan=_plan())
+    results = campaign.run_campaign(
+        identity=_identity(), checkpoint_dir=tmp_path / "wall-cap",
+        chunks=_chunks(3600, 900))
+
+    assert campaign.stop_reason == STOP_REASON_WALL_CAP_TRUNCATED
+    assert campaign.stop_reason != "completed"
+    assert campaign.truncated_chunks == [0, 1, 2, 3]
+    assert len(results) == 4
+
+
 def test_unmeasured_merge_does_not_claim_stability(tmp_path):
     runner = MergeRunner(counts=[])
     campaign = LonghaulCampaign(runner, "libx_fuzzer", plan=_plan())
@@ -197,7 +216,7 @@ def test_unmeasured_merge_does_not_claim_stability(tmp_path):
         "units_before": None, "units_after": None,
         "attribution_source": "count_fallback",
     }
-    assert campaign.stop_reason == STOP_REASON_BUDGET_EXHAUSTED
+    assert campaign.stop_reason == STOP_REASON_CHUNK_PLAN_EXHAUSTED
     assert len(results) == 4
 
 

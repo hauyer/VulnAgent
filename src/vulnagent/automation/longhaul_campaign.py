@@ -57,6 +57,13 @@ from vulnagent.automation.episode_runner import (
 )
 from vulnagent.fuzz.longhaul import (
     DECISION_MERGE,
+    STOP_REASON_BUDGET_EXHAUSTED,
+    STOP_REASON_CHUNK_FAILED,
+    STOP_REASON_CHUNK_PLAN_EXHAUSTED,
+    STOP_REASON_CRASH_LISTING_UNAVAILABLE,
+    STOP_REASON_MERGE_INVARIANT,
+    STOP_REASON_STALL,
+    STOP_REASON_WALL_CAP_TRUNCATED,
     Chunk,
     ChunkOutcome,
     LonghaulPlan,
@@ -908,6 +915,9 @@ class LonghaulCampaign:
         self.last_merge: dict[str, object] | None = None
         #: Every scheduled merge record this run observed, in order.
         self.merge_history: list[dict[str, object]] = []
+        #: Chunks the wall clock shortened / never ran (terminal-stop evidence).
+        self.truncated_chunks: list[int] = []
+        self.deferred_chunks: list[int] = []
 
     def _execution_config_snapshot(self) -> dict[str, object]:
         """Return the bounded, JSON-safe command and runner configuration.
@@ -2022,6 +2032,8 @@ class LonghaulCampaign:
         self.stop_reason = ""
         self.last_merge = None
         self.merge_history = []
+        self.truncated_chunks = []
+        self.deferred_chunks = []
         prior: list[ChunkResult] = []
         known_crashes: set[str] = set()
         crash_baseline: set[str] = set()
@@ -2125,12 +2137,18 @@ class LonghaulCampaign:
         results: list[ChunkResult] = []
         consecutive_flat = 0
         start_index = max((r.index for r in prior), default=-1) + 1
+        #: Chunks the wall clock shortened, and chunks that never ran because
+        #: the remaining budget did not fit. Both are terminal FACTS that decide
+        #: the stop reason; neither may be reported as a completed plan.
+        truncated_chunks: list[int] = []
+        deferred_chunks: list[int] = []
 
         for chunk in chunks:
             if chunk.index < start_index:
                 continue  # already completed in a previous process; never re-run
             remaining_budget = self.plan.total_seconds - planned_spent
             if remaining_budget <= 0:
+                self.stop_reason = STOP_REASON_BUDGET_EXHAUSTED
                 break
             if chunk.duration_seconds > remaining_budget:
                 # definite terminal state for the chunk that cannot run.
@@ -2138,6 +2156,7 @@ class LonghaulCampaign:
                     chunk, budget_consumed_before=planned_spent,
                     corpus_hash_before=corpus_running, ft_before=ft_running)
                 results.append(deferred)
+                deferred_chunks.append(chunk.index)
                 if on_chunk:
                     on_chunk(deferred)
                 persist_checkpoint(prior + results)
@@ -2158,6 +2177,7 @@ class LonghaulCampaign:
                         reason="task_budget_reserved_for_chunk_readback",
                     )
                     results.append(deferred)
+                    deferred_chunks.append(chunk.index)
                     if on_chunk:
                         on_chunk(deferred)
                     persist_checkpoint(prior + results)
@@ -2169,6 +2189,7 @@ class LonghaulCampaign:
                         duration_seconds=safe_duration,
                         end_seconds=chunk.start_seconds + safe_duration,
                     )
+                    truncated_chunks.append(chunk.index)
 
             episode_id = new_episode_id()
             action_intent = {
@@ -2270,10 +2291,12 @@ class LonghaulCampaign:
                     "misattributing artifacts in a later chunk",
                     chunk.index,
                 )
+                self.stop_reason = STOP_REASON_CRASH_LISTING_UNAVAILABLE
                 break
             if res.status in _TERMINAL_STATUSES:
                 logger.warning("chunk %d terminal status %s (%s); campaign stops",
                                chunk.index, res.status, res.reason)
+                self.stop_reason = STOP_REASON_CHUNK_FAILED
                 break
             # Planner decision: budget exhausted / no-progress stall / continue.
             outcome = ChunkOutcome(
@@ -2298,4 +2321,35 @@ class LonghaulCampaign:
                 self.stop_reason = reason
                 logger.info("longhaul stopping: %s (%s)", reason, decision.reason)
                 break
+        # A budget stop on the LAST planned chunk is not "budget exhausted
+        # before the plan": the plan consumed its budget exactly. Only a plan
+        # that actually ran out of chunks/seconds before the end, or that had a
+        # chunk truncated/deferred, keeps the budget/wall-cap stop code.
+        planned_indices = {chunk.index for chunk in chunks}
+        executed_indices = {
+            result.index for result in [*prior, *results]
+            if result.status != CHUNK_DEFERRED_BUDGET
+        }
+        if self.stop_reason == STOP_REASON_BUDGET_EXHAUSTED:
+            if not deferred_chunks and not truncated_chunks and planned_indices <= executed_indices:
+                self.stop_reason = STOP_REASON_CHUNK_PLAN_EXHAUSTED
+            logger.info(
+                "longhaul ended: %s (truncated=%s deferred=%s)",
+                self.stop_reason, truncated_chunks, deferred_chunks)
+        elif self.stop_reason == "":
+            # The loop ended without a planner stop. Decide from measured facts,
+            # never from the absence of a reason: a truncated chunk means the
+            # plan was cut short, deferred work means the budget ran out, and
+            # only an untruncated, fully executed plan is a plan exhaustion.
+            if deferred_chunks:
+                self.stop_reason = STOP_REASON_BUDGET_EXHAUSTED
+            elif truncated_chunks:
+                self.stop_reason = STOP_REASON_WALL_CAP_TRUNCATED
+            else:
+                self.stop_reason = STOP_REASON_CHUNK_PLAN_EXHAUSTED
+            logger.info(
+                "longhaul ended: %s (truncated=%s deferred=%s)",
+                self.stop_reason, truncated_chunks, deferred_chunks)
+        self.truncated_chunks = truncated_chunks
+        self.deferred_chunks = deferred_chunks
         return results

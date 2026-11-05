@@ -1,4 +1,4 @@
-"""Structured, evidence-first report generation."""
+﻿"""Structured, evidence-first report generation."""
 
 from __future__ import annotations
 
@@ -1716,6 +1716,19 @@ def _derive_research_execution_state(evidence: list[Evidence]) -> tuple[str, lis
     return state, reasons
 
 
+#: Longhaul stop codes that must be projected as themselves, never reworded
+#: as "completed". ``budget_exhausted`` keeps its own branch below because its
+#: public reason is ``deferred_by_budget``.
+_LONGHAUL_TERMINATION_DETAILS: dict[str, str] = {
+    "chunk_plan_exhausted": "fuzz campaign executed every planned chunk",
+    "wall_cap_truncated": "wall clock capped a fuzz chunk before the plan finished",
+    "chunk_failed": "a fuzz chunk ended in a non-clean terminal status",
+    "crash_listing_unavailable": "crash listing was unavailable; later artifacts cannot be attributed",
+    "merge_invariant_violated": "the corpus merge invariant was violated",
+}
+
+
+
 def _derive_termination_reason(
     evidence: list[Evidence], task: Any
 ) -> tuple[str, list[str]]:
@@ -1746,6 +1759,17 @@ def _derive_termination_reason(
             "deferred_by_budget",
             [str(detail or "Task budget exhausted before the next stage")],
         )
+    if isinstance(termination_code, str) and (
+            termination_code in _LONGHAUL_TERMINATION_DETAILS):
+        detail = (
+            termination.get("termination_detail")
+            if isinstance(termination, dict) else None
+        )
+        return (
+            termination_code,
+            [str(detail or _LONGHAUL_TERMINATION_DETAILS[termination_code])],
+        )
+
 
     if task_status_v == "failed":
         low = task_error.lower()
@@ -2098,18 +2122,35 @@ def _build_risk_summary(
     # cancelled, or stopped on budget exhaustion must report that state -- it
     # must not be re-worded as "reporting" or as a completed analysis.
     if term_reason in ("task_failed", "task_cancelled", "deferred_by_budget",
-                       "no_productivity_signal"):
+                       "no_productivity_signal", "chunk_plan_exhausted",
+                       "wall_cap_truncated", "chunk_failed",
+                       "crash_listing_unavailable", "merge_invariant_violated"):
+        tail = "任务未完整完成，不能据此判定目标安全；发现状态以独立验证结果为准。"
         if term_reason == "task_cancelled":
             termination = "被取消"
         elif term_reason == "deferred_by_budget":
             termination = "因预算耗尽而停止，未完成完整研究循环"
         elif term_reason == "no_productivity_signal":
             termination = "在未观察到新增覆盖信号时停止"
+        elif term_reason == "chunk_plan_exhausted":
+            termination = "按计划 chunk 数执行完 fuzz campaign"
+            tail = ("fuzz 计划已执行完，但这不是安全性证明："
+                    "只是“计划内执行 0 崩溃”的覆盖事实；"
+                    "发现状态以独立验证结果为准。")
+        elif term_reason == "wall_cap_truncated":
+            termination = "被墙钟上限截断，未跑满计划 chunk"
+        elif term_reason == "chunk_failed":
+            termination = "因 fuzz chunk 异常终止"
+        elif term_reason == "crash_listing_unavailable":
+            termination = "因崩溃清单不可读而停止，后续产物无法归因"
+        elif term_reason == "merge_invariant_violated":
+            termination = "因语料 merge 不变量被破坏而停止"
         else:
             err = "；".join(
                 term_reasons[:2]
             ) if term_reasons else "task ended in failed state"
             termination = f"以失败状态终止（{err}）"
+
         status_parts = []
         if confirmed:
             status_parts.append(f"已确认 {confirmed} 项")
@@ -2119,9 +2160,9 @@ def _build_risk_summary(
             status_parts.append(f"另有 {pending} 项尚待独立复核")
         retained = "；".join(status_parts) or "没有候选或已确认发现"
         headline = (
-            f"本次分析任务{termination}：保留 {retained}。任务未完整完成，"
-            "不能据此判定目标安全；发现状态以独立验证结果为准。"
+            f"本次分析任务{termination}：保留 {retained}。{tail}"
         )
+
         return {
             "overall_level": overall_level,
             "overall_level_rank": overall_rank,

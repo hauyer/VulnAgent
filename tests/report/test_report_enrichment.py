@@ -574,6 +574,34 @@ async def test_task_budget_exhaustion_before_fuzz_is_not_reported_as_generic_fai
     assert "预算耗尽" in risk["headline"]
 
 
+@pytest.mark.parametrize(
+    "termination_code", ["chunk_plan_exhausted", "wall_cap_truncated"],
+)
+async def test_longhaul_stop_codes_are_not_reported_as_completed(
+    termination_code: str,
+) -> None:
+    task = Task(
+        task_id=f"longhaul-{termination_code}-task",
+        target=Target(
+            target_id="target-1", path="fixture.py", target_type=TargetType.SOURCE,
+        ),
+        status=TaskStatus.COMPLETED,
+        metadata={
+            "termination": {"termination_code": termination_code},
+        },
+    )
+    report = await MockReportGenerator().generate(ReportRequest(task=task))
+
+    risk = report.content["risk_summary"]
+    assert risk["termination_reason"] == termination_code
+    assert risk["termination_reason"] != "completed"
+    if termination_code == "wall_cap_truncated":
+        assert "截断" in risk["headline"]
+    if termination_code == "chunk_plan_exhausted":
+        assert "计划" in risk["headline"]
+        assert "不是安全性证明" in risk["headline"]
+
+
 async def test_verification_budget_deferral_is_visible_on_a_completed_task() -> None:
     evidence = Evidence(
         evidence_id="verification-budget-evidence",
