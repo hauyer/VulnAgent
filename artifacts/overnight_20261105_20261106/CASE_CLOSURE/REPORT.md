@@ -250,7 +250,7 @@ docker image inspect n132/arvo:44034-fix  -> EXIT=1  No such image
 
 **源码 0 行改动**；未触碰 `src/vulnagent/research/`、`fuzz/`、`harness_gen.py`、前端。未 amend、未 `git add -A/-u`（按显式路径暂存，`git diff --cached --name-only` 已贴于 §7.3）。
 
-**commit hash：`6db7db3`**（分支 `baseline-2026-11-02`，35 files changed，+21275 / −1）。
+**commit hash：`6db7db3`**（台账 + 全部夜间产物，35 files changed，+21275 / −1）；报告定稿补充为 **`4f0202b`**（`REPORT.md` +45 / −1）。分支 `baseline-2026-11-02`。
 
 定向测试：
 - `python -m pytest tests/unit/test_case_ledger.py tests/course_import/test_import_existing_cases.py -q` → **43 passed**
