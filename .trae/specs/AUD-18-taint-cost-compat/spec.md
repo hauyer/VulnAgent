@@ -440,3 +440,51 @@ CMake Error at CMakeLists.txt:733 (CHECK_HEADER_DIRENT):
 
 卡点在**工作区是裁剪过的源码树**：缺 `build/version`、缺 `cmake/` 模块（`CheckFileOffsetBits` 等），且容器内无 zlib/bzip2/lzma/lz4/zstd。不是时间预算问题——build 只用了 11.46 s，campaign 仍有约 243 s 可用。原始日志：`.vulnagent-runner-logs/1cd40182f6d0476b961e3a58f6c2d0b4/{stdout,stderr}.bin`。
 
+## 11. 格式作用域污点（2026-11-05，代码 `228bac9`）
+
+### 11.1 拍板与做法
+
+用户明确不批继续抬 `max_steps_per_function` / `max_global_flows`（“打地鼠”：单函数 400 万步说明全量路径枚举不适合真实规模，且准备期逼近 600 s）。改用 profile 已存的 `source_files` 收窄**格式作用域**：
+
+- 新增构造期参数 `taint_scope_files`，由 `harness_lifecycle.py` 的 profile 数据表 `source_files` 带入；与 `taint_entry_names` **同一来源、同一生产者**（`intake_metadata_with_taint_entries` 写入 `Target.metadata`，`discovery.py` 已有透传点加一个键 `taint_scope_files`）。
+- `build_taint_summary` 只分析**定义在 scope 文件内**的函数；作用域外函数不产事实、不产路径。跨过程摘要仍按既有 SCC 顺序，只是在 scope 子集上做。sink 本来就在格式解析器内（`memcpy`、分配、长度换算），共享工具代码留在作用域外。
+- 不变量：位置不动（`source_facts` 释放前，仍在 `index_from_ingest_and_map`）；入口仍是构造期参数；`taint_digest` 的输入纳入 `scope_basis_digest`——同一快照、不同作用域必须不同 digest，否则 `ensure_taint` 会误命中。`ProgramIndex.taint_scope_files` 与 `taint_entry_basis` 一样冻结，`source_facts` 释放后仍可复算锚点。
+- **不调任何 cap**。
+
+### 11.2 fail-closed 六条对照
+
+| 条件 | 行为 | 关键字段 |
+|---|---|---|
+| `taint_scope_files` 键不出现 / `None` | 历史整程序投影，逐字段不变 | `scope_files=()`、`scope_basis_digest=""`、digest 与旧算法一致 |
+| 显式空 list | **fail-closed**，不静默放行 | `status=unavailable`、`reason=taint_scope_empty`、`truncated=true`、`paths=()` |
+| scope 内一个函数都没匹配到 | **fail-closed** | `status=unavailable`、`reason=taint_scope_files_missing`、`counters.scope_files_missing`、`paths=()` |
+| 任一 scope 文件在快照中不存在 | **fail-closed**（含部分缺失，不单独分析剩余文件） | 同上 |
+| 任一 cap 命中 | 既有语义不变 | `status=budget_exhausted`、`reason=taint_budget_exhausted:<counter>`、`truncated=true`、`paths=()`；`scope_files` 仍保留 |
+| scope 有效但入口解析不到 | 既有语义不变 | `status=unknown`、`reason=function_identity_missing`、`paths=()` |
+
+“作用域解析不到”分支显式实现为 `defined_files`（`function_ranges` ∪ 事实 `file`）与 scope 的差集检查，不跳过。
+
+### 11.3 真实同进程对照（`C:\tmp\aud18_scope_probe.py`）
+
+同一进程、同一 `ProgramMap`、同一 `TaintCaps()`（全部默认值，未抬 cap），一次 parse 51.22 s；17 个入口符号全部定义在三个 scope 文件内（`entries_outside_scope=[]`，三文件均存在）。
+
+| 臂 | status | reason | path_count | truncated | 耗时 |
+|---|---|---|---|---|---|
+| A 无 scope | `budget_exhausted` | `max_steps_per_function` | **155 250** | true | 204.60 s |
+| S 17 入口 + 3 文件 scope | **`path_found`** | `""` | **53 639** | **false** | **136.68 s** |
+
+S 臂 counters：`functions_analyzed=169`、`scope_defined_functions=187`、`steps=217`、`global_flows=45 447`、`unresolved_entry_names=0`。准备期口径 = parse 51.22 s + scope 污点 136.68 s ≈ **187.9 s**。
+
+### 11.4 判据结论
+
+写死判据：**若 scope 后 `truncated=false` 且准备期 < 480 s → 成立**。
+
+- `truncated=false`、`path_found`、准备期 ≈187.9 s < 480 s → **成立**。
+- 继续保留 17 入口（A 的数据流语义），只通过作用域收窄解决截断；没有为数字换 C，也没有上调任何 cap。
+
+### 11.5 遗留
+
+1. 本结论来自同进程探针（一次 parse + 两臂索引），**不是** `--execute` 端到端；fuzz 仍 0 执行（`build_failed`，裁剪源码树/依赖缺失），该线单独修。
+2. 作用域外共享工具代码不再产路径：若真实数据流必须经过作用域外函数，该路径会缺失。这是“按格式收窄”的已知代价，报告只把它当 lead，不作判定。
+3. 若后续 profile 需要按格式分别生效（当前为三格式并集），可把 `taint_scope_files` 拆成每格式一次构造；需单独批准。
+

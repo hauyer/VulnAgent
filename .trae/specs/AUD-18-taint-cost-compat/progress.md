@@ -52,9 +52,19 @@
   - C（诊断）= 仅 2 个注册 API：`status=path_found`、`path_count=465`、`truncated=false`、98.96 s、digest `e6ba619c…`。
 - 结论：扇出源于 reader 回调进入共享解码/工具代码，与是否保留注册 API 无关（A/B 差 750）；465 只能由“仅注册 API”复现。按写死判据（B 截断且 15 万）**保持 A，不改 profile 数据表**。
 
+## 格式作用域污点（2026-11-05，代码 `228bac9`；用户不批抬 cap）
+
+- 做法：`taint_scope_files` 由 profile 数据表 `source_files` 经同一 intake 生产者写入，`discovery.py` 透传；`build_taint_summary` 只分析 scope 文件内定义的函数，作用域外不产事实/路径，SCC 逻辑保留在子集上。`taint_digest` 纳入 `scope_basis_digest`；`ProgramIndex.taint_scope_files` 冻结，`source_facts` 释放后仍可复算。
+- fail-closed 六条：无键（历史不变）/ 空 list（`taint_scope_empty`）/ 零匹配或文件缺失（`taint_scope_files_missing`，含部分缺失）/ cap 命中（`budget_exhausted`）/ 入口解析不到（`function_identity_missing`）；不因作用域为空静默放行。
+- 真实同进程探针（`C:\tmp\aud18_scope_probe.py`，一次 parse 51.22 s，17 符号全在 scope 内）：
+  - A 无 scope：`budget_exhausted:max_steps_per_function`、`path_count=155 250`、`truncated=true`、204.60 s。
+  - S 17 入口 + 3 格式源文件：**`path_found`**、`path_count=53 639`、**`truncated=false`**、136.68 s；`functions_analyzed=169`、`scope_defined_functions=187`、`steps=217`、`global_flows=45 447`、`unresolved_entry_names=0`。
+  - 准备期 ≈ 51.22 + 136.68 = **187.9 s < 480 s**；判据“scope 后 `truncated=false` 且准备期 < 480 s”**成立**。未抬任何 cap。
+- 测试：新增 `tests/research/test_taint_scope.py` 10 passed；`tests/research` 590 passed, 1 skipped；`tests/architecture tests/contracts` 109 passed。既有断言未改。
+
 ## 遗留（已写入 spec §7.3）
 
-1. 全 declared（690 入口）仍昂贵（435 847 路径）；3 格式 17 入口仍截断，155 250 是截断值。
+1. 全 declared（690 入口）仍昂贵（435 847 路径）；3 格式 17 入口在无 scope 时仍截断（155 250），**加格式作用域后已非截断**（53 639，spec §11）。
 2. `max_paths_per_source` 上调到 262 144 后，瓶颈转移到 `max_steps_per_function=4 194 304`；`max_global_flows=255 200/262 144` 也已接近上限。若继续上调只能按下界×2（4 194 304→8 388 608、262 144→524 288）并标注下界推导，需用户批准。
 3. 2048 上限当前不会被真实数据打穿（17 条）；扩容到数百格式时才可能触及，届时 research fail-closed（`paths == ()`）。
 4. ~~D2 只移出 fuzz `wall_cap`，未延长 Task deadline~~ **已修（`2384e81`）**：research 任务 deadline = `started + 600 + wall_cap`；准备期/ campaign 各自 fail-closed，非 research 保持 330 s。
@@ -63,6 +73,6 @@
 
 ## 下一步
 
-- 等用户决定是否批准 `max_steps_per_function`（及 `max_global_flows`）按下界×2 上调；批准后才可能让 `truncated=false`。
+- 作用域方案已在同进程探针成立；仍需一次**真实端到端**（不 `--execute`）确认生产 `program_index.json` 的 `taint_scope_files` / 污点字段，并等 harness build 线修好后才能验证 fuzz 真实执行。
 - harness build 需先解决裁剪源码树/依赖缺失，否则 fuzz 永远 0 执行。
 - docs commit 只含 `.trae/specs/AUD-18-taint-cost-compat/{spec,tasks,progress}.md`。

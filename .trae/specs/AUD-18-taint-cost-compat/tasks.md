@@ -76,8 +76,19 @@
 ## T4.5 验收端到端（`--execute`，代码 `2482853`）
 
 - [x] 4.5.1 Task 真正路由到 FuzzAgent：`route_history=["planner","fuzz","report"]`，preparation 265.371 s、`charged_to_fuzz_cap=false`、fuzz 可用 330.0 s（deadline `2384e81` 生效）
-- [ ] 4.5.2 污点 `truncated=false` 且 `status=path_found`：**未达成**，`status=budget_exhausted`、`reason=taint_budget_exhausted:max_steps_per_function`、`truncated=true`、`path_count=155 250`；需批准 `max_steps_per_function` 下界×2（4 194 304→8 388 608）并评估 `max_global_flows` 255 200/262 144
+- [ ] 4.5.2 污点 `truncated=false` 且 `status=path_found`：**已被 T4.6 作用域方案达成**（同进程探针，非 e2e），历史失败值保留在 spec §10
 - [x] 4.5.3 fuzz 真实执行量：0 执行（`executions=0`、`probes=0`、`crashes=0`）；卡点为 harness build 失败（11.46 s，`exit_code=1`），cmake 缺 `build/version`、`cmake/` 模块与 zlib/bzip2/lzma/lz4/zstd；原始输出已贴 spec §10
+
+## T4.6 格式作用域污点（已完成，代码 `228bac9`）
+
+- [x] 4.6.1 `taint.py`：`normalize_taint_scope_files` / `_scope_basis_digest`；`build_taint_summary(..., scope_files=...)`；`taint_digest_for` 纳入 `index.taint_scope_files`
+- [x] 4.6.2 `program_index.py`：`ProgramIndex.taint_scope_files`；`index_from_ingest_and_map(..., taint_scope_files=...)` 冻结并在 `source_facts` 释放前构建
+- [x] 4.6.3 `program_facts.py` 透传；`discovery.py` 读 `metadata["taint_scope_files"]` 并写入 `program_index.json` 审计字段
+- [x] 4.6.4 `harness_lifecycle.py`：`profile_taint_scope_files`；`intake_metadata_with_taint_entries` 同一次写入 `taint_entry_names` + `taint_scope_files`
+- [x] 4.6.5 fail-closed 六条：无 scope / 空 list / 零匹配 / 文件不存在（含部分）/ cap 命中 / 入口解析不到；不因作用域为空静默放行
+- [x] 4.6.6 新增 `tests/research/test_taint_scope.py` 10 条；定向回归 `tests/research` 590 passed, 1 skipped；`tests/architecture tests/contracts` 109 passed
+- [x] 4.6.7 真实同进程探针：S 臂 `path_found` / `truncated=false` / 53 639 / 136.68 s；A 臂 `budget_exhausted:max_steps_per_function` / 155 250 / true / 204.60 s；准备期 ≈187.9 s < 480 s → 判据成立
+- [x] 4.6.8 未抬任何 cap、未碰 harness 构建、未跑 `--execute`；`spec.md` §11 / `tasks.md` / `progress.md` 收口
 
 ## T5 单项批准前禁止事项
 
