@@ -214,11 +214,16 @@ _CALIBRATION = {
     "max_functions": (1_133, 4096),
     "max_steps_per_function": (1_176_553, 4_194_304),
     "max_summary_depth": (7, 16),
-    "max_paths_per_source": (40_182, 131_072),
     "max_total_paths": (435_847, 1_048_576),
     "max_path_len": (16, 32),
     "max_global_flows": (67_440, 262_144),
 }
+
+#: Excluded from ``_CALIBRATION``: the 17-entry profile set did not finish its
+#: unbounded run inside the 120 s external hard timeout (2026-11-05), so this
+#: default is a lower-bound derivation, not a measured peak --
+#: cap 取已知下界×2，非完整测量，依据为实测 truncated 于 131 072
+_LOWER_BOUND_CALIBRATION = {"max_paths_per_source": (131_072, 262_144)}
 
 
 class TestCalibratedDefaults:
@@ -235,6 +240,17 @@ class TestCalibratedDefaults:
         assert value >= 2 * peak
         assert value & (value - 1) == 0  # power of two
         assert value // 2 < 2 * peak  # and the smallest such power of two
+
+    @pytest.mark.parametrize("field", sorted(_LOWER_BOUND_CALIBRATION))
+    def test_lower_bound_default_is_double_known_bound(
+        self, field: str,
+    ) -> None:
+        lower_bound, expected = _LOWER_BOUND_CALIBRATION[field]
+        value = getattr(TaintCaps(), field)
+
+        assert value == expected
+        assert value == 2 * lower_bound  # 2x known lower bound, not a peak
+        assert value & (value - 1) == 0  # power of two
 
 
 class TestUnavailableIsNotBudget:

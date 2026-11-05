@@ -203,7 +203,10 @@ async def test_real_libarchive_entry_populations(tmp_path: Path, monkeypatch) ->
 
     # Calibrated defaults (2026-11-05 unbounded measurement, 2x peak -> pow2).
     assert TaintCaps().max_steps_per_function == 4_194_304
-    assert TaintCaps().max_paths_per_source == 131_072
+    # Lower-bound derivation, not a measured peak: the 17-entry unbounded run
+    # hit the 120 s external cap, so the default is 2x the known bound
+    # (truncated at 131_072) -> 2**18.
+    assert TaintCaps().max_paths_per_source == 262_144
     assert TaintCaps().max_functions == 4096
     assert TaintCaps().max_summary_depth == 16
     assert TaintCaps().max_total_paths == 1_048_576

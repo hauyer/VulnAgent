@@ -82,9 +82,13 @@ class TaintCaps:
     max_steps_per_function: int = 4_194_304
     #: Peak measured: 7 (2x = 14 -> 2**4).
     max_summary_depth: int = 16
-    #: Per-source path budget. Peak measured: 40_182 paths from one entry
-    #: parameter (unbounded all-declared run, 2026-11-05); 2x = 80_364 -> 2**17.
-    max_paths_per_source: int = 131_072
+    #: Per-source path budget. The 2026-11-05 unbounded run of the 17-entry
+    #: profile set did NOT finish inside the 120 s external hard timeout
+    #: (parse 45.42 s, then no entry source completed), so this value is a
+    #: lower-bound derivation, not a complete measurement:
+    #: cap 取已知下界×2，非完整测量，依据为实测 truncated 于 131 072
+    #: (known lower bound > 131_072 from the real truncated run; 2x -> 2**18).
+    max_paths_per_source: int = 262_144
     #: Peak measured: 435_847 paths (all-declared population, 2026-11-05);
     #: 2x = 871_694 -> 2**20.
     max_total_paths: int = 1_048_576
