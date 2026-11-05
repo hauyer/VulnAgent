@@ -82,6 +82,20 @@
 
 ---
 
+## T2-rev：停止码到达报告（待提交）
+
+**目标**：`termination_reason` 与覆盖率事实一致，不再被 turn loop 的 `no_signal` 覆盖。
+
+**文件 / 函数**
+- `automation/discovery.py`：`stages["turn_decision"]` 增加 `longhaul_stop_reason`（来自 `stages["longhaul"]["stop_reason"]`），随同一证据落盘。
+- `report/generator.py:_derive_termination_reason`：`-turn_decision` 分支先读 `longhaul_stop_reason`，命中 `_LONGHAUL_TERMINATION_DETAILS` 即返回事实码。
+
+**测试**：`tests/report/test_report_failure_wording.py` 新增 2 例（merge 违反胜出 `no_signal`；`chunk_plan_exhausted` 不落 `completed`）。
+
+**验收**：`python -m pytest tests/report/test_report_failure_wording.py -q`（`9 passed`）。
+
+---
+
 ## T3：ASLR 显式入口与留痕 ✅ 已提交 `0ebb601`
 
 **目标**：正式链路可审计地关 ASLR，默认开启，命令层可回查。
@@ -109,7 +123,7 @@
 
 ---
 
-## T4：预算记账口径（待提交）
+## T4：预算记账口径 ✅ 已提交 `2573a1f`
 
 **目标**：`--time-budget` = fuzz 预算；prep + build + triage 归 preparation，不吃 fuzz 墙钟。
 

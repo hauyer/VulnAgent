@@ -15170,12 +15170,21 @@ class AutomationDiscoveryEngine:
                     "target_effectively_tested": callsite_observation.get(
                         "target_effectively_tested"),
                 })
+            # The measured longhaul stop code is a separate fact from the turn
+            # loop's own summary: plan-exhaustion, wall-clock truncation, a
+            # failed chunk and a merge violation are not "no signal". It is
+            # recorded on the same turn_decision evidence so the report can
+            # project the fact instead of falling back to ``stopped_reason``.
+            longhaul_stop = (stages.get("longhaul") or {}).get("stop_reason")
             stages["turn_decision"] = {
                 # Back-compat projection: the final decision the loop converged
                 # on. New multi-turn detail lives in steps/.
                 "action": loop_result.steps[-1].action if loop_result.steps else "",
                 "reason": loop_result.steps[-1].reason if loop_result.steps else "",
                 "stopped_reason": loop_result.stopped_reason,
+                "longhaul_stop_reason": (
+                    longhaul_stop if isinstance(longhaul_stop, str) and longhaul_stop
+                    else None),
                 "research_turns": loop_result.turn_count,
                 "steps": [
                     {"round": s.round_no, "action": s.action,
@@ -15189,7 +15198,6 @@ class AutomationDiscoveryEngine:
             # W5.4: an exhausted / no-signal stop records an explicit
             # termination_reason. Discovery never writes CONFIRMED on exhaustion;
             # any candidate still goes to the independent VerificationAgent.
-            longhaul_stop = (stages.get("longhaul") or {}).get("stop_reason")
             if loop_result.stopped_reason in ("budget_exhausted", "no_signal"):
                 if isinstance(longhaul_stop, str) and longhaul_stop:
                     # A measured longhaul stop code wins over the generic turn

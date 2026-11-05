@@ -146,3 +146,39 @@ async def test_evidence_completeness_flag_is_honest() -> None:
     lim = report.content["limitations"]
     assert lim["evidence_complete"] is False
     assert lim["missing_evidence_ids"] == ["missing-ev"]
+
+
+@pytest.mark.asyncio
+async def test_longhaul_stop_code_wins_over_turn_loop_no_signal() -> None:
+    """A merge violation is not "no productive signal": the measured longhaul
+    stop code recorded on the same turn_decision evidence is the fact."""
+    ev = [_stage_ev(
+        "turn_decision", "stopped",
+        stopped_reason="no_signal",
+        longhaul_stop_reason="merge_invariant_violated",
+    )]
+    report = await MockReportGenerator().generate(
+        ReportRequest(task=_task(), findings=[], evidence=ev)
+    )
+    risk = report.content["risk_summary"]
+    assert risk["termination_reason"] == "merge_invariant_violated"
+    assert "不变量" in risk["headline"]
+    assert "未观察到新增覆盖信号" not in risk["headline"]
+
+
+@pytest.mark.asyncio
+async def test_plan_exhausted_is_reported_as_plan_end_not_completed() -> None:
+    """Plan exhaustion is its own code; it must not fall through to
+    ``completed`` or to the turn loop's generic budget stop."""
+    ev = [_stage_ev(
+        "turn_decision", "stopped",
+        stopped_reason="budget_exhausted",
+        longhaul_stop_reason="chunk_plan_exhausted",
+    )]
+    report = await MockReportGenerator().generate(
+        ReportRequest(task=_task(), findings=[], evidence=ev)
+    )
+    risk = report.content["risk_summary"]
+    assert risk["termination_reason"] == "chunk_plan_exhausted"
+    assert "按计划" in risk["headline"]
+    assert risk["conclusion"] != "completed"

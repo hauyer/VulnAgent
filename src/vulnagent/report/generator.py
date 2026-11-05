@@ -1825,6 +1825,17 @@ def _derive_termination_reason(
         if not item.evidence_id.endswith("-turn_decision"):
             continue
         data = item.data or {}
+        # The measured longhaul stop code is recorded next to the turn loop's
+        # own summary. It is the authoritative fact for plan exhaustion, a
+        # wall-clock truncation, a failed chunk and a merge violation; falling
+        # back to ``stopped_reason`` would relabel e.g. a merge violation as
+        # "no productive signal".
+        longhaul_stop = str(data.get("longhaul_stop_reason") or "")
+        if longhaul_stop in _LONGHAUL_TERMINATION_DETAILS:
+            return (
+                longhaul_stop,
+                [_LONGHAUL_TERMINATION_DETAILS[longhaul_stop]],
+            )
         stopped = str(data.get("stopped_reason") or "")
         if stopped == "budget_exhausted" or data.get("budget_exhausted"):
             return (

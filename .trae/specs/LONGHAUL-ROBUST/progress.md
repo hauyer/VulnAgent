@@ -31,7 +31,7 @@
 - `discovery.py`：写 `workspace/launch.json` 与 `stages["fuzz_launch"]`（`aslr_disabled` / `aslr_prefix` / `applied_to` / `image` / `fork_jobs`），`longhaul` 结果同步。
 - 测试：`tests/unit/fuzz/test_merge_plan.py`（前缀只进 chunk、拒绝任意 shell）、`tests/unit/test_automation_cli.py`（开关可审计；默认值随后由 T3-rev 改为 off）。
 
-### T1-rev 按内容 SHA1 归因（提交 `1f5d2c9`）
+### T1-rev 按内容 SHA1 归因（提交 `4de0c7b`）
 
 - run3 实测暴露 T1 归因缺口：merge 后 13 个新增单元被硬停（`before=4722 after=4735`）。逐文件复算：rar5 seed 目录 63 个文件的 SHA1 中恰有 13 个以 unit 名出现在 corpus —— libFuzzer 并入时把 unit 重命名为内容 SHA1，文件名比对永远匹配不上。
 - 修正：`_seed_unit_digests()` 用容器内 `sha1sum` 求 seed 内容摘要（失败返回 `None`，不伪造空集）；归因 = `new ∩ seed_names` ∪ `new ∩ seed_digests`；`attribution_source` 记录 `seed_name` / `content_sha1` 组合。
@@ -57,6 +57,13 @@
 - `automation/cli.py`：`--time-budget` help 明确「fuzz campaign 墙钟预算；准备/构建/方向 triage 不计入」。
 - 测试：`tests/unit/test_discovery_preparation_gate.py`（新增 allowance 对齐 + `begin_campaign` 位置断言）、`tests/unit/test_task_deadline_preparation.py`（docstring 口径）、`tests/research/test_run_budget_preparation.py`（docstring 口径）、`tests/unit/test_automation_cli.py`（新增 help 断言）。
 - 定向结果：`51 passed`（含 T2 merge/report 回归）；CLI help 实测含新文案。
+
+### T2-rev 停止码真正到达报告（提交见本节末）
+
+- run3 实测暴露 T2 残留：`stages["termination_reason"] = merge_invariant_violated`，但 `conclusion.md` 标题是「在未观察到新增覆盖信号时停止」；`task.json` 的 `metadata.termination.termination_code` 为 `null`，报告退回读 `-turn_decision` 证据的 `stopped_reason`（`no_signal`）。
+- 修正：`discovery.py` 把 `longhaul_stop_reason` 写进 `stages["turn_decision"]`（同一证据的 `data`）；`report/generator.py:_derive_termination_reason` 在该证据分支优先读 `longhaul_stop_reason`，命中 `_LONGHAUL_TERMINATION_DETAILS` 即返回事实码，不再退回 `stopped_reason`。
+- 测试：`tests/report/test_report_failure_wording.py` 新增 2 例（`merge_invariant_violated` 胜出 `no_signal`；`chunk_plan_exhausted` 不落 `completed`），`9 passed`。
+- 说明：`generator.py` 仍含并行 AUD-16 未提交 hunk，提交时用 `git apply --cached` 只暂存本 T 的单个 hunk。
 
 ### 待办
 
