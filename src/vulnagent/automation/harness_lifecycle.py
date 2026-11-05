@@ -32,16 +32,36 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vulnagent.automation.target_ingest import TargetSpec
+from vulnagent.research.taint import MAX_TAINT_ENTRY_NAMES
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "FormatEntryNames",
     "LifecycleProfile",
     "LIFECYCLE_PROFILES",
     "match_lifecycle_profile",
     "mine_lifecycle_evidence",
     "build_lifecycle_harness",
+    "intake_metadata_with_taint_entries",
+    "profile_taint_entry_names",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class FormatEntryNames:
+    """AUD-18: format knowledge -> the real read-side entry symbols.
+
+    This is profile DATA, not a research fact: it names the entry functions a
+    declared archive format actually drives. ``source_files`` keeps every list
+    traceable to the target's own source (never a name guessed from the format
+    label).
+    """
+
+    format: str
+    entry_names: tuple[str, ...]
+    source_files: tuple[str, ...]
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +90,8 @@ class LifecycleProfile:
     public_headers: tuple[str, ...]
     harness_c: str
     source_evidence: str
+    # AUD-18: per declared format, the REAL read-side entry functions.
+    format_entry_names: tuple[FormatEntryNames, ...] = ()
 
 
 _MUJS_HARNESS = '''\
@@ -386,6 +408,46 @@ LIFECYCLE_PROFILES: tuple[LifecycleProfile, ...] = (
         public_headers=("archive.h", "archive_entry.h"),
         harness_c=_LIBARCHIVE_FOCUSED_HARNESS,
         source_evidence="libarchive archive_read public API and shipped read-format tests",
+        # AUD-18: every name below is a real symbol in the target's own tree.
+        # ``source_files`` are the files the symbol is defined in, so an entry
+        # list can always be audited against this snapshot.
+        format_entry_names=(
+            FormatEntryNames(
+                format="rar5",
+                entry_names=(
+                    "archive_read_support_format_rar5",
+                    "rar5_bid",
+                    "rar5_read_header",
+                    "rar5_read_data",
+                    "rar5_read_data_skip",
+                    "rar5_cleanup",
+                ),
+                source_files=("libarchive/archive_read_support_format_rar5.c",),
+            ),
+            FormatEntryNames(
+                format="7z",
+                entry_names=(
+                    "archive_read_support_format_7zip",
+                    "archive_read_format_7zip_bid",
+                    "archive_read_format_7zip_read_header",
+                    "archive_read_format_7zip_read_data",
+                    "archive_read_format_7zip_read_data_skip",
+                    "archive_read_format_7zip_cleanup",
+                ),
+                source_files=("libarchive/archive_read_support_format_7zip.c",),
+            ),
+            FormatEntryNames(
+                format="xz",
+                entry_names=(
+                    "archive_read_support_filter_xz",
+                    "xz_bidder_bid",
+                    "xz_bidder_init",
+                    "xz_filter_read",
+                    "xz_filter_close",
+                ),
+                source_files=("libarchive/archive_read_support_filter_xz.c",),
+            ),
+        ),
     ),
     LifecycleProfile(
         profile_id="mujs",
@@ -444,6 +506,60 @@ LIFECYCLE_PROFILES: tuple[LifecycleProfile, ...] = (
         source_evidence="parson README json_parse_string/json_value_free lifecycle",
     ),
 )
+
+
+def profile_taint_entry_names(target_path: str | Path) -> tuple[str, ...]:
+    """AUD-18: the format entry population an intake target declares.
+
+    The profile table is the ONLY source of this knowledge. A path that does
+    not select a profile with a format table yields ``()`` -- the request
+    producer then never writes the key and the research fallback chain stays
+    byte-for-byte unchanged.
+    """
+
+    lower = str(target_path).lower()
+    for profile in LIFECYCLE_PROFILES:
+        if not profile.format_entry_names:
+            continue
+        if not any(sub in lower for sub in profile.project_substrings):
+            continue
+        names: list[str] = []
+        seen: set[str] = set()
+        for spec in profile.format_entry_names:
+            for name in spec.entry_names:
+                if name not in seen:
+                    seen.add(name)
+                    names.append(name)
+        # ``> MAX_TAINT_ENTRY_NAMES`` is NOT truncated here: the request carries
+        # the full population and research's existing max_entry_names branch
+        # fail-closes it (``budget_exhausted``, ``paths == ()``).
+        if len(names) > MAX_TAINT_ENTRY_NAMES:
+            logger.warning(
+                "taint entry population exceeds %d names for %s; research will "
+                "fail closed with budget_exhausted:max_entry_names",
+                MAX_TAINT_ENTRY_NAMES,
+                profile.profile_id,
+            )
+        return tuple(names)
+    return ()
+
+
+def intake_metadata_with_taint_entries(
+    target_path: str | Path,
+    metadata: dict[str, object],
+) -> dict[str, object]:
+    """AUD-18 single producer: inject ``taint_entry_names`` at intake.
+
+    Returns the SAME mapping when the target declares no format table, so the
+    key is absent (not empty) and Discovery keeps the conservative path.
+    """
+
+    names = profile_taint_entry_names(target_path)
+    if not names:
+        return metadata
+    enriched = dict(metadata)
+    enriched["taint_entry_names"] = list(names)
+    return enriched
 
 
 def match_lifecycle_profile(spec: TargetSpec) -> LifecycleProfile | None:

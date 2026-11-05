@@ -49,6 +49,7 @@ from vulnagent.automation.legacy_scan_migration import (
     verify_migration,
     write_migration_report,
 )
+from vulnagent.automation.harness_lifecycle import intake_metadata_with_taint_entries
 from vulnagent.cases.course_import_adapter import parse_all_materials
 from vulnagent.cases.course_import_service import ImportReport
 from vulnagent.contracts import (
@@ -1127,6 +1128,11 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
                    if args.variant_patch else {}),
             }
             target_path = args.target
+            # AUD-18: the profile table is the only producer of the format
+            # entry population; Discovery only consumes this metadata key.
+            target_metadata = intake_metadata_with_taint_entries(
+                target_path, target_metadata,
+            )
         task = services.task_manager.create_task(Target(
             target_id=new_target_id(),
             path=target_path,

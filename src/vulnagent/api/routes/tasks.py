@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from vulnagent.automation.harness_lifecycle import intake_metadata_with_taint_entries
 from vulnagent.contracts import (
     ANALYSIS_MODE_KEY,
     ANALYSIS_MODE_RESEARCH,
@@ -81,7 +82,9 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Task:
         target_type=payload.target_type,
         language=payload.language,
         file_format=payload.file_format,
-        metadata=payload.metadata,
+        metadata=intake_metadata_with_taint_entries(
+            payload.target_path, dict(payload.metadata),
+        ),
     )
     task_metadata = {
         key: payload.metadata[key]
