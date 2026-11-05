@@ -51,6 +51,19 @@
 - [x] 4.1.7 真实端到端一次：preparation 247.51 s / fuzz 预算 309 s / path_count 155 250，**taint `budget_exhausted:max_paths_per_source`**（如实记录，未调常数）
 - [x] 4.1.8 `spec.md` §7 / `tasks.md` / `progress.md` 收口，单独 docs commit
 
+## T4.2 Task deadline 与 D2 分账（已完成）
+
+- [x] 4.2.1 事实定位：`core/checkpoint.py` `create_task_execution_identity`（deadline = started + requested，任务启动即计时）；`agent_runtime/runtime.py:194` 路由前检查；`discovery.py` 再校验；`fuzz_agent.py` envelope 白名单
+- [x] 4.2.2 选型：research 任务新增 `preparation_budget_seconds=600`，deadline = started + 600 + requested；总上界写死 600 + wall_cap（不选 begin_campaign 重锚，避免改写持久化身份）
+- [x] 4.2.3 同步 discovery 校验、fuzz_agent 白名单、checkpoint campaign 偏移复算
+- [x] 4.2.4 测试 3 条：247.51 s 形态仍剩满额 campaign；>600 或增量不一致 fail-closed；非 research 330 s 不变
+- [x] 4.2.5 定向回归 748 passed, 1 skipped；提交 `2384e81`
+
+## T4.3 A/B 入口层级（已完成，结论保持 A）
+
+- [x] 4.3.1 A=17 API 级（155 250，truncated）、B=20 注册回调（154 500，truncated）、C=2 注册 API（465，非截断）
+- [x] 4.3.2 结论：扇出源于 reader 回调而非注册 API；按写死判据保持 A；465 只有 C 能复现，需用户另行拍板
+
 ## T5 单项批准前禁止事项
 
 - [ ] 5.1 不实现 (c) 的任何代码（本规格评审通过后再开 T4）

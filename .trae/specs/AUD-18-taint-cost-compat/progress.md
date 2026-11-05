@@ -1,11 +1,11 @@
 # AUD-18 进度快照（2026-11-05 收口）
 
-## 当前状态：T4 / T4.1 / D2 / (c) 全部落地；端到端已跑一次并如实记录负结果
+## 当前状态：T4 / T4.1 / D2 / (c) / Task deadline 分账 / A/B 全部落地
 
 ## 仓库身份
 
-- `HEAD = 8314024`（`feat(automation): 以 profile 数据表作为 taint 入口集的唯一生产者`）
-- 本线提交链：`3c0bffa`（T4 research 入口基）→ `e6c571f`（D2 `run_campaign.py`）→ `e40ed6f`（`discovery.py` 透传 + 准备期硬界）→ `8314024`（T4.1 生产者）
+- `HEAD = 2384e81`（`fix(task): 准备期与 campaign 分账，Task deadline 预留 600 s 准备额`）
+- 本线提交链：`3c0bffa`（T4 research 入口基）→ `e6c571f`（D2 `run_campaign.py`）→ `e40ed6f`（`discovery.py` 透传 + 准备期硬界）→ `8314024`（T4.1 生产者）→ `2384e81`（T4.2 Task deadline 分账）
 - 不属本线的未提交改动（**未带走、未触碰**）：`M report/generator.py|html.py|pdf.py`、`M tests/unit/test_agent_runtime.py`、`M .gitignore`、`M docs/...`、其他 `.trae/specs/*` 与 `artifacts/*`
 
 ## 已完成
@@ -18,6 +18,11 @@
    - 调用点：`automation/cli.py` research metadata、`api/routes/tasks.py`。
    - `research/` 未新增任何格式知识；`discovery.py` 消费语义未改。
 4. **测试**：`tests/unit/test_intake_taint_entry_names.py` 3 passed；定向 `tests/research + tests/architecture + tests/contracts` = **689 passed, 1 skipped**（138.71 s）。
+5. **T4.2 Task deadline 与 D2 分账（`2384e81`）**：
+   - 事实：`core/checkpoint.py:312-316` `create_task_execution_identity` 在任务启动时设 `deadline_at = started_at + requested`（原先 `:314` 为 `timedelta(seconds=budget_seconds)`，与 `wall_cap` 同源）；路由前由 `agent_runtime/runtime.py:324-339` 用 `remaining_task_deadline_ms`（`utils/task_budget.py:9,21`）判定，耗尽即 `task_deadline_expired_before_agent_route`；Discovery 另在 `discovery.py:187` 按 `_PREPARATION_WALL_CAP_SECONDS=600.0`（`:1581`）校验。
+   - 修法：research 任务写 `preparation_budget_seconds=600`（`:306-311`），`deadline_at = started + 600 + requested`；总上界写死 `600 + wall_cap`（`:277-285` 注释）。未选“`begin_campaign()` 重锚”：会改写已持久化身份，破坏 checkpoint 恢复/校验。
+   - 同步：`discovery.py` 身份校验、`fuzz_agent.py` envelope 白名单、`checkpoint.py` campaign 偏移复算。
+   - 测试：`tests/unit/test_task_deadline_preparation.py` **3 passed（1.14 s）**；定向回归（sqlite_repository + 本测试 + architecture + contracts + research）**748 passed, 1 skipped（124.54 s）**。非 research 任务 deadline 仍为 `started + 330`；准备期超 600 或增量不一致仍 fail-closed。
 
 ## 真实端到端（唯一一次，libarchive 03b4260，`--profile research`，未 `--execute`）
 
@@ -25,16 +30,24 @@
 - `stages["preparation"]`：`status=prepared`、`elapsed_seconds=247.51`、`wall_cap_seconds=600.0`、`charged_to_fuzz_cap=false`、`fuzz_budget_available_seconds≈309.0`。
 - 污点：`status=budget_exhausted`、`reason=taint_budget_exhausted:max_paths_per_source`、`path_count=155250`、`truncated=true`、`taint_digest=f6c9952e2f6f00192b503036d6ebebb544c294d0b13e0669396492beed0b1fb6`、`unresolved_entry_names=0`。
 - 对照：path_count 从 435 847 → **155 250（被 `max_paths_per_source=131 072` 截断）**；**未达 spec 预期 465**；preparation 从 404.98 s → 247.51 s；fuzz 预算从 0 → 309 s。
-- Task 终态：`task_deadline_expired_before_agent_route`（preparation 247.51 s + harness ≈73 s 超过 Task 330 s deadline），不含任何确认漏洞。
+- Task 终态：`task_deadline_expired_before_agent_route`（preparation 247.51 s + harness ≈73 s 超过 Task 330 s deadline），不含任何确认漏洞。**该卡点已由 `2384e81` 修复；修复后未重跑端到端。**
+
+## 受控 A/B（2026-11-05，同一进程 / 同一 ProgramMap / 同一 `TaintCaps()`；`C:\tmp\aud18_ab_probe.py`）
+
+- 一次 parse 42.71 s；三臂真实结果：
+  - A = 现任 profile 17 项（3 注册 API + 14 回调）：`status=budget_exhausted:max_paths_per_source`、`path_count=155 250`、`truncated=true`、170.39 s、digest `84cf1b9a…`。
+  - B = 20 个注册回调（3 格式注册结构体非 NULL 字段，符号取自 `rar5.c:4672-4683`、`7zip.c:504-515`、`filter_xz.c:109-110/459-460`）：`status=budget_exhausted:max_paths_per_source`、`path_count=154 500`、`truncated=true`、177.08 s、digest `35d868d0…`。
+  - C（诊断）= 仅 2 个注册 API：`status=path_found`、`path_count=465`、`truncated=false`、98.96 s、digest `e6ba619c…`。
+- 结论：扇出源于 reader 回调进入共享解码/工具代码，与是否保留注册 API 无关（A/B 差 750）；465 只能由“仅注册 API”复现。按写死判据（B 截断且 15 万）**保持 A，不改 profile 数据表**。
 
 ## 遗留（已写入 spec §7.3）
 
 1. 全 declared（690 入口）仍昂贵（435 847 路径）；3 格式 17 入口仍触发 `max_paths_per_source`，155 250 是截断值。
 2. 2048 上限当前不会被真实数据打穿（17 条）；扩容到数百格式时才可能触及，届时 research fail-closed（`paths == ()`）。
-3. D2 只移出 fuzz `wall_cap`，未延长 Task deadline；路由到 FuzzAgent 仍需评估 Task 预算。
-4. 若要把有线索 path_count 收到 465 量级，需单独批准“只保留注册 API”或进一步按格式收窄；本轮按用户指令未调常数、未重跑。
+3. ~~D2 只移出 fuzz `wall_cap`，未延长 Task deadline~~ **已修（`2384e81`）**：research 任务 deadline = `started + 600 + wall_cap`；准备期/ campaign 各自 fail-closed，非 research 保持 330 s。
+4. 要把 path_count 收到 465 量级只能改成“仅注册 API”（C 臂），与 T4.1“API 及其下游真实入口”冲突，需用户单独拍板。
 
 ## 下一步
 
-- 无代码待办。等用户对“path_count 未达 465 / Task deadline”给新指令后再开新 T。
+- 无代码待办。等用户对“是否采用 C 入口集”给新指令后再开新 T。
 - docs commit 只含 `.trae/specs/AUD-18-taint-cost-compat/{spec,tasks,progress}.md`。

@@ -326,6 +326,50 @@ python -m pytest -q
 
 1. **全 declared 场景仍昂贵**：690 条声明入口仍会产生 435 847 路径；本轮 3 格式 17 入口也触发 131 072/源上限（计数 155 250 为截断值，真实可达更多）。
 2. **2048 上限是否会被真实数据打穿**：当前 17 条，远低于 2048；只有 profile 数据表被扩到数百格式时才可能触及。届时 research 侧按 `max_entry_names` fail-closed（`paths == ()`），不会静默截断。
-3. **Task 级 deadline 仍是独立约束**：本轮 preparation 247.51 s + harness ≈73 s 后，Task 在 330 s deadline 到期（`task_deadline_expired_before_agent_route`）。D2 只把准备期移出 fuzz `wall_cap`，没有延长 Task deadline；若课程任务要求路由到 FuzzAgent，需另行评估 Task 预算。
+3. ~~Task 级 deadline 仍是独立约束~~ **已修（`2384e81`）**：`create_task_execution_identity` 在 research 任务上新增可选 `preparation_budget_seconds=600`，`deadline_at = started + 600 + requested`；总上界有限且写死为 `600 + wall_cap`。未采用“`begin_campaign()` 重锚 deadline”，因为那会改写已持久化的身份，破坏 checkpoint 恢复/校验；只需消费者透传字段即可。`discovery` 的身份校验、`fuzz_agent` 的 envelope 白名单与 campaign 快照校验同步更新。fail-closed 不变：准备期超 600 仍由 Discovery 阻断，campaign 超 `wall_cap` 仍由 `RunBudget` 阻断，非 research 任务的 deadline 完全不变。
 4. 入口列表选择的是“注册 API + 下游 reader 入口”；若后续要把 path_count 收到 465 量级，需要单独批准“只保留注册 API”或按格式进一步收窄，不在本 T 内调。
+
+## 8. A/B：API 级入口 vs 注册回调（2026-11-05，同一进程/同一 ProgramMap/同一 caps）
+
+同一目标（libarchive 03b4260）、`TaintCaps()` 默认（`max_paths_per_source=131 072`、`max_total_paths=1 048 576`），一次 parse（42.71 s），同一进程内两次索引构建。符号与注册点逐项对照：
+
+| 符号 | 真实注册点（file:line） | A（现任 profile 17） | B（注册回调 20） |
+|---|---|---|---|
+| `archive_read_support_format_rar5` | `archive_read_support_format_rar5.c:4672` | ✅ | — |
+| `rar5_bid` | `:4675` | ✅ | ✅ |
+| `rar5_options` | `:4676` | — | ✅ |
+| `rar5_read_header` | `:4677` | ✅ | ✅ |
+| `rar5_read_data` | `:4678` | ✅ | ✅ |
+| `rar5_read_data_skip` | `:4679` | ✅ | ✅ |
+| `rar5_seek_data` | `:4680` | — | ✅ |
+| `rar5_cleanup` | `:4681` | ✅ | ✅ |
+| `rar5_capabilities` | `:4682` | — | ✅ |
+| `rar5_has_encrypted_entries` | `:4683` | — | ✅ |
+| `archive_read_support_format_7zip` | `archive_read_support_format_7zip.c:504` | ✅ | — |
+| `archive_read_format_7zip_bid` | `:507` | ✅ | ✅ |
+| `archive_read_format_7zip_read_header` | `:509` | ✅ | ✅ |
+| `archive_read_format_7zip_read_data` | `:510` | ✅ | ✅ |
+| `archive_read_format_7zip_read_data_skip` | `:511` | ✅ | ✅ |
+| `archive_read_format_7zip_cleanup` | `:513` | ✅ | ✅ |
+| `archive_read_support_format_7zip_capabilities` | `:514` | — | ✅ |
+| `archive_read_format_7zip_has_encrypted_entries` | `:515` | — | ✅ |
+| `archive_read_support_filter_xz` | `archive_read_support_filter_xz.c:109-110` | ✅ | — |
+| `xz_bidder_bid` | `:109` | ✅ | ✅ |
+| `xz_bidder_init` | `:110` | ✅ | ✅ |
+| `xz_filter_read` | `:459` | ✅ | ✅ |
+| `xz_filter_close` | `:460` | ✅ | ✅ |
+
+（7z 的 `.options` 在 `:508` 传 `NULL`，不是注册回调，故不入 B；两批共 23 个不同符号，A=17、B=20。）
+
+三臂结果：
+
+| 臂 | 入口集合 | status | path_count | truncated | 耗时 |
+|---|---|---|---|---|---|
+| A | 现任 profile 17 项（3 个注册 API + 14 个回调） | `budget_exhausted:max_paths_per_source` | **155 250** | true | 170.39 s |
+| B | 20 个注册回调（3 格式注册结构体的非 NULL 字段） | `budget_exhausted:max_paths_per_source` | **154 500** | true | 177.08 s |
+| C（诊断） | 仅 2 个注册 API：`archive_read_support_format_7zip`、`archive_read_support_format_rar5` | `path_found` | **465** | false | 98.96 s |
+
+**因果解释**：A/B 只差 750 条（<0.5%），说明扇出与是否保留注册 API 无关。扇出发生在 reader 回调 `rar5_read_header/rar5_read_data`、`archive_read_format_7zip_read_header/read_data`，它们进入共享解码/工具代码，扩散到与格式无关的下游；而注册 API 只把函数指针写入结构体、不调用 reader，因此单独运行时可达面极窄（C=465）。此前“7z+RAR5 465”的取法就是 C 的两个注册 API，**不是“已注册回调”**。
+
+**判据执行**：按用户写死的判据——B 臂 `truncated=true` 且量级 15 万（非数百到数千）→ **保持 A，不改 profile 数据表**，如实记录“API 级入口必然扇出”。若未来要把 cost 收到 465，只能把入口集改成 C（只留注册 API），那与 T4.1“API 及其下游真实入口”的要求冲突，需用户单独拍板。
 
