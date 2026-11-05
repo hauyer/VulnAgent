@@ -993,7 +993,7 @@ from vulnagent.research.program_facts import build_sync_program_index, mask_sour
 from vulnagent.research.program_index import ensure_reachability, ensure_taint
 from vulnagent.research.reachability import ReachabilitySummary
 from vulnagent.research.sink_catalog import SINK_TIER_ORDER
-from vulnagent.research.taint import TaintSummary
+from vulnagent.research.taint import TaintSummary, build_taint_path_sample
 from vulnagent.research.input_recipe import (
     materialize_experiment_inputs,
     resolve_binary_length_recipe,
@@ -1370,6 +1370,18 @@ def _record_taint_stage(
         "index_digest": summary.index_digest,
         "taint_digest": summary.taint_digest,
     }
+    # AUD-18 evidence sample: bounded (per-tier cap), never the full export.
+    # A sample failure is fail-closed in the stage only -- the run itself and
+    # the authoritative ``taint_summary.json`` must survive it.
+    try:
+        sample = build_taint_path_sample(summary)
+        (workspace / "taint_paths_sample.json").write_text(
+            json.dumps(sample, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8", newline="\n",
+        )
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        stage["sample_status"] = "failed"
+        stage["sample_reason"] = f"{type(exc).__name__}: {exc}"[:200]
     return stage, record("taint", data, path)
 
 

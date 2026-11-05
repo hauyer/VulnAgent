@@ -40,6 +40,8 @@ __all__ = [
     "normalize_taint_entry_names",
     "normalize_taint_scope_files",
     "build_taint_summary",
+    "build_taint_path_sample",
+    "MAX_TAINT_PATH_SAMPLE_PER_TIER",
     "taint_digest_for",
 ]
 
@@ -64,6 +66,14 @@ MAX_TAINT_ENTRY_NAMES = 2048
 
 #: Synthetic callsite prefix for assignment stores (no real call site exists).
 STORE_CALLSITE_PREFIX = "store:"
+
+#: Bounded on-disk path sample per sink tier. Rationale (2026-11-05): the
+#: real libarchive run has 51 607 ``write`` and 2 032 ``read`` paths, so a
+#: per-tier cap of 200 keeps the evidence file <= 400 rows (human-reviewable,
+#: ~40 KB) while still naming concrete source -> sink pairs. This is a SAMPLE,
+#: never a full export: ``sampled_of_total`` states the ratio, and the totals
+#: stay authoritative in ``taint_summary.json``.
+MAX_TAINT_PATH_SAMPLE_PER_TIER = 200
 
 #: Tier processing order (§2.3): high tiers first, ``read`` deferred.
 _TIER_ORDER: tuple[str, ...] = ("write", "exec", "leak", "read")
@@ -364,6 +374,58 @@ def taint_digest_for(index: ProgramIndex, caps: TaintCaps | None = None) -> str:
         _entry_basis_digest(basis),
         _scope_basis_digest(scope),
     )
+
+
+def build_taint_path_sample(
+    summary: TaintSummary,
+    *,
+    per_tier: int = MAX_TAINT_PATH_SAMPLE_PER_TIER,
+) -> dict[str, object]:
+    """AUD-18 evidence: bounded, deterministic path sample for the report.
+
+    Takes the first ``per_tier`` paths of each sink tier after sorting that
+    tier by ``path_id``. The sample is explicitly partial: ``sampled_of_total``
+    (``"400/53639"``) is written next to ``sample_digest`` so a reader can never
+    mistake it for the full projection. ``sample_digest`` covers the summary
+    anchor plus the sampled rows; recomputing it from the file bytes is the
+    on-disk integrity check.
+    """
+
+    if type(per_tier) is not int or per_tier <= 0:
+        raise ValueError("per_tier must be a positive int")
+    by_tier: dict[str, list[TaintPath]] = {}
+    for item in summary.paths:
+        by_tier.setdefault(item.sink.tier, []).append(item)
+    rows: list[dict[str, object]] = []
+    for tier in sorted(by_tier):
+        for item in sorted(by_tier[tier], key=lambda path: path.path_id)[:per_tier]:
+            rows.append({
+                "path_id": item.path_id,
+                "source_symbol": item.source.function or item.source.name,
+                "sink_symbol": item.sink.function,
+                "sink_name": item.sink.sink_name,
+                "sink_location": f"{item.sink.file}:{item.sink.line}",
+                "sink_tier": item.sink.tier,
+                "path_len": item.path_len,
+                "confidence": item.confidence,
+            })
+    canonical = json.dumps(
+        {"taint_digest": summary.taint_digest, "paths": rows},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    total = len(summary.paths)
+    return {
+        "sample_version": 1,
+        "per_tier": per_tier,
+        "sampled": len(rows),
+        "total": total,
+        "sampled_of_total": f"{len(rows)}/{total}",
+        "taint_digest": summary.taint_digest,
+        "sample_digest": hashlib.sha256(
+            canonical.encode("utf-8")
+        ).hexdigest(),
+        "paths": rows,
+    }
 
 
 def _entry_names(program_map: ProgramMap) -> list[str]:
