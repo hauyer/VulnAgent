@@ -157,6 +157,16 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className={language === "en" ? "text-[#2aa198] font-bold" : "text-[#839496]"}>EN</span>
           </button>
 
+          {/* CLI Terminal Facade (static, no build required) */}
+          <a
+            href="/terminal.html"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#fdfaf3] hover:bg-[#ffffff] border border-[#dfd6bf] text-xs font-mono font-bold text-[#586e75] hover:text-[#2aa198] transition-colors cursor-pointer shadow-2xs select-none"
+            title={language === "zh" ? "打开 CLI 终端风格控制台" : "Open the CLI-style console"}
+          >
+            <Terminal className="w-3.5 h-3.5 text-[#2aa198]" />
+            <span>CLI</span>
+          </a>
+
           {/* Command Palette Button (⌘K) */}
           <button
             onClick={onOpenCommandPalette}

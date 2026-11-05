@@ -1,0 +1,1855 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>vulnagent — research console</title>
+<style>
+:root {
+  --bg: #001b22;
+  --bg-soft: #002b36;
+  --panel: #073642;
+  --panel-2: #0a4452;
+  --line: #17505f;
+  --text: #93a1a1;
+  --text-dim: #657b83;
+  --bright: #eee8d5;
+  --green: #859900;
+  --green-bright: #b3c94a;
+  --yellow: #b58900;
+  --yellow-bright: #e0b93e;
+  --red: #dc322f;
+  --red-bright: #f05b56;
+  --cyan: #2aa198;
+  --blue: #268bd2;
+  --violet: #6c71c4;
+  --mono: "SFMono-Regular", "Cascadia Mono", "JetBrains Mono", Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 600px at 15% -10%, rgba(42, 161, 152, 0.10), transparent 60%),
+    radial-gradient(900px 500px at 95% 110%, rgba(38, 139, 210, 0.10), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.012) 0px,
+    rgba(255, 255, 255, 0.012) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  z-index: 9999;
+}
+
+.terminal {
+  width: min(1500px, 100%);
+  height: 100vh;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, rgba(7, 54, 66, 0.72), rgba(0, 27, 34, 0.94));
+  border-left: 1px solid rgba(23, 80, 95, 0.5);
+  border-right: 1px solid rgba(23, 80, 95, 0.5);
+}
+
+/* ---------- title bar ---------- */
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(0, 27, 34, 0.92);
+  flex-shrink: 0;
+}
+.dots { display: flex; gap: 6px; }
+.dot-btn {
+  width: 11px; height: 11px; border-radius: 50%;
+  border: 1px solid rgba(0,0,0,0.25);
+}
+.dot-btn.r { background: var(--red); }
+.dot-btn.y { background: var(--yellow); }
+.dot-btn.g { background: var(--green); }
+.title {
+  color: var(--bright);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.title .sub { color: var(--text-dim); font-weight: 400; margin-left: 8px; }
+.spacer { flex: 1; }
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--text-dim);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.mode-badge::before {
+  content: "";
+  width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor;
+}
+.mode-badge.ok { color: var(--green-bright); border-color: rgba(133,153,0,0.55); }
+.mode-badge.warn { color: var(--yellow-bright); border-color: rgba(181,137,0,0.55); }
+.mode-badge.bad { color: var(--red-bright); border-color: rgba(220,50,47,0.55); }
+.mode-badge.live::before { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.25; } }
+
+.btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: rgba(7, 54, 66, 0.5);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { border-color: var(--cyan); color: var(--bright); }
+.btn.primary { border-color: rgba(42,161,152,0.7); color: var(--cyan); }
+
+/* ---------- banner ---------- */
+.banner {
+  padding: 8px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(181, 137, 0, 0.12);
+  color: var(--yellow-bright);
+  flex-shrink: 0;
+}
+.banner.snapshot { background: rgba(38, 139, 210, 0.12); color: #7cc4f0; }
+.banner.info { background: rgba(42, 161, 152, 0.10); color: var(--cyan); }
+.banner strong { letter-spacing: 0.04em; }
+.hidden { display: none !important; }
+
+/* ---------- layout ---------- */
+.layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+}
+.sidebar {
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: rgba(0, 27, 34, 0.35);
+}
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+  color: var(--cyan);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+}
+.sidebar-head .stats { color: var(--text-dim); letter-spacing: 0; }
+.filters { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 12px 8px; }
+.filter {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.filter:hover { color: var(--text); }
+.filter.active { color: var(--cyan); border-color: var(--line); background: rgba(42,161,152,0.10); }
+.task-list { list-style: none; margin: 0; padding: 0 6px 14px; overflow-y: auto; flex: 1; }
+.task-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+  border-radius: 3px;
+}
+.task-item:hover { background: rgba(42,161,152,0.07); }
+.task-item.active {
+  background: rgba(42,161,152,0.13);
+  border-color: rgba(42,161,152,0.35);
+  border-left-color: var(--cyan);
+}
+.task-item .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-dim); }
+.task-item .dot.ok { background: var(--green-bright); }
+.task-item .dot.warn { background: var(--yellow-bright); }
+.task-item .dot.bad { background: var(--red-bright); }
+.task-main { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.task-target { color: var(--bright); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-sub { color: var(--text-dim); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-status { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; }
+.task-status.ok { color: var(--green-bright); }
+.task-status.warn { color: var(--yellow-bright); }
+.task-status.bad { color: var(--red-bright); }
+.task-status.muted { color: var(--text-dim); }
+.sidebar-foot { padding: 6px 12px; border-top: 1px solid var(--line); color: var(--text-dim); font-size: 10px; }
+
+.main {
+  overflow-y: auto;
+  padding: 14px 16px 28px;
+  min-width: 0;
+}
+.pane {
+  border: 1px solid var(--line);
+  background: rgba(7, 54, 66, 0.38);
+  border-radius: 4px;
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(23, 80, 95, 0.7);
+  background: rgba(0, 27, 34, 0.35);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--cyan);
+  flex-wrap: wrap;
+}
+.pane-head .right { margin-left: auto; display: flex; gap: 8px; align-items: center; color: var(--text-dim); letter-spacing: 0; }
+.pane-body { padding: 10px 12px; }
+
+/* ---------- run header ---------- */
+.prompt-line { color: var(--text-dim); margin-bottom: 8px; word-break: break-all; }
+.prompt-line .ps1 { color: var(--green-bright); margin-right: 8px; }
+.run-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 18px; }
+.kv { min-width: 0; }
+.kv .k { color: var(--text-dim); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; }
+.kv .v { color: var(--bright); font-size: 12px; word-break: break-all; }
+.kv .v.mono { color: var(--cyan); }
+.status-pill { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 2px; font-size: 11px; }
+.ok { color: var(--green-bright); }
+.warn { color: var(--yellow-bright); }
+.bad { color: var(--red-bright); }
+.muted { color: var(--text-dim); }
+.unknown { color: var(--text-dim); font-style: italic; }
+
+.term-strip {
+  margin-top: 10px;
+  border: 1px solid rgba(181, 137, 0, 0.5);
+  background: rgba(181, 137, 0, 0.10);
+  color: var(--yellow-bright);
+  padding: 6px 9px;
+  border-radius: 3px;
+  font-size: 12px;
+  word-break: break-word;
+}
+.term-strip.bad { border-color: rgba(220,50,47,0.55); background: rgba(220,50,47,0.10); color: var(--red-bright); }
+
+/* ---------- pipeline ---------- */
+.pipeline { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding-bottom: 2px; }
+.stage {
+  flex: 1 0 145px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 7px 9px;
+  background: rgba(0, 27, 34, 0.4);
+  min-width: 130px;
+}
+.stage + .stage { margin-left: 22px; position: relative; }
+.stage + .stage::before {
+  content: "\2192";
+  position: absolute;
+  left: -19px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.stage .name { font-size: 12px; color: var(--bright); letter-spacing: 0.05em; display: flex; justify-content: space-between; gap: 6px; }
+.stage .name .st { font-size: 10px; text-transform: uppercase; }
+.stage .detail { color: var(--text-dim); font-size: 10px; margin-top: 3px; word-break: break-word; }
+.stage.ok { border-color: rgba(133,153,0,0.55); background: rgba(133,153,0,0.08); }
+.stage.warn { border-color: rgba(181,137,0,0.5); background: rgba(181,137,0,0.08); }
+.stage.bad { border-color: rgba(220,50,47,0.55); background: rgba(220,50,47,0.08); }
+.route-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.chip {
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 0 6px;
+  font-size: 10px;
+  color: var(--text);
+  background: rgba(0,27,34,0.45);
+}
+.chip.active { border-color: rgba(42,161,152,0.6); color: var(--cyan); }
+
+/* ---------- metrics ---------- */
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.metric {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 8px 9px;
+  background: rgba(0, 27, 34, 0.45);
+  min-width: 0;
+}
+.metric .label { color: var(--text-dim); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; display: flex; justify-content: space-between; gap: 6px; }
+.metric .value { color: var(--bright); font-size: 20px; line-height: 1.25; margin-top: 3px; word-break: break-all; }
+.metric .value.small { font-size: 14px; }
+.metric .value.ok { color: var(--green-bright); }
+.metric .value.warn { color: var(--yellow-bright); }
+.metric .value.bad { color: var(--red-bright); }
+.metric .unit { color: var(--text-dim); font-size: 10px; }
+.metric .src { color: var(--text-dim); font-size: 9px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- log ---------- */
+.log {
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 11.5px;
+  padding: 8px 10px;
+  background: rgba(0, 15, 19, 0.55);
+  border-radius: 3px;
+  scroll-behavior: smooth;
+}
+.log-line { display: flex; gap: 7px; align-items: baseline; padding: 1px 0; }
+.log-line .ts { color: var(--text-dim); flex-shrink: 0; font-size: 10px; }
+.log-line .tag { flex-shrink: 0; color: var(--cyan); }
+.log-line .msg { color: var(--text); min-width: 0; word-break: break-word; }
+.log-line.ok .msg { color: #a6b84a; }
+.log-line.warn .msg { color: var(--yellow-bright); }
+.log-line.bad .msg { color: var(--red-bright); }
+.log-line.muted .msg { color: var(--text-dim); }
+.log-empty { color: var(--text-dim); font-style: italic; }
+
+/* ---------- tables ---------- */
+.table-wrap { overflow-x: auto; }
+table.ev-table { width: 100%; border-collapse: collapse; font-size: 11px; min-width: 720px; }
+table.ev-table th {
+  text-align: left;
+  color: var(--text-dim);
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  border-bottom: 1px solid var(--line);
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+table.ev-table td { padding: 4px 8px; border-bottom: 1px dashed rgba(23, 80, 95, 0.45); vertical-align: top; }
+table.ev-table tr:hover td { background: rgba(42, 161, 152, 0.06); }
+.ev-id { color: var(--cyan); white-space: nowrap; cursor: pointer; }
+.sha { color: var(--text); font-size: 10.5px; white-space: nowrap; }
+.more-btn { margin-top: 8px; }
+
+/* ---------- findings ---------- */
+.finding {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--text-dim);
+  border-radius: 3px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
+  background: rgba(0, 27, 34, 0.4);
+}
+.finding.ok { border-left-color: var(--green-bright); }
+.finding.warn { border-left-color: var(--yellow-bright); }
+.finding.bad { border-left-color: var(--red-bright); }
+.finding .f-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.finding .f-title { color: var(--bright); font-size: 12.5px; font-weight: 700; }
+.finding .f-meta { color: var(--text-dim); font-size: 10.5px; margin-top: 3px; word-break: break-word; }
+.finding .f-desc { color: var(--text); font-size: 11.5px; margin-top: 4px; }
+.tag {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+.tag.example { color: var(--violet); border-color: rgba(108,113,196,0.7); }
+.tag.count { color: var(--text-dim); border-color: var(--line); }
+.link { color: var(--blue); text-decoration: none; border-bottom: 1px dotted rgba(38,139,210,0.6); }
+.link:hover { color: #7cc4f0; }
+
+/* ---------- cli output ---------- */
+.cli-out {
+  flex-shrink: 0;
+  max-height: 118px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  background: rgba(0, 15, 19, 0.75);
+  padding: 6px 14px;
+  font-size: 11.5px;
+}
+.cli-out .cmd-echo { color: var(--green-bright); }
+.cli-out .out { color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.cli-out .err { color: var(--red-bright); }
+.cli-out .hint { color: var(--text-dim); }
+
+/* ---------- command bar ---------- */
+.cmdbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  background: rgba(0, 27, 34, 0.95);
+}
+.cmdbar .ps1 { color: var(--green-bright); white-space: nowrap; }
+.cmdbar input {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--bright);
+  font-family: var(--mono);
+  font-size: 13px;
+  caret-color: var(--cyan);
+  min-width: 0;
+}
+.cmdbar .hint { color: var(--text-dim); font-size: 10px; white-space: nowrap; }
+
+#toast {
+  position: fixed;
+  right: 18px;
+  bottom: 58px;
+  max-width: 70vw;
+  background: var(--panel-2);
+  border: 1px solid var(--cyan);
+  color: var(--bright);
+  padding: 7px 11px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity .18s, transform .18s;
+  pointer-events: none;
+  z-index: 10000;
+}
+#toast.show { opacity: 1; transform: translateY(0); }
+
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: rgba(0,15,19,0.4); }
+::-webkit-scrollbar-thumb { background: #17505f; border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: #21697d; }
+
+/* ---------- responsive ---------- */
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .sidebar { border-right: 0; border-bottom: 1px solid var(--line); max-height: 30vh; }
+  .task-list { display: flex; flex-direction: row; overflow-x: auto; overflow-y: hidden; gap: 6px; padding: 0 8px 8px; }
+  .task-item { flex: 0 0 210px; border: 1px solid var(--line); }
+  .sidebar-head, .filters { padding-left: 10px; padding-right: 10px; }
+  .main { padding: 10px 10px 24px; }
+  .title .sub { display: none; }
+  .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stage { flex: 0 0 150px; }
+  .btn { padding: 4px 7px; }
+}
+@media (max-width: 540px) {
+  .titlebar { gap: 7px; padding: 8px 9px; }
+  .title { font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mode-badge { font-size: 9.5px; }
+  .run-grid { grid-template-columns: 1fr 1fr; gap: 5px 10px; }
+  .metric-grid { grid-template-columns: 1fr 1fr; }
+  .metric .value { font-size: 17px; }
+  .cmdbar .hint { display: none; }
+  [data-cmd="reload"] { display: none; }
+  #btnSnapshot { padding: 4px 6px; font-size: 10px; }
+}
+</style>
+</head>
+<body>
+<div class="terminal">
+  <header class="titlebar">
+    <div class="dots"><span class="dot-btn r"></span><span class="dot-btn y"></span><span class="dot-btn g"></span></div>
+    <div class="title">vulnagent<span class="sub">research console</span></div>
+    <div class="spacer"></div>
+    <span id="modeBadge" class="mode-badge">connecting</span>
+    <button class="btn" data-cmd="reload" title="重新拉取数据">reload</button>
+    <button class="btn" id="btnSnapshot" title="载入导出的快照 JSON">load snapshot</button>
+    <button class="btn" data-cmd="demo" title="示例占位预览">demo</button>
+  </header>
+
+  <div id="banner" class="banner hidden"></div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head"><span>RUNS</span><span class="stats" id="taskStats"></span></div>
+      <div class="filters" id="filters">
+        <button class="filter active" data-filter="all">all</button>
+        <button class="filter" data-filter="running">running</button>
+        <button class="filter" data-filter="completed">completed</button>
+        <button class="filter" data-filter="failed">failed</button>
+        <button class="filter" data-filter="flagged">flagged</button>
+      </div>
+      <ul class="task-list" id="taskList"></ul>
+      <div class="sidebar-foot" id="sidebarFoot">-</div>
+    </aside>
+
+    <main class="main" id="main">
+      <section class="pane" id="runPane"></section>
+      <section class="pane" id="pipelinePane"></section>
+      <section class="pane" id="metricPane"></section>
+      <section class="pane" id="reportPane"></section>
+      <section class="pane" id="logPane"></section>
+      <section class="pane" id="evidencePane"></section>
+      <section class="pane" id="findingsPane"></section>
+    </main>
+  </div>
+
+  <div class="cli-out" id="cliOut">
+    <div class="out hint">输入 <span class="cmd-echo">help</span> 查看命令；数据模式：live / snapshot / demo。页面所有数值均有来源标注，缺失显示 unknown，不补零。</div>
+  </div>
+
+  <footer class="cmdbar">
+    <span class="ps1">vulnagent@local:~$</span>
+    <input id="cmd" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="help | ls | open 1 | metrics | timeline | evidence | findings | report | demo | snapshot | live">
+    <span class="hint">ENTER 执行</span>
+  </footer>
+
+  <div id="toast"></div>
+  <input type="file" id="fileInput" accept=".json,application/json" hidden>
+</div>
+
+<script>
+"use strict";
+
+/* =====================================================================
+ * VulnAgent terminal console
+ * Data modes:
+ *   live     -> same-origin FastAPI /api/* (真实接口)
+ *   snapshot -> 只读导出的 JSON (真实产物, 非实时)
+ *   demo     -> 示例占位, 界面上逐处标记 EXAMPLE
+ * 缺失字段一律显示 unknown, 不补 0, 不猜测。
+ * ===================================================================== */
+
+var state = {
+  mode: "boot",
+  apiBase: "",
+  tasks: [],
+  details: new Map(),
+  selectedId: null,
+  filter: "all",
+  watch: true,
+  timer: null,
+  snapshotMeta: null,
+  showAllEvidence: false,
+  logPaused: false,
+  history: [],
+  historyIndex: -1,
+  liveError: "",
+};
+
+var TERMINAL_STATUS = {
+  completed: true, failed: true, cancelled: true,
+};
+var RUNNING_STATUS = {
+  created: true, profiling: true, planning: true, analyzing: true,
+  dynamic_testing: true, verifying: true, reporting: true,
+};
+
+var OK_SET = ["completed","confirmed","ok","path_found","smoke_ok","accepted","available","prepared","sealed","written","response_returned","verified","reached"];
+var BAD_SET = ["failed","rejected","crash","crashed","error","invalid","blocked","partial_failed","build_failed","unhandled_exception","execution_failed"];
+var WARN_SET = ["candidate","verifying","uncertain","unknown","pending","budget_exhausted","deferred","deferred_by_budget","observation_unavailable","unavailable","degraded","prototype","truncated","not_available","skipped"];
+
+function toneOf(value) {
+  var s = String(value == null ? "" : value).toLowerCase();
+  if (OK_SET.indexOf(s) >= 0) return "ok";
+  if (BAD_SET.indexOf(s) >= 0) return "bad";
+  if (WARN_SET.indexOf(s) >= 0) return "warn";
+  if (s === "created") return "muted";
+  return "muted";
+}
+
+function esc(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+
+function isNum(value) {
+  return typeof value === "number" && isFinite(value);
+}
+
+function fmtNum(value) {
+  if (!isNum(value)) return null;
+  return value.toLocaleString("en-US");
+}
+
+function valOrUnknown(value, modifier) {
+  if (value == null || value === "") {
+    return '<span class="unknown">unknown</span>';
+  }
+  return '<span class="' + (modifier || "") + '">' + esc(value) + "</span>";
+}
+
+function numOrUnknown(value, modifier) {
+  if (!isNum(value)) return '<span class="unknown">unknown</span>';
+  return '<span class="' + (modifier || "") + '">' + esc(fmtNum(value)) + "</span>";
+}
+
+function shortId(value, n) {
+  if (!value) return "-";
+  var s = String(value);
+  if (s.indexOf("task-") === 0 || s.indexOf("evidence-") === 0 || s.indexOf("vulnerability-") === 0) {
+    var head = s.indexOf("-") + 1;
+    return s.slice(0, head) + s.slice(head, head + 8);
+  }
+  return s.length > (n || 18) ? s.slice(0, n || 18) + "…" : s;
+}
+
+function shaOf(ev) {
+  var d = ev && ev.data ? ev.data : {};
+  var candidates = ["sha256","artifact_sha256","index_digest","taint_digest","signature","record_sha256","input_sha256","stdout_sha256","binary_sha256","source_tree_sha256"];
+  for (var i = 0; i < candidates.length; i++) {
+    var v = d[candidates[i]];
+    if (typeof v === "string" && v.length >= 8) return v.slice(0, 12);
+  }
+  return null;
+}
+
+function timeOf(value) {
+  if (!value) return "-";
+  var d = new Date(value);
+  if (isNaN(d.getTime())) return String(value);
+  return d.toLocaleTimeString("en-GB", { hour12: false });
+}
+
+function dateOf(value) {
+  if (!value) return "-";
+  var d = new Date(value);
+  if (isNaN(d.getTime())) return String(value);
+  return d.toLocaleString("sv-SE", { hour12: false });
+}
+
+function baseName(path) {
+  if (!path) return "-";
+  var p = String(path).replace(/\\/g, "/");
+  var parts = p.split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : p;
+}
+
+function terminationOf(task) {
+  var meta = (task && task.metadata) || {};
+  return meta.termination || {};
+}
+
+function evidenceOf(taskId) {
+  var d = state.details.get(taskId);
+  return d && Array.isArray(d.evidence) ? d.evidence : null;
+}
+
+function findingsOf(taskId) {
+  var d = state.details.get(taskId);
+  return d && Array.isArray(d.findings) ? d.findings : null;
+}
+
+function verificationsOf(taskId) {
+  var d = state.details.get(taskId);
+  return d && Array.isArray(d.verifications) ? d.verifications : null;
+}
+
+function reportOf(taskId) {
+  var d = state.details.get(taskId);
+  return d && d.report ? d.report : null;
+}
+
+function latestEvidence(evs, predicate) {
+  if (!evs) return null;
+  var best = null;
+  for (var i = 0; i < evs.length; i++) {
+    var ev = evs[i];
+    if (!predicate(ev)) continue;
+    if (!best) { best = ev; continue; }
+    var a = (ev.data && ev.data.stage_sequence) || 0;
+    var b = (best.data && best.data.stage_sequence) || 0;
+    if (a >= b) best = ev;
+  }
+  return best;
+}
+
+function lastStage(evs, stage) {
+  return latestEvidence(evs, function (ev) { return ev.data && ev.data.stage === stage; });
+}
+
+function selectedTask() {
+  for (var i = 0; i < state.tasks.length; i++) {
+    if (state.tasks[i].task_id === state.selectedId) return state.tasks[i];
+  }
+  return null;
+}
+
+function exampleTag() {
+  return state.mode === "demo" ? ' <span class="tag example">example</span>' : "";
+}
+
+function toast(message) {
+  var el = document.getElementById("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(function () { el.classList.remove("show"); }, 2600);
+}
+
+/* ------------------------------------------------------------------ */
+/* data sources                                                        */
+/* ------------------------------------------------------------------ */
+
+function apiGet(path) {
+  return fetch(state.apiBase + path, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  }).then(function (res) {
+    if (!res.ok) throw new Error(res.status + " " + res.statusText);
+    return res.json();
+  });
+}
+
+function initLive() {
+  state.mode = "boot";
+  state.liveError = "";
+  renderMode();
+  return apiGet("/api/health")
+    .then(function () { return apiGet("/api/tasks"); })
+    .then(function (tasks) {
+      state.mode = "live";
+      state.snapshotMeta = null;
+      state.tasks = (tasks || []).slice();
+      state.details = new Map();
+      sortTasks();
+      state.selectedId = pickDefaultTask();
+      renderAll();
+      startWatch();
+      if (state.selectedId) return loadLiveDetail(state.selectedId, true);
+      return null;
+    })
+    .catch(function (err) {
+      state.liveError = err && err.message ? err.message : String(err);
+      state.mode = "demo";
+      loadDemo("API 不可达: " + state.liveError + "。当前显示示例占位数据。");
+      return null;
+    });
+}
+
+function loadLiveDetail(taskId, render) {
+  var base = "/api/tasks/" + encodeURIComponent(taskId);
+  var calls = [
+    apiGet(base + "/evidence"),
+    apiGet(base + "/findings"),
+    apiGet(base + "/verifications"),
+    apiGet(base + "/report"),
+  ];
+  return Promise.allSettled(calls).then(function (results) {
+    var detail = {
+      evidence: results[0].status === "fulfilled" ? results[0].value : [],
+      findings: results[1].status === "fulfilled" ? results[1].value : [],
+      verifications: results[2].status === "fulfilled" ? results[2].value : [],
+      report: results[3].status === "fulfilled" ? results[3].value : null,
+      loaded: {
+        evidence: results[0].status === "fulfilled",
+        findings: results[1].status === "fulfilled",
+        verifications: results[2].status === "fulfilled",
+        report: results[3].status === "fulfilled",
+      },
+    };
+    state.details.set(taskId, detail);
+    if (render && state.selectedId === taskId) renderMain();
+    return detail;
+  });
+}
+
+function sortTasks() {
+  state.tasks.sort(function (a, b) {
+    return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
+  });
+}
+
+function pickDefaultTask() {
+  var withDetail = state.tasks.filter(function (t) { return state.details.has(t.task_id); });
+  var pool = withDetail.length ? withDetail : state.tasks;
+  for (var i = 0; i < pool.length; i++) {
+    var t = pool[i];
+    if (!TERMINAL_STATUS[t.status] && t.status !== "created") return t.task_id;
+  }
+  for (var j = 0; j < pool.length; j++) {
+    if (pool[j].status !== "created") return pool[j].task_id;
+  }
+  return pool.length ? pool[0].task_id : null;
+}
+
+function loadSnapshotObject(obj, label) {
+  if (!obj || !Array.isArray(obj.tasks)) {
+    throw new Error("不是有效快照：缺少 tasks 数组");
+  }
+  state.mode = "snapshot";
+  state.tasks = obj.tasks.slice();
+  state.details = new Map();
+  var d = obj.details || {};
+  Object.keys(d).forEach(function (id) {
+    var item = d[id] || {};
+    state.details.set(id, {
+      evidence: item.evidence || [],
+      findings: item.findings || [],
+      verifications: item.verifications || [],
+      report: item.report || null,
+      messages: item.messages || [],
+      loaded: { evidence: true, findings: true, verifications: true, report: true },
+    });
+  });
+  state.snapshotMeta = {
+    generated_at: obj.generated_at || null,
+    source: obj.source || label || "snapshot",
+    name: label || "snapshot",
+    schema: obj.schema || null,
+  };
+  sortTasks();
+  state.selectedId = pickDefaultTask();
+  stopWatch();
+  renderAll();
+  renderMode();
+  renderBanner();
+  if (state.selectedId && !state.details.has(state.selectedId)) loadLiveDetail(state.selectedId, true);
+}
+
+function loadSnapshotFile(file) {
+  var reader = new FileReader();
+  reader.onload = function () {
+    try {
+      var obj = JSON.parse(String(reader.result));
+      loadSnapshotObject(obj, file.name);
+      cliPrint([{ text: "snapshot loaded: " + file.name + " (tasks=" + state.tasks.length + ")", cls: "out" }]);
+      toast("快照已载入：" + file.name);
+    } catch (err) {
+      cliPrint([{ text: "snapshot error: " + err.message, cls: "err" }]);
+      toast("快照解析失败：" + err.message);
+    }
+  };
+  reader.onerror = function () {
+    toast("文件读取失败");
+  };
+  reader.readAsText(file);
+}
+
+function loadDemo(reason) {
+  state.mode = "demo";
+  state.details = new Map();
+  state.snapshotMeta = null;
+  state.tasks = demoTasks();
+  state.details.set("demo-task-0001", demoDetail());
+  sortTasks();
+  state.selectedId = "demo-task-0001";
+  stopWatch();
+  renderAll();
+  renderBanner(reason);
+}
+
+/* ------------------------------------------------------------------ */
+/* demo placeholders (visibly marked; values replayed from real export)*/
+/* ------------------------------------------------------------------ */
+
+function demoTasks() {
+  return [
+    {
+      task_id: "demo-task-0001",
+      target: { target_id: "demo-target-1", path: "artifacts/research_runs/libarchive-03b4260-static/workspace/src", target_type: "project", language: "c", file_format: "rar5" },
+      status: "completed",
+      created_at: "2026-11-05T15:11:18Z",
+      updated_at: "2026-11-05T15:20:47Z",
+      error: null,
+      metadata: {
+        analysis_mode: "research",
+        execution_profile: "research",
+        termination: {
+          termination_reason: "workflow complete", termination_code: null, termination_detail: null,
+          step_limit_reached: false, execution_failed: false, fallback_used: false,
+          analysis_retries: 0, analysis_retry_exhausted: false, agent_steps_executed: 5,
+          route_history: ["planner", "fuzz", "verification", "reviewer", "report"],
+        },
+      },
+    },
+    {
+      task_id: "demo-task-0002",
+      target: { target_id: "demo-target-2", path: "demo/target.py", target_type: "source", language: "python", file_format: null },
+      status: "completed",
+      created_at: "2026-11-01T05:30:20Z",
+      updated_at: "2026-11-01T05:30:44Z",
+      error: null,
+      metadata: {
+        analysis_mode: "course_task",
+        termination: {
+          termination_reason: "workflow complete", termination_code: null, termination_detail: null,
+          route_history: ["planner", "source_analysis", "fuzz", "verification", "reviewer", "report"],
+          agent_steps_executed: 6,
+        },
+      },
+    },
+  ];
+}
+
+function demoDetail() {
+  var now = "2026-11-05T15:20:00Z";
+  return {
+    loaded: { evidence: true, findings: true, verifications: true, report: true },
+    evidence: [
+      { evidence_id: "evidence-demo-taint", task_id: "demo-task-0001", evidence_type: "tool_result", source: "research.discovery", description: "bounded static taint", data: { stage: "taint", stage_sequence: 7, status: "path_found", reason: "", truncated: false, path_count: 53639, tier_counts: { read: 2032, write: 51607 }, counters: { functions_analyzed: 169, steps: 217, paths: 53639, global_flows: 45447, scope_files: 3 } }, reliability: 0.9, created_at: now },
+      { evidence_id: "evidence-demo-direction", task_id: "demo-task-0001", evidence_type: "tool_result", source: "research.discovery", description: "autonomous direction", data: { stage: "autonomous_direction", stage_sequence: 29, selected_format: "rar5", selection_source: "deterministic_fallback", observations: [{ format: "7z", status: "completed", executed_units: 256, coverage_edges: 3582, coverage_features: 8948, crash_count: 0, elapsed_seconds: 2.75 }, { format: "rar5", status: "completed", executed_units: 256, coverage_edges: 3841, coverage_features: 9794, crash_count: 0, elapsed_seconds: 3.04 }, { format: "xz", status: "completed", executed_units: 256, coverage_edges: 3582, coverage_features: 8948, crash_count: 0, elapsed_seconds: 2.61 }] }, reliability: 0.85, created_at: now },
+      { evidence_id: "evidence-demo-campaign", task_id: "demo-task-0001", evidence_type: "tool_result", source: "research.discovery", description: "task campaign budget", data: { stage: "campaign", stage_sequence: 56, wall_cap: 780, wall_seconds: 293.18, elapsed_wall_seconds: 545.09, available: 442.53, executions: 6, crashes: 0, probes: 0, llm_calls: 0, stage_wall: { build: 282.31, probe: 9.73, run: 1.13 } }, reliability: 0.9, created_at: now },
+      { evidence_id: "evidence-demo-episode", task_id: "demo-task-0001", evidence_type: "tool_result", source: "research.discovery", description: "episode stopped by budget", data: { stage: "episode_execution_result", stage_sequence: 45, status: "budget_exhausted", failure_kind: "budget_exhausted", completed_round_count: 0, crash_count: 0, spent_seconds: 0, remaining_seconds: 199, coverage_status: "unavailable" }, reliability: 0.9, created_at: now },
+      { evidence_id: "evidence-demo-coverage", task_id: "demo-task-0001", evidence_type: "tool_result", source: "research.discovery", description: "coverage layers unavailable", data: { stage: "coverage_layers", stage_sequence: 54, status: "unavailable", reason: "episode_execution_stopped", counts: { instrumented_universe: null, static_reachable: null, dynamic_observed: null, target_observed: null } }, reliability: 0.8, created_at: now },
+      { evidence_id: "evidence-demo-runtime", task_id: "demo-task-0001", evidence_type: "runtime_trace", source: "fuzz.execution", description: "runner smoke unit", data: { executed: true, crashed: false, returncode: 0, elapsed_ms: 412.5, mutation_index: 0, seed_index: 0 }, reliability: 0.8, created_at: now },
+      { evidence_id: "evidence-demo-verify", task_id: "demo-task-0001", evidence_type: "verification_result", source: "verification", description: "verification deferred", data: { status: "uncertain", confidence: 0.2, rationale: "no crash observed inside the bounded pilot; hypothesis retained as under-observation", verification_deferred: true, verification_deferred_reason: "episode_execution_stopped" }, reliability: 0.7, created_at: now },
+    ],
+    findings: [
+      { vulnerability_id: "vulnerability-demo-1", task_id: "demo-task-0001", title: "Bounded static sink lead (not verified)", vulnerability_type: "memory_safety_lead", cwe_id: "CWE-787", description: "静态越界线索，仅作为 lead 展示，未经运行时确认。", target_id: "demo-target-1", location: { file_path: "src/archive_read_support_format_rar5.c", function_name: "parse_file_header", line_start: 812, line_end: 812 }, source_agent: "fuzz", producer: "AutomatedDiscovery", confidence: 0.31, severity: "UNKNOWN", evidence_ids: ["evidence-demo-taint"], status: "uncertain" },
+    ],
+    verifications: [
+      { vulnerability_id: "vulnerability-demo-1", task_id: "demo-task-0001", status: "uncertain", confidence: 0.2, rationale: "bounded pilot produced no crash; not a rejection", verification_deferred: true, referenced_evidence_ids: ["evidence-demo-taint"] },
+    ],
+    report: {
+      task_id: "demo-task-0001",
+      artifact_uri: "artifacts/reports/demo-task-0001.html",
+      metadata: { generator: "report", input_mode: "shared_context", version: "1" },
+      content: {
+        summary: { finding_count: 1, evidence_count: 7, verification_count: 1, findings_by_status: { candidate: 0, verifying: 0, confirmed: 0, rejected: 0, uncertain: 1 } },
+        risk_summary: { overall_level: "UNKNOWN", overall_level_cn: "未知", headline: "本次分析 1 项 lead，0 项确认；观测不足，结论保持 unknown。", conclusion: "observation_incomplete", termination_reason: "workflow complete", counts: { total: 1, confirmed: 0, rejected: 0, pending: 1, actionable: 0 } },
+        coverage: { status: "unavailable", reason: "episode_execution_stopped" },
+        task: { task_id: "demo-task-0001" },
+        limitations: ["静态污点表只是 lead 生成器，路径数不等于漏洞数", "预算内无崩溃不能自动反驳漏洞假设"],
+        mock: false,
+      },
+    },
+    messages: [],
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* rendering                                                           */
+/* ------------------------------------------------------------------ */
+
+function renderAll() {
+  renderMode();
+  renderBanner();
+  renderTaskList();
+  renderMain();
+}
+
+function renderMode() {
+  var badge = document.getElementById("modeBadge");
+  if (!badge) return;
+  var text = "connecting";
+  var cls = "mode-badge";
+  if (state.mode === "live") { text = "live"; cls += " ok live"; }
+  else if (state.mode === "snapshot") { text = "snapshot"; cls += " warn"; }
+  else if (state.mode === "demo") { text = "example"; cls += " warn"; }
+  else { text = "connecting"; }
+  badge.textContent = text;
+  badge.className = cls;
+  badge.title = state.mode === "live" ? ("API: " + (state.apiBase || "same-origin") + "/api")
+    : state.mode === "snapshot" ? ("快照: " + (state.snapshotMeta ? state.snapshotMeta.name : ""))
+    : state.mode === "demo" ? "示例占位，非真实实时数据" : "";
+}
+
+function renderBanner(reason) {
+  var banner = document.getElementById("banner");
+  if (!banner) return;
+  if (state.mode === "demo") {
+    banner.className = "banner";
+    banner.innerHTML = "<strong>示例占位 / EXAMPLE PLACEHOLDER</strong> — " +
+      "下列数值用于演示界面结构，不是本次新增的真实运行产物；界面内所有区块均带 <span class=\"tag example\">example</span> 标记。" +
+      (reason ? " 原因: " + esc(reason) : "") +
+      " 查看真实数据：启动后端后打开 <strong>/terminal.html</strong>（LIVE），或点击 <strong>load snapshot</strong> 载入只读导出的 JSON。";
+    banner.classList.remove("hidden");
+  } else if (state.mode === "snapshot") {
+    var meta = state.snapshotMeta || {};
+    banner.className = "banner snapshot";
+    banner.innerHTML = "<strong>静态快照 / SNAPSHOT (非实时)</strong> — 数据来自只读导出的真实任务库" +
+      (meta.generated_at ? "，生成于 " + esc(dateOf(meta.generated_at)) : "") +
+      (meta.source ? "，来源 " + esc(meta.source) : "") +
+      "。输入 <strong>live</strong> 可切回同源实时 API（需后端已启动且经 /terminal.html 访问）。";
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+function filteredTasks() {
+  return state.tasks.filter(function (t) {
+    var term = terminationOf(t);
+    if (state.filter === "running") return !!RUNNING_STATUS[t.status];
+    if (state.filter === "completed") return t.status === "completed";
+    if (state.filter === "failed") return t.status === "failed";
+    if (state.filter === "flagged") return !!(term.termination_code) || t.status === "failed" || term.termination_reason === "observation_unavailable";
+    return true;
+  });
+}
+
+function renderTaskList() {
+  var list = document.getElementById("taskList");
+  var stats = document.getElementById("taskStats");
+  if (!list) return;
+  var running = state.tasks.filter(function (t) { return !!RUNNING_STATUS[t.status]; }).length;
+  var failed = state.tasks.filter(function (t) { return t.status === "failed"; }).length;
+  if (stats) stats.textContent = state.tasks.length + " total · " + running + " running · " + failed + " failed";
+  var foot = document.getElementById("sidebarFoot");
+  if (foot) {
+    foot.textContent = state.mode === "live"
+      ? "source: /api/tasks · watch " + (state.watch ? "on (5s)" : "off")
+      : state.mode === "snapshot" ? "source: snapshot json · 非实时" : "source: example placeholder";
+  }
+  var items = filteredTasks();
+  if (!items.length) {
+    list.innerHTML = '<li class="task-item"><span class="task-sub">no task in this filter</span></li>';
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < items.length; i++) {
+    var t = items[i];
+    var term = terminationOf(t);
+    var tone = toneOf(t.status);
+    var code = term.termination_code;
+    var sub = shortId(t.task_id, 22) + " · " + (t.metadata && t.metadata.analysis_mode ? t.metadata.analysis_mode : "-");
+    if (code) sub += " · " + code;
+    html += '<li class="task-item ' + (t.task_id === state.selectedId ? "active" : "") + '" data-task="' + esc(t.task_id) + '">' +
+      '<span class="dot ' + tone + '"></span>' +
+      '<span class="task-main">' +
+        '<span class="task-target" title="' + esc(t.target && t.target.path ? t.target.path : "") + '">' + esc(baseName(t.target && t.target.path)) + "</span>" +
+        '<span class="task-sub" title="' + esc(t.task_id) + '">' + esc(sub) + "</span>" +
+      "</span>" +
+      '<span class="task-status ' + tone + '">' + esc(t.status) + "</span>" +
+    "</li>";
+  }
+  list.innerHTML = html;
+}
+
+function pane(title, right, body) {
+  return '<div class="pane-head"><span>' + title + "</span>" +
+    (right ? '<span class="right">' + right + "</span>" : "") +
+    "</div><div class=\"pane-body\">" + body + "</div>";
+}
+
+function renderMain() {
+  var task = selectedTask();
+  if (!task) {
+    document.getElementById("runPane").innerHTML = pane("RUN", "", '<div class="log-empty">未选择任务。输入 ls 查看运行列表。</div>');
+    ["pipelinePane", "metricPane", "reportPane", "logPane", "evidencePane", "findingsPane"].forEach(function (id) {
+      document.getElementById(id).innerHTML = "";
+    });
+    return;
+  }
+  var detail = state.details.get(task.task_id);
+  var evs = evidenceOf(task.task_id);
+  renderRunHead(task, evs);
+  renderPipeline(task, evs, detail);
+  renderMetrics(task, evs, detail);
+  renderReport(task, detail);
+  renderLog(task, evs, detail);
+  renderEvidence(task, evs, detail);
+  renderFindings(task, detail);
+}
+
+function renderRunHead(task, evs) {
+  var term = terminationOf(task);
+  var tone = toneOf(task.status);
+  var code = term.termination_code;
+  var detailText = term.termination_detail || (code ? "" : "—");
+  var modeText = (task.metadata && task.metadata.analysis_mode) || "-";
+  var runId = (task.metadata && task.metadata.run_id) || null;
+  if (!runId && evs) {
+    var campaign = lastStage(evs, "campaign");
+    if (campaign && campaign.data && campaign.data.run_id) runId = campaign.data.run_id;
+  }
+
+  var body =
+    '<div class="prompt-line"><span class="ps1">$</span>vulnagent inspect ' + esc(task.task_id) + exampleTag() + "</div>" +
+    '<div class="run-grid">' +
+      kv("status", '<span class="status-pill ' + tone + '">' + esc(task.status) + "</span>") +
+      kv("target", esc(task.target && task.target.path ? task.target.path : "-")) +
+      kv("type", esc(task.target && task.target.target_type ? task.target.target_type : "-")) +
+      kv("mode", esc(modeText)) +
+      kv("updated", esc(dateOf(task.updated_at))) +
+      kv("run_id", runId ? '<span class="mono">' + esc(runId) + "</span>" : '<span class="unknown">unknown</span>') +
+      kv("route", esc((term.route_history || []).join(" -> ") || "-")) +
+      kv("termination_code", code ? '<span class="warn">' + esc(code) + "</span>" : '<span class="muted">null</span>') +
+    "</div>";
+
+  if (code || (term.termination_reason && term.termination_reason !== "workflow complete")) {
+    var stripTone = code === "budget_exhausted" || term.execution_failed ? "bad" : "";
+    body += '<div class="term-strip ' + stripTone + '">TERMINATION: <strong>' + esc(code || "null") + "</strong>" +
+      " — reason=" + esc(term.termination_reason || "-") +
+      (term.termination_detail ? " · detail=" + esc(term.termination_detail) : "") +
+      (term.execution_failed ? " · execution_failed=true" : "") + "</div>";
+  }
+  if (task.error) {
+    body += '<div class="term-strip bad">ERROR: ' + esc(task.error) + "</div>";
+  }
+  if (state.mode === "snapshot" && !state.details.has(task.task_id)) {
+    body += '<div class="term-strip">SNAPSHOT 未包含该任务的详情（details 未导出），指标显示 unknown；请在左侧选择已导出的运行。</div>';
+  }
+  document.getElementById("runPane").innerHTML = pane("RUN", exampleTag(), body);
+}
+
+function kv(key, valueHtml) {
+  return '<div class="kv"><div class="k">' + esc(key) + '</div><div class="v">' + valueHtml + "</div></div>";
+}
+
+function renderPipeline(task, evs, detail) {
+  var term = terminationOf(task);
+  var route = term.route_history || [];
+  var canonical = ["planner", "fuzz", "verification", "reviewer", "report"];
+  var loaded = detail && detail.loaded ? detail.loaded : {};
+  var taint = evs ? lastStage(evs, "taint") : null;
+  var campaign = evs ? lastStage(evs, "campaign") : null;
+  var direction = evs ? lastStage(evs, "autonomous_direction") : null;
+  var episode = evs ? lastStage(evs, "episode_execution_result") : null;
+  var report = reportOf(task.task_id);
+  var verifications = verificationsOf(task.task_id);
+  var isTerminal = !!TERMINAL_STATUS[task.status];
+
+  function stageState(name) {
+    if (route.indexOf(name) >= 0) return "ok";
+    var lastRoute = route.length ? route[route.length - 1] : null;
+    if (lastRoute && canonical.indexOf(name) < canonical.indexOf(lastRoute)) return "skipped";
+    if (isTerminal) return "skipped";
+    return "pending";
+  }
+
+  function stageDetail(name) {
+    if (name === "planner") {
+      return term.agent_steps_executed != null
+        ? "agent_steps=" + term.agent_steps_executed
+        : '<span class="unknown">unknown</span>';
+    }
+    if (name === "fuzz") {
+      var parts = [];
+      if (taint && taint.data) {
+        parts.push("taint=" + (taint.data.status || "unknown"));
+        if (isNum(taint.data.path_count)) parts.push("paths=" + fmtNum(taint.data.path_count));
+      }
+      if (campaign && campaign.data) {
+        if (isNum(campaign.data.executions)) parts.push("exec=" + fmtNum(campaign.data.executions));
+        if (isNum(campaign.data.crashes)) parts.push("crash=" + fmtNum(campaign.data.crashes));
+      }
+      if (episode && episode.data && episode.data.status) parts.push("episode=" + episode.data.status);
+      if (direction && direction.data && direction.data.selected_format) parts.push("fmt=" + direction.data.selected_format);
+      return parts.length ? parts.join(" · ") : '<span class="unknown">no fuzz evidence</span>';
+    }
+    if (name === "verification") {
+      if (!verifications) return loaded.verifications ? "0 条" : '<span class="unknown">unknown</span>';
+      if (!verifications.length) return "0 条";
+      var counts = {};
+      verifications.forEach(function (v) {
+        var s = v.status || "unknown";
+        counts[s] = (counts[s] || 0) + 1;
+      });
+      return verifications.length + " 条 · " + Object.keys(counts).map(function (k) { return k + "=" + counts[k]; }).join(" ");
+    }
+    if (name === "reviewer") {
+      var risk = report && report.content ? report.content.risk_summary : null;
+      if (!risk) return report == null ? '<span class="unknown">no report</span>' : '<span class="unknown">unknown</span>';
+      return "risk=" + (risk.overall_level_cn || risk.overall_level || "unknown");
+    }
+    if (name === "report") {
+      if (!report) return '<span class="unknown">no report artifact</span>';
+      var uri = report.artifact_uri ? baseName(report.artifact_uri) : null;
+      return uri ? "artifact=" + esc(uri) : "report available";
+    }
+    return "";
+  }
+
+  var html = '<div class="pipeline">';
+  canonical.forEach(function (name) {
+    var tone = stageState(name);
+    var detailHtml = stageDetail(name);
+    html += '<div class="stage ' + tone + '">' +
+      '<div class="name"><span>' + esc(name) + '</span><span class="st ' + tone + '">' + esc(tone) + "</span></div>" +
+      '<div class="detail">' + detailHtml + "</div></div>";
+  });
+  html += "</div>";
+
+  var chips = route.map(function (name, idx) {
+    return '<span class="chip' + (idx === route.length - 1 && !isTerminal ? " active" : "") + '">' + esc(name) + "</span>";
+  }).join("");
+  if (!chips) chips = '<span class="chip">no route_history</span>';
+  html += '<div class="route-chips">' + chips + "</div>";
+
+  document.getElementById("pipelinePane").innerHTML = pane("STAGE PIPELINE", exampleTag() +
+    '<span class="tag count">route ' + route.length + "</span>", html);
+}
+
+function renderMetrics(task, evs, detail) {
+  var loaded = detail && detail.loaded ? detail.loaded : {};
+  var taint = evs ? lastStage(evs, "taint") : null;
+  var campaign = evs ? lastStage(evs, "campaign") : null;
+  var direction = evs ? lastStage(evs, "autonomous_direction") : null;
+  var episode = evs ? lastStage(evs, "episode_execution_result") : null;
+  var layers = evs ? lastStage(evs, "coverage_layers") : null;
+  var validity = evs ? lastStage(evs, "harness_validity") : null;
+  var term = terminationOf(task);
+  var report = reportOf(task.task_id);
+  var reportCoverage = report && report.content ? report.content.coverage : null;
+
+  function sourceLabel(ev, field) {
+    if (!ev) return field;
+    return field + " · " + shortId(ev.evidence_id, 16);
+  }
+
+  // executions
+  var executions = null, executionsSrc = "unknown";
+  if (campaign && campaign.data && isNum(campaign.data.executions)) { executions = campaign.data.executions; executionsSrc = sourceLabel(campaign, "campaign.executions"); }
+  else if (evs) {
+    var traces = evs.filter(function (e) { return e.evidence_type === "runtime_trace" && e.data && e.data.executed === true; });
+    if (evs.length) { executions = traces.length; executionsSrc = "runtime_trace.executed × " + traces.length; }
+  }
+
+  // coverage / features
+  var cov = null, covSrc = "unknown";
+  var ft = null, ftSrc = "unknown";
+  if (direction && direction.data) {
+    var obs = direction.data.observations || [];
+    var chosen = null;
+    for (var i = 0; i < obs.length; i++) {
+      if (obs[i].format === direction.data.selected_format) chosen = obs[i];
+    }
+    if (!chosen && obs.length) chosen = obs[obs.length - 1];
+    if (chosen) {
+      if (isNum(chosen.coverage_edges)) { cov = chosen.coverage_edges; covSrc = "pilot observation · " + chosen.format; }
+      if (isNum(chosen.coverage_features)) { ft = chosen.coverage_features; ftSrc = "pilot features · " + chosen.format; }
+    }
+  }
+  if (cov == null && layers && layers.data && layers.data.counts && isNum(layers.data.counts.target_observed)) {
+    cov = layers.data.counts.target_observed; covSrc = "coverage_layers.target_observed";
+  }
+  if (cov == null && reportCoverage && reportCoverage.counts && isNum(reportCoverage.counts.target_observed)) {
+    cov = reportCoverage.counts.target_observed; covSrc = "report.coverage.target_observed";
+  }
+  if (cov == null && validity && validity.data && validity.data.smoke_tail_display) {
+    var tail = String(validity.data.smoke_tail_display);
+    var covMatch = tail.match(/cov:\s*([0-9]+)/g);
+    var ftMatch = tail.match(/ft:\s*([0-9]+)/g);
+    if (covMatch && covMatch.length) { cov = Number(covMatch[covMatch.length - 1].replace(/[^0-9]/g, "")); covSrc = "harness smoke tail (cov)"; }
+    if (ftMatch && ftMatch.length) { ft = Number(ftMatch[ftMatch.length - 1].replace(/[^0-9]/g, "")); ftSrc = "harness smoke tail (ft)"; }
+  }
+
+  // crash_count
+  var crashCount = null, crashSrc = "unknown";
+  if (campaign && campaign.data && isNum(campaign.data.crashes)) { crashCount = campaign.data.crashes; crashSrc = sourceLabel(campaign, "campaign.crashes"); }
+  else if (episode && episode.data && isNum(episode.data.crash_count)) { crashCount = episode.data.crash_count; crashSrc = sourceLabel(episode, "episode.crash_count"); }
+  else if (evs && evs.length) {
+    var crashLogs = evs.filter(function (e) { return e.evidence_type === "crash_log"; });
+    crashCount = crashLogs.length; crashSrc = "crash_log evidence × " + crashLogs.length;
+  }
+
+  // path_count / taint
+  var pathCount = null, pathSrc = "unknown";
+  var taintStatus = null, taintTruncated = null;
+  if (taint && taint.data) {
+    if (isNum(taint.data.path_count)) { pathCount = taint.data.path_count; pathSrc = sourceLabel(taint, "taint.path_count"); }
+    taintStatus = taint.data.status || null;
+    if (typeof taint.data.truncated === "boolean") taintTruncated = taint.data.truncated;
+  }
+
+  // termination
+  var code = term.termination_code;
+  var codeValue = code ? esc(code) : '<span class="muted">null</span>';
+  var detailText = term.termination_detail || term.termination_reason || "-";
+  var episodeStatus = episode && episode.data ? episode.data.status : null;
+  var episodeTone = episodeStatus ? toneOf(episodeStatus) : "muted";
+
+  var findings = findingsOf(task.task_id);
+  var evCount = evs ? evs.length : null;
+
+  var metrics = [
+    metric("executions", numOrUnknown(executions, executions != null && executions > 0 ? "ok" : ""), "次", executionsSrc),
+    metric("cov", numOrUnknown(cov, cov != null ? "ok" : ""), "edges", covSrc),
+    metric("ft", numOrUnknown(ft, ft != null ? "ok" : ""), "features", ftSrc),
+    metric("crash_count", numOrUnknown(crashCount, crashCount != null && crashCount > 0 ? "bad" : (crashCount === 0 ? "ok" : "")), "次", crashSrc),
+    metric("path_count", numOrUnknown(pathCount, pathCount != null && pathCount > 0 ? "warn" : ""), "paths", pathSrc),
+    metric("taint status", taintStatus ? '<span class="' + toneOf(taintStatus) + '">' + esc(taintStatus) + "</span>" : '<span class="unknown">unknown</span>', taintTruncated === null ? "" : (taintTruncated ? "truncated" : "not truncated"), taint ? sourceLabel(taint, "taint.status") : "stage=taint"),
+    metric("termination code", codeValue, "code", "task.metadata.termination"),
+    metric("termination detail", '<span class="' + toneOf(code || term.termination_reason) + ' small">' + esc(detailText) + "</span>", "reason/detail", "task.metadata.termination"),
+    metric("episode", episodeStatus ? '<span class="' + episodeTone + ' small">' + esc(episodeStatus) + "</span>" : '<span class="unknown small">unknown</span>', "status", episode ? sourceLabel(episode, "episode_execution_result") : "stage=episode_execution_result"),
+    metric("evidence", evCount != null ? numOrUnknown(evCount) : (loaded.evidence === false ? '<span class="unknown">unknown</span>' : numOrUnknown(null)), "objects", evs ? "detail.evidence" : "not loaded"),
+    metric("findings", findings ? numOrUnknown(findings.length, findings.length ? "warn" : "") : '<span class="unknown">unknown</span>', "candidates", "detail.findings"),
+  ];
+
+  document.getElementById("metricPane").innerHTML = pane("RUN METRICS", exampleTag() +
+    '<span class="tag count">unknown != 0</span><span class="tag count">paths != vulns</span>', '<div class="metric-grid">' + metrics.join("") + "</div>");
+}
+
+function metric(label, valueHtml, unit, src) {
+  var valueClass = valueHtml.indexOf('class="ok"') >= 0 ? "ok" : valueHtml.indexOf('class="bad"') >= 0 ? "bad" : valueHtml.indexOf('class="warn"') >= 0 ? "warn" : "";
+  return '<div class="metric">' +
+    '<div class="label"><span>' + esc(label) + "</span>" + exampleTag() + "</div>" +
+    '<div class="value ' + (String(valueHtml).indexOf("small") >= 0 ? "small " : "") + valueClass + '">' + valueHtml + "</div>" +
+    '<div class="unit">' + esc(unit || "") + "</div>" +
+    '<div class="src" title="' + esc(src) + '">src: ' + esc(src) + "</div>" +
+  "</div>";
+}
+
+function renderReport(task, detail) {
+  var report = reportOf(task.task_id);
+  var loaded = detail && detail.loaded ? detail.loaded : {};
+  var body;
+  if (!report) {
+    body = '<div class="log-empty">' + (loaded.report === false ? '<span class="unknown">unknown</span> — report 未加载' : "no report artifact") + "</div>";
+  } else {
+    var content = report.content || {};
+    var risk = content.risk_summary || {};
+    var summary = content.summary || {};
+    var counts = risk.counts || {};
+    var links = state.mode === "live"
+      ? '<span class="right"><a class="link" href="' + esc(state.apiBase + "/api/tasks/" + task.task_id + "/report.html") + '" target="_blank" rel="noreferrer">report.html</a> ' +
+        '<a class="link" href="' + esc(state.apiBase + "/api/tasks/" + task.task_id + "/report.pdf") + '" target="_blank" rel="noreferrer">report.pdf</a></span>'
+      : "";
+    body = '<div class="kv"><div class="k">headline</div><div class="v">' + esc(risk.headline || "-") + "</div></div>" +
+      '<div class="run-grid" style="margin-top:8px">' +
+        kv("overall_level", esc(risk.overall_level_cn || risk.overall_level || "unknown")) +
+        kv("conclusion", esc(risk.conclusion || "unknown")) +
+        kv("termination_reason", esc(risk.termination_reason || "unknown")) +
+        kv("findings", esc(summary.finding_count != null ? summary.finding_count : (counts.total != null ? counts.total : "unknown"))) +
+        kv("confirmed", esc(counts.confirmed != null ? counts.confirmed : "unknown")) +
+        kv("pending", esc(counts.pending != null ? counts.pending : "unknown")) +
+        kv("rejected", esc(counts.rejected != null ? counts.rejected : "unknown")) +
+        kv("coverage", esc(content.coverage && content.coverage.status ? content.coverage.status : "unknown")) +
+        kv("artifact", esc(report.artifact_uri || "-")) +
+      "</div>";
+    if (content.limitations && content.limitations.length) {
+      body += '<div class="kv" style="margin-top:8px"><div class="k">limitations</div><div class="v">' +
+        content.limitations.slice(0, 6).map(function (x) { return "- " + esc(x); }).join("<br>") + "</div></div>";
+    }
+    document.getElementById("reportPane").innerHTML =
+      '<div class="pane-head"><span>REPORT</span>' + links + exampleTag() + "</div><div class=\"pane-body\">" + body + "</div>";
+    return;
+  }
+  document.getElementById("reportPane").innerHTML = pane("REPORT", exampleTag(), body);
+}
+
+function renderLog(task, evs, detail) {
+  var lines = [];
+  if (detail && detail.messages && detail.messages.length) {
+    detail.messages.forEach(function (m) {
+      if (!m.route) return;
+      lines.push({
+        at: m.created_at,
+        tag: m.route,
+        text: (m.sender || "-") + " -> " + (m.receiver || "-") + (m.objective ? " · " + m.objective : ""),
+        tone: "muted",
+        seq: 0,
+        kind: "message",
+      });
+    });
+  }
+  if (evs) {
+    evs.forEach(function (ev) {
+      var d = ev.data || {};
+      if (ev.evidence_type === "model_reasoning_summary" || d.stage === "model_call_started" || d.stage === "model_call_consumed") return;
+      var tag = d.stage || ev.evidence_type || "evidence";
+      var status = d.status || (d.ok === true ? "ok" : null);
+      var tone = toneOf(status);
+      if (ev.evidence_type === "crash_log") tone = "bad";
+      var fact = lineFact(d);
+      var desc = ev.description ? " — " + ev.description : "";
+      lines.push({
+        at: ev.created_at,
+        tag: tag,
+        text: (status ? "[" + status + "] " : "") + fact + desc + "  (" + shortId(ev.evidence_id, 14) + ")",
+        tone: tone,
+        seq: isNum(d.stage_sequence) ? d.stage_sequence : 0,
+        kind: "evidence",
+      });
+    });
+  }
+  lines.sort(function (a, b) {
+    var ta = a.at ? new Date(a.at).getTime() : 0;
+    var tb = b.at ? new Date(b.at).getTime() : 0;
+    if (ta && tb && ta !== tb) return ta - tb;
+    return (a.seq || 0) - (b.seq || 0);
+  });
+  lines = lines.slice(-160);
+  var html = lines.length
+    ? lines.map(function (l) {
+        return '<div class="log-line ' + (l.tone || "muted") + '">' +
+          '<span class="ts">' + esc(timeOf(l.at)) + "</span>" +
+          '<span class="tag">' + esc(l.tag) + "</span>" +
+          '<span class="msg">' + esc(l.text) + "</span></div>";
+      }).join("")
+    : '<div class="log-empty">' + (evs ? "no log line" : '<span class="unknown">unknown</span> — evidence 未加载') + "</div>";
+  var logEl = '<div class="log" id="logBox">' + html + "</div>";
+  document.getElementById("logPane").innerHTML = pane("LOG STREAM", exampleTag() +
+    '<span class="tag count">' + lines.length + " lines</span>", logEl);
+  var box = document.getElementById("logBox");
+  if (box && !state.logPaused) box.scrollTop = box.scrollHeight;
+}
+
+function lineFact(d) {
+  var parts = [];
+  if (d.stage === "taint") {
+    if (d.status) parts.push("taint=" + d.status);
+    if (isNum(d.path_count)) parts.push("paths=" + fmtNum(d.path_count));
+    if (d.truncated === true) parts.push("truncated");
+  } else if (d.stage === "campaign") {
+    if (isNum(d.executions)) parts.push("exec=" + fmtNum(d.executions));
+    if (isNum(d.crashes)) parts.push("crash=" + fmtNum(d.crashes));
+    if (isNum(d.elapsed_wall_seconds)) parts.push("wall=" + Math.round(d.elapsed_wall_seconds) + "s");
+  } else if (d.stage === "autonomous_direction") {
+    if (d.selected_format) parts.push("format=" + d.selected_format);
+    if (d.selection_source) parts.push("source=" + d.selection_source);
+  } else if (d.stage === "episode_execution_result") {
+    if (d.failure_kind) parts.push("failure=" + d.failure_kind);
+    if (isNum(d.crash_count)) parts.push("crash=" + fmtNum(d.crash_count));
+    if (isNum(d.remaining_seconds)) parts.push("remaining=" + Math.round(d.remaining_seconds) + "s");
+  } else if (d.stage === "reachability") {
+    if (isNum(d.entry_count)) parts.push("entries=" + fmtNum(d.entry_count));
+    if (isNum(d.sink_count)) parts.push("sinks=" + fmtNum(d.sink_count));
+  } else if (d.stage === "program_index") {
+    if (isNum(d.declared_entries)) parts.push("entries=" + fmtNum(d.declared_entries));
+    if (isNum(d.call_sites)) parts.push("callsites=" + fmtNum(d.call_sites));
+  } else if (d.stage === "harness_validity") {
+    if (d.smoke) parts.push("smoke=" + d.smoke);
+    if (d.type_origin) parts.push("type_origin=" + d.type_origin);
+    if (d.input_reach_state) parts.push("reach=" + d.input_reach_state);
+  } else if (d.stage === "preparation") {
+    if (isNum(d.elapsed_seconds)) parts.push("prep=" + Math.round(d.elapsed_seconds) + "s");
+    if (isNum(d.fuzz_budget_available_seconds)) parts.push("fuzz_budget=" + Math.round(d.fuzz_budget_available_seconds) + "s");
+  } else if (d.stage === "coverage_layers") {
+    if (d.status) parts.push("coverage=" + d.status);
+    if (d.reason) parts.push("reason=" + d.reason);
+  } else if (d.returncode != null && d.executed === true) {
+    parts.push("rc=" + d.returncode);
+    if (isNum(d.elapsed_ms)) parts.push("ms=" + Math.round(d.elapsed_ms));
+  }
+  if (d.reason && parts.length === 0) parts.push("reason=" + d.reason);
+  return parts.join(" · ");
+}
+
+function renderEvidence(task, evs, detail) {
+  var loaded = detail && detail.loaded ? detail.loaded : {};
+  if (!evs) {
+    document.getElementById("evidencePane").innerHTML = pane("EVIDENCE CHAIN", exampleTag(), '<div class="log-empty">' + (loaded.evidence === false ? '<span class="unknown">unknown</span> — evidence 未加载' : "no evidence") + "</div>");
+    return;
+  }
+  var all = evs.slice().sort(function (a, b) {
+    return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
+  });
+  var rows = state.showAllEvidence ? all : all.slice(0, 60);
+  var html = '<div class="table-wrap"><table class="ev-table"><thead><tr>' +
+    "<th>evidence_id</th><th>type</th><th>stage / status</th><th>sha256 prefix</th><th>reliability</th><th>created</th>" +
+    "</tr></thead><tbody>";
+  rows.forEach(function (ev) {
+    var d = ev.data || {};
+    var stage = d.stage || "-";
+    var status = d.status || (d.ok === true ? "ok" : "-");
+    var sha = shaOf(ev);
+    html += "<tr>" +
+      '<td><span class="ev-id" data-copy="' + esc(ev.evidence_id) + '" title="click to copy full id">' + esc(shortId(ev.evidence_id, 22)) + "</span></td>" +
+      "<td>" + esc(ev.evidence_type || "-") + "</td>" +
+      '<td>' + esc(stage) + ' <span class="' + toneOf(status) + '">' + esc(status) + "</span></td>" +
+      '<td class="sha">' + (sha ? esc(sha) : '<span class="unknown">unknown</span>') + "</td>" +
+      "<td>" + (isNum(ev.reliability) ? ev.reliability.toFixed(2) : '<span class="unknown">unknown</span>') + "</td>" +
+      "<td>" + esc(dateOf(ev.created_at)) + "</td>" +
+    "</tr>";
+  });
+  html += "</tbody></table></div>";
+  var right = exampleTag() + '<span class="tag count">' + all.length + " total</span>";
+  if (all.length > rows.length) {
+    html += '<button class="btn more-btn" data-more="1">显示全部 ' + all.length + " 条</button>";
+  } else if (all.length > 60) {
+    html += '<button class="btn more-btn" data-more="0">仅显示前 60 条</button>';
+  }
+  document.getElementById("evidencePane").innerHTML = pane("EVIDENCE CHAIN", right, html);
+}
+
+function renderFindings(task, detail) {
+  var findings = findingsOf(task.task_id);
+  var loaded = detail && detail.loaded ? detail.loaded : {};
+  if (!findings) {
+    document.getElementById("findingsPane").innerHTML = pane("FINDINGS", exampleTag(),
+      '<div class="log-empty">' + (loaded.findings === false ? '<span class="unknown">unknown</span> — findings 未加载' : "no findings") + "</div>");
+    return;
+  }
+  if (!findings.length) {
+    document.getElementById("findingsPane").innerHTML = pane("FINDINGS", exampleTag() + '<span class="tag count">0</span>',
+      '<div class="log-empty">0 findings — 该次运行未产生候选（真实计数，不补零）。</div>');
+    return;
+  }
+  var html = findings.map(function (f) {
+    var tone = toneOf(f.status);
+    var loc = f.location && f.location.file_path
+      ? f.location.file_path + (f.location.line_start != null ? ":" + f.location.line_start : "")
+      : "-";
+    var evIds = (f.evidence_ids || []).map(function (id) {
+      return '<span class="chip">' + esc(shortId(id, 18)) + "</span>";
+    }).join(" ");
+    return '<div class="finding ' + tone + '">' +
+      '<div class="f-head"><span class="tag ' + tone + '">' + esc(f.status || "unknown") + "</span>" +
+        '<span class="f-title">' + esc(f.title || "(untitled)") + "</span>" +
+        '<span class="tag count">' + esc(f.cwe_id || "cwe unknown") + "</span>" +
+        '<span class="tag count">severity ' + esc(f.severity || "unknown") + "</span>" +
+        '<span class="tag count">conf ' + (isNum(f.confidence) ? f.confidence.toFixed(2) : "unknown") + "</span></div>" +
+      '<div class="f-meta">' + esc(loc) + " · producer=" + esc(f.producer || f.source_agent || "-") + " · " + esc(f.vulnerability_id) + "</div>" +
+      (f.description ? '<div class="f-desc">' + esc(f.description) + "</div>" : "") +
+      (evIds ? '<div class="f-meta">evidence: ' + evIds + "</div>" : "") +
+    "</div>";
+  }).join("");
+  var statusCounts = {};
+  findings.forEach(function (f) {
+    var s = f.status || "unknown";
+    statusCounts[s] = (statusCounts[s] || 0) + 1;
+  });
+  var right = exampleTag() + '<span class="tag count">' + findings.length + " · " +
+    Object.keys(statusCounts).map(function (k) { return k + "=" + statusCounts[k]; }).join(" ") + "</span>";
+  document.getElementById("findingsPane").innerHTML = pane("FINDINGS", right, html);
+}
+
+/* ------------------------------------------------------------------ */
+/* events                                                              */
+/* ------------------------------------------------------------------ */
+
+function selectTask(taskId) {
+  if (!taskId) return;
+  state.selectedId = taskId;
+  state.showAllEvidence = false;
+  renderTaskList();
+  var detail = state.details.get(taskId);
+  if (state.mode === "live" && !detail) {
+    document.getElementById("main").scrollTop = 0;
+    loadLiveDetail(taskId, true);
+  }
+  renderMain();
+  var main = document.getElementById("main");
+  if (main) main.scrollTop = 0;
+}
+
+function startWatch() {
+  stopWatch();
+  if (state.mode !== "live" || !state.watch) return;
+  state.timer = setInterval(function () {
+    if (document.hidden) return;
+    apiGet("/api/tasks").then(function (tasks) {
+      state.tasks = tasks || [];
+      sortTasks();
+      renderTaskList();
+      if (state.selectedId) {
+        var task = selectedTask();
+        if (task && !TERMINAL_STATUS[task.status]) {
+          loadLiveDetail(state.selectedId, true);
+        } else {
+          renderMain();
+        }
+      }
+    }).catch(function () { /* keep last known data; do not fabricate */ });
+  }, 5000);
+}
+
+function stopWatch() {
+  if (state.timer) clearInterval(state.timer);
+  state.timer = null;
+}
+
+/* ------------------------------------------------------------------ */
+/* CLI                                                                 */
+/* ------------------------------------------------------------------ */
+
+function cliPrint(lines) {
+  var box = document.getElementById("cliOut");
+  if (!box) return;
+  lines.forEach(function (line) {
+    var div = document.createElement("div");
+    div.className = line.cls || "out";
+    div.textContent = line.text;
+    box.appendChild(div);
+  });
+  while (box.childNodes.length > 120) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function cliError(text) {
+  cliPrint([{ text: text, cls: "err" }]);
+  toast(text);
+}
+
+function runCommand(raw) {
+  var text = String(raw == null ? "" : raw).trim();
+  if (!text) return;
+  state.history.push(text);
+  state.historyIndex = -1;
+  cliPrint([{ text: "vulnagent@local:~$ " + text, cls: "cmd-echo" }]);
+  var parts = text.split(/\s+/);
+  var cmd = parts[0].toLowerCase();
+  var arg = parts.slice(1).join(" ");
+  var task = selectedTask();
+
+  try {
+    if (cmd === "help" || cmd === "?") {
+      cliPrint([
+        { text: "commands:", cls: "out" },
+        { text: "  ls [all|running|completed|failed|flagged]   列出任务", cls: "out" },
+        { text: "  open <index|task-id-prefix>                  选择任务", cls: "out" },
+        { text: "  status       当前任务状态 / 终止码", cls: "out" },
+        { text: "  metrics      executions / cov / ft / crash / path / taint", cls: "out" },
+        { text: "  timeline     最近阶段日志", cls: "out" },
+        { text: "  evidence [n] 证据链（含 sha256 前缀）", cls: "out" },
+        { text: "  findings     候选与状态", cls: "out" },
+        { text: "  report       报告摘要", cls: "out" },
+        { text: "  demo         示例占位预览（明确标记）", cls: "out" },
+        { text: "  snapshot     载入只读导出的 JSON 快照", cls: "out" },
+        { text: "  live         切回同源实时 API", cls: "out" },
+        { text: "  watch on|off 实时刷新（5s）", cls: "out" },
+        { text: "  api <base>   设置 API 根地址（默认 same-origin）", cls: "out" },
+        { text: "  [示例占位标出 example，未知值显示 unknown，绝不补 0]", cls: "hint" },
+      ]);
+      return;
+    }
+    if (cmd === "clear") { document.getElementById("cliOut").innerHTML = ""; return; }
+    if (cmd === "demo") { loadDemo("用户执行 demo 命令"); cliPrint([{ text: "demo mode: 示例占位已载入", cls: "hint" }]); return; }
+    if (cmd === "snapshot") { document.getElementById("fileInput").click(); return; }
+    if (cmd === "live") { initLive(); return; }
+    if (cmd === "reload") { if (state.mode === "snapshot") { renderAll(); } else { initLive(); } return; }
+    if (cmd === "watch") {
+      if (arg === "off") { state.watch = false; stopWatch(); cliPrint([{ text: "watch off", cls: "hint" }]); }
+      else if (arg === "on") { state.watch = true; startWatch(); cliPrint([{ text: "watch on (5s)", cls: "hint" }]); }
+      else cliPrint([{ text: "usage: watch on|off", cls: "err" }]);
+      renderTaskList();
+      return;
+    }
+    if (cmd === "api") {
+      if (!arg) { cliPrint([{ text: "api base = " + (state.apiBase || "same-origin"), cls: "out" }]); return; }
+      state.apiBase = arg.replace(/\/+$/, "");
+      cliPrint([{ text: "api base = " + state.apiBase + "，正在重连…", cls: "hint" }]);
+      initLive();
+      return;
+    }
+    if (cmd === "ls") {
+      var filter = (arg || "all").toLowerCase();
+      if (["all","running","completed","failed","flagged"].indexOf(filter) < 0) filter = "all";
+      state.filter = filter;
+      document.querySelectorAll(".filter").forEach(function (el) {
+        el.classList.toggle("active", el.getAttribute("data-filter") === filter);
+      });
+      renderTaskList();
+      var items = filteredTasks();
+      var lines = items.slice(0, 30).map(function (t, idx) {
+        return { text: String(idx + 1).padStart(2, "0") + "  " + t.status.padEnd(15) + " " + shortId(t.task_id, 24) + "  " + baseName(t.target && t.target.path), cls: "out" };
+      });
+      cliPrint(lines.length ? lines : [{ text: "no task in this filter", cls: "hint" }]);
+      return;
+    }
+    if (cmd === "open") {
+      if (!arg) throw new Error("usage: open <index|task-id-prefix>");
+      var index = Number(arg);
+      var target = null;
+      if (!isNaN(index) && index >= 1 && index <= filteredTasks().length) {
+        target = filteredTasks()[index - 1];
+      } else {
+        for (var i = 0; i < state.tasks.length; i++) {
+          if (state.tasks[i].task_id.indexOf(arg) === 0 || state.tasks[i].task_id.endsWith(arg)) { target = state.tasks[i]; break; }
+        }
+      }
+      if (!target) throw new Error("task not found: " + arg);
+      selectTask(target.task_id);
+      cliPrint([{ text: "opened " + target.task_id + " (" + target.status + ")", cls: "out" }]);
+      return;
+    }
+    if (!task) throw new Error("未选择任务，先执行 ls / open");
+
+    if (cmd === "status") {
+      var term = terminationOf(task);
+      cliPrint([
+        { text: "task      " + task.task_id, cls: "out" },
+        { text: "status    " + task.status, cls: "out" },
+        { text: "target    " + (task.target && task.target.path ? task.target.path : "-"), cls: "out" },
+        { text: "mode      " + (task.metadata && task.metadata.analysis_mode ? task.metadata.analysis_mode : "-"), cls: "out" },
+        { text: "route     " + ((term.route_history || []).join(" -> ") || "-"), cls: "out" },
+        { text: "term_code " + (term.termination_code || "null") + "  reason=" + (term.termination_reason || "-") +
+          (term.termination_detail ? "  detail=" + term.termination_detail : ""), cls: "out" },
+      ]);
+      return;
+    }
+    if (cmd === "metrics") {
+      var evs = evidenceOf(task.task_id) || [];
+      var campaign = lastStage(evs, "campaign");
+      var taint = lastStage(evs, "taint");
+      var direction = lastStage(evs, "autonomous_direction");
+      var episode = lastStage(evs, "episode_execution_result");
+      var term2 = terminationOf(task);
+      cliPrint([
+        { text: "executions  " + (campaign && isNum(campaign.data.executions) ? campaign.data.executions : "unknown"), cls: "out" },
+        { text: "cov         " + (direction && direction.data && direction.data.observations ? JSON.stringify(direction.data.observations.map(function (o) { return { format: o.format, cov: o.coverage_edges, ft: o.coverage_features, crash: o.crash_count }; })) : "unknown"), cls: "out" },
+        { text: "crash_count " + (campaign && isNum(campaign.data.crashes) ? campaign.data.crashes : "unknown"), cls: "out" },
+        { text: "path_count  " + (taint && isNum(taint.data.path_count) ? taint.data.path_count : "unknown"), cls: "out" },
+        { text: "taint       " + (taint && taint.data.status ? taint.data.status : "unknown") + (taint && taint.data.truncated === true ? " (truncated)" : ""), cls: "out" },
+        { text: "episode     " + (episode && episode.data.status ? episode.data.status : "unknown"), cls: "out" },
+        { text: "term_code   " + (term2.termination_code || "null") + "  reason=" + (term2.termination_reason || "-"), cls: "out" },
+      ]);
+      return;
+    }
+    if (cmd === "timeline") {
+      var evs2 = evidenceOf(task.task_id) || [];
+      var lines2 = evs2.filter(function (ev) { return ev.data && ev.data.stage; })
+        .sort(function (a, b) { return ((a.data.stage_sequence || 0) - (b.data.stage_sequence || 0)); })
+        .slice(-24)
+        .map(function (ev) {
+          return { text: String(ev.data.stage_sequence || "-").padStart(3, " ") + "  " + (ev.data.stage || "").padEnd(34, " ") + " " + (ev.data.status || "") + "  " + lineFact(ev.data), cls: "out" };
+        });
+      cliPrint(lines2.length ? lines2 : [{ text: "no timeline evidence", cls: "hint" }]);
+      return;
+    }
+    if (cmd === "evidence") {
+      var evs3 = evidenceOf(task.task_id) || [];
+      var n = arg ? Number(arg) : 12;
+      if (isNaN(n) || n <= 0) n = 12;
+      cliPrint(evs3.slice(-n).map(function (ev) {
+        return { text: shortId(ev.evidence_id, 22) + "  " + (ev.evidence_type || "-").padEnd(22) + " sha=" + (shaOf(ev) || "unknown") + "  " + (ev.data && ev.data.stage ? ev.data.stage : ""), cls: "out" };
+      }).concat([{ text: "total evidence = " + evs3.length, cls: "hint" }]));
+      return;
+    }
+    if (cmd === "findings") {
+      var fs = findingsOf(task.task_id);
+      if (!fs) { cliPrint([{ text: "findings 未加载 (unknown)", cls: "hint" }]); return; }
+      cliPrint(fs.length ? fs.map(function (f) {
+        return { text: "[" + (f.status || "unknown") + "] " + (f.title || "") + "  " + (f.cwe_id || "") + "  conf=" + (isNum(f.confidence) ? f.confidence.toFixed(2) : "unknown"), cls: "out" };
+      }) : [{ text: "0 findings (真实计数)", cls: "hint" }]);
+      return;
+    }
+    if (cmd === "report") {
+      var rep = reportOf(task.task_id);
+      if (!rep) { cliPrint([{ text: "no report artifact", cls: "hint" }]); return; }
+      var risk = (rep.content && rep.content.risk_summary) || {};
+      var summary = (rep.content && rep.content.summary) || {};
+      var counts = risk.counts || {};
+      cliPrint([
+        { text: "headline  " + (risk.headline || "-"), cls: "out" },
+        { text: "level     " + (risk.overall_level_cn || risk.overall_level || "unknown"), cls: "out" },
+        { text: "findings  " + (summary.finding_count != null ? summary.finding_count : "unknown") + "  confirmed=" + (counts.confirmed != null ? counts.confirmed : "unknown") + "  pending=" + (counts.pending != null ? counts.pending : "unknown"), cls: "out" },
+        { text: "artifact  " + (rep.artifact_uri || "-"), cls: "out" },
+      ]);
+      return;
+    }
+    throw new Error("unknown command: " + cmd + " (try help)");
+  } catch (err) {
+    cliError("error: " + (err && err.message ? err.message : String(err)));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* wiring                                                              */
+/* ------------------------------------------------------------------ */
+
+function bind() {
+  document.getElementById("taskList").addEventListener("click", function (e) {
+    var row = e.target.closest("[data-task]");
+    if (row) selectTask(row.getAttribute("data-task"));
+  });
+  document.getElementById("filters").addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-filter]");
+    if (!btn) return;
+    state.filter = btn.getAttribute("data-filter");
+    document.querySelectorAll(".filter").forEach(function (el) { el.classList.toggle("active", el === btn); });
+    renderTaskList();
+  });
+  document.getElementById("btnSnapshot").addEventListener("click", function () {
+    document.getElementById("fileInput").click();
+  });
+  document.getElementById("fileInput").addEventListener("change", function (e) {
+    var file = e.target.files && e.target.files[0];
+    if (file) loadSnapshotFile(file);
+    e.target.value = "";
+  });
+  document.querySelectorAll("[data-cmd]").forEach(function (el) {
+    el.addEventListener("click", function () { runCommand(el.getAttribute("data-cmd")); });
+  });
+  document.addEventListener("click", function (e) {
+    var copy = e.target.closest("[data-copy]");
+    if (copy) {
+      var id = copy.getAttribute("data-copy");
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(id).then(function () { toast("已复制 " + id); }).catch(function () { toast(id); });
+      } else { toast(id); }
+      return;
+    }
+    var more = e.target.closest("[data-more]");
+    if (more) { state.showAllEvidence = more.getAttribute("data-more") === "1"; renderMain(); return; }
+  });
+  var input = document.getElementById("cmd");
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      var value = input.value;
+      input.value = "";
+      runCommand(value);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!state.history.length) return;
+      if (state.historyIndex < 0) state.historyIndex = state.history.length - 1;
+      else state.historyIndex = Math.max(0, state.historyIndex - 1);
+      input.value = state.history[state.historyIndex] || "";
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (state.historyIndex < 0) return;
+      state.historyIndex = Math.min(state.history.length - 1, state.historyIndex + 1);
+      input.value = state.history[state.historyIndex] || "";
+    }
+  });
+  var logBox = document.getElementById("logPane");
+  logBox.addEventListener("scroll", function (e) {
+    if (e.target && e.target.id === "logBox") {
+      var box = e.target;
+      state.logPaused = box.scrollTop + box.clientHeight < box.scrollHeight - 24;
+    }
+  }, true);
+  window.addEventListener("dragover", function (e) { e.preventDefault(); });
+  window.addEventListener("drop", function (e) {
+    e.preventDefault();
+    var file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) loadSnapshotFile(file);
+  });
+  document.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      input.focus();
+    }
+  });
+}
+
+function boot() {
+  bind();
+  var params = new URLSearchParams(location.search);
+  var snapshotParam = params.get("snapshot");
+  var apiParam = params.get("api");
+  if (apiParam) state.apiBase = apiParam.replace(/\/+$/, "");
+  if (snapshotParam) {
+    fetch(snapshotParam, { cache: "no-store" })
+      .then(function (res) { if (!res.ok) throw new Error(res.status + " " + res.statusText); return res.json(); })
+      .then(function (obj) { loadSnapshotObject(obj, snapshotParam); })
+      .catch(function (err) { initLive().then(function () { if (state.mode === "demo") renderBanner("快照加载失败: " + err.message); }); });
+    return;
+  }
+  initLive();
+}
+
+document.addEventListener("DOMContentLoaded", boot);
+</script>
+</body>
+</html>
