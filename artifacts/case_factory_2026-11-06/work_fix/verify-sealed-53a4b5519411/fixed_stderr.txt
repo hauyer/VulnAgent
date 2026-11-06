@@ -1,0 +1,11 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3503717281
+INFO: Loaded 3 modules   (182524 inline 8-bit counters): 13708 [0x7aba70b239e0, 0x7aba70b26f6c), 959 [0x7aba70b716e8, 0x7aba70b71aa7), 167857 [0x2d02e50, 0x2d2be01), 
+INFO: Loaded 3 PC tables (182524 PCs): 13708 [0x7aba70b26f70,0x7aba70b5c830), 959 [0x7aba70b71aa8,0x7aba70b75698), 167857 [0x2479e50,0x2709960), 
+/out/gstoraster_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /workspace/poc.bin
+Executed /workspace/poc.bin in 647 ms
+***
+*** NOTE: fuzzing was not performed, you have only
+***       executed the target code on a fixed set of inputs.
+***

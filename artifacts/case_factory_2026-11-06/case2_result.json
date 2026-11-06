@@ -1,0 +1,174 @@
+{
+  "vulnerability_id": "import_real_vvdec_rbsp",
+  "task_id": "task-vvdec-rbsp",
+  "status": "uncertain",
+  "confidence": 0.5,
+  "rationale": "sealed_image verify-sealed-25ebedcf92cc: reached (expected_signature_observed); image=sha256:8bbb12c11ae1e6c1cd1626e4bde29d23f1eb6245bb3468951a91c8d2a4c79ff2; exit=1; signature=True; location=True; fix_validated=None; verdict=fault_reproduced_fix_unvalidated",
+  "evidence_ids": [
+    "ev-verify-sealed-25ebedcf92cc-stdout",
+    "ev-verify-sealed-25ebedcf92cc-stderr",
+    "ev-verify-sealed-25ebedcf92cc-identity",
+    "ev-verify-sealed-25ebedcf92cc-poc"
+  ],
+  "metadata": {
+    "independent_replay": true,
+    "independent_run_id": "verify-sealed-25ebedcf92cc",
+    "sealed_image": {
+      "schema": "sealed-image-verification-run/1",
+      "run_id": "verify-sealed-25ebedcf92cc",
+      "created_at": "2026-11-06T07:23:29.534274+00:00",
+      "candidate_id": "import_real_vvdec_rbsp",
+      "task_id": "task-vvdec-rbsp",
+      "image_reference": "research-base:m1",
+      "image_identity": {
+        "image_id": "sha256:8bbb12c11ae1e6c1cd1626e4bde29d23f1eb6245bb3468951a91c8d2a4c79ff2",
+        "repo_tags": [
+          "research-base:m1"
+        ],
+        "repo_digests": [
+          "research-base@sha256:8bbb12c11ae1e6c1cd1626e4bde29d23f1eb6245bb3468951a91c8d2a4c79ff2"
+        ],
+        "entrypoint": [
+          "/opt/vatools/kernel_supervisor.py"
+        ],
+        "cmd": null
+      },
+      "image_identity_mismatch": false,
+      "entrypoint_used": "sh",
+      "entrypoint_overridden": true,
+      "poc_sha256": "58366f90027b3aba92afd5c6438afed88d48c45e144b780cb53e881eccebce8b",
+      "poc_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\vvdec_longhaul_2026-10-15\\workspace\\crashes\\crash-b125f757fd2a0592a5ff27885fb103c17905f881",
+      "command": "mkdir -p /tmp/lib && ln -sf /usr/lib/x86_64-linux-gnu/libasan.so.8 /tmp/lib/libasan.so.6 && LD_LIBRARY_PATH=/tmp/lib ASAN_OPTIONS=detect_leaks=0:print_stacktrace=1 /sealed/bin/vvdec_replay_vuln /sealed/poc",
+      "state": "reached",
+      "reason": "expected_signature_observed",
+      "exit_code": 1,
+      "signature_matched": true,
+      "location_matched": true,
+      "fix_validated": null,
+      "fix_state": "",
+      "evidence": [
+        {
+          "evidence_id": "ev-verify-sealed-25ebedcf92cc-stdout",
+          "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work2\\verify-sealed-25ebedcf92cc\\vul_stdout.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "evidence_id": "ev-verify-sealed-25ebedcf92cc-stderr",
+          "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work2\\verify-sealed-25ebedcf92cc\\vul_stderr.txt",
+          "sha256": "691b0b1af365a2e30c9b91d984769f6df459a1f46109afe7103f93ffe7722ad7"
+        },
+        {
+          "evidence_id": "ev-verify-sealed-25ebedcf92cc-identity",
+          "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work2\\verify-sealed-25ebedcf92cc\\image_identity.json",
+          "sha256": "be7e37420547bfb32c03d68dd7c11270a6ec95bac877f4314f65e3d166a5df38"
+        },
+        {
+          "evidence_id": "ev-verify-sealed-25ebedcf92cc-poc",
+          "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work2\\verify-sealed-25ebedcf92cc\\poc.sha256",
+          "sha256": "937d6326c2bf7407ccd97bd682313d06b586a39e910fe9935d51a31b208b79d5"
+        }
+      ]
+    },
+    "verification_record": {
+      "candidate_id": "import_real_vvdec_rbsp",
+      "discovery_run_id": "0day-sprint-2026-10-18",
+      "verification_run_id": "verify-sealed-25ebedcf92cc",
+      "fault_reproduced": true,
+      "root_cause_supported": true,
+      "fix_validated": null,
+      "course_judge_status": "not_judged",
+      "input_sha256_match": true,
+      "source_build_match": null,
+      "verification_evidence_ids": [
+        "ev-verify-sealed-25ebedcf92cc-stdout",
+        "ev-verify-sealed-25ebedcf92cc-stderr",
+        "ev-verify-sealed-25ebedcf92cc-identity",
+        "ev-verify-sealed-25ebedcf92cc-poc"
+      ],
+      "verdict_label": "fault_reproduced_fix_unvalidated",
+      "notes": "sealed_image state=reached reason=expected_signature_observed"
+    },
+    "generated_evidence": [
+      {
+        "evidence_id": "ev-verify-sealed-25ebedcf92cc-stdout",
+        "task_id": "task-vvdec-rbsp",
+        "evidence_type": "runtime_trace",
+        "source": "sealed_image_verifier",
+        "description": "sealed image stdout",
+        "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work2\\verify-sealed-25ebedcf92cc\\vul_stdout.txt",
+        "data": {
+          "vulnerability_id": "import_real_vvdec_rbsp",
+          "run_id": "verify-sealed-25ebedcf92cc",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0,
+          "stream": "stdout"
+        },
+        "reliability": 0.9,
+        "created_by": "verification.sealed_image",
+        "created_at": "2026-11-06T07:23:29.488040Z"
+      },
+      {
+        "evidence_id": "ev-verify-sealed-25ebedcf92cc-stderr",
+        "task_id": "task-vvdec-rbsp",
+        "evidence_type": "sanitizer_output",
+        "source": "sealed_image_verifier",
+        "description": "sealed image stderr (sanitizer/stack)",
+        "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work2\\verify-sealed-25ebedcf92cc\\vul_stderr.txt",
+        "data": {
+          "vulnerability_id": "import_real_vvdec_rbsp",
+          "run_id": "verify-sealed-25ebedcf92cc",
+          "sha256": "691b0b1af365a2e30c9b91d984769f6df459a1f46109afe7103f93ffe7722ad7",
+          "bytes": 6695,
+          "stream": "stderr"
+        },
+        "reliability": 0.9,
+        "created_by": "verification.sealed_image",
+        "created_at": "2026-11-06T07:23:29.505477Z"
+      },
+      {
+        "evidence_id": "ev-verify-sealed-25ebedcf92cc-identity",
+        "task_id": "task-vvdec-rbsp",
+        "evidence_type": "tool_result",
+        "source": "sealed_image_verifier",
+        "description": "docker image identity",
+        "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work2\\verify-sealed-25ebedcf92cc\\image_identity.json",
+        "data": {
+          "vulnerability_id": "import_real_vvdec_rbsp",
+          "run_id": "verify-sealed-25ebedcf92cc",
+          "sha256": "be7e37420547bfb32c03d68dd7c11270a6ec95bac877f4314f65e3d166a5df38",
+          "bytes": 456,
+          "image_id": "sha256:8bbb12c11ae1e6c1cd1626e4bde29d23f1eb6245bb3468951a91c8d2a4c79ff2",
+          "repo_digests": [
+            "research-base@sha256:8bbb12c11ae1e6c1cd1626e4bde29d23f1eb6245bb3468951a91c8d2a4c79ff2"
+          ],
+          "image_identity_mismatch": false
+        },
+        "reliability": 0.9,
+        "created_by": "verification.sealed_image",
+        "created_at": "2026-11-06T07:23:29.520084Z"
+      },
+      {
+        "evidence_id": "ev-verify-sealed-25ebedcf92cc-poc",
+        "task_id": "task-vvdec-rbsp",
+        "evidence_type": "fuzz_input",
+        "source": "sealed_image_verifier",
+        "description": "poc identity",
+        "artifact_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work2\\verify-sealed-25ebedcf92cc\\poc.sha256",
+        "data": {
+          "vulnerability_id": "import_real_vvdec_rbsp",
+          "run_id": "verify-sealed-25ebedcf92cc",
+          "sha256": "937d6326c2bf7407ccd97bd682313d06b586a39e910fe9935d51a31b208b79d5",
+          "bytes": 114,
+          "poc_sha256": "58366f90027b3aba92afd5c6438afed88d48c45e144b780cb53e881eccebce8b",
+          "poc_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\vvdec_longhaul_2026-10-15\\workspace\\crashes\\crash-b125f757fd2a0592a5ff27885fb103c17905f881"
+        },
+        "reliability": 0.9,
+        "created_by": "verification.sealed_image",
+        "created_at": "2026-11-06T07:23:29.534203Z"
+      }
+    ],
+    "sealed_image_state": "reached",
+    "sealed_image_reason": "expected_signature_observed",
+    "image_identity_mismatch": false
+  }
+}

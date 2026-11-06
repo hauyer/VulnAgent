@@ -1,0 +1,7 @@
+cd /src/ghostpdl
+/bin/arvo compile > /workspace/compile_vuln.log 2>&1
+rc=$?
+printf '%s\n' "$rc" > /workspace/compile_vuln.exit
+if [ "$rc" -ne 0 ]; then exit 97; fi
+cp /sealed/poc /workspace/poc.bin
+/out/gstoraster_fuzzer -runs=1 /workspace/poc.bin
