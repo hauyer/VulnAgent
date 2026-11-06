@@ -1,0 +1,43 @@
+﻿# branch=baseline-2026-11-02 head=44f9582
+# scope: artifacts/delivery_2026-11-07 artifacts/course_cases_ledger.json artifacts/case_factory_2026-11-06 artifacts/blind_recall_2026-11-06
+ M artifacts/course_cases_ledger.json
+?? artifacts/blind_recall_2026-11-06/run_aud28_arvo-1972.json
+?? artifacts/blind_recall_2026-11-06/run_aud28_arvo-65393.json
+?? artifacts/case_factory_2026-11-06/ARVO_CASES.md
+?? artifacts/case_factory_2026-11-06/CASE_DOSSIERS.md
+?? artifacts/case_factory_2026-11-06/ELIGIBLE_AFTER_RUBRIC.md
+?? artifacts/case_factory_2026-11-06/TASK_A_images.md
+?? artifacts/case_factory_2026-11-06/arvo.db
+?? artifacts/case_factory_2026-11-06/arvo_batch_summary.json
+?? artifacts/case_factory_2026-11-06/audit_three.py
+?? artifacts/case_factory_2026-11-06/budget_plan.json
+?? artifacts/case_factory_2026-11-06/case_entries_dump.json
+?? artifacts/case_factory_2026-11-06/cases/
+?? artifacts/case_factory_2026-11-06/classify_candidates.py
+?? artifacts/case_factory_2026-11-06/eligibility_check.py
+?? artifacts/case_factory_2026-11-06/fill_case_fields.py
+?? artifacts/case_factory_2026-11-06/fix_local_65393/
+?? artifacts/case_factory_2026-11-06/high_all.json
+?? artifacts/case_factory_2026-11-06/list_high.py
+?? artifacts/case_factory_2026-11-06/list_high_small.py
+?? artifacts/case_factory_2026-11-06/manifest_probe.json
+?? artifacts/case_factory_2026-11-06/new_case_1972/source/
+?? artifacts/case_factory_2026-11-06/new_case_1972/work/
+?? artifacts/case_factory_2026-11-06/new_case_44034/source/
+?? artifacts/case_factory_2026-11-06/new_case_44034/work/
+?? artifacts/case_factory_2026-11-06/new_case_65393/source/
+?? artifacts/case_factory_2026-11-06/new_case_65393/work/
+?? artifacts/case_factory_2026-11-06/oss_fuzz_mappings.csv
+?? artifacts/case_factory_2026-11-06/pick_high.py
+?? artifacts/case_factory_2026-11-06/plan_budget.ps1
+?? artifacts/case_factory_2026-11-06/probe_manifests.ps1
+?? artifacts/case_factory_2026-11-06/query_arvo.py
+?? artifacts/case_factory_2026-11-06/query_arvo2.py
+?? artifacts/case_factory_2026-11-06/query_candidates.py
+?? artifacts/case_factory_2026-11-06/report_arvo_stats.py
+?? artifacts/case_factory_2026-11-06/run_arvo_batch.py
+?? artifacts/case_factory_2026-11-06/sum_budget.py
+?? artifacts/case_factory_2026-11-06/wavpack_stability.ps1
+?? artifacts/case_factory_2026-11-06/work_arvo/
+?? artifacts/case_factory_2026-11-06/writeback_audit_arvo.jsonl
+?? artifacts/delivery_2026-11-07/

@@ -1,0 +1,17 @@
+﻿docker.exe : INFO: Running with entropic power schedule (0xFF, 100).
+At D:\课程设计小学期\VulnAgent\artifacts\case_factory_2026-11-06\wavpack_stability.ps1:16 char:5
++     & docker run --pull=never --rm --network none @extra -v "${poc}:/ ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (INFO: Running w...le (0xFF, 100).:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+INFO: Seed: 4213622306
+INFO: Loaded 1 modules   (2402 inline 8-bit counters): 2402 [0x5e4aae3263a8, 0x5e4aae326d0a), 
+INFO: Loaded 1 PC tables (2402 PCs): 2402 [0x5e4aae326d10,0x5e4aae330330), 
+/out/fuzzer: Running 1 inputs 1 time(s) each.
+Running: /sealed/poc
+Executed /sealed/poc in 13 ms
+***
+*** NOTE: fuzzing was not performed, you have only
+***       executed the target code on a fixed set of inputs.
+***

@@ -1,0 +1,140 @@
+﻿{
+    "runs":  [
+                 {
+                     "mode":  "unconstrained",
+                     "run":  1,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  2,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  3,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  4,
+                     "exit":  0,
+                     "asan":  false
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  5,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  6,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  7,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  8,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  9,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "unconstrained",
+                     "run":  10,
+                     "exit":  0,
+                     "asan":  false
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  1,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  2,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  3,
+                     "exit":  0,
+                     "asan":  false
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  4,
+                     "exit":  0,
+                     "asan":  false
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  5,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  6,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  7,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  8,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  9,
+                     "exit":  134,
+                     "asan":  true
+                 },
+                 {
+                     "mode":  "constrained",
+                     "run":  10,
+                     "exit":  134,
+                     "asan":  true
+                 }
+             ],
+    "summary":  [
+                    {
+                        "mode":  "unconstrained",
+                        "runs":  10,
+                        "asan_crashes":  8,
+                        "clean_exit":  2,
+                        "exits":  "134,134,134,0,134,134,134,134,134,0"
+                    },
+                    {
+                        "mode":  "constrained",
+                        "runs":  10,
+                        "asan_crashes":  8,
+                        "clean_exit":  2,
+                        "exits":  "134,134,0,0,134,134,134,134,134,134"
+                    }
+                ]
+}

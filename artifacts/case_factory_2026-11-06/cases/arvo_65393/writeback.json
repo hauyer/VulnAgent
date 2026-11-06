@@ -1,0 +1,14 @@
+{
+  "applied": true,
+  "code": "applied",
+  "detail": "review_status confirmed from run verify-sealed-280e373d2aa9",
+  "case_id": "import_arvo_repro_65393",
+  "verification_run_id": "verify-sealed-280e373d2aa9",
+  "eligibility_status": "pending_course_rubric",
+  "eligibility_reasons": [
+    "rubric_ambiguous=True"
+  ],
+  "ledger_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_cases_ledger.json",
+  "audit_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\writeback_audit_arvo.jsonl",
+  "audited": true
+}

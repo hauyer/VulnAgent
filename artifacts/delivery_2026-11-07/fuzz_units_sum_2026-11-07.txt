@@ -1,0 +1,6 @@
+﻿# command: .venv\Scripts\python.exe -c "import json; a=json.load(open(r'artifacts/research/workspaces/73ab9da552f04447b8e7/workspace/campaign_summary_final.json',encoding='utf-8')); b=json.load(open(r'artifacts/research/workspaces/7a8248df391f43968f8d/workspace/campaign_summary_final.json',encoding='utf-8')); print(a['execution_metrics']['longhaul']['observed_fuzz_units'], b['execution_metrics']['longhaul']['observed_fuzz_units'], a['execution_metrics']['longhaul']['observed_fuzz_units']+b['execution_metrics']['longhaul']['observed_fuzz_units'], a['summary']['crashes'], b['summary']['crashes'])"
+run1_units 4343921
+run2_units 10251065
+total_units 14594986
+run1_crashes 0
+run2_crashes 0

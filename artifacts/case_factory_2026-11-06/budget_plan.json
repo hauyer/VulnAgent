@@ -1,0 +1,272 @@
+﻿[
+    {
+        "id":  "65393",
+        "ok":  true,
+        "vul_bytes":  649116797,
+        "fix_bytes":  646828419,
+        "fix_shared":  28577916,
+        "fix_new_bytes":  618250503,
+        "pair_bytes":  1267367300
+    },
+    {
+        "id":  "1972",
+        "ok":  true,
+        "vul_bytes":  686502058,
+        "fix_bytes":  664147005,
+        "fix_shared":  32,
+        "fix_new_bytes":  664146973,
+        "pair_bytes":  1350649031
+    },
+    {
+        "id":  "395207094",
+        "ok":  true,
+        "vul_bytes":  694602133,
+        "fix_bytes":  694626344,
+        "fix_shared":  28577916,
+        "fix_new_bytes":  666048428,
+        "pair_bytes":  1360650561
+    },
+    {
+        "id":  "43589",
+        "ok":  true,
+        "vul_bytes":  794783581,
+        "fix_bytes":  794853639,
+        "fix_shared":  28566457,
+        "fix_new_bytes":  766287182,
+        "pair_bytes":  1561070763
+    },
+    {
+        "id":  "16051",
+        "ok":  true,
+        "vul_bytes":  871443732,
+        "fix_bytes":  869443990,
+        "fix_shared":  43926157,
+        "fix_new_bytes":  825517833,
+        "pair_bytes":  1696961565
+    },
+    {
+        "id":  "11011",
+        "ok":  true,
+        "vul_bytes":  914615163,
+        "fix_bytes":  891734171,
+        "fix_shared":  768,
+        "fix_new_bytes":  891733403,
+        "pair_bytes":  1806348566
+    },
+    {
+        "id":  "11081",
+        "ok":  true,
+        "vul_bytes":  995019159,
+        "fix_bytes":  996888339,
+        "fix_shared":  764,
+        "fix_new_bytes":  996887575,
+        "pair_bytes":  1991906734
+    },
+    {
+        "id":  "33196",
+        "ok":  true,
+        "vul_bytes":  1000055304,
+        "fix_bytes":  1004204612,
+        "fix_shared":  45964647,
+        "fix_new_bytes":  958239965,
+        "pair_bytes":  1958295269
+    },
+    {
+        "id":  "16634",
+        "ok":  true,
+        "vul_bytes":  1018955287,
+        "fix_bytes":  1026955498,
+        "fix_shared":  43926157,
+        "fix_new_bytes":  983029341,
+        "pair_bytes":  2001984628
+    },
+    {
+        "id":  "16817",
+        "ok":  true,
+        "vul_bytes":  1044126951,
+        "fix_bytes":  1063367545,
+        "fix_shared":  43926162,
+        "fix_new_bytes":  1019441383,
+        "pair_bytes":  2063568334
+    },
+    {
+        "id":  "16874",
+        "ok":  true,
+        "vul_bytes":  1047431954,
+        "fix_bytes":  1047078010,
+        "fix_shared":  43925428,
+        "fix_new_bytes":  1003152582,
+        "pair_bytes":  2050584536
+    },
+    {
+        "id":  "32964",
+        "ok":  true,
+        "vul_bytes":  1049018328,
+        "fix_bytes":  1049023107,
+        "fix_shared":  45964654,
+        "fix_new_bytes":  1003058453,
+        "pair_bytes":  2052076781
+    },
+    {
+        "id":  "18577",
+        "ok":  true,
+        "vul_bytes":  1103056298,
+        "fix_bytes":  1072355361,
+        "fix_shared":  32,
+        "fix_new_bytes":  1072355329,
+        "pair_bytes":  2175411627
+    },
+    {
+        "id":  "14621",
+        "ok":  true,
+        "vul_bytes":  874369486,
+        "fix_bytes":  1217845466,
+        "fix_shared":  800,
+        "fix_new_bytes":  1217844666,
+        "pair_bytes":  2092214152
+    },
+    {
+        "id":  "24591",
+        "ok":  true,
+        "vul_bytes":  1477924987,
+        "fix_bytes":  799851513,
+        "fix_shared":  32,
+        "fix_new_bytes":  799851481,
+        "pair_bytes":  2277776468
+    },
+    {
+        "id":  "11081",
+        "ok":  true,
+        "vul_bytes":  995019159,
+        "fix_bytes":  996888339,
+        "fix_shared":  764,
+        "fix_new_bytes":  996887575,
+        "pair_bytes":  1991906734
+    },
+    {
+        "id":  "21435",
+        "ok":  true,
+        "vul_bytes":  1360990277,
+        "fix_bytes":  1361140919,
+        "fix_shared":  44194043,
+        "fix_new_bytes":  1316946876,
+        "pair_bytes":  2677937153
+    },
+    {
+        "id":  "12818",
+        "ok":  true,
+        "vul_bytes":  1308404564,
+        "fix_bytes":  1309478335,
+        "fix_shared":  43523753,
+        "fix_new_bytes":  1265954582,
+        "pair_bytes":  2574359146
+    },
+    {
+        "id":  "56465",
+        "ok":  true,
+        "vul_bytes":  1573222753,
+        "fix_bytes":  1553371887,
+        "fix_shared":  28577916,
+        "fix_new_bytes":  1524793971,
+        "pair_bytes":  3098016724
+    },
+    {
+        "id":  "53454",
+        "ok":  true,
+        "vul_bytes":  1609024416,
+        "fix_bytes":  1606706946,
+        "fix_shared":  28577834,
+        "fix_new_bytes":  1578129112,
+        "pair_bytes":  3187153528
+    },
+    {
+        "id":  "27856",
+        "ok":  true,
+        "vul_bytes":  1550866643,
+        "fix_bytes":  1455378716,
+        "fix_shared":  32,
+        "fix_new_bytes":  1455378684,
+        "pair_bytes":  3006245327
+    },
+    {
+        "id":  "26442",
+        "ok":  true,
+        "vul_bytes":  1479739316,
+        "fix_bytes":  1533374992,
+        "fix_shared":  759,
+        "fix_new_bytes":  1533374233,
+        "pair_bytes":  3013113549
+    },
+    {
+        "id":  "19544",
+        "ok":  true,
+        "vul_bytes":  1337050721,
+        "fix_bytes":  1305784637,
+        "fix_shared":  770,
+        "fix_new_bytes":  1305783867,
+        "pair_bytes":  2642834588
+    },
+    {
+        "id":  "30181",
+        "ok":  true,
+        "vul_bytes":  2075076944,
+        "fix_bytes":  2061822181,
+        "fix_shared":  45964627,
+        "fix_new_bytes":  2015857554,
+        "pair_bytes":  4090934498
+    },
+    {
+        "id":  "29213",
+        "ok":  true,
+        "vul_bytes":  1542208149,
+        "fix_bytes":  970682148,
+        "fix_shared":  764,
+        "fix_new_bytes":  970681384,
+        "pair_bytes":  2512889533
+    },
+    {
+        "id":  "29610",
+        "ok":  true,
+        "vul_bytes":  1546433314,
+        "fix_bytes":  1397759176,
+        "fix_shared":  32,
+        "fix_new_bytes":  1397759144,
+        "pair_bytes":  2944192458
+    },
+    {
+        "id":  "37231",
+        "ok":  true,
+        "vul_bytes":  1164591940,
+        "fix_bytes":  1162945242,
+        "fix_shared":  46499681,
+        "fix_new_bytes":  1116445561,
+        "pair_bytes":  2281037501
+    },
+    {
+        "id":  "15499",
+        "ok":  true,
+        "vul_bytes":  2942013876,
+        "fix_bytes":  2940280466,
+        "fix_shared":  43839306,
+        "fix_new_bytes":  2896441160,
+        "pair_bytes":  5838455036
+    },
+    {
+        "id":  "10055",
+        "ok":  true,
+        "vul_bytes":  3082207861,
+        "fix_bytes":  3110782425,
+        "fix_shared":  764,
+        "fix_new_bytes":  3110781661,
+        "pair_bytes":  6192989522
+    },
+    {
+        "id":  "28507",
+        "ok":  true,
+        "vul_bytes":  2570373022,
+        "fix_bytes":  2596295910,
+        "fix_shared":  45840583,
+        "fix_new_bytes":  2550455327,
+        "pair_bytes":  5120828349
+    }
+]
