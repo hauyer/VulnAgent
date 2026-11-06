@@ -1,0 +1,39 @@
+﻿Breakpoint 1 at 0x321e3f: file /tmp/vulnagent-build/src-full/libarchive/archive_util.c, line 165.
+Breakpoint 2 at 0x262722: file /workspace/harness/src_fuzzer.c, line 26.
+Breakpoint 3 at 0x262830: file /workspace/harness/src_fuzzer.c, line 36.
+docker : warning: Error disabling address space randomization: Operation not permitted
+所在位置 行:15 字符: 1211
++ ... workspace"; docker run --rm --network none --name va-lh-err-dup2 -e A ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: Error ...n not permitted:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3285203801
+INFO: Loaded 1 modules   (27163 inline 8-bit counters): 27163 [0x5f2185492358, 0x5f2185498d73), 
+INFO: Loaded 1 PC tables (27163 PCs): 27163 [0x5f2185498d78,0x5f2185502f28), 
+[New Thread 0x7249bc6b06c0 (LWP 19)]
+/workspace/build/src_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /art/inputs/arm_dupstream.rar
+OPEN_STATUS
+SET_ERROR
+0x0:	<error: Cannot access memory at address 0x0>
+#0  archive_set_error (a=<optimized out>, error_number=<optimized out>, fmt=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_util.c:165
+#1  0x00005f2185336cd0 in process_base_block (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2460
+#2  0x00005f2185332cf3 in rar5_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2718
+#3  0x00005f21852e68eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+#4  0x00005f21852e62ec in _archive_read_next_header (_a=<optimized out>, entryp=0x7249bed00020) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:744
+#5  0x00005f21852cd80c in LLVMFuzzerTestOneInput (data=<optimized out>, size=<optimized out>) at /workspace/harness/src_fuzzer.c:34
+#6  0x00005f21851daef5 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) ()
+#7  0x00005f21851c4027 in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) ()
+Executed /art/inputs/arm_dupstream.rar in 45 ms
+***
+*** NOTE: fuzzing was not performed, you have only
+***       executed the target code on a fixed set of inputs.
+***
+[Thread 0x7249c03c8cc0 (LWP 16) exited]
+[Thread 0x7249bc6b06c0 (LWP 19) exited]
+[New process 16]
+[Inferior 1 (process 16) exited normally]

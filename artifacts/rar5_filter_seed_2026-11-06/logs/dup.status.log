@@ -1,0 +1,22 @@
+﻿Breakpoint 1 at 0x262722: file /workspace/harness/src_fuzzer.c, line 26.
+Breakpoint 2 at 0x2628d2: file /workspace/harness/src_fuzzer.c, line 46.
+docker : warning: Error disabling address space randomization: Operation not permitted
+所在位置 行:15 字符: 1211
++ ... workspace"; docker run --rm --network none --name va-lh-status -e ASA ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: Error ...n not permitted:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3511687910
+INFO: Loaded 1 modules   (27163 inline 8-bit counters): 27163 [0x5c9600306358, 0x5c960030cd73), 
+INFO: Loaded 1 PC tables (27163 PCs): 27163 [0x5c960030cd78,0x5c9600376f28), 
+/workspace/build/src_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /art/inputs/arm_dupstream.rar
+[New Thread 0x7c4622cb06c0 (LWP 19)]
+OPEN_STATUS=$1 = 0
+/art/gdb/status.gdb:23: Error in sourced command file:
+No symbol "entries" in current context.
+FINAL entries=

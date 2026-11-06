@@ -1,0 +1,10 @@
+﻿archive_read_open_filename rc=0
+entry[1] name=b'elf-Linux-ARMv7-ls' declared_size=90808
+next_header stop status=1 err=None
+entries=1 decoded_bytes=90808 sha256=e68c62b49184ed764f324fb4722481d60e1bf321b722238d95247f391960605c
+----
+archive_read_open_filename rc=0
+entry[1] name=b'elf-Linux-ARMv7-ls' declared_size=181616
+read_data error=b'Checksum error: CRC32'
+next_header stop status=1 err=None
+entries=1 decoded_bytes=131072 sha256=dd39b645ff88f53c27553566ae549761dbf8493023d15f12af2b89a017b7afd6

@@ -1,0 +1,107 @@
+﻿Breakpoint 1 at 0x2cbcdb: file /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c, line 2469.
+Breakpoint 2 at 0x2cbda7: file /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c, line 2487.
+docker : warning: Error disabling address space randomization: Operation not permitted
+所在位置 行:15 字符: 1211
++ ... workspace"; docker run --rm --network none --name va-lh-blk-dup -e AS ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: Error ...n not permitted:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3505451469
+INFO: Loaded 1 modules   (27163 inline 8-bit counters): 27163 [0x5e72a43b7358, 0x5e72a43bdd73), 
+INFO: Loaded 1 PC tables (27163 PCs): 27163 [0x5e72a43bdd78,0x5e72a4427f28), 
+/workspace/build/src_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /art/inputs/arm_dupstream.rar
+[New Thread 0x7ab0f1bb06c0 (LWP 20)]
+SIZE_CHECK
+HEAD_MARK = HEAD_MARK
+HEAD_MAIN = HEAD_MAIN
+HEAD_FILE = HEAD_FILE
+HEAD_SERVICE = HEAD_SERVICE
+HEAD_CRYPT = HEAD_CRYPT
+HEAD_ENDARC = HEAD_ENDARC
+HEAD_UNKNOWN = HEAD_UNKNOWN
+header_id = 0
+header_flags = 0
+SMALLEST_RAR5_BLOCK_SIZE = 3
+rar5 = 0x52a000000200
+raw_hdr_size = 12
+ret = <optimized out>
+hdr_crc = 4198294971
+hdr_size_len = 1
+hdr_size = <optimized out>
+computed_crc = <optimized out>
+body_start = <optimized out>
+p = <optimized out>
+CRC_CHECK
+HEAD_MARK = HEAD_MARK
+HEAD_MAIN = HEAD_MAIN
+HEAD_FILE = HEAD_FILE
+HEAD_SERVICE = HEAD_SERVICE
+HEAD_CRYPT = HEAD_CRYPT
+HEAD_ENDARC = HEAD_ENDARC
+HEAD_UNKNOWN = HEAD_UNKNOWN
+header_id = 0
+header_flags = 0
+SMALLEST_RAR5_BLOCK_SIZE = 3
+rar5 = 0x52a000000200
+raw_hdr_size = 12
+ret = <optimized out>
+hdr_crc = 4198294971
+hdr_size_len = 1
+hdr_size = 13
+computed_crc = 4198294971
+body_start = <optimized out>
+p = <optimized out>
+SIZE_CHECK
+HEAD_MARK = HEAD_MARK
+HEAD_MAIN = HEAD_MAIN
+HEAD_FILE = HEAD_FILE
+HEAD_SERVICE = HEAD_SERVICE
+HEAD_CRYPT = HEAD_CRYPT
+HEAD_ENDARC = HEAD_ENDARC
+HEAD_UNKNOWN = HEAD_UNKNOWN
+header_id = 0
+header_flags = 0
+SMALLEST_RAR5_BLOCK_SIZE = 3
+rar5 = 0x52a000000200
+raw_hdr_size = 50
+ret = <optimized out>
+hdr_crc = 1961348822
+hdr_size_len = 1
+hdr_size = <optimized out>
+computed_crc = <optimized out>
+body_start = <optimized out>
+p = <optimized out>
+CRC_CHECK
+HEAD_MARK = HEAD_MARK
+HEAD_MAIN = HEAD_MAIN
+HEAD_FILE = HEAD_FILE
+HEAD_SERVICE = HEAD_SERVICE
+HEAD_CRYPT = HEAD_CRYPT
+HEAD_ENDARC = HEAD_ENDARC
+HEAD_UNKNOWN = HEAD_UNKNOWN
+header_id = 0
+header_flags = 0
+SMALLEST_RAR5_BLOCK_SIZE = 3
+rar5 = 0x52a000000200
+raw_hdr_size = 50
+ret = <optimized out>
+hdr_crc = 1961348822
+hdr_size_len = 1
+hdr_size = 51
+computed_crc = 845284400
+body_start = <optimized out>
+p = <optimized out>
+Executed /art/inputs/arm_dupstream.rar in 44 ms
+***
+*** NOTE: fuzzing was not performed, you have only
+***       executed the target code on a fixed set of inputs.
+***
+[Thread 0x7ab0f592dcc0 (LWP 17) exited]
+[Thread 0x7ab0f1bb06c0 (LWP 20) exited]
+[New process 17]
+[Inferior 1 (process 17) exited normally]

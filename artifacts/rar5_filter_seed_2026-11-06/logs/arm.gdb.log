@@ -1,0 +1,30 @@
+﻿Breakpoint 1 at 0x262722: file /workspace/harness/src_fuzzer.c, line 26.
+Breakpoint 2 at 0x262830: file /workspace/harness/src_fuzzer.c, line 36.
+Breakpoint 3 at 0x262840: file /workspace/harness/src_fuzzer.c, line 40.
+Breakpoint 4 at 0x321e3f: file /tmp/vulnagent-build/src-full/libarchive/archive_util.c, line 165.
+docker : warning: Error disabling address space randomization: Operation not permitted
+所在位置 行:15 字符: 1211
++ ... workspace"; docker run --rm --network none --name va-lh-seed-gdb -e A ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: Error ...n not permitted:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3256919339
+INFO: Loaded 1 modules   (27163 inline 8-bit counters): 27163 [0x607a266e2358, 0x607a266e8d73), 
+INFO: Loaded 1 PC tables (27163 PCs): 27163 [0x607a266e8d78,0x607a26752f28), 
+[New Thread 0x7933055b06c0 (LWP 19)]
+/workspace/build/src_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /art/inputs/arm.rar
+OPEN_STATUS=0
+NEXT_HEADER status=0 entries=0
+READ_DATA count=0 total_before=90808
+Executed /art/inputs/arm.rar in 53 ms
+***
+*** NOTE: fuzzing was not performed, you have only
+***       executed the target code on a fixed set of inputs.
+***
+[Thread 0x7933055b06c0 (LWP 19) exited]
+[Inferior 1 (process 16) exited normally]

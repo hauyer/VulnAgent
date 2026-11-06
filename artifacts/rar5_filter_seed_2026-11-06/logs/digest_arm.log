@@ -1,0 +1,5 @@
+﻿archive_read_open_filename rc=0
+entry[1] name=b'elf-Linux-ARMv7-ls' declared_size=90808
+next_header stop status=1 err=None
+dumped /art/oracle_arm.bin
+entries=1 decoded_bytes=90808 sha256=e68c62b49184ed764f324fb4722481d60e1bf321b722238d95247f391960605c

@@ -1,0 +1,24 @@
+﻿Breakpoint 1 at 0x262722: file /workspace/harness/src_fuzzer.c, line 26.
+Breakpoint 2 at 0x262830: file /workspace/harness/src_fuzzer.c, line 36.
+Breakpoint 3 at 0x262840: file /workspace/harness/src_fuzzer.c, line 40.
+Breakpoint 4 at 0x321e3f: file /tmp/vulnagent-build/src-full/libarchive/archive_util.c, line 165.
+docker : warning: Error disabling address space randomization: Operation not permitted
+所在位置 行:15 字符: 1211
++ ... workspace"; docker run --rm --network none --name va-lh-pg-wb -e ASAN ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: Error ...n not permitted:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 250288315
+INFO: Loaded 1 modules   (27163 inline 8-bit counters): 27163 [0x5eafd22ee358, 0x5eafd22f4d73), 
+INFO: Loaded 1 PC tables (27163 PCs): 27163 [0x5eafd22f4d78,0x5eafd235ef28), 
+[New Thread 0x7ce5ab7b06c0 (LWP 19)]
+/workspace/build/src_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /art/inputs/arm_filter_on_window_boundary.rar
+OPEN_STATUS=0
+/art/gdb/probe.gdb:35: Error in sourced command file:
+value has been optimized out
+SET_ERROR errno=

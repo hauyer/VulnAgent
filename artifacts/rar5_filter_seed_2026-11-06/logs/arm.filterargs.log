@@ -1,0 +1,138 @@
+﻿Breakpoint 1 at 0x2eea6f: file /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c, line 3147.
+Breakpoint 2 at 0x2eec6f: file /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c, line 3169.
+Breakpoint 3 at 0x2e084a: file /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c, line 3239.
+docker : warning: Error disabling address space randomization: Operation not permitted
+所在位置 行:15 字符: 1211
++ ... workspace"; docker run --rm --network none --name va-lh-fa-arm -e ASA ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: Error ...n not permitted:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 2634369830
+INFO: Loaded 1 modules   (27163 inline 8-bit counters): 27163 [0x611614c1c358, 0x611614c22d73), 
+INFO: Loaded 1 PC tables (27163 PCs): 27163 [0x611614c22d78,0x611614c8cf28), 
+[New Thread 0x714d523b06c0 (LWP 19)]
+/workspace/build/src_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /art/inputs/arm.rar
+PFD_ENTER
+PFD_VALUE
+data = 0
+bytes = <optimized out>
+ret = 0
+i = 0
+PFD_ENTER
+PFD_VALUE
+data = 5376
+bytes = <optimized out>
+ret = 0
+i = 1
+PARSE_FILTER_DONE
+filter_type = 3
+rar5 = 0x52a000000200
+filt = <optimized out>
+ret = <optimized out>
+block_start = <optimized out>
+block_length = <optimized out>
+channels = <optimized out>
+PFD_ENTER
+PFD_VALUE
+data = 5376
+bytes = <optimized out>
+ret = 0
+i = 1
+PFD_ENTER
+PFD_VALUE
+data = 1024
+bytes = <optimized out>
+ret = 0
+i = 1
+PARSE_FILTER_DONE
+filter_type = 0
+rar5 = 0x52a000000200
+filt = <optimized out>
+ret = <optimized out>
+block_start = <optimized out>
+block_length = <optimized out>
+channels = <optimized out>
+PFD_ENTER
+PFD_VALUE
+data = 6400
+bytes = <optimized out>
+ret = 0
+i = 1
+PFD_ENTER
+PFD_VALUE
+data = 2048
+bytes = <optimized out>
+ret = 0
+i = 1
+PARSE_FILTER_DONE
+filter_type = 3
+rar5 = 0x52a000000200
+filt = <optimized out>
+ret = <optimized out>
+block_start = <optimized out>
+block_length = <optimized out>
+channels = <optimized out>
+PFD_ENTER
+PFD_VALUE
+data = 8448
+bytes = <optimized out>
+ret = 0
+i = 1
+PFD_ENTER
+PFD_VALUE
+data = 1024
+bytes = <optimized out>
+ret = 0
+i = 1
+PARSE_FILTER_DONE
+filter_type = 0
+rar5 = 0x52a000000200
+filt = <optimized out>
+ret = <optimized out>
+block_start = <optimized out>
+block_length = <optimized out>
+channels = <optimized out>
+PFD_ENTER
+PFD_VALUE
+data = 9472
+bytes = <optimized out>
+ret = 0
+i = 1
+PFD_ENTER
+PFD_VALUE
+data = 56064
+bytes = <optimized out>
+ret = 0
+i = 1
+PARSE_FILTER_DONE
+filter_type = 3
+rar5 = 0x52a000000200
+filt = <optimized out>
+ret = <optimized out>
+block_start = <optimized out>
+block_length = <optimized out>
+channels = <optimized out>
+PFD_ENTER
+PFD_VALUE
+data = 65536
+bytes = <optimized out>
+ret = 0
+i = 2
+PFD_ENTER
+PFD_VALUE
+data = 25272
+bytes = <optimized out>
+ret = 0
+i = 1
+PARSE_FILTER_DONE
+filter_type = 3
+rar5 = 0x52a000000200
+filt = <optimized out>
+ret = <optimized out>
+block_start = <optimized out>
+block_length = <optimized out>
