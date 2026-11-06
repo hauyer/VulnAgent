@@ -1,0 +1,13 @@
+{
+  "schema": "new-case-run/1",
+  "case_id": "audit_replay_1972_v2",
+  "run_id": "audit-1972-v2-20261106T151013",
+  "image": "docker.1ms.run/n132/arvo:1972-vul",
+  "fix_origin": "fix_image:docker.1ms.run/n132/arvo:1972-fix",
+  "poc_sha256": "c65c9089981dfd8eca30669837f88dda85a7960263e4a7c4b255894b816ddf6d",
+  "vul_exit": 134,
+  "fix_exit": 0,
+  "source_file_count": 4248,
+  "source_tree_hash": "e62735815f3dcb3e513f435b1fd270e7ed3faf9397cdd685ee1f14efa244fd64",
+  "ran_at": "2026-11-06T15:12:07.484689+00:00"
+}

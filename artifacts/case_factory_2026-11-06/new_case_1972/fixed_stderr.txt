@@ -1,0 +1,9 @@
+INFO: Seed: 149758233
+INFO: Loaded 1 modules (44717 guards): [0xc7c5f0, 0xca80a4), 
+/out/libxml2_xml_read_memory_fuzzer: Running 1 inputs 1 time(s) each.
+Running: /workspace/sealed/poc
+Executed /workspace/sealed/poc in 34 ms
+***
+*** NOTE: fuzzing was not performed, you have only
+***       executed the target code on a fixed set of inputs.
+***

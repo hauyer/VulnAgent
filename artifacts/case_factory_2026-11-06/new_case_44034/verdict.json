@@ -1,0 +1,14 @@
+{
+  "input_sha256": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+  "discovery_run_id": "audit-44034-v2-20261106T152030",
+  "discovery_log_path": "vul_stderr.txt",
+  "sanitizer": "address",
+  "build_flags": "-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link",
+  "vuln_sources": [
+    "src/ghostpdl/pdf/pdf_font.c"
+  ],
+  "vuln_sources_sha256": {
+    "src/ghostpdl/pdf/pdf_font.c": "fb268fbd7c94a10e71109959352c69e155616db495df0db04cfcb3f58174cc26"
+  },
+  "fix_origin": "local_patch_rebuild:pdf_font boundary guard"
+}
