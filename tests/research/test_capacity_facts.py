@@ -1,11 +1,16 @@
-"""AUD-23 capacity/allocation facts: source-text only, annotation only.
+"""AUD-23/AUD-24 capacity/allocation facts: source-text only, annotation only.
 
 Pinned properties:
 
 * constant array dimensions evaluate deterministically (``1 << 10``, hex,
   octal, sums) and an unknown dimension stays ``unresolved`` -- never guessed;
-* the two field false positives are provably bounded from source text alone:
-  ``rar5.c:2882`` by exact-width shift, ``7z.c:3869`` by a same-branch guard;
+* ``rar5.c:2882`` is bounded by exact-width shift;
+* AUD-24: ``7z.c:3869`` is *not* bounded by a same-member-name comparison any
+  more.  ``si->ci.numFolders`` and ``ci->numFolders`` only share the trailing
+  field name; the alias layer must say ``alias_absent:member_name_only``;
+* AUD-24 alias proof L1 (same-function binding), lockstep invariant B2,
+  monotone remaining B1 and the one-level formal capacity summary C are each
+  pinned by a positive and a negative fixture;
 * injecting the index changes no lead location and no lead order, and the
   four confirmed cases keep ``exact_at_lead``;
 * no index means ``unavailable``, never ``capacity_proven_bounded``.
@@ -60,6 +65,20 @@ int main(void) {
     assert caps["e"][0] is None  # unknown symbol stays unresolved, never guessed
 
 
+def test_define_after_leading_comment_resolves(tmp_path):
+    """A ``#define`` below the license header is still a numeric fact (AUD-24)."""
+    index = _build(tmp_path, "late_define.c", """/* license header */
+#define UBUFF (64 * 1024)
+uint8_t a[UBUFF];
+int main(void) {
+    return a[0];
+}
+""")
+    facts = index.files["late_define.c"]
+    assert facts.defines["UBUFF"] == 65536
+    assert facts.arrays[0].dims[0].value == 65536
+
+
 def test_rar5_quick_len_bounded_by_width():
     index = build_capacity_facts(LIBARCHIVE_SRC, [RAR5])
     verdict = index.classify_sink(
@@ -72,16 +91,16 @@ def test_rar5_quick_len_bounded_by_width():
     assert verdict.capacity_value == 1024
 
 
-def test_7zip_folder_index_bounded_by_branch_guard():
+def test_7zip_folder_index_alias_is_not_proven():
+    """AUD-24: trailing-member equality alone is not an alias proof."""
     index = build_capacity_facts(LIBARCHIVE_SRC, [SEVEN_ZIP])
     verdict = index.classify_sink(
         file=SEVEN_ZIP, line=3869, subtype="array_index_read",
         field="zip->si.ci.folders[zip->entry->folderIndex]",
         function="libarchive.archive_read_support_format_7zip.read_stream",
     )
-    assert verdict.state == STATE_BOUNDED
-    assert verdict.evidence == "explicit_comparison"
-    assert "numFolders" in verdict.capacity_expr or "numFolders" in verdict.note
+    assert verdict.state == STATE_UNRESOLVED
+    assert "alias_absent:member_name_only" in verdict.note
 
 
 def test_strict_loop_bound_with_offset(tmp_path):
@@ -159,6 +178,148 @@ def test_baseline_lead_set_and_states():
     states = after["capacity"]["states"]
     assert sum(value for key, value in states.items() if key.startswith("capacity_")) == 369
     assert states[STATE_UNRESOLVED] > 0
+
+
+def test_alias_l1_same_function_binding(tmp_path):
+    """``ci = &o->ci`` proves the guard and the allocation size are one object."""
+    index = _build(tmp_path, "alias.c", """
+struct inner { uint32_t n; uint8_t *items; };
+struct outer { struct inner ci; };
+int fill(struct outer *o) {
+    struct inner *ci = &o->ci;
+    uint32_t i;
+    ci->items = malloc(ci->n);
+    for (i = 0; i < o->ci.n; i++)
+        ci->items[i] = 0;
+    return 0;
+}
+""")
+    verdict = index.classify_sink(
+        file="alias.c", line=9, subtype="array_index_write",
+        field="ci->items[i]", function="fill",
+    )
+    assert verdict.state == STATE_BOUNDED
+    assert "alias:L1" in verdict.note
+
+
+def test_alias_member_name_only_is_not_bounded(tmp_path):
+    """Two different roots that share the trailing field name stay unresolved."""
+    index = _build(tmp_path, "same_name.c", """
+struct a { uint32_t n; uint8_t *items; };
+struct b { uint32_t n; };
+int fill(struct a *pa, struct b *pb) {
+    uint32_t i;
+    pa->items = malloc(pa->n);
+    pb->n = 8;
+    for (i = 0; i < pb->n; i++)
+        pa->items[i] = 0;
+    return 0;
+}
+""")
+    verdict = index.classify_sink(
+        file="same_name.c", line=9, subtype="array_index_write",
+        field="pa->items[i]", function="fill",
+    )
+    assert verdict.state == STATE_UNRESOLVED
+    assert "alias_absent:member_name_only" in verdict.note
+
+
+def test_lockstep_b2_bounds_cursor_copy(tmp_path):
+    """``np = entry_names`` + ``nb = ll`` with paired ``+= b`` / ``-= b``."""
+    index = _build(tmp_path, "lockstep.c", """
+void fill(uint8_t *src, uint32_t ll) {
+    uint8_t *entry_names = malloc(ll);
+    uint8_t *np = entry_names;
+    uint32_t nb = ll;
+    while (nb) {
+        uint32_t b;
+        if (nb > 1024) b = 1024; else b = nb;
+        memcpy(np, src, b);
+        np += b;
+        nb -= b;
+    }
+}
+""")
+    verdict = index.classify_sink(
+        file="lockstep.c", line=9, subtype="memcpy_dst",
+        field="np", function="fill",
+    )
+    assert verdict.state == STATE_BOUNDED
+    assert "invariant:B2" in verdict.note
+
+
+def test_lockstep_b2_breaks_when_remaining_is_rebound(tmp_path):
+    """A second ``r = ...`` breaks the paired invariant."""
+    index = _build(tmp_path, "broken.c", """
+void fill(uint8_t *src, uint32_t ll) {
+    uint8_t *p = malloc(ll);
+    uint32_t r = ll;
+    r = 3;
+    memcpy(p, src, r);
+    p += r;
+    r -= r;
+}
+""")
+    verdict = index.classify_sink(
+        file="broken.c", line=6, subtype="memcpy_dst",
+        field="p", function="fill",
+    )
+    assert verdict.state == STATE_UNRESOLVED
+
+
+def test_monotone_b1_remaining(tmp_path):
+    """``r = CAP`` followed only by ``r -= k`` keeps ``r <= CAP``."""
+    index = _build(tmp_path, "monotone.c", """
+void fill(uint8_t *src, uint32_t n) {
+    uint8_t *p = malloc(n);
+    uint32_t r = n;
+    r -= 1;
+    memcpy(p, src, r);
+}
+""")
+    verdict = index.classify_sink(
+        file="monotone.c", line=6, subtype="memcpy_dst",
+        field="p", function="fill",
+    )
+    assert verdict.state == STATE_BOUNDED
+    assert "invariant:B1" in verdict.note
+
+
+def test_param_summary_c1_carries_callsite_capacity(tmp_path):
+    """``circular_memcpy``'s ``dst`` gets ``linear_buf[4]`` from its call site."""
+    index = _build(tmp_path, "param.c", """
+static void circ(uint8_t *dst, const uint8_t *window, int64_t mask,
+                 int64_t start, int64_t end) {
+    uint32_t len = (uint32_t)(end - start);
+    memcpy(dst, &window[start & mask], len);
+}
+void caller(const uint8_t *window, int64_t mask, int64_t offset) {
+    uint8_t linear_buf[4];
+    circ(linear_buf, window, mask, offset, offset + 4);
+}
+""")
+    verdict = index.classify_sink(
+        file="param.c", line=5, subtype="memcpy_dst",
+        field="dst", function="circ",
+    )
+    assert verdict.state == STATE_BOUNDED
+    assert "param_summary:C1" in verdict.note
+    assert verdict.capacity_value == 4
+
+
+def test_param_summary_missing_call_sites(tmp_path):
+    """No same-file call site: the summary must say it is unavailable."""
+    index = _build(tmp_path, "no_call.c", """
+static void circ(uint8_t *dst, const uint8_t *window, uint32_t len) {
+    memcpy(dst, window, len);
+}
+""")
+    verdict = index.classify_sink(
+        file="no_call.c", line=3, subtype="memcpy_dst",
+        field="dst", function="circ",
+    )
+    assert verdict.state == STATE_UNRESOLVED
+    assert "param_summary_unavailable" in verdict.note
 
 
 def test_no_index_is_unavailable():

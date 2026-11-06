@@ -121,7 +121,9 @@ _CAST_RE = re.compile(
     r")\s*\*?\s*\)"
 )
 _STRUCT_CAST_RE = re.compile(r"^\(\s*struct\s+[A-Za-z_][A-Za-z0-9_]*\s*\*?\s*\)")
-_DEFINE_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s+([^/\n]+)")
+_DEFINE_RE = re.compile(
+    r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s+([^/\n]+)", re.MULTILINE
+)
 
 
 # ---------------------------------------------------------------------------
@@ -199,6 +201,25 @@ def _norm_expr(text: str) -> str:
     return value.lstrip("&*")
 
 
+def _value_expr(text: str) -> str:
+    """Strip casts, ``&``/``*`` and outer parentheses from an expression."""
+    value = _strip_outer_parens(str(text or ""))
+    for _ in range(4):
+        stripped = _strip_outer_parens(value.lstrip("&*").strip())
+        if stripped == value:
+            break
+        value = stripped
+    return value
+
+
+def _split_root(norm: str) -> tuple[str, str]:
+    """Split ``a->b.c[i]`` into root ``a`` and the remaining suffix."""
+    match = _IDENT_RE.match(norm or "")
+    if not match:
+        return "", norm or ""
+    return match.group(0), norm[match.end():]
+
+
 def _remove_subscripts(text: str) -> str:
     out: list[str] = []
     depth = 0
@@ -247,6 +268,100 @@ def _split_subscript(text: str) -> tuple[str, str] | None:
     if start < 1 or end != len(value) - 1:
         return None
     return value[:start].strip(), value[start + 1:end].strip()
+
+
+def _ternary_parts(text: str) -> tuple[str, str, str] | None:
+    """Split a top-level ``cond ? a : b`` into its three parts."""
+    value = _strip_outer_parens(text)
+    depth = 0
+    question = -1
+    for index, char in enumerate(value):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "?" and depth == 0 and not (
+            value[index - 1:index] in {"?", ":"}
+        ):
+            question = index
+            break
+    if question < 0:
+        return None
+    depth = 0
+    nested = 0
+    for index in range(question + 1, len(value)):
+        char = value[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth == 0 and char == "?":
+            nested += 1
+        elif depth == 0 and char == ":":
+            if nested:
+                nested -= 1
+                continue
+            return (
+                value[:question].strip(),
+                value[question + 1:index].strip(),
+                value[index + 1:].strip(),
+            )
+    return None
+
+
+def _split_address_offset(text: str) -> tuple[str, str | None]:
+    """``base`` + optional offset for an actual pointer argument."""
+    value = _strip_outer_parens(text)
+    split = _split_top_operator(value, ("+", "-"))
+    if split is None:
+        return value, None
+    base, operator, offset = split
+    return base, (offset if operator == "+" else f"-{offset}")
+
+
+def _literal_value(text: str) -> int | None:
+    value = _strip_outer_parens(text).strip()
+    if not value:
+        return None
+    sign = 1
+    while value[:1] in {"+", "-"}:
+        if value[0] == "-":
+            sign = -sign
+        value = value[1:].lstrip()
+    try:
+        return sign * int(value, 0)
+    except ValueError:
+        return None
+
+
+def _expr_delta(left: str, right: str) -> int | None:
+    """Return ``k`` when ``left == right + k``, else ``None``."""
+    left_norm = _norm_expr(left)
+    right_norm = _norm_expr(right)
+    if left_norm == right_norm:
+        return 0
+    split = _split_top_operator(_strip_outer_parens(left), ("+", "-"))
+    if split is None:
+        return None
+    base, operator, offset = split
+    if _norm_expr(base) != right_norm:
+        return None
+    constant = _literal_value(offset)
+    if constant is None:
+        return None
+    return constant if operator == "+" else -constant
+
+
+def _join_suffix(path: str, suffix: str, bound_value: str) -> str:
+    """Append a member suffix to a substituted path, normalizing ``->``/``.``.
+
+    ``ci = &o->ci`` turns ``ci->n`` into ``o.ci.n``: the dereference becomes a
+    member access because the substituted expression is already an object.
+    """
+    extra = suffix
+    if _value_expr(bound_value).startswith("&") and extra.startswith("->"):
+        extra = "." + extra[2:]
+    return (path + extra).replace("->", ".")
 
 
 def _split_top_operator(text: str, operators: tuple[str, ...]) -> tuple[str, str, str] | None:
@@ -507,6 +622,19 @@ class _HeapAlloc:
 
 
 @dataclass(frozen=True, slots=True)
+class _Cap:
+    """A resolved capacity plus the function/line that established it."""
+
+    origin: str
+    expr: str
+    value: int | None
+    symbol: str
+    element_bytes: int | None
+    function: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
 class _Width:
     name: str
     bits: int
@@ -525,6 +653,10 @@ class _Assign:
     function: str
     values: tuple[int, ...] | None
     kind: str
+    #: ``=`` for a plain assignment, ``+=``/``-=``/... for a compound one.
+    #: ``kind == "inc"`` keeps ``++``/``--``.  AUD-24 invariants need to tell a
+    #: re-binding (``=``, chain breaking) from a paired update (``-= k``).
+    op: str = "="
 
 
 @dataclass(frozen=True, slots=True)
@@ -540,6 +672,21 @@ class _Guard:
     region: str
     loop_start: int
     loop_end: int
+    #: ``upper`` guards bound the variable from above; ``lower`` guards only
+    #: give a lower bound (used by the AUD-24 min-branch rule).
+    kind: str = "upper"
+    lower: int | None = None
+    #: Line range of the *consequence* only, so a bound can be attributed to
+    #: the guarded branch instead of the whole ``if`` statement.
+    branch_start: int = 0
+    branch_end: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _Loop:
+    start_line: int
+    end_line: int
+    function: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -556,6 +703,7 @@ class _Param:
     type_name: str
     pointer: bool
     function: str
+    index: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -579,6 +727,7 @@ class _FileFacts:
     guards: list[_Guard] = field(default_factory=list)
     calls: list[_Call] = field(default_factory=list)
     params: list[_Param] = field(default_factory=list)
+    loops: list[_Loop] = field(default_factory=list)
     structs: dict[str, list[str]] = field(default_factory=dict)
     truncated: bool = False
     status: str = "built"
@@ -695,7 +844,8 @@ class _FileFacts:
         key = _norm_expr(var)
         candidates = [
             item for item in self.guards
-            if item.function == function and _norm_expr(item.var) == key
+            if item.function == function and item.kind == "upper"
+            and _norm_expr(item.var) == key
         ]
         if not candidates:
             return None
@@ -711,6 +861,34 @@ class _FileFacts:
                 continue
             return guard, guard.upper
         return None
+
+    def lower_guard(
+        self, var: str, function: str, *, line: int, branch_line: int | None = None,
+    ) -> _Guard | None:
+        """AUD-24: numeric lower bound valid at ``line`` (branch attribution)."""
+        key = _norm_expr(var)
+        for guard in self.guards:
+            if guard.function != function or guard.kind != "lower":
+                continue
+            if _norm_expr(guard.var) != key or guard.lower is None:
+                continue
+            if guard.region != "inside" or not (guard.line <= line <= guard.end_line):
+                continue
+            if branch_line is not None and not (
+                guard.branch_start <= branch_line <= guard.branch_end
+            ):
+                continue
+            return guard
+        return None
+
+    def loop_at(self, function: str, line: int) -> _Loop | None:
+        matches = [
+            item for item in self.loops
+            if item.function == function and item.start_line <= line <= item.end_line
+        ]
+        if not matches:
+            return None
+        return min(matches, key=lambda item: item.end_line - item.start_line)
 
     def _guard_write_blocked(self, guard: _Guard, key: str, line: int) -> bool:
         lower = guard.line
@@ -928,6 +1106,10 @@ def _build_file_facts(rel: str, path: Path) -> _FileFacts:
         elif node.type == "if_statement":
             _record_guard(facts, node, function, source)
         elif node.type in _LOOP_TYPES:
+            facts.loops.append(
+                _Loop(start_line=node.start_point.row + 1,
+                      end_line=node.end_point.row + 1, function=function)
+            )
             _record_loop_guard(facts, node, function, source)
         elif node.type == "call_expression":
             _record_call(facts, node, function, source)
@@ -957,6 +1139,7 @@ def _record_params(facts: _FileFacts, node: Node, function: str, source: bytes) 
     params_node = declarator.child_by_field_name("parameters")
     if params_node is None:
         return
+    index = 0
     for child in params_node.named_children:
         if child.type != "parameter_declaration":
             continue
@@ -976,8 +1159,10 @@ def _record_params(facts: _FileFacts, node: Node, function: str, source: bytes) 
                        struct="", kind="param")
             )
         facts.params.append(
-            _Param(name=name, type_name=type_name, pointer=pointer, function=function)
+            _Param(name=name, type_name=type_name, pointer=pointer, function=function,
+                   index=index)
         )
+        index += 1
 
 
 def _record_declaration(
@@ -1036,6 +1221,8 @@ def _record_assignment(facts: _FileFacts, node: Node, function: str, source: byt
     right = node.child_by_field_name("right")
     if left is None or right is None:
         return
+    between = source[left.end_byte:right.start_byte].decode("utf-8", errors="replace")
+    operator = "".join(between.split()) or "="
     facts.assigns.append(
         _Assign(
             target=_text(left, source, limit=180),
@@ -1044,6 +1231,7 @@ def _record_assignment(facts: _FileFacts, node: Node, function: str, source: byt
             function=function,
             values=_value_domain(facts, right, function, source),
             kind="assign",
+            op=operator,
         )
     )
 
@@ -1079,6 +1267,8 @@ def _record_guard(facts: _FileFacts, node: Node, function: str, source: bytes) -
         end_line=(_scope_end_line(node) if region == "after" else node.end_point.row + 1),
         loop_start=loop.start_point.row + 1 if loop is not None else 0,
         loop_end=loop.end_point.row + 1 if loop is not None else 0,
+        branch_start=consequence.start_point.row + 1,
+        branch_end=consequence.end_point.row + 1,
     )
 
 
@@ -1094,6 +1284,7 @@ def _record_loop_guard(facts: _FileFacts, node: Node, function: str, source: byt
         facts, condition, function, source, region="inside",
         end_line=body.end_point.row + 1,
         loop_start=node.start_point.row + 1, loop_end=node.end_point.row + 1,
+        branch_start=body.start_point.row + 1, branch_end=body.end_point.row + 1,
     )
 
 
@@ -1153,17 +1344,20 @@ def _conjunctive_comparisons(node: Node | None) -> list[Node]:
 def _record_condition(
     facts: _FileFacts, condition: Node, function: str, source: bytes, *,
     region: str, end_line: int, loop_start: int, loop_end: int,
+    branch_start: int = 0, branch_end: int = 0,
 ) -> None:
     for comparison in _conjunctive_comparisons(condition):
         _record_comparison(
             facts, comparison, function, source, region=region,
             end_line=end_line, loop_start=loop_start, loop_end=loop_end,
+            branch_start=branch_start, branch_end=branch_end,
         )
 
 
 def _record_comparison(
     facts: _FileFacts, candidate: Node, function: str, source: bytes, *,
     region: str, end_line: int, loop_start: int, loop_end: int,
+    branch_start: int = 0, branch_end: int = 0,
 ) -> None:
     left = candidate.child_by_field_name("left")
     right = candidate.child_by_field_name("right")
@@ -1192,6 +1386,9 @@ def _record_comparison(
     ):
         return
 
+    kind = "upper"
+    upper: int | None = None
+    lower: int | None = None
     if region == "after":
         if operator not in {">=", ">"}:
             return
@@ -1199,13 +1396,19 @@ def _record_comparison(
         upper = None if bound_value is None else (
             bound_value - 1 if operator == ">=" else bound_value
         )
-    else:
-        if operator not in {"<", "<="}:
-            return
+    elif operator in {"<", "<="}:
         # ``if (v < C)`` gives ``v <= C - 1``; ``v <= C`` gives ``v <= C``.
         upper = None if bound_value is None else (
             bound_value - 1 if operator == "<" else bound_value
         )
+    elif operator in {">", ">="}:
+        # AUD-24 min-branch rule: ``if (r > C) b = C;`` needs ``r >= C + 1``.
+        if bound_value is None:
+            return
+        kind = "lower"
+        lower = bound_value + 1 if operator == ">" else bound_value
+    else:
+        return
     # A symbolic bound (``bound_value is None``) is still a usable fact: the
     # symbol can match the allocation size, so the guard is kept.
     facts.guards.append(
@@ -1215,6 +1418,8 @@ def _record_comparison(
             line=candidate.start_point.row + 1, end_line=end_line,
             function=function, region=region,
             loop_start=loop_start, loop_end=loop_end,
+            kind=kind, lower=lower,
+            branch_start=branch_start, branch_end=branch_end,
         )
     )
 
@@ -1390,65 +1595,412 @@ class CapacityFactIndex:
             return _unresolved(
                 f"no_capacity_fact_for_container:{container}", object_name=container,
             )
-        _origin, cap_expr, cap_value, cap_symbol, _element = capacity
-        bound = self._index_bound(facts, index, function, line, cap_value, cap_symbol)
+        cap = capacity
+        bound = self._index_bound(facts, index, function, line, cap)
         if bound.state == STATE_VIOLATIBLE:
             return CapacityVerdict(
-                STATE_VIOLATIBLE, bound.evidence, container, cap_expr, cap_value, bound.detail,
+                STATE_VIOLATIBLE, bound.evidence, container, cap.expr, cap.value, bound.detail,
             )
         if bound.proven:
             return CapacityVerdict(
-                STATE_BOUNDED, bound.evidence, container, cap_expr, cap_value, bound.detail,
+                STATE_BOUNDED, bound.evidence, container, cap.expr, cap.value, bound.detail,
             )
         return _unresolved(
-            f"index_unbounded:{bound.detail}", object_name=container, capacity=cap_expr,
+            f"index_unbounded:{bound.detail}", object_name=container, capacity=cap.expr,
         )
 
     def _capacity_for(
         self, facts: _FileFacts, container: str, function: str, line: int,
-    ) -> tuple[str, str, int | None, str, int | None] | None:
+    ) -> _Cap | None:
         decl = facts.find_array(container, function, line=line)
         if decl is not None:
             dimension = decl.dims[0]
-            return "array", dimension.expr, dimension.value, "", decl.element_bytes
+            return _Cap("array", dimension.expr, dimension.value, "",
+                        decl.element_bytes, decl.function, decl.line)
         alloc = facts.find_heap(container, function, line=line)
         if alloc is not None:
-            return (
-                "heap", alloc.capacity_expr, alloc.capacity_value,
-                alloc.capacity_symbol, None,
-            )
+            return _Cap("heap", alloc.capacity_expr, alloc.capacity_value,
+                        alloc.capacity_symbol, None, alloc.function, alloc.line)
         return None
 
+    # -- AUD-24 A: same-object alias proof --------------------------
+    def _local_binding(
+        self, facts: _FileFacts, name: str, function: str, line: int,
+    ) -> _Assign | None:
+        """The single plain ``=`` binding of ``name`` before ``line``."""
+        key = _norm_expr(name)
+        writes = [
+            item for item in facts.assigns
+            if item.function == function and item.kind == "assign"
+            and item.op == "=" and _norm_expr(item.target) == key and item.line < line
+        ]
+        mutated = [
+            item for item in facts.assigns
+            if item.function == function and item.kind in {"inc", "assign"}
+            and _norm_expr(item.target) == key and item.line < line
+            and not (item.kind == "assign" and item.op == "=")
+        ]
+        if mutated or len(writes) != 1:
+            return None
+        return writes[0]
+
+    def _canonical(
+        self, facts: _FileFacts, text: str, function: str, line: int, *,
+        depth: int = 0,
+    ) -> tuple[str, str, int] | None:
+        """(function context, canonical path, proof level) or ``None``.
+
+        L0 = literal, L1 = one same-function local binding, L2 = one formal
+        bound to a call-site actual that all same-file call sites agree on.
+        """
+        norm = _norm_expr(_strip_outer_parens(_value_expr(text)))
+        if not norm:
+            return None
+        root, suffix = _split_root(norm)
+        if not root:
+            return function, norm.replace("->", "."), 0
+        if depth >= 3:
+            return function, norm.replace("->", "."), 0
+        param = facts.find_param(root, function) if function else None
+        if param is not None and depth == 0:
+            sites = [
+                item for item in facts.calls
+                if item.callee == function and len(item.args) > param.index
+            ]
+            if not sites:
+                # A formal with no same-file call site is opaque, but still
+                # comparable with another expression in its own function.
+                return function, norm.replace("->", "."), 0
+            resolved: set[tuple[str, str]] = set()
+            for site in sites:
+                inner = self._canonical(
+                    facts, site.args[param.index], site.function, site.line, depth=depth + 1,
+                )
+                if inner is None:
+                    return None
+                resolved.add((inner[0], inner[1]))
+            if len(resolved) != 1:
+                return None
+            context, path = next(iter(resolved))
+            return context, _join_suffix(path, suffix, site.args[param.index]), 2
+        binding = self._local_binding(facts, root, function, line)
+        if binding is not None:
+            inner = self._canonical(
+                facts, binding.value, function, binding.line, depth=depth + 1,
+            )
+            if inner is None:
+                return None
+            return inner[0], _join_suffix(inner[1], suffix, binding.value), max(inner[2], 1)
+        return function, norm.replace("->", "."), 0
+
+    def _alias_matches(
+        self, facts: _FileFacts, left_text: str, left_function: str, left_line: int,
+        right_text: str, right_function: str, right_line: int,
+    ) -> tuple[bool, str]:
+        if (
+            left_function == right_function
+            and _norm_expr(left_text) == _norm_expr(right_text)
+        ):
+            return True, "alias:L0"
+        left = self._canonical(facts, left_text, left_function, left_line)
+        right = self._canonical(facts, right_text, right_function, right_line)
+        if left is None or right is None:
+            return False, "alias_absent:unresolved_binding"
+        if left[0] == right[0] and left[1] == right[1]:
+            return True, f"alias:L{max(left[2], right[2])}"
+        left_member = _last_member(left[1])
+        right_member = _last_member(right[1])
+        if left_member and left_member == right_member:
+            return False, "alias_absent:member_name_only"
+        return False, "alias_absent:distinct_objects"
+
+    def _resolve_capacity(
+        self, facts: _FileFacts, container: str, function: str, line: int,
+    ) -> tuple[_Cap, str] | None:
+        """Direct capacity, then one AUD-24 L1 cursor/pointer alias hop."""
+        direct = self._capacity_for(facts, container, function, line)
+        if direct is not None:
+            return direct, ""
+        binding = self._local_binding(facts, container, function, line)
+        if binding is None:
+            return None
+        value = _value_expr(binding.value)
+        base = _last_member(value)
+        if not base or not (_is_member_path(value) or _IDENT_RE.fullmatch(_compact(value))):
+            return None
+        alias = self._capacity_for(facts, base, function, binding.line)
+        if alias is None:
+            return None
+        return alias, f"alias:L1({container}={_compact(value)})"
+
+    # -- AUD-24 B: accumulators / paired counters --------------------
+    def _write_region(self, facts: _FileFacts, function: str, line: int) -> _Loop | None:
+        return facts.loop_at(function, line)
+
+    def _in_region(self, item: _Assign, function: str, line: int, loop: _Loop | None) -> bool:
+        if item.function != function:
+            return False
+        if item.line <= line:
+            return True
+        return loop is not None and loop.start_line <= item.line <= loop.end_line
+
+    def _single_value(
+        self, facts: _FileFacts, name: str, function: str, line: int,
+    ) -> str | None:
+        """The sole plain ``=`` right-hand side of ``name`` before ``line``."""
+        key = _norm_expr(name)
+        writes = [
+            item for item in facts.assigns
+            if item.function == function and _norm_expr(item.target) == key
+            and item.line < line
+        ]
+        if len(writes) != 1 or writes[0].kind != "assign" or writes[0].op != "=":
+            return None
+        return writes[0].value
+
+    def _monotone_remaining(
+        self, facts: _FileFacts, function: str, name: str, line: int,
+        cap: _Cap,
+    ) -> bool:
+        """B1: ``r = CAP`` then only ``r -= k`` (numeric) keeps ``r <= CAP``."""
+        key = _norm_expr(name)
+        plain = [
+            item for item in facts.assigns
+            if item.function == function and _norm_expr(item.target) == key
+            and item.line < line
+        ]
+        if not plain:
+            return False
+        inits = [item for item in plain if item.kind == "assign" and item.op == "="]
+        if len(inits) != 1:
+            return False
+        ok, _level = self._alias_matches(
+            facts, inits[0].value, function, inits[0].line,
+            cap.symbol or cap.expr, cap.function, cap.line,
+        )
+        if not ok:
+            return False
+        rest = [item for item in plain if item is not inits[0]]
+        return all(
+            item.kind == "assign" and item.op == "-=" for item in rest
+        )
+
+    def _lockstep_remaining(
+        self, facts: _FileFacts, function: str, cursor: str, line: int, cap: _Cap,
+    ) -> str | None:
+        """B2: ``p = base`` / ``r = CAP`` with paired ``p += k`` / ``r -= k``."""
+        init = self._local_binding(facts, cursor, function, line)
+        if init is None:
+            return None
+        base = _last_member(_value_expr(init.value))
+        if not base:
+            return None
+        base_cap = self._capacity_for(facts, base, function, init.line)
+        if base_cap is None:
+            return None
+        loop = self._write_region(facts, function, line)
+        key = _norm_expr(_value_expr(init.value))
+        cursor_writes = [
+            item for item in facts.assigns
+            if item.function == function and item.kind in {"assign", "inc"}
+            and _norm_expr(item.target) == _norm_expr(cursor)
+            and self._in_region(item, function, line, loop)
+        ]
+        if len(cursor_writes) < 2:
+            return None
+        plain = [item for item in cursor_writes if item.kind == "assign" and item.op == "="]
+        if len(plain) != 1 or plain[0] is not init:
+            return None
+        updates = [item for item in cursor_writes if item is not init]
+        if not all(item.kind == "assign" and item.op == "+=" for item in updates):
+            return None
+        pairs = {_norm_expr(item.value) for item in updates}
+        if len(pairs) != len(updates):
+            return None
+        for remaining in self._remaining_candidates(facts, function, line, cap, loop):
+            writes = [
+                item for item in facts.assigns
+                if item.function == function and _norm_expr(item.target) == _norm_expr(remaining)
+                and self._in_region(item, function, line, loop)
+            ]
+            inits = [item for item in writes if item.kind == "assign" and item.op == "="]
+            drops = [item for item in writes if item.kind == "assign" and item.op == "-="]
+            if len(inits) != 1 or len(drops) != len(updates):
+                continue
+            ok, _level = self._alias_matches(
+                facts, inits[0].value, function, inits[0].line,
+                cap.symbol or cap.expr, cap.function, cap.line,
+            )
+            if not ok:
+                continue
+            if {_norm_expr(item.value) for item in drops} != pairs:
+                continue
+            return remaining
+        return None
+
+    def _remaining_candidates(
+        self, facts: _FileFacts, function: str, line: int, cap: _Cap, loop: _Loop | None,
+    ) -> list[str]:
+        symbol = _last_member(cap.symbol) if cap.symbol else ""
+        names: list[str] = []
+        for item in facts.assigns:
+            if item.function != function or item.kind != "assign" or item.op != "=":
+                continue
+            if not self._in_region(item, function, line, loop):
+                continue
+            value = _compact(_value_expr(item.value))
+            if value == _compact(cap.expr) or (symbol and value == symbol):
+                target = _norm_expr(item.target)
+                if _IDENT_RE.fullmatch(target) and target not in names:
+                    names.append(target)
+        return names
+
+    def _min_branch_length(
+        self, facts: _FileFacts, function: str, name: str, remaining: str, line: int,
+    ) -> bool:
+        """``b = C`` inside ``if (r > C)`` and ``b = r`` elsewhere: ``b <= r``."""
+        rows = [
+            item for item in facts.assigns
+            if item.function == function and item.kind == "assign" and item.op == "="
+            and _norm_expr(item.target) == _norm_expr(name) and item.line < line
+        ]
+        if not rows:
+            return False
+        for item in rows:
+            if _norm_expr(_value_expr(item.value)) == _norm_expr(remaining):
+                continue
+            if item.values is None or len(item.values) != 1:
+                return False
+            constant = item.values[0]
+            guard = facts.lower_guard(remaining, function, line=item.line,
+                                      branch_line=item.line)
+            if guard is None or guard.lower is None or constant >= guard.lower:
+                return False
+        return True
+
+    def _length_le_remaining(
+        self, facts: _FileFacts, function: str, length_text: str, remaining: str, line: int,
+    ) -> bool:
+        text = _value_expr(length_text)
+        if _norm_expr(text) == _norm_expr(remaining):
+            return True
+        ternary = _ternary_parts(text)
+        if ternary is not None:
+            _, then_text, else_text = ternary
+            if (_norm_expr(_value_expr(then_text)) == _norm_expr(remaining)
+                    or _norm_expr(_value_expr(else_text)) == _norm_expr(remaining)):
+                return True
+        name = _compact(text)
+        if _IDENT_RE.fullmatch(name):
+            return self._min_branch_length(facts, function, name, remaining, line)
+        return False
+
+    # -- AUD-24 C: one-level formal capacity summary ----------------
+    def _param_capacity(
+        self, facts: _FileFacts, param: _Param, sink_line: int,
+    ) -> tuple[_Cap, str] | None:
+        sites = [item for item in facts.calls if item.callee == param.function]
+        if not sites:
+            return None
+        results: list[_Cap] = []
+        labels: list[str] = []
+        for site in sites:
+            if len(site.args) <= param.index:
+                return None
+            actual = _value_expr(site.args[param.index])
+            base, offset = _split_address_offset(actual)
+            capacity = self._capacity_for(facts, _last_member(base), site.function, site.line)
+            if capacity is None:
+                binding = self._local_binding(facts, _last_member(base), site.function, site.line)
+                if binding is None:
+                    return None
+                alias = self._capacity_for(
+                    facts, _last_member(_value_expr(binding.value)), site.function, binding.line,
+                )
+                if alias is None:
+                    return None
+                capacity = alias
+            if offset is not None:
+                return None
+            size = capacity.value
+            if size is not None and capacity.element_bytes:
+                size *= capacity.element_bytes
+            results.append(_Cap("param", capacity.expr, size, capacity.symbol,
+                                capacity.element_bytes, capacity.function, capacity.line))
+            labels.append(_compact(base))
+        if not results:
+            return None
+        values = {item.value for item in results}
+        symbols = {item.symbol for item in results}
+        if len(symbols) > 1 or len(values) > 1:
+            return None
+        chosen = results[0]
+        return chosen, f"param_summary:C1({len(sites)} call:{','.join(sorted(set(labels)))})"
+
+    def _arg_difference_value(
+        self, facts: _FileFacts, function: str, length_text: str,
+    ) -> int | None:
+        """``end - start`` with ``end = start + k`` at every call site -> k."""
+        text = _strip_outer_parens(_norm_expr(length_text))
+        split = _split_top_operator(text, ("-",))
+        if split is None:
+            return None
+        left, _operator, right = split
+        left_key = _compact(left)
+        right_key = _compact(right)
+        if not (_IDENT_RE.fullmatch(left_key) and _IDENT_RE.fullmatch(right_key)):
+            return None
+        left_param = facts.find_param(left_key, function)
+        right_param = facts.find_param(right_key, function)
+        if left_param is None or right_param is None:
+            return None
+        sites = [item for item in facts.calls if item.callee == function]
+        if not sites:
+            return None
+        deltas: set[int | None] = set()
+        for site in sites:
+            if len(site.args) <= max(left_param.index, right_param.index):
+                return None
+            deltas.add(_expr_delta(_value_expr(site.args[left_param.index]),
+                                   _value_expr(site.args[right_param.index])))
+        if len(deltas) != 1:
+            return None
+        return deltas.pop()
+
+
     def _index_bound(
-        self, facts: _FileFacts, index: str, function: str, line: int,
-        cap_value: int | None, cap_symbol: str,
+        self, facts: _FileFacts, index: str, function: str, line: int, cap: _Cap,
     ) -> _Bound:
         value = facts.eval_expr(index, function)
         if value is not None:
-            return self._constant_bound(value, cap_value)
+            return self._constant_bound(value, cap.value)
 
         identifier = _compact(index) if _IDENT_RE.fullmatch(_compact(index)) else ""
         if identifier:
             constant = self._constant_write_value(facts, identifier, function, line)
             if constant is not None:
-                return self._constant_bound(constant, cap_value)
+                return self._constant_bound(constant, cap.value)
             bound, evidence, detail = self._identifier_bound(facts, identifier, function, line)
             if bound is not None:
-                if cap_value is not None and bound < cap_value:
+                if cap.value is not None and bound < cap.value:
                     return _Bound(bound, evidence, detail, True)
-                if cap_value is not None:
+                if cap.value is not None:
                     return _Bound(bound, evidence, detail, False)
             guard = facts.guard_bound(identifier, function, line=line)
             if guard is not None:
                 guard_row, upper = guard
-                if self._symbol_matches(guard_row.bound_text, cap_symbol):
+                symbol_ok, alias_note = self._alias_matches(
+                    facts, guard_row.bound_text, guard_row.function, guard_row.line,
+                    cap.symbol or cap.expr, cap.function, cap.line,
+                )
+                if symbol_ok:
                     return _Bound(
                         upper, EVIDENCE_COMPARISON,
                         f"guard {guard_row.var} {guard_row.operator} {guard_row.bound_text}"
-                        f" at line {guard_row.line}",
+                        f" at line {guard_row.line}; {alias_note}",
                         True,
                     )
-                if cap_value is not None and upper is not None and upper <= cap_value:
+                if cap.value is not None and upper is not None and upper <= cap.value:
                     return _Bound(
                         upper, EVIDENCE_COMPARISON,
                         f"guard {guard_row.var} {guard_row.operator} {guard_row.bound_text}"
@@ -1456,15 +2008,18 @@ class CapacityFactIndex:
                         True,
                     )
             if bound is not None:
+                alias_suffix = (
+                    f"; guard {guard_row.bound_text} {alias_note}" if guard is not None else ""
+                )
                 return _Bound(
                     bound, evidence,
-                    detail + "; capacity symbol unresolved", False,
+                    detail + "; capacity symbol unresolved" + alias_suffix, False,
                 )
             return _Bound(None, EVIDENCE_NONE, "identifier_without_bound", False)
 
         if _is_member_path(index):
             upper, evidence, detail, proven = self._field_bound(
-                facts, index, function, line, cap_value, cap_symbol, depth=0,
+                facts, index, function, line, cap, depth=0,
             )
             if proven:
                 return _Bound(upper, evidence, detail, True)
@@ -1475,15 +2030,15 @@ class CapacityFactIndex:
             base_text, operator, offset_text = split
             offset = facts.eval_expr(offset_text, function)
             if offset is not None:
-                inner = self._index_bound(facts, base_text, function, line, cap_value, cap_symbol)
+                inner = self._index_bound(facts, base_text, function, line, cap)
                 if inner.proven and inner.value is not None:
                     signed = offset if operator == "+" else -offset
                     total = inner.value + signed
-                    if cap_value is not None:
+                    if cap.value is not None:
                         return _Bound(
                             total, inner.evidence, f"{inner.detail} {operator} {offset}",
-                            total < cap_value,
-                            "" if total < cap_value else STATE_VIOLATIBLE,
+                            total < cap.value,
+                            "" if total < cap.value else STATE_VIOLATIBLE,
                         )
                     return _Bound(total, inner.evidence, f"{inner.detail} {operator} {offset}",
                                   inner.proven)
@@ -1617,7 +2172,7 @@ class CapacityFactIndex:
 
     def _field_bound(
         self, facts: _FileFacts, path: str, function: str, line: int,
-        cap_value: int | None, cap_symbol: str, *, depth: int,
+        cap: _Cap, *, depth: int,
     ) -> tuple[int | None, str, str, bool]:
         if depth > MAX_FIELD_DEPTH:
             return None, EVIDENCE_NONE, "field_depth_exceeded", False
@@ -1647,18 +2202,22 @@ class CapacityFactIndex:
                 if guard is None:
                     return None, EVIDENCE_NONE, f"unguarded producer line {item.line}", False
                 guard_row, guard_upper = guard
-                symbol_ok = self._symbol_matches(guard_row.bound_text, cap_symbol)
+                symbol_ok, alias_note = self._alias_matches(
+                    facts, guard_row.bound_text, guard_row.function, guard_row.line,
+                    cap.symbol or cap.expr, cap.function, cap.line,
+                )
                 numeric_ok = (
-                    cap_value is not None and guard_upper is not None and guard_upper <= cap_value
+                    cap.value is not None and guard_upper is not None and guard_upper <= cap.value
                 )
                 if not symbol_ok and not numeric_ok:
                     return None, EVIDENCE_NONE, (
                         f"producer line {item.line} guard {guard_row.bound_text} does not"
-                        f" match capacity {cap_symbol or cap_value}", False
-                    )
+                        f" match capacity {cap.symbol or cap.value} ({alias_note})"
+                    ), False
                 details.append(
                     f"line {item.line} via {_compact(value_text)} guard {guard_row.var}"
                     f" {guard_row.operator} {guard_row.bound_text} @{guard_row.line}"
+                    + (f" {alias_note}" if symbol_ok else "")
                 )
                 if guard_upper is not None:
                     upper = guard_upper if upper is None else min(upper, guard_upper)
@@ -1667,7 +2226,7 @@ class CapacityFactIndex:
                 continue
             if _is_member_path(value_text):
                 inner, _evidence, detail, inner_proven = self._field_bound(
-                    facts, value_text, item.function, item.line, cap_value, cap_symbol,
+                    facts, value_text, item.function, item.line, cap,
                     depth=depth + 1,
                 )
                 if not inner_proven:
@@ -1687,17 +2246,6 @@ class CapacityFactIndex:
         if upper is None and not symbolic:
             return None, EVIDENCE_NONE, note or "no numeric producer bound", False
         return upper, EVIDENCE_COMPARISON, note, True
-
-    def _symbol_matches(self, bound_text: str, capacity_symbol: str) -> bool:
-        if not capacity_symbol:
-            return False
-        left = _norm_expr(bound_text)
-        right = _norm_expr(capacity_symbol)
-        if left == right:
-            return True
-        left_member = _last_member(left)
-        right_member = _last_member(right)
-        return bool(left_member and left_member == right_member and _is_member_path(left))
 
     def _classify_copy(
         self, facts: _FileFacts, *, line: int, function: str, field: str,
@@ -1721,8 +2269,8 @@ class CapacityFactIndex:
         if not container:
             return _unresolved("destination_not_resolved")
 
-        capacity = self._capacity_for(facts, container, function, line)
-        if capacity is None:
+        resolved = self._resolve_capacity(facts, container, function, line)
+        if resolved is None:
             param = facts.find_param(container, function)
             if param is not None and param.pointer and length_text.startswith("sizeof"):
                 inner = _strip_outer_parens(length_text[len("sizeof"):])
@@ -1732,60 +2280,105 @@ class CapacityFactIndex:
                         f"sizeof({param.type_name})", None,
                         f"length sizeof({param.type_name}) equals one destination object",
                     )
-            return _unresolved(
-                f"no_capacity_fact_for_container:{container}", object_name=container,
-            )
-        _origin, cap_expr, cap_value, cap_symbol, element_bytes = capacity
-        if _origin == "array" and element_bytes is None:
+            if param is not None and param.pointer:
+                summary = self._param_capacity(facts, param, line)
+                if summary is None:
+                    return _unresolved(
+                        "param_summary_unavailable:needs_call_graph_and_all_callsites",
+                        object_name=container,
+                    )
+                resolved = summary
+            else:
+                return _unresolved(
+                    f"no_capacity_fact_for_container:{container}", object_name=container,
+                )
+        cap, alias_note = resolved
+        if cap.origin == "array" and cap.element_bytes is None:
             return _unresolved(
                 f"copy_object_is_pointer_array:{container}", object_name=container,
-                capacity=cap_expr,
+                capacity=cap.expr,
             )
         if call.callee in {"strcpy", "strncpy"} or not length_text:
             return _unresolved(
-                "copy_length_not_available", object_name=container, capacity=cap_expr,
+                "copy_length_not_available", object_name=container, capacity=cap.expr,
             )
         if offset:
             guard = self._offset_copy_bound(
                 facts, function=function, line=line, offset=offset,
-                length=_strip_outer_parens(length_text),
-                capacity_expr=cap_expr, capacity_value=cap_value,
-                capacity_symbol=cap_symbol,
+                length=_strip_outer_parens(length_text), cap=cap,
             )
             if guard is not None:
                 return CapacityVerdict(
-                    STATE_BOUNDED, EVIDENCE_COMPARISON, container, cap_expr, cap_value,
+                    STATE_BOUNDED, EVIDENCE_COMPARISON, container, cap.expr, cap.value,
                     f"guard {guard.var} {guard.operator} {guard.bound_text} at line"
                     f" {guard.line} covers offset {_compact(offset)} + length"
                     f" {_compact(length_text)}",
                 )
+            lockstep = self._lockstep_remaining(facts, function, container, line, cap)
+            if lockstep is not None and self._length_le_remaining(
+                facts, function, length_text, lockstep, line,
+            ):
+                return CapacityVerdict(
+                    STATE_BOUNDED, EVIDENCE_COMPARISON, container, cap.expr, cap.value,
+                    f"invariant:B2(lockstep {container}/{lockstep}<={cap.expr});"
+                    f" length {_compact(length_text)}<={lockstep}"
+                    + (f"; {alias_note}" if alias_note else ""),
+                )
             return _unresolved(
                 f"copy_destination_has_offset:{_compact(offset)}", object_name=container,
-                capacity=cap_expr,
+                capacity=cap.expr,
             )
         length_value = facts.eval_expr(length_text, function)
         if length_value is None and _IDENT_RE.fullmatch(_compact(length_text)):
             length_value = self._constant_write_value(
                 facts, _compact(length_text), function, line,
             )
-        if length_value is not None and cap_value is not None:
-            if 0 <= length_value <= cap_value:
+        single = self._single_value(facts, _compact(_value_expr(length_text)), function, line)
+        if length_value is None and single is not None:
+            length_value = self._arg_difference_value(facts, function, single)
+        if length_value is None:
+            length_value = self._arg_difference_value(facts, function, length_text)
+        if length_value is not None and cap.value is not None:
+            if 0 <= length_value <= cap.value:
                 return CapacityVerdict(
-                    STATE_BOUNDED, EVIDENCE_DECLARATION, container, cap_expr, cap_value,
-                    f"constant length {length_value} <= capacity {cap_value}",
+                    STATE_BOUNDED, EVIDENCE_DECLARATION, container, cap.expr, cap.value,
+                    f"length {length_value} <= capacity {cap.value}"
+                    + (f"; {alias_note}" if alias_note else ""),
                 )
             return CapacityVerdict(
-                STATE_VIOLATIBLE, EVIDENCE_DECLARATION, container, cap_expr, cap_value,
-                f"constant length {length_value} > capacity {cap_value}",
+                STATE_VIOLATIBLE, EVIDENCE_DECLARATION, container, cap.expr, cap.value,
+                f"length {length_value} > capacity {cap.value}"
+                + (f"; {alias_note}" if alias_note else ""),
             )
-        if cap_symbol and _is_member_path(length_text) and (
-            _last_member(length_text) == _last_member(cap_symbol)
-            or _norm_expr(length_text) == _norm_expr(cap_symbol)
+        if cap.symbol and (
+            _norm_expr(length_text) == _norm_expr(cap.symbol)
+            or (_is_member_path(length_text)
+                and _last_member(length_text) == _last_member(cap.symbol))
         ):
             return CapacityVerdict(
-                STATE_BOUNDED, EVIDENCE_HEAP, container, cap_expr, cap_value,
+                STATE_BOUNDED, EVIDENCE_HEAP, container, cap.expr, cap.value,
                 f"length {_compact(length_text)} is the allocation size symbol"
-                f" {_compact(cap_symbol)}",
+                f" {_compact(cap.symbol)}",
+            )
+        length_name = _compact(_value_expr(length_text))
+        if _IDENT_RE.fullmatch(length_name) and self._monotone_remaining(
+            facts, function, length_name, line, cap,
+        ):
+            return CapacityVerdict(
+                STATE_BOUNDED, EVIDENCE_COMPARISON, container, cap.expr, cap.value,
+                f"invariant:B1({length_name}=CAP then only -=);"
+                f" length {length_name}<=capacity"
+                + (f"; {alias_note}" if alias_note else ""),
+            )
+        lockstep = self._lockstep_remaining(facts, function, container, line, cap)
+        if lockstep is not None and self._length_le_remaining(
+            facts, function, length_text, lockstep, line,
+        ):
+            return CapacityVerdict(
+                STATE_BOUNDED, EVIDENCE_COMPARISON, container, cap.expr, cap.value,
+                f"invariant:B2(lockstep {container}/{lockstep}<={cap.expr});"
+                f" length {_compact(length_text)}<={lockstep}"
+                + (f"; {alias_note}" if alias_note else ""),
             )
         if _IDENT_RE.fullmatch(_compact(length_text)) or _is_member_path(length_text):
             guard = facts.guard_bound(_compact(length_text), function, line=line)
@@ -1793,23 +2386,27 @@ class CapacityFactIndex:
                 guard_row, upper = guard
                 # A copy length may equal the capacity: ``length <= cap``.
                 numeric_ok = (
-                    cap_value is not None and upper is not None and upper <= cap_value
+                    cap.value is not None and upper is not None and upper <= cap.value
                 )
-                if self._symbol_matches(guard_row.bound_text, cap_symbol) or numeric_ok:
+                symbol_ok, alias_detail = self._alias_matches(
+                    facts, guard_row.bound_text, guard_row.function, guard_row.line,
+                    cap.symbol or cap.expr, cap.function, cap.line,
+                )
+                if symbol_ok or numeric_ok:
                     return CapacityVerdict(
-                        STATE_BOUNDED, EVIDENCE_COMPARISON, container, cap_expr, cap_value,
+                        STATE_BOUNDED, EVIDENCE_COMPARISON, container, cap.expr, cap.value,
                         f"guard {_compact(length_text)} {guard_row.operator}"
-                        f" {guard_row.bound_text} at line {guard_row.line}",
+                        f" {guard_row.bound_text} at line {guard_row.line}"
+                        + (f"; {alias_detail}" if symbol_ok else ""),
                     )
         return _unresolved(
             f"copy_length_not_bounded:{_compact(length_text)}", object_name=container,
-            capacity=cap_expr,
+            capacity=cap.expr,
         )
 
     def _offset_copy_bound(
         self, facts: _FileFacts, *, function: str, line: int, offset: str,
-        length: str, capacity_expr: str, capacity_value: int | None,
-        capacity_symbol: str,
+        length: str, cap: _Cap,
     ) -> _Guard | None:
         """A ``offset + length <= capacity`` guard covering this copy."""
         offset_key = _norm_expr(offset)
@@ -1817,7 +2414,7 @@ class CapacityFactIndex:
         if not offset_key or not length_key:
             return None
         for guard in facts.guards:
-            if guard.function != function:
+            if guard.function != function or guard.kind != "upper":
                 continue
             if guard.region == "after":
                 if not (guard.line < line <= guard.end_line):
@@ -1830,9 +2427,7 @@ class CapacityFactIndex:
             left, _operator, right = split
             if {_norm_expr(left), _norm_expr(right)} != {offset_key, length_key}:
                 continue
-            if not self._capacity_bound_matches(
-                guard, capacity_expr, capacity_value, capacity_symbol,
-            ):
+            if not self._capacity_bound_matches(facts, guard, cap):
                 continue
             writes = [
                 item for item in facts.assigns
@@ -1845,23 +2440,28 @@ class CapacityFactIndex:
             return guard
         return None
 
-    def _capacity_bound_matches(
-        self, guard: _Guard, capacity_expr: str, capacity_value: int | None,
-        capacity_symbol: str,
-    ) -> bool:
-        if self._symbol_matches(guard.bound_text, capacity_symbol):
+    def _capacity_bound_matches(self, facts: _FileFacts, guard: _Guard, cap: _Cap) -> bool:
+        symbol_ok, _note = self._alias_matches(
+            facts, guard.bound_text, guard.function, guard.line,
+            cap.symbol or cap.expr, cap.function, cap.line,
+        )
+        if symbol_ok:
             return True
         if (
-            capacity_value is not None and guard.upper is not None
-            and guard.upper <= capacity_value
+            cap.value is not None and guard.upper is not None
+            and guard.upper <= cap.value
         ):
             return True
         # ``malloc(n + k)``: a guard bounding by ``n`` is still a valid bound
         # for the object that holds ``n + k`` bytes.
-        split = _split_top_operator(_strip_outer_parens(capacity_expr), ("+",))
+        split = _split_top_operator(_strip_outer_parens(cap.expr), ("+",))
         if split is not None:
             left, _operator, _right = split
-            if self._symbol_matches(guard.bound_text, _compact(left)):
+            ok, _level = self._alias_matches(
+                facts, guard.bound_text, guard.function, guard.line,
+                _compact(left), cap.function, cap.line,
+            )
+            if ok:
                 return True
         return False
 

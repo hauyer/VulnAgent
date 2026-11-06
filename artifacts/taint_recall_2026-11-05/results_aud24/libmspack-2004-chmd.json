@@ -1,0 +1,2729 @@
+{
+  "case_id": "libmspack-2004-chmd",
+  "source_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\libmspack_longhaul_2026-10-15\\workspace\\src\\x10\\libmspack\\trunk",
+  "snapshot_id": "aud19-libmspack-2004-chmd",
+  "entry_mode": "all_in_scope",
+  "entry_count": 26,
+  "entries": [
+    "chmd_close",
+    "chmd_error",
+    "chmd_extract",
+    "chmd_fast_find",
+    "chmd_fast_open",
+    "chmd_init_decomp",
+    "chmd_open",
+    "chmd_read_headers",
+    "chmd_real_open",
+    "chmd_sys_write",
+    "mspack.chmd.chmd_close",
+    "mspack.chmd.chmd_error",
+    "mspack.chmd.chmd_extract",
+    "mspack.chmd.chmd_fast_find",
+    "mspack.chmd.chmd_fast_open",
+    "mspack.chmd.chmd_init_decomp",
+    "mspack.chmd.chmd_open",
+    "mspack.chmd.chmd_read_headers",
+    "mspack.chmd.chmd_real_open",
+    "mspack.chmd.chmd_sys_write",
+    "mspack.chmd.mspack_create_chm_decompressor",
+    "mspack.chmd.mspack_destroy_chm_decompressor",
+    "mspack.chmd.read_sys_file",
+    "mspack_create_chm_decompressor",
+    "mspack_destroy_chm_decompressor",
+    "read_sys_file"
+  ],
+  "scope_files": [
+    "mspack/chmd.c"
+  ],
+  "status": "path_found",
+  "reason": "",
+  "path_count": 323,
+  "truncated": false,
+  "counters": {
+    "functions_analyzed": 13,
+    "steps": 0,
+    "paths": 323,
+    "global_flows": 264,
+    "scope_files": 1,
+    "scope_defined_functions": 13,
+    "unresolved_entry_names": 0
+  },
+  "elapsed_sec": 2.86,
+  "parser": "tree_sitter",
+  "taint_macro_reads": [
+    "EndGetI32"
+  ],
+  "tier_counts": {
+    "write": 0,
+    "exec": 0,
+    "leak": 0,
+    "read": 323
+  },
+  "subtype_counts": {
+    "lib_read": 40,
+    "macro_read": 85,
+    "array_index_read": 198,
+    "array_index_write": 0
+  },
+  "triage": {
+    "status": "triaged",
+    "reason": "",
+    "taint_digest": "01522a3cf9e767704489536b90bb673274c8db3a9619383bb59c748d5f502bdf",
+    "total_paths": 323,
+    "lead_path_count": 313,
+    "suppressed_path_count": 10,
+    "location_count": 47,
+    "lead_location_count": 47,
+    "demoted_location_count": 0,
+    "by_reason": {
+      "redundant_fanout": 10,
+      "deep_global_chain": 0
+    },
+    "by_tier": {
+      "read": {
+        "paths": 323,
+        "locations": 47,
+        "lead_locations": 47,
+        "demoted_locations": 0,
+        "redundant_fanout": 10,
+        "deep_global_chain": 0
+      }
+    },
+    "rules": {
+      "deep_chain_min_edges": 8,
+      "max_leads": 4096,
+      "suppressed_sample_per_reason": 20,
+      "ranking_key_fields": [
+        "tier_rank",
+        "danger_rank",
+        "source_rank",
+        "min_cross_function_edges",
+        "-source_count",
+        "min_path_len",
+        "file",
+        "line",
+        "function",
+        "subtype",
+        "tier"
+      ],
+      "tier_rank": {
+        "write": 0,
+        "exec": 1,
+        "leak": 2,
+        "read": 3
+      },
+      "danger_rank": {
+        "write": {
+          "memcpy_dst": 0,
+          "use_after_free": 1,
+          "str_write": 2,
+          "array_index_write": 3,
+          "alloc_size": 4
+        },
+        "exec": {
+          "command_exec": 0,
+          "path_traversal": 1,
+          "privilege_change": 2
+        },
+        "leak": {
+          "format_string": 0
+        },
+        "read": {
+          "array_index_read": 0,
+          "macro_read": 1,
+          "lib_read": 2
+        }
+      },
+      "source_rank": {
+        "entry_param_length": 0,
+        "entry_param_buffer": 1
+      }
+    },
+    "leads": [
+      {
+        "file": "mspack/chmd.c",
+        "line": 376,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "049561c87093c32c",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 11,
+        "path_count": 11,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:entire",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "chunk[chm->chunk_size-2]",
+        "rank": 1,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "chunk",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:chunk"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 379,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "404de10b23338c01",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 11,
+        "path_count": 11,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:entire",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "chunk[chm->chunk_size]",
+        "rank": 2,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "chunk",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:chunk"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 409,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "10520c1d8a5f18a2",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 11,
+        "path_count": 11,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:entire",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "fi[1]",
+        "rank": 3,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "fi",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:fi"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 374,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "603e7287d76db9d3",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "chunk[pmgl_Signature]",
+        "rank": 4,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "chunk",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:chunk"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 377,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "26ecbdb156af2401",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "chunk[pmgl_Entries]",
+        "rank": 5,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "chunk",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:chunk"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "0a4c30b3f41e39b9",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 10,
+        "path_count": 20,
+        "suppressed_path_count": 10,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "name[1]",
+        "rank": 6,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "name",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:name"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 419,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "136600acdadc1b5f",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "name[2]",
+        "rank": 7,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "name",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:name"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 420,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "8eb12847869c44da",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "name[33]",
+        "rank": 8,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "name",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:name"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 423,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "4e0caef4cf16bb3c",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "name[33]",
+        "rank": 9,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "name",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:name"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 426,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "19a527698ef1cd3f",
+        "confidence": "medium",
+        "max_path_len": 2,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "name[33]",
+        "rank": 10,
+        "danger_rank": 0,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "name",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:name"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 677,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "3c7cdaebf3ae936d",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxcd_Signature]",
+        "rank": 11,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 683,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "cf555eb5b6604007",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxcd_Version]",
+        "rank": 12,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 685,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "08b1c0c345ee0bcc",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxcd_ResetInterval]",
+        "rank": 13,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 686,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "043c302ff1e948b7",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxcd_WindowSize]",
+        "rank": 14,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 689,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "2a3562f5a877fd55",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxcd_ResetInterval]",
+        "rank": 15,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 690,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "23c4c8fd80dd6739",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxcd_WindowSize]",
+        "rank": 16,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 728,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "9f3db0f985342719",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxrt_FrameLen]",
+        "rank": 17,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 736,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "31a61edd5c9cc0e1",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxrt_UncompLen]",
+        "rank": 18,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 738,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "69e42d5a58b7e3e1",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxrt_UncompLen]",
+        "rank": 19,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 739,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "5adf60948d717b1c",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxrt_UncompLen+4]",
+        "rank": 20,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 760,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "09a1b7de24d5525c",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxrt_EntrySize]",
+        "rank": 21,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 761,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "03571e6015ca0fee",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxrt_TableOffset]",
+        "rank": 22,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 762,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "5ffba6aa2d099c53",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[lzxrt_NumEntries]",
+        "rank": 23,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 778,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "765bdd8e152cc7be",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[tablepos]",
+        "rank": 24,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 782,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "aa408f6d67bca567",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[tablepos]",
+        "rank": 25,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 784,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "3f6d08ae3ab4bf34",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[tablepos]",
+        "rank": 26,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 785,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "array_index_read",
+        "tier": "read",
+        "representative_path_id": "656b52bdbc3bf6dd",
+        "confidence": "low",
+        "max_path_len": 1,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "data[tablepos+4]",
+        "rank": 27,
+        "danger_rank": 0,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 0,
+        "cwe": "CWE-125",
+        "driven_by": "indexed_load",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "data",
+        "capacity_expr": "",
+        "capacity_note": "no_capacity_fact_for_container:data"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 374,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "2700c4c9d26a2b88",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "&chunk[pmgl_Signature]",
+        "rank": 28,
+        "danger_rank": 1,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 677,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "5766540cd862a19c",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxcd_Signature]",
+        "rank": 29,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 683,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "0fa663fa0fc02149",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxcd_Version]",
+        "rank": 30,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 685,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "58b53d743ef6a75a",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxcd_ResetInterval]",
+        "rank": 31,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 686,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "b839feaf4d93e34b",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxcd_WindowSize]",
+        "rank": 32,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 689,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "01784f8315490b87",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxcd_ResetInterval]",
+        "rank": 33,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 690,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "36378030c8daabba",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxcd_WindowSize]",
+        "rank": 34,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 728,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "015b80250b054632",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxrt_FrameLen]",
+        "rank": 35,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 738,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "964d051142b6b083",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxrt_UncompLen]",
+        "rank": 36,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 739,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "1160b6821bbf1bd2",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxrt_UncompLen+4]",
+        "rank": 37,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 760,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "a72106b1d11393ff",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxrt_EntrySize]",
+        "rank": 38,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 761,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "33f0c1b32a5ba63d",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxrt_TableOffset]",
+        "rank": 39,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 762,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "7fb218c9c6b2e98f",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[lzxrt_NumEntries]",
+        "rank": 40,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 778,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "1cb2bbc9b47be0df",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[tablepos]",
+        "rank": 41,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 784,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "15b7963a0d66a87e",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[tablepos]",
+        "rank": 42,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 785,
+        "function": "mspack.chmd.chmd_init_decomp",
+        "subtype": "macro_read",
+        "tier": "read",
+        "representative_path_id": "8e812a04ef541035",
+        "confidence": "low",
+        "max_path_len": 2,
+        "source_count": 5,
+        "path_count": 5,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_extract:base",
+          "mspack.chmd.chmd_extract:file",
+          "mspack.chmd.chmd_extract:filename",
+          "mspack.chmd.chmd_init_decomp:file",
+          "mspack.chmd.chmd_init_decomp:this"
+        ],
+        "field": "&data[tablepos+4]",
+        "rank": 43,
+        "danger_rank": 1,
+        "source_rank": 1,
+        "source_kinds": [
+          "entry_param_buffer"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 419,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "79e63587156dd818",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "&name[2]",
+        "rank": 44,
+        "danger_rank": 2,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 420,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "4408a55ea2a41053",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "&name[33]",
+        "rank": 45,
+        "danger_rank": 2,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 423,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "7fa978feeecef906",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "&name[33]",
+        "rank": 46,
+        "danger_rank": 2,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      },
+      {
+        "file": "mspack/chmd.c",
+        "line": 426,
+        "function": "mspack.chmd.chmd_read_headers",
+        "subtype": "lib_read",
+        "tier": "read",
+        "representative_path_id": "18bbdae1dd91b080",
+        "confidence": "medium",
+        "max_path_len": 3,
+        "source_count": 10,
+        "path_count": 10,
+        "suppressed_path_count": 0,
+        "sources": [
+          "mspack.chmd.chmd_fast_open:base",
+          "mspack.chmd.chmd_fast_open:filename",
+          "mspack.chmd.chmd_open:base",
+          "mspack.chmd.chmd_open:filename",
+          "mspack.chmd.chmd_read_headers:chm",
+          "mspack.chmd.chmd_read_headers:fh",
+          "mspack.chmd.chmd_read_headers:sys",
+          "mspack.chmd.chmd_real_open:base",
+          "mspack.chmd.chmd_real_open:entire",
+          "mspack.chmd.chmd_real_open:filename"
+        ],
+        "field": "&name[33]",
+        "rank": 47,
+        "danger_rank": 2,
+        "source_rank": 0,
+        "source_kinds": [
+          "entry_param_buffer",
+          "entry_param_length"
+        ],
+        "min_cross_function_edges": 0,
+        "min_path_len": 1,
+        "cwe": "CWE-125",
+        "driven_by": "",
+        "capacity_state": "capacity_unresolved",
+        "capacity_evidence": "none",
+        "capacity_object": "",
+        "capacity_expr": "",
+        "capacity_note": "not_index_sink"
+      }
+    ],
+    "demoted_locations": [],
+    "suppressed": [
+      {
+        "path_id": "0ca5f4701aa18dc0",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_real_open",
+        "source_name": "entire",
+        "source_kind": "entry_param_length",
+        "path_len": 1,
+        "confidence": "low",
+        "field": "name[0]"
+      },
+      {
+        "path_id": "305d98bddd66aff1",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_read_headers",
+        "source_name": "fh",
+        "source_kind": "entry_param_buffer",
+        "path_len": 0,
+        "confidence": "medium",
+        "field": "name[1]"
+      },
+      {
+        "path_id": "5817648c1a8c5187",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_real_open",
+        "source_name": "base",
+        "source_kind": "entry_param_buffer",
+        "path_len": 1,
+        "confidence": "low",
+        "field": "name[1]"
+      },
+      {
+        "path_id": "64719879a25d7971",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_real_open",
+        "source_name": "filename",
+        "source_kind": "entry_param_buffer",
+        "path_len": 1,
+        "confidence": "low",
+        "field": "name[0]"
+      },
+      {
+        "path_id": "7e247f9d9a58213c",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_read_headers",
+        "source_name": "chm",
+        "source_kind": "entry_param_buffer",
+        "path_len": 0,
+        "confidence": "medium",
+        "field": "name[0]"
+      },
+      {
+        "path_id": "d0f2e2bc25357e99",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_open",
+        "source_name": "filename",
+        "source_kind": "entry_param_buffer",
+        "path_len": 2,
+        "confidence": "low",
+        "field": "name[1]"
+      },
+      {
+        "path_id": "d13311d2efc27b0a",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_fast_open",
+        "source_name": "filename",
+        "source_kind": "entry_param_buffer",
+        "path_len": 2,
+        "confidence": "low",
+        "field": "name[0]"
+      },
+      {
+        "path_id": "e2d3aff2cd546e38",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_fast_open",
+        "source_name": "base",
+        "source_kind": "entry_param_buffer",
+        "path_len": 2,
+        "confidence": "low",
+        "field": "name[0]"
+      },
+      {
+        "path_id": "e77ce3a3a369b706",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_open",
+        "source_name": "base",
+        "source_kind": "entry_param_buffer",
+        "path_len": 2,
+        "confidence": "low",
+        "field": "name[1]"
+      },
+      {
+        "path_id": "eb24f1869fafdef0",
+        "reason": "redundant_fanout",
+        "tier": "read",
+        "subtype": "array_index_read",
+        "file": "mspack/chmd.c",
+        "line": 417,
+        "function": "mspack.chmd.chmd_read_headers",
+        "source_function": "mspack.chmd.chmd_read_headers",
+        "source_name": "sys",
+        "source_kind": "entry_param_buffer",
+        "path_len": 0,
+        "confidence": "medium",
+        "field": "name[0]"
+      }
+    ],
+    "leads_truncated": false,
+    "capacity": {
+      "status": "built",
+      "reason": "",
+      "digest": "ea8f2aef794da4980527d3ceafff5581f4ee0456f902fdae4f8a643627882165",
+      "annotated_lead_count": 47,
+      "states": {
+        "capacity_proven_bounded": 0,
+        "capacity_unresolved": 47,
+        "capacity_violatible": 0
+      },
+      "evidence": {
+        "none": 47
+      },
+      "states_by_evidence": {
+        "capacity_unresolved/none": 47
+      },
+      "facts": {
+        "files": 1,
+        "array_declarations": 3,
+        "array_capacity_resolved": 3,
+        "heap_allocations": 0,
+        "heap_capacity_resolved": 0,
+        "width_facts": 0,
+        "guard_facts": 5,
+        "sentinel_exit_excluded": 0
+      }
+    }
+  },
+  "capacity": {
+    "status": "built",
+    "reason": "",
+    "digest": "ea8f2aef794da4980527d3ceafff5581f4ee0456f902fdae4f8a643627882165",
+    "annotated_lead_count": 47,
+    "states": {
+      "capacity_proven_bounded": 0,
+      "capacity_unresolved": 47,
+      "capacity_violatible": 0
+    },
+    "evidence": {
+      "none": 47
+    },
+    "states_by_evidence": {
+      "capacity_unresolved/none": 47
+    },
+    "facts": {
+      "files": 1,
+      "array_declarations": 3,
+      "array_capacity_resolved": 3,
+      "heap_allocations": 0,
+      "heap_capacity_resolved": 0,
+      "width_facts": 0,
+      "guard_facts": 5,
+      "sentinel_exit_excluded": 0
+    }
+  },
+  "capacity_elapsed_sec": 0.098,
+  "top_leads": [
+    {
+      "rank": 1,
+      "file": "mspack/chmd.c",
+      "line": 376,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "chunk[chm->chunk_size-2]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "chunk",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:chunk"
+    },
+    {
+      "rank": 2,
+      "file": "mspack/chmd.c",
+      "line": 379,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "chunk[chm->chunk_size]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "chunk",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:chunk"
+    },
+    {
+      "rank": 3,
+      "file": "mspack/chmd.c",
+      "line": 409,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "fi[1]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "fi",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:fi"
+    },
+    {
+      "rank": 4,
+      "file": "mspack/chmd.c",
+      "line": 374,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "chunk[pmgl_Signature]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "chunk",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:chunk"
+    },
+    {
+      "rank": 5,
+      "file": "mspack/chmd.c",
+      "line": 377,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "chunk[pmgl_Entries]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "chunk",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:chunk"
+    },
+    {
+      "rank": 6,
+      "file": "mspack/chmd.c",
+      "line": 417,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "name[1]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "name",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:name"
+    },
+    {
+      "rank": 7,
+      "file": "mspack/chmd.c",
+      "line": 419,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "name[2]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "name",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:name"
+    },
+    {
+      "rank": 8,
+      "file": "mspack/chmd.c",
+      "line": 420,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "name[33]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "name",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:name"
+    },
+    {
+      "rank": 9,
+      "file": "mspack/chmd.c",
+      "line": 423,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "name[33]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "name",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:name"
+    },
+    {
+      "rank": 10,
+      "file": "mspack/chmd.c",
+      "line": 426,
+      "function": "mspack.chmd.chmd_read_headers",
+      "subtype": "array_index_read",
+      "field": "name[33]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "name",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:name"
+    },
+    {
+      "rank": 11,
+      "file": "mspack/chmd.c",
+      "line": 677,
+      "function": "mspack.chmd.chmd_init_decomp",
+      "subtype": "array_index_read",
+      "field": "data[lzxcd_Signature]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "data",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:data"
+    },
+    {
+      "rank": 12,
+      "file": "mspack/chmd.c",
+      "line": 683,
+      "function": "mspack.chmd.chmd_init_decomp",
+      "subtype": "array_index_read",
+      "field": "data[lzxcd_Version]",
+      "capacity_state": "capacity_unresolved",
+      "capacity_evidence": "none",
+      "capacity_object": "data",
+      "capacity_expr": "",
+      "capacity_note": "no_capacity_fact_for_container:data"
+    }
+  ],
+  "ground_truth": {
+    "file": "mspack/chmd.c",
+    "line": 374,
+    "function": "chmd_read_headers"
+  },
+  "verdict": {
+    "verdict": "exact",
+    "counts": {
+      "exact": 20,
+      "function": 143,
+      "file": 160,
+      "miss": 0
+    },
+    "examples": {
+      "file": "015b80250b054632",
+      "function": "02295bccc285c923",
+      "exact": "174a97e6cd18bb04"
+    },
+    "witnesses": {
+      "file": {
+        "path_id": "015b80250b054632",
+        "source": {
+          "function": "chmd_init_decomp",
+          "name": "file",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "chmd_init_decomp",
+          "line": 728,
+          "sink_name": "EndGetI32",
+          "tier": "read",
+          "driven_by": ""
+        },
+        "path_len": 1,
+        "confidence": "low"
+      },
+      "function": {
+        "path_id": "02295bccc285c923",
+        "source": {
+          "function": "chmd_real_open",
+          "name": "entire",
+          "kind": "entry_param_length"
+        },
+        "sink": {
+          "function": "chmd_read_headers",
+          "line": 409,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 1,
+        "confidence": "low"
+      },
+      "exact": {
+        "path_id": "174a97e6cd18bb04",
+        "source": {
+          "function": "chmd_fast_open",
+          "name": "base",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "chmd_read_headers",
+          "line": 374,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 2,
+        "confidence": "low"
+      }
+    },
+    "sink_locations": {
+      "chmd_read_headers:374": {
+        "function": "chmd_read_headers",
+        "line": 374,
+        "count": 20
+      },
+      "chmd_read_headers:417": {
+        "function": "chmd_read_headers",
+        "line": 417,
+        "count": 20
+      },
+      "chmd_read_headers:419": {
+        "function": "chmd_read_headers",
+        "line": 419,
+        "count": 20
+      },
+      "chmd_read_headers:420": {
+        "function": "chmd_read_headers",
+        "line": 420,
+        "count": 20
+      },
+      "chmd_read_headers:423": {
+        "function": "chmd_read_headers",
+        "line": 423,
+        "count": 20
+      },
+      "chmd_read_headers:426": {
+        "function": "chmd_read_headers",
+        "line": 426,
+        "count": 20
+      },
+      "chmd_read_headers:376": {
+        "function": "chmd_read_headers",
+        "line": 376,
+        "count": 11
+      },
+      "chmd_read_headers:379": {
+        "function": "chmd_read_headers",
+        "line": 379,
+        "count": 11
+      },
+      "chmd_read_headers:409": {
+        "function": "chmd_read_headers",
+        "line": 409,
+        "count": 11
+      },
+      "chmd_init_decomp:677": {
+        "function": "chmd_init_decomp",
+        "line": 677,
+        "count": 10
+      },
+      "chmd_init_decomp:683": {
+        "function": "chmd_init_decomp",
+        "line": 683,
+        "count": 10
+      },
+      "chmd_init_decomp:685": {
+        "function": "chmd_init_decomp",
+        "line": 685,
+        "count": 10
+      },
+      "chmd_init_decomp:686": {
+        "function": "chmd_init_decomp",
+        "line": 686,
+        "count": 10
+      },
+      "chmd_init_decomp:689": {
+        "function": "chmd_init_decomp",
+        "line": 689,
+        "count": 10
+      },
+      "chmd_init_decomp:690": {
+        "function": "chmd_init_decomp",
+        "line": 690,
+        "count": 10
+      },
+      "chmd_init_decomp:728": {
+        "function": "chmd_init_decomp",
+        "line": 728,
+        "count": 10
+      },
+      "chmd_init_decomp:738": {
+        "function": "chmd_init_decomp",
+        "line": 738,
+        "count": 10
+      },
+      "chmd_init_decomp:739": {
+        "function": "chmd_init_decomp",
+        "line": 739,
+        "count": 10
+      },
+      "chmd_init_decomp:760": {
+        "function": "chmd_init_decomp",
+        "line": 760,
+        "count": 10
+      },
+      "chmd_init_decomp:761": {
+        "function": "chmd_init_decomp",
+        "line": 761,
+        "count": 10
+      },
+      "chmd_init_decomp:762": {
+        "function": "chmd_init_decomp",
+        "line": 762,
+        "count": 10
+      },
+      "chmd_init_decomp:778": {
+        "function": "chmd_init_decomp",
+        "line": 778,
+        "count": 10
+      },
+      "chmd_init_decomp:784": {
+        "function": "chmd_init_decomp",
+        "line": 784,
+        "count": 10
+      },
+      "chmd_init_decomp:785": {
+        "function": "chmd_init_decomp",
+        "line": 785,
+        "count": 10
+      },
+      "chmd_read_headers:377": {
+        "function": "chmd_read_headers",
+        "line": 377,
+        "count": 10
+      },
+      "chmd_init_decomp:736": {
+        "function": "chmd_init_decomp",
+        "line": 736,
+        "count": 5
+      },
+      "chmd_init_decomp:782": {
+        "function": "chmd_init_decomp",
+        "line": 782,
+        "count": 5
+      }
+    }
+  },
+  "verdict_lead": {
+    "verdict": "exact",
+    "counts": {
+      "exact": 2,
+      "function": 13,
+      "file": 32,
+      "miss": 0
+    },
+    "examples": {
+      "file": "015b80250b054632",
+      "function": "049561c87093c32c",
+      "exact": "2700c4c9d26a2b88"
+    },
+    "witnesses": {
+      "file": {
+        "path_id": "015b80250b054632",
+        "source": {
+          "function": "chmd_init_decomp",
+          "name": "file",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "chmd_init_decomp",
+          "line": 728,
+          "sink_name": "EndGetI32",
+          "tier": "read",
+          "driven_by": ""
+        },
+        "path_len": 1,
+        "confidence": "low"
+      },
+      "function": {
+        "path_id": "049561c87093c32c",
+        "source": {
+          "function": "chmd_read_headers",
+          "name": "fh",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "chmd_read_headers",
+          "line": 376,
+          "sink_name": "array_index_read",
+          "tier": "read",
+          "driven_by": "indexed_load"
+        },
+        "path_len": 0,
+        "confidence": "low"
+      },
+      "exact": {
+        "path_id": "2700c4c9d26a2b88",
+        "source": {
+          "function": "chmd_read_headers",
+          "name": "chm",
+          "kind": "entry_param_buffer"
+        },
+        "sink": {
+          "function": "chmd_read_headers",
+          "line": 374,
+          "sink_name": "EndGetI32",
+          "tier": "read",
+          "driven_by": ""
+        },
+        "path_len": 1,
+        "confidence": "medium"
+      }
+    },
+    "sink_locations": {
+      "chmd_init_decomp:677": {
+        "function": "chmd_init_decomp",
+        "line": 677,
+        "count": 2
+      },
+      "chmd_init_decomp:683": {
+        "function": "chmd_init_decomp",
+        "line": 683,
+        "count": 2
+      },
+      "chmd_init_decomp:685": {
+        "function": "chmd_init_decomp",
+        "line": 685,
+        "count": 2
+      },
+      "chmd_init_decomp:686": {
+        "function": "chmd_init_decomp",
+        "line": 686,
+        "count": 2
+      },
+      "chmd_init_decomp:689": {
+        "function": "chmd_init_decomp",
+        "line": 689,
+        "count": 2
+      },
+      "chmd_init_decomp:690": {
+        "function": "chmd_init_decomp",
+        "line": 690,
+        "count": 2
+      },
+      "chmd_init_decomp:728": {
+        "function": "chmd_init_decomp",
+        "line": 728,
+        "count": 2
+      },
+      "chmd_init_decomp:738": {
+        "function": "chmd_init_decomp",
+        "line": 738,
+        "count": 2
+      },
+      "chmd_init_decomp:739": {
+        "function": "chmd_init_decomp",
+        "line": 739,
+        "count": 2
+      },
+      "chmd_init_decomp:760": {
+        "function": "chmd_init_decomp",
+        "line": 760,
+        "count": 2
+      },
+      "chmd_init_decomp:761": {
+        "function": "chmd_init_decomp",
+        "line": 761,
+        "count": 2
+      },
+      "chmd_init_decomp:762": {
+        "function": "chmd_init_decomp",
+        "line": 762,
+        "count": 2
+      },
+      "chmd_init_decomp:778": {
+        "function": "chmd_init_decomp",
+        "line": 778,
+        "count": 2
+      },
+      "chmd_init_decomp:784": {
+        "function": "chmd_init_decomp",
+        "line": 784,
+        "count": 2
+      },
+      "chmd_init_decomp:785": {
+        "function": "chmd_init_decomp",
+        "line": 785,
+        "count": 2
+      },
+      "chmd_read_headers:374": {
+        "function": "chmd_read_headers",
+        "line": 374,
+        "count": 2
+      },
+      "chmd_read_headers:419": {
+        "function": "chmd_read_headers",
+        "line": 419,
+        "count": 2
+      },
+      "chmd_read_headers:420": {
+        "function": "chmd_read_headers",
+        "line": 420,
+        "count": 2
+      },
+      "chmd_read_headers:423": {
+        "function": "chmd_read_headers",
+        "line": 423,
+        "count": 2
+      },
+      "chmd_read_headers:426": {
+        "function": "chmd_read_headers",
+        "line": 426,
+        "count": 2
+      },
+      "chmd_init_decomp:736": {
+        "function": "chmd_init_decomp",
+        "line": 736,
+        "count": 1
+      },
+      "chmd_init_decomp:782": {
+        "function": "chmd_init_decomp",
+        "line": 782,
+        "count": 1
+      },
+      "chmd_read_headers:376": {
+        "function": "chmd_read_headers",
+        "line": 376,
+        "count": 1
+      },
+      "chmd_read_headers:377": {
+        "function": "chmd_read_headers",
+        "line": 377,
+        "count": 1
+      },
+      "chmd_read_headers:379": {
+        "function": "chmd_read_headers",
+        "line": 379,
+        "count": 1
+      },
+      "chmd_read_headers:409": {
+        "function": "chmd_read_headers",
+        "line": 409,
+        "count": 1
+      },
+      "chmd_read_headers:417": {
+        "function": "chmd_read_headers",
+        "line": 417,
+        "count": 1
+      }
+    }
+  },
+  "exact_at_lead": true,
+  "ranking": {
+    "key": [
+      "tier_rank",
+      "danger_rank",
+      "source_rank",
+      "min_cross_function_edges",
+      "-source_count",
+      "min_path_len",
+      "file",
+      "line",
+      "function",
+      "subtype",
+      "tier"
+    ],
+    "truth_rank": 4,
+    "lead_location_count": 47,
+    "truth_in_top_12": true
+  }
+}
