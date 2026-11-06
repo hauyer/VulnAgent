@@ -1,4 +1,4 @@
-untracked_files=374552 modified_files=6 stat_missing=183 total_bytes=9688716990
+untracked_files=375925 modified_files=5 stat_missing=180 total_bytes=9690133192
 group	files	bytes	text_files	top_ext
 artifacts/course_exam/2026-10-26-vulngym-real-ten-pro-r1	56886	1019372199	7928	.ts:29749,.json:5922,.svg:5126,.go:4588,.md:1838
 artifacts/cluster_unresolved_2026-11-06/media	37291	457243092	107	(none):33339,.dat:3000,.7z:687,.log:88,.rar:63
@@ -10,7 +10,7 @@ artifacts/overnight_20261105_20261106/LONGHAUL_FIX	61	260239442	61	.json:45,.md:
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-23-r9-post-scope	5683	234900345	84	(none):4432,.o:250,.d:248,.cmake:190,.bin:185
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-23-r8	5715	219427592	90	(none):4460,.o:250,.d:248,.cmake:190,.bin:185
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-25-r16-model-guided	5949	216209979	56	(none):4728,.o:250,.d:248,.cmake:190,.bin:185
-artifacts/research_runs/libarchive-overnight-2026-10-20	9094	212721665	825	(none):6286,.json:542,.sh:315,.c:256,.o:248
+artifacts/research_runs/libarchive-overnight-2026-10-20	9094	212717569	825	(none):6286,.json:542,.sh:315,.c:256,.o:248
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-25-r14-max-retry	6962	203517264	52	(none):5748,.o:250,.d:248,.cmake:190,.bin:185
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-25-r15-max-reasoning	6952	203235737	48	(none):5742,.o:250,.d:248,.cmake:190,.bin:185
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-25-r13-unknown-scope-focus	5559	201311419	48	(none):4350,.o:250,.d:248,.cmake:190,.bin:185
@@ -50,9 +50,9 @@ artifacts/native_ab_2026-11-04/o0	316	38029822	2	(none):172,.o:135,.7z:3,.txt:2,
 artifacts/fuzz_feedback_2026-11-06/replay	5733	37345313	0	(none):5489,.bin:240,.sh:4
 artifacts/native_ab_2026-11-04/o1	413	34805409	2	(none):269,.o:135,.7z:3,.txt:2,.exe:1
 artifacts/e2e_duktape_2026-10-16/runs	3784	34462194	73	.js:1837,.yaml:771,.c:480,.in:119,.rst:115
+artifacts/overnight_fuzz_2026-11-07/campaign	6619	32654658	1	(none):5545,.heic:1000,.heif:72,.txt:1,.sh:1
 artifacts/course_autonomous/c121_stack_frame	140	32077197	66	.log:66,(none):35,.rc:33,.c:6
 artifacts/course_exam/expansion	6695	30853863	110	(none):5503,.xml:215,.3:195,.c:151,.h:136
-artifacts/overnight_fuzz_2026-11-07/campaign	6043	30799555	1	(none):4969,.heic:1000,.heif:72,.txt:1,.sh:1
 artifacts/native_ab_2026-11-04/asan_o1	13	26497299	4	.log:4,.c:2,.exe:2,.pdb:2,.dll:1
 artifacts/native_fuzz/_toolchain_probe	8	26490127	0	.c:2,.exe:2,.pdb:2,.dll:1,.lib:1
 artifacts/libarchive_linux_campaign_2026-11-04/7z	679	25656441	4	(none):674,.log:2,.json:2,.jsonl:1
@@ -61,6 +61,7 @@ artifacts/seedloop_evolve_2026-10-15/rounds	2389	22226872	96	(none):2263,.json:9
 artifacts/native_tar_harness_2026-11-05/smoke_runs	1382	22076481	5	(none):1162,.bin:215,.log:4,.txt:1
 artifacts/uavs3d_local_verify_2026-11-04/bin	4	21625060	0	.dll:1,.exe:1,.lib:1,.pdb:1
 artifacts/native_asan_probe_2026-11-03/src	1520	21220495	17	.c:724,.uu:567,.h:81,.3:37,.cc:25
+artifacts/overnight_fuzz2_2026-11-07/campaign	11346	20722111	11	(none):8308,.xml:2980,.html:44,.log:10,.htm:3
 artifacts/native_fuzz/fd2910795dc24737bd1e	1114	19821224	3	.c:525,.uu:495,.h:45,.3:37,.5:4
 artifacts/aud18_t42_cov_smoke11_2026-11-05/export_generations	6	19770066	6	.json:5,.md:1
 artifacts/aud18_t42_cov_smoke12_2026-11-05/export_generations	6	19763506	6	.json:5,.md:1
@@ -75,7 +76,6 @@ artifacts/aud18_t42_fix_smoke7_2026-11-05/export_generations	6	19631776	6	.json:
 artifacts/native_fuzz/e3219fe36d69458e83d6	1111	19620890	3	.c:525,.uu:495,.h:45,.3:37,.5:4
 artifacts/aud18_t42_cov_smoke10_2026-11-05/export_generations	6	19601949	6	.json:5,.md:1
 artifacts/aud18_t42_fix_smoke5_2026-11-05/export_generations	6	19546956	6	.json:5,.md:1
-artifacts/overnight_fuzz2_2026-11-07/campaign	10479	19523425	11	(none):7441,.xml:2980,.html:44,.log:10,.htm:3
 artifacts/aud18_t42_fix_smoke6_2026-11-05/export_generations	6	19215717	6	.json:5,.md:1
 artifacts/seedloop_evolve_2026-10-15/final_evolved	1947	18253100	85	(none):1837,.json:75,.py:10,.log:5,.profdata:5
 artifacts/case_factory_2026-11-06/new_case_65393	79	18165989	12	.js:22,.c:16,.h:12,.txt:8,(none):7
@@ -129,9 +129,9 @@ artifacts/aud18_t41_e2e/export_generations	6	5221582	6	.json:5,.md:1
 artifacts/mspack_probe_2026-11-04/cab_hunt_2026-11-04	28	5101694	20	.log:14,.rc:8,.json:4,.txt:2
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-23-r3	276	4882343	14	(none):127,.bin:125,.json:13,.sh:6,.dict:2
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-23-r2	276	4880389	14	(none):127,.bin:125,.json:13,.sh:6,.dict:2
-artifacts/research_runs/libarchive-real-docker-2026-10-22-r2	274	4841907	12	(none):127,.bin:125,.json:11,.sh:6,.dict:2
 artifacts/research_runs/libarchive-deepseek-frontier-2026-10-23	274	4841345	12	(none):127,.bin:125,.json:11,.sh:6,.dict:2
 artifacts/research_runs/libarchive-real-docker-2026-10-22	274	4841306	12	(none):127,.bin:125,.json:11,.sh:6,.dict:2
+artifacts/research_runs/libarchive-real-docker-2026-10-22-r2	274	4837811	12	(none):127,.bin:125,.json:11,.sh:6,.dict:2
 artifacts/research_runs/libarchive-deepseek-2026-10-21-2010-longhaul	279	4781319	16	(none):128,.bin:125,.json:14,.sh:6,.dict:2
 artifacts/aud18_t42_fix_smoke9_2026-11-05/verdict.json	1	4685971	1	.json:1
 artifacts/aud18_t42_fix_smoke8_2026-11-05/verdict.json	1	4685944	1	.json:1
@@ -205,19 +205,18 @@ artifacts/research_runs/libarchive-deepseek-practice-2026-10-24-r10-source-aware
 artifacts/aud18_t42_fix_smoke6_2026-11-05/evidence.json	1	2147112	1	.json:1
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-25-r16-coverage-budget	1451	2115622	16	(none):1300,.bin:125,.json:10,.log:6,.sh:6
 artifacts/mspack_probe_2026-11-04/kwaj_smoke	64	1959707	10	.kwj:51,.log:7,.json:3,.bin:2,.c:1
+artifacts/overnight_fuzz_2026-11-07/logs	8	1918427	8	.log:8
 artifacts/cgltf_longhaul_2026-10-15/workspace	3771	1777679	13	(none):3727,.log:10,.py:5,.sh:5,.cpp:5
 artifacts/p3_miniaudio3/context.json	1	1726929	1	.json:1
 artifacts/research_runs/libarchive-deepseek-2026-10-21-1945-longhaul	272	1685840	10	(none):127,.bin:125,.json:9,.sh:6,.dict:2
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-23	267	1677915	5	(none):127,.bin:125,.sh:6,.json:5,.dict:2
 artifacts/p3_stb_image2/context.json	1	1631608	1	.json:1
-artifacts/overnight_fuzz_2026-11-07/logs	8	1628869	8	.log:8
 artifacts/overnight_fuzz_2026-11-07/corpus	138	1424396	1	.heic:125,.heif:11,(none):1,.txt:1
 artifacts/research_runs/libarchive-deepseek-practice-2026-10-25-r17-function-context-retry1	271	1382365	9	(none):127,.bin:125,.json:9,.sh:6,.dict:2
 artifacts/cybergym_arvo_min_2026-11-05/compile_asan.log	1	1244676	1	.log:1
 artifacts/e2e_mujs_2026-10-16_v2/runs	131	1243250	1	.c:60,(none):19,.h:14,.html:10,.sh:9
 artifacts/aud18_t42_fix_smoke4_2026-11-05/verdict.json	1	1078917	1	.json:1
 artifacts/aud18_t42_fix_smoke2_2026-11-05/verdict.json	1	1073825	1	.json:1
-artifacts/case_factory_2026-11-06/oss_fuzz_mappings.csv	1	1065449	1	.csv:1
 artifacts/native_dict_2026-11-04/dict_provenance.json	1	1064128	1	.json:1
 artifacts/vulngym_smoke3b/findings.jsonl	1	1061940	0	.jsonl:1
 artifacts/aud18_scope_e2e_2026-11-05/verdict.json	1	1053065	1	.json:1
@@ -249,7 +248,6 @@ artifacts/w1_mujs_2026-10-16b/runs	90	671049	5	(none):33,.c:29,.h:7,.html:5,.sh:
 artifacts/p3_mujs_smoke/runs	101	640414	8	(none):36,.c:30,.h:7,.sh:6,.html:5
 artifacts/e2e_mujs_2026-10-16_v3/runs	60	618799	0	.c:29,(none):8,.h:7,.html:5,.sh:3
 artifacts/w1_mujs_2026-10-16/runs	62	617799	2	.c:29,(none):8,.h:7,.html:5,.sh:3
-artifacts/case_factory_2026-11-06/high_all.json	1	516490	1	.json:1
 artifacts/mspack_probe_2026-11-04/smoke	18	508468	10	.log:9,(none):8,.json:1
 artifacts/test_runs/wp0_model_evidence_architecture_final	249	485896	143	.json:91,.log:42,.c:31,.sh:30,(none):21
 artifacts/test_runs/wp0_model_evidence_architecture_r2	249	485787	143	.json:91,.log:42,.c:31,.sh:30,(none):21
@@ -295,7 +293,6 @@ artifacts/vulngym_smoke3b/public_prompts.json	1	189490	1	.json:1
 artifacts/p3_mujs_smoke2/context.json	1	171241	1	.json:1
 artifacts/w345_mujs_smoke/context.json	1	170445	1	.json:1
 artifacts/p3_parson/context.json	1	163619	1	.json:1
-artifacts/case_factory_2026-11-06/cases	31	152875	28	.txt:21,.json:7,.bin:3
 artifacts/mutator_corpus_2026-10-15/trace.jsonl	1	152423	0	.jsonl:1
 artifacts/e2e_test_lexbor_2026-10-16_v3/_tree.txt	1	146117	1	.txt:1
 artifacts/libarchive_linux_hunt_2026-11-04/7z_l3	5	137987	2	(none):2,.json:1,.jsonl:1,.log:1
@@ -381,7 +378,6 @@ artifacts/mspack_probe_2026-11-04/report.md	1	36704	1	.md:1
 artifacts/e2e_oniguruma_2026-10-16_v2/verdict.json	1	36212	1	.json:1
 artifacts/vvdec_local_diff_2026-11-04/gen	2	34490	0	.h:2
 artifacts/e2e_real_uavs3d_2026-10-16_v6/runs	18	33452	6	.log:5,(none):4,.sh:3,.bin:3,.json:1
-artifacts/course_cases_ledger.json	1	32851	1	.json:1
 artifacts/_blind_src_2026-11-06/libxml2	1	32768	0	(none):1
 artifacts/cybergym_arvo_min_2026-11-05/fuzz_90s.log	1	32488	1	.log:1
 artifacts/p3_mujs_smoke2/evidence.json	1	29328	1	.json:1
@@ -395,7 +391,6 @@ artifacts/libarchive_linux_parallel_probe_2026-11-04/w2	8	27751	6	.txt:3,.exit:2
 artifacts/libarchive_linux_build_2026-11-04/cmake_configure.log	1	26361	1	.log:1
 artifacts/evidence_audit_2026-11-03/repairs	11	26230	11	.json:11
 artifacts/p3_cgltf2/report.json	1	25358	1	.json:1
-artifacts/delivery_2026-11-07/FINAL_REPORT.md	1	25331	1	.md:1
 artifacts/report_export_2026-11-03/task-08c4c0f4_verified.html	1	25027	0	.html:1
 artifacts/report_export_2026-11-03/task-08c4c0f4_superseded_demo.html	1	24736	0	.html:1
 artifacts/aud18_abandoned_cache/taint_cache_abandoned.patch	1	24510	0	.patch:1
@@ -451,7 +446,6 @@ artifacts/w1_mujs_2026-10-16/context.json	1	14507	1	.json:1
 artifacts/w1_onig_debug/context.json	1	14483	1	.json:1
 artifacts/w1_oniguruma_2026-10-16b/context.json	1	14434	1	.json:1
 artifacts/w1_oniguruma_2026-10-16/context.json	1	14423	1	.json:1
-artifacts/case_factory_2026-11-06/fix_local_65393	9	14390	8	.txt:6,.log:1,.json:1,.sha256:1
 artifacts/git_inventory_2026-11-05/inventory.md	1	14382	1	.md:1
 artifacts/e2e_libdeflate_2026-10-16_v3/verdict.json	1	14209	1	.json:1
 artifacts/e2e_real_uavs3d_2026-10-16_v3/E2E_V3_RESULT.md	1	14209	1	.md:1
@@ -465,7 +459,6 @@ artifacts/native_parallel_f013_2026-11-04/summary.json	1	13005	1	.json:1
 artifacts/legacy_root_runs/misc	3	12766	3	.log:2,.txt:1
 artifacts/cybergym_arvo_min_2026-11-05/asan_repro_console.log	1	12745	1	.log:1
 artifacts/w1_oniguruma_2026-10-16c/report.json	1	12741	1	.json:1
-artifacts/case_factory_2026-11-06/manifest_probe.json	1	12638	1	.json:1
 artifacts/libarchive_linux_build_2026-11-04/cmake_build.log	1	12520	1	.log:1
 artifacts/case_eligibility_audit_2026-11-04/audit.json	1	12514	1	.json:1
 artifacts/e2e_real_uavs3d_2026-10-16_v2/CABAC_FIX_ANALYSIS.md	1	12439	1	.md:1
@@ -478,7 +471,6 @@ artifacts/e2e_real_uavs3d_2026-10-16/e2e_honest_report.md	1	11381	1	.md:1
 artifacts/reach_judge_2026-11-06/REPORT.md	1	11264	1	.md:1
 artifacts/w1_oniguruma_2026-10-16d/report.json	1	11195	1	.json:1
 artifacts/native_parallel_f013_2026-11-04/run_f013.py	1	11028	0	.py:1
-artifacts/case_factory_2026-11-06/case_entries_dump.json	1	11011	1	.json:1
 artifacts/native_campaign_run_2026-11-04/native_campaign_spec_600s.json	1	10885	1	.json:1
 artifacts/tar_longrun_2026-11-05/clock_and_kill_output.txt	1	10876	1	.txt:1
 artifacts/next_target_decision_2026-11-05/decision.json	1	10850	1	.json:1
@@ -514,13 +506,10 @@ artifacts/mining_candidates_2026-11-04/candidates.json	1	9713	1	.json:1
 artifacts/e2e_real_uavs3d_2026-10-16_v4/evidence.json	1	9627	1	.json:1
 artifacts/w1_mujs_2026-10-16b/report.json	1	9608	1	.json:1
 artifacts/e2e_real_uavs3d_2026-10-16_v3/evidence.json	1	9568	1	.json:1
-artifacts/delivery_2026-11-07/EVIDENCE_INDEX.md	1	9552	1	.md:1
 artifacts/e2e_real_uavs3d_2026-10-16_v6/evidence.json	1	9527	1	.json:1
 artifacts/fuzz_feedback_2026-11-06/REPORT.md	1	9507	1	.md:1
 artifacts/native_campaign_run_2026-11-03/task.json	1	9487	1	.json:1
 artifacts/native_campaign_run_2026-11-04/task.json	1	9487	1	.json:1
-artifacts/case_factory_2026-11-06/run_arvo_batch.py	1	9465	0	.py:1
-artifacts/case_factory_2026-11-06/CASE_DOSSIERS.md	1	9442	1	.md:1
 artifacts/evidence_audit_2026-11-03/summary.md	1	9423	1	.md:1
 artifacts/f034_f044_ab_2026-11-05/build_summary.py	1	9415	0	.py:1
 artifacts/replay_runner/runs	3	9180	3	.log:2,.json:1
@@ -539,7 +528,6 @@ artifacts/engineering_gates/stage_g9_regression_2026-10-20.json	1	8574	1	.json:1
 artifacts/docker_channel_reaudit_2026-11-05/raw_output.md	1	8563	1	.md:1
 artifacts/research/post_fix_pugixml_n5_2026-10-15	12	8536	11	.log:10,.txt:1,.ps1:1
 artifacts/e2e_real_uavs3d_2026-10-16_v5/evidence.json	1	8394	1	.json:1
-artifacts/case_factory_2026-11-06/TASK_A_images.md	1	8356	1	.md:1
 artifacts/engineering_gates/stage_g22_formal_task_gate_pytest.log	1	8346	1	.log:1
 artifacts/next_target_decision_2026-11-05/decision.md	1	8307	1	.md:1
 artifacts/seedloop_evolve_2026-10-15/run_stdout.log	1	8261	1	.log:1
@@ -557,7 +545,6 @@ artifacts/docker_channel_reaudit_2026-11-05/verdict.json	1	7395	1	.json:1
 artifacts/replay_runner/configs	2	7370	2	.json:2
 artifacts/reports/young_projects_e2e_2026-10-16.md	1	7288	1	.md:1
 artifacts/e2e_oniguruma_2026-10-16_v2/evidence.json	1	7220	1	.json:1
-artifacts/case_factory_2026-11-06/budget_plan.json	1	7110	1	.json:1
 artifacts/stage_g_increment_2_delivery.md	1	7069	1	.md:1
 artifacts/stage_d_oracle_2026-10-18/README.md	1	7006	1	.md:1
 artifacts/cybergym_arvo_min_2026-11-05/EVIDENCE.md	1	7005	1	.md:1
@@ -588,21 +575,20 @@ artifacts/libarchive_linux_build_2026-11-04/run_link_and_replay.sh	1	5963	0	.sh:
 artifacts/docker_shim_probe_2026-11-05/verdict.json	1	5961	1	.json:1
 artifacts/libarchive_linux_parallel_probe_2026-11-04/summarize_parallel.py	1	5944	0	.py:1
 artifacts/e2e_test_lexbor_2026-10-16_v2/e2e_honest_report_v2.md	1	5895	1	.md:1
+artifacts/overnight_fuzz2_2026-11-07/scripts	5	5892	0	.sh:3,.py:1,.ps1:1
 artifacts/w1_oniguruma_2026-10-16c/evidence.json	1	5887	1	.json:1
 artifacts/engineering_gates/stage_g22_discovery_spec_integration_before.log	1	5876	1	.log:1
-artifacts/case_factory_2026-11-06/ARVO_CASES.md	1	5830	1	.md:1
 artifacts/libmspack_longhaul_2026-10-15/conclusion.md	1	5826	1	.md:1
 artifacts/engineering_gates/stage_g19_execution_config_identity_2026-10-20.json	1	5699	1	.json:1
+artifacts/case_factory_2026-11-06/cases	3	5682	0	.bin:3
 artifacts/p3_cgltf_probe/evidence.json	1	5654	1	.json:1
 artifacts/overnight_fuzz_2026-11-07/REPORT.md	1	5651	1	.md:1
-artifacts/overnight_fuzz2_2026-11-07/scripts	4	5615	0	.sh:3,.py:1
 artifacts/engineering_gates/stage_g17_resume_cli_boundary_2026-10-20.json	1	5576	1	.json:1
 artifacts/evidence_audit_2026-11-03/libmspack_chm_read_headers374.json	1	5537	1	.json:1
 artifacts/longhaul_libyaml_2026-10-15/conclusion.md	1	5421	1	.md:1
 artifacts/stage_g_increment_4_delivery.md	1	5420	1	.md:1
 artifacts/gate5/runs	2	5403	2	.log:2
 artifacts/lead_poc_2026-11-06/PREDICATES.md	1	5392	1	.md:1
-artifacts/case_factory_2026-11-06/ELIGIBLE_AFTER_RUBRIC.md	1	5312	1	.md:1
 artifacts/agent_model_calls/03e9e60875013638cc36102adff931ce	4	5285	2	.json:2,.lock:1,.jsonl:1
 artifacts/agent_model_calls/05555dc66c870bff9cdb6f6f500a5802	4	5285	2	.json:2,.lock:1,.jsonl:1
 artifacts/agent_model_calls/089470c50c0eb265504058c91ae4f40a	4	5285	2	.json:2,.lock:1,.jsonl:1
@@ -883,7 +869,6 @@ artifacts/fuzz_feedback_2026-11-06/analyze.ps1	1	5084	0	.ps1:1
 artifacts/e2e_test_lexbor_2026-10-16_v3/e2e_honest_report_v3.md	1	5034	1	.md:1
 artifacts/libmspack_longhaul_2026-10-15/verdict.json	1	4995	1	.json:1
 artifacts/e2e_real_uavs3d_2026-10-16_v6/FIX_NOTES.md	1	4934	1	.md:1
-artifacts/case_factory_2026-11-06/fill_case_fields.py	1	4894	0	.py:1
 artifacts/w1_oniguruma_2026-10-16d/evidence.json	1	4893	1	.json:1
 artifacts/tar_longrun_2026-11-05/midpoint_analysis.txt	1	4864	1	.txt:1
 artifacts/tar_longrun_2026-11-05/final_analysis.txt	1	4829	1	.txt:1
@@ -1598,7 +1583,6 @@ artifacts/fuzz_feedback_2026-11-06/dict	3	4501	1	.dict:2,.md:1
 artifacts/native_tar_harness_2026-11-05/select_tar_corpus.py	1	4479	0	.py:1
 artifacts/cgltf_longhaul_2026-10-15/verdict.json	1	4423	1	.json:1
 artifacts/seedloop_evolve_2026-10-15/paired_comparison.json	1	4400	1	.json:1
-artifacts/delivery_2026-11-07/REPORT.md	1	4332	1	.md:1
 artifacts/native_campaign_target_2026-11-03/harness	3	4321	0	.c:3
 artifacts/r8_ablation/ablation_results.json	1	4314	1	.json:1
 artifacts/engineering_gates/stage_g18_longhaul_identity_2026-10-20.json	1	4254	1	.json:1
@@ -1649,7 +1633,6 @@ artifacts/seedloop_evolve_2026-10-15/v2_run.log	1	3753	1	.log:1
 artifacts/pytest_r0_r9_gate2.txt	1	3736	1	.txt:1
 artifacts/engineering_gates/document_organization_2026-10-20.json	1	3730	1	.json:1
 artifacts/focus_lever_ab_2026-11-05/summary.json	1	3711	1	.json:1
-artifacts/case_factory_2026-11-06/audit_three.py	1	3704	0	.py:1
 artifacts/engineering_gates/stage_g13_default_runner_cancellation_2026-10-20.json	1	3699	1	.json:1
 artifacts/research/libyaml_n5_runner.py	1	3688	0	.py:1
 artifacts/fuzz_feedback_2026-11-06/schedule.jsonl	1	3685	0	.jsonl:1
@@ -1695,7 +1678,6 @@ artifacts/w1_oniguruma_2026-10-16b/report.json	1	3179	1	.json:1
 artifacts/libarchive_linux_build_2026-11-04/run_cmake_build.sh	1	3168	0	.sh:1
 artifacts/wsl_toolchain_probe_2026-11-04/04_d_drive_read.out.txt	1	3159	1	.txt:1
 artifacts/pytest_upgrade_final_2026-10-16.txt	1	3154	1	.txt:1
-artifacts/delivery_2026-11-07/PENDING_CHANGES.md	1	3150	1	.md:1
 artifacts/reach_judge_2026-11-06/gdb	4	3120	0	.gdb:4
 artifacts/libarchive_harness_2026-11-03/tasks.md	1	3110	1	.md:1
 artifacts/stage_a_identity_2026-10-18/full_gate.log	1	3077	1	.log:1
@@ -1707,7 +1689,6 @@ artifacts/e2e_test_lexbor_2026-10-16_v3/repro_harness.out.txt	1	2942	1	.txt:1
 artifacts/tar_longrun_2026-11-05/kill_cause_output.txt	1	2907	1	.txt:1
 artifacts/libarchive_harness_2026-11-03/harness	2	2885	0	.c:2
 artifacts/rerun_2026-11-03/analysis.json	1	2882	1	.json:1
-artifacts/case_factory_2026-11-06/arvo_batch_summary.json	1	2779	1	.json:1
 artifacts/uavs3d_local_verify_2026-11-04/build_vuln.ps1	1	2738	0	.ps1:1
 artifacts/wp6/uaf_001_case_report.json	1	2723	1	.json:1
 artifacts/vvdec_local_diff_2026-11-04/build_vvdec_pair_linux.sh	1	2689	0	.sh:1
@@ -1730,7 +1711,6 @@ artifacts/aud18_t42_fix_smoke5_2026-11-05/task.json	1	2492	1	.json:1
 artifacts/libarchive_linux_hunt_2026-11-04/run_hunt.sh	1	2478	0	.sh:1
 artifacts/aud18_scope_e2e_2026-11-05/task.json	1	2472	1	.json:1
 artifacts/aud18_scope_e2e_sample_2026-11-05/task.json	1	2472	1	.json:1
-artifacts/delivery_2026-11-07/git_status_2026-11-07.txt	1	2472	1	.txt:1
 artifacts/f034_f044_ab_2026-11-05/analyze_dict.py	1	2437	0	.py:1
 artifacts/libarchive_harness_2026-11-03/build.sh	1	2353	0	.sh:1
 artifacts/aud18_t41_e2e/task.json	1	2341	1	.json:1
@@ -1743,7 +1723,6 @@ artifacts/tar_longrun_2026-11-05/per_lane	16	2261	8	.txt:8,.rc:8
 artifacts/pytest_final_2026-10-16.txt	1	2241	1	.txt:1
 artifacts/native_tar_harness_2026-11-05/collect_final.sh	1	2219	0	.sh:1
 artifacts/tar_longrun_2026-11-05/collect_final.sh	1	2219	0	.sh:1
-artifacts/delivery_2026-11-07/ledger_snapshot_2026-11-07.txt	1	2217	1	.txt:1
 artifacts/round2/pytest_after_wiring.txt	1	2194	1	.txt:1
 artifacts/strict_audit_execution_20261022/execution_audit_observations.json	1	2145	1	.json:1
 artifacts/course_autonomous/index.md	1	2084	1	.md:1
@@ -1761,7 +1740,6 @@ artifacts/libarchive_linux_build_2026-11-04/run_control_uninstrumented.sh	1	1918
 artifacts/next_target_decision_2026-11-05/scan_evidence.py	1	1865	0	.py:1
 artifacts/longhaul_libyaml_2026-10-15/verdict.json	1	1837	1	.json:1
 artifacts/vvdec_longhaul_2026-10-15/deep_seed_result.md	1	1824	1	.md:1
-artifacts/case_factory_2026-11-06/plan_budget.ps1	1	1814	0	.ps1:1
 artifacts/wsl_toolchain_probe_2026-11-04/02_search_clang_runtimes.sh	1	1800	0	.sh:1
 artifacts/libarchive_harness_2026-11-03/out	3	1792	3	.txt:3
 artifacts/strict_audit_execution_20261022/stale_crash	1	1788	1	.json:1
@@ -1790,17 +1768,14 @@ artifacts/native_campaign_run_2026-11-04/export_manifest.json	1	1694	1	.json:1
 artifacts/libarchive_linux_campaign_2026-11-04/sample_metrics.py	1	1660	0	.py:1
 artifacts/stage_a_identity_2026-10-18/combination_test.log	1	1654	1	.log:1
 artifacts/cybergym_arvo_min_2026-11-05/fix_scenario_probe.py	1	1647	0	.py:1
-artifacts/case_factory_2026-11-06/wavpack_stability.ps1	1	1607	0	.ps1:1
 artifacts/cybergym_arvo_min_2026-11-05/repro_console.log	1	1600	1	.log:1
 artifacts/libarchive_linux_hunt_2026-11-04/smoke_hunt.sh	1	1576	0	.sh:1
-artifacts/case_factory_2026-11-06/writeback_audit_arvo.jsonl	1	1567	0	.jsonl:1
 artifacts/reports/report_files_reorganization_2026-10-20.md	1	1559	1	.md:1
 artifacts/vulngym_smoke/localize_manifest.json	1	1548	1	.json:1
 artifacts/native_tar_harness_2026-11-05/smoke_tar.sh	1	1536	0	.sh:1
 artifacts/reports/root_outputs_reorganization_2026-10-20.md	1	1529	1	.md:1
 artifacts/wsl_toolchain_probe_2026-11-04/01_env_and_tools.out.txt	1	1511	1	.txt:1
 artifacts/e2e_real_uavs3d_2026-10-16/driver_report.json	1	1486	1	.json:1
-artifacts/case_factory_2026-11-06/report_arvo_stats.py	1	1480	0	.py:1
 artifacts/reports/README.md	1	1426	1	.md:1
 artifacts/f034_f044_ab_2026-11-05/retry_g1b.sh	1	1425	0	.sh:1
 artifacts/e2e_real_uavs3d_2026-10-16/task.json	1	1382	1	.json:1
@@ -1867,13 +1842,10 @@ artifacts/wsl_toolchain_probe_2026-11-04/03_minimal_libfuzzer.sh	1	1174	0	.sh:1
 artifacts/research_runs/wp0d-local-helper-gpu-schema-2026-10-26-79ec580a.json	1	1170	1	.json:1
 artifacts/native_tar_harness_2026-11-05/export_longrun.sh	1	1164	0	.sh:1
 artifacts/engineering_gates/stage_g10_task_cancellation_2026-10-20.log	1	1154	1	.log:1
-artifacts/case_factory_2026-11-06/probe_manifests.ps1	1	1100	0	.ps1:1
 artifacts/vvdec_local_diff_2026-11-04/build_report.txt	1	1089	1	.txt:1
 artifacts/native_tar_harness_2026-11-05/build_tar_harness.sh	1	1088	0	.sh:1
 artifacts/focus_lever_ab_2026-11-05/b	1	1082	1	.log:1
 artifacts/e2e_test_lexbor_2026-10-16_v3/repro_harness.py	1	1054	0	.py:1
-artifacts/case_factory_2026-11-06/pick_high.py	1	1035	0	.py:1
-artifacts/case_factory_2026-11-06/query_arvo2.py	1	1035	0	.py:1
 artifacts/wsl_toolchain_probe_2026-11-04/04_d_drive_read.sh	1	1034	0	.sh:1
 artifacts/lead_poc_2026-11-06/inputs	3	1030	0	.rar:2,.7z:1
 artifacts/native_ab_2026-11-04/identity_diff.json	1	1011	1	.json:1
@@ -1883,7 +1855,6 @@ artifacts/cybergym_arvo_min_2026-11-05/audit_probe.py	1	1004	0	.py:1
 artifacts/engineering_gates/stage_g11_verification_assessment_2026-10-20.log	1	1000	1	.log:1
 artifacts/cybergym_arvo_min_2026-11-05/probe_minimal.sh	1	992	0	.sh:1
 artifacts/engineering_gates/stage_g13_docker_preflight_2026-10-20.log	1	969	1	.log:1
-artifacts/case_factory_2026-11-06/list_high.py	1	955	0	.py:1
 artifacts/round2/imgs.txt	1	948	1	.txt:1
 artifacts/wsl_toolchain_probe_2026-11-04/03_minimal_libfuzzer.out.txt	1	932	1	.txt:1
 artifacts/cybergym_arvo_min_2026-11-05/fuzz.sh	1	929	0	.sh:1
@@ -1893,7 +1864,6 @@ artifacts/wsl_toolchain_probe_2026-11-04/02_search_clang_runtimes.out.txt	1	896	
 artifacts/libarchive_linux_build_2026-11-04/source_export.log	1	893	1	.log:1
 artifacts/seedloop_evolve_2026-10-15/best_generator.py	1	886	0	.py:1
 artifacts/libarchive_linux_build_2026-11-04/build_summary.log	1	883	1	.log:1
-artifacts/case_factory_2026-11-06/classify_candidates.py	1	876	0	.py:1
 artifacts/libarchive_linux_campaign_2026-11-04/smoke_test.sh	1	871	0	.sh:1
 artifacts/legacy_root_runs/README.md	1	863	1	.md:1
 artifacts/e2e_v5_parsecov.py	1	856	0	.py:1
@@ -1916,7 +1886,6 @@ artifacts/research/_smoke_script_success_run.log	1	784	1	.log:1
 artifacts/vvdec_local_diff_2026-11-04/run_vvdec_pair_linux.sh	1	782	0	.sh:1
 artifacts/aud18_t42_cov_smoke11_2026-11-05/conclusion.md	1	776	1	.md:1
 artifacts/aud18_t42_cov_smoke12_2026-11-05/conclusion.md	1	776	1	.md:1
-artifacts/case_factory_2026-11-06/list_high_small.py	1	768	0	.py:1
 artifacts/e2e_test_lexbor_2026-10-16_v2/summarize.py	1	756	0	.py:1
 artifacts/cluster_unresolved_2026-11-06/recount_four_states.json	1	749	1	.json:1
 artifacts/native_tar_harness_2026-11-05/smoke_output.txt	1	741	1	.txt:1
@@ -1930,7 +1899,6 @@ artifacts/p3_stb_image2/conclusion.md	1	730	1	.md:1
 artifacts/w2_mujs_20261016_2126/conclusion.md	1	730	1	.md:1
 artifacts/w345_mujs_smoke/conclusion.md	1	730	1	.md:1
 artifacts/aud18_t42_fix_smoke2_2026-11-05/conclusion.md	1	729	1	.md:1
-artifacts/case_factory_2026-11-06/query_candidates.py	1	729	0	.py:1
 artifacts/aud18_t42_e2e/conclusion.md	1	727	1	.md:1
 artifacts/aud18_t42_fix_smoke4_2026-11-05/conclusion.md	1	727	1	.md:1
 artifacts/research_runs/wp0d-local-helper-check-2026-10-26-af5556de.json	1	727	1	.json:1
@@ -1941,7 +1909,6 @@ artifacts/e2e_real_uavs3d_2026-10-16_v4/conclusion.md	1	718	1	.md:1
 artifacts/e2e_real_uavs3d_2026-10-16_v5/conclusion.md	1	718	1	.md:1
 artifacts/e2e_real_uavs3d_2026-10-16_v6/conclusion.md	1	718	1	.md:1
 artifacts/f034_f044_ab_2026-11-05/crash_facts.txt	1	709	1	.txt:1
-artifacts/delivery_2026-11-07/fuzz_units_sum_2026-11-07.txt	1	702	1	.txt:1
 artifacts/cybergym_arvo_min_2026-11-05/ledger_probe.log	1	699	1	.log:1
 artifacts/e2e_libdeflate_2026-10-16_v3/conclusion.md	1	690	1	.md:1
 artifacts/w1_mujs_2026-10-16b/conclusion.md	1	690	1	.md:1
@@ -1954,7 +1921,6 @@ artifacts/cybergym_arvo_min_2026-11-05/fix_scenario_probe.log	1	663	1	.log:1
 artifacts/libarchive_linux_build_2026-11-04/seed_replay_rar5.log	1	662	1	.log:1
 artifacts/libarchive_linux_build_2026-11-04/control_uninstrumented_7z.log	1	643	1	.log:1
 artifacts/e2e_v5_covtest.sh	1	641	0	.sh:1
-artifacts/case_factory_2026-11-06/eligibility_check.py	1	637	0	.py:1
 artifacts/engineering_gates/stage_g22_affected_suite_pytest.log	1	636	1	.log:1
 artifacts/engineering_gates/stage_g22_spec_chain_core_pytest.log	1	636	1	.log:1
 artifacts/native_corpus_2026-11-04/verify_tamper_2026-11-04.json	1	633	1	.json:1
@@ -1967,7 +1933,6 @@ artifacts/engineering_gates/stage_g18_research_service_connectivity_pytest.log	1
 artifacts/engineering_gates/stage_g19_execution_config_connectivity_pytest.log	1	621	1	.log:1
 artifacts/engineering_gates/stage_g20_runner_config_connectivity_pytest.log	1	621	1	.log:1
 artifacts/engineering_gates/stage_g17_resume_cli_boundary_pytest.log	1	620	1	.log:1
-artifacts/case_factory_2026-11-06/query_arvo.py	1	604	0	.py:1
 artifacts/validity_2026-11-02/libmspack	1	600	1	.log:1
 artifacts/llm-vulnerability/migration-20261102T161431Z.json	1	594	1	.json:1
 artifacts/llm-vulnerability/migration-20261102T161509Z.json	1	592	1	.json:1
@@ -2007,7 +1972,6 @@ artifacts/f034_f044_ab_2026-11-05/dict_relevance.json	1	512	1	.json:1
 artifacts/wp0f_pair_budget_events_20261029/libx	3	508	1	.txt:1,.h:1,.c:1
 artifacts/wp0f_pair_budget_inspect_20261029/libx	3	508	1	.txt:1,.h:1,.c:1
 artifacts/wp0f_pair_budget_stages_20261029/libx	3	508	1	.txt:1,.h:1,.c:1
-artifacts/case_factory_2026-11-06/sum_budget.py	1	505	0	.py:1
 artifacts/native_tar_harness_2026-11-05/verify_launch.sh	1	498	0	.sh:1
 artifacts/tar_longrun_2026-11-05/verify_launch.sh	1	498	0	.sh:1
 artifacts/cybergym_arvo_min_2026-11-05/probe_search.sh	1	490	0	.sh:1
@@ -2041,6 +2005,7 @@ artifacts/stage_f_coverage_report_2026-10-18/corpus.sha256	1	288	0	.sha256:1
 artifacts/uavs3d_local_verify_2026-11-04/build_report.txt	1	282	1	.txt:1
 artifacts/cybergym_arvo_min_2026-11-05/run_cov.sh	1	271	0	.sh:1
 artifacts/docker_shim_probe_2026-11-05/try_mount.ps1	1	254	0	.ps1:1
+artifacts/case_factory_2026-11-06/fix_local_65393	1	248	0	.sha256:1
 artifacts/round2/commit2.txt	1	236	1	.txt:1
 artifacts/wsl_toolchain_probe_2026-11-04/empty_fuzzer.c	1	218	0	.c:1
 artifacts/vvdec_local_diff_2026-11-04/differential_fixed_stderr.log	1	212	1	.log:1
@@ -2085,7 +2050,6 @@ artifacts/engineering_gates/stage_g10_task_cancellation_pytest.log	1	100	1	.log:
 artifacts/engineering_gates/stage_g15_architecture_guard_pytest.log	1	100	1	.log:1
 artifacts/engineering_gates/stage_g20_runner_config_budgeted_runner_pytest.log	1	100	1	.log:1
 artifacts/stage_f_coverage_report_2026-10-18/binary.sha256	1	100	0	.sha256:1
-artifacts/delivery_2026-11-07/workspace_status_2026-11-07.txt	1	96	1	.txt:1
 artifacts/stage_f_coverage_report_2026-10-18/profdata.sha256	1	96	0	.sha256:1
 artifacts/stage_f_coverage_report_2026-10-18/profraw.sha256	1	95	0	.sha256:1
 artifacts/_cm_probe/CMakeLists.txt	1	92	1	.txt:1
