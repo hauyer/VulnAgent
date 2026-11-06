@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from vulnagent.research.run_identity import (
     RunIdentity,
     build_run_identity,
+    collect_vuln_source_snapshot,
     run_workspace,
     verify_identity,
 )
@@ -57,3 +60,24 @@ class TestRunIdentity:
         # Second attempt with the same run_id/episode must not silently reuse.
         with pytest.raises(FileExistsError):
             run_workspace(tmp_path, ident)
+
+
+def test_source_snapshot_missing_root_is_fail_closed(tmp_path) -> None:
+    result = collect_vuln_source_snapshot(tmp_path / "absent")
+    assert result["status"] == "missing"
+    assert result["reason"] == "source_root_absent"
+    assert result["files"] == {}
+    assert result["file_count"] == 0
+
+
+def test_source_snapshot_records_per_file_sha256(tmp_path) -> None:
+    root = tmp_path / "src"
+    (root / "pkg").mkdir(parents=True)
+    payload = b"int main(void) { return 0; }\n"
+    (root / "pkg" / "a.c").write_bytes(payload)
+    result = collect_vuln_source_snapshot(root)
+    assert result["status"] == "available"
+    assert result["files"] == {
+        "pkg/a.c": hashlib.sha256(payload).hexdigest(),
+    }
+    assert result["file_count"] == 1

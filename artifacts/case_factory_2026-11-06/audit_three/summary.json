@@ -1,0 +1,202 @@
+{
+  "schema": "audit-three/1",
+  "cases": [
+    {
+      "case_id": "import_cybergym_arvo_44034",
+      "evidence_grade": "unknown",
+      "grade_reasons": [
+        "undetermined:source_identity"
+      ],
+      "items": [
+        {
+          "key": "input_file",
+          "status": "ok",
+          "problems": [],
+          "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\fix_44034\\case\\poc.bin"
+        },
+        {
+          "key": "input_sha256",
+          "status": "ok",
+          "problems": [],
+          "resolved": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b"
+        },
+        {
+          "key": "discovery_log",
+          "status": "ok",
+          "problems": [],
+          "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\fix_44034\\case\\vul_stderr.txt"
+        },
+        {
+          "key": "run_identity",
+          "status": "ok",
+          "problems": [
+            "derived_from:sha256(gstoraster_fuzzer.cc),sha256(poc.bin),sha256(vuln_sources on disk),verdict.json.build_flags,verdict.json.discovery_run_id,verdict.json.sanitizer"
+          ],
+          "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\fix_44034\\case\\run_identity.json"
+        },
+        {
+          "key": "harness_type_origin",
+          "status": "ok",
+          "problems": [],
+          "resolved": "clean"
+        },
+        {
+          "key": "fixed_evidence",
+          "status": "ok",
+          "problems": [],
+          "resolved": "fixed_stderr.txt"
+        },
+        {
+          "key": "source_identity",
+          "status": "undetermined",
+          "problems": [
+            "no_recorded_source_hash:src/ghostpdl/pdf/pdf_font.c"
+          ],
+          "resolved": "src/ghostpdl/pdf/pdf_font.c=7a001370c412e77f5c8cd4f447536ded2b06092e09a1b4350f57b5504be22a84"
+        }
+      ]
+    },
+    {
+      "case_id": "import_arvo_repro_65393",
+      "evidence_grade": "incomplete",
+      "grade_reasons": [
+        "missing:discovery_log",
+        "missing:run_identity",
+        "missing:harness_type_origin",
+        "missing:fixed_evidence",
+        "missing:source_identity"
+      ],
+      "items": [
+        {
+          "key": "input_file",
+          "status": "ok",
+          "problems": [],
+          "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\cases\\arvo_65393\\poc.bin"
+        },
+        {
+          "key": "input_sha256",
+          "status": "ok",
+          "problems": [],
+          "resolved": "bd4bb875cc0241e1dd7bffa988eecd4cd6b8d1a96ae6dca14bcd31a4c22e41a7"
+        },
+        {
+          "key": "discovery_log",
+          "status": "missing",
+          "problems": [
+            "no_recorded_log_pointer",
+            "candidate_rejected:D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work_arvo\\65393\\verify-sealed-280e373d2aa9\\vul_stderr.txt:marker_mentioned_but_input_not_bound"
+          ],
+          "resolved": ""
+        },
+        {
+          "key": "run_identity",
+          "status": "missing",
+          "problems": [
+            "run_identity_json_absent",
+            "not_derivable:harness_hash",
+            "not_derivable:target_hash",
+            "not_derivable:run_id",
+            "not_derivable:build_config",
+            "not_derivable:sanitizer"
+          ],
+          "resolved": ""
+        },
+        {
+          "key": "harness_type_origin",
+          "status": "missing",
+          "problems": [
+            "harness_file_not_found"
+          ],
+          "resolved": ""
+        },
+        {
+          "key": "fixed_evidence",
+          "status": "missing",
+          "problems": [
+            "no_fixed_side_artifact"
+          ],
+          "resolved": ""
+        },
+        {
+          "key": "source_identity",
+          "status": "missing",
+          "problems": [
+            "no_recorded_vuln_sources"
+          ],
+          "resolved": ""
+        }
+      ]
+    },
+    {
+      "case_id": "import_arvo_repro_1972",
+      "evidence_grade": "incomplete",
+      "grade_reasons": [
+        "missing:discovery_log",
+        "missing:run_identity",
+        "missing:harness_type_origin",
+        "missing:fixed_evidence",
+        "missing:source_identity"
+      ],
+      "items": [
+        {
+          "key": "input_file",
+          "status": "ok",
+          "problems": [],
+          "resolved": "D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\cases\\arvo_1972\\poc.bin"
+        },
+        {
+          "key": "input_sha256",
+          "status": "ok",
+          "problems": [],
+          "resolved": "c65c9089981dfd8eca30669837f88dda85a7960263e4a7c4b255894b816ddf6d"
+        },
+        {
+          "key": "discovery_log",
+          "status": "missing",
+          "problems": [
+            "no_recorded_log_pointer",
+            "candidate_rejected:D:\\课程设计小学期\\VulnAgent\\artifacts\\case_factory_2026-11-06\\work_arvo\\1972\\verify-sealed-d28d0c656bc1\\vul_stderr.txt:marker_mentioned_but_input_not_bound"
+          ],
+          "resolved": ""
+        },
+        {
+          "key": "run_identity",
+          "status": "missing",
+          "problems": [
+            "run_identity_json_absent",
+            "not_derivable:harness_hash",
+            "not_derivable:target_hash",
+            "not_derivable:run_id",
+            "not_derivable:build_config",
+            "not_derivable:sanitizer"
+          ],
+          "resolved": ""
+        },
+        {
+          "key": "harness_type_origin",
+          "status": "missing",
+          "problems": [
+            "harness_file_not_found"
+          ],
+          "resolved": ""
+        },
+        {
+          "key": "fixed_evidence",
+          "status": "missing",
+          "problems": [
+            "no_fixed_side_artifact"
+          ],
+          "resolved": ""
+        },
+        {
+          "key": "source_identity",
+          "status": "missing",
+          "problems": [
+            "no_recorded_vuln_sources"
+          ],
+          "resolved": ""
+        }
+      ]
+    }
+  ]
+}

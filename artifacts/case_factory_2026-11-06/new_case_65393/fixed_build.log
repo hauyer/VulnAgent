@@ -1,0 +1,100 @@
+---------------------------------------------------------------
+Compiling libFuzzer to /usr/lib/libFuzzingEngine.a...  done.
+---------------------------------------------------------------
+CC=clang
+CXX=clang++
+CFLAGS=-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link
+CXXFLAGS=-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -stdlib=libc++
+RUSTFLAGS=--cfg fuzzing -Zsanitizer=address -Cdebuginfo=1 -Cforce-frame-pointers
+---------------------------------------------------------------
++ sed -i -e s/CFLAGS=/CFLAGS+=/ Makefile
++ CONFIG_CLANG=y
++ make libquickjs.a
+mkdir -p .obj .obj/examples .obj/tests
+clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -g -Wall -MMD -MF .obj/.d -Wextra -Wno-sign-compare -Wno-missing-field-initializers -Wundef -Wuninitialized -Wunused -Wno-unused-parameter -Wwrite-strings -Wchar-subscripts -funsigned-char -MMD -MF .obj/.d -fwrapv  -D_GNU_SOURCE -DCONFIG_VERSION=\"2023-12-09\" -DCONFIG_BIGNUM -O2 -c -o .obj/quickjs.nolto.o quickjs.c
+quickjs.c:10786:30: warning: implicit conversion from 'long' to 'double' changes value from 9223372036854775807 to 9223372036854775808 [-Wimplicit-const-int-float-conversion]
+                else if (d > INT64_MAX)
+                           ~ ^~~~~~~~~
+/usr/include/stdint.h:124:22: note: expanded from macro 'INT64_MAX'
+# define INT64_MAX              (__INT64_C(9223372036854775807))
+                                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/stdint.h:106:24: note: expanded from macro '__INT64_C'
+#  define __INT64_C(c)  c ## L
+                        ^~~~~~
+<scratch space>:34:1: note: expanded from here
+9223372036854775807L
+^~~~~~~~~~~~~~~~~~~~
+quickjs.c:55198:25: warning: implicit conversion from 'long' to 'double' changes value from 9223372036854775807 to 9223372036854775808 [-Wimplicit-const-int-float-conversion]
+    if (isnan(d) || d > INT64_MAX)
+                      ~ ^~~~~~~~~
+/usr/include/stdint.h:124:22: note: expanded from macro 'INT64_MAX'
+# define INT64_MAX              (__INT64_C(9223372036854775807))
+                                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/stdint.h:106:24: note: expanded from macro '__INT64_C'
+#  define __INT64_C(c)  c ## L
+                        ^~~~~~
+<scratch space>:9:1: note: expanded from here
+9223372036854775807L
+^~~~~~~~~~~~~~~~~~~~
+2 warnings generated.
+clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -g -Wall -MMD -MF .obj/.d -Wextra -Wno-sign-compare -Wno-missing-field-initializers -Wundef -Wuninitialized -Wunused -Wno-unused-parameter -Wwrite-strings -Wchar-subscripts -funsigned-char -MMD -MF .obj/.d -fwrapv  -D_GNU_SOURCE -DCONFIG_VERSION=\"2023-12-09\" -DCONFIG_BIGNUM -O2 -c -o .obj/libregexp.nolto.o libregexp.c
+clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -g -Wall -MMD -MF .obj/.d -Wextra -Wno-sign-compare -Wno-missing-field-initializers -Wundef -Wuninitialized -Wunused -Wno-unused-parameter -Wwrite-strings -Wchar-subscripts -funsigned-char -MMD -MF .obj/.d -fwrapv  -D_GNU_SOURCE -DCONFIG_VERSION=\"2023-12-09\" -DCONFIG_BIGNUM -O2 -c -o .obj/libunicode.nolto.o libunicode.c
+clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -g -Wall -MMD -MF .obj/.d -Wextra -Wno-sign-compare -Wno-missing-field-initializers -Wundef -Wuninitialized -Wunused -Wno-unused-parameter -Wwrite-strings -Wchar-subscripts -funsigned-char -MMD -MF .obj/.d -fwrapv  -D_GNU_SOURCE -DCONFIG_VERSION=\"2023-12-09\" -DCONFIG_BIGNUM -O2 -c -o .obj/cutils.nolto.o cutils.c
+clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -g -Wall -MMD -MF .obj/.d -Wextra -Wno-sign-compare -Wno-missing-field-initializers -Wundef -Wuninitialized -Wunused -Wno-unused-parameter -Wwrite-strings -Wchar-subscripts -funsigned-char -MMD -MF .obj/.d -fwrapv  -D_GNU_SOURCE -DCONFIG_VERSION=\"2023-12-09\" -DCONFIG_BIGNUM -O2 -c -o .obj/quickjs-libc.nolto.o quickjs-libc.c
+clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -g -Wall -MMD -MF .obj/.d -Wextra -Wno-sign-compare -Wno-missing-field-initializers -Wundef -Wuninitialized -Wunused -Wno-unused-parameter -Wwrite-strings -Wchar-subscripts -funsigned-char -MMD -MF .obj/.d -fwrapv  -D_GNU_SOURCE -DCONFIG_VERSION=\"2023-12-09\" -DCONFIG_BIGNUM -O2 -c -o .obj/libbf.nolto.o libbf.c
+llvm-ar rcs libquickjs.a .obj/quickjs.nolto.o .obj/libregexp.nolto.o .obj/libunicode.nolto.o .obj/cutils.nolto.o .obj/quickjs-libc.nolto.o .obj/libbf.nolto.o
++ zip -r /out/fuzz_eval_seed_corpus.zip tests/microbench.js tests/test_bignum.js tests/test_bjson.js tests/test_builtin.js tests/test_closure.js tests/test_language.js tests/test_loop.js tests/test_op_overloading.js tests/test_qjscalc.js tests/test_std.js tests/test_worker.js tests/test_worker_module.js
+updating: tests/microbench.js (deflated 78%)
+updating: tests/test_bignum.js (deflated 75%)
+updating: tests/test_bjson.js (deflated 70%)
+updating: tests/test_builtin.js (deflated 75%)
+updating: tests/test_closure.js (deflated 71%)
+updating: tests/test_language.js (deflated 75%)
+updating: tests/test_loop.js (deflated 78%)
+updating: tests/test_op_overloading.js (deflated 80%)
+updating: tests/test_qjscalc.js (deflated 63%)
+updating: tests/test_std.js (deflated 67%)
+updating: tests/test_worker.js (deflated 61%)
+updating: tests/test_worker_module.js (deflated 49%)
++ zip -r /out/fuzz_eval_seed_corpus.zip examples/fib_module.js examples/hello.js examples/hello_module.js examples/pi_bigdecimal.js examples/pi_bigfloat.js examples/pi_bigint.js examples/test_fib.js examples/test_point.js
+updating: examples/fib_module.js (deflated 39%)
+updating: examples/hello.js (stored 0%)
+updating: examples/hello_module.js (deflated 19%)
+updating: examples/pi_bigdecimal.js (deflated 58%)
+updating: examples/pi_bigfloat.js (deflated 57%)
+updating: examples/pi_bigint.js (deflated 59%)
+updating: examples/test_fib.js (deflated 21%)
+updating: examples/test_point.js (deflated 56%)
++ zip -r /out/fuzz_compile_seed_corpus.zip tests/microbench.js tests/test_bignum.js tests/test_bjson.js tests/test_builtin.js tests/test_closure.js tests/test_language.js tests/test_loop.js tests/test_op_overloading.js tests/test_qjscalc.js tests/test_std.js tests/test_worker.js tests/test_worker_module.js
+updating: tests/microbench.js (deflated 78%)
+updating: tests/test_bignum.js (deflated 75%)
+updating: tests/test_bjson.js (deflated 70%)
+updating: tests/test_builtin.js (deflated 75%)
+updating: tests/test_closure.js (deflated 71%)
+updating: tests/test_language.js (deflated 75%)
+updating: tests/test_loop.js (deflated 78%)
+updating: tests/test_op_overloading.js (deflated 80%)
+updating: tests/test_qjscalc.js (deflated 63%)
+updating: tests/test_std.js (deflated 67%)
+updating: tests/test_worker.js (deflated 61%)
+updating: tests/test_worker_module.js (deflated 49%)
++ zip -r /out/fuzz_compile_seed_corpus.zip examples/fib_module.js examples/hello.js examples/hello_module.js examples/pi_bigdecimal.js examples/pi_bigfloat.js examples/pi_bigint.js examples/test_fib.js examples/test_point.js
+updating: examples/fib_module.js (deflated 39%)
+updating: examples/hello.js (stored 0%)
+updating: examples/hello_module.js (deflated 19%)
+updating: examples/pi_bigdecimal.js (deflated 58%)
+updating: examples/pi_bigfloat.js (deflated 57%)
+updating: examples/pi_bigint.js (deflated 59%)
+updating: examples/test_fib.js (deflated 21%)
+updating: examples/test_point.js (deflated 56%)
++ cd ..
++ FUZZ_TARGETS='fuzz_eval fuzz_compile fuzz_regexp'
++ for f in $FUZZ_TARGETS
++ clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -Iquickjs -c fuzz_eval.c -o fuzz_eval.o
++ clang++ -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -stdlib=libc++ fuzz_eval.o -o /out/fuzz_eval quickjs/libquickjs.a -fsanitize=fuzzer
++ for f in $FUZZ_TARGETS
++ clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -Iquickjs -c fuzz_compile.c -o fuzz_compile.o
++ clang++ -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -stdlib=libc++ fuzz_compile.o -o /out/fuzz_compile quickjs/libquickjs.a -fsanitize=fuzzer
++ for f in $FUZZ_TARGETS
++ clang -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -Iquickjs -c fuzz_regexp.c -o fuzz_regexp.o
++ clang++ -O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link -stdlib=libc++ fuzz_regexp.o -o /out/fuzz_regexp quickjs/libquickjs.a -fsanitize=fuzzer

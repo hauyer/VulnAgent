@@ -31,6 +31,7 @@ __all__ = [
     "write_run_identity_json",
     "collect_code_identity",
     "collect_target_identity",
+    "collect_vuln_source_snapshot",
     "collect_target_input_constraints_identity",
     "collect_model_identity",
 ]
@@ -93,6 +94,13 @@ class RunIdentity:
     target_tree_hash: str = ""
     target_repo_root: str = ""
     target_dirty: bool = False
+    # Vuln-source snapshot anchor recorded at ingest/build time. Keys are
+    # relative to the snapshot root; ``status=missing`` is fail-closed and is
+    # never accompanied by empty per-file hash strings.
+    vuln_sources: tuple[str, ...] = ()
+    vuln_sources_sha256: dict[str, str] = field(default_factory=dict)
+    vuln_source_identity_status: str = "unavailable"
+    vuln_source_identity_reason: str = ""
     # Model identity beyond the bare tag: digest (sha256 modelfile digest or
     # "unknown"), sampling params, prompt/template identity and call path.
     model_digest: str = ""
@@ -115,6 +123,59 @@ class RunIdentity:
     # Explicit, owner-supplied input recipes that influence generated probes.
     target_input_constraints_status: str = "unavailable"
     target_input_constraints_sha256: str = ""
+
+
+def collect_vuln_source_snapshot(source_root: str | Path) -> dict[str, object]:
+    """Hash a source snapshot at ingest/build time (never post-hoc).
+
+    Returns ``status=available`` with per-file ``sha256`` keyed by paths
+    relative to ``source_root``, or ``status=missing`` with a reason.  Missing
+    is fail-closed: no empty hash strings are ever returned.
+    """
+    root = Path(source_root)
+    if not root.is_dir():
+        return {
+            "status": "missing",
+            "reason": "source_root_absent",
+            "files": {},
+            "file_count": 0,
+            "tree_hash": "",
+        }
+    try:
+        from vulnagent.research.content_manifest import build_content_manifest
+
+        manifest = build_content_manifest(root)
+    except Exception as exc:  # noqa: BLE001 - fail closed and keep the reason
+        return {
+            "status": "missing",
+            "reason": f"manifest_failed:{type(exc).__name__}",
+            "files": {},
+            "file_count": 0,
+            "tree_hash": "",
+        }
+    files: dict[str, str] = {}
+    for item in manifest.get("files", []):
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "")
+        digest = str(item.get("sha256") or "").lower()
+        if path and digest:
+            files[path] = digest
+    if not files:
+        return {
+            "status": "missing",
+            "reason": "no_source_files",
+            "files": {},
+            "file_count": 0,
+            "tree_hash": str(manifest.get("tree_hash") or ""),
+        }
+    return {
+        "status": "available",
+        "reason": "",
+        "files": files,
+        "file_count": len(files),
+        "tree_hash": str(manifest.get("tree_hash") or ""),
+    }
 
 
 def build_run_identity(
@@ -401,6 +462,10 @@ def build_research_run_record(
     target_tree_hash: str = "",
     target_repo_root: str = "",
     target_dirty: bool = False,
+    vuln_sources: tuple[str, ...] = (),
+    vuln_sources_sha256: dict[str, str] | None = None,
+    vuln_source_identity_status: str = "unavailable",
+    vuln_source_identity_reason: str = "",
     model_digest: str = "",
     model_params: dict | None = None,
     model_template: str = "",
@@ -474,6 +539,10 @@ def build_research_run_record(
         target_tree_hash=target_tree_hash,
         target_repo_root=target_repo_root,
         target_dirty=target_dirty,
+        vuln_sources=tuple(vuln_sources),
+        vuln_sources_sha256=dict(vuln_sources_sha256 or {}),
+        vuln_source_identity_status=vuln_source_identity_status,
+        vuln_source_identity_reason=vuln_source_identity_reason,
         model_digest=model_digest,
         model_params=dict(model_params or {}),
         model_template=model_template,

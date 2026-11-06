@@ -346,3 +346,53 @@ def test_ledger_evidence_grade_tracks_repeated_audit(tmp_path: Path) -> None:
     written = json.loads(ledger.read_text(encoding="utf-8"))[0]
     # 台账与审计同值；unknown 只表示"未核验"，不等于 incomplete（证据链断裂）。
     assert written["evidence_grade"] == first.evidence_grade == GRADE_UNKNOWN
+
+
+def test_source_identity_mismatch_is_incomplete(tmp_path: Path) -> None:
+    """记录到的哈希与快照不一致 -> mismatch -> incomplete。"""
+    case_root, spec = _build_case(tmp_path)
+    verdict = json.loads((case_root / "verdict.json").read_text(encoding="utf-8"))
+    verdict["replay_job"]["vuln_sources_sha256"]["src/vuln.c"] = "0" * 64
+    _write(case_root / "verdict.json", json.dumps(verdict, indent=2))
+
+    audit = audit_case(spec)
+    assert audit.item("source_identity").status == STATUS_MISMATCH
+    assert audit.evidence_grade == GRADE_INCOMPLETE
+
+
+def test_source_identity_anchor_match_is_ok(tmp_path: Path) -> None:
+    """记录里没有哈希时，构建阶段 run_identity 锚点一致 -> ok。"""
+    case_root, spec = _build_case(tmp_path)
+    verdict = json.loads((case_root / "verdict.json").read_text(encoding="utf-8"))
+    verdict["replay_job"].pop("vuln_sources_sha256")
+    _write(case_root / "verdict.json", json.dumps(verdict, indent=2))
+    vuln_sha = _sha256((case_root / "workspace/src/src/vuln.c").read_bytes())
+
+    identity = json.loads((case_root / "run_identity.json").read_text(encoding="utf-8"))
+    identity["vuln_sources_sha256"] = {"src/vuln.c": vuln_sha}
+    identity["vuln_source_identity_status"] = "available"
+    _write(case_root / "run_identity.json", json.dumps(identity, indent=2))
+
+    audit = audit_case(spec)
+    assert audit.item("source_identity").status == STATUS_OK
+    assert audit.evidence_grade == GRADE_COMPLETE
+
+
+def test_source_identity_anchor_missing_is_missing(tmp_path: Path) -> None:
+    """构建阶段明确记录 missing -> source_identity 判 missing（fail-closed）。"""
+    case_root, spec = _build_case(tmp_path)
+    verdict = json.loads((case_root / "verdict.json").read_text(encoding="utf-8"))
+    verdict["replay_job"].pop("vuln_sources_sha256")
+    _write(case_root / "verdict.json", json.dumps(verdict, indent=2))
+
+    identity = json.loads((case_root / "run_identity.json").read_text(encoding="utf-8"))
+    identity["vuln_source_identity_status"] = "missing"
+    identity["vuln_source_identity_reason"] = "source_root_absent"
+    _write(case_root / "run_identity.json", json.dumps(identity, indent=2))
+
+    audit = audit_case(spec)
+    assert audit.item("source_identity").status == STATUS_MISSING
+    assert "vuln_source_identity_missing:source_root_absent" in (
+        audit.item("source_identity").problems
+    )
+    assert audit.evidence_grade == GRADE_INCOMPLETE

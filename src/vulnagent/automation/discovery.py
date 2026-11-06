@@ -971,6 +971,7 @@ from vulnagent.research.run_identity import (
     collect_model_identity,
     collect_target_identity,
     collect_target_input_constraints_identity,
+    collect_vuln_source_snapshot,
     write_run_identity_json,
 )
 from vulnagent.research.content_manifest import write_content_manifest
@@ -5349,11 +5350,17 @@ class AutomationDiscoveryEngine:
             spec = ingest.spec
             src_dir = workspace / "src"
             source_tree_sha256 = longhaul_directory_sha256(src_dir)
+            source_snapshot = collect_vuln_source_snapshot(src_dir)
             source_tree_identity = {
-                "schema": "source-tree-identity/1",
+                "schema": "source-tree-identity/2",
                 "status": "available" if source_tree_sha256 else "unavailable",
                 "source_snapshot_id": str(spec.source_snapshot_id or ""),
                 "source_tree_sha256": source_tree_sha256 or None,
+                # Build-phase vuln-source anchor: per-file sha256, fail-closed.
+                "files_status": str(source_snapshot["status"]),
+                "files_reason": str(source_snapshot["reason"]),
+                "file_count": int(source_snapshot["file_count"]),
+                "files_sha256": dict(source_snapshot["files"]),
             }
             source_tree_identity_path = workspace / "source_tree_identity.json"
             source_tree_identity_tmp = source_tree_identity_path.with_name(
@@ -7145,6 +7152,9 @@ class AutomationDiscoveryEngine:
                     target_tree_hash=str(target_identity.get("tree_hash") or ""),
                     target_repo_root=str(target_identity.get("repo_root") or ""),
                     target_dirty=bool(target_identity.get("dirty")),
+                    vuln_sources_sha256=dict(source_snapshot["files"]),
+                    vuln_source_identity_status=str(source_snapshot["status"]),
+                    vuln_source_identity_reason=str(source_snapshot["reason"]),
                     model_digest=str(model_identity.get("digest") or ""),
                     model_params=dict(model_identity.get("params") or {}),
                     model_template=str(model_identity.get("template") or ""),

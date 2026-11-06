@@ -970,6 +970,18 @@ def _check_fixed_evidence(
     )
 
 
+def _load_identity_anchor(spec: CaseSpec) -> Mapping[str, Any]:
+    """Read the run-time identity anchor (never written by the auditor)."""
+    path = spec.case_root / "run_identity.json"
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, Mapping) else {}
+
+
 def _check_source_identity(
     spec: CaseSpec,
     record: Mapping[str, Any],
@@ -1010,6 +1022,26 @@ def _check_source_identity(
             STATUS_MISSING,
             problems=("no_recorded_vuln_sources",),
         )
+    if not recorded_hashes:
+        # Build-phase anchor: only new runs write this block. Historical
+        # cases without it keep the legacy ``no_recorded_source_hash``
+        # undetermined semantics (no retroactive backfill).
+        anchor = _load_identity_anchor(spec)
+        anchor_status = str(anchor.get("vuln_source_identity_status") or "")
+        if anchor_status == "missing":
+            reason = str(anchor.get("vuln_source_identity_reason") or "unknown")
+            return _item(
+                "source_identity",
+                STATUS_MISSING,
+                recorded=f"run_identity.json:vuln_source_identity_status=missing:{reason}",
+                problems=(f"vuln_source_identity_missing:{reason}",),
+                detail=f"record={label}",
+            )
+        anchor_hashes = anchor.get("vuln_sources_sha256")
+        if isinstance(anchor_hashes, Mapping) and anchor_hashes:
+            recorded_hashes = {
+                str(key): str(value) for key, value in anchor_hashes.items()
+            }
     problems: list[str] = []
     repaired_any = False
     resolved: list[str] = []
