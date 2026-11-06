@@ -1344,6 +1344,7 @@ def _record_taint_stage(
     *,
     workspace: Path,
     record: Callable[..., Evidence],
+    source_dir: Path | None = None,
 ) -> tuple[dict[str, object], Evidence]:
     """Persist the frozen taint projection as one tool-result evidence.
 
@@ -1399,8 +1400,20 @@ def _record_taint_stage(
     # AUD-21 read-only lead view: the tier ``read`` fan-out is folded to sink
     # locations. It never edits ``summary.paths``; a triage failure is isolated
     # here exactly like the sample failure above.
+    # AUD-23 read-only capacity annotation: source-text facts only. The index is
+    # optional; without it the lead view stays unannotated and says so.
+    capacity_index = None
+    if source_dir is not None and summary.paths:
+        try:
+            from vulnagent.research.capacity_facts import build_capacity_facts
+
+            capacity_index = build_capacity_facts(
+                source_dir, {item.sink.file for item in summary.paths},
+            )
+        except (OSError, TypeError, ValueError, KeyError):
+            capacity_index = None
     try:
-        triage = triage_taint_paths(summary)
+        triage = triage_taint_paths(summary, capacity_index=capacity_index)
         (workspace / "taint_leads.json").write_text(
             json.dumps(triage.to_dict(), ensure_ascii=False, indent=2, sort_keys=True),
             encoding="utf-8", newline="\n",
@@ -1412,6 +1425,7 @@ def _record_taint_stage(
             "lead_location_count": triage.lead_location_count,
             "demoted_location_count": triage.demoted_location_count,
             "by_reason": dict(triage.by_reason or {}),
+            "capacity": dict(triage.capacity or {}),
         }
     except (OSError, TypeError, ValueError, KeyError) as exc:
         stage["lead_status"] = "failed"
@@ -5475,6 +5489,7 @@ class AutomationDiscoveryEngine:
                 program_index.taint,
                 workspace=workspace,
                 record=record,
+                source_dir=src_dir,
             )
             stages["taint"] = taint_stage
 

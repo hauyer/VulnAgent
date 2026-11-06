@@ -23,6 +23,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from vulnagent.research.capacity_facts import build_capacity_facts  # noqa: E402
 from vulnagent.research.program_index import ensure_taint, index_from_ingest_and_map  # noqa: E402
 from vulnagent.research.program_model import ProgramModelProvider  # noqa: E402
 from vulnagent.research.taint import TaintCaps  # noqa: E402
@@ -266,8 +267,31 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
     truth = cfg.get("ground_truth")
-    triage = triage_taint_paths(summary)
+    capacity_started = time.monotonic()
+    capacity_index = build_capacity_facts(
+        source_dir, {item.sink.file for item in paths},
+    )
+    capacity_elapsed = round(time.monotonic() - capacity_started, 3)
+    triage = triage_taint_paths(summary, capacity_index=capacity_index)
     result["triage"] = triage.to_dict()
+    result["capacity"] = dict(triage.capacity or {})
+    result["capacity_elapsed_sec"] = capacity_elapsed
+    result["top_leads"] = [
+        {
+            "rank": lead.rank,
+            "file": lead.file,
+            "line": lead.line,
+            "function": lead.function,
+            "subtype": lead.subtype,
+            "field": lead.field,
+            "capacity_state": lead.capacity_state,
+            "capacity_evidence": lead.capacity_evidence,
+            "capacity_object": lead.capacity_object,
+            "capacity_expr": lead.capacity_expr,
+            "capacity_note": lead.capacity_note,
+        }
+        for lead in triage.leads[:12]
+    ]
     if truth:
         truth_file = scope[0]
         result["ground_truth"] = {

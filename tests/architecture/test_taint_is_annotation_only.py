@@ -103,6 +103,14 @@ _LITERAL_SINK_REGISTRY: dict[tuple[str, str], dict[str, str]] = {
             "legacy query vocabulary, not the AUD-15 lead surface"
         ),
     },
+    ("capacity_facts.py", "_COPY_CALLEES"): {
+        "role": "AUD-23 copy-sink recognition",
+        "reason": "memcpy-family callees whose destination/length args are read",
+        "not_a_second_authority": (
+            "only decides how a copy call's arguments are read; sink identity "
+            "still comes from sink_catalog.py"
+        ),
+    },
 }
 
 

@@ -23,6 +23,13 @@ leads keep the same location set, but are sorted by a fully reproducible key
 (tier, danger, source controllability, cross-function distance, breadth, path
 length, then location identity). No path is removed or hidden, and
 ``taint.py`` is untouched.
+
+AUD-23 adds a *read-only annotation* (``.trae/specs/AUD-23-capacity-facts/spec.md``):
+when a :class:`CapacityFactIndex` is injected, every lead also carries a
+``capacity_state`` / ``capacity_evidence`` pair derived from source-text
+facts (array and heap capacities, exact-width bounds, explicit comparisons).
+The annotation never deletes, demotes or reorders a lead: lead membership, order
+and counts stay identical to the AUD-22 view.
 """
 
 from __future__ import annotations
@@ -135,6 +142,12 @@ class TriageLead:
     min_path_len: int = 0
     cwe: str = ""
     driven_by: str = ""
+    #: AUD-23 capacity annotation (empty when no index was injected).
+    capacity_state: str = ""
+    capacity_evidence: str = ""
+    capacity_object: str = ""
+    capacity_expr: str = ""
+    capacity_note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +200,8 @@ class TriageReport:
     demoted_locations: tuple[TriageLocation, ...] = ()
     suppressed: tuple[TriageSuppressed, ...] = ()
     leads_truncated: bool = False
+    #: AUD-23: annotation totals; ``None`` means "not computed", never "bounded".
+    capacity: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -214,6 +229,7 @@ class TriageReport:
             "demoted_locations": [_location_dict(item) for item in self.demoted_locations],
             "suppressed": [_suppressed_dict(item) for item in self.suppressed],
             "leads_truncated": self.leads_truncated,
+            "capacity": dict(self.capacity or {}),
         }
 
 
@@ -240,6 +256,11 @@ def _lead_dict(item: TriageLead) -> dict[str, Any]:
         "min_path_len": item.min_path_len,
         "cwe": item.cwe,
         "driven_by": item.driven_by,
+        "capacity_state": item.capacity_state,
+        "capacity_evidence": item.capacity_evidence,
+        "capacity_object": item.capacity_object,
+        "capacity_expr": item.capacity_expr,
+        "capacity_note": item.capacity_note,
     }
 
 
@@ -388,8 +409,15 @@ def _sample(rows: list[TriageSuppressed], size: int, seed: str) -> tuple[TriageS
     return tuple(ordered[(start + index * stride) % len(ordered)] for index in range(size))
 
 
-def triage_taint_paths(summary: TaintSummary) -> TriageReport:
-    """Classify the frozen paths into leads, demoted locations and suppressions."""
+def triage_taint_paths(
+    summary: TaintSummary, *, capacity_index: Any | None = None,
+) -> TriageReport:
+    """Classify the frozen paths into leads, demoted locations and suppressions.
+
+    ``capacity_index`` is an optional read-only
+    :class:`~vulnagent.research.capacity_facts.CapacityFactIndex`. It only adds
+    per-lead annotation fields; membership, order and counters are unchanged.
+    """
 
     digest = str(summary.taint_digest or "")
     if summary.status != "path_found":
@@ -399,6 +427,7 @@ def triage_taint_paths(summary: TaintSummary) -> TriageReport:
             reason=summary.status,
             by_reason={REASON_REDUNDANT_FANOUT: 0, REASON_DEEP_GLOBAL_CHAIN: 0},
             by_tier={},
+            capacity=_capacity_block(capacity_index, (), annotated=False),
         )
 
     paths = list(summary.paths or ())
@@ -498,7 +527,7 @@ def triage_taint_paths(summary: TaintSummary) -> TriageReport:
             )
 
     lead_rows.sort(key=_lead_sort_key)
-    lead_rows = [replace(item, rank=index) for index, item in enumerate(lead_rows, start=1)]
+    lead_rows = _annotate_capacity(lead_rows, capacity_index)
     truncated = len(lead_rows) > MAX_TRIAGE_LEADS
     if truncated:
         lead_rows = lead_rows[:MAX_TRIAGE_LEADS]
@@ -527,4 +556,73 @@ def triage_taint_paths(summary: TaintSummary) -> TriageReport:
         demoted_locations=tuple(demoted_rows[:MAX_TRIAGE_LEADS]),
         suppressed=redundant_sample + deep_sample,
         leads_truncated=truncated,
+        capacity=_capacity_block(capacity_index, lead_rows, annotated=True),
     )
+
+
+CAPACITY_STATES: tuple[str, ...] = (
+    "capacity_proven_bounded", "capacity_unresolved", "capacity_violatible",
+)
+
+
+def _annotate_capacity(
+    leads: list[TriageLead], capacity_index: Any | None,
+) -> list[TriageLead]:
+    """Sort order is already fixed here; only extra fields are added."""
+    if capacity_index is None:
+        return [replace(item, rank=index) for index, item in enumerate(leads, start=1)]
+    annotated: list[TriageLead] = []
+    for index, item in enumerate(leads, start=1):
+        verdict = capacity_index.classify_sink(
+            file=item.file, line=item.line, subtype=item.subtype,
+            field=item.field, function=item.function,
+        )
+        annotated.append(
+            replace(
+                item,
+                rank=index,
+                capacity_state=verdict.state,
+                capacity_evidence=verdict.evidence,
+                capacity_object=verdict.object,
+                capacity_expr=verdict.capacity_expr,
+                capacity_note=verdict.note,
+            )
+        )
+    return annotated
+
+
+def _capacity_block(
+    capacity_index: Any | None, leads: list[TriageLead] | tuple[()] | tuple,
+    *, annotated: bool,
+) -> dict[str, Any]:
+    """Annotation totals. Absent index => explicit ``unavailable``, never bounded."""
+    if capacity_index is None:
+        return {
+            "status": "unavailable",
+            "reason": "no_capacity_index",
+            "annotated_lead_count": 0,
+            "states": {},
+            "evidence": {},
+            "states_by_evidence": {},
+            "facts": {},
+        }
+    states: dict[str, int] = {state: 0 for state in CAPACITY_STATES}
+    evidence: dict[str, int] = {}
+    combos: dict[str, int] = {}
+    for item in leads:
+        state = item.capacity_state or "unannotated"
+        states[state] = states.get(state, 0) + 1
+        kind = item.capacity_evidence or "none"
+        evidence[kind] = evidence.get(kind, 0) + 1
+        key = f"{state}/{kind}"
+        combos[key] = combos.get(key, 0) + 1
+    return {
+        "status": getattr(capacity_index, "status", "unavailable"),
+        "reason": getattr(capacity_index, "reason", ""),
+        "digest": getattr(capacity_index, "digest", ""),
+        "annotated_lead_count": len(leads) if annotated else 0,
+        "states": dict(sorted(states.items())),
+        "evidence": dict(sorted(evidence.items())),
+        "states_by_evidence": dict(sorted(combos.items())),
+        "facts": capacity_index.counts(),
+    }
