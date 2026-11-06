@@ -1,0 +1,242 @@
+=== /inputs_rar5/0b4467d473c23fa6f1a75c7fc687bf7752d8a7750f4df7d892fc18e9e62b99cb.rar
+#0  parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2964
+#1  0x00005ce662a61b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000c29c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2846
+#1  0x00005ce662a64f64 in parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000c29c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2852
+#1  0x00005ce662a64f64 in parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000c29c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2855
+#1  0x00005ce662a64f64 in parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000c29c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2857
+#1  0x00005ce662a64f64 in parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2880
+#1  0x00005ce662a650eb in parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3012
+#1  0x00005ce662a61b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3044
+#1  0x00005ce662a61b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3053
+#1  0x00005ce662a61b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3062
+#1  0x00005ce662a61b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3071
+#1  0x00005ce662a61b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3314
+#1  0x00005ce662a5edd7 in do_uncompress_block (a=0x51d000000080, p=0x52a00000625d "6c34?U\004M\364\v\301\360M\324^\001x\313\017\034o\"\001\370\327\341\222\313Fw\231\0042Kh\315\t\316%4H\004\375\025\t\214\362\"\233M\024\302)#\300>\374\361/\317_N\233us\t\253\237\272g8(\223B\203\347w\307O\342q\203\272\325HKoe\312\214n\366\363\n[\330") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3313
+#1  0x00005ce662a5edd7 in do_uncompress_block (a=0x51d000000080, p=0x52a00000625d "6c34?U\004M\364\v\301\360M\324^\001x\313\017\034o\"\001\370\327\341\222\313Fw\231\0042Kh\315\t\316%4H\004\375\025\t\214\362\"\233M\024\302)#\300>\374\361/\317_N\233us\t\253\237\272g8(\223B\203\347w\307O\342q\203\272\325HKoe\312\214n\366\363\n[\330") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2898
+#1  0x00005ce662a650eb in parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2900
+#1  0x00005ce662a650eb in parse_tables (a=<optimized out>, rar5=0x52a00000c200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+=== /inputs_rar5/4ab93ee75399d67708a4e3a81b13f897ecbcd51fa0fc2d4a266032e2a20c8707.rar
+=== /inputs_rar5/52a93840861664328a1e1363dac7a4bf2634d8656e57f4c79fa30e5181a7c9fb.rar
+=== /inputs_rar5/6a4235a9074c273a04c193ebca8ba8a63cdbf6ade20ba4c8abe385f51d0bb1f0.rar
+=== /inputs_rar5/87942b1c57f676cf46e6ae762473f2844ace6b365e727029220e6468dfe97943.rar
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2964
+#1  0x0000569cfd6a8b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2846
+#1  0x0000569cfd6abf64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2852
+#1  0x0000569cfd6abf64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2855
+#1  0x0000569cfd6abf64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2857
+#1  0x0000569cfd6abf64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2880
+#1  0x0000569cfd6ac0eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2898
+#1  0x0000569cfd6ac0eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2900
+#1  0x0000569cfd6ac0eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3012
+#1  0x0000569cfd6a8b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3044
+#1  0x0000569cfd6a8b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3053
+#1  0x0000569cfd6a8b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3062
+#1  0x0000569cfd6a8b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3071
+#1  0x0000569cfd6a8b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3314
+#1  0x0000569cfd6a5dd7 in do_uncompress_block (a=0x51d000000080, p=0x79d18e376865 "@\225TC24o\025\227\214I\377\303\217\300\0063\302B\016\003l\a \310Fy2Cd\002C\306BH\3661\t\2464\r$\304\223\033f\303Y&\220\360\323\305\236\220\360\237\022\020\233\360C\302CH}4\031 \037I\256M\t!\r\r\bB\0360\030\302\036\314ll\024\277\f\355\254\306\332dKvb\305U\277\201+d\337\n\255\374\035\206,\305y}\347{~\035\355\371b\n\254\277\342W\336\363\267|\273\276v\357\235\347;\376\307K\251\347\033k\025S_\212\245N\253)\325,K") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3313
+#1  0x0000569cfd6a5dd7 in do_uncompress_block (a=0x51d000000080, p=0x79d18e376865 "@\225TC24o\025\227\214I\377\303\217\300\0063\302B\016\003l\a \310Fy2Cd\002C\306BH\3661\t\2464\r$\304\223\033f\303Y&\220\360\323\305\236\220\360\237\022\020\233\360C\302CH}4\031 \037I\256M\t!\r\r\bB\0360\030\302\036\314ll\024\277\f\355\254\306\332dKvb\305U\277\201+d\337\n\255\374\035\206,\305y}\347{~\035\355\371b\n\254\277\342W\336\363\267|\273\276v\357\235\347;\376\307K\251\347\033k\025S_\212\245N\253)\325,K") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  cdeque_front_fast (d=0x52a000004d38, value=0x79d18d000520) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:434
+#1  cdeque_front (d=0x52a000004d38, value=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:441
+#0  run_delta_filter (rar5=0x52a000000200, flt=0x503000000250) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:587
+#1  run_filter (a=0x51d000000080, flt=0x503000000250) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:694
+#0  run_delta_filter (rar5=0x52a000000200, flt=0x503000000250) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:592
+#1  run_filter (a=0x51d000000080, flt=0x503000000250) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:694
+#0  cdeque_pop_front_fast (d=0x52a000004d38, value=0x79d18d0005a0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:465
+#1  cdeque_pop_front (d=0x52a000004d38, value=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:479
+#0  run_e8e9_filter (rar5=0x52a000000200, flt=0x503000000dc0, extended=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:612
+#1  run_filter (a=0x51d000000080, flt=0x503000000dc0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:700
+=== /inputs_rar5/8fb1600797e466255b06014b1f56bfe3994df33a4376fbcc2aaf0a5e8de79dbb.rar
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2964
+#1  0x0000652590770b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2846
+#1  0x0000652590773f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2852
+#1  0x0000652590773f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2855
+#1  0x0000652590773f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2857
+#1  0x0000652590773f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2880
+#1  0x00006525907740eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3012
+#1  0x0000652590770b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3044
+#1  0x0000652590770b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3053
+#1  0x0000652590770b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3062
+#1  0x0000652590770b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3071
+#1  0x0000652590770b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3314
+#1  0x000065259076ddd7 in do_uncompress_block (a=0x51d000000080, p=0x52900000525f "@f3T3UF") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3313
+#1  0x000065259076ddd7 in do_uncompress_block (a=0x51d000000080, p=0x52900000525f "@f3T3UF") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  decode_number (a=<optimized out>, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2898
+#1  0x000065259076b0c5 in do_uncompress_block (a=0x51d000000080, p=0x52900000525f "@f3T3UF") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3351
+#0  decode_number (a=<optimized out>, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2900
+#1  0x000065259076b0c5 in do_uncompress_block (a=0x51d000000080, p=0x52900000525f "@f3T3UF") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3351
+=== /inputs_rar5/arm_dupstream.rar
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2964
+#1  0x00005a523f9f6b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2846
+#1  0x00005a523f9f9f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2852
+#1  0x00005a523f9f9f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2855
+#1  0x00005a523f9f9f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2857
+#1  0x00005a523f9f9f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2880
+#1  0x00005a523f9fa0eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3012
+#1  0x00005a523f9f6b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2898
+#1  0x00005a523f9fa0eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2900
+#1  0x00005a523f9fa0eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3044
+#1  0x00005a523f9f6b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3053
+#1  0x00005a523f9f6b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3062
+#1  0x00005a523f9f6b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3071
+#1  0x00005a523f9f6b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3314
+#1  0x00005a523f9f3dd7 in do_uncompress_block (a=0x51d000000080, p=0x532000018854 "\200feT2#f") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3313
+#1  0x00005a523f9f3dd7 in do_uncompress_block (a=0x51d000000080, p=0x532000018854 "\200feT2#f") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  cdeque_front_fast (d=0x52a000004d38, value=0x7016fe300520) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:434
+#1  cdeque_front (d=0x52a000004d38, value=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:441
+#0  run_arm_filter (rar5=0x52a000000200, flt=0x503000000370) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:659
+#1  run_filter (a=0x51d000000080, flt=0x503000000370) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:705
+#0  cdeque_pop_front_fast (d=0x52a000004d38, value=0x7016fe300520) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:465
+#1  cdeque_pop_front (d=0x52a000004d38, value=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:479
+#0  run_delta_filter (rar5=0x52a000000200, flt=0x5030000003a0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:587
+#1  run_filter (a=0x51d000000080, flt=0x5030000003a0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:694
+#0  run_delta_filter (rar5=0x52a000000200, flt=0x5030000003a0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:592
+#1  run_filter (a=0x51d000000080, flt=0x5030000003a0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:694
+=== /inputs_rar5/arm_filter_on_window_boundary.rar
+=== /inputs_rar5/e0e82342fd563cf61aef07fae40fbaad6a3b366acb4fe0bb988b3fee5ea1eaf3.rar
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2964
+#1  0x0000590503ab5b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2846
+#1  0x0000590503ab8f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2852
+#1  0x0000590503ab8f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2855
+#1  0x0000590503ab8f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2857
+#1  0x0000590503ab8f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2880
+#1  0x0000590503ab90eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3012
+#1  0x0000590503ab5b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3044
+#1  0x0000590503ab5b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3053
+#1  0x0000590503ab5b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3062
+#1  0x0000590503ab5b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3071
+#1  0x0000590503ab5b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  decode_number (a=<optimized out>, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2898
+#1  0x0000590503ab00c5 in do_uncompress_block (a=0x51d000000080, p=0x7f0de18ea8a9 "0T3FDTUPTe\21331h\246-<\307D\305\212\230\260\263\026\222b\306\n\316\267\257\263U\241\301\272\256s_\216x{\200\356\350\222\310\226g@8I\320\177\031c\320\212(\261D\343\fP@\260>*\242\230\n\f\030\005\376x\207O\336A\002\376\266\027\375\362\310\336\306\242\344\336\340\346a\376D\v\177HW\365\217\252\0022\f\200\177\320\364\t\376\004\277\252app/xml\233SBO\2771\022\270%\354\207)\362\300J\326\222Sm]\223\026O\n+6\314ce:\231\300$\256.\327\"\365{\036\211\326\274\217\327\312\213= \352\032V\235}\031|\236\256C\305e\226\302J\032\236\340\247\024\257Y\2060\341D5"...) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3351
+#0  decode_number (a=<optimized out>, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2900
+#1  0x0000590503ab00c5 in do_uncompress_block (a=0x51d000000080, p=0x7f0de18ea8a9 "0T3FDTUPTe\21331h\246-<\307D\305\212\230\260\263\026\222b\306\n\316\267\257\263U\241\301\272\256s_\216x{\200\356\350\222\310\226g@8I\320\177\031c\320\212(\261D\343\fP@\260>*\242\230\n\f\030\005\376x\207O\336A\002\376\266\027\375\362\310\336\306\242\344\336\340\346a\376D\v\177HW\365\217\252\0022\f\200\177\320\364\t\376\004\277\252app/xml\233SBO\2771\022\270%\354\207)\362\300J\326\222Sm]\223\026O\n+6\314ce:\231\300$\256.\327\"\365{\036\211\326\274\217\327\312\213= \352\032V\235}\031|\236\256C\305e\226\302J\032\236\340\247\024\257Y\2060\341D5"...) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3351
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3314
+#1  0x0000590503ab2dd7 in do_uncompress_block (a=0x51d000000080, p=0x7f0de18ea8a9 "0T3FDTUPTe\21331h\246-<\307D\305\212\230\260\263\026\222b\306\n\316\267\257\263U\241\301\272\256s_\216x{\200\356\350\222\310\226g@8I\320\177\031c\320\212(\261D\343\fP@\260>*\242\230\n\f\030\005\376x\207O\336A\002\376\266\027\375\362\310\336\306\242\344\336\340\346a\376D\v\177HW\365\217\252\0022\f\200\177\320\364\t\376\004\277\252app/xml\233SBO\2771\022\270%\354\207)\362\300J\326\222Sm]\223\026O\n+6\314ce:\231\300$\256.\327\"\365{\036\211\326\274\217\327\312\213= \352\032V\235}\031|\236\256C\305e\226\302J\032\236\340\247\024\257Y\2060\341D5"...) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3313
+#1  0x0000590503ab2dd7 in do_uncompress_block (a=0x51d000000080, p=0x7f0de18ea8a9 "0T3FDTUPTe\21331h\246-<\307D\305\212\230\260\263\026\222b\306\n\316\267\257\263U\241\301\272\256s_\216x{\200\356\350\222\310\226g@8I\320\177\031c\320\212(\261D\343\fP@\260>*\242\230\n\f\030\005\376x\207O\336A\002\376\266\027\375\362\310\336\306\242\344\336\340\346a\376D\v\177HW\365\217\252\0022\f\200\177\320\364\t\376\004\277\252app/xml\233SBO\2771\022\270%\354\207)\362\300J\326\222Sm]\223\026O\n+6\314ce:\231\300$\256.\327\"\365{\036\211\326\274\217\327\312\213= \352\032V\235}\031|\236\256C\305e\226\302J\032\236\340\247\024\257Y\2060\341D5"...) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+=== /inputs_rar5/rar5-01-declared-vs-delivered.rar
+=== /inputs_rar5/rar5-02-chunked-delivery.rar
+=== /inputs_rar5/rar5_bs216.rar
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2964
+#1  0x000064ff87b70b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2846
+#1  0x000064ff87b73f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2852
+#1  0x000064ff87b73f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2855
+#1  0x000064ff87b73f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2857
+#1  0x000064ff87b73f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2880
+#1  0x000064ff87b740eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3012
+#1  0x000064ff87b70b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3044
+#1  0x000064ff87b70b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3053
+#1  0x000064ff87b70b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3062
+#1  0x000064ff87b70b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3071
+#1  0x000064ff87b70b70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  cdeque_pop_front_fast (d=0x52a000004d38, value=0x769660a074a0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:465
+#1  cdeque_pop_front (d=0x52a000004d38, value=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:479
+=== /inputs_rar5/rar5_compressed.rar
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2964
+#1  0x000056abc0c8fb70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2846
+#1  0x000056abc0c92f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2852
+#1  0x000056abc0c92f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2855
+#1  0x000056abc0c92f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  create_decode_tables (bit_length=<optimized out>, table=0x52a00000029c, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2857
+#1  0x000056abc0c92f64 in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2971
+#0  decode_number (a=0x51d000000080, table=<optimized out>, p=<optimized out>, num=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2880
+#1  0x000056abc0c930eb in parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:2981
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3012
+#1  0x000056abc0c8fb70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3044
+#1  0x000056abc0c8fb70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3053
+#1  0x000056abc0c8fb70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3062
+#1  0x000056abc0c8fb70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  parse_tables (a=<optimized out>, rar5=0x52a000000200, p=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3071
+#1  0x000056abc0c8fb70 in process_block (a=0x51d000000080) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3932
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3314
+#1  0x000056abc0c8cdd7 in do_uncompress_block (a=0x51d000000080, p=0x514000000287 "'e`T\037Uv]\277\224\222q\311\317e\226Y\fp\331e\223\030\305\222\023\206BI$\341\220\220\222I$$\343\222I!\bI$!\t$\220\222HB\022\022\315\265o{}3\016\200}\035\003\256?\236\272\237\367A\376\367\332\367\335y\257:_\350") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  copy_string (a=0x51d000000080, len=<optimized out>, dist=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3313
+#1  0x000056abc0c8cdd7 in do_uncompress_block (a=0x51d000000080, p=0x514000000287 "'e`T\037Uv]\277\224\222q\311\317e\226Y\fp\331e\223\030\305\222\023\206BI$\341\220\220\222I$$\343\222I!\bI$!\t$\220\222HB\022\022\315\265o{}3\016\200}\035\003\256?\236\272\237\367A\376\367\332\367\335y\257:_\350") at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3497
+#0  cdeque_front_fast (d=0x52a000004d38, value=0x7bb3f8600520) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:434
+#1  cdeque_front (d=0x52a000004d38, value=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:441
+#0  run_delta_filter (rar5=0x52a000000200, flt=0x5030000002e0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:587
+#1  run_filter (a=0x51d000000080, flt=0x5030000002e0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:694
+#0  run_delta_filter (rar5=0x52a000000200, flt=0x5030000002e0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:592
+#1  run_filter (a=0x51d000000080, flt=0x5030000002e0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:694
+#0  cdeque_pop_front_fast (d=0x52a000004d38, value=0x7bb3f8600520) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:465
+#1  cdeque_pop_front (d=0x52a000004d38, value=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:479
+=== /inputs_rar5/real-testdata-rar5.rar
