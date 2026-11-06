@@ -1,4 +1,4 @@
-﻿"""Structured, evidence-first report generation."""
+"""Structured, evidence-first report generation."""
 
 from __future__ import annotations
 
@@ -1728,7 +1728,6 @@ _LONGHAUL_TERMINATION_DETAILS: dict[str, str] = {
 }
 
 
-
 def _derive_termination_reason(
     evidence: list[Evidence], task: Any
 ) -> tuple[str, list[str]]:
@@ -1769,7 +1768,6 @@ def _derive_termination_reason(
             termination_code,
             [str(detail or _LONGHAUL_TERMINATION_DETAILS[termination_code])],
         )
-
 
     if task_status_v == "failed":
         low = task_error.lower()
@@ -2072,6 +2070,28 @@ def _build_risk_summary(
     exec_state, exec_reasons = _derive_research_execution_state(evidence or [])
     term_reason, term_reasons = _derive_termination_reason(evidence or [], task)
 
+    # AUD-16 T5.9: expose the runtime-recorded termination code and its
+    # one-sentence explanation as additive report fields.  They never feed the
+    # conclusion/level/counts/top_risks projection below.
+    task_meta = getattr(task, "metadata", {}) or {}
+    termination_meta = task_meta.get("termination")
+    termination_code = (
+        termination_meta.get("termination_code")
+        if isinstance(termination_meta, dict) else None
+    )
+    termination_detail = (
+        termination_meta.get("termination_detail")
+        if isinstance(termination_meta, dict) else None
+    )
+    termination_code = (
+        str(termination_code)
+        if isinstance(termination_code, str) and termination_code else None
+    )
+    termination_detail = (
+        str(termination_detail)
+        if isinstance(termination_detail, str) and termination_detail else None
+    )
+
     # A Task terminal state describes execution, not the truth of findings
     # already confirmed by the independent verification boundary. Compute the
     # risk projection once and keep it available on incomplete runs too.
@@ -2161,7 +2181,6 @@ def _build_risk_summary(
                 term_reasons[:2]
             ) if term_reasons else "task ended in failed state"
             termination = f"以失败状态终止（{err}）"
-
         status_parts = []
         if confirmed:
             status_parts.append(f"已确认 {confirmed} 项")
@@ -2173,7 +2192,6 @@ def _build_risk_summary(
         headline = (
             f"本次分析任务{termination}：保留 {retained}。{tail}"
         )
-
         return {
             "overall_level": overall_level,
             "overall_level_rank": overall_rank,
@@ -2194,6 +2212,8 @@ def _build_risk_summary(
                 "by_status": by_status,
             },
             "top_risks": top_risks,
+            "termination_code": termination_code,
+            "termination_detail": termination_detail,
         }
 
     # -- W7 P0-5: the headline must distinguish a real zero-candidate run
@@ -2283,6 +2303,8 @@ def _build_risk_summary(
             "by_status": by_status,
         },
         "top_risks": top_risks,
+        "termination_code": termination_code,
+        "termination_detail": termination_detail,
     }
 
 

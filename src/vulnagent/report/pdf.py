@@ -142,6 +142,23 @@ def finding_authority_text(
     }
 
 
+def termination_text_rows(risk: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """AUD-16: printed termination rows consumed by ``write_report_pdf``.
+
+    A completed run carries neither field, so no row is emitted (the PDF must
+    not print an empty ``—`` placeholder as if a termination existed).
+    """
+
+    rows: list[tuple[str, str]] = []
+    code = risk.get("termination_code")
+    detail = risk.get("termination_detail")
+    if code:
+        rows.append(("终止码", str(code)))
+    if detail:
+        rows.append(("终止说明", str(detail)))
+    return rows
+
+
 def write_report_pdf(
     report: Mapping[str, Any],
     output_path: Path,
@@ -297,6 +314,10 @@ def write_report_pdf(
         para(f"目标路径：{_text(target.get('path'))}", muted),
         para(f"创建时间：{_text(task.get('created_at'))}", muted),
     ]
+
+    # AUD-16: structured termination code + one-sentence explanation.
+    for label, value in termination_text_rows(risk):
+        story.append(para(f"{label}：{value}", muted))
 
     # AUD-06b: the course requires the report to disclose model version,
     # parameters and call mode.  Missing values are printed as 未记录 (never

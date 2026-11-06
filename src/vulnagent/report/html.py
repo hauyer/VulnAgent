@@ -540,6 +540,25 @@ def _software_code_panel(raw: Any) -> str:
     )
 
 
+def _termination_panel(risk: Mapping[str, Any]) -> str:
+    """AUD-16: show the structured termination code and its explanation.
+
+    A completed run carries neither field, so the panel is omitted rather than
+    printed as an empty placeholder.
+    """
+
+    code = risk.get("termination_code")
+    detail = risk.get("termination_detail")
+    if not code and not detail:
+        return ""
+    rows = []
+    if code:
+        rows.append(f"<p><b>终止码：</b><code>{_escape(code)}</code></p>")
+    if detail:
+        rows.append(f"<p><b>终止说明：</b>{_escape(detail)}</p>")
+    return '<section class="panel"><h2>终止说明</h2>{}</section>'.format("".join(rows))
+
+
 def render_report_html(
     report: Mapping[str, Any],
     *,
@@ -602,6 +621,7 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
 <div class="metric"><b>{finding_count}</b><span>Findings</span></div><div class="metric"><b>{evidence_count}</b><span>Evidence</span></div><div class="metric"><b>{confirmed}</b><span>Confirmed</span></div><div class="metric"><b>{rejected}</b><span>Rejected</span></div><div class="metric"><b>{overall}</b><span>最高风险</span></div>
 </section>
 <section class="panel"><h2>任务与风险摘要</h2><p>{headline}</p><p><b>目标路径：</b><code>{target_path}</code></p><p><b>创建时间：</b>{created_at}</p></section>
+{termination_panel}
 {model_info_panel}
 {binary_protection_panel}
 {coverage_panel}
@@ -637,6 +657,7 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
         finding_cards=_finding_cards(_list(report.get("findings"))),
         timeline=_timeline_rows(_list(report.get("evidence_timeline"))),
         limitations=limitations_html,
+        termination_panel=_termination_panel(risk),
     )
 
 
