@@ -106,7 +106,7 @@
 | `artifacts/overnight_20261105_20261106/*` | 140 文件 / 413,169,223 | 长跑时间线与修复记录 | `unknown` |
 | `artifacts/native_asan_probe_2026-11-03/*` | 5,604 文件 / 306,891,245 | 本机 ASan 探针与编译产物 | `artifacts/native_asan_probe_2026-11-03/blind_spot_2026-11-04/run_probe.ps1` / `run_probe.sh` |
 | `artifacts/native_fuzz/*`、`artifacts/fuzz_feedback_2026-11-06/*` | 8,129 + 14,560 文件 | 本机 fuzz 语料与反馈 | `python -m vulnagent.automation native-preflight` + campaign，`unknown` |
-| `crash-da39a3ee5e6b4b0d3255bfef95601890afd80709`（仓库根） | 0 | fuzz 空输入产物（文件名为空内容 SHA-1） | 删除即可，无证据价值 |
+| `crash-da39a3ee5e6b4b0d3255bfef95601890afd80709`（仓库根） | 0 | fuzz 空输入产物（文件名为空内容 SHA-1） | 2026-11-07 验证后已删除：size=0、`git log --all` 无记录、`git grep` 仅本清单提及 |
 
 明确排除的类型：镜像内提取源码树、corpus、fuzz 产物、`*.bin`、`*.7z`、`*.rar`、`.poc`、
 `arvo.db`、模型权重（`.pb/.onnx`）。这些不进仓库，交付复现依赖 §3 的脚本/命令与
@@ -135,14 +135,14 @@
 | `.trae/specs/AUD-16-observation-driven-loop/progress.md` | +2 | 补记 2026-11-05 带 `--basetemp` 复跑 5/5 通过 | 提交——过程记录 |
 | `.gitignore` | +1 | 新增 `/artifacts/_quarantine/` 忽略规则；只新增忽略项，不影响既有跟踪文件 | 提交——按用户要求于 message 写明 |
 
-仍未提交的文本项（不在用户裁定范围内）：
+其余 4 项亦已于 2026-11-07 处理完毕，当前没有未决的文本项：
 
 | 路径 | 变更 | 内容 | 处置 |
 |---|---|---|---|
-| `docs/05_development/23_frontier_alignment_2026-11-04.md` | 新增 83,604 | 前沿对齐文档 | 待用户决定 |
-| `.trae/specs/`（18 个未跟踪 md） | 文本 | AUD-16/17、HARNESS-BUILD-UNBLOCK、NATIVE-01、PLAN-01/02、REACH-JUDGE 规格 | 待用户决定；可能属于其他会话，暂按 `in_flight` 处理 |
-| `experiments/lead_poc_rar5_mutate.py`、`experiments/lead_poc_uu_decode.py` | 新增 3,570 字节 | 验证用 PoC 脚本 | 待用户决定（与 AGENTS 第 11 节授权范围有关） |
-| `artifacts/course_cases_ledger.json.lock` | 新增 1 字节 | 台账锁文件 | 不提交（临时锁） |
+| `.trae/specs/`（18 个未跟踪 md） | 文本 | AUD-16 checklist/tasks、AUD-17 progress、HARNESS-BUILD-UNBLOCK progress、NATIVE-01 四件、PLAN-01 两件、PLAN-02 四件、REACH-JUDGE 四件 | 已提交 `a30f9d7` |
+| `docs/05_development/23_frontier_alignment_2026-11-04.md` | 新增 83,604 | 前沿对齐文档 | 已提交 `a30f9d7` |
+| `experiments/lead_poc_rar5_mutate.py`、`experiments/lead_poc_uu_decode.py` | 新增 3,570 字节 | 本地 fixture 改写/解码脚本（无网络、无凭据） | 已提交 `a30f9d7` |
+| `artifacts/course_cases_ledger.json.lock` | 新增 1 字节 | 台账锁文件 | 2026-11-07 验证后已删除：无进程持有、mtime 2026-10-22、台账读取正常（15 条 / eligible 0） |
 
 ## 6. 复核方法
 
