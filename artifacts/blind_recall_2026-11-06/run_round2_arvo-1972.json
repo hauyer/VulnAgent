@@ -1,0 +1,131 @@
+{
+  "case_id": "arvo-1972",
+  "source_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\_blind_src_2026-11-06\\libxml2",
+  "snapshot_id": "arvo-1972-e905f08123e4",
+  "entries": [
+    "LLVMFuzzerTestOneInput"
+  ],
+  "scope_files": null,
+  "macro_reads": null,
+  "caps": {
+    "max_functions": 4096,
+    "max_steps_per_function": 4194304,
+    "max_summary_depth": 16,
+    "max_paths_per_source": 262144,
+    "max_total_paths": 1048576,
+    "max_path_len": 32,
+    "max_global_flows": 262144
+  },
+  "parser": "tree_sitter",
+  "entry_basis": [
+    "LLVMFuzzerTestOneInput"
+  ],
+  "scope_frozen": [],
+  "status": "budget_exhausted",
+  "reason": "taint_budget_exhausted:max_path_len",
+  "truncated": true,
+  "counters": {
+    "functions_analyzed": 644,
+    "steps": 2830,
+    "paths": 0,
+    "global_flows": 0,
+    "unresolved_entry_names": 0
+  },
+  "path_count": 0,
+  "path_tier_counts": {
+    "write": 0,
+    "exec": 0,
+    "leak": 0,
+    "read": 0
+  },
+  "path_subtype_counts": {},
+  "sink_location_count": 0,
+  "sink_locations": [],
+  "triage": {
+    "status": "not_applicable",
+    "reason": "budget_exhausted",
+    "taint_digest": "9176b77681e84bbe801f7fc7b6fee8922d473a742f6f2697146650594d63d453",
+    "total_paths": 0,
+    "lead_path_count": 0,
+    "suppressed_path_count": 0,
+    "location_count": 0,
+    "lead_location_count": 0,
+    "demoted_location_count": 0,
+    "by_reason": {
+      "redundant_fanout": 0,
+      "deep_global_chain": 0
+    },
+    "by_tier": {},
+    "rules": {
+      "deep_chain_min_edges": 8,
+      "max_leads": 4096,
+      "suppressed_sample_per_reason": 20,
+      "ranking_key_fields": [
+        "tier_rank",
+        "danger_rank",
+        "source_rank",
+        "min_cross_function_edges",
+        "-source_count",
+        "min_path_len",
+        "file",
+        "line",
+        "function",
+        "subtype",
+        "tier"
+      ],
+      "tier_rank": {
+        "write": 0,
+        "exec": 1,
+        "leak": 2,
+        "read": 3
+      },
+      "danger_rank": {
+        "write": {
+          "memcpy_dst": 0,
+          "use_after_free": 1,
+          "str_write": 2,
+          "array_index_write": 3,
+          "alloc_size": 4
+        },
+        "exec": {
+          "command_exec": 0,
+          "path_traversal": 1,
+          "privilege_change": 2
+        },
+        "leak": {
+          "format_string": 0
+        },
+        "read": {
+          "array_index_read": 0,
+          "macro_read": 1,
+          "lib_read": 2
+        }
+      },
+      "source_rank": {
+        "entry_param_length": 0,
+        "entry_param_buffer": 1
+      }
+    },
+    "leads": [],
+    "demoted_locations": [],
+    "suppressed": [],
+    "leads_truncated": false,
+    "capacity": {
+      "status": "unavailable",
+      "reason": "no_capacity_index",
+      "annotated_lead_count": 0,
+      "states": {},
+      "evidence": {},
+      "states_by_evidence": {},
+      "facts": {}
+    }
+  },
+  "elapsed": {
+    "parse_sec": 68.21,
+    "total_sec": 557.73
+  },
+  "frozen": {
+    "config_sha256": "dc3b0335be31395a913d9023ccfe559b36e8b327776aa8acab8bc3915415cffa",
+    "runner_sha256": "e298ca775d9fafc369c8a70df3c4ac1a8f12682baae06d39eb32d8959c8fcf05"
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "arvo-1972": {
+    "round1": {
+      "verdict": "miss",
+      "rank": null,
+      "rank_total_leads": 0,
+      "exact_line_present": false,
+      "function_present": false,
+      "file_present": false,
+      "status": "budget_exhausted",
+      "reason": "taint_budget_exhausted:max_global_flows",
+      "lead_count": 0,
+      "path_count": 0
+    },
+    "round2": {
+      "verdict": "miss",
+      "rank": null,
+      "rank_total_leads": 0,
+      "exact_line_present": false,
+      "function_present": false,
+      "file_present": false,
+      "status": "budget_exhausted",
+      "reason": "taint_budget_exhausted:max_path_len",
+      "lead_count": 0,
+      "path_count": 0
+    }
+  },
+  "arvo-65393": {
+    "round1": {
+      "verdict": "miss",
+      "rank": null,
+      "rank_total_leads": 0,
+      "exact_line_present": false,
+      "function_present": false,
+      "file_present": false,
+      "status": "budget_exhausted",
+      "reason": "taint_budget_exhausted:max_path_len",
+      "lead_count": 0,
+      "path_count": 0
+    },
+    "round2": {
+      "verdict": "miss",
+      "rank": null,
+      "rank_total_leads": 0,
+      "exact_line_present": false,
+      "function_present": false,
+      "file_present": false,
+      "status": "budget_exhausted",
+      "reason": "taint_budget_exhausted:max_path_len",
+      "lead_count": 0,
+      "path_count": 0
+    }
+  }
+}

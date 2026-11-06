@@ -898,6 +898,10 @@ class _Tracer:
         self.global_flows = 0
         self.per_source = 0
         self.steps_per_function: dict[str, int] = {}
+        #: AUD-27: budget accounting, not taint semantics. A repeated read of the
+        #: same global inside the same function is the same unit of work; it is
+        #: charged once per source trace. Hits/reachability are unchanged.
+        self.global_hit_pairs: set[tuple[str, str]] = set()
 
     def trace(self, function: str, parameter_name: str) -> None:
         self._walk(
@@ -1008,7 +1012,7 @@ class _Tracer:
                         # produce a later use-after-free.
                         if arguments:
                             hit, from_global = self._tainted_arg(
-                                arguments[0], tainted,
+                                arguments[0], tainted, function,
                             )
                             if hit:
                                 for pointer in sorted(
@@ -1036,7 +1040,7 @@ class _Tracer:
                         if position >= len(arguments):
                             continue
                         hit, used_global = self._tainted_arg(
-                            arguments[position], tainted,
+                            arguments[position], tainted, function,
                         )
                         if not hit:
                             continue
@@ -1061,7 +1065,7 @@ class _Tracer:
                     if position >= len(arguments):
                         continue
                     hit, from_global = self._tainted_arg(
-                        arguments[position], tainted,
+                        arguments[position], tainted, function,
                     )
                     if hit:
                         bound.add(name)
@@ -1084,15 +1088,26 @@ class _Tracer:
                     via_global=via_global or used_global,
                 )
 
-    def _tainted_arg(self, identifiers: list, tainted: set[str]) -> tuple[bool, bool]:
-        """Return ``(hit, used_global)``; a global read counts as a low-trust hit."""
+    def _tainted_arg(
+        self, identifiers: list, tainted: set[str], function: str,
+    ) -> tuple[bool, bool]:
+        """Return ``(hit, used_global)``; a global read counts as a low-trust hit.
+
+        AUD-27: ``global_flows`` charges each distinct ``(function, global)``
+        pair once per source trace. The taint result is identical to the old
+        per-occurrence rule; only the resource counter stops double-charging
+        the same work reached through different call contexts.
+        """
 
         hits = {str(item) for item in identifiers} & tainted
         used_global = False
         for identifier in {str(item) for item in identifiers} & self.globals:
-            self.global_flows += 1
-            if self.global_flows > self.caps.max_global_flows:
-                raise _BudgetExceeded("max_global_flows")
+            pair = (function, identifier)
+            if pair not in self.global_hit_pairs:
+                self.global_hit_pairs.add(pair)
+                self.global_flows += 1
+                if self.global_flows > self.caps.max_global_flows:
+                    raise _BudgetExceeded("max_global_flows")
             hits.add(identifier)
             used_global = True
         return bool(hits), used_global
@@ -1337,7 +1352,7 @@ class _Tracer:
             str(item) for item in fact.get("index_identifiers") or ()
             if isinstance(item, str) and item
         )
-        hit, used_global = self._tainted_arg(identifiers, tainted)
+        hit, used_global = self._tainted_arg(identifiers, tainted, function)
         if not hit:
             return
         low_trust = via_global or used_global
