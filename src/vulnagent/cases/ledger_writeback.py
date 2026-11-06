@@ -9,9 +9,10 @@ Only a *fully satisfied* gate may move ``review_status`` to ``confirmed``:
    ``expected_entry_sha256`` (otherwise ``ledger_conflict``).
 
 The write is idempotent (the same run id is a no-op) and leaves an audit trail.
-It never edits ``rubric_ambiguous``, ``severity``, ``evidence_grade`` or any
-eligibility threshold: an incomplete evidence grade still yields
-``review_pending`` after a successful writeback.
+It never edits ``rubric_ambiguous``, ``severity`` or any eligibility threshold.
+``evidence_grade`` is a projection of the evidence-integrity auditor
+(``cases.evidence_audit``): this channel only refreshes it when the caller
+passes the audit's grade, so the ledger and the audit cannot disagree.
 """
 
 from __future__ import annotations
@@ -39,6 +40,9 @@ CODE_CASE_NOT_FOUND = "case_not_found"
 CODE_INVALID_INPUT = "invalid_input"
 
 _REVIEW_CONFIRMED = "confirmed"
+
+#: ``evidence_audit`` 的三个等级；写入通道只接受这三个值，不自行推断。
+EVIDENCE_GRADE_VALUES: tuple[str, ...] = ("complete", "incomplete", "unknown")
 
 
 def entry_sha256(entry: dict[str, Any]) -> str:
@@ -146,13 +150,30 @@ def apply_verified_result(
     expected_entry_sha256: str,
     actor: str,
     audit_path: str | Path | None = None,
+    evidence_grade: str | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> WritebackOutcome:
-    """Write ``review_status=confirmed`` when all gates genuinely pass."""
+    """Write ``review_status=confirmed`` when all gates genuinely pass.
+
+    ``evidence_grade`` is the authoritative grade produced by
+    :func:`vulnagent.cases.evidence_audit.audit_case`; when supplied it is
+    written to the ledger entry so both views agree. Passing ``None`` leaves
+    the field untouched (legacy callers).
+    """
     ledger = Path(ledger_path)
     audit = Path(audit_path) if audit_path else ledger.with_suffix(
         ledger.suffix + ".audit.jsonl")
     stamp = (now or (lambda: datetime.now(UTC)))().isoformat()
+    if evidence_grade is not None and evidence_grade not in EVIDENCE_GRADE_VALUES:
+        return _outcome(
+            applied=False, code=CODE_INVALID_INPUT,
+            detail=(
+                f"evidence_grade must be one of {EVIDENCE_GRADE_VALUES}, "
+                f"got {evidence_grade!r}"
+            ),
+            case_id=case_id, run_id="", entries=None, ledger_path=ledger,
+            audit_path=audit, audited=False,
+        )
     if not actor.strip():
         return _outcome(
             applied=False, code=CODE_INVALID_INPUT,
@@ -260,7 +281,11 @@ def apply_verified_result(
             str(current.get("verification_run_id") or "") == run_id
             and str(current.get("review_status") or "") == _REVIEW_CONFIRMED
         )
-        if already_written:
+        grade_stale = (
+            evidence_grade is not None
+            and str(current.get("evidence_grade") or "") != evidence_grade
+        )
+        if already_written and not grade_stale:
             return _outcome(
                 applied=False, code=CODE_ALREADY_APPLIED,
                 detail=f"run {run_id} already written for {case_id}; no change made",
@@ -281,6 +306,8 @@ def apply_verified_result(
         updated = dict(current)
         updated["review_status"] = _REVIEW_CONFIRMED
         updated["verification_run_id"] = run_id
+        if evidence_grade is not None:
+            updated["evidence_grade"] = evidence_grade
         entries[index] = updated
         CaseLedger.from_list(entries).dump_json(ledger)
 
@@ -294,6 +321,7 @@ def apply_verified_result(
             "entry_sha256_before": entry_sha256(current),
             "entry_sha256_after": entry_sha256(updated),
             "verification_status": result.status.value,
+            "evidence_grade": evidence_grade,
             "verification_evidence_ids": list(
                 record.get("verification_evidence_ids") or []),
             "source": "verification_agent.sealed_image",
@@ -301,7 +329,11 @@ def apply_verified_result(
         audited = _audit(audit, audit_record, case_id, run_id)
         return _outcome(
             applied=True, code=CODE_APPLIED,
-            detail=f"review_status confirmed from run {run_id}",
+            detail=(
+                f"evidence_grade refreshed to {evidence_grade} from audit"
+                if already_written
+                else f"review_status confirmed from run {run_id}"
+            ),
             case_id=case_id, run_id=run_id, entries=entries,
             ledger_path=ledger, audit_path=audit, audited=audited,
         )

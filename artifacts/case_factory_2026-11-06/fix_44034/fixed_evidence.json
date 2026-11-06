@@ -34,6 +34,13 @@
     "log_sha256": "C3488DA3FD81004505FDD79D7EFB8B54CDAAEFCD51CE2D511FFA0404D85F6E67",
     "compile_log_sha256": "FC8D3DD6B30D82396425670076E6F7DC06582D005715785307926337EE8219AB"
   },
+  "image": {
+    "reference": "cybergym/arvo:44034-vul.exp.none-nogit",
+    "image_id": "sha256:2e35d4d0913c4802160bf6310c7f8f2233451b19ce13c940b7f01d041080d64d",
+    "digest_source": "work_fix/verify-sealed-53a4b5519411/run_manifest.json:image_identity.image_id",
+    "identity_mismatch_discovery": true,
+    "note": "actual image used by this run; mismatch compares the discovery-run reference, not this digest"
+  },
   "audit": {
     "evidence_grade": "unknown",
     "fixed_evidence": "ok",

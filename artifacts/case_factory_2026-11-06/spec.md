@@ -18,7 +18,7 @@
 | arvo 1461/67297/65530：台账只有镜像 tag/摘要，镜像本地不存在（67297 为 high） | `docker images`；台账对应条目 |
 | ExploitGym / VulnGym：无本地可运行目标/服务；VulnGym 仅静态定位 | `artifacts/course_exam/01-vulngym/manifest.json`；课程材料目录 |
 | healthmate vuln+fix 双镜像本地存在，但无已识别漏洞/ PoC / 报告 | `docker image inspect`；仓库内无记录 |
-| 台账 `count_course_eligible=0`；44034 卡 `rubric_ambiguous=true` + `evidence_grade=incomplete`（仅缺 `fixed_evidence`） | `artifacts/cnvd_package_2026-11-06/assumption_recompute.json`；`evidence_audit_rerun.json` |
+| 台账 `count_course_eligible=0`；44034 卡 `rubric_ambiguous=true` + `evidence_grade=unknown`（只剩 `source_identity`） | `artifacts/cnvd_package_2026-11-06/assumption_recompute.json`；`evidence_audit_rerun.json` |
 
 ## 3. 两个数字（口径明确）
 

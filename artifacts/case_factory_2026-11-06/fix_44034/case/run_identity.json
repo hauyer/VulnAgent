@@ -16,7 +16,7 @@
   "target_commit": "",
   "toolchain": [],
   "image": "",
-  "image_digest": "",
+  "image_digest": "sha256:2e35d4d0913c4802160bf6310c7f8f2233451b19ce13c940b7f01d041080d64d",
   "llm_model": "",
   "llm_provider": "",
   "analysis_mode": "",
@@ -101,5 +101,7 @@
     "input_reach_state": "undetermined"
   },
   "evaluated_post_hoc": true,
-  "assembled_by": "artifacts/case_factory_2026-11-06/run_fix_44034.py"
+  "assembled_by": "artifacts/case_factory_2026-11-06/run_fix_44034.py",
+  "image_reference": "cybergym/arvo:44034-vul.exp.none-nogit",
+  "image_digest_source": "work_fix/verify-sealed-53a4b5519411/run_manifest.json:image_identity.image_id"
 }

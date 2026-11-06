@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,8 @@ from vulnagent.cases.evidence_audit import (
     audit_case,
     repair_case,
 )
+from vulnagent.cases.ledger_writeback import apply_verified_result, entry_sha256
+from vulnagent.contracts import VerificationResult, VulnerabilityStatus
 
 HARNESS_SOURCE = (
     "int LLVMFuzzerTestOneInput(const unsigned char *data, unsigned long size) {\n"
@@ -256,3 +259,90 @@ def test_log_without_signature_is_not_ok(tmp_path: Path) -> None:
     audit = audit_case(spec)
     assert audit.item("discovery_log").status == STATUS_MISMATCH
     assert audit.evidence_grade == GRADE_INCOMPLETE
+
+
+def test_ledger_evidence_grade_tracks_repeated_audit(tmp_path: Path) -> None:
+    """审计两次同值，且台账字段经写回通道后与审计同值（AUD-07）。"""
+    case_root, spec = _build_case(tmp_path)
+    verdict = json.loads((case_root / "verdict.json").read_text(encoding="utf-8"))
+    # 未记录源码哈希 -> source_identity 未判定 -> 整体 unknown（不是 incomplete）。
+    verdict["replay_job"].pop("vuln_sources_sha256")
+    _write(case_root / "verdict.json", json.dumps(verdict, indent=2))
+
+    first = audit_case(spec)
+    second = audit_case(spec)
+    assert first.evidence_grade == second.evidence_grade == GRADE_UNKNOWN
+    assert first.undetermined == ("source_identity",)
+
+    entry = {
+        "case_id": spec.case_id,
+        "project": "demo",
+        "commit": "local",
+        "root_cause_key": "demo:stack-buffer-overflow:parse",
+        "cwe": "CWE-121",
+        "severity": "high",
+        "source": "reference_repro",
+        "fault_status": "observed",
+        "evidence_grade": GRADE_INCOMPLETE,  # 旧值：来自导入期 manifest，不是审计
+        "rubric_ambiguous": False,
+        "severity_basis": "ASan stack-buffer-overflow WRITE in parse()",
+        "harm_statement": "attacker-controlled input corrupts the stack",
+        "raw_artifacts_verified": True,
+    }
+    ledger = _write(
+        tmp_path / "ledger.json", json.dumps([entry], ensure_ascii=False, indent=2))
+
+    run_id = "verify-sealed-track0001"
+    evidence = _write(
+        tmp_path / "vul_stderr.txt",
+        "ERROR: AddressSanitizer: stack-buffer-overflow\n")
+    run_dir = tmp_path / "independent_verify" / run_id
+    _write(
+        run_dir / "run_manifest.json",
+        json.dumps({
+            "schema": "sealed-image-verification-run/1",
+            "run_id": run_id,
+            "state": "reached",
+            "fix_validated": True,
+            "evidence": [{
+                "evidence_id": "ev-1",
+                "artifact_path": str(evidence),
+                "sha256": _sha256(evidence.read_bytes()),
+            }],
+        }),
+    )
+    result = VerificationResult(
+        vulnerability_id="vuln-demo",
+        task_id="task-demo",
+        status=VulnerabilityStatus.CONFIRMED,
+        confidence=0.9,
+        rationale="confirmed",
+        evidence_ids=["ev-1"],
+        metadata={
+            "independent_replay": True,
+            "verification_record": {
+                "candidate_id": "vuln-demo",
+                "verification_run_id": run_id,
+                "fault_reproduced": True,
+                "root_cause_supported": True,
+                "fix_validated": True,
+                "verification_evidence_ids": ["ev-1"],
+            },
+        },
+    )
+    outcome = apply_verified_result(
+        ledger_path=ledger,
+        case_id=spec.case_id,
+        result=result,
+        run_root=tmp_path / "independent_verify",
+        expected_entry_sha256=entry_sha256(entry),
+        actor="test",
+        evidence_grade=first.evidence_grade,
+        now=lambda: datetime(2026, 11, 6, tzinfo=UTC),
+    )
+
+    assert outcome.applied is True
+    assert outcome.eligibility_status == "review_pending"
+    written = json.loads(ledger.read_text(encoding="utf-8"))[0]
+    # 台账与审计同值；unknown 只表示"未核验"，不等于 incomplete（证据链断裂）。
+    assert written["evidence_grade"] == first.evidence_grade == GRADE_UNKNOWN

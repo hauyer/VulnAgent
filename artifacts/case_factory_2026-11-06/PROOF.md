@@ -91,8 +91,10 @@ detail=review_status confirmed from run verify-sealed-53a4b5519411
 eligibility_status=pending_course_rubric, reasons=["rubric_ambiguous=True"]
 ```
 
-- 台账 entry：`review_status=confirmed`、`verification_run_id=verify-sealed-53a4b5519411`、`course_eligibility=review_pending`、`evidence_grade=incomplete`（台账字段由写回模块保持，不改）、`rubric_ambiguous=true`、`severity=high`、`fix_status=fixed_compared`。
+- 台账 entry：`review_status=confirmed`、`verification_run_id=verify-sealed-53a4b5519411`、`course_eligibility=review_pending`、`evidence_grade=unknown`（由审计经写回通道刷新，与审计同值）、`rubric_ambiguous=true`、`severity=high`、`fix_status=fixed_compared`。
 - 证据审计重算：`evidence_grade=unknown`（原 `incomplete`），`grade_reasons=["undetermined:source_identity"]`；`fixed_evidence=ok`；只剩 `source_identity` 无记录哈希。
+- 镜像身份已记：`run_identity.json:image_digest=sha256:2e35d4d0…d64d`（`image_reference=cybergym/arvo:44034-vul.exp.none-nogit`），值直接读自 `work_fix/verify-sealed-53a4b5519411/run_manifest.json`；发现侧 `image_identity_mismatch=true` 只是与历史镜像引用的比对标签，不与实际 digest 记录冲突。
+- 该 digest **不**参与 `source_identity` 判定（该项比的是 `vuln_sources` 快照哈希与记录值），所以记录 digest 后审计仍为 `unknown`。
 - `count_course_eligible`：**0 → 0**（写回门禁通过，但 `rubric_ambiguous=true` 使资格提前判为 `pending_course_rubric`）。
 - 台账 sha256：前 `292D86BC…0FC8` → 后 `A20A5932…7879D`。
 - 证据：`fix_writeback.json`、`evidence_audit_fix.json`、`writeback_audit.jsonl`。
