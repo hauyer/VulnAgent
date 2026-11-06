@@ -1,0 +1,537 @@
+﻿=== /i1/7z_bcj2_copy1.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x719829500060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x000064c173936398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x719829500060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000064c1739298eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000064c17392a5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i1/7z_bcj2_copy_lzma.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70fdcf900060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005ef328eca398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70fdcf900060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005ef328ebd8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005ef328ebe5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i1/7z_copy_fixture.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7485fdf00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x000063a6da308398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7485fdf00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000063a6da2fb8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000063a6da2fc5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i1/7z_lzma1.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70c7c1300060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x0000603df1e16398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70c7c1300060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x0000603df1e098eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x0000603df1e0a5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/01-single-1byte-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x724300f00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005fda8eafa398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x724300f00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005fda8eaed8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005fda8eaee5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/02-eight-flat-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x786404700060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x000055ad529fd398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x786404700060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 3206
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3206
+#1  0x000055ad529fd398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x786404700060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000055ad529f08eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000055ad529f15c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/03-64-flat-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x75e7aa800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005d9000fa9398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x75e7aa800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 3206
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3206
+#1  0x00005d9000fa9398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x75e7aa800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005d9000f9c8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005d9000f9d5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/04-512-flat-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x729420600060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005f4ed02b7398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x729420600060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005f4ed02aa8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005f4ed02ab5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/05-compression-deflate.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7538f0d00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3349
+#0  decode_encoded_header_info (a=0x51d000000080, si=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3349
+#1  0x00005d8e2e3b5cf7 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7538f0d00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3492
+HIT 3503
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7538f0d00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3503
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3504
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7538f0d00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3504
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005d8e2e3b6398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7538f0d00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005d8e2e3a98eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005d8e2e3aa5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/06-compression-bzip2.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7e72e2e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3349
+#0  decode_encoded_header_info (a=0x51d000000080, si=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3349
+#1  0x000064bfabbc2cf7 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7e72e2e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3492
+HIT 3503
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7e72e2e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3503
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3504
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7e72e2e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3504
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x000064bfabbc3398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7e72e2e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000064bfabbb68eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000064bfabbb75c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/07-compression-lzma1.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cde5800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3349
+#0  decode_encoded_header_info (a=0x51d000000080, si=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3349
+#1  0x00005b2d68ee7cf7 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cde5800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3492
+HIT 3503
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cde5800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3503
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3504
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cde5800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3504
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005b2d68ee8398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cde5800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005b2d68edb8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005b2d68edc5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/08-compression-lzma2.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7b3e5c900060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3349
+#0  decode_encoded_header_info (a=0x51d000000080, si=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3349
+#1  0x00005c863b6a5cf7 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7b3e5c900060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3492
+HIT 3503
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7b3e5c900060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3503
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3504
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7b3e5c900060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3504
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005c863b6a6398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7b3e5c900060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005c863b6998eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005c863b69a5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/09-deep8-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x76169bb00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005865bfd61398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x76169bb00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005865bfd548eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005865bfd555c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/10-longnames-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7a3c93000060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005681976a9398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7a3c93000060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000056819769c8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000056819769d5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/11-utf8-names-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x72d8dc400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005b2d28bc5398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x72d8dc400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005b2d28bb88eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005b2d28bb95c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/12-traversal-names-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7bfa21e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005f54eccdf398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7bfa21e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005f54eccd28eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005f54eccd35c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/13-absolute-names-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7251bd400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x0000627a2fe49398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7251bd400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x0000627a2fe3c8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x0000627a2fe3d5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/14-duplicate-names-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x732471700060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005c21d90a5398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x732471700060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005c21d90988eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005c21d90995c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/15-empty-only-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x767ee0500060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3206
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3206
+#1  0x0000632e5e969398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x767ee0500060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 3222
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3222
+#1  0x0000632e5e969398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x767ee0500060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+=== /i2/16-empty-and-files-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x78afd6300060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005f90ec4ea398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x78afd6300060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 3206
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3206
+#1  0x00005f90ec4ea398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x78afd6300060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005f90ec4dd8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005f90ec4de5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/17-1mb-repeat-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x758ac8400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x000058894b460398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x758ac8400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000058894b4538eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000058894b4545c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/18-1mb-repeat-lzma2.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7d1521100060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x0000593b00d94398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7d1521100060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x0000593b00d878eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x0000593b00d885c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/19-1mb-random-lzma2.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x708501700060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x000057430734e398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x708501700060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005743073418eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005743073425c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/20-1mb-random-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7a6d9d400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x0000591039104398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7a6d9d400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005910390f78eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005910390f85c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/21-mixed-sizes-deflate.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x731cd2400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3349
+#0  decode_encoded_header_info (a=0x51d000000080, si=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3349
+#1  0x000062d85bd8fcf7 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x731cd2400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3492
+HIT 3503
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x731cd2400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3503
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3504
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x731cd2400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3504
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x000062d85bd90398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x731cd2400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 3206
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3206
+#1  0x000062d85bd90398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x731cd2400060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000062d85bd838eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000062d85bd845c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/22-mtimes-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x76d521600060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005b196ffd9398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x76d521600060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005b196ffcc8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005b196ffcd5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/23-512-nested-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x73006c800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005e0ed6f7f398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x73006c800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 3222
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3222
+#1  0x00005e0ed6f7f398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x73006c800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005e0ed6f728eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005e0ed6f735c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i2/24-symlink-store.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x794e50e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005d14ca7cf398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x794e50e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 3222
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3222
+#1  0x00005d14ca7cf398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x794e50e00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005d14ca7c28eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005d14ca7c35c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i3/5c6c6216b7f2fb93c24b1922bdb1a0837b4320d9cb78e49f26a9cd7bd5dfd405.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cbc7800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3349
+#0  decode_encoded_header_info (a=0x51d000000080, si=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3349
+#1  0x00005b92e6d64cf7 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cbc7800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3492
+HIT 3503
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cbc7800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3503
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3504
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cbc7800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3504
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x00005b92e6d65398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x70cbc7800060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x00005b92e6d588eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x00005b92e6d595c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i3/b674c79cbd0ec6fc980ef5f572f4b35abab6ae281e56c32116e3686c70be0db1.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x788baab00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3349
+#0  decode_encoded_header_info (a=0x51d000000080, si=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3349
+#1  0x0000592832727cf7 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x788baab00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3492
+HIT 3503
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x788baab00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3503
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3504
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x788baab00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3504
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x0000592832728398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x788baab00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000059283271b8eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000059283271c5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i3/f34407806bec1b2692cf84d0b66c1ef55e7ab89cb24c5cd9020bb30e06258f47.7z
+HIT 3486
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7bc26ff00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3486
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3349
+#0  decode_encoded_header_info (a=0x51d000000080, si=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3349
+#1  0x000059c7f71f2cf7 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7bc26ff00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3492
+HIT 3503
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7bc26ff00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3503
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3504
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7bc26ff00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3504
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+HIT 3253
+#0  read_Header (a=<optimized out>, h=<optimized out>, check_header_id=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3253
+#1  0x000059c7f71f3398 in slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7bc26ff00060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3529
+HIT 1016
+#0  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1016
+#1  0x000059c7f71e68eb in _archive_read_next_header2 (_a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:689
+HIT 1164
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1164
+#1  0x000059c7f71e75c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== /i4/0b4467d473c23fa6f1a75c7fc687bf7752d8a7750f4df7d892fc18e9e62b99cb.rar
+HIT 3985
+#0  use_data (rar5=0x52a00000c200, buf=0x7a7132100fa0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/4ab93ee75399d67708a4e3a81b13f897ecbcd51fa0fc2d4a266032e2a20c8707.rar
+=== /i4/52a93840861664328a1e1363dac7a4bf2634d8656e57f4c79fa30e5181a7c9fb.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x7bbca07005a0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/6a4235a9074c273a04c193ebca8ba8a63cdbf6ade20ba4c8abe385f51d0bb1f0.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x780613b005a0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/87942b1c57f676cf46e6ae762473f2844ace6b365e727029220e6468dfe97943.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x7b704ac01120, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/8fb1600797e466255b06014b1f56bfe3994df33a4376fbcc2aaf0a5e8de79dbb.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x789068400ca0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/arm_dupstream.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x7e4ab3000c60, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/arm_filter_on_window_boundary.rar
+=== /i4/e0e82342fd563cf61aef07fae40fbaad6a3b366acb4fe0bb988b3fee5ea1eaf3.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x7596996011a0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/rar5-01-declared-vs-delivered.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x7f4fb74005a0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/rar5-02-chunked-delivery.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x79dc0b1005a0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/rar5_bs216.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x7270197009e0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/rar5_compressed.rar
+HIT 3985
+#0  use_data (rar5=0x52a000000200, buf=0x7f3c79d009e0, size=0x51d0000000f8, offset=0x51d0000000e8) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:3985
+#1  rar5_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_rar5.c:4489
+=== /i4/real-testdata-rar5.rar
