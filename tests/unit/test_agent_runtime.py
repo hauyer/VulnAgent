@@ -371,6 +371,7 @@ def test_runtime_state_has_only_typed_routing_fields() -> None:
         "pending_actions",
         "completed_agents",
         "runtime_metadata",
+        "observation",
     }
 
 
