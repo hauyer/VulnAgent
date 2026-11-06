@@ -80,6 +80,8 @@ MAX_CAPACITY_FILES = 64
 MAX_NODES_PER_FILE = 40000
 MAX_FACTS_PER_FILE = 8192
 MAX_FIELD_DEPTH = 3
+#: AUD-25 T3: maximum plain ``=`` binding hops used for object identity.
+MAX_ALIAS_HOPS = 3
 
 #: Exact-width integer typedefs -> (bits, max value).  Anything not listed is
 #: deliberately absent: a claimed bound must be exact, not platform-typical.
@@ -105,9 +107,23 @@ _ELEMENT_BYTES: dict[str, int] = {
     "uint64_t": 8, "int64_t": 8,
 }
 
-_ESCAPE_TYPES = frozenset(
-    {"return_statement", "goto_statement", "break_statement", "continue_statement"}
-)
+_ESCAPE_KINDS = frozenset({"return", "break", "continue", "goto", "exception"})
+_UNBOUNDED_ESCAPE_CALLS = frozenset({"setjmp", "longjmp", "_longjmp", "abort", "exit", "_exit"})
+#: AUD-25 T1: fixed reasons why a condition was *inspected but not registered*
+#: (spec §2.1).  Downstream must never read a missing guard as "no constraint"
+#: without checking this bucket.
+UNREGISTERED_DISJUNCTION = "disjunction"
+UNREGISTERED_GOTO = "goto_escape"
+UNREGISTERED_EXCEPTION = "exception_path"
+UNREGISTERED_COMPLEX = "complex_condition"
+UNREGISTERED_ELSE = "else_branch"
+UNREGISTERED_COMPARISON = "unresolved_comparison"
+UNREGISTERED_SCOPE = "unscoped_escape"
+_UNREGISTERED_REASONS = frozenset({
+    UNREGISTERED_DISJUNCTION, UNREGISTERED_GOTO, UNREGISTERED_EXCEPTION,
+    UNREGISTERED_COMPLEX, UNREGISTERED_ELSE, UNREGISTERED_COMPARISON,
+    UNREGISTERED_SCOPE,
+})
 _FUNCTION_TYPES = frozenset({"function_definition"})
 _LOOP_TYPES = frozenset({"for_statement", "while_statement", "do_statement"})
 _COMPARISON_OPS = frozenset({"<", "<=", ">", ">="})
@@ -248,6 +264,10 @@ def _last_member(text: str) -> str:
 def _is_member_path(text: str) -> bool:
     value = _remove_subscripts(_norm_expr(text))
     return "->" in value or "." in value
+
+
+def _is_bare_name(text: str) -> bool:
+    return bool(_IDENT_RE.fullmatch(_compact(text)))
 
 
 def _split_subscript(text: str) -> tuple[str, str] | None:
@@ -680,6 +700,23 @@ class _Guard:
     #: the guarded branch instead of the whole ``if`` statement.
     branch_start: int = 0
     branch_end: int = 0
+    #: AUD-25 T1 condition facts (structured, not inferred downstream).
+    polarity: str = ""
+    source: str = ""
+    conjunct_index: int = 0
+    conjunct_total: int = 0
+    #: AUD-25 T2 dominance approximation: ``branch`` / ``function`` / ``loop``.
+    dominance_scope: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Unregistered:
+    """AUD-25 T1: a condition that was inspected but deliberately not registered."""
+
+    reason: str
+    function: str
+    line: int
+    detail: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -728,6 +765,7 @@ class _FileFacts:
     calls: list[_Call] = field(default_factory=list)
     params: list[_Param] = field(default_factory=list)
     loops: list[_Loop] = field(default_factory=list)
+    unregistered: list[_Unregistered] = field(default_factory=list)
     structs: dict[str, list[str]] = field(default_factory=dict)
     truncated: bool = False
     status: str = "built"
@@ -852,7 +890,13 @@ class _FileFacts:
         ordered = sorted(candidates, key=lambda item: (item.line, item.end_line), reverse=True)
         for guard in ordered[:8]:
             if guard.region == "inside":
-                if not (guard.line <= line <= guard.end_line):
+                # AUD-25 T2: an inside-the-branch guard is valid only in the
+                # consequence/body range.  AUD-24 used the whole ``if`` extent,
+                # which leaked into the ``else`` arm.
+                if guard.branch_start and guard.branch_end:
+                    if not (guard.branch_start <= line <= guard.branch_end):
+                        continue
+                elif not (guard.line <= line <= guard.end_line):
                     continue
             else:
                 if not (guard.line < line <= guard.end_line):
@@ -873,6 +917,10 @@ class _FileFacts:
             if _norm_expr(guard.var) != key or guard.lower is None:
                 continue
             if guard.region != "inside" or not (guard.line <= line <= guard.end_line):
+                continue
+            if guard.branch_start and guard.branch_end and not (
+                guard.branch_start <= line <= guard.branch_end
+            ):
                 continue
             if branch_line is not None and not (
                 guard.branch_start <= branch_line <= guard.branch_end
@@ -1006,22 +1054,95 @@ def _declarator_nodes(node: Node) -> list[tuple[Node, Node | None]]:
     return pairs
 
 
-def _escapes(node: Node | None) -> bool:
+def _escape_kind(node: Node | None) -> str:
+    """AUD-25 T1/T2: how a consequence leaves its block (``""`` = falls through)."""
     if node is None:
-        return False
-    if node.type in _ESCAPE_TYPES:
-        return True
+        return ""
+    if node.type == "return_statement":
+        return "return"
+    if node.type == "break_statement":
+        return "break"
+    if node.type == "continue_statement":
+        return "continue"
+    if node.type == "goto_statement":
+        return "goto"
     if node.type == "compound_statement":
         children = node.named_children
         if any(
             child.type in {"if_statement", "for_statement", "while_statement", "switch_statement"}
             for child in children
         ):
-            return False
+            return ""
         if not children:
-            return False
-        return _escapes(children[-1])
+            return ""
+        return _escape_kind(children[-1])
+    return ""
+
+
+def _has_unbounded_escape(node: Node | None, source: bytes) -> bool:
+    """``setjmp``/``longjmp``/``abort`` paths cannot be bounded statically."""
+    if node is None:
+        return False
+    for item in _walk(node):
+        if item.type != "call_expression":
+            continue
+        callee = _text(item.child_by_field_name("function"), source, limit=80)
+        if callee.rsplit(".", 1)[-1] in _UNBOUNDED_ESCAPE_CALLS:
+            return True
     return False
+
+
+def _has_disjunction(node: Node | None) -> bool:
+    if node is None:
+        return False
+    for item in _walk(node):
+        if item.type != "binary_expression":
+            continue
+        if any(
+            child.type == "||" for child in item.children if not child.is_named
+        ):
+            return True
+    return False
+
+
+def _has_complex_condition(node: Node | None) -> bool:
+    """Calls/assignments/comma expressions inside a condition are not a fact."""
+    if node is None:
+        return False
+    for item in _walk(node):
+        if item.type in {
+            "call_expression", "assignment_expression", "comma_expression",
+            "update_expression",
+        }:
+            return True
+    return False
+
+
+def _function_end_line(node: Node) -> int:
+    current = node.parent
+    while current is not None:
+        if current.type in _FUNCTION_TYPES:
+            body = current.child_by_field_name("body")
+            return (body or current).end_point.row + 1
+        current = current.parent
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    return root.end_point.row + 1
+
+
+def _note_unregistered(
+    facts: _FileFacts, reason: str, node: Node, function: str, source: bytes,
+    detail: str = "",
+) -> None:
+    if reason not in _UNREGISTERED_REASONS:
+        raise ValueError(f"unknown unregistered reason: {reason}")
+    facts.unregistered.append(
+        _Unregistered(
+            reason=reason, function=function, line=node.start_point.row + 1,
+            detail=detail or _text(node, source, limit=120),
+        )
+    )
 
 
 def _enclosing_loop(node: Node) -> Node | None:
@@ -1127,6 +1248,7 @@ def _build_file_facts(rel: str, path: Path) -> _FileFacts:
         facts.heaps = facts.heaps[:MAX_FACTS_PER_FILE]
         facts.assigns = facts.assigns[:MAX_FACTS_PER_FILE]
         facts.guards = facts.guards[:MAX_FACTS_PER_FILE]
+        facts.unregistered = facts.unregistered[:MAX_FACTS_PER_FILE]
     return facts
 
 
@@ -1253,22 +1375,51 @@ def _record_update(facts: _FileFacts, node: Node, function: str, source: bytes) 
 
 
 def _record_guard(facts: _FileFacts, node: Node, function: str, source: bytes) -> None:
-    """Record an ``if`` comparison: ``inside`` when enclosing, ``after`` when escaping."""
+    """Record an ``if`` comparison with its AUD-25 polarity and scope."""
     condition = node.child_by_field_name("condition")
     consequence = node.child_by_field_name("consequence")
     if condition is None or consequence is None:
         return
-    region = "after" if _escapes(consequence) else "inside"
-    loop = _recheck_loop(node) if region == "after" else None
+    if node.child_by_field_name("alternative") is not None:
+        # The ``else`` path is the negation; AUD-25 does not register negated
+        # upper bounds, and must say so instead of leaving a silent gap.
+        _note_unregistered(facts, UNREGISTERED_ELSE, node, function, source)
+    kind = _escape_kind(consequence)
+    if kind == "goto":
+        _note_unregistered(facts, UNREGISTERED_GOTO, node, function, source)
+        return
+    if kind in {"return", "break", "continue"} and _has_unbounded_escape(consequence, source):
+        _note_unregistered(facts, UNREGISTERED_EXCEPTION, node, function, source)
+        return
+    if kind == "return":
+        region, scope = "after", "function"
+        end_line = _function_end_line(node)
+        # A guard that is the first statement of a loop body is re-checked at
+        # every iteration head, so an in-loop write before the next check does
+        # not invalidate it (AUD-24 semantics, kept by AUD-25).
+        loop = _recheck_loop(node)
+        loop_start = loop.start_point.row + 1 if loop is not None else 0
+        loop_end = loop.end_point.row + 1 if loop is not None else 0
+    elif kind in {"break", "continue"}:
+        loop = _enclosing_loop(node)
+        if loop is None:
+            _note_unregistered(facts, UNREGISTERED_SCOPE, node, function, source)
+            return
+        region, scope = "after", "loop"
+        end_line = loop.end_point.row + 1
+        loop_start, loop_end = loop.start_point.row + 1, end_line
+    else:
+        region, scope = "inside", "branch"
+        end_line = node.end_point.row + 1
+        loop = _recheck_loop(node)
+        loop_start = loop.start_point.row + 1 if loop is not None else 0
+        loop_end = loop.end_point.row + 1 if loop is not None else 0
     _record_condition(
-        facts, condition, function, source, region=region,
-        # An escaping ``if`` keeps its bound for the rest of the function scope;
-        # only an intervening write to the variable invalidates it.
-        end_line=(_scope_end_line(node) if region == "after" else node.end_point.row + 1),
-        loop_start=loop.start_point.row + 1 if loop is not None else 0,
-        loop_end=loop.end_point.row + 1 if loop is not None else 0,
+        facts, condition, function, source, region=region, source_kind="if",
+        end_line=end_line, loop_start=loop_start, loop_end=loop_end,
         branch_start=consequence.start_point.row + 1,
         branch_end=consequence.end_point.row + 1,
+        dominance_scope=scope,
     )
 
 
@@ -1281,25 +1432,12 @@ def _record_loop_guard(facts: _FileFacts, node: Node, function: str, source: byt
     if condition is None or body is None:
         return
     _record_condition(
-        facts, condition, function, source, region="inside",
+        facts, condition, function, source, region="inside", source_kind="loop",
         end_line=body.end_point.row + 1,
         loop_start=node.start_point.row + 1, loop_end=node.end_point.row + 1,
         branch_start=body.start_point.row + 1, branch_end=body.end_point.row + 1,
+        dominance_scope="branch",
     )
-
-
-def _scope_end_line(node: Node) -> int:
-    """End line of the enclosing function body (the guard's valid scope)."""
-    current = node.parent
-    while current is not None:
-        if current.type in _FUNCTION_TYPES:
-            body = current.child_by_field_name("body")
-            return (body or current).end_point.row + 1
-        current = current.parent
-    root = node
-    while root.parent is not None:
-        root = root.parent
-    return root.end_point.row + 1
 
 
 def _recheck_loop(node: Node) -> Node | None:
@@ -1344,20 +1482,44 @@ def _conjunctive_comparisons(node: Node | None) -> list[Node]:
 def _record_condition(
     facts: _FileFacts, condition: Node, function: str, source: bytes, *,
     region: str, end_line: int, loop_start: int, loop_end: int,
-    branch_start: int = 0, branch_end: int = 0,
+    branch_start: int = 0, branch_end: int = 0, source_kind: str = "if",
+    dominance_scope: str = "",
 ) -> None:
-    for comparison in _conjunctive_comparisons(condition):
+    """Register the conditions that are mechanically decidable, and record why not."""
+    if _has_disjunction(condition):
+        # ``||``: either arm may hold, so no unconditional upper bound exists.
+        _note_unregistered(facts, UNREGISTERED_DISJUNCTION, condition, function, source)
+        return
+    if _has_complex_condition(condition):
+        _note_unregistered(facts, UNREGISTERED_COMPLEX, condition, function, source)
+        return
+    comparisons = _conjunctive_comparisons(condition)
+    if not comparisons:
+        _note_unregistered(facts, UNREGISTERED_COMPARISON, condition, function, source)
+        return
+    polarity = "escape" if region == "after" else (
+        "loop_head" if source_kind == "loop" else "inside_branch"
+    )
+    before = len(facts.guards)
+    for index, comparison in enumerate(comparisons, start=1):
         _record_comparison(
             facts, comparison, function, source, region=region,
             end_line=end_line, loop_start=loop_start, loop_end=loop_end,
             branch_start=branch_start, branch_end=branch_end,
+            polarity=polarity, source_kind=source_kind,
+            conjunct_index=index, conjunct_total=len(comparisons),
+            dominance_scope=dominance_scope,
         )
+    if len(facts.guards) == before:
+        _note_unregistered(facts, UNREGISTERED_COMPARISON, condition, function, source)
 
 
 def _record_comparison(
     facts: _FileFacts, candidate: Node, function: str, source: bytes, *,
     region: str, end_line: int, loop_start: int, loop_end: int,
     branch_start: int = 0, branch_end: int = 0,
+    polarity: str = "", source_kind: str = "", conjunct_index: int = 0,
+    conjunct_total: int = 0, dominance_scope: str = "",
 ) -> None:
     left = candidate.child_by_field_name("left")
     right = candidate.child_by_field_name("right")
@@ -1420,6 +1582,9 @@ def _record_comparison(
             loop_start=loop_start, loop_end=loop_end,
             kind=kind, lower=lower,
             branch_start=branch_start, branch_end=branch_end,
+            polarity=polarity, source=source_kind,
+            conjunct_index=conjunct_index, conjunct_total=conjunct_total,
+            dominance_scope=dominance_scope,
         )
     )
 
@@ -1551,6 +1716,14 @@ class CapacityFactIndex:
         )
         widths = sum(len(item.widths) for item in self.files.values())
         guards = sum(len(item.guards) for item in self.files.values())
+        polarities: dict[str, int] = {}
+        reasons: dict[str, int] = {}
+        for item in self.files.values():
+            for guard in item.guards:
+                key = guard.polarity or "unknown"
+                polarities[key] = polarities.get(key, 0) + 1
+            for row in item.unregistered:
+                reasons[row.reason] = reasons.get(row.reason, 0) + 1
         return {
             "files": len(self.files),
             "array_declarations": arrays,
@@ -1559,6 +1732,8 @@ class CapacityFactIndex:
             "heap_capacity_resolved": resolved_heaps,
             "width_facts": widths,
             "guard_facts": guards,
+            "condition_facts": dict(sorted(polarities.items())),
+            "unregistered_conditions": dict(sorted(reasons.items())),
             "sentinel_exit_excluded": self.sentinel_exit_count,
         }
 
@@ -1590,20 +1765,21 @@ class CapacityFactIndex:
         container_text, index_text = split
         container = _last_member(container_text)
         index = _strip_outer_parens(index_text)
-        capacity = self._capacity_for(facts, container, function, line)
-        if capacity is None:
+        resolved = self._resolve_capacity(facts, container, function, line)
+        if resolved is None:
             return _unresolved(
                 f"no_capacity_fact_for_container:{container}", object_name=container,
             )
-        cap = capacity
+        cap, alias_note = resolved
         bound = self._index_bound(facts, index, function, line, cap)
         if bound.state == STATE_VIOLATIBLE:
             return CapacityVerdict(
                 STATE_VIOLATIBLE, bound.evidence, container, cap.expr, cap.value, bound.detail,
             )
         if bound.proven:
+            note = bound.detail + (f"; {alias_note}" if alias_note else "")
             return CapacityVerdict(
-                STATE_BOUNDED, bound.evidence, container, cap.expr, cap.value, bound.detail,
+                STATE_BOUNDED, bound.evidence, container, cap.expr, cap.value, note,
             )
         return _unresolved(
             f"index_unbounded:{bound.detail}", object_name=container, capacity=cap.expr,
@@ -1693,6 +1869,66 @@ class CapacityFactIndex:
             return inner[0], _join_suffix(inner[1], suffix, binding.value), max(inner[2], 1)
         return function, norm.replace("->", "."), 0
 
+    def _object_identity(
+        self, facts: _FileFacts, text: str, function: str, line: int, *,
+        depth: int = 0,
+    ) -> tuple[str, int, str, str] | None:
+        """AUD-25 T3: mechanically decidable object identity, or ``None``.
+
+        Accepted evidence only (spec §4.1):
+
+        * ``array`` -- a function-scoped array declaration (same decl line);
+        * ``heap``  -- the exact target of one ``malloc/calloc/realloc``;
+        * a chain of at most :data:`MAX_ALIAS_HOPS` plain ``=`` local bindings
+          ending in one of the above;
+        * a formal whose *every* same-file call site yields the same identity.
+
+        Struct-field paths without an object identity are deliberately absent:
+        the trailing member name alone is never an alias proof.
+        """
+        norm = _norm_expr(_value_expr(text))
+        if not norm or depth > MAX_ALIAS_HOPS:
+            return None
+        root, suffix = _split_root(norm)
+        if not root:
+            return None
+        alloc = facts.find_heap(_last_member(norm), function, line=line)
+        if alloc is not None and _norm_expr(alloc.target) == norm:
+            return ("heap", alloc.line, _last_member(alloc.target), suffix)
+        decl = facts.find_array(_last_member(norm), function, line=line)
+        if (
+            decl is not None and decl.function == function and decl.struct == ""
+            and _is_bare_name(norm) and _norm_expr(decl.name) == norm
+        ):
+            return ("array", decl.line, decl.name, "")
+        param = facts.find_param(root, function) if function else None
+        if param is not None:
+            sites = [
+                item for item in facts.calls
+                if item.callee == function and len(item.args) > param.index
+            ]
+            if not sites:
+                return None
+            identities = {
+                self._object_identity(
+                    facts, site.args[param.index], site.function, site.line,
+                    depth=depth + 1,
+                )
+                for site in sites
+            }
+            if len(identities) != 1:
+                return None
+            identity = next(iter(identities))
+            if identity is None:
+                return None
+            return (identity[0], identity[1], identity[2], identity[3] + suffix.replace("->", "."))
+        binding = self._local_binding(facts, root, function, line) if depth < MAX_ALIAS_HOPS else None
+        if binding is not None:
+            inner = _norm_expr(_value_expr(binding.value))
+            joined = _join_suffix(inner, suffix, binding.value)
+            return self._object_identity(facts, joined, function, binding.line, depth=depth + 1)
+        return None
+
     def _alias_matches(
         self, facts: _FileFacts, left_text: str, left_function: str, left_line: int,
         right_text: str, right_function: str, right_line: int,
@@ -1704,10 +1940,16 @@ class CapacityFactIndex:
             return True, "alias:L0"
         left = self._canonical(facts, left_text, left_function, left_line)
         right = self._canonical(facts, right_text, right_function, right_line)
+        if left is not None and right is not None:
+            if left[0] == right[0] and left[1] == right[1]:
+                return True, f"alias:L{max(left[2], right[2])}"
+        left_object = self._object_identity(facts, left_text, left_function, left_line)
+        right_object = self._object_identity(facts, right_text, right_function, right_line)
+        if left_object is not None and right_object is not None:
+            if left_object == right_object:
+                return True, f"alias:L3({left_object[0]}@{left_object[1]})"
         if left is None or right is None:
             return False, "alias_absent:unresolved_binding"
-        if left[0] == right[0] and left[1] == right[1]:
-            return True, f"alias:L{max(left[2], right[2])}"
         left_member = _last_member(left[1])
         right_member = _last_member(right[1])
         if left_member and left_member == right_member:
@@ -1715,12 +1957,15 @@ class CapacityFactIndex:
         return False, "alias_absent:distinct_objects"
 
     def _resolve_capacity(
-        self, facts: _FileFacts, container: str, function: str, line: int,
+        self, facts: _FileFacts, container: str, function: str, line: int, *,
+        depth: int = 0,
     ) -> tuple[_Cap, str] | None:
-        """Direct capacity, then one AUD-24 L1 cursor/pointer alias hop."""
+        """Direct capacity, then bounded AUD-25 plain-binding alias hops."""
         direct = self._capacity_for(facts, container, function, line)
         if direct is not None:
             return direct, ""
+        if depth >= MAX_ALIAS_HOPS:
+            return None
         binding = self._local_binding(facts, container, function, line)
         if binding is None:
             return None
@@ -1729,9 +1974,17 @@ class CapacityFactIndex:
         if not base or not (_is_member_path(value) or _IDENT_RE.fullmatch(_compact(value))):
             return None
         alias = self._capacity_for(facts, base, function, binding.line)
-        if alias is None:
+        if alias is not None:
+            level = "L1" if depth == 0 else f"L3(depth={depth + 1})"
+            return alias, f"alias:{level}({container}={_compact(value)})"
+        deeper = self._resolve_capacity(
+            facts, base, function, binding.line, depth=depth + 1,
+        )
+        if deeper is None:
             return None
-        return alias, f"alias:L1({container}={_compact(value)})"
+        return deeper[0], (
+            f"alias:L3(depth={depth + 1};{container}={_compact(value)});{deeper[1]}"
+        )
 
     # -- AUD-24 B: accumulators / paired counters --------------------
     def _write_region(self, facts: _FileFacts, function: str, line: int) -> _Loop | None:
@@ -1898,44 +2151,79 @@ class CapacityFactIndex:
     # -- AUD-24 C: one-level formal capacity summary ----------------
     def _param_capacity(
         self, facts: _FileFacts, param: _Param, sink_line: int,
-    ) -> tuple[_Cap, str] | None:
+    ) -> tuple[_Cap | None, str, str]:
+        """AUD-25 T4 summary: ``(cap, note, reason)``; ``cap is None`` is fail-closed."""
         sites = [item for item in facts.calls if item.callee == param.function]
         if not sites:
-            return None
+            return None, "", "unavailable:needs_call_graph_and_all_callsites"
         results: list[_Cap] = []
         labels: list[str] = []
         for site in sites:
             if len(site.args) <= param.index:
-                return None
+                return None, "", "unavailable:missing_callsite_argument"
             actual = _value_expr(site.args[param.index])
             base, offset = _split_address_offset(actual)
+            offset_value: int | None = None
+            if offset is not None:
+                offset_value = facts.eval_expr(offset, site.function)
+                if offset_value is None:
+                    return None, "", "unavailable:offset_not_constant"
             capacity = self._capacity_for(facts, _last_member(base), site.function, site.line)
             if capacity is None:
                 binding = self._local_binding(facts, _last_member(base), site.function, site.line)
                 if binding is None:
-                    return None
+                    return None, "", "unavailable:unresolved_callsite"
                 alias = self._capacity_for(
                     facts, _last_member(_value_expr(binding.value)), site.function, binding.line,
                 )
                 if alias is None:
-                    return None
+                    return None, "", "unavailable:unresolved_callsite"
                 capacity = alias
-            if offset is not None:
-                return None
             size = capacity.value
             if size is not None and capacity.element_bytes:
                 size *= capacity.element_bytes
-            results.append(_Cap("param", capacity.expr, size, capacity.symbol,
-                                capacity.element_bytes, capacity.function, capacity.line))
+            if offset_value is not None:
+                if size is None:
+                    return None, "", "unavailable:symbolic_capacity_with_offset"
+                size -= offset_value
+            results.append(
+                _Cap(
+                    "param", capacity.expr, size,
+                    "" if offset_value is not None else capacity.symbol,
+                    capacity.element_bytes, capacity.function, capacity.line,
+                )
+            )
             labels.append(_compact(base))
         if not results:
-            return None
+            return None, "", "unavailable:no_callsite"
         values = {item.value for item in results}
         symbols = {item.symbol for item in results}
-        if len(symbols) > 1 or len(values) > 1:
-            return None
-        chosen = results[0]
-        return chosen, f"param_summary:C1({len(sites)} call:{','.join(sorted(set(labels)))})"
+        numeric = all(value is not None for value in values)
+        label_text = ",".join(sorted(set(labels)))
+        if numeric:
+            minimum = min(value for value in values if value is not None)
+            level = "C1" if len(values) == 1 else "C1min"
+            note = (
+                f"param_summary:{level}({len(sites)} call:{label_text};"
+                f"values={','.join(str(value) for value in sorted(value for value in values if value is not None))})"
+            )
+            if len(values) == 1:
+                return results[0], note, ""
+            chosen = results[0]
+            return (
+                _Cap("param", chosen.expr, minimum, "", None, chosen.function, chosen.line),
+                note, "",
+            )
+        if any(value is not None for value in values):
+            # A numeric site and a non-numeric (symbolic or opaque) site have no
+            # proven ordering; taking either bound silently ignores the other
+            # site (spec §5.2).
+            return None, "", "conflict:mixed_symbol_and_value"
+        if len(symbols) != 1 or not next(iter(symbols)):
+            return None, "", "conflict:distinct_symbols"
+        return results[0], (
+            f"param_summary:C1({len(sites)} call:{label_text};symbol={next(iter(symbols))})"
+        ), ""
 
     def _arg_difference_value(
         self, facts: _FileFacts, function: str, length_text: str,
@@ -1981,11 +2269,6 @@ class CapacityFactIndex:
             if constant is not None:
                 return self._constant_bound(constant, cap.value)
             bound, evidence, detail = self._identifier_bound(facts, identifier, function, line)
-            if bound is not None:
-                if cap.value is not None and bound < cap.value:
-                    return _Bound(bound, evidence, detail, True)
-                if cap.value is not None:
-                    return _Bound(bound, evidence, detail, False)
             guard = facts.guard_bound(identifier, function, line=line)
             if guard is not None:
                 guard_row, upper = guard
@@ -2007,6 +2290,12 @@ class CapacityFactIndex:
                         f" at line {guard_row.line}",
                         True,
                     )
+            if (
+                bound is not None and cap.value is not None and bound < cap.value
+            ):
+                # The declaration width is weaker than the guard but still exact;
+                # it proves the bound when the guard is absent or inconclusive.
+                return _Bound(bound, evidence, detail, True)
             if bound is not None:
                 alias_suffix = (
                     f"; guard {guard_row.bound_text} {alias_note}" if guard is not None else ""
@@ -2281,13 +2570,14 @@ class CapacityFactIndex:
                         f"length sizeof({param.type_name}) equals one destination object",
                     )
             if param is not None and param.pointer:
-                summary = self._param_capacity(facts, param, line)
-                if summary is None:
+                cap_summary, summary_note, summary_reason = self._param_capacity(
+                    facts, param, line,
+                )
+                if cap_summary is None:
                     return _unresolved(
-                        "param_summary_unavailable:needs_call_graph_and_all_callsites",
-                        object_name=container,
+                        f"param_summary_{summary_reason}", object_name=container,
                     )
-                resolved = summary
+                resolved = cap_summary, summary_note
             else:
                 return _unresolved(
                     f"no_capacity_fact_for_container:{container}", object_name=container,
@@ -2419,8 +2709,12 @@ class CapacityFactIndex:
             if guard.region == "after":
                 if not (guard.line < line <= guard.end_line):
                     continue
-            elif not (guard.line <= line <= guard.end_line):
-                continue
+            else:
+                if guard.branch_start and guard.branch_end:
+                    if not (guard.branch_start <= line <= guard.branch_end):
+                        continue
+                elif not (guard.line <= line <= guard.end_line):
+                    continue
             split = _split_top_operator(_strip_outer_parens(guard.var), ("+",))
             if split is None:
                 continue
@@ -2523,8 +2817,11 @@ def build_capacity_facts(
             "widths": [(item.name, item.bits, item.line, item.function) for item in row.widths],
             "guards": [
                 (item.var, item.operator, item.bound_text, item.upper, item.line, item.end_line,
-                 item.region)
+                 item.region, item.polarity, item.dominance_scope)
                 for item in row.guards
+            ],
+            "unregistered": [
+                (item.reason, item.line, item.function) for item in row.unregistered
             ],
         }
         for rel, row in sorted(facts.items())

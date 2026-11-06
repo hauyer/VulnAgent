@@ -168,7 +168,7 @@ def test_lead_view_written_next_to_summary(tmp_path: Path) -> None:
 def test_lead_view_failure_marks_stage_without_failing_run(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    def _boom(summary):
+    def _boom(summary, **kwargs):
         raise ValueError("triage cannot be recomputed")
 
     monkeypatch.setattr(discovery_module, "triage_taint_paths", _boom)

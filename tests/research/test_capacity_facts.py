@@ -26,6 +26,7 @@ import pytest
 from vulnagent.research.capacity_facts import (
     STATE_BOUNDED,
     STATE_UNRESOLVED,
+    STATE_VIOLATIBLE,
     build_capacity_facts,
 )
 
@@ -322,6 +323,32 @@ static void circ(uint8_t *dst, const uint8_t *window, uint32_t len) {
     assert "param_summary_unavailable" in verdict.note
 
 
+def test_aud25_keeps_lead_set_and_exact():
+    """AUD-25 adds facts only: same leads, same order, 4/4 exact untouched."""
+    aud24 = ROOT / "artifacts" / "taint_recall_2026-11-05" / "results_aud24"
+    aud25 = ROOT / "artifacts" / "taint_recall_2026-11-05" / "results_aud25"
+    baseline = "libarchive-03b4260-baseline.json"
+    if not (aud24 / baseline).exists() or not (aud25 / baseline).exists():
+        pytest.skip("AUD-24/AUD-25 results not generated")
+    before = json.loads((aud24 / baseline).read_text(encoding="utf-8"))
+    after = json.loads((aud25 / baseline).read_text(encoding="utf-8"))
+    old = [(lead["file"], lead["line"], lead["subtype"], lead["rank"])
+           for lead in before["triage"]["leads"]]
+    new = [(lead["file"], lead["line"], lead["subtype"], lead["rank"])
+           for lead in after["triage"]["leads"]]
+    assert new == old
+    assert len(new) == 369
+    assert after["capacity"]["states"][STATE_VIOLATIBLE] == 0
+    for case_id in (
+        "ghostscript-44034", "ghostscript-44034-real-entry",
+        "libmspack-2004-chmd", "vvdec-3.1.0-rbsp",
+    ):
+        path = aud25 / f"{case_id}.json"
+        if not path.exists():
+            continue
+        assert json.loads(path.read_text(encoding="utf-8"))["exact_at_lead"] is True
+
+
 def test_no_index_is_unavailable():
     from vulnagent.research.taint import TaintSummary
     from vulnagent.research.taint_triage import triage_taint_paths
@@ -339,3 +366,205 @@ def test_no_index_is_unavailable():
         "states_by_evidence": {},
         "facts": {},
     }
+
+
+# ---------------------------------------------------------------------------
+# AUD-25 T1: structured condition facts + explicit non-registration reasons
+# ---------------------------------------------------------------------------
+
+def test_condition_polarity_conjunct_and_loop_head(tmp_path):
+    index = _build(tmp_path, "cond.c", """
+int arr[8];
+void f(int v) {
+    if (v >= 8) return;
+    if (v < 8 && v >= 0) {
+        arr[v] = 1;
+    }
+    for (int i = 0; i < 8; i++) arr[i] = 2;
+}
+""")
+    facts = index.files["cond.c"]
+    by_polarity = {}
+    for guard in facts.guards:
+        by_polarity.setdefault(guard.polarity, []).append(guard)
+    assert len(by_polarity["escape"]) == 1
+    assert by_polarity["escape"][0].dominance_scope == "function"
+    assert by_polarity["escape"][0].source == "if"
+    conjuncts = by_polarity["inside_branch"]
+    assert [item.conjunct_index for item in conjuncts] == [1, 2]
+    assert all(item.conjunct_total == 2 for item in conjuncts)
+    loop = by_polarity["loop_head"]
+    assert len(loop) == 1
+    assert loop[0].source == "loop"
+    counts = index.counts()["condition_facts"]
+    assert counts["escape"] == 1 and counts["loop_head"] == 1
+    assert sum(value for value in counts.values()) == len(facts.guards)
+
+
+def test_disjunction_goto_else_complex_are_unregistered(tmp_path):
+    index = _build(tmp_path, "skip.c", """
+int arr[8];
+int check(int v);
+void f(int v) {
+    if (v < 8 || v > 0) return;
+    if (v >= 8) goto fail;
+    if (v < 8) { arr[v] = 1; } else { arr[v] = 2; }
+    if (check(v)) return;
+fail:
+    return;
+}
+""")
+    reasons = {item.reason for item in index.files["skip.c"].unregistered}
+    assert {"disjunction", "goto_escape", "else_branch", "complex_condition"} <= reasons
+    counts = index.counts()["unregistered_conditions"]
+    assert counts["disjunction"] >= 1 and counts["goto_escape"] >= 1
+    # No guard may be attributed to the ``goto`` or ``||`` conditions.
+    assert all("v < 8 || v > 0" not in item.bound_text for item in index.files["skip.c"].guards)
+    assert all(item.polarity != "escape" or item.source == "if"
+               for item in index.files["skip.c"].guards)
+
+
+# ---------------------------------------------------------------------------
+# AUD-25 T2: lexical block dominance (and its executable counterexamples)
+# ---------------------------------------------------------------------------
+
+def test_inside_guard_does_not_leak_into_else(tmp_path):
+    index = _build(tmp_path, "else.c", """
+int arr[4];
+void f(int v) {
+    if (v < 4) {
+        arr[v] = 1;
+    } else {
+        arr[v] = 2;
+    }
+}
+""")
+    then_verdict = index.classify_sink(
+        file="else.c", line=5, subtype="array_index_write",
+        field="arr[v]", function="f",
+    )
+    else_verdict = index.classify_sink(
+        file="else.c", line=7, subtype="array_index_write",
+        field="arr[v]", function="f",
+    )
+    assert then_verdict.state == STATE_BOUNDED
+    assert else_verdict.state == STATE_UNRESOLVED
+    assert "index_unbounded" in else_verdict.note
+
+
+def test_break_guard_scope_is_loop_body_only(tmp_path):
+    index = _build(tmp_path, "break.c", """
+int arr[4];
+void f(int v) {
+    while (v > 0) {
+        if (v >= 4) break;
+        arr[v] = 1;
+    }
+    arr[v] = 2;
+}
+""")
+    inside = index.classify_sink(
+        file="break.c", line=6, subtype="array_index_write",
+        field="arr[v]", function="f",
+    )
+    outside = index.classify_sink(
+        file="break.c", line=8, subtype="array_index_write",
+        field="arr[v]", function="f",
+    )
+    assert inside.state == STATE_BOUNDED
+    guard = next(item for item in index.files["break.c"].guards
+                 if item.polarity == "escape")
+    assert guard.dominance_scope == "loop"
+    assert outside.state == STATE_UNRESOLVED
+
+
+# ---------------------------------------------------------------------------
+# AUD-25 T3: object identity through plain binding chains
+# ---------------------------------------------------------------------------
+
+def test_alias_l3_multi_hop_binding_chain(tmp_path):
+    index = _build(tmp_path, "chain.c", """
+void fill(void) {
+    uint8_t *base = malloc(4);
+    uint8_t *p = base;
+    uint8_t *q = p;
+    for (uint32_t i = 0; i < 4; i++) q[i] = 0;
+}
+""")
+    verdict = index.classify_sink(
+        file="chain.c", line=6, subtype="array_index_write",
+        field="q[i]", function="fill",
+    )
+    assert verdict.state == STATE_BOUNDED
+    assert "alias:L3(depth=2" in verdict.note
+
+
+def test_alias_l3_rebound_variable_is_not_proven(tmp_path):
+    index = _build(tmp_path, "rebound.c", """
+void fill(uint8_t *other) {
+    uint8_t *base = malloc(4);
+    uint8_t *q = base;
+    q = other;
+    q[0] = 0;
+}
+""")
+    verdict = index.classify_sink(
+        file="rebound.c", line=6, subtype="array_index_write",
+        field="q[0]", function="fill",
+    )
+    assert verdict.state == STATE_UNRESOLVED
+    assert "no_capacity_fact_for_container" in verdict.note
+
+
+# ---------------------------------------------------------------------------
+# AUD-25 T4: multi-call-site parameter capacity summary
+# ---------------------------------------------------------------------------
+
+def test_param_summary_min_across_numeric_sites(tmp_path):
+    index = _build(tmp_path, "min.c", """
+static void copy(uint8_t *dst, const uint8_t *src) {
+    memcpy(dst, src, 4);
+}
+static void one(void) { uint8_t a[4]; uint8_t s[4]; copy(a, s); }
+static void two(void) { uint8_t b[8]; uint8_t s[8]; copy(b, s); }
+""")
+    verdict = index.classify_sink(
+        file="min.c", line=3, subtype="memcpy_dst",
+        field="dst", function="copy",
+    )
+    assert verdict.state == STATE_BOUNDED
+    assert verdict.capacity_value == 4
+    assert "param_summary:C1min" in verdict.note
+    assert "values=4,8" in verdict.note
+
+
+def test_param_summary_mixed_symbol_and_value_is_rejected(tmp_path):
+    index = _build(tmp_path, "mixed.c", """
+struct g { uint8_t *buf; };
+static void copy(uint8_t *dst, const uint8_t *src) {
+    memcpy(dst, src, 4);
+}
+static void one(uint32_t n) { struct g x; x.buf = malloc(n); copy(x.buf, 0); }
+static void two(void) { uint8_t a[4]; copy(a, 0); }
+""")
+    verdict = index.classify_sink(
+        file="mixed.c", line=4, subtype="memcpy_dst",
+        field="dst", function="copy",
+    )
+    assert verdict.state == STATE_UNRESOLVED
+    assert "param_summary_conflict:mixed_symbol_and_value" in verdict.note
+
+
+def test_param_summary_constant_offset_reduces_capacity(tmp_path):
+    index = _build(tmp_path, "offset.c", """
+static void copy(uint8_t *dst, const uint8_t *src) {
+    memcpy(dst, src, 2);
+}
+static void one(void) { uint8_t a[4]; copy(a + 2, 0); }
+""")
+    verdict = index.classify_sink(
+        file="offset.c", line=3, subtype="memcpy_dst",
+        field="dst", function="copy",
+    )
+    assert verdict.state == STATE_BOUNDED
+    assert verdict.capacity_value == 2
