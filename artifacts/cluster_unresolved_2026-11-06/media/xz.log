@@ -1,0 +1,63 @@
+﻿PROBE_OK
+=== test_compat_lzip_1.tlz
+HIT xz:358
+#0  lzip_has_member (f=0x5566c26ba120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:358
+#1  0x0000703c474f7c29 in lzip_bidder_bid (b=0x5566c26953d8, f=0x5566c26ba120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:377
+HIT xz:363
+#0  lzip_has_member (f=0x5566c26ba120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:363
+#1  0x0000703c474f7c29 in lzip_bidder_bid (b=0x5566c26953d8, f=0x5566c26ba120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:377
+HIT xz:543
+#0  lzip_init (f=0x5566c26ba1c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:543
+#1  0x0000703c474f7082 in xz_filter_read (f=0x5566c26ba1c0, p=0x5566c26ba228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+HIT xz:551
+#0  lzip_init (f=0x5566c26ba1c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:551
+#1  0x0000703c474f7082 in xz_filter_read (f=0x5566c26ba1c0, p=0x5566c26ba228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+=== test_compat_lzip_2.tlz
+HIT xz:358
+#0  lzip_has_member (f=0x6162e8ee4120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:358
+#1  0x00007e11a6e88c29 in lzip_bidder_bid (b=0x6162e8ebf3d8, f=0x6162e8ee4120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:377
+HIT xz:363
+#0  lzip_has_member (f=0x6162e8ee4120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:363
+#1  0x00007e11a6e88c29 in lzip_bidder_bid (b=0x6162e8ebf3d8, f=0x6162e8ee4120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:377
+HIT xz:543
+#0  lzip_init (f=0x6162e8ee41c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:543
+#1  0x00007e11a6e88082 in xz_filter_read (f=0x6162e8ee41c0, p=0x6162e8ee4228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+HIT xz:551
+#0  lzip_init (f=0x6162e8ee41c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:551
+#1  0x00007e11a6e88082 in xz_filter_read (f=0x6162e8ee41c0, p=0x6162e8ee4228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+HIT xz:556
+#0  lzip_init (f=0x6162e8ee41c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:556
+#1  0x00007e11a6e88082 in xz_filter_read (f=0x6162e8ee41c0, p=0x6162e8ee4228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+=== test_compat_lzip_3.lz
+HIT xz:358
+#0  lzip_has_member (f=0x63e04f9d4120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:358
+#1  0x000074d790f4ac29 in lzip_bidder_bid (b=0x63e04f9af3d8, f=0x63e04f9d4120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:377
+HIT xz:363
+#0  lzip_has_member (f=0x63e04f9d4120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:363
+#1  0x000074d790f4ac29 in lzip_bidder_bid (b=0x63e04f9af3d8, f=0x63e04f9d4120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:377
+HIT xz:543
+#0  lzip_init (f=0x63e04f9d41c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:543
+#1  0x000074d790f4a082 in xz_filter_read (f=0x63e04f9d41c0, p=0x63e04f9d4228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+HIT xz:551
+#0  lzip_init (f=0x63e04f9d41c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:551
+#1  0x000074d790f4a082 in xz_filter_read (f=0x63e04f9d41c0, p=0x63e04f9d4228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+HIT xz:556
+#0  lzip_init (f=0x63e04f9d41c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:556
+#1  0x000074d790f4a082 in xz_filter_read (f=0x63e04f9d41c0, p=0x63e04f9d4228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+=== test_compat_lzip_4.tlz
+HIT xz:358
+#0  lzip_has_member (f=0x6079fc0be120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:358
+#1  0x0000781bf5babc29 in lzip_bidder_bid (b=0x6079fc0993d8, f=0x6079fc0be120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:377
+HIT xz:363
+#0  lzip_has_member (f=0x6079fc0be120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:363
+#1  0x0000781bf5babc29 in lzip_bidder_bid (b=0x6079fc0993d8, f=0x6079fc0be120) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:377
+HIT xz:543
+#0  lzip_init (f=0x6079fc0be1c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:543
+#1  0x0000781bf5bab082 in xz_filter_read (f=0x6079fc0be1c0, p=0x6079fc0be228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+HIT xz:551
+#0  lzip_init (f=0x6079fc0be1c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:551
+#1  0x0000781bf5bab082 in xz_filter_read (f=0x6079fc0be1c0, p=0x6079fc0be228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+HIT xz:556
+#0  lzip_init (f=0x6079fc0be1c0) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:556
+#1  0x0000781bf5bab082 in xz_filter_read (f=0x6079fc0be1c0, p=0x6079fc0be228) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_filter_xz.c:665
+ALLDONE

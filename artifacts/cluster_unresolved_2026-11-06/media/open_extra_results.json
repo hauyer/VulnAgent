@@ -1,0 +1,170 @@
+{
+ "test_compat_lzip_1.tlz": {
+  "bytes": 18,
+  "entries": 6,
+  "open": 0,
+  "sha256": "1593e6cc0d6246c0d5ef4cda26688ed2d138a7b2715ef1787252d2ab4a763d81"
+ },
+ "test_compat_lzip_2.tlz": {
+  "bytes": 18,
+  "entries": 6,
+  "open": 0,
+  "sha256": "1593e6cc0d6246c0d5ef4cda26688ed2d138a7b2715ef1787252d2ab4a763d81"
+ },
+ "test_compat_lzip_3.lz": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_compat_lzip_4.tlz": {
+  "bytes": 65536,
+  "entries": 1,
+  "open": 0,
+  "sha256": "9a22b7cd43c0d0f062a6e6a7842f18eea7f94ae26410e0b21f968a5133e25bf3"
+ },
+ "test_read_format_7zip_sfx_boundary_elf.elf": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_7zip_sfx_boundary_pe.exe": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_7zip_sfx_elf.elf": {
+  "bytes": 3,
+  "entries": 1,
+  "open": 0,
+  "sha256": "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3"
+ },
+ "test_read_format_7zip_sfx_elf64trunc.elf": {
+  "bytes": 0,
+  "entries": 0,
+  "error": "Unrecognized archive format",
+  "open": -30
+ },
+ "test_read_format_7zip_sfx_modified_pe.exe": {
+  "bytes": 3,
+  "entries": 1,
+  "open": 0,
+  "sha256": "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3"
+ },
+ "test_read_format_7zip_sfx_pe.exe": {
+  "bytes": 3,
+  "entries": 1,
+  "open": 0,
+  "sha256": "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3"
+ },
+ "test_read_format_rar5_block_size_is_too_small.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive.part01.rar": {
+  "bytes": 0,
+  "entries": 1,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive.part02.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive.part03.rar": {
+  "bytes": 0,
+  "entries": 1,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive.part04.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive.part05.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive.part06.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive.part07.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive.part08.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive_solid.part01.rar": {
+  "bytes": 26590,
+  "entries": 9,
+  "open": 0,
+  "sha256": "56bbd9450e545a3487b60b20ec87199b37db7a8943b8497c2cb06e9b81680d06"
+ },
+ "test_read_format_rar5_multiarchive_solid.part02.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive_solid.part03.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_multiarchive_solid.part04.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_owner.rar": {
+  "bytes": 15,
+  "entries": 3,
+  "open": 0,
+  "sha256": "0852d10b1d151bf396e3f524f3c4a4a30a7c6bf7d855960918b9fa4ddc0df81c"
+ },
+ "test_read_format_rar5_owner_name_toolong.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_redir_overflow.rar": {
+  "bytes": 0,
+  "entries": 0,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_redir_varint_2byte.rar": {
+  "bytes": 0,
+  "entries": 1,
+  "open": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "test_read_format_rar5_sfx.exe": {
+  "bytes": 3,
+  "entries": 1,
+  "open": 0,
+  "sha256": "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3"
+ }
+}

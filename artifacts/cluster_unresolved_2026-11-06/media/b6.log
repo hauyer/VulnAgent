@@ -1,0 +1,665 @@
+﻿=== test_read_format_7zip_bcj2_bzip2.7z
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x000057096b752a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x000057096b752a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x000057096b752a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj2_copy_1.7z
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x00006212e43f4a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x00006212e43f4a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x00006212e43f4a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj2_copy_2.7z
+HIT 7z:4107
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4107
+#1  0x000057cc978ad10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x000057cc978b3a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x000057cc978b3a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x000057cc978b3a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj2_copy_lzma.7z
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x000064cefca5da85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x000064cefca5da85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x000064cefca5da85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj2_deflate.7z
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x00005e5cc4e0ba85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x00005e5cc4e0ba85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x00005e5cc4e0ba85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj2_lzma1_1.7z
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x00005b07df327a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x00005b07df327a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x00005b07df327a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj2_lzma1_2.7z
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x00005cbd33062a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x00005cbd33062a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x00005cbd33062a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj2_lzma2_1.7z
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x000056c03a238a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x000056c03a238a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x000056c03a238a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj2_lzma2_2.7z
+HIT 7z:5002
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5002
+#1  0x000058cbadaf2a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5003
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5003
+#1  0x000058cbadaf2a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+HIT 7z:5018
+#0  Bcj2_Decode (zip=0x52a000006200, outBuf=<optimized out>, outSize=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:5018
+#1  0x000058cbadaf2a85 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2099
+=== test_read_format_7zip_bcj_bzip2.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x0000611c5900f10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x0000611c5900f10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4363
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4363
+#1  0x0000611c59016542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef7b5a00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4379
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4379
+#1  0x0000611c59016542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef7b5a00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4380
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4380
+#1  0x0000611c59016542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef7b5a00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4381
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4381
+#1  0x0000611c59016542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef7b5a00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4382
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4382
+#1  0x0000611c59016542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef7b5a00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+=== test_read_format_7zip_bcj_copy.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x0000635850e8110f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x0000635850e8110f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4363
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4363
+#1  0x0000635850e88542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x759e54900240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4379
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4379
+#1  0x0000635850e88542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x759e54900240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4380
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4380
+#1  0x0000635850e88542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x759e54900240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4381
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4381
+#1  0x0000635850e88542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x759e54900240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4382
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4382
+#1  0x0000635850e88542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x759e54900240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+=== test_read_format_7zip_bcj_deflate.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005a3bc1aca10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005a3bc1aca10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4363
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4363
+#1  0x00005a3bc1ad1542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x728083400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4379
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4379
+#1  0x00005a3bc1ad1542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x728083400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4380
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4380
+#1  0x00005a3bc1ad1542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x728083400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4381
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4381
+#1  0x00005a3bc1ad1542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x728083400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4382
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4382
+#1  0x00005a3bc1ad1542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x728083400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+=== test_read_format_7zip_bcj_lzma1.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000060a02649210f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000060a02649210f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4363
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4363
+#1  0x000060a026499542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x769e1ad00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4379
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4379
+#1  0x000060a026499542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x769e1ad00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4380
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4380
+#1  0x000060a026499542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x769e1ad00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4381
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4381
+#1  0x000060a026499542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x769e1ad00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4382
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4382
+#1  0x000060a026499542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x769e1ad00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+=== test_read_format_7zip_bcj_lzma2.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005ce25636910f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005ce25636910f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_deflate_arm64.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005867339c710f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005867339c710f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_deflate_arm64_large.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005cd3acf7310f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005cd3acf7310f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_deflate_arm_arm64.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000064436b1b610f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000064436b1b610f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4422
+#0  arm_Convert (zip=<optimized out>, buf=<optimized out>, size=7804) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4422
+#1  0x000064436b1bd3c0 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7fc1e9200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2043
+=== test_read_format_7zip_deflate_armthumb.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000059f2cfd9510f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000059f2cfd9510f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4465
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4465
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4466
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4466
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4467
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4467
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4468
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4468
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4469
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4469
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4470
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4470
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4474
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4474
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4475
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4475
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4476
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4476
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4477
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4477
+#1  0x000059f2cfd9c57e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7ef9d6500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+=== test_read_format_7zip_deflate_delta.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005fdb3f1a710f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005fdb3f1a710f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:1406
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1406
+#1  0x00005fdb3f19bd6d in setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+HIT 7z:4870
+#0  delta_Decode (zip=0x52a000006200, buf=0x531000028800 "", size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4870
+#1  decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2117
+HIT 7z:4872
+#0  delta_Decode (zip=0x52a000006200, buf=0x531000028800 "", size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4872
+#1  decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2117
+=== test_read_format_7zip_deflate_ia64.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005e06d6ee610f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005e06d6ee610f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4802
+#0  ia64_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4802
+#1  0x00005e06d6eed506 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f056d500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2061
+HIT 7z:4811
+#0  ia64_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4811
+#1  0x00005e06d6eed506 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f056d500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2061
+HIT 7z:4833
+#0  ia64_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4834
+#1  0x00005e06d6eed506 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f056d500240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2061
+=== test_read_format_7zip_deflate_powerpc.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00006070072ce10f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00006070072ce10f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4626
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4626
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4627
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4627
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4630
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4630
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4631
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4631
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4632
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4632
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4633
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4633
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4637
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4637
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4638
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4638
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4639
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4639
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4641
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4641
+#1  0x00006070072d5419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa3e8200240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+=== test_read_format_7zip_deflate_riscv.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005b9e9e43310f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005b9e9e43310f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4672
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4672
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4702
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4702
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4703
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4703
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4704
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4704
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4676
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4676
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4681
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4681
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4682
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4682
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4688
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4688
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4690
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4690
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4693
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8480) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4693
+#1  0x00005b9e9e43a35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x798f82600240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+=== test_read_format_7zip_delta4_lzma1.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005590455dd10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005590455dd10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:1495
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1495
+#1  0x00005590455d1d6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+=== test_read_format_7zip_delta4_lzma2.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000064ecf058210f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000064ecf058210f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:1495
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1495
+#1  0x000064ecf0576d6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+=== test_read_format_7zip_delta_lzma1.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x0000606de7b8010f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x0000606de7b8010f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:1495
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1495
+#1  0x0000606de7b74d6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+=== test_read_format_7zip_delta_lzma2.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x0000591d3c36810f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x0000591d3c36810f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:1495
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1495
+#1  0x0000591d3c35cd6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+=== test_read_format_7zip_lzma1_arm.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005c1764de610f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005c1764de610f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4422
+#0  arm_Convert (zip=<optimized out>, buf=<optimized out>, size=7805) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4422
+#1  0x00005c1764ded3c0 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7d29bec00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2043
+=== test_read_format_7zip_lzma1_arm64.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000059544a2b210f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000059544a2b210f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_lzma1_armthumb.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005c6f024ef10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005c6f024ef10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4465
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4465
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4466
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4466
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4467
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4467
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4468
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4468
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4469
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4469
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4470
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4470
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4474
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4474
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4475
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4475
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4476
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4476
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+HIT 7z:4477
+#0  armthumb_Convert (zip=<optimized out>, buf=<optimized out>, size=65536) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4477
+#1  0x00005c6f024f657e in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7f2085d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2046
+=== test_read_format_7zip_lzma1_ia64.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00006004563cc10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00006004563cc10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4802
+#0  ia64_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4802
+#1  0x00006004563d3506 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x75d4d9e00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2061
+HIT 7z:4811
+#0  ia64_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4811
+#1  0x00006004563d3506 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x75d4d9e00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2061
+HIT 7z:4833
+#0  ia64_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4834
+#1  0x00006004563d3506 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x75d4d9e00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2061
+=== test_read_format_7zip_lzma1_powerpc.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x0000598d33e0010f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x0000598d33e0010f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4626
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4626
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4627
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4627
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4630
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4630
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4631
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4631
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4632
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4632
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4633
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4633
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4637
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4637
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4638
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4638
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4639
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4639
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+HIT 7z:4641
+#0  powerpc_Convert (zip=<optimized out>, buf=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4641
+#1  0x0000598d33e07419 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7987dd300240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2055
+=== test_read_format_7zip_lzma1_riscv.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000064155986610f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000064155986610f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4672
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4672
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4702
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4702
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4703
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4703
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4704
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4704
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4676
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4676
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4681
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4681
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4682
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4682
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4688
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4688
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4690
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4690
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+HIT 7z:4693
+#0  riscv_Convert (zip=<optimized out>, buf=<optimized out>, size=8481) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4693
+#1  0x000064155986d35a in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7955eb400240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2058
+=== test_read_format_7zip_lzma1_sparc.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x0000654982b0310f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x0000654982b0310f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_lzma2_arm.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005d8b5ac1310f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005d8b5ac1310f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_lzma2_arm64.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005d3cec4da10f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005d3cec4da10f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_lzma2_powerpc.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x0000616e3770f10f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x0000616e3770f10f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_lzma2_riscv.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005d4f801ca10f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005d4f801ca10f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_lzma2_sparc.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005bfa8885310f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005bfa8885310f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_ppmd.7z
+HIT 7z:1668
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x504000000110, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1668
+#1  0x0000560f271aed6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+HIT 7z:1669
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x504000000110, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1669
+#1  0x0000560f271aed6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+=== test_read_format_7zip_ppmd_arm64.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005c2bc431210f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005c2bc431210f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:1668
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1668
+#1  0x00005c2bc4306d6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+HIT 7z:1669
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1669
+#1  0x00005c2bc4306d6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+=== test_read_format_7zip_ppmd_bcj.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x00005fe4f422a10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x00005fe4f422a10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:1668
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1668
+#1  0x00005fe4f421ed6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+HIT 7z:1669
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x507000000020, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1669
+#1  0x00005fe4f421ed6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+HIT 7z:4363
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4363
+#1  0x00005fe4f4231542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7096a8e00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+=== test_read_format_7zip_ppmd_small_block.7z
+HIT 7z:1668
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x504000000050, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1668
+#1  0x000056d4af3f1d6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+HIT 7z:1669
+#0  init_decompression (a=<optimized out>, zip=<optimized out>, coder1=0x504000000050, coder2=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1669
+#1  0x000056d4af3f1d6d in setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4244
+=== test_read_format_7zip_zstd_arm.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000064859114010f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000064859114010f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4422
+#0  arm_Convert (zip=<optimized out>, buf=<optimized out>, size=7804) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4422
+#1  0x00006485911473c0 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x71c455000240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2043
+=== test_read_format_7zip_zstd_bcj.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000061c3205b610f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000001480, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000061c3205b610f in read_stream (a=0x51d000001480, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4363
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4363
+#1  0x000061c3205bd542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa0e0d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4379
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4379
+#1  0x000061c3205bd542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa0e0d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4380
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4380
+#1  0x000061c3205bd542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa0e0d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4381
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4381
+#1  0x000061c3205bd542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa0e0d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+HIT 7z:4382
+#0  x86_Convert (zip=<optimized out>, data=<optimized out>, size=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4382
+#1  0x000061c3205bd542 in decompress (a=<optimized out>, zip=<optimized out>, buff=<optimized out>, outbytes=<optimized out>, b=<optimized out>, used=0x7aa0e0d00240) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:2040
+=== test_read_format_7zip_zstd_nobcj.7z
+=== test_read_format_7zip_zstd_sparc.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000056bb3bdb110f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000056bb3bdb110f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+ALLDONE

@@ -1,0 +1,43 @@
+﻿=== test_read_format_7zip_archive_properties.7z
+=== test_read_format_7zip_bzip2.7z
+=== test_read_format_7zip_chained_lzma2.7z
+HIT 7z:4032
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4032
+#1  0x000056eb1b00a10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4033
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4033
+#1  0x000056eb1b00a10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4038
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4038
+#1  0x000056eb1b00a10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4039
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4039
+#1  0x000056eb1b00a10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== test_read_format_7zip_copy.7z
+=== test_read_format_7zip_copy_2.7z
+=== test_read_format_7zip_deflate.7z
+=== test_read_format_7zip_empty_archive.7z
+=== test_read_format_7zip_empty_file.7z
+=== test_read_format_7zip_encryption.7z
+=== test_read_format_7zip_encryption_header.7z
+=== test_read_format_7zip_encryption_partially.7z
+=== test_read_format_7zip_entries_oom.7z
+=== test_read_format_7zip_extract_second.7z
+=== test_read_format_7zip_folders_oom.7z
+=== test_read_format_7zip_issue2765.7z
+=== test_read_format_7zip_lzma1.7z
+=== test_read_format_7zip_lzma1_2.7z
+=== test_read_format_7zip_lzma1_lzma2.7z
+=== test_read_format_7zip_lzma2.7z
+=== test_read_format_7zip_malformed.7z
+=== test_read_format_7zip_malformed2.7z
+=== test_read_format_7zip_malformed3.7z
+=== test_read_format_7zip_malformed4.7z
+=== test_read_format_7zip_malformed_numfiles_oom.7z
+=== test_read_format_7zip_null_client_next.7z
+=== test_read_format_7zip_packinfo_digests.7z
+=== test_read_format_7zip_solid_zstd.7z
+=== test_read_format_7zip_symbolic_name.7z
+=== test_read_format_7zip_win_attrib.7z
+=== test_read_format_7zip_zstd.7z
+ALLDONE

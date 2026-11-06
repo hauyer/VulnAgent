@@ -1,0 +1,18 @@
+﻿=== bcj2_4coder.7z
+HIT 7z:4108
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4108
+#1  0x000056859b57b10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4111
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4111
+#1  0x000056859b57b10f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== bcj2_odd.7z
+HIT 7z:4108
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4108
+#1  0x00005f25a1fa510f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+HIT 7z:4111
+#0  setup_decode_folder (a=0x51d000000080, folder=<optimized out>, header=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:4111
+#1  0x00005f25a1fa510f in read_stream (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, minimum=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3883
+=== hc_on.7z
+=== solid_multi.7z
+ALLDONE
+=== g3_pe_lfanew_690.exe

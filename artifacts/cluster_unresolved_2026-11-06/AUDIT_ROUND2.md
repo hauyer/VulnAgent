@@ -39,8 +39,8 @@ SHA-256：`756498CDB1A7B4F931EE057B7F7C048FED71C009710879F23A700DAFEDC51015`
 | 容量 `bounded` | **194** |
 | 容量 `violatible` | **0** |
 | 容量 `undetermined` | **0** |
-| 到达 `confirmed_reached` | 109 |
-| 到达 `undetermined` | 85 |
+| 到达 `confirmed_reached` | **121**（109 + §8 补齐 12） |
+| 到达 `undetermined` | **73**（85 − 12） |
 | `not_index_sink` 批量定性 | **65 条**（#195–#259，N/A，见 §4） |
 | 累计已判（含上轮 3 条） | **197 / 197 个 REACH-JUDGE 项** |
 | 未判（REACH-JUDGE） | **0 条** |
@@ -58,7 +58,7 @@ SHA-256：`756498CDB1A7B4F931EE057B7F7C048FED71C009710879F23A700DAFEDC51015`
 | N/A（`not_index_sink`，无数组下标可判） | **65** |
 | **合计** | **262** |
 
-到达未证实（`undetermined`）已从 26 条增至 **85 条**，完整分类见 §5。新增到达证据：`logs/round2_b4.log`（#74–#86）与 `logs/round2_b5.log`（#87–#194，101 个行断点 × 47 个输入）。
+到达未证实（`undetermined`）已从 26 条增至 **85 条**，完整分类见 §5；§8 第二轮补齐 12 条后降至 **73 条**。新增到达证据：`logs/round2_b4.log`（#74–#86）与 `logs/round2_b5.log`（#87–#194，101 个行断点 × 47 个输入）。
 
 ---
 
@@ -435,3 +435,89 @@ python -c "import random; r=random.Random(20261106); print(sorted(r.sample(range
 - **自检**：随机 5 条（#1/#7/#12/#18/#31）独立重算余量关系式，**5/5 成立**。
 - **本轮 `violatible` = 0**，未触发“立即停下先报”的条件。
 - **边界结论**：在本地 47 个输入的覆盖面内，194 条 REACH-JUDGE 项全部可给出显式上界或“余量 0 的紧夹紧”；没有任何一条被证明可越界。到达未证实的 85 条不等于安全——它们是**语料/构造工具缺口**，其中 29 条可用构造器补齐、56 条需要真实归档形态；在这些样本补齐前，相关结论只能写“静态上界成立、动态未命中”。
+
+---
+
+## 八、第二轮补齐：12 条到达未证实 → 已证实（2026-11-06）
+
+目标 12 条：`#2、#34、#47、#70、#71、#112、#162、#174、#175、#176、#177、#183`。结果 **12/12 转为 `confirmed_reached`**（#183 附客户端限定，见 8.3）。
+
+### 8.1 工具与镜像记录（用户授权 ≤10G，落在 D 盘 Docker 数据位置）
+
+| 项 | 记录 |
+|---|---|
+| 网络可达性（单次探针） | 镜像源 HTTPS 返回 **200**，耗时 **1.31s** ⇒ 可达；未重复探测 |
+| 派生镜像 | `research-base:libarchive-2026-10-23-deps-p7zip`（**基线镜像未替换**） |
+| 镜像 Id / digest | `sha256:85fc5cd9ebac1cd4c7ae7879a6da76c50d9771dcfc1fe2ee14f07cc0cf49f151` |
+| 镜像总大小 | **2,824,188,934 字节**（2.63 GiB，含基线内容，非新增下载量） |
+| 新增下载层 | apt `p7zip-full` 层 **7.5 MB**（远低于 10G 上限） |
+| 7z 版本 | `7-Zip 23.01 (x64)`；`/usr/bin/7z` 为 wrapper → `/usr/lib/7zip/7z` |
+| 数据位置 | `DockerRootDir=/var/lib/docker`，即本机 **D 盘 Docker Desktop 数据盘**（用户指定位置） |
+
+未拉取任何大镜像、未更换基线镜像；所有临时容器使用 `va-media-` 前缀 + `--rm`。
+
+### 8.2 样本与三项证据
+
+`open` 为 `archive_read_open` 返回码（0 = OK）；“解出”为遍历 `archive_read_next_header` 后累计字节数；gdb 只认行断点命中。日志：`media/open_p7_results.json`、`media/open_pe183.json`、`media/gdb_ev_*.log`。
+
+| # | 位置 | 样本 | open | 解出 | gdb 行命中 | 备注 |
+|---|---|---|---|---|---|---|
+| 2 | `7z:3714` | `many.7z`（encoded header） | 0 | 3000 字节 / 3001 项 | `HIT3714` | 头压缩路径 |
+| 34 | `7z:4981` | `big2_c0c2.7z` | 0 | 300000 字节 | `HIT4981`、`HIT5056`、`HIT5061` | odd_bcj 跨调用回收 |
+| 112 | `7z:4981` | `big2_c1c2.7z` | 0 | 300000 字节 | `HIT4981`、`HIT5056`、`HIT5061` | 同上（另一 bind 形态） |
+| 47 | `7z:1758` | `g1_bcj_x86_copy.7z` | 0 | 100000 字节 | `HIT1758`（另 `HIT2035`、`HIT2074`） | BCJ odd 前缀拷贝 |
+| 70 | `7z:4110` | `bcj2_c0c2.7z` | 0 | 26936 字节 | `HIT4110`（另 `HIT4105/4108/4109`） | coders=`[COPY,LZMA2,COPY,BCJ2]` |
+| 174 | `7z:4108` | `bcj2_c0c2.7z` | 0 | 26936 字节 | `HIT4108` | 分支 `fc0=COPY && fc2=COPY` |
+| 175 | `7z:4109` | `bcj2_c0c2.7z` | 0 | 26936 字节 | `HIT4109` | 同上 |
+| 71 | `7z:4113` | `g1_bcj2_reorder.7z` | 0 | 300000 字节 | `HIT4113`（另 `HIT4111/4112`） | coders=`[LZMA2,COPY,COPY,BCJ2]` |
+| 176 | `7z:4111` | `g1_bcj2_reorder.7z` | 0 | 300000 字节 | `HIT4111` | 分支 `fc1=COPY && fc2=COPY` |
+| 177 | `7z:4112` | `g1_bcj2_reorder.7z` | 0 | 300000 字节 | `HIT4112` | 同上 |
+| 162 | `7z:2767` | `g162_folderdigest.7z` | 0 | 79 字节 / 3 项 | `HIT2767` | folder 级 `kCRC` + SubStreams `kCRC` |
+| 183 | `7z:690` | `pe183/g183_pe_firstblock.bin` | 0 | 100 字节 | `HIT690` | **仅文件客户端**，见 8.3 |
+
+关于用户指定的 `7z a -m0=BCJ2 -m1=LZMA2 -m2=LZMA2 -m3=LZMA2`：实测该命令产出的 folder 为 `[LZMA2,LZMA2,LZMA2,BCJ2]`，正是 libarchive `4114-4116` 明确拒绝的形态（命中 `HIT4115`，`open=0` 但解出 0 字节）。因此改用 7z 支持且 libarchive 可解的 coder 组合：
+- `bcj2_c0c2` = `[COPY,LZMA2,COPY,BCJ2]`（命中 4108–4110）；
+- `bcj2_c1c2` = `[COPY,COPY,LZMA2,BCJ2]`（命中 4105–4107，不覆盖 176/177）；
+- `g1_bcj2_reorder` = 在保持 pack 数据不变的前提下重排 coder entry 得 `[LZMA2,COPY,COPY,BCJ2]`（命中 4111–4113）。
+
+没有用相近样本冒充：三条分支各自使用不同 coder 排列，且都由 `parse_7z.py` 打印的 folder 结构核对过。
+
+### 8.3 #183 的客户端边界（不是死代码）
+
+`src_fuzzer` 使用 `archive_read_open_memory(a, data, size)`（单块整数输入），该形态下 690 行**结构性不可达**：
+- 首次 `__archive_read_ahead(a, 0x40, &bytes)` 的 `bytes` 等于整块大小；
+- 进入 690 的前提 `bytes < offset + 0x18` 要求 `offset+0x18 > size`；
+- 随后的第二次 `ahead(offset+0x18)` 又要求 `offset+0x18 ≤ size`，二者矛盾 ⇒ 第二次 ahead 在 688 直接 FATAL，690 永不执行。
+
+用文件客户端（`archive_read_open_filename(..., read_size=1MiB)`）并令 `e_lfanew=1,500,000 > 1MiB` 后可达：`media/pe183/g183_pe_firstblock.bin`，`open=0`、解出 100 字节、gdb `HIT690`（`bt`: `get_pe_sfx_offset → get_data_offset → bid`）。记录口径：**文件客户端下已证实到达；当前 src_fuzzer 内存客户端下不可达（harness 限制）**。
+
+### 8.4 重判与计数
+
+- 12/12 `undetermined → confirmed_reached`；
+- 到达未证实：**85 → 73**；已证实：**109 → 121**；
+- 12 条的容量判定不变（全部 `bounded`），本轮 `violatible` 仍为 **0**。
+
+### 8.5 campaign 收尾（8 单元 × 10 分钟）
+
+| 单元 | 执行数 | 新增 units | 期末 cov（累计覆盖块数） | 退出 | ASan 崩溃 |
+|---|---|---|---|---|---|
+| x86 | 1,750,734 | 2,041 | 3,768 | 124 | 0 |
+| arm | 1,408,218 | 1,409 | 3,866 | 124 | 0 |
+| thumb | 1,884,977 | 1,523 | 3,921 | 124 | 0 |
+| ia64 | 2,787,087 | 1,568 | 3,932 | 124 | 0 |
+| ppc | 2,469,958 | 1,659 | 3,908 | 124 | 0 |
+| riscv | 3,594,784 | 1,963 | 3,905 | 124 | 0 |
+| delta | 1,376,303 | 753 | 3,794 | 124 | 0 |
+| bcj2 | 1,297,714 | 1,686 | 4,020 | 124 | 0 |
+| **合计** | **16,569,775** | **12,602** | — | 8/8 = 124 | **0** |
+
+- 全部 `EXIT=124` 为外层 10 分钟时间盒收尾，不是崩溃退出；未出现 139/134。
+- `ERROR: AddressSanitizer` 在 1.7 MB 日志中匹配 **0** 次。
+- 日志：`media/campaign.log`。
+
+### 8.6 复现入口
+
+- 生成：`media/gen_probe7z.py`、`media/gen_g1_rest.py`、`media/gen_big.sh`、`media/gen_big2.sh`、`media/gen_pe183.py`
+- 校验：`media/check_target.py`（open / entries / bytes / sha256）
+- 行命中：`media/ev_final.gdb` + `media/run_ev_final.sh`；#183 用 `media/pe183.gdb`（python3 + 文件客户端）
+- 结构核对：`media/parse_7z.py`、`media/list_methods.sh`

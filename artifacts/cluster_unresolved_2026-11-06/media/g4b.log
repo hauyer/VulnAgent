@@ -1,0 +1,12 @@
+﻿=== g2_x86_prevmask.7z
+=== g4_bad_crc.7z
+HIT 7z:1169
+#0  archive_read_format_7zip_read_data (a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:1169
+#1  0x00005e6d94b9b5c0 in _archive_read_data_block (_a=0x51d000000080, buff=<optimized out>, size=<optimized out>, offset=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read.c:1072
+=== g4_unknown_prop.7z
+HIT 7z:3560
+#0  slurp_central_directory (a=0x51d000000080, zip=0x52a000006200, header=0x7cc578200060) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:3560
+#1  archive_read_format_7zip_read_header (a=0x51d000000080, entry=<optimized out>) at /tmp/vulnagent-build/src-full/libarchive/archive_read_support_format_7zip.c:933
+ALLDONE
+LIB=/tmp/lab/libarchive/libarchive.so
+TOTAL=5 OPEN_OK=5 NONEMPTY=1
