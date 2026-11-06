@@ -209,6 +209,11 @@ class TaintSummary:
     index_digest: str
     paths: tuple[TaintPath, ...] = ()
     paths_by_callsite: dict[str, str] = field(default_factory=dict)
+    #: AUD-28: representative ``path_id`` -> the concrete ``path_id`` values it
+    #: folded in. Merge key is source identity + sink function/location + hazard
+    #: class (tier/subtype) + confidence; the shortest path is the
+    #: representative, so every suppressed id stays recoverable from here.
+    merged_path_ids: dict[str, tuple[str, ...]] = field(default_factory=dict)
     summary_table: dict[str, FunctionSummary] = field(default_factory=dict)
     truncated: bool = False
     reason: str = ""
@@ -858,6 +863,33 @@ def _step(fact: dict, kind: str, *, via_global: bool = False, function: str = ""
     )
 
 
+def _merge_key(path: TaintPath) -> tuple:
+    """AUD-28: equivalence key for one path (the shortest one is the lead).
+
+    ``(source identity, sink function, sink location)`` plus the hazard class
+    and confidence. The extra two fields are not cosmetic: the existing triage
+    keys one ``memcpy`` line by ``subtype``/``tier`` (destination write vs
+    source read) and picks representatives by confidence, so folding across
+    them would relabel the lead tier and change the frozen 369-location view.
+    """
+
+    source = path.source
+    sink = path.sink
+    return (
+        source.kind,
+        source.function,
+        source.name,
+        source.file,
+        int(source.line or 0),
+        sink.function,
+        sink.file,
+        int(sink.line or 0),
+        sink.tier,
+        sink.subtype,
+        path.confidence,
+    )
+
+
 def _path_id(source: TaintSource, sink: SinkRef, steps: tuple[TaintStep, ...]) -> str:
     payload = [
         source.kind,
@@ -902,6 +934,12 @@ class _Tracer:
         #: same global inside the same function is the same unit of work; it is
         #: charged once per source trace. Hits/reachability are unchanged.
         self.global_hit_pairs: set[tuple[str, str]] = set()
+        #: AUD-28: one representative per equivalence key; the shortest path
+        #: wins. ``merged_path_ids`` keeps every folded ``path_id`` recoverable.
+        self.representatives: dict[tuple, TaintPath] = {}
+        self.merged_path_ids: dict[str, list[str]] = {}
+        self.paths_visited = 0
+        self.merged_paths = 0
 
     def trace(self, function: str, parameter_name: str) -> None:
         self._walk(
@@ -912,6 +950,11 @@ class _Tracer:
             visited=frozenset({function}),
             via_global=False,
         )
+        for tier in _TIER_ORDER:
+            self.paths[tier] = [
+                path for path in self.representatives.values()
+                if path.sink.tier == tier
+            ]
 
     def _walk(
         self,
@@ -1389,12 +1432,37 @@ class _Tracer:
         self._record(path, "read")
 
     def _record(self, path: TaintPath, tier: str) -> None:
-        """Count and store one path; every cap hit MUST fail closed."""
+        """Count and store one path; every cap hit MUST fail closed.
+
+        AUD-28: paths are folded on ``_merge_key`` while the trace runs, so
+        neither memory nor ``summary.paths`` grows with the different routes
+        that reach the same sink from the same source. ``per_source`` still
+        charges every visited path, keeping the cap maths and its fail-closed
+        semantics unchanged.
+        """
 
         self.per_source += 1
+        self.paths_visited += 1
         if self.per_source > self.caps.max_paths_per_source:
             raise _BudgetExceeded("max_paths_per_source")
-        self.paths[tier].append(path)
+        key = _merge_key(path)
+        current = self.representatives.get(key)
+        if current is None:
+            self.representatives[key] = path
+            return
+        self.merged_paths += 1
+        if path.path_id == current.path_id:
+            return
+        if (path.path_len, path.path_id) < (current.path_len, current.path_id):
+            # The new path is a better (shorter) representative: the previous
+            # one joins the folded set, carrying its own folded ids with it.
+            folded = self.merged_path_ids.pop(current.path_id, [])
+            folded.append(current.path_id)
+            folded.extend(self.merged_path_ids.pop(path.path_id, []))
+            self.merged_path_ids[path.path_id] = folded
+            self.representatives[key] = path
+            return
+        self.merged_path_ids.setdefault(current.path_id, []).append(path.path_id)
 
 
 def _source_of(function: str, name: str, fact: dict, position: int) -> TaintSource:
@@ -1633,6 +1701,9 @@ def build_taint_summary(
         "steps": 0,
         "paths": 0,
         "global_flows": 0,
+        #: AUD-28: raw paths emitted before folding vs folded duplicates.
+        "paths_visited": 0,
+        "paths_merged": 0,
     }
     if scope:
         counters["scope_files"] = len(scope)
@@ -1782,6 +1853,7 @@ def build_taint_summary(
     global_names = _global_names({name: grouped[name] for name in analyzed})
     subset = {name: grouped[name] for name in analyzed}
     paths: list[TaintPath] = []
+    merged_path_ids: dict[str, tuple[str, ...]] = {}
     if not budget:
         try:
             for entry in entry_functions:
@@ -1806,6 +1878,10 @@ def build_taint_summary(
                     )
                     tracer.trace(entry, name)
                     counters["global_flows"] += tracer.global_flows
+                    counters["paths_visited"] += tracer.paths_visited
+                    counters["paths_merged"] += tracer.merged_paths
+                    for representative, folded in tracer.merged_path_ids.items():
+                        merged_path_ids[representative] = tuple(folded)
                     # High tiers first; ``read`` is deferred and cannot eat budget.
                     for tier in ("write", "exec", "leak"):
                         paths.extend(tracer.paths[tier])
@@ -1835,10 +1911,13 @@ def build_taint_summary(
 
     counters["functions_analyzed"] = len(analyzed_summaries)
     counters["steps"] = sum(steps_per_function.values())
-    counters["paths"] = len(paths)
 
     if budget:
         status, truncated, reason = "budget_exhausted", True, REASON_BUDGET_PREFIX + budget
+        # Fail closed: a cap hit never leaks partially folded paths or their
+        # folded-id map (``budget_exhausted => paths == ()``).
+        paths = []
+        merged_path_ids = {}
     elif paths:
         status, truncated, reason = "path_found", False, ""
     elif analysis_complete:
@@ -1853,12 +1932,15 @@ def build_taint_summary(
             else REASON_RECURSIVE_INCOMPLETE
         )
 
+    counters["paths"] = len(paths)
+
     return TaintSummary(
         status=status,
         taint_digest=digest,
         index_digest=index_digest(index),
         paths=tuple(sorted(paths, key=lambda item: item.path_id)),
         paths_by_callsite=paths_by_callsite,
+        merged_path_ids=merged_path_ids,
         summary_table=analyzed_summaries,
         truncated=truncated,
         reason=reason,

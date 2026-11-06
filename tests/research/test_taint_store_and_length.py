@@ -426,3 +426,63 @@ class TestBudgetStillFailsClosed:
         assert hypothesis.taint_status == "budget_exhausted"
         assert hypothesis.taint_reason == summary.reason
         assert hypothesis.taint_path == ()
+
+
+# ---------------------------------------------------------------------------
+# AUD-28: equivalent routes to one sink fold into one representative path.
+# ---------------------------------------------------------------------------
+
+_MERGE = """\
+#include <stdint.h>
+void sink(uint8_t *dst, uint8_t *src) {
+  uint8_t y = *dst;
+  dst[0] = y;
+}
+void via_a(uint8_t *dst, uint8_t *src) {
+  sink(dst, src);
+}
+void via_b(uint8_t *dst, uint8_t *src) {
+  sink(dst, src);
+}
+void entry(uint8_t *dst, uint8_t *src) {
+  sink(dst, src);
+  via_a(dst, src);
+  via_b(dst, src);
+}
+"""
+
+_MERGE_STORE_LINE = 4
+
+
+class TestEquivalentPathMerge:
+    """AUD-28: same (source identity, sink function/location, hazard class)
+    keeps one shortest path; every folded ``path_id`` stays recoverable."""
+
+    async def test_three_routes_fold_into_the_shortest_representative(
+        self, tmp_path: Path,
+    ) -> None:
+        index = await _index(tmp_path, _MERGE, name="merge")
+        summary = index.taint
+        assert summary is not None
+
+        store_paths = [
+            path for path in summary.paths
+            if path.sink.subtype == ARRAY_INDEX_WRITE
+        ]
+        assert summary.status == "path_found"
+        assert len(store_paths) == 1
+        assert summary.counters["paths"] == 1
+        # Three real routes were emitted; two are folded, not discarded.
+        assert summary.counters["paths_visited"] == 3
+        assert summary.counters["paths_merged"] == 2
+
+        representative = store_paths[0]
+        assert representative.sink.function.endswith("sink")
+        assert representative.sink.line == _MERGE_STORE_LINE
+        # The direct entry -> sink route is the shortest one (one edge).
+        assert representative.path_len == 1
+        folded = summary.merged_path_ids[representative.path_id]
+        assert len(folded) == 2
+        assert representative.path_id not in folded
+        assert len(set(folded)) == 2
+        assert all(len(item) == 16 for item in folded)
