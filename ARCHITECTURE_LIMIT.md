@@ -96,6 +96,42 @@ A2（路径合并）**有效但只省存储**：libarchive 03b4260 baseline 从 
    - 真实库基线：libarchive 03b4260 的 369 leads 必须逐位置一致；libxml2/quickjs 用冻结 `blind_config.json` 复跑，报告 lead 数、真值档位/名次、`exhausted`、耗时。
 4. **回退**：summary 分支若未达等价，默认开关切回 legacy；不删除 legacy 直到退场条件满足。
 
+## 6.1 下一步怎么开工（W1–W7 的施工顺序与验收判据）
+
+**先做 W1，但先以 shadow 模式做，不直接切默认。** 理由：摘要骨架已经存在（`FunctionSummary`、`_direct_summary`、`_substitute`、`_components`），但 `_Tracer` 从未读取 `self.summaries`（[L922](file:///d:/课程设计小学期/VulnAgent/src/vulnagent/research/taint.py#L922)）。在不知道“摘要比 legacy 少哪些 lead”之前补 W2–W4 属于盲写；W1-shadow 先把差距变成可数的 `same/missing/extra`，后续每一项才有可验收的单调改进指标。
+
+推荐顺序与理由：
+
+1. **W1-shadow（先做，0.5–1 人日）**。同一索引、同一 caps 下并行跑 legacy 与摘要，只输出差异，不改默认、不改报告。它同时验证 W1 的骨架接线是否成立，并为 W2/W3/W4 排序。
+2. **W2 与 W3 按 shadow diff 的最大 missing 簇决定先后**（各 0.5–1 人日）。若 missing 集中在“调用者把缓冲区传给被调者”先 W2；集中在“返回值继续被索引”先 W3。
+3. **W4 全局流**（0.5–1 人日）。可与 W2/W3 并行实现，但必须在 W1-shadow 里单独统计它的 missing 簇，避免把全局问题误算到参数流。
+4. **W6 字段写 sink**（0.5–1 人日）。若目标是 quickjs 可提前，与 W2–W4 无依赖；但必须与 UAF 语义分开报告。
+5. **W5 witness 降级**（0.5 人日）。放在摘要能产出 lead 之后，否则没有可渲染的 witness 可验。
+6. **W7 预算/三态收尾**（0.5 人日）。必须在 W1–W5 等价性达标后再做，避免用 cap 语义变化掩盖召回差异。
+7. **全量重跑与冻结复跑**（0.5 人日）。见下方总 gate。
+
+### 每项的验收判据（可跑出数）
+
+| 项 | 判据（命令 + 数值） | 不通过的样子 |
+|---|---|---|
+| W1-shadow | 产出 `artifacts/architecture_shadow/<commit>.json`，含 `same/missing/extra` 三个位置集合计数；默认模式插桩 `legacy_walk_calls == 0`，shadow 模式 `>= 1`；libarchive baseline 摘要侧耗时 `< 407.28 s`。**默认切换另设 gate：`same == 369 且 extra == 0`** | 拿不出差异计数，或用“看起来对”代替位置集合比较 |
+| W2 | 新增 fixture：`void fill(uint8_t *out){ out[0]=... }` 经调用者写入，摘要必须给出该 store 的精确 `file:line`；libarchive diff 的 `missing` 至少减少 1，且 `extra` 仍为 0，`same` 不下降 | missing 减少但 extra 增加（假阳性换召回） |
+| W3 | 新增 fixture：`uint8_t *p = get(in); p[0]=...` 必须给出精确 `file:line`；diff 指标同 W2（`missing↓`、`extra==0`、`same` 不降） | 只能找到“函数级”而不能定位到 sink 行 |
+| W4 | 复用 `test_taint_budget.py` 的 `g_cur` 链：摘要与 legacy 的 sink 位置集合完全相同；摘要模式 `max_global_flows` 命中数 `== 0`；diff 的 `missing` 中 global 簇降为 0 | 靠调大 `max_global_flows` 通过 |
+| W5 | libarchive baseline 每条 lead 满足 `witness_kind` 有值、`witness_steps >= 1`、`witness_steps_max <= 32`；报告 `missing_evidence_ids == []`；`leads_with_witness == leads_total` | 把 summary-only 写成完整逐步链，或证据缺口非空 |
+| W6 | fixture 内联字段写产出 `subtype_counts["field_write"] >= 1` 且精确 `file:line`；quickjs 冻结复跑 lead 集包含 `list.h:51`（`exact` 档）。该 lead 只能标 candidate，不得写成 UAF confirmed | 用字段写 lead 冒充 UAF 判定 |
+| W7 | 摘要模式插桩：`max_path_len` 命中 `== 0`；`max_summary_depth` 命中映射为 `taint_budget_exhausted:max_summary_depth` 且 `paths == ()`；libarchive baseline `status != budget_exhausted`；`tests/research`+`tests/architecture` 全绿 | 仍有分支因 `max_path_len` 导致全库 fail-closed |
+| 总 gate | libarchive 03b4260 的 lead 位置集合与 `b117fd9` 基线**逐位置相等（369）**；libxml2/quickjs 用冻结 `blind_config.json` 复跑，报告 lead 数、真值档位/名次、`exhausted`、耗时；`python -m pytest tests/research tests/architecture -q` 全绿 | 只报 lead 数不报位置集合，或改了冻结配置 |
+
+最小起点命令（W1-shadow 的第一天）：
+
+```powershell
+python experiments/taint_recall_eval.py --only libarchive-03b4260-baseline --out artifacts/architecture_shadow
+python -m pytest tests/research tests/architecture -q --basetemp="$env:TEMP\pytest_w1"
+```
+
+差异脚本应只读两份 run JSON（legacy / summary），按 `(file,line,function,subtype,tier)` 求交并输出 `same/missing/extra`；不要靠人工看报告。
+
 ## 7. 不要再尝试的补救（已证伪）
 
 - 调大 `max_path_len` / `max_global_flows`：只是延后爆炸，且用户明确视为作弊。
