@@ -39,8 +39,8 @@ SHA-256：`756498CDB1A7B4F931EE057B7F7C048FED71C009710879F23A700DAFEDC51015`
 | 容量 `bounded` | **194** |
 | 容量 `violatible` | **0** |
 | 容量 `undetermined` | **0** |
-| 到达 `confirmed_reached` | **121**（109 + §8 补齐 12） |
-| 到达 `undetermined` | **73**（85 − 12） |
+| 到达 `confirmed_reached` | **124**（109 + 上轮 3 + §8 补齐 12；口径见 §9） |
+| 到达 `undetermined` | **73**（85 − 12；口径见 §9） |
 | `not_index_sink` 批量定性 | **65 条**（#195–#259，N/A，见 §4） |
 | 累计已判（含上轮 3 条） | **197 / 197 个 REACH-JUDGE 项** |
 | 未判（REACH-JUDGE） | **0 条** |
@@ -494,7 +494,8 @@ python -c "import random; r=random.Random(20261106); print(sorted(r.sample(range
 ### 8.4 重判与计数
 
 - 12/12 `undetermined → confirmed_reached`；
-- 到达未证实：**85 → 73**；已证实：**109 → 121**；
+- ~~“到达未证实 85 → 73；已证实 109 → 121”~~ **已作废**：该组只在 #1–#194 子集内计算，遗漏上轮 3 条已证实，`121 + 73 = 194 ≠ 197`；校正后的唯一口径见 §9；
+- 校正口径：容量 bounded **197** = 到达已证实 **124** + 到达未证实 **73**；
 - 12 条的容量判定不变（全部 `bounded`），本轮 `violatible` 仍为 **0**。
 
 ### 8.5 campaign 收尾（8 单元 × 10 分钟）
@@ -521,3 +522,31 @@ python -c "import random; r=random.Random(20261106); print(sorted(r.sample(range
 - 校验：`media/check_target.py`（open / entries / bytes / sha256）
 - 行命中：`media/ev_final.gdb` + `media/run_ev_final.sh`；#183 用 `media/pe183.gdb`（python3 + 文件客户端）
 - 结构核对：`media/parse_7z.py`、`media/list_methods.sh`
+
+---
+
+## 九、四态口径校正（2026-11-06）
+
+### 9.1 作废项（不静默改数）
+
+| 作废数字 | 出处 | 作废原因 |
+|---|---|---|
+| `confirmed_reached 109 → 121` | §8.4（旧） | 只在 #1–#194 轮次子集内计算，遗漏上轮已判 3 条 |
+| `undetermined 85 → 73` 与上项并列 | §8.4（旧） | `121 + 73 = 194 ≠ 197`，与“累计已判 197”矛盾 |
+| §2 旧行 `confirmed_reached 121 / undetermined 73` | §2（旧） | 同上，分子集与累计口径混用 |
+
+### 9.2 唯一四态表（互斥，加总校验）
+
+重算脚本：`tools/recount_four_states.py`；输出：`recount_four_states.json`。
+
+| 态 | 条数 | 来源字段 / 依据 |
+|---|---|---|
+| `bounded`（容量有界 **且** 到达已证实） | **124** | §3 到达列 `confirmed_reached`=109 + 上轮 3 + §8.2 补充 12 |
+| `violatible` | **0** | 原始 JSON `capacity.states.capacity_violatible` |
+| `undetermined`（到达未证实，容量仍 bounded） | **73** | §3 到达列 `undetermined`=85 − §8.2 已证实 12 |
+| `not_index_sink` | **65** | `capacity.states.capacity_unresolved`(262) − REACH-JUDGE 197 |
+| **合计** | **262** | `124 + 0 + 73 + 65 = 262` ✅ |
+
+交叉校验：
+- 容量 bounded 并集 = `124 + 73 = 197`，与 §2“累计已判 197/197”一致；
+- 可判宇宙 = 原始 JSON `capacity_unresolved = 262`；`bounded 197 + not_index_sink 65 = 262`。

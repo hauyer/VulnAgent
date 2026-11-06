@@ -111,6 +111,7 @@ artifacts/benchmark/gt_sealed/
 # Local verification and test scratch output (keep on disk, exclude generated workspaces).
 /artifacts/independent_verify/
 /artifacts/local_scratch/
+/artifacts/_quarantine/
 
 # Locally extracted upstream trees used while reviewing VulnGym source caches.
 # Keep the user's existing files on disk, but do not traverse or add these

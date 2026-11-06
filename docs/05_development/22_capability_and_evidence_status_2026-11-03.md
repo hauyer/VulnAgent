@@ -226,6 +226,14 @@
 2. report 的 PDF 路径：缺 `.[report-export]` 可选依赖，PDF 单测 1 例失败；按规则不自行安装。
 3. Windows 沙箱：Job Object 限制使 15 条 unit 用例在 `fail_closed` 降级状态下失败，不影响 Linux/容器路径的代码正确性判断，但不能声称"unit 全绿"。
 
+### 5.4 已知检测器盲区：Windows/MSVC-target clang ASan 与 `_aligned_malloc`
+
+实测范围仅限本机 Windows + LLVM 23.1.2（target `x86_64-pc-windows-msvc`）clang ASan + Windows SDK 10.0.26100.0、MSVC 14.44.35207：对 `_aligned_malloc(16, 64)` 返回区域读 `p[-1]`（1 字节左越界读），程序 exit 0、stderr 0 字节、ASan 无报告；同批普通 `malloc` 对照组在同一环境被报 `heap-buffer-overflow`（exit 1）。因此结论只能写成"这套 Windows/MSVC-target clang ASan 对 `_aligned_malloc` 分配区的越界访问不可见"，**不能**写成"ASan 在 Windows 不可用"——普通 `malloc` 组被抓即证明 ASan 本身在该环境生效。
+
+实测方式：`artifacts/native_asan_probe_2026-11-03/blind_spot_2026-11-04/` 的 `probe_malloc.c` / `probe_aligned.c` 两份极小探针，分别由 `run_probe.ps1`（Windows clang++）与 `run_probe.sh`（WSL2 g++）编译运行，记录 build/run exit code 与 stderr 是否含 `ERROR: AddressSanitizer`；判定规则为"对齐分配组未被抓则该平台 `blind_spot_aligned_alloc=true`"。汇总见 [blind_spot.json](../../artifacts/native_asan_probe_2026-11-03/blind_spot_2026-11-04/blind_spot.json)（Windows=`true`，WSL2=`false`），假设与盲区台账见 [ASSUMPTIONS.md](../../artifacts/native_asan_probe_2026-11-03/ASSUMPTIONS.md) 的 KB-001。
+
+替代路径：需要可靠捕获对齐分配越界时，在 WSL2（Ubuntu-22.04，`g++ 11.4.0 -fsanitize=address` + libasan）复跑；本轮同用例在 `posix_memalign` 分配区被报 `heap-buffer-overflow`，且无需容器。该盲区尚未接入预检/拒绝逻辑，`native_gate.py`、`compiler.py`、`sandbox/` 本轮未改。
+
 ---
 
 ## 6. 文档-代码差异清单（以代码为准）

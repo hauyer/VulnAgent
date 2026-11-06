@@ -570,6 +570,8 @@ tests/research                                           559 passed, 1 skipped i
 
 两次快照之间 11 个既有的 tracked 改动（`.gitignore`、`docs/*`、`report/*`、`research/program_facts.py`、`program_index.py`、`run_campaign.py`、`taint.py`、`tests/unit/test_agent_runtime.py`）名称与状态完全一致，无第三方路径变动。
 
+**未控变量已消除（2026-11-05）**：用与首次失败完全相同的命令形态（带 `--basetemp D:\tmp\pytest-evid-fix`）补跑一次，结果 `5 passed in 58.58s`。带 basetemp 的原始命令形态亦 5/5 通过，此项关闭。
+
 **结论：不能复现，定性为当时外部并发写入导致的运行期干扰，非本测试缺陷。** 依据：(1) 同一命令连跑两次均 5/5 全绿；(2) 两次快照的 tracked 路径集合与状态逐个相同；(3) 唯一增量是测试自身写出的 untracked `artifacts/agent_model_calls/*`，排除在判定口径外。首次失败发生在 15.21s 内且 5 条用例同时快速失败（首轮 fuzz 立即失败、`test_exact_cross_task_memory` 拿到 0 runner），符合"某个被所有用例共享的模块处于半写入状态"的形态，而非单条用例的确定性缺陷。
 
 ### 14.9 规格纠正（用户 2026-11-05 签核）
