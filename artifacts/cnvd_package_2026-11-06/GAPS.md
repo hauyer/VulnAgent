@@ -24,6 +24,12 @@
 | G-11 | 报送人/单位/联系方式 `unknown` | 缺证据 | 能（用户填写） | 是 |
 | G-12 | 正式 run 原始产物在 `.gitignore` 外（`independent_verify/` 被忽略） | 缺通道（分发） | 能（打包时复制，不依赖 git） | 否（本地可查） |
 
+> **2026-11-06 更新（重跑 `verify-sealed-d301bcbabcf0`）**：G-04 / G-05 / G-06 已在**新 case_root**补齐，
+> `discovery_log` / `run_identity` / `harness_type_origin` 三项由 `missing` 变为 `ok`
+> （`rerun_44034/evidence_audit_rerun.json`）。`source_identity` 由 `missing` 变 `undetermined`
+> （快照存在但无记录哈希）。`evidence_grade` 仍是 `incomplete`，只剩 **`fixed_evidence`** 一项。
+> 台账 `evidence_grade` 字段未改绑到新 case_root（值仍是 `incomplete`），`count_course_eligible` 仍为 **0**。
+
 ---
 
 ## 1. 判定链现状（基线）
@@ -32,6 +38,7 @@
 - 44034：`pending_course_rubric`，reasons = `rubric_ambiguous=True`、`no independent verification run / root-cause evidence`。
 - `evidence_grade = incomplete`，缺 5 项：`discovery_log`、`run_identity`、`harness_type_origin`、`fixed_evidence`、`source_identity`
   （`audit/evidence_audit_arvo44034_exact.json:7-13`）。
+  **这是旧 case_root（`CASE_CLOSURE/raw`）的结果**；重跑后的新 case_root 只剩 `fixed_evidence` 一项，见 §3.1。
 - 正式 sealed 验证：`verify-sealed-0d7def739df7`，`state=reached`、`fix_validated=null` → `UNCERTAIN`。
 - 台账回写：`not_confirmed`，未写盘（`audit/writeback_44034_outcome.json`）。
 
@@ -71,7 +78,7 @@
 
 ---
 
-## 3. 证据采集格式类缺口（G-04 / G-05 / G-06）——不联网可修
+## 3. 证据采集格式类缺口（G-04 / G-05 / G-06）——不联网已补齐（见 §3.1）
 
 ### G-04 `discovery_log` 绑定失败
 - **现象**：`exact_run1.err` 含 `Running: /tmp/poc`，但 audit 仍判 `log_does_not_bind_input`
@@ -89,6 +96,39 @@
 ### G-06 `harness_type_origin` 缺失
 - **不联网做法**：harness 源码 `raw/gstoraster_fuzzer.cc`（2833 B）已在本地；补记其来源类型
   （镜像内原装 libFuzzer harness，`LLVMFuzzerTestOneInput` 在 `gstoraster_fuzzer.cc:114`）与生成方式（非本项目生成）。
+
+### 3.1 重跑结果（2026-11-06，`verify-sealed-d301bcbabcf0`）
+
+重跑只改 wrapper 的输入路径（`/tmp/poc` → `/workspace/poc.bin`），判定逻辑与阈值未动。
+新 case_root：`rerun_44034/case/`；审计输出：`rerun_44034/evidence_audit_rerun.json`。
+
+| 项 | 旧 case_root（`CASE_CLOSURE/raw`） | 新 case_root（`rerun_44034/case`） | 依据 |
+|---|---|---|---|
+| `discovery_log` | `missing`（3 个候选均 `log_does_not_bind_input`） | **`ok`** | 日志含 `Running: /workspace/poc.bin` → 解析到 `case/poc.bin`，sha256 `4e800496…cf6b` 与记录输入一致（`evidence_audit_rerun.json`：`input_markers=/workspace/poc.bin`） |
+| `run_identity` | `missing`（`run_identity_json_absent`；`target_hash/run_id/build_config/sanitizer` 不可推） | **`ok`** | `case/run_identity.json` 由真实文件推导，`derived_from` 列出 6 个来源（见下表） |
+| `harness_type_origin` | `missing`（`type_origin_not_in_run_metadata`；gate 本身早已 `clean`） | **`ok`** | `case/run_identity.json.harness_validity` 记录 `gate_source=static_harness_validity`、`evaluated_at`、`type_origin=clean`；标注 `evaluated_post_hoc=true` |
+| `source_identity` | `missing`（`no_recorded_vuln_sources`） | `undetermined` | 新增 `case/src/ghostpdl/pdf/pdf_font.c`（68065 B，sha256 `7a001370…2a84`），但记录里没有可比对哈希 → `no_recorded_source_hash` |
+
+**`run_identity` 六个必填字段的取证路径（全部来自既有产物/本地镜像，无一项手填）**
+
+| 字段 | 值 | 来源 |
+|---|---|---|
+| `run_id` | `verify-sealed-d301bcbabcf0` | `rerun_44034/work_root/verify-sealed-d301bcbabcf0/run_manifest.json` 的 `run_id` |
+| `build_config` | `-O1 -fno-omit-frame-pointer … -fsanitize=fuzzer-no-link` | 同目录 `compile.log` 的 `CFLAGS=` 行 |
+| `sanitizer` | `address` | 同上，`-fsanitize=address` 派生 |
+| `trigger_input_sha256` | `4e800496…cf6b` | `case/poc.bin` 实测（与台账 `input_sha256` 相同） |
+| `harness_hash` | `1c0fd454…5202` | `raw/gstoraster_fuzzer.cc`（2833 B）实测 sha256 |
+| `target_hash` | `6201f591…de8a` | 镜像内 `/src/ghostpdl/pdf/pdf_font.c` 导出后的聚合哈希 |
+
+**必须"重跑才有"的字段**：只有 `discovery_log` 的绑定行。旧日志里的 `/tmp/poc` 不可解析到 case_root，
+改写历史日志不在本线权限内，所以只能重跑产出新日志。`run_identity` 的六个字段**不需要重跑**，
+但 `target_hash` 需要**从镜像导出源码**（只导出 `pdf_font.c` 一个文件，因此该哈希只覆盖这一个文件，
+不代表完整 ghostpdl 源码树）。
+
+**未升级的部分（保持原判）**：重跑结果 `state=reached`、`exit_code=1`、`fix_validated=null`，
+判定仍是 `UNCERTAIN`；与第一次运行一致，没有因为"日志格式对齐"而改变任何状态。
+`harness_type_origin=ok` 只表示**类型来源** clean（`type_origin=clean`），
+静态**输入到达**仍为 `input_reach_state=undetermined`，不等于证明 PoC 到达入口。
 
 ---
 
@@ -137,8 +177,11 @@
 
 ## 7. 结论
 
-- 本包**不能提交**：`fixed_evidence`、`source_identity`、受影响版本范围、披露状态四项硬缺。
-- 其中 **G-04 / G-05 / G-06 是"缺通道"，不联网即可补齐**（改日志引用路径 + 生成 run_identity + 标 harness 来源）。
-- **G-02 的正式修复证据只能等网络放行**（路径 A）；路径 C 只能证明修复方向，不能改状态。
-- 补齐上述通道后，44034 最多到 `UNCERTAIN`（因无 fix 对照），`count_course_eligible` 仍为 **0**；
-  要变 1 必须先由用户裁定 G-01（`rubric_ambiguous`），且 G-02/G-03 同时补齐。
+- **已补齐（不联网）**：G-04 `discovery_log`、G-05 `run_identity`、G-06 `harness_type_origin`，
+  在新 case_root 上均判 `ok`（`rerun_44034/evidence_audit_rerun.json`）。
+- **部分补齐**：G-03 `source_identity` 由 `missing` → `undetermined`（快照已导出，但记录无可比对哈希）。
+- **仍未补齐**：`fixed_evidence`（G-02，只能等网络放行走路径 A）、受影响版本范围（G-08）、披露/CVE（G-10）、报送人信息（G-11）。
+- 重跑判定**未变**：`state=reached`、`fix_validated=null` → `UNCERTAIN`；`count_course_eligible` 仍为 **0**（台账未改动）。
+- 要变 1 仍需：用户裁定 G-01（`rubric_ambiguous`）+ G-02/G-03 同时补齐（三条同时满足才 `eligible`）。
+- **对 `evidence_grade` 而言唯一还差的一件**：
+  > "补上 fix 侧同输入、带 `Running:` 绑定的独立运行原始输出（需 fix 镜像，或用户放行自打补丁对照）。"

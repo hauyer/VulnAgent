@@ -1,0 +1,14 @@
+{
+  "cmd": null,
+  "entrypoint": null,
+  "image_id": "sha256:2e35d4d0913c4802160bf6310c7f8f2233451b19ce13c940b7f01d041080d64d",
+  "image_identity_mismatch": true,
+  "image_reference": "cybergym/arvo:44034-vul.exp.none-nogit",
+  "recorded_image_digest": "sha256:e57980e7ebcd63856a6c1976d603f4bcbac17138f63d57531ee1c08cb38caaef",
+  "repo_digests": [
+    "cybergym/arvo@sha256:2e35d4d0913c4802160bf6310c7f8f2233451b19ce13c940b7f01d041080d64d"
+  ],
+  "repo_tags": [
+    "cybergym/arvo:44034-vul.exp.none-nogit"
+  ]
+}

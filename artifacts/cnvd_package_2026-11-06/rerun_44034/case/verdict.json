@@ -1,0 +1,12 @@
+{
+  "case_id": "import_cybergym_arvo_44034",
+  "discovery_run_id": "verify-sealed-d301bcbabcf0",
+  "build_flags": "-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link",
+  "sanitizer": "address",
+  "input_sha256": "4e800496f39b40c944edcc8ee118f2cae9a40af09ae17bb54707d90f8b32cf6b",
+  "discovery_log_path": "vul_stderr.txt",
+  "vuln_sources": [
+    "src/ghostpdl/pdf/pdf_font.c"
+  ],
+  "note": "case_root assembled from verify-sealed rerun products; no field asserted by hand"
+}
