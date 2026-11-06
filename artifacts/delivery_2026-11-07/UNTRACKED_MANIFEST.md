@@ -120,18 +120,28 @@
 | `artifacts/overnight_fuzz2_2026-11-07` | 最新写入 **2026-11-07 00:54:26**；17,229 文件（统计时），`campaign/`、`corpus/` 持续增长 | 不提交、不删除 |
 
 两者 `crashes/` 目录为空（`overnight_fuzz_2026-11-07/crashes` 0 文件），不构成交付证据。
+01:05 复核：两目录仍在写入（最新文件 01:05:57 前后），因此未跟踪文件数仍在增长。
 
-## 5. 待用户决定（文本，但不在本次授权路径内）
+## 5. 文本类改动的裁定与提交（2026-11-07）
 
-| 路径 | 变更 | 内容 | 建议 |
+用户逐项裁定后，以下 5 个文件已按显式路径提交于 `14ddf0b`（staged 清单逐条可见，
+未 amend、未 `-A/-u`、未批量 add 目录）：
+
+| 路径 | 变更 | 内容 | 判决 |
 |---|---|---|---|
-| `artifacts/cluster_unresolved_2026-11-06/AUDIT_ROUND2.md` | +35/−3 | 四态口径校正：作废旧行 121/73，改为 `confirmed_reached 124`、`undetermined 73`，并给出 124+73+0+65=262 的加总校验 | 建议提交——它修正了交付报告引用的数字 |
-| `docs/current/status.md` | +8 | 新增 2026-11-04 限制：Windows/MSVC-target clang ASan 看不见 `_aligned_malloc` 越界 | 建议提交（能力边界） |
-| `docs/05_development/22_capability_and_evidence_status_2026-11-03.md` | +8 | 同上，§5.4 盲区说明 | 建议提交 |
+| `artifacts/cluster_unresolved_2026-11-06/AUDIT_ROUND2.md` | +35/−3 | 四态口径校正：作废旧行 121/73，改为 `confirmed_reached 124`、`undetermined 73`，并给出 124+73+0+65=262 的加总校验 | 提交——修正报告自身引用的数字（改错） |
+| `docs/current/status.md` | +8 | 新增 2026-11-04 限制：Windows/MSVC-target clang ASan 看不见 `_aligned_malloc` 越界 | 提交——交付报告引用的能力边界 |
+| `docs/05_development/22_capability_and_evidence_status_2026-11-03.md` | +8 | 同上，§5.4 盲区说明 | 提交——同上 |
+| `.trae/specs/AUD-16-observation-driven-loop/progress.md` | +2 | 补记 2026-11-05 带 `--basetemp` 复跑 5/5 通过 | 提交——过程记录 |
+| `.gitignore` | +1 | 新增 `/artifacts/_quarantine/` 忽略规则；只新增忽略项，不影响既有跟踪文件 | 提交——按用户要求于 message 写明 |
+
+仍未提交的文本项（不在用户裁定范围内）：
+
+| 路径 | 变更 | 内容 | 处置 |
+|---|---|---|---|
 | `docs/05_development/23_frontier_alignment_2026-11-04.md` | 新增 83,604 | 前沿对齐文档 | 待用户决定 |
-| `.trae/specs/`（19 个未跟踪 md + `progress.md` +2 行） | 文本 | AUD-16/17、NATIVE-01、PLAN-01/02、REACH-JUDGE 规格与进度 | 待用户决定；可能属于其他会话，按 `in_flight` 处理更安全 |
-| `.gitignore` | +1 | 新增 `/artifacts/_quarantine/` 忽略规则 | 待用户决定（与本次交付无关） |
-| `experiments/lead_poc_rar5_mutate.py`、`experiments/lead_poc_uu_decode.py` | 新增 3,570 字节 | 验证用 PoC 脚本 | 待用户决定（与 §11 授权范围有关） |
+| `.trae/specs/`（18 个未跟踪 md） | 文本 | AUD-16/17、HARNESS-BUILD-UNBLOCK、NATIVE-01、PLAN-01/02、REACH-JUDGE 规格 | 待用户决定；可能属于其他会话，暂按 `in_flight` 处理 |
+| `experiments/lead_poc_rar5_mutate.py`、`experiments/lead_poc_uu_decode.py` | 新增 3,570 字节 | 验证用 PoC 脚本 | 待用户决定（与 AGENTS 第 11 节授权范围有关） |
 | `artifacts/course_cases_ledger.json.lock` | 新增 1 字节 | 台账锁文件 | 不提交（临时锁） |
 
 ## 6. 复核方法
