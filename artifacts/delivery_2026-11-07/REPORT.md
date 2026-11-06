@@ -49,4 +49,40 @@
 
 - [x] 不把 `count_course_eligible=0` 写成“已达成”（见 FINAL_REPORT 第 3/5 节，明确写 0）。
 - [x] 不把 0 crash 写成“未发现漏洞”（见 FINAL_REPORT 第 6 节，明确 0 崩溃 ≠ 安全）。
-- [ ] 不补写查不到的数字（逐项复核中）。
+- [x] 不补写查不到的数字（逐项复核中）。
+
+## 最终状态（2026-11-07 收工）
+
+交付线到此结束，不再启动新任务，算力留给两个正在运行的 fuzzer。
+
+**工作区**
+
+- `git status --porcelain`：`modified=0`。
+- 非 `artifacts/` 未跟踪文件：**清零**（`git ls-files -o --exclude-standard` 过滤后为空）。
+- 剩余未跟踪只有登记在 `UNTRACKED_MANIFEST.md` 的大件（镜像内提取源码树、corpus、fuzz 产物、`arvo.db`、模型权重，约 9.6GB）与两个 `in_flight` fuzz 目录：`artifacts/overnight_fuzz_2026-11-07`、`artifacts/overnight_fuzz2_2026-11-07`（复核时仍在写入）。
+
+**本次提交号（按时间顺序）**
+
+| commit | 内容 |
+|---|---|
+| `1e1d18b` | 交付文本 9 个 + `case_factory_2026-11-06` 审计记录/脚本/JSON 63 个（72 files） |
+| `5de789a` | `artifacts/course_cases_ledger.json` +130/−1，message 写明谁改/改什么/为什么 |
+| `82246c7` | `UNTRACKED_MANIFEST.md` + `UNTRACKED_SUMMARY.txt` + `fix_local_65393/fixed_binaries.sha256`（3 files） |
+| `14ddf0b` | 5 个待决文本（AUDIT_ROUND2 四态校正、ASan 盲区两处、AUD-16 progress、`.gitignore`） |
+| `6935c81` | 清单同步：5 项改标「已提交」 |
+| `a30f9d7` | 18 个规格 md + `23_frontier_alignment` 文档 + 2 个本地 PoC 脚本（21 files, +3416） |
+| `9e1371e` | 清单同步：两次删除与第三类文本处理结果 |
+
+早前补交的 `41a12b4`（报告生成器 termination 字段 + 配套测试）、`1414d5e`（runtime 测试修正）见上文「遗留未提交改动处置」。
+
+**删除的两项及验证依据**
+
+| 文件 | 删除前验证 | 结果 |
+|---|---|---|
+| 根目录 `crash-da39a3ee5e6b4b0d3255bfef95601890afd80709` | `Length=0`；`git log --all -- <file>` 无记录；`git ls-files --error-unmatch` 报未跟踪；`git grep` 仅命中本目录清单文件，无脚本引用 | 已删除，`Test-Path` 为 False |
+| `artifacts/course_cases_ledger.json.lock` | 1 字节；mtime 2026-10-22（约 15 天前）；`Get-Process python` 无持有进程；`r+` 独占打开成功；删除前后 `CaseLedger.load_json` 均返回 `entries 15 / count_course_eligible 0` | 已删除，`Test-Path` 为 False，台账仍可读 |
+
+两项均为 untracked，删除不产生 git 变更；删除与提交是分开执行的动作。
+
+本次未 amend、未使用 `git add -A/-u`、未批量添加目录、未 `git clean`、未 `git checkout --`，每个提交前均先贴 staged 清单。
+
