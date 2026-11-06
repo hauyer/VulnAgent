@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from vulnagent.research.program_index import ensure_taint, index_from_ingest_and_map  # noqa: E402
 from vulnagent.research.program_model import ProgramModelProvider  # noqa: E402
 from vulnagent.research.taint import TaintCaps  # noqa: E402
-from vulnagent.research.taint_triage import triage_taint_paths  # noqa: E402
+from vulnagent.research.taint_triage import RANKING_KEY_FIELDS, triage_taint_paths  # noqa: E402
 
 
 def canonical(value: object) -> str:
@@ -281,16 +281,31 @@ def run_case(cfg: dict[str, Any]) -> dict[str, Any]:
         lead_paths = [item for item in paths if item.path_id in lead_ids]
         result["verdict_lead"] = classify(lead_paths, truth, truth_file)
         result["exact_at_lead"] = bool(result["verdict_lead"]["counts"]["exact"])
-        result["ranking"] = (
-            "none: taint paths are a tuple ordered by path_id, not by priority; "
-            "only set membership is reported"
+        truth_rank = next(
+            (
+                lead.rank
+                for lead in triage.leads
+                if canonical(lead.file) == truth_file and lead.line == int(truth["line"])
+            ),
+            None,
         )
+        result["ranking"] = {
+            "key": list(RANKING_KEY_FIELDS),
+            "truth_rank": truth_rank,
+            "lead_location_count": triage.lead_location_count,
+            "truth_in_top_12": bool(truth_rank is not None and truth_rank <= 12),
+        }
     else:
         result["ground_truth"] = None
         result["verdict"] = None
         result["verdict_lead"] = None
         result["exact_at_lead"] = None
-        result["ranking"] = "baseline only; no ground truth"
+        result["ranking"] = {
+            "key": list(RANKING_KEY_FIELDS),
+            "truth_rank": None,
+            "lead_location_count": triage.lead_location_count,
+            "truth_in_top_12": None,
+        }
 
     return result
 

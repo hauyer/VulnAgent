@@ -17,12 +17,18 @@ Fixed rules (see ``.trae/specs/AUD-21-taint-read-triage/spec.md``):
 
 Fail-closed: a summary that is not ``path_found`` yields ``not_applicable`` and
 an explicitly empty view. An empty view must never be read as "no lead".
+
+AUD-22 adds an ordering only (``.trae/specs/AUD-22-taint-lead-ranking/spec.md``):
+leads keep the same location set, but are sorted by a fully reproducible key
+(tier, danger, source controllability, cross-function distance, breadth, path
+length, then location identity). No path is removed or hidden, and
+``taint.py`` is untouched.
 """
 
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from vulnagent.research.taint import TaintPath, TaintSummary
@@ -36,10 +42,14 @@ __all__ = [
     "DEEP_CHAIN_MIN_EDGES",
     "MAX_TRIAGE_LEADS",
     "MAX_TRIAGE_SUPPRESSED_PER_REASON",
+    "DANGER_RANK",
+    "SOURCE_RANK",
+    "RANKING_KEY_FIELDS",
     "TriageLead",
     "TriageLocation",
     "TriageSuppressed",
     "TriageReport",
+    "cross_function_edges",
     "triage_taint_paths",
 ]
 
@@ -64,6 +74,40 @@ MAX_TRIAGE_SUPPRESSED_PER_REASON = 20
 _TIER_RANK: dict[str, int] = {"write": 0, "exec": 1, "leak": 2, "read": 3}
 _CONFIDENCE_RANK: dict[str, int] = {"medium": 0, "low": 1}
 
+#: AUD-22 fixed hazard order inside a tier (spec §3.2). Free text is not used:
+#: an unknown subtype always sorts after every known one.
+DANGER_RANK: dict[str, dict[str, int]] = {
+    "write": {
+        "memcpy_dst": 0,
+        "use_after_free": 1,
+        "str_write": 2,
+        "array_index_write": 3,
+        "alloc_size": 4,
+    },
+    "exec": {"command_exec": 0, "path_traversal": 1, "privilege_change": 2},
+    "leak": {"format_string": 0},
+    "read": {"array_index_read": 0, "macro_read": 1, "lib_read": 2},
+}
+
+#: AUD-22 source controllability (spec §3.2): a length/count parameter selects
+#: the offset directly; a buffer parameter only supplies content.
+SOURCE_RANK: dict[str, int] = {"entry_param_length": 0, "entry_param_buffer": 1}
+
+#: Fields of the frozen ordering key, in precedence order (spec §4).
+RANKING_KEY_FIELDS: tuple[str, ...] = (
+    "tier_rank",
+    "danger_rank",
+    "source_rank",
+    "min_cross_function_edges",
+    "-source_count",
+    "min_path_len",
+    "file",
+    "line",
+    "function",
+    "subtype",
+    "tier",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class TriageLead:
@@ -82,6 +126,15 @@ class TriageLead:
     suppressed_path_count: int
     sources: tuple[str, ...]
     field: str
+    #: AUD-22 ordering facts (all recomputable from the frozen paths).
+    rank: int = 0
+    danger_rank: int = 9
+    source_rank: int = 2
+    source_kinds: tuple[str, ...] = ()
+    min_cross_function_edges: int = 0
+    min_path_len: int = 0
+    cwe: str = ""
+    driven_by: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +205,10 @@ class TriageReport:
                 "deep_chain_min_edges": DEEP_CHAIN_MIN_EDGES,
                 "max_leads": MAX_TRIAGE_LEADS,
                 "suppressed_sample_per_reason": MAX_TRIAGE_SUPPRESSED_PER_REASON,
+                "ranking_key_fields": list(RANKING_KEY_FIELDS),
+                "tier_rank": dict(_TIER_RANK),
+                "danger_rank": {key: dict(value) for key, value in DANGER_RANK.items()},
+                "source_rank": dict(SOURCE_RANK),
             },
             "leads": [_lead_dict(item) for item in self.leads],
             "demoted_locations": [_location_dict(item) for item in self.demoted_locations],
@@ -175,6 +232,14 @@ def _lead_dict(item: TriageLead) -> dict[str, Any]:
         "suppressed_path_count": item.suppressed_path_count,
         "sources": list(item.sources),
         "field": item.field,
+        "rank": item.rank,
+        "danger_rank": item.danger_rank,
+        "source_rank": item.source_rank,
+        "source_kinds": list(item.source_kinds),
+        "min_cross_function_edges": item.min_cross_function_edges,
+        "min_path_len": item.min_path_len,
+        "cwe": item.cwe,
+        "driven_by": item.driven_by,
     }
 
 
@@ -262,6 +327,53 @@ def _representative_key(path: TaintPath) -> tuple[int, int, str]:
         _CONFIDENCE_RANK.get(path.confidence, 2),
         int(path.path_len or 0),
         path.path_id,
+    )
+
+
+def cross_function_edges(path: TaintPath) -> int:
+    """Number of function transitions in the frozen step sequence (AUD-22 §3.1).
+
+    Each cross-function hop appends a ``call_arg`` step whose ``function`` is
+    the caller, so comparing consecutive steps recovers the real edge count
+    without relying on ``path_len`` (call sinks carry one extra terminal step).
+    Empty function names are skipped rather than counted as a transition.
+    """
+
+    previous = ""
+    edges = 0
+    for step in path.steps:
+        current = str(step.function or "")
+        if not current:
+            continue
+        if previous and current != previous:
+            edges += 1
+        previous = current
+    return edges
+
+
+def _danger_rank(tier: str, subtype: str) -> int:
+    return DANGER_RANK.get(tier, {}).get(subtype, 9)
+
+
+def _source_rank(kind: str) -> int:
+    return SOURCE_RANK.get(kind, 2)
+
+
+def _lead_sort_key(item: TriageLead) -> tuple[int, int, int, int, int, int, str, int, str, str, str]:
+    """Frozen AUD-22 precedence (spec §4); higher-precedence fields first."""
+
+    return (
+        _TIER_RANK.get(item.tier, 9),
+        item.danger_rank,
+        item.source_rank,
+        item.min_cross_function_edges,
+        -item.source_count,
+        item.min_path_len,
+        item.file,
+        item.line,
+        item.function,
+        item.subtype,
+        item.tier,
     )
 
 
@@ -355,6 +467,7 @@ def triage_taint_paths(summary: TaintSummary) -> TriageReport:
 
         if representatives:
             best = representatives[0]
+            source_kinds = tuple(sorted({str(item.source.kind or "") for item in survivors}))
             lead_rows.append(
                 TriageLead(
                     file=key[0],
@@ -372,19 +485,20 @@ def triage_taint_paths(summary: TaintSummary) -> TriageReport:
                         sorted({_source_label(item) for item in representatives})
                     ),
                     field=best.sink.field,
+                    danger_rank=_danger_rank(tier, key[3]),
+                    source_rank=min(_source_rank(str(item.source.kind or "")) for item in survivors),
+                    source_kinds=source_kinds,
+                    min_cross_function_edges=min(
+                        cross_function_edges(item) for item in survivors
+                    ),
+                    min_path_len=min(int(item.path_len or 0) for item in survivors),
+                    cwe=best.sink.cwe,
+                    driven_by=best.sink.driven_by,
                 )
             )
 
-    lead_rows.sort(
-        key=lambda item: (
-            _TIER_RANK.get(item.tier, 9),
-            -item.source_count,
-            item.max_path_len,
-            item.file,
-            item.line,
-            item.function,
-        )
-    )
+    lead_rows.sort(key=_lead_sort_key)
+    lead_rows = [replace(item, rank=index) for index, item in enumerate(lead_rows, start=1)]
     truncated = len(lead_rows) > MAX_TRIAGE_LEADS
     if truncated:
         lead_rows = lead_rows[:MAX_TRIAGE_LEADS]

@@ -45,11 +45,12 @@ def _path(
     path_len: int = 2,
     confidence: str = "medium",
     field: str = "data[i]",
+    source_kind: str = "entry_param_buffer",
 ) -> TaintPath:
     return TaintPath(
         path_id=path_id,
         source=TaintSource(
-            kind="entry_param_buffer", name=source_name,
+            kind=source_kind, name=source_name,
             function=source_function, file="format.c", line=10,
             callsite_id="cs-entry", trust_level="low",
         ),
@@ -246,3 +247,146 @@ def test_leads_sort_write_first_then_source_count() -> None:
     assert [lead.tier for lead in report.leads] == ["write", "read"]
     assert report.total_paths == 2
     assert report.lead_path_count == 2
+
+
+# --------------------------------------------------------------------------- #
+# AUD-22: reproducible ordering (no suppression changes)
+# --------------------------------------------------------------------------- #
+
+
+def _path_with_steps(path_id: str, functions: tuple[str, ...], **kwargs: object) -> TaintPath:
+    base = _path(path_id, **kwargs)
+    steps = tuple(
+        TaintStep(
+            kind="source" if index == 0 else "index_read",
+            function=function,
+            file="format.c",
+            line=10 + index,
+            expression="a",
+            via_global=False,
+        )
+        for index, function in enumerate(functions)
+    )
+    return TaintPath(
+        path_id=base.path_id,
+        source=base.source,
+        sink=base.sink,
+        steps=steps,
+        path_len=base.path_len,
+        confidence=base.confidence,
+        control_status=base.control_status,
+    )
+
+
+def test_cross_function_edges_counts_transitions_only() -> None:
+    from vulnagent.research.taint_triage import cross_function_edges
+
+    same = _path_with_steps("same", ("format.decode", "format.decode"))
+    one_hop = _path_with_steps("hop1", ("format.read", "format.decode", "format.decode"))
+    two_hops = _path_with_steps(
+        "hop2", ("format.header", "format.read", "format.decode", "format.decode")
+    )
+
+    assert cross_function_edges(same) == 0
+    assert cross_function_edges(one_hop) == 1
+    assert cross_function_edges(two_hops) == 2
+
+
+def test_ranking_key_is_complete_and_reproducible() -> None:
+    from vulnagent.research.taint_triage import (
+        DANGER_RANK,
+        RANKING_KEY_FIELDS,
+        SOURCE_RANK,
+    )
+
+    assert RANKING_KEY_FIELDS == (
+        "tier_rank",
+        "danger_rank",
+        "source_rank",
+        "min_cross_function_edges",
+        "-source_count",
+        "min_path_len",
+        "file",
+        "line",
+        "function",
+        "subtype",
+        "tier",
+    )
+    assert DANGER_RANK["read"] == {
+        "array_index_read": 0, "macro_read": 1, "lib_read": 2,
+    }
+    assert SOURCE_RANK == {"entry_param_length": 0, "entry_param_buffer": 1}
+
+    paths = (
+        _path("p1", line=44),
+        _path("p2", line=41),
+        _path("p3", line=43, tier="write", subtype="array_index_write"),
+        _path("p4", line=42),
+    )
+    first = triage_taint_paths(_summary(*paths))
+    second = triage_taint_paths(_summary(*reversed(paths)))
+
+    assert [lead.rank for lead in first.leads] == [1, 2, 3, 4]
+    # Same digest + same set -> same order regardless of input order.
+    assert [(lead.rank, lead.line) for lead in first.leads] == [
+        (lead.rank, lead.line) for lead in second.leads
+    ]
+    # The documented key really is non-decreasing over the emitted order.
+    keys = [
+        (
+            0 if lead.tier == "write" else 3,
+            lead.danger_rank,
+            lead.source_rank,
+            lead.min_cross_function_edges,
+            -lead.source_count,
+            lead.min_path_len,
+            lead.file,
+            lead.line,
+            lead.function,
+            lead.subtype,
+            lead.tier,
+        )
+        for lead in first.leads
+    ]
+    assert keys == sorted(keys)
+
+
+def test_ranking_does_not_change_the_location_set() -> None:
+    paths = (
+        _path("p1", line=40, source_name="a"),
+        _path("p2", line=40, source_name="b"),
+        _path("p3", line=41),
+        _path("p4", line=42, tier="write", subtype="array_index_write"),
+    )
+    report = triage_taint_paths(_summary(*paths))
+
+    locations = {
+        (lead.file, lead.line, lead.function, lead.subtype, lead.tier)
+        for lead in report.leads
+    }
+    assert len(locations) == report.lead_location_count == 3
+    assert report.lead_path_count + report.suppressed_path_count == report.total_paths
+
+
+def test_ranking_prefers_index_reads_over_lib_reads() -> None:
+    index_read = _path("idx", line=51, subtype="array_index_read")
+    lib_read = _path("lib", line=40, subtype="lib_read")
+    report = triage_taint_paths(_summary(lib_read, index_read))
+
+    assert report.leads[0].subtype == "array_index_read"
+    assert [lead.rank for lead in report.leads] == [1, 2]
+
+
+def test_ranking_prefers_length_source_over_buffer_source() -> None:
+    length_source = _path(
+        "len", line=41, source_name="n", source_kind="entry_param_length",
+    )
+    buffer_source = _path("buf", line=40, source_name="b")
+    report = triage_taint_paths(_summary(buffer_source, length_source))
+
+    assert [lead.line for lead in report.leads] == [41, 40]
+    assert report.leads[0].source_rank == 0
+    assert report.leads[1].source_rank == 1
+    assert report.leads[0].source_kinds == ("entry_param_length",)
+
+
