@@ -269,6 +269,38 @@ def test_output_budget_retest_is_one_time_and_chained(tmp_path):
         )
 
 
+def test_benchmark_integration_retest_is_one_time_and_chained(tmp_path):
+    history = CourseTaskHistory(tmp_path / "history.sqlite3")
+    identity = {"repo_url": "https://github.com/example/nltk", "commit": "f" * 40}
+    history.reserve(
+        dataset="vulngym", task_key="nltk@commit-f",
+        run_id="run-original", identity=identity,
+    )
+    prior_retest = history.reserve(
+        dataset="vulngym", task_key="nltk@commit-f",
+        run_id="run-output-budget", identity=identity,
+        retest_authorization="user_authorized_output_budget_once",
+    )
+    integration = history.reserve(
+        dataset="vulngym", task_key="nltk@commit-f",
+        run_id="run-benchmark-integration", identity=identity,
+        retest_authorization="user_authorized_benchmark_integration_once",
+    )
+
+    assert integration["state"] == "retest_consumed_before_execution"
+    assert integration["authorization"] == (
+        "user_authorized_benchmark_integration_once"
+    )
+    assert integration["parent_run_id"] == prior_retest["run_id"]
+    assert integration["identity_sha256"] == prior_retest["identity_sha256"]
+    with pytest.raises(CourseTaskAlreadyConsumed, match="authorized retest slot"):
+        history.reserve(
+            dataset="vulngym", task_key="nltk@commit-f",
+            run_id="run-benchmark-integration-second", identity=identity,
+            retest_authorization="user_authorized_benchmark_integration_once",
+        )
+
+
 def test_retest_requires_exact_consumed_identity(tmp_path):
     history = CourseTaskHistory(tmp_path / "history.sqlite3")
     identity = {"task_id": "task-01", "commit": "a" * 40}

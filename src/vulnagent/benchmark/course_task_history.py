@@ -37,6 +37,7 @@ class CourseTaskHistory:
         "user_authorized_provider_telemetry_once",
         "user_authorized_context_manifest_once",
         "user_authorized_output_budget_once",
+        "user_authorized_benchmark_integration_once",
     })
 
     def __init__(self, database_path: str | Path | None = None) -> None:
