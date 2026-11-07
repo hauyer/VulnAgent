@@ -34,6 +34,26 @@
       `budget_exhausted:max_paths_per_source`、0 paths。根因见报告 §5（入口 C++ 构造
       声明无 fact + 全局伪源组合扇出），W1 内无法在不破契约的前提下救回。
 
+## W2（C++ 构造声明 fact）
+
+- [x] `std::string data_string(reinterpret_cast<...>(data), size)` 在入口文件产出
+      `kind="assignment"`、`declaration_kind="constructor"` 事实
+      （`targets=["data_string"]`、`expression_identifiers` 含 `data`）。
+- [x] in-body 原型（`void f(int a);` / 命名 declarator）不产 fact；primitive_type
+      返回类型被拒。
+- [x] 端到端：`data → std::string → memcpy(src)` 产出路径，首步为构造行 assign。
+- [x] 契约回归（第一类 fact 后立即跑）：
+      - research+architecture+source_parser+contracts：**813 passed, 1 skipped**
+      - libarchive：369 lead 位置/顺序、`1039` lead paths、`by_tier`/`by_reason`、
+        digest `7d9dc399…`、`capacity 97/272/0` 与 W1 终版逐字段一致
+      - 4/4 exact 全 True；仅 vvdec 6 条 representative id 变化（第 884 行新构造 fact），
+        lead 集合/顺序/计数/ digest 不变
+- [x] libxml2 `arvo-1972`：`path_found`、1270 摘要路径、635 lead 位置、
+      `summary_unresolved_sinks=0`；tracer 仍记录 `max_paths_per_source`，
+      `truncated=True` / `triaged_partial`（如实标注，不折算完整覆盖）。
+- [x] quickjs 复跑与 `aud29e` 逐字段一致（纯 C，不受影响）。
+- [ ] `assign`/`append`/`insert` 接收者写传播未补（本轮无路径依赖，留 W2b）。
+
 ## 交付
 
 - [x] spec/tasks/checklist/progress 四件套齐。

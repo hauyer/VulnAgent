@@ -49,6 +49,12 @@ _ASSIGNMENT_TYPES = frozenset(
     }
 )
 _INDEX_TYPES = frozenset({"subscript_expression", "index_expression"})
+#: Locally declared type nodes that can name a class (``std::string``,
+#: ``Obj``, ``std::vector<int>``). A primitive return type (``void``/``int``)
+#: marks an in-body prototype instead.
+_NAMED_TYPE_NODES = frozenset(
+    {"type_identifier", "qualified_identifier", "template_type"}
+)
 _IDENTIFIER_TYPES = frozenset(
     {"identifier", "field_identifier", "package_identifier", "type_identifier"}
 )
@@ -744,6 +750,14 @@ class NativeSourceParser:
                 assignment = self._assignment(node, source)
                 if assignment is not None:
                     facts.append({**base, "kind": "assignment", **assignment})
+            elif language == "cpp" and node.type == "declaration":
+                # Direct-initialisation (``std::string s(data, n);``): the
+                # constructor arguments are recorded in the same *assignment*
+                # shape so taint can follow "argument tainted => object
+                # contents tainted" without a second fact vocabulary.
+                construction = self._construction(node, source)
+                if construction is not None:
+                    facts.append({**base, "kind": "assignment", **construction})
             elif node.type == "return_statement":
                 facts.append({**base, **_return_fact(node, source)})
             elif node.type in _CONDITION_TYPES:
@@ -831,6 +845,75 @@ class NativeSourceParser:
                 int(item.get("column", 0)),
             ),
         )
+
+    @staticmethod
+    def _construction(node: Node, source: bytes) -> dict[str, Any] | None:
+        """C++ direct-initialisation declaration: ``T name(arg, ...)``.
+
+        Tree-sitter resolves this ambiguity by argument shape:
+
+        * arguments with real expression syntax (literals, calls, field access,
+          operators) become ``init_declarator`` + ``argument_list`` and are
+          already emitted by the ordinary assignment path;
+        * an argument list of *bare identifiers only* is parsed as a function
+          declarator whose "parameters" are ``parameter_declaration`` nodes
+          (``std::string s(data, n)`` looks like ``void s(data n)``). This
+          helper is for that second shape only.
+
+        A bare-identifier parameter is accepted as a constructor argument when
+        it carries no declarator and its whole text is one ``type_identifier``
+        *and* the declared type is a class-like name (``std::string``,
+        ``Obj``, ``std::vector<int>``). Arguments that tree-sitter reads as
+        abstract declarators (``reinterpret_cast<...>(data)``) are accepted the
+        same way. A named prototype parameter (``Obj f(MyType a)``) has a plain
+        identifier declarator and a primitive-typed parameter (``int a``) is a
+        prototype too, so both are rejected. This is bounded syntax evidence
+        ("argument tainted => object contents tainted"); it resolves no types,
+        aliases or overloads.
+        """
+
+        declared_type = node.child_by_field_name("type")
+        if declared_type is None or declared_type.type not in _NAMED_TYPE_NODES:
+            return None
+        declarator = node.child_by_field_name("declarator")
+        if declarator is None or declarator.type != "function_declarator":
+            return None
+        parameters = declarator.child_by_field_name("parameters")
+        if parameters is None:
+            return None
+        arguments = list(parameters.named_children)
+        if not arguments:
+            return None
+        for item in arguments:
+            if item.type != "parameter_declaration":
+                return None
+            type_node = item.child_by_field_name("type")
+            if type_node is None or type_node.type not in _NAMED_TYPE_NODES:
+                return None
+            argument_declarator = item.child_by_field_name("declarator")
+            if (
+                argument_declarator is not None
+                and argument_declarator.type != "abstract_function_declarator"
+            ):
+                return None
+        target = declarator.child_by_field_name("declarator")
+        targets = _identifier_names(target, source)
+        if not targets:
+            return None
+        return {
+            "targets": targets,
+            "write_targets": _write_targets(target, source)[:_MAX_WRITE_TARGETS],
+            "expression": _text(parameters, source),
+            "expression_identifiers": [
+                name
+                for item in arguments
+                for name in _identifier_names(item, source)
+            ],
+            "index_expressions": [],
+            "index_expressions_truncated": False,
+            "text": _text(node, source),
+            "declaration_kind": "constructor",
+        }
 
     @staticmethod
     def _assignment(node: Node, source: bytes) -> dict[str, Any] | None:

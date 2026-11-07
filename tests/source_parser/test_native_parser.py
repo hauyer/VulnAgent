@@ -66,6 +66,35 @@ int copy_value(const char *input, int n) {
 
 
 @pytest.mark.asyncio
+async def test_cpp_constructor_declaration_is_an_assignment_fact(tmp_path: Path) -> None:
+    source = tmp_path / "construct.cpp"
+    source.write_text(
+        "#include <string>\n"
+        "void consume(const char *data, unsigned size) {\n"
+        "    std::string data_string(data, size);\n"
+        "    void prototype(int a);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    result = await _analyze(source)
+    function = result.metadata["native_analysis"]["files"]["construct.cpp"]["functions"][0]
+
+    constructions = [
+        item for item in function["facts"]
+        if item.get("declaration_kind") == "constructor"
+    ]
+    assert len(constructions) == 1
+    fact = constructions[0]
+    assert fact["kind"] == "assignment"
+    assert fact["targets"] == ["data_string"]
+    assert {"data", "size"} <= set(fact["expression_identifiers"])
+    # A typed in-body prototype is a declaration too, but it is not a
+    # constructor call and must stay fact-free.
+    assert not any("prototype" in str(item.get("text") or "") for item in function["facts"])
+
+
+@pytest.mark.asyncio
 async def test_go_parser_exports_function_cfg_import_and_index_fact(tmp_path: Path) -> None:
     source = tmp_path / "handler.go"
     source.write_text(

@@ -56,8 +56,10 @@ _GLOBAL_SINK_LINE = 21
 _STORE_CALL_LINE = 28
 
 
-async def _index_for(tmp_path: Path, source: str) -> tuple[ProgramMap, object]:
-    (tmp_path / "lib.c").write_text(source, encoding="utf-8")
+async def _index_for(
+    tmp_path: Path, source: str, filename: str = "lib.c",
+) -> tuple[ProgramMap, object]:
+    (tmp_path / filename).write_text(source, encoding="utf-8")
     pm = await ProgramModelProvider(token_budget=4000).build(tmp_path)
     entry = pm.symbol("entry")
     assert entry is not None, "the parser must locate the synthetic entry"
@@ -196,3 +198,33 @@ void entry(uint8_t *out, size_t n) {
         # The lead surface is preserved: the reachable sink stays indexed and
         # summarised even though no path reaches it.
         assert sink_id in summary.summary_table["lib.sink_only"].direct_sinks
+
+
+class TestCppConstructorPropagation:
+    """W2: a direct-initialisation declaration is a taint-propagating fact."""
+
+    _CONSTRUCTOR = """\
+#include <string.h>
+#include <string>
+void entry(char *dst, const char *data, unsigned size) {
+  std::string data_string(data, size);
+  memcpy(dst, data_string.c_str(), size);
+}
+"""
+
+    async def test_constructor_argument_taints_the_object(self, tmp_path: Path) -> None:
+        pm, index = await _index_for(tmp_path, self._CONSTRUCTOR, filename="lib.cpp")
+        summary = build_taint_summary(index, program_map=pm)
+
+        assert summary.status == "path_found"
+        paths = [
+            path for path in summary.paths
+            if path.sink.sink_name == "memcpy" and path.source.name == "data"
+        ]
+        assert paths, "data -> data_string(constructor) -> memcpy(src) must reach the sink"
+        path = paths[0]
+        # The step proves the flow went through the declaration fact, not a
+        # coincidental name match on the argument list.
+        assert (path.steps[0].kind, path.steps[0].line) == ("assign", 4)
+        assert "data_string" in path.steps[0].expression
+

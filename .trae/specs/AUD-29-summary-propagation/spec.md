@@ -68,7 +68,8 @@ summary-only lead，而不是丢弃全部结果。
 - `direct_sinks` 仍只收真实 call sink（store/index 合成 ID 不进该字段，避免扩大
   `paths_by_callsite` 口径）。
 
-`param_to_out`（W2）与 global 流（W4）本轮不实现，字段保持现状（`()`）。
+`param_to_out`（原 W2，2026-11-07 重新定界后顺延为 W3）与 global 流（W4）本轮不实现，
+字段保持现状（`()`）。
 
 ### 3.3 摘要投影
 
@@ -101,9 +102,32 @@ summary-only lead，而不是丢弃全部结果。
 - `TaintSummary.counters` 追加整数字段 `summary_paths` / `summary_unresolved_sinks`。
 - `taint_digest`：`projection != "auto"` 时才把 `projection` 放进 payload；默认 anchor 不变。
 
+### 3.5 W2：C++ 构造声明 fact（2026-11-07 重新定界）
+
+用户把 W2 重定为“补入口参数 → 对象内容的 fact 层”，原 W2（`param_to_out`）顺延为 W3。
+盲测证据：libxml2 `arvo-1972` 入口第 24 行
+`std::string data_string(reinterpret_cast<const char*>(data), size);` 没有任何 fact，
+摘要闭包拿不到 `data_string`，`param_to_sinks=0`，tracer 只能靠全局伪源扇出直到
+`max_paths_per_source`。
+
+- tree-sitter-cpp 对“实参全是裸标识符/抽象声明符”的声明会解析成
+  `declaration → function_declarator → parameter_list`，与函数原型同形；实参含字面量/调用/
+  成员访问时则解析成 `init_declarator → argument_list`（已有 assignment fact 覆盖）。
+- 新增 `native_parser._construction`，只处理第一种形状：声明类型为类名
+  （`type_identifier`/`qualified_identifier`/`template_type`）、实参的 type 也是类名、
+  且实参 declarator 缺省或为 `abstract_function_declarator`。产出
+  `kind="assignment"` 事实（`targets=[对象名]`、`expression_identifiers=实参标识符`、
+  `declaration_kind="constructor"`），语义仅为“实参被污染 ⇒ 对象内容被污染”。
+- 拒绝：primitive_type 形参（`int a`）、普通 identifier/pointer/reference declarator
+  （命名原型参数）、`variadic_parameter_declaration`。
+- 已知残余歧义：`Obj f(SomeType)` 这类“类名返回 + 无名类名参数”在语法上与构造调用同形，
+  会被当作构造。它是保守方向（多一条传播），不是伪造路径；报告需标注。
+- `assign`/`append`/`insert` 容器写方法：先观察第一类 fact 的效果，再决定是否补第二类。
+  每补一类 fact 都要独立跑一次契约回归。
+
 ## 4. 明确做不到 / 本轮不做
 
-- W2 输出参数流、W3 返回形状（`pointee|field`）、W4 global summary、W5 报告口径、W6 字段写
+- W3 输出参数流（原 W2）、返回形状（`pointee|field`）、W4 global summary、W5 报告口径、W6 字段写
   sink、W7 `max_summary_depth` 收尾：单独立项，不在 W1 混入。
 - quickjs 真值 `list.h:51` 是字段写 + 缺生命周期语义；换架构不改变“静态只能证明指针到达
   写入点”。本轮不以命中真值为成功判据。

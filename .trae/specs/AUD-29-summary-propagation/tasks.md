@@ -38,9 +38,18 @@
     libxml2 仍 `max_paths_per_source`、0 paths（691.28s，计数已回流）。
 16. [x] 报告：`artifacts/aud29_2026-11-07/report_aud29.md`。
 
-## W2（未开工）输出参数流 `param_to_out`
+## W2（2026-11-07 已完成）C++ 构造声明 fact
 
-## W3（未开工）返回形状 `pointee|field`
+- [x] `NativeSourceParser._construction`：类名声明 + `function_declarator` +
+      裸标识符/`abstract_function_declarator` 实参 → `kind="assignment"` 事实。
+- [x] 定向单测（parser / taint 端到端）。
+- [x] 契约回归（all-core 813 passed；libarchive 369/1039/digest/97-272-0 逐字段一致；
+      4/4 exact True）。
+- [x] libxml2 `arvo-1972` → `path_found`、1270 摘要路径 / 635 lead 位置；
+      tracer 仍 `max_paths_per_source`（如实记录）。
+- [ ] W2b（可选）：`assign`/`append`/`insert` 接收者写传播；本轮无路径依赖，未补。
+
+## W3（未开工）输出参数流 `param_to_out`（原 W2）
 
 ## W4（未开工）全局变量 summary 传播
 

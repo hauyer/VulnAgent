@@ -56,3 +56,32 @@
       2 paths / 1 lead，167.51s。
 - [x] 报告：`artifacts/aud29_2026-11-07/report_aud29.md`。
 - [ ] libxml2 未达成（W1 内无解），待 W2 / fact 层补齐。
+
+## 2026-11-07（W2：C++ 构造声明 fact）
+
+- [x] 定位：tree-sitter-cpp 对 `std::string data_string(reinterpret_cast<...>(data), size)`
+      解析为 `declaration → function_declarator → parameter_list`（与函数原型同形；
+      `reinterpret_cast<...>` 是 `template_type` + `abstract_function_declarator`）。
+      实参含字面量/调用/成员访问时则走 `init_declarator → argument_list`，已有
+      assignment fact 覆盖。
+- [x] 新增 `native_parser._construction`：声明类型为类名、实参 type 为类名、
+      实参 declarator 缺省或 `abstract_function_declarator` 时，产出
+      `kind="assignment"`（`targets=[对象名]`、`expression_identifiers=实参标识符`、
+      `declaration_kind="constructor"`）。拒绝 primitive_type 形参与命名 declarator。
+- [x] 定向单测：parser（构造 fact + in-body 原型不产 fact）与 taint（
+      `data → std::string → memcpy(src)` 路径首步为 line 4 的 assign）。
+- [x] 契约回归（第一类 fact 之后，未攒批）：
+      - `tests/research + tests/architecture + tests/source_parser + tests/contracts`：
+        **813 passed, 1 skipped**（201.06s）。
+      - libarchive baseline：`total_paths=1151`、`lead_path_count=1039`、
+        `location_count=372`、`lead_location_count=369`、`by_tier`/`by_reason`、
+        `capacity(97/272/0)`、`taint_digest`、`top_leads`/`ranking` 与 W1 终版
+        **逐字段一致**（486.16s，仅计时变化）。
+      - 4/4 exact：ghostscript 332、ghostscript-real-entry 332、libmspack 374、
+        vvdec 1428，均 `exact_at_lead=True`；`path_count`/`triage` 总计数与 digest
+        不变。vvdec 有 6 条 lead 的 `representative_path_id` 变化（xAddGrain 896/898/
+        905/906/909/913），因为本文件第 884 行
+        `std::vector<GrainTaskData> grainTaskData( numTasks );` 新增了
+        `numTasks → grainTaskData` 的传播事实；lead 集合、顺序、tier、计数均未变。
+      - `capacity` 三态在 4 例中均未变化，无需改数。
+
