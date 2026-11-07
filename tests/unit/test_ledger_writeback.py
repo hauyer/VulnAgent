@@ -7,6 +7,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from vulnagent.cases.ledger_writeback import (
     CODE_ALREADY_APPLIED,
     CODE_APPLIED,
@@ -16,6 +18,7 @@ from vulnagent.cases.ledger_writeback import (
     CODE_LEDGER_CONFLICT,
     CODE_NOT_CONFIRMED,
     CODE_RUN_UNRESOLVED,
+    EVIDENCE_GRADE_VALUES,
     apply_verified_result,
     entry_sha256,
 )
@@ -252,3 +255,97 @@ def test_incomplete_evidence_still_not_eligible(tmp_path: Path) -> None:
     assert outcome.eligibility_status != "eligible"
     assert any("evidence_grade=incomplete" in reason
                for reason in outcome.eligibility_reasons)
+
+
+def test_evidence_grade_vocabulary_is_exactly_three_values() -> None:
+    assert EVIDENCE_GRADE_VALUES == ("complete", "incomplete", "unknown")
+
+
+def test_invalid_evidence_grade_is_rejected(tmp_path: Path) -> None:
+    entry = _entry()
+    ledger = _ledger(tmp_path, entry)
+    _run(tmp_path)
+    snapshot = ledger.read_bytes()
+
+    outcome = _apply(tmp_path, ledger, entry_sha256(entry), evidence_grade="ok")
+
+    assert outcome.applied is False
+    assert outcome.code == CODE_INVALID_INPUT
+    assert "evidence_grade must be one of" in outcome.detail
+    assert ledger.read_bytes() == snapshot
+    assert not ledger.with_suffix(ledger.suffix + ".audit.jsonl").exists()
+
+
+@pytest.mark.parametrize("grade", EVIDENCE_GRADE_VALUES)
+def test_every_legal_evidence_grade_is_written(tmp_path: Path, grade: str) -> None:
+    entry = _entry(evidence_grade="incomplete", review_status="pending",
+                   verification_run_id="")
+    ledger = _ledger(tmp_path, entry)
+    _run(tmp_path)
+
+    outcome = _apply(tmp_path, ledger, entry_sha256(entry), evidence_grade=grade)
+
+    assert outcome.applied is True
+    assert outcome.code == CODE_APPLIED
+    written = json.loads(ledger.read_text(encoding="utf-8"))[0]
+    assert written["evidence_grade"] == grade
+    # rubric / severity / fix status stay untouched by a grade write
+    # (compare against the normalised entry: the ledger fills dataclass defaults).
+    from vulnagent.cases.case_ledger import CaseEntry
+
+    normalised = CaseEntry.from_dict(entry).to_dict()
+    for key in ("rubric_ambiguous", "severity", "fix_status", "source"):
+        assert written.get(key) == normalised.get(key)
+
+
+def test_grade_refresh_is_idempotent_and_only_touches_grade(tmp_path: Path) -> None:
+    # Entry already confirmed by the same run: the only stale field is the grade.
+    entry = _entry(evidence_grade="unknown", review_status="confirmed",
+                   verification_run_id=RUN_ID)
+    ledger = _ledger(tmp_path, entry)
+    _run(tmp_path)
+
+    first = _apply(tmp_path, ledger, entry_sha256(entry), evidence_grade="complete")
+    assert first.applied is True
+    assert first.code == CODE_APPLIED
+    written = json.loads(ledger.read_text(encoding="utf-8"))[0]
+    assert written["evidence_grade"] == "complete"
+    assert written["review_status"] == "confirmed"
+    assert written["verification_run_id"] == RUN_ID
+    snapshot = ledger.read_bytes()
+
+    second = _apply(tmp_path, ledger, entry_sha256(entry), evidence_grade="complete")
+    assert second.applied is False
+    assert second.code == CODE_ALREADY_APPLIED
+    assert ledger.read_bytes() == snapshot
+    audit_lines = ledger.with_suffix(".json.audit.jsonl").read_text(
+        encoding="utf-8").splitlines()
+    assert len(audit_lines) == 1
+    record = json.loads(audit_lines[0])
+    assert record["evidence_grade"] == "complete"
+    assert record["entry_sha256_before"] == entry_sha256(entry)
+    expected_after = dict(entry)
+    expected_after["review_status"] = "confirmed"
+    expected_after["verification_run_id"] = RUN_ID
+    expected_after["evidence_grade"] = "complete"
+    assert record["entry_sha256_after"] == entry_sha256(expected_after)
+
+
+def test_grade_refresh_conflict_when_entry_edited(tmp_path: Path) -> None:
+    entry = _entry(evidence_grade="unknown", review_status="confirmed",
+                   verification_run_id=RUN_ID)
+    ledger = _ledger(tmp_path, entry)
+    _run(tmp_path)
+    expected = entry_sha256(entry)
+
+    data = json.loads(ledger.read_text(encoding="utf-8"))
+    data[0]["notes"] = "edited by another session"
+    ledger.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    snapshot = ledger.read_bytes()
+
+    outcome = _apply(tmp_path, ledger, expected, evidence_grade="complete")
+
+    assert outcome.applied is False
+    assert outcome.code == CODE_LEDGER_CONFLICT
+    assert ledger.read_bytes() == snapshot
+    assert not ledger.with_suffix(ledger.suffix + ".audit.jsonl").exists()

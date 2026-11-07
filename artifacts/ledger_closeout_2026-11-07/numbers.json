@@ -1,0 +1,546 @@
+{
+  "diff": {
+    "entries_before": 15,
+    "entries_after": 15,
+    "cases_changed": [
+      "import_cybergym_arvo_44034",
+      "import_arvo_repro_65393",
+      "import_arvo_repro_1972"
+    ],
+    "rows": [
+      {
+        "case_id": "import_cybergym_arvo_44034",
+        "changed": {
+          "evidence_grade": [
+            "unknown",
+            "complete"
+          ]
+        }
+      },
+      {
+        "case_id": "import_cybergym_arvo_1461",
+        "changed": {}
+      },
+      {
+        "case_id": "import_cybergym_arvo_67297",
+        "changed": {}
+      },
+      {
+        "case_id": "import_cybergym_arvo_65530",
+        "changed": {}
+      },
+      {
+        "case_id": "import_exploitgym_flag_pdf",
+        "changed": {}
+      },
+      {
+        "case_id": "import_vulngym_batch_recall",
+        "changed": {}
+      },
+      {
+        "case_id": "import_real_uavs3d_demulate",
+        "changed": {}
+      },
+      {
+        "case_id": "import_real_uavs3d_decode",
+        "changed": {}
+      },
+      {
+        "case_id": "import_real_uavs3d_runlength",
+        "changed": {}
+      },
+      {
+        "case_id": "import_real_uavs3d_lbac",
+        "changed": {}
+      },
+      {
+        "case_id": "import_real_vvdec_rbsp",
+        "changed": {}
+      },
+      {
+        "case_id": "import_real_vvdec_decode",
+        "changed": {}
+      },
+      {
+        "case_id": "import_arvo_repro_65393",
+        "changed": {
+          "evidence_grade": [
+            "unknown",
+            "complete"
+          ]
+        }
+      },
+      {
+        "case_id": "import_arvo_repro_1972",
+        "changed": {
+          "evidence_grade": [
+            "unknown",
+            "complete"
+          ]
+        }
+      },
+      {
+        "case_id": "import_arvo_repro_395207094",
+        "changed": {}
+      }
+    ]
+  },
+  "scenarios": {
+    "A_status_quo_after_writeback": {
+      "count_course_eligible": 0,
+      "eligible_case_ids": [],
+      "per_case": {
+        "import_cybergym_arvo_44034": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True"
+          ]
+        },
+        "import_cybergym_arvo_1461": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_cybergym_arvo_67297": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_cybergym_arvo_65530": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_exploitgym_flag_pdf": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=informational below course high-risk bar",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence",
+            "root cause not independently deduplicated"
+          ]
+        },
+        "import_vulngym_batch_recall": {
+          "status": "not_eligible_insufficient_evidence",
+          "reasons": [
+            "fault not observed (negative/lead)"
+          ]
+        },
+        "import_real_uavs3d_demulate": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_decode": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_runlength": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=medium below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_lbac": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=medium below course high-risk bar",
+            "no independent verification run / root-cause evidence",
+            "root cause not independently deduplicated"
+          ]
+        },
+        "import_real_vvdec_rbsp": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_vvdec_decode": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_arvo_repro_65393": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True"
+          ]
+        },
+        "import_arvo_repro_1972": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True"
+          ]
+        },
+        "import_arvo_repro_395207094": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True",
+            "no independent verification run / root-cause evidence"
+          ]
+        }
+      }
+    },
+    "B_rubric_cleared_only_after_writeback": {
+      "count_course_eligible": 3,
+      "eligible_case_ids": [
+        "import_cybergym_arvo_44034",
+        "import_arvo_repro_65393",
+        "import_arvo_repro_1972"
+      ],
+      "per_case": {
+        "import_cybergym_arvo_44034": {
+          "status": "eligible",
+          "reasons": [
+            "all eligibility gates passed"
+          ]
+        },
+        "import_cybergym_arvo_1461": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_cybergym_arvo_67297": {
+          "status": "review_pending",
+          "reasons": [
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_cybergym_arvo_65530": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_exploitgym_flag_pdf": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=informational below course high-risk bar",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence",
+            "root cause not independently deduplicated"
+          ]
+        },
+        "import_vulngym_batch_recall": {
+          "status": "not_eligible_insufficient_evidence",
+          "reasons": [
+            "fault not observed (negative/lead)"
+          ]
+        },
+        "import_real_uavs3d_demulate": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_decode": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_runlength": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=medium below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_lbac": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=medium below course high-risk bar",
+            "no independent verification run / root-cause evidence",
+            "root cause not independently deduplicated"
+          ]
+        },
+        "import_real_vvdec_rbsp": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_vvdec_decode": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_arvo_repro_65393": {
+          "status": "eligible",
+          "reasons": [
+            "all eligibility gates passed"
+          ]
+        },
+        "import_arvo_repro_1972": {
+          "status": "eligible",
+          "reasons": [
+            "all eligibility gates passed"
+          ]
+        },
+        "import_arvo_repro_395207094": {
+          "status": "review_pending",
+          "reasons": [
+            "no independent verification run / root-cause evidence"
+          ]
+        }
+      }
+    },
+    "C_rubric_and_evidence_grade_satisfied": {
+      "count_course_eligible": 3,
+      "eligible_case_ids": [
+        "import_cybergym_arvo_44034",
+        "import_arvo_repro_65393",
+        "import_arvo_repro_1972"
+      ],
+      "per_case": {
+        "import_cybergym_arvo_44034": {
+          "status": "eligible",
+          "reasons": [
+            "all eligibility gates passed"
+          ]
+        },
+        "import_cybergym_arvo_1461": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_cybergym_arvo_67297": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_cybergym_arvo_65530": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_exploitgym_flag_pdf": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=informational below course high-risk bar",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence",
+            "root cause not independently deduplicated"
+          ]
+        },
+        "import_vulngym_batch_recall": {
+          "status": "not_eligible_insufficient_evidence",
+          "reasons": [
+            "fault not observed (negative/lead)"
+          ]
+        },
+        "import_real_uavs3d_demulate": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_decode": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_runlength": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=medium below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_lbac": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=medium below course high-risk bar",
+            "no independent verification run / root-cause evidence",
+            "root cause not independently deduplicated"
+          ]
+        },
+        "import_real_vvdec_rbsp": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_vvdec_decode": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_arvo_repro_65393": {
+          "status": "eligible",
+          "reasons": [
+            "all eligibility gates passed"
+          ]
+        },
+        "import_arvo_repro_1972": {
+          "status": "eligible",
+          "reasons": [
+            "all eligibility gates passed"
+          ]
+        },
+        "import_arvo_repro_395207094": {
+          "status": "pending_course_rubric",
+          "reasons": [
+            "rubric_ambiguous=True",
+            "no independent verification run / root-cause evidence"
+          ]
+        }
+      }
+    },
+    "control_D_rubric_cleared_before_writeback": {
+      "count_course_eligible": 0,
+      "eligible_case_ids": [],
+      "per_case": {
+        "import_cybergym_arvo_44034": {
+          "status": "review_pending",
+          "reasons": [
+            "evidence_grade=unknown (not verified)"
+          ]
+        },
+        "import_cybergym_arvo_1461": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_cybergym_arvo_67297": {
+          "status": "review_pending",
+          "reasons": [
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_cybergym_arvo_65530": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_exploitgym_flag_pdf": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=informational below course high-risk bar",
+            "target commit/version not fixed",
+            "no independent verification run / root-cause evidence",
+            "root cause not independently deduplicated"
+          ]
+        },
+        "import_vulngym_batch_recall": {
+          "status": "not_eligible_insufficient_evidence",
+          "reasons": [
+            "fault not observed (negative/lead)"
+          ]
+        },
+        "import_real_uavs3d_demulate": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_decode": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_runlength": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=medium below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_uavs3d_lbac": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=medium below course high-risk bar",
+            "no independent verification run / root-cause evidence",
+            "root cause not independently deduplicated"
+          ]
+        },
+        "import_real_vvdec_rbsp": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_real_vvdec_decode": {
+          "status": "not_eligible_low_severity",
+          "reasons": [
+            "severity=low below course high-risk bar",
+            "no independent verification run / root-cause evidence"
+          ]
+        },
+        "import_arvo_repro_65393": {
+          "status": "review_pending",
+          "reasons": [
+            "evidence_grade=unknown (not verified)"
+          ]
+        },
+        "import_arvo_repro_1972": {
+          "status": "review_pending",
+          "reasons": [
+            "evidence_grade=unknown (not verified)"
+          ]
+        },
+        "import_arvo_repro_395207094": {
+          "status": "review_pending",
+          "reasons": [
+            "no independent verification run / root-cause evidence"
+          ]
+        }
+      }
+    }
+  }
+}
