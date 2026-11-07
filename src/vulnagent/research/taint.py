@@ -82,6 +82,18 @@ MAX_TAINT_PATH_SAMPLE_PER_TIER = 200
 #: Tier processing order (§2.3): high tiers first, ``read`` deferred.
 _TIER_ORDER: tuple[str, ...] = ("write", "exec", "leak", "read")
 
+#: AUD-29: supported producers. ``auto`` = forward tracer, degrading to
+#: summary paths only at a ``max_path_len`` wall; ``legacy`` = tracer only
+#: (exact pre-AUD-29 behaviour); ``summary`` = summary projection only.
+_PROJECTIONS: frozenset[str] = frozenset({"auto", "legacy", "summary"})
+
+#: AUD-29: hard bound on how many summary-only leads one source may contribute
+#: through depth-wall hops. This does NOT enlarge any existing cap: it
+#: *restricts* the new producer so it cannot consume (and blow) the forward
+#: tracer's ``max_paths_per_source``. Hitting it truncates the lead surface
+#: (reported as ``unresolved_hops``), it never invents or re-enables evidence.
+_SUMMARY_HOP_LIMIT = 1024
+
 
 @dataclass(frozen=True, slots=True)
 class TaintCaps:
@@ -179,6 +191,12 @@ class TaintPath:
     path_len: int
     confidence: str
     control_status: str
+    #: AUD-29: ``"steps"`` is a real forward traversal; ``"summary_only"`` is a
+    #: bounded placeholder produced from a callee ``param_to_sinks`` summary
+    #: when the step cap would otherwise close the whole projection. A summary
+    #: witness proves "this source parameter reaches this sink per the summary",
+    #: never a concrete runtime chain, and must be reported as such.
+    witness_kind: str = "steps"
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,6 +407,7 @@ def _digest(
     entry_basis_digest: str = "",
     scope_basis_digest: str = "",
     macro_reads_digest: str = "",
+    projection: str = "",
 ) -> str:
     """Explicit ``taint_digest`` (§2.5): a superset anchor of ``index_digest``."""
 
@@ -416,6 +435,11 @@ def _digest(
         # AUD-20: configured macro-read names change the sink surface, so two
         # configurations on one snapshot must never share an anchor.
         payload["macro_reads_digest"] = macro_reads_digest
+    if projection:
+        # AUD-29: a non-default projection is a different producer, so it must
+        # not reuse an anchor computed for the default one. The default
+        # (``"auto"``) keeps the historical digest byte-for-byte identical.
+        payload["propagation_projection"] = projection
     canonical = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
@@ -646,6 +670,25 @@ def _field_write_step_kind(fact: dict) -> str:
     return "assign"
 
 
+def _store_callsite_id(fact: dict, function: str) -> str:
+    """Synthetic callsite id for an indexed store (shape-proven, not a name)."""
+
+    return (
+        f"{STORE_CALLSITE_PREFIX}{str(fact.get('file') or '')}:"
+        f"{int(fact.get('line') or 0)}:{function}"
+    )
+
+
+def _index_read_callsite_id(fact: dict, function: str) -> str:
+    """Synthetic callsite id for an indexed load (shape-proven, not a name)."""
+
+    return (
+        f"{INDEX_READ_CALLSITE_PREFIX}{str(fact.get('file') or '')}:"
+        f"{int(fact.get('line') or 0)}:{function}:"
+        f"{int(fact.get('column') or 0)}"
+    )
+
+
 def _direct_summary(
     resolver: _CallResolver,
     facts: list[dict],
@@ -852,6 +895,498 @@ def _substitute(
     )
 
 
+# ---------------------------------------------------------------------------
+# AUD-29: bounded propagation summaries.
+#
+# The frozen ``_direct_summary`` / ``_substitute`` pair above answers "which
+# sinks can a *parameter* reach if it is passed straight through as an
+# argument". Real programs taint locals first (``buf = data; memcpy(dst, buf,
+# n)``) and the forward tracer paid for that with a full step-by-step walk.
+# These summaries add NOTHING to the legacy result: they are only consumed when
+# the forward trace hits ``max_path_len`` (or when the caller explicitly asks
+# for ``projection="summary"``). They never create verdicts; every path they
+# produce carries ``witness_kind="summary_only"``.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _SinkSite:
+    """Everything needed to rebuild one ``SinkRef`` from a summary callsite id."""
+
+    sink_name: str
+    tier: str
+    subtype: str
+    cwe: str
+    file: str
+    line: int
+    function: str
+    driven_by: str
+    argument_index: int | None
+    field: str
+    fact: dict
+
+
+def _mask_union(identifiers: object, masks: dict[str, set[int]]) -> set[int]:
+    """Union of the parameter positions that taint any of ``identifiers``."""
+
+    merged: set[int] = set()
+    for identifier in identifiers or ():
+        merged |= masks.get(str(identifier), set())
+    return merged
+
+
+class _LazyPropagationSummaries:
+    """Build the AUD-29 propagation summaries only on the first depth wall.
+
+    Building them eagerly cost ~50% of the libarchive baseline wall time even
+    though no wall was hit. This holder makes the substitute free until a
+    ``max_path_len`` wall actually needs it, and caches both success and the
+    budget counter that disabled it.
+    """
+
+    def __init__(self, builder) -> None:
+        self._builder = builder
+        self._value: tuple[
+            dict[str, FunctionSummary],
+            dict[str, _SinkSite],
+            dict[str, tuple[tuple[int, str, str], ...]],
+        ] | None = None
+        self.failure: str = ""
+
+    def get(self) -> tuple[
+        dict[str, FunctionSummary],
+        dict[str, _SinkSite],
+        dict[str, tuple[tuple[int, str, str], ...]],
+    ] | None:
+        if self._value is None and not self.failure:
+            try:
+                self._value = self._builder()
+            except _BudgetExceeded as exc:
+                self.failure = exc.counter
+        return self._value
+
+
+def _sink_site_table(
+    resolver: _CallResolver,
+    grouped: dict[str, list[dict]],
+    analyzed: set[str],
+    extra_sinks: dict[str, Sink] | None = None,
+) -> dict[str, _SinkSite]:
+    """``callsite_id -> _SinkSite`` for every sink shape in the analysed subset."""
+
+    sites: dict[str, _SinkSite] = {}
+    for name in sorted(analyzed):
+        facts = grouped[name]
+        for fact in facts:
+            kind = fact.get("kind")
+            if kind == "call":
+                found = _sink_of(fact, extra_sinks)
+                if found is None:
+                    continue
+                sink, _ = found
+                callsite_id = resolver.resolve(
+                    file=str(fact.get("file") or ""),
+                    line=int(fact.get("line") or 0),
+                    function=name,
+                    callee=str(fact.get("callee") or ""),
+                )
+                if not callsite_id:
+                    continue
+                arguments = list(fact.get("argument_identifiers") or ())
+                danger = _danger_indices(sink, arguments)
+                position = danger[0] if danger and danger[0] < len(arguments) else None
+                sites.setdefault(callsite_id, _SinkSite(
+                    sink_name=sink.name,
+                    tier=sink.tier,
+                    subtype=sink.subtype,
+                    cwe=sink.cwe,
+                    file=str(fact.get("file") or ""),
+                    line=int(fact.get("line") or 0),
+                    function=name,
+                    driven_by="",
+                    argument_index=position,
+                    field=(
+                        _argument_text(fact, position)
+                        if position is not None else ""
+                    ),
+                    fact=fact,
+                ))
+            elif kind == "assignment":
+                target = _store_target(fact)
+                if target is None:
+                    continue
+                sites.setdefault(_store_callsite_id(fact, name), _SinkSite(
+                    sink_name=ARRAY_INDEX_WRITE,
+                    tier="write",
+                    subtype=ARRAY_INDEX_WRITE,
+                    cwe="CWE-787",
+                    file=str(fact.get("file") or ""),
+                    line=int(fact.get("line") or 0),
+                    function=name,
+                    driven_by="indexed_store",
+                    argument_index=None,
+                    field=str(target.get("text") or "")[:120],
+                    fact=fact,
+                ))
+            elif kind == "index":
+                if str(fact.get("role") or "") != "load":
+                    continue
+                sites.setdefault(_index_read_callsite_id(fact, name), _SinkSite(
+                    sink_name=ARRAY_INDEX_READ,
+                    tier="read",
+                    subtype=ARRAY_INDEX_READ,
+                    cwe="CWE-125",
+                    file=str(fact.get("file") or ""),
+                    line=int(fact.get("line") or 0),
+                    function=name,
+                    driven_by="indexed_load",
+                    argument_index=None,
+                    field=str(fact.get("text") or "")[:120],
+                    fact=fact,
+                ))
+    return sites
+
+
+def _closure_summary(
+    resolver: _CallResolver,
+    function: str,
+    facts: list[dict],
+    summaries: dict[str, FunctionSummary],
+    by_base: dict[str, list[str]],
+    caps: TaintCaps,
+    depth: dict[str, int],
+    steps: dict[str, int],
+    extra_sinks: dict[str, Sink] | None = None,
+) -> FunctionSummary:
+    """One function summary with an intra-procedural taint closure.
+
+    Unlike ``_direct_summary`` the closure follows taint through local
+    assignments (``masks`` maps every local to the parameter positions that
+    reach it), so ``parameter -> local -> sink`` is summarised too. Callee
+    summaries are substituted only for *single* resolved targets, never for an
+    ambiguous/external callee. Budget hits raise ``_BudgetExceeded`` exactly
+    like the legacy path; nothing here is fail-open.
+    """
+
+    identity, file, file_hash = _identity(facts)
+    params = _parameters(facts)
+    masks: dict[str, set[int]] = {name: {position} for name, position in params.items()}
+    param_to_sinks: set[tuple[int, str, str]] = set()
+    param_to_return: set[tuple[int, str]] = set()
+    direct_sinks: set[str] = set()
+
+    for fact in facts:
+        steps[function] = steps.get(function, 0) + 1
+        if steps[function] > caps.max_steps_per_function:
+            raise _BudgetExceeded("max_steps_per_function")
+
+        kind = fact.get("kind")
+        if kind == "assignment":
+            expression_mask = _mask_union(
+                fact.get("expression_identifiers"), masks,
+            )
+            if not expression_mask:
+                continue
+            targets = {str(item) for item in fact.get("targets") or ()}
+            if not targets:
+                continue
+            for target in targets:
+                masks[target] = masks.get(target, set()) | expression_mask
+            store = _store_target(fact)
+            if store is not None:
+                callsite_id = _store_callsite_id(fact, function)
+                for position in expression_mask:
+                    param_to_sinks.add((position, callsite_id, "write"))
+        elif kind == "index":
+            if str(fact.get("role") or "") != "load":
+                continue
+            text = str(fact.get("container") or "").strip()
+            base = text if text.isidentifier() else _deref_base(text)
+            identifiers = [base] if base else []
+            identifiers.extend(
+                str(item) for item in fact.get("index_identifiers") or ()
+                if isinstance(item, str) and item
+            )
+            hit = _mask_union(identifiers, masks)
+            if not hit:
+                continue
+            callsite_id = _index_read_callsite_id(fact, function)
+            for position in hit:
+                param_to_sinks.add((position, callsite_id, "read"))
+        elif kind == "return":
+            for position in _mask_union(fact.get("expression_identifiers"), masks):
+                param_to_return.add((position, "value"))
+        elif kind == "call":
+            arguments = [
+                list(item or ()) for item in fact.get("argument_identifiers") or ()
+            ]
+            found = _sink_of(fact, extra_sinks)
+            if found is not None:
+                sink, _ = found
+                callsite_id = resolver.resolve(
+                    file=str(fact.get("file") or file),
+                    line=int(fact.get("line") or 0),
+                    function=identity,
+                    callee=str(fact.get("callee") or ""),
+                )
+                if not callsite_id:
+                    continue
+                direct_sinks.add(callsite_id)
+                length_driven = False
+                if sink.kind == "memcpy":
+                    position = int(sink.arg_index)
+                    if 0 < position < len(arguments):
+                        destination = _argument_text(fact, 0)
+                        length_text = _argument_text(fact, position)
+                        if _is_field_access(destination) or _is_field_access(length_text):
+                            for tainted_position in _mask_union(
+                                arguments[position], masks,
+                            ):
+                                param_to_sinks.add(
+                                    (tainted_position, callsite_id, sink.tier)
+                                )
+                                length_driven = True
+                if length_driven:
+                    continue
+                for position in _danger_indices(sink, arguments):
+                    if position >= len(arguments):
+                        continue
+                    tier = _tier_for_argument(sink, position)
+                    for tainted_position in _mask_union(
+                        arguments[position], masks,
+                    ):
+                        param_to_sinks.add((tainted_position, callsite_id, tier))
+                continue
+
+            base = _callee_base(str(fact.get("callee") or ""))
+            targets = by_base.get(base, ())
+            if len(targets) != 1:
+                continue  # ambiguous or external: never guess
+            callee = targets[0]
+            if callee == function:
+                continue  # recursion stays intra-procedural
+            callee_summary = summaries.get(callee)
+            if callee_summary is None:
+                continue
+            for callee_position, callsite_id, tier in callee_summary.param_to_sinks:
+                if callee_position >= len(arguments):
+                    continue
+                for tainted_position in _mask_union(
+                    arguments[callee_position], masks,
+                ):
+                    param_to_sinks.add((tainted_position, callsite_id, tier))
+            if callee_summary.param_to_return:
+                assigned = [str(item) for item in fact.get("assigned_to") or ()]
+                if assigned:
+                    depth[function] = max(
+                        depth.get(function, 0), depth.get(callee, 0) + 1,
+                    )
+                    if depth[function] > caps.max_summary_depth:
+                        raise _BudgetExceeded("max_summary_depth")
+                    for callee_position, shape in callee_summary.param_to_return:
+                        if callee_position >= len(arguments):
+                            continue
+                        source_mask = _mask_union(arguments[callee_position], masks)
+                        if not source_mask:
+                            continue
+                        for target in assigned:
+                            masks[target] = masks.get(target, set()) | source_mask
+                        for position in source_mask:
+                            param_to_return.add((position, shape))
+
+    reasons: list[str] = []
+    if not file_hash:
+        reasons.append(REASON_FUNCTION_IDENTITY_MISSING)
+
+    return FunctionSummary(
+        function=function,
+        file=file,
+        file_hash=file_hash,
+        param_to_return=tuple(sorted(param_to_return)),
+        param_to_out=(),
+        param_to_sinks=tuple(sorted(param_to_sinks)),
+        source_to_return=(),
+        direct_sinks=tuple(sorted(direct_sinks)),
+        completeness="partial" if reasons else "complete",
+        reasons=tuple(reasons),
+    )
+
+
+def _propagation_summaries(
+    resolver: _CallResolver,
+    grouped: dict[str, list[dict]],
+    analyzed: set[str],
+    call_graph: dict[str, tuple[str, ...]],
+    by_base: dict[str, list[str]],
+    caps: TaintCaps,
+    extra_sinks: dict[str, Sink] | None = None,
+) -> tuple[dict[str, FunctionSummary], dict[str, int]]:
+    """Bottom-up closure summaries over the SCC order (callees first)."""
+
+    summaries: dict[str, FunctionSummary] = {}
+    depth: dict[str, int] = {}
+    steps: dict[str, int] = {}
+    for component in _components(call_graph, analyzed):
+        for name in component:
+            summaries[name] = _closure_summary(
+                resolver,
+                name,
+                grouped[name],
+                summaries,
+                by_base,
+                caps,
+                depth,
+                steps,
+                extra_sinks,
+            )
+    return summaries, steps
+
+
+def _summary_path(
+    *,
+    source: TaintSource,
+    entry: str,
+    parameter_fact: dict,
+    site: _SinkSite,
+    callsite_id: str,
+    tier: str,
+) -> TaintPath:
+    """One ``witness_kind="summary_only"`` path (bounded, never a verdict)."""
+
+    if callsite_id.startswith(STORE_CALLSITE_PREFIX):
+        terminal_kind = "index_write"
+    elif callsite_id.startswith(INDEX_READ_CALLSITE_PREFIX):
+        terminal_kind = "index_read"
+    else:
+        terminal_kind = "call_arg"
+    terminal = _step(site.fact, terminal_kind, function=site.function)
+    if site.function == entry:
+        steps: tuple[TaintStep, ...] = (terminal,)
+    else:
+        steps = (
+            _step(parameter_fact, "summary", function=entry),
+            terminal,
+        )
+    sink_ref = SinkRef(
+        callsite_id=callsite_id,
+        sink_name=site.sink_name,
+        tier=tier,
+        subtype=site.subtype,
+        cwe=site.cwe,
+        file=site.file,
+        line=site.line,
+        function=site.function,
+        driven_by=site.driven_by,
+        argument_index=site.argument_index,
+        field=site.field,
+    )
+    return TaintPath(
+        path_id=_path_id(source, sink_ref, steps),
+        source=source,
+        sink=sink_ref,
+        steps=steps,
+        path_len=max(1, len(steps)),
+        confidence="medium",
+        control_status="unknown",
+        witness_kind="summary_only",
+    )
+
+
+def _summary_projection(
+    *,
+    entry_functions: tuple[str, ...],
+    grouped: dict[str, list[dict]],
+    summaries: dict[str, FunctionSummary],
+    sites: dict[str, _SinkSite],
+    caps: TaintCaps,
+) -> tuple[list[TaintPath], dict[str, tuple[str, ...]], dict[str, int]]:
+    """Project entry ``param_to_sinks`` into paths (no forward traversal).
+
+    Same fail-closed accounting as the tracer: ``max_paths_per_source`` and
+    ``max_total_paths`` raise, they never return a partial result.
+    """
+
+    counters = {
+        "summary_paths": 0,
+        "summary_unresolved_sinks": 0,
+        "summary_entries": 0,
+    }
+    representatives: dict[tuple, TaintPath] = {}
+    folded: dict[str, list[str]] = {}
+    per_source: dict[tuple[str, str, str], int] = {}
+
+    def _fold(path: TaintPath) -> None:
+        key = _merge_key(path)
+        current = representatives.get(key)
+        if current is None:
+            representatives[key] = path
+            return
+        if path.path_id == current.path_id:
+            return
+        if (path.path_len, path.path_id) < (current.path_len, current.path_id):
+            merged = list(folded.pop(current.path_id, []))
+            merged.append(current.path_id)
+            merged.extend(folded.pop(path.path_id, []))
+            folded[path.path_id] = merged
+            representatives[key] = path
+            return
+        folded.setdefault(current.path_id, []).append(path.path_id)
+
+    for entry in entry_functions:
+        summary = summaries.get(entry)
+        if summary is None:
+            continue
+        counters["summary_entries"] += 1
+        for fact in grouped.get(entry, ()):
+            if fact.get("kind") != "parameter":
+                continue
+            position = fact.get("parameter_position")
+            if type(position) is not int or position < 0:
+                continue
+            name = str(fact.get("name") or "")
+            source = _source_of(entry, name, fact, position)
+            source_key = (source.kind, source.function, source.name)
+            for parameter_position, callsite_id, tier in summary.param_to_sinks:
+                if parameter_position != position or tier not in _TIER_ORDER:
+                    continue
+                site = sites.get(callsite_id)
+                if site is None:
+                    counters["summary_unresolved_sinks"] += 1
+                    continue
+                counters["summary_paths"] += 1
+                per_source[source_key] = per_source.get(source_key, 0) + 1
+                if per_source[source_key] > caps.max_paths_per_source:
+                    raise _BudgetExceeded("max_paths_per_source")
+                _fold(_summary_path(
+                    source=source,
+                    entry=entry,
+                    parameter_fact=fact,
+                    site=site,
+                    callsite_id=callsite_id,
+                    tier=tier,
+                ))
+
+    high = [
+        path for path in representatives.values() if path.sink.tier != "read"
+    ]
+    reads = [
+        path for path in representatives.values() if path.sink.tier == "read"
+    ]
+    if len(high) > caps.max_total_paths:
+        raise _BudgetExceeded("max_total_paths")
+    paths = high
+    if len(high) + len(reads) <= caps.max_total_paths:
+        paths = high + reads
+    if len(paths) > caps.max_total_paths:
+        raise _BudgetExceeded("max_total_paths")
+    kept = {path.path_id for path in paths}
+    merged_ids = {
+        representative: tuple(folded.get(representative, ()))
+        for representative in kept
+    }
+    return paths, merged_ids, counters
+
+
 def _step(fact: dict, kind: str, *, via_global: bool = False, function: str = "") -> TaintStep:
     return TaintStep(
         kind=kind,
@@ -917,6 +1452,7 @@ class _Tracer:
         caps: TaintCaps,
         source: TaintSource,
         extra_sinks: dict[str, Sink] | None = None,
+        propagation: _LazyPropagationSummaries | None = None,
     ) -> None:
         self.grouped = grouped
         self.summaries = summaries
@@ -926,6 +1462,13 @@ class _Tracer:
         self.caps = caps
         self.source = source
         self.extra_sinks = extra_sinks or {}
+        #: AUD-29: when provided, a ``max_path_len`` wall degrades to summary
+        #: paths instead of closing the whole projection. ``None`` keeps the
+        #: legacy fail-closed behaviour (``projection="legacy"``).
+        self.propagation = propagation
+        self.summary_hops = 0
+        self.unresolved_hops = 0
+        self.summary_emitted = 0
         self.paths: dict[str, list[TaintPath]] = {tier: [] for tier in _TIER_ORDER}
         self.global_flows = 0
         self.per_source = 0
@@ -1116,6 +1659,28 @@ class _Tracer:
                 if not bound:
                     continue
                 if edges + 1 > self.caps.max_path_len:
+                    if self.propagation is not None:
+                        # AUD-29: a depth wall is no longer a global fail-closed.
+                        # With summary evidence we emit summary-only paths;
+                        # without it we skip ONLY this branch and report the
+                        # result as truncated (unvisited callsites stay
+                        # ``unknown``). Legacy mode keeps the hard failure.
+                        ready = self.propagation.get()
+                        if ready is not None and self._emit_summary_hop(
+                            ready,
+                            callee_name,
+                            callee_params,
+                            bound,
+                            fact,
+                            steps,
+                            edges,
+                            via_global,
+                            used_global,
+                        ):
+                            pass
+                        else:
+                            self.unresolved_hops += 1
+                        continue
                     raise _BudgetExceeded("max_path_len")
                 crossing = steps
                 if used_global and (not steps or steps[-1].kind != "global"):
@@ -1282,6 +1847,104 @@ class _Tracer:
         )
         self._record(path, "write")
 
+    def _emit_summary_hop(
+        self,
+        ready: tuple[
+            dict[str, FunctionSummary],
+            dict[str, _SinkSite],
+            dict[str, tuple[tuple[int, str, str], ...]],
+        ],
+        callee: str,
+        callee_params: dict[str, int],
+        bound: set[str],
+        fact: dict,
+        steps: tuple[TaintStep, ...],
+        edges: int,
+        via_global: bool,
+        used_global: bool,
+    ) -> bool:
+        """AUD-29: replace one too-deep callee with its summary.
+
+        Returns ``True`` only when at least one path was emitted; otherwise
+        the caller skips this branch (auto) or keeps the legacy
+        ``max_path_len`` failure. Every emitted path is a ``summary_only``
+        witness: it proves the summary relation, not a concrete runtime chain.
+
+        The per-source ``_SUMMARY_HOP_LIMIT`` keeps this bounded substitute
+        from charging the forward tracer's own ``max_paths_per_source``.
+        """
+
+        summaries, sites, ordered = ready
+        if self.summary_emitted >= _SUMMARY_HOP_LIMIT:
+            return False
+        summary = summaries.get(callee)
+        if summary is None:
+            return False
+        position_by_name = {name: position for name, position in callee_params.items()}
+        crossing = steps + (
+            _step(fact, "call_arg", via_global=via_global or used_global),)
+        emitted = False
+        for parameter_position, callsite_id, tier in ordered.get(callee, ()):
+            if self.summary_emitted >= _SUMMARY_HOP_LIMIT:
+                break
+            if tier not in _TIER_ORDER:
+                continue
+            name = next(
+                (key for key, value in position_by_name.items()
+                 if value == parameter_position),
+                None,
+            )
+            if name is None or name not in bound:
+                continue
+            site = sites.get(callsite_id)
+            if site is None:
+                continue
+            terminal = _step(
+                site.fact,
+                "index_write" if callsite_id.startswith(STORE_CALLSITE_PREFIX)
+                else "index_read" if callsite_id.startswith(INDEX_READ_CALLSITE_PREFIX)
+                else "call_arg",
+                via_global=via_global or used_global,
+                function=site.function,
+            )
+            full_steps = crossing + (terminal,)
+            sink_ref = SinkRef(
+                callsite_id=callsite_id,
+                sink_name=site.sink_name,
+                tier=tier,
+                subtype=site.subtype,
+                cwe=site.cwe,
+                file=site.file,
+                line=site.line,
+                function=site.function,
+                driven_by=site.driven_by,
+                argument_index=site.argument_index,
+                field=site.field,
+            )
+            candidate = TaintPath(
+                path_id=_path_id(self.source, sink_ref, full_steps),
+                source=self.source,
+                sink=sink_ref,
+                steps=full_steps,
+                path_len=edges + 1,
+                confidence="low" if via_global or used_global else "medium",
+                control_status="unknown",
+                witness_kind="summary_only",
+            )
+            # AUD-29: a summary hop can fire at many depth walls along one
+            # trace. Folding already treats an identical (source, sink) as no
+            # new evidence, so do not charge ``max_paths_per_source`` again
+            # for it; otherwise repeated walls recreate the all-or-nothing
+            # budget failure this change exists to remove.
+            if _merge_key(candidate) in self.representatives:
+                continue
+            self._record(candidate, tier)
+            self.summary_emitted += 1
+            emitted = True
+        if emitted:
+            self.summary_hops += 1
+        return emitted
+
     def _emit(
         self,
         fact: dict,
@@ -1341,10 +2004,7 @@ class _Tracer:
     ) -> None:
         """T11: emit one ``array_index_write`` store path (annotation only)."""
 
-        callsite_id = (
-            f"{STORE_CALLSITE_PREFIX}{str(fact.get('file') or '')}:"
-            f"{int(fact.get('line') or 0)}:{function}"
-        )
+        callsite_id = _store_callsite_id(fact, function)
         sink_ref = SinkRef(
             callsite_id=callsite_id,
             sink_name=ARRAY_INDEX_WRITE,
@@ -1399,11 +2059,7 @@ class _Tracer:
         if not hit:
             return
         low_trust = via_global or used_global
-        callsite_id = (
-            f"{INDEX_READ_CALLSITE_PREFIX}{str(fact.get('file') or '')}:"
-            f"{int(fact.get('line') or 0)}:{function}:"
-            f"{int(fact.get('column') or 0)}"
-        )
+        callsite_id = _index_read_callsite_id(fact, function)
         sink_ref = SinkRef(
             callsite_id=callsite_id,
             sink_name=ARRAY_INDEX_READ,
@@ -1575,6 +2231,7 @@ def build_taint_summary(
     entries: object | None = None,
     scope_files: object | None = None,
     macro_reads: object | None = None,
+    projection: str = "auto",
 ) -> TaintSummary:
     """Build the frozen bounded summary for the *current* index.
 
@@ -1603,6 +2260,8 @@ def build_taint_summary(
     """
 
     caps = caps or TaintCaps()
+    if projection not in _PROJECTIONS:
+        raise ValueError(f"unknown taint projection: {projection!r}")
     explicit = normalize_taint_entry_names(entries)
     basis = explicit or normalize_taint_entry_names(index.taint_entry_basis)
     basis_digest = _entry_basis_digest(basis)
@@ -1618,7 +2277,14 @@ def build_taint_summary(
     )
     macro_digest = _macro_reads_digest(macro_names)
     extra_sinks = _macro_read_sinks(macro_names)
-    digest = _digest(index, caps, basis_digest, scope_digest, macro_digest)
+    digest = _digest(
+        index,
+        caps,
+        basis_digest,
+        scope_digest,
+        macro_digest,
+        "" if projection == "auto" else projection,
+    )
     basis_fields = {
         "entry_basis_digest": basis_digest,
         "entry_count": len(basis),
@@ -1704,6 +2370,11 @@ def build_taint_summary(
         #: AUD-28: raw paths emitted before folding vs folded duplicates.
         "paths_visited": 0,
         "paths_merged": 0,
+        #: AUD-29: deep callees replaced by their summary (witness degraded).
+        "summary_hops": 0,
+        #: AUD-29: deep callees skipped because the summary had no sink for
+        #: the bound parameters. Not a budget hit; only completeness is lost.
+        "unresolved_hops": 0,
     }
     if scope:
         counters["scope_files"] = len(scope)
@@ -1852,9 +2523,63 @@ def build_taint_summary(
 
     global_names = _global_names({name: grouped[name] for name in analyzed})
     subset = {name: grouped[name] for name in analyzed}
+    # AUD-29: propagation summaries are a *bounded substitute* for deep
+    # recursion, not a second decision maker. They are built lazily on the
+    # first ``max_path_len`` wall, so a run without a wall pays nothing. A
+    # budget hit while building them only disables the substitute (auto) or
+    # propagates as the real budget counter (explicit ``summary`` projection).
+    propagation: _LazyPropagationSummaries | None = None
+    if projection != "legacy" and not budget:
+        def _build_propagation() -> tuple[
+            dict[str, FunctionSummary],
+            dict[str, _SinkSite],
+            dict[str, tuple[tuple[int, str, str], ...]],
+        ]:
+            sites = _sink_site_table(resolver, grouped, analyzed, extra_sinks)
+            summaries, _propagation_steps = _propagation_summaries(
+                resolver,
+                subset,
+                analyzed,
+                call_graph,
+                by_base,
+                caps,
+                extra_sinks,
+            )
+            # Deterministic hop order: write before exec/leak/read, then
+            # callsite id. Sorting once per callee keeps repeated walls cheap.
+            ordered = {
+                name: tuple(sorted(
+                    summary.param_to_sinks,
+                    key=lambda item: (_TIER_ORDER.index(item[2]), item[1]),
+                ))
+                for name, summary in summaries.items()
+            }
+            return summaries, sites, ordered
+
+        propagation = _LazyPropagationSummaries(_build_propagation)
     paths: list[TaintPath] = []
     merged_path_ids: dict[str, tuple[str, ...]] = {}
-    if not budget:
+    if not budget and projection == "summary":
+        ready = propagation.get() if propagation is not None else None
+        if ready is None:
+            budget = (propagation.failure if propagation is not None
+                      else "max_summary_depth")
+        else:
+            try:
+                summary_paths, summary_merged, summary_counters = _summary_projection(
+                    entry_functions=entry_functions,
+                    grouped=subset,
+                    summaries=ready[0],
+                    sites=ready[1],
+                    caps=caps,
+                )
+                paths.extend(summary_paths)
+                merged_path_ids.update(summary_merged)
+                counters.update(summary_counters)
+            except _BudgetExceeded as exc:
+                budget = exc.counter
+    tracer_budget: str = ""
+    if not budget and projection != "summary":
         try:
             for entry in entry_functions:
                 entry_facts = subset[entry]
@@ -1875,13 +2600,22 @@ def build_taint_summary(
                         caps=caps,
                         source=source,
                         extra_sinks=extra_sinks,
+                        propagation=propagation,
                     )
-                    tracer.trace(entry, name)
-                    counters["global_flows"] += tracer.global_flows
-                    counters["paths_visited"] += tracer.paths_visited
-                    counters["paths_merged"] += tracer.merged_paths
-                    for representative, folded in tracer.merged_path_ids.items():
-                        merged_path_ids[representative] = tuple(folded)
+                    try:
+                        tracer.trace(entry, name)
+                    finally:
+                        # Preserve the failed tracer's real counters even when
+                        # a cap closes it: without them the JSON only showed
+                        # ``paths_visited=0`` and the exploded counter was
+                        # unknowable. Paths stay untouched (fail-closed below).
+                        counters["global_flows"] += tracer.global_flows
+                        counters["paths_visited"] += tracer.paths_visited
+                        counters["paths_merged"] += tracer.merged_paths
+                        counters["summary_hops"] += tracer.summary_hops
+                        counters["unresolved_hops"] += tracer.unresolved_hops
+                        for representative, folded in tracer.merged_path_ids.items():
+                            merged_path_ids[representative] = tuple(folded)
                     # High tiers first; ``read`` is deferred and cannot eat budget.
                     for tier in ("write", "exec", "leak"):
                         paths.extend(tracer.paths[tier])
@@ -1892,12 +2626,71 @@ def build_taint_summary(
                     if len(paths) > caps.max_total_paths:
                         raise _BudgetExceeded("max_total_paths")
         except _BudgetExceeded as exc:
-            budget = exc.counter
+            if (
+                projection == "auto"
+                and propagation is not None
+                and exc.counter == "max_paths_per_source"
+            ):
+                # AUD-29: only the enumeration's per-source fan-out is a
+                # structural artefact of path enumeration. ``auto`` keeps the
+                # tracer as the primary producer (frozen legacy behaviour) and
+                # substitutes the bounded summary producer instead of closing.
+                # Every other cap (steps, globals, total paths, functions,
+                # depth) stays a hard fail-closed budget hit.
+                tracer_budget = exc.counter
+            else:
+                budget = exc.counter
+    if tracer_budget and not budget:
+        ready = propagation.get() if propagation is not None else None
+        if ready is None:
+            budget = (propagation.failure if propagation is not None
+                      else "max_summary_depth")
+        else:
+            try:
+                fallback_paths, fallback_merged, fallback_counters = (
+                    _summary_projection(
+                        entry_functions=entry_functions,
+                        grouped=subset,
+                        summaries=ready[0],
+                        sites=ready[1],
+                        caps=caps,
+                    )
+                )
+            except _BudgetExceeded as exc:
+                budget = exc.counter
+            else:
+                if fallback_paths:
+                    # A substitute producer replaces the enumeration wholly;
+                    # no partial tracer evidence is kept.
+                    paths = list(fallback_paths)
+                    merged_path_ids = dict(fallback_merged)
+                    counters.update(fallback_counters)
+                    counters["tracer_budget_fallback"] = 1
+                    counters[f"tracer_budget_{tracer_budget}"] = 1
+                else:
+                    # The substitute proved nothing: the original cap hit
+                    # stands as a fail-closed budget (never an invented
+                    # ``unknown`` reason, never partial evidence).
+                    budget = tracer_budget
+    if propagation is not None and propagation.failure:
+        counters["propagation_budget_hits"] = 1
+    counters["summary_paths"] = sum(
+        1 for path in paths if path.witness_kind == "summary_only"
+    )
 
     paths_by_callsite: dict[str, str] = {}
     found = {path.sink.callsite_id for path in paths}
-    analysis_complete = not budget and all(
-        summary.completeness == "complete" for summary in analyzed_summaries.values()
+    # A summary hop means deeper callsites were NOT visited, so they can only
+    # be ``unknown`` -- never ``no_path``.
+    analysis_complete = (
+        not budget
+        and not counters.get("tracer_budget_fallback", 0)
+        and not counters.get("summary_hops", 0)
+        and not counters.get("unresolved_hops", 0)
+        and all(
+            summary.completeness == "complete"
+            for summary in analyzed_summaries.values()
+        )
     )
     for callsite_id in sorted(sink_ids):
         if budget:
@@ -1919,7 +2712,15 @@ def build_taint_summary(
         paths = []
         merged_path_ids = {}
     elif paths:
-        status, truncated, reason = "path_found", False, ""
+        # A summary hop proves the sink relation but not the full chain, so the
+        # result is explicitly truncated even though it is not budget-closed.
+        status = "path_found"
+        truncated = bool(
+            counters.get("summary_hops", 0)
+            + counters.get("unresolved_hops", 0)
+            + counters.get("tracer_budget_fallback", 0)
+        )
+        reason = ""
     elif analysis_complete:
         status, truncated, reason = "no_path", False, ""
     else:

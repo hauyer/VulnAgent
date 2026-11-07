@@ -84,7 +84,15 @@ class TestCapsFailClosed:
     ) -> None:
         pm, index = await _index_for(tmp_path)
         caps = TaintCaps(**{field: value})
-        summary = build_taint_summary(index, program_map=pm, caps=caps)
+        # AUD-29: ``max_path_len`` no longer closes the whole projection in the
+        # default producer; it degrades the deep branch to summary witnesses.
+        # The hard-failure contract is pinned on the explicit legacy producer.
+        summary = build_taint_summary(
+            index,
+            program_map=pm,
+            caps=caps,
+            projection="legacy" if field == "max_path_len" else "auto",
+        )
 
         assert summary.status == "budget_exhausted"
         assert summary.reason == f"{REASON_BUDGET_PREFIX}{field}"
