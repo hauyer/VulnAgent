@@ -231,6 +231,97 @@ def test_run_episodes_calls_plateau_and_collects_crashes():
     )
 
 
+def test_short_remaining_budget_runs_a_shortened_final_round():
+    """311 s left must fund a 161 s round, not be reported as exhaustion."""
+    class AvailableRunner(FakeRunner):
+        available = 311.0
+
+    runner = AvailableRunner({0: SAMPLE_ROUND_LOG}, [])
+    report = EpisodeRunner(runner, "libx_fuzzer").run_episodes([240], total_budget_s=900)
+    assert report.rounds, "a shortened final round must still run"
+    assert report.rounds[0].secs == 161  # 311 - 30 (timeout) - 120 (readback)
+    assert report.failure_kind is None
+
+
+def test_remainder_below_the_useful_minimum_is_exhaustion():
+    class AvailableRunner(FakeRunner):
+        available = 140.0  # 140 - 30 - 120 = -10
+
+    runner = AvailableRunner({}, [])
+    report = EpisodeRunner(runner, "libx_fuzzer").run_episodes([240], total_budget_s=900)
+    assert report.rounds == ()
+    assert report.failure_kind == RunVerdict.BUDGET_EXHAUSTED
+
+
+def test_round_output_quota_seals_a_prefix_and_never_counts_as_clean():
+    """A flooding round must be stopped at the quota and sealed, not timed out."""
+    log = (
+        "#100 INITED cov: 20 ft: 60\n"
+        "#2000: cov: 40 ft: 120 corp: 3/0b\n"
+        "\n[vulnagent] round_output_quota_exceeded kept_bytes=8388608 quota_bytes=8388608\n"
+    )
+
+    class QuotaRunner(FakeRunner):
+        def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
+            self.commands.append(inner_cmd)
+            m = re.search(r"echo round_(\d+)_exit", inner_cmd)
+            if not m:
+                return ExecResult(returncode=0, stdout="", stderr="")
+            index = int(m.group(1))
+            return ExecResult(
+                returncode=0,
+                stdout=(
+                    f"round_{index}_output_quota=exceeded kept_bytes=12345\n"
+                    f"round_{index}_exit=143\n"
+                ),
+                stderr="",
+            )
+
+    runner = QuotaRunner({0: log}, [])
+    with pytest.raises(EpisodeExecutionError) as caught:
+        EpisodeRunner(runner, "libx_fuzzer").run_episodes([240])
+    assert caught.value.failure_kind == RunVerdict.OUTPUT_LIMIT
+    report = caught.value.partial_report
+    assert report is not None
+    assert report.failure_kind == RunVerdict.OUTPUT_LIMIT
+    # The round is present with real prefix coverage, and marked as truncated.
+    assert len(report.rounds) == 1
+    limited = report.rounds[0]
+    assert limited.verdict == RunVerdict.OUTPUT_LIMIT
+    assert limited.output_quota_exceeded is True
+    # output_bytes is the shell's measured total (wrapper log + worker logs),
+    # not just the wrapper log that libFuzzer's -jobs mode echoes at the end.
+    assert limited.output_bytes == 12345
+    assert limited.ft == 120 and limited.cov == 40
+    # The schedule stops: no second round is launched after the flood.
+    round_commands = [c for c in runner.commands if "echo round_1_exit" in c]
+    assert round_commands == []
+
+
+def test_round_command_carries_an_in_container_output_watchdog():
+    runner = FakeRunner({0: SAMPLE_ROUND_LOG}, [])
+    episode = EpisodeRunner(runner, "libx_fuzzer")
+    cmd = episode._round_cmd(0, 60, False)
+    # Regression: libFuzzer -jobs writes the real stream to fuzz-0.log in its
+    # CWD and only echoes it into the wrapper log when the job ends. The
+    # watchdog must therefore run the fuzzer in a per-round job directory and
+    # sum BOTH files, otherwise it reads ~0 bytes while a flooding target
+    # writes unbounded bytes to the child log.
+    assert "round_0.d" in cmd
+    assert "cd /workspace/rounds/round_0.d && exec" in cmd
+    assert 'for __f in /workspace/rounds/round_0.log /workspace/rounds/round_0.d/fuzz-*.log' in cmd
+    assert 'wc -c < "$__f"' in cmd
+    assert "-ge 8388608" in cmd
+    assert "round_0_output_quota=exceeded kept_bytes=$kept" in cmd
+    assert "round_0_exit=$rc" in cmd
+    # The fuzzer is a background job so the watchdog can observe it.
+    assert "fuzz_pid=$!" in cmd
+    # A TERM'd -jobs parent can leave its worker writing; the quota path also
+    # kills any surviving worker of this exact binary.
+    assert "pkill -KILL -f" in cmd
+
+
+
 def test_run_episodes_preserves_execution_count_metadata_from_log():
     runner = FakeRunner({0: SAMPLE_ROUND_LOG}, [])
     report = EpisodeRunner(runner, "libx_fuzzer").run_episodes([10])
@@ -842,7 +933,7 @@ def test_task_budget_shortens_long_fuzz_round_and_leaves_readback_reserve():
     class BudgetedFakeRunner(FakeRunner):
         def __init__(self):
             super().__init__({0: SAMPLE_ROUND_LOG}, [])
-            self.available = 800.0
+            self.available = 600.0
             self.round_timeouts: list[float] = []
 
         def run_shell(self, inner_cmd: str, timeout_s: int = 3600):
@@ -857,18 +948,19 @@ def test_task_budget_shortens_long_fuzz_round_and_leaves_readback_reserve():
         runner, "libx_fuzzer", already_built=True,
     ).run_episodes([600], total_budget_s=2400)
 
-    assert [round_.secs for round_ in report.rounds] == [470]
-    assert "-max_total_time=470" in runner.commands[0]
-    assert runner.round_timeouts == [500.0]
-    assert report.remaining_seconds == 330
-    assert runner.available == 330.0
+    # 600 available - 30 timeout overhead - 120 readback reserve = 450.
+    assert [round_.secs for round_ in report.rounds] == [450]
+    assert "-max_total_time=450" in runner.commands[0]
+    assert runner.round_timeouts == [480.0]
+    assert report.remaining_seconds == 150
+    assert runner.available == 150.0
 
 
 def test_episode_does_not_start_a_round_below_execution_and_readback_reserve():
     class BudgetedFakeRunner(FakeRunner):
         def __init__(self):
             super().__init__({0: SAMPLE_ROUND_LOG}, [])
-            self.available = 330.0
+            self.available = 149.0  # 149 - 30 - 120 < 30s useful minimum
 
     runner = BudgetedFakeRunner()
     report = EpisodeRunner(

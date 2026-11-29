@@ -47,35 +47,44 @@ _WHITELIST: set[str] = set()
 #: enclosing symbol, what the occurrence does, why it exists, and why it does
 #: **not** violate the "reachability never rejects a candidate" invariant.
 _R8_REACH_UNREACHABLE_SITES: dict[tuple[str, int], dict[str, str]] = {
-    ("research/localized_candidates.py", 55): {
+    ("research/localized_candidates.py", 62): {
         "symbol": "<module>",
         "role": "export",
         "reason": "listed in __all__ so the R8 vocabulary stays importable",
         "not_a_rejection": "no decision is taken at the export",
     },
-    ("research/localized_candidates.py", 60): {
+    ("research/localized_candidates.py", 67): {
         "symbol": "<module>",
         "role": "definition",
         "reason": "stable value of the R8 reachability vocabulary",
         "not_a_rejection": "pure constant definition",
     },
-    ("research/localized_candidates.py", 179): {
+    ("research/localized_candidates.py", 186): {
         "symbol": "_best_chain",
         "role": "classification",
         "reason": "classifies one sink as unreachable when no external entry reaches it",
         "not_a_rejection": "returns a classification for its caller; no candidate exists yet",
     },
-    ("research/localized_candidates.py", 313): {
+    ("research/localized_candidates.py", 320): {
         "symbol": "build_static_candidates",
         "role": "drop",
         "reason": "R8: drops a (sink, no-external-entry) pair that has no call chain, and counts it",
         "not_a_rejection": (
             "the dropped object is an unprovable entry->sink pair before any "
             "candidate is built; sinks without entry information stay unknown "
-            "and are kept (the downgrade at line 532 proves that branch)"
+            "and are kept (the downgrade at line 731 proves that branch)"
         ),
     },
-    ("research/localized_candidates.py", 532): {
+    ("research/localized_candidates.py", 420): {
+        "symbol": "<module>",
+        "role": "ranking",
+        "reason": "R1: reachability rank used only to order the function frontier",
+        "not_a_rejection": (
+            "read-only projection ordering; it never drops or demotes a "
+            "candidate and never changes the vulnerability list"
+        ),
+    },
+    ("research/localized_candidates.py", 731): {
         "symbol": "validate_llm_picks",
         "role": "downgrade",
         "reason": "a model-named sink no external input reaches is downgraded to unknown",

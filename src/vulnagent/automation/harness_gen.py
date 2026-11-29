@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import posixpath
 import re
 import shlex
 import urllib.error
@@ -32,7 +33,9 @@ from pathlib import Path
 
 from vulnagent.automation.api_lifecycle import infer_lifecycle
 from vulnagent.automation.harness_lifecycle import (
+    ProfileBuildSpec,
     build_lifecycle_harness,
+    match_build_profile,
     match_lifecycle_profile,
 )
 from vulnagent.automation.target_ingest import EntryFunction, TargetSpec
@@ -210,6 +213,8 @@ class HarnessArtifact:
     generator: str  # "model:<model>" | "template"
     degraded: bool
     degradation_reason: str
+    entry_candidates: tuple[dict[str, str], ...] = ()
+    focused_mode: bool = False
 
 
 def classify_entry_kind(name: str) -> str:
@@ -242,7 +247,89 @@ def _split_params(inner: str) -> list[str]:
     return [p.strip() for p in inner.split(",") if p.strip()]
 
 
-def _entry_call(ef: EntryFunction) -> str:
+_VALUE_SCALARS = {
+    "void", "char", "signed char", "unsigned char", "signed", "unsigned",
+    "float", "double", "long double",
+}
+
+
+def _value_argument(base: str) -> str:
+    """Zero value for a non-pointer parameter, typed when it is a struct.
+
+    C APIs pass small value structs by value (``JSValueConst``): a bare ``0``
+    is a type error there, while a C99 compound literal zero-initializes it.
+    Known scalars keep the plain ``0``.
+    """
+    value = base.strip()
+    if not value or value in _VALUE_SCALARS:
+        return "0"
+    if _INT_SCALAR_RE.fullmatch(value):
+        return "0"
+    if re.fullmatch(r"[A-Za-z_]\w*", value) or re.fullmatch(
+        r"(?:struct|union|enum)\s+[A-Za-z_]\w*", value
+    ):
+        return f"({value}){{0}}"
+    return "0"
+
+
+#: Release functions for owned return values (refcounted handles: JSValue,
+#: PyObject, GObject...). Without them a harness leaks one reference per
+#: execution and a destructor that asserts on outstanding objects aborts the
+#: whole run after a handful of units.
+_RELEASE_NAME_RE = re.compile(
+    r"(^|_)(free|release|unref|destroy|dispose|dealloc|delete)(_|$)", re.I
+)
+
+
+def _release_entry_for(
+    spec: TargetSpec, return_type: str,
+) -> tuple[str, str] | None:
+    """``(function, context_type_or_empty)`` that releases a ``return_type`` value.
+
+    Matches a single-value release: exactly one by-value parameter of the
+    returned type plus at most one context pointer (``free_value(ctx, v)``).
+    """
+    value = return_type.strip()
+    if not value or "*" in value or not re.fullmatch(r"[A-Za-z_]\w*", value):
+        return None
+    if value == "void":
+        return None
+    for ef in spec.entry_functions:
+        if not _RELEASE_NAME_RE.search(_snake_name(ef.name)):
+            continue
+        params = _params_of(ef)
+        value_indices = [
+            i for i, p in enumerate(params)
+            if _param_shape(p)[0] == value
+            and _param_shape(p)[2] == 0
+            and not _param_shape(p)[3]
+        ]
+        if len(value_indices) != 1:
+            continue
+        ctx_type = ""
+        usable = True
+        for i, p in enumerate(params):
+            if i == value_indices[0]:
+                continue
+            resolved = _context_type(p)
+            if not resolved:
+                usable = False
+                break
+            ctx_type = resolved
+        if usable:
+            return (ef.name, ctx_type)
+    return None
+
+
+def _entry_call(
+    ef: EntryFunction,
+    *,
+    overrides: dict[int, str] | None = None,
+    file_var: str = "NULL",
+    path_var: str = "va_input_path",
+    fd_var: str = "va_fd",
+    spec: TargetSpec | None = None,
+) -> str:
     """Best-effort, type-aware call skeleton for one entry API.
 
     Byte pointers receive a bounded fuzz-derived buffer, structured pointers
@@ -253,14 +340,35 @@ def _entry_call(ef: EntryFunction) -> str:
     project-specific lifecycle still takes precedence when one is known.
     """
     inner = ef.signature.split("(", 1)[1].rsplit(")", 1)[0] if "(" in ef.signature else ""
-    params = _split_params(inner)
+    params = [p for p in _split_params(inner) if p != "void"]
     if not params:
         return f"    {ef.name}();  /* no-arg entry */"
+    kinds = {i: _input_kind(p, params, i) for i, p in enumerate(params)}
+    bounds = _bound_param_indices(params)
     decls: list[str] = []
     args: list[str] = []
+    overrides = overrides or {}
+    ctx_args: dict[str, str] = {}
     for i, p in enumerate(params):
+        if i in overrides:
+            args.append(overrides[i])
+            resolved = _context_type(p)
+            if resolved:
+                ctx_args.setdefault(resolved, overrides[i])
+            continue
         if not p or p == "void":
             args.append("0")
+            continue
+        if kinds.get(i) == "path":
+            args.append(path_var)
+            continue
+        if kinds.get(i) == "fd":
+            args.append(fd_var)
+            continue
+        if _is_mode_selector_param(p) and _has_other_input_carrier(params, i):
+            # A read mode keeps the target's own file-reading path alive; the
+            # sibling carrier above supplies the bytes.
+            args.append('"r"')
             continue
         pointer_depth = p.count("*") + int("[" in p and "]" in p)
         is_ptr = pointer_depth > 0
@@ -278,6 +386,16 @@ def _entry_call(ef: EntryFunction) -> str:
         pname = type_tokens[-1] if has_parameter_name else ""
         if pname and base.endswith(pname):
             base = base[: -len(pname)].strip()
+        if re.fullmatch(r"(?:struct\s+)?FILE", base) and is_ptr:
+            # FILE* entries need the fuzz bytes materialized on disk; the
+            # template owns the temp file and passes the handle in.
+            args.append(file_var)
+            continue
+        if is_ptr and pointer_depth == 1 and kinds.get(i) == "bytes" and base == "void":
+            # const void * with a sibling length bound: a raw byte buffer whose
+            # type carries no byte-ness, only its position does.
+            args.append("(const void *)data" if is_const else "(void *)g_scratch")
+            continue
         is_byte_type = bool(re.search(
             r"^(?:(?:signed|unsigned)\s+)?(?:char|uint8_t|int8_t)$",
             base,
@@ -306,6 +424,12 @@ def _entry_call(ef: EntryFunction) -> str:
                     "(const void *)data" if is_const else "(void *)g_scratch"
                 )
         elif is_ptr:
+            if _CALLBACK_TYPE_RE.search(base):
+                # Callback/function-pointer slots take NULL; declaring a value
+                # of a function-pointer typedef and passing its address is a
+                # type error.
+                args.append("NULL")
+                continue
             local = f"{ef.name}_{'out' if not is_const else 'arg'}{i}"
             if base == "void":
                 if pointer_depth == 1:
@@ -315,22 +439,772 @@ def _entry_call(ef: EntryFunction) -> str:
                     decls.append(f"    void *{local} = NULL;")
                     args.append(f"&{local}")
             else:
-                local_type = f"{base}{'*' * (pointer_depth - 1)}"
+                local_type = f"{'const ' if is_const else ''}{base}{'*' * (pointer_depth - 1)}"
                 initializer = "NULL" if pointer_depth > 1 else "{0}"
                 decls.append(f"    {local_type} {local} = {initializer};")
                 args.append(f"&{local}")
-        elif re.search(r"(len|size|count)$", pname, re.I) or re.search(r"\b(size_t|ssize_t)\b", base):
+        elif i in bounds or re.search(r"(len|size|count)$", pname, re.I) or re.search(r"\b(size_t|ssize_t)\b", base):
             args.append("size")
         else:
-            args.append("0")
+            args.append(_value_argument(base))
     call = f"    {ef.name}({', '.join(args)});"
+    release = _release_entry_for(spec, ef.return_type) if spec is not None else None
+    if release is not None:
+        release_name, ctx_type = release
+        ctx_arg = ctx_args.get(ctx_type) if ctx_type else ""
+        if not ctx_type or ctx_arg:
+            ret_type = ef.return_type.strip()
+            local = f"va_ret_{ef.name}"
+            released = f"{ctx_arg}, {local}" if ctx_type else local
+            call = (
+                f"    {ret_type} {local} = {ef.name}({', '.join(args)});\n"
+                f"    {release_name}({released});"
+            )
     if decls:
         return "\n".join(decls) + "\n" + call
     return call
 
 
-#: Type words dropped while extracting the parameter name from the
-#: LLVMFuzzerTestOneInput signature.
+_BYTE_INPUT_BASE_RE = re.compile(
+    r"^(?:(?:signed|unsigned)\s+)?(?:char|uint8_t|int8_t|uint16_t|int16_t|void)$"
+)
+_LENGTH_PARAM_RE = re.compile(r"(len|size|count|length|bytes|nbytes|n)$", re.I)
+#: Plain integer scalars used as a byte-buffer bound (``int l``, ``long n``).
+#: Restricting this to integer types keeps pointer/scalar option params from
+#: being mistaken for the buffer length.
+_INT_SCALAR_RE = re.compile(
+    r"^(?:(?:signed|unsigned)\s+)?(?:short|int|long(?:\s+long)?|"
+    r"size_t|ssize_t|u?int(?:8|16|32|64)_t)$"
+)
+_INIT_NAME_RE = re.compile(r"(^|_)(init|new|create|open|setup|ctor|construct|alloc)(_|$)")
+_NOT_INIT_NAME_RE = re.compile(
+    r"(end|free|destroy|close|clear|release|cleanup|deinit|dispose|reset)$"
+)
+_CLEANUP_NAME_RE = re.compile(
+    r"(^|_)(free|clear|destroy|release|deinit|dispose|cleanup|reset|end)(_|$)|set_zero$"
+)
+#: Concatenated C verbs (``js_freestate``, ``foo_destroyall``) do not put a
+#: separator after the verb; without this the destructor is never found and the
+#: state leaks once per fuzz run.
+_CLEANUP_PREFIX_RE = re.compile(r"(^|_)(free|destroy|release|dispose)")
+_CALLBACK_TYPE_RE = re.compile(
+    r"(?:^|_)(?:func|fn|callback|cb|handler)(?:_t)?$|(?:Func|Callback|Handler|Fn)$",
+    re.I,
+)
+#: Diagnostic formatters (bf_print_str/mp_print_str-style) also take a
+#: ``const char *`` but only emit what they are given. They are not ingestion
+#: boundaries, and calling them per execution floods stdout: one real libbf
+#: round wrote 426 MB, which then tripped the 64 MiB episode-artifact cap and
+#: failed the run at sealing.
+_DIAGNOSTIC_ENTRY_RE = re.compile(
+    r"(^|_)(print|printf|fprintf|sprintf|snprintf|vprintf|puts|putchar|"
+    r"debug|log|trace|hexdump|xdump|dump)(_|$)"
+)
+#: A ``const char *`` whose name marks a path is a filename entry, not a text
+#: parser: the fuzz bytes have to become a temporary file and the path passed.
+_PATH_PARAM_RE = re.compile(
+    r"(^|_)(path|filepath|file_path|filename|file_name|fname|file)(_|$)", re.I
+)
+#: ``int fd`` entries read from an already-open descriptor. The name is the
+#: only generic signal available; unnamed integer options are not touched.
+_FD_PARAM_RE = re.compile(
+    r"(^|_)(fd|fildes|file_desc|file_descriptor|handle)(_|$)", re.I
+)
+#: A ``const char *`` named ``mode``/``flags``/``opt`` selects HOW to open the
+#: input; it is not the payload. Feeding fuzz bytes there (``fopen(path, <garbage>)``)
+#: makes the open fail before a single byte is parsed, which would look like
+#: "input did not reach the entry" instead of the harness bug it is.
+_MODE_SELECTOR_RE = re.compile(r"^(mode|flags?|options?|opt)$", re.I)
+
+
+def _is_mode_selector_param(param: str) -> bool:
+    """``const char *mode`` / ``const char *flags``: an open-mode selector."""
+    base, name, depth, is_const = _param_shape(param)
+    return depth == 1 and is_const and base == "char" and bool(
+        name and _MODE_SELECTOR_RE.fullmatch(name)
+    )
+
+
+def _has_other_input_carrier(params: list[str], index: int) -> bool:
+    """Whether a sibling parameter already carries the fuzz bytes.
+
+    Only used to demote a mode selector: ``x_open(const char *filename,
+    const char *mode)`` must take the path as input and a literal mode, never
+    two ambiguous strings. Selector siblings are skipped so two selector-named
+    parameters cannot keep each other alive (and cannot recurse).
+    """
+    for j, other in enumerate(params):
+        if j == index or "(" in other:
+            continue
+        base, name, depth, is_const = _param_shape(other)
+        if depth == 1 and is_const:
+            if base in {"FILE", "struct FILE"}:
+                return True
+            if base == "char" and name and _MODE_SELECTOR_RE.fullmatch(name):
+                continue
+            if base == "char" or (
+                _BYTE_INPUT_BASE_RE.fullmatch(base) and base != "void"
+            ):
+                return True
+        if depth == 0 and _FD_PARAM_RE.search(name or ""):
+            return True
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class InputCandidate:
+    """One public entry that can carry fuzz bytes, plus why it was chosen."""
+
+    entry: EntryFunction
+    kinds: tuple[str, ...]
+    reason: str
+    context_types: tuple[str, ...]
+    confidence: str = "high"
+    confidence_reason: str = ""
+
+
+def _params_of(ef: EntryFunction) -> list[str]:
+    inner = ef.signature.split("(", 1)[1].rsplit(")", 1)[0] if "(" in ef.signature else ""
+    return [p for p in _split_params(inner) if p != "void"]
+
+
+def _param_shape(param: str) -> tuple[str, str, int, bool]:
+    """Return (declaration base, parameter name, pointer depth, is_const)."""
+    text = re.sub(r"\s+", " ", param).strip()
+    depth = text.count("*") + int("[" in text and "]" in text)
+    is_const = "const" in text
+    plain = re.sub(r"[*\[\]]", " ", text.replace("const", ""))
+    toks = re.sub(r"\s+", " ", plain).strip().split()
+    if len(toks) >= 2:
+        return " ".join(toks[:-1]), toks[-1], depth, is_const
+    return (toks[0] if toks else ""), "", depth, is_const
+
+
+def _input_kind(param: str, params: list[str], index: int) -> str:
+    """Classify one parameter as a fuzz-input carrier.
+
+    Returns one of ``cstring`` / ``bytes`` / ``file`` / ``path`` / ``fd``.
+    """
+    if "(" in param:
+        return ""  # inline function pointer, never a data buffer
+    base, name, depth, is_const = _param_shape(param)
+    if depth == 0:
+        # int fd: the harness writes the bytes to a temp file and passes the
+        # descriptor. Only name-marked descriptors qualify; integer options do
+        # not.
+        if base in {"int", "long", "unsigned int", "unsigned long"} and _FD_PARAM_RE.search(
+            name or ""
+        ):
+            return "fd"
+        return ""
+    if depth != 1:
+        return ""
+    if base in {"FILE", "struct FILE"}:
+        return "file"
+    if not is_const:
+        return ""
+    if base == "char":
+        if name and _MODE_SELECTOR_RE.fullmatch(name) and _has_other_input_carrier(
+            params, index
+        ):
+            return ""
+        return "path" if _PATH_PARAM_RE.search(name or "") else "cstring"
+    if _BYTE_INPUT_BASE_RE.fullmatch(base):
+        # Raw buffers are only safe when a sibling parameter bounds them.
+        for j, other in enumerate(params):
+            if j == index:
+                continue
+            other_base, other_name, other_depth, _ = _param_shape(other)
+            if other_depth == 0 and (
+                re.search(r"\b(size_t|ssize_t)\b", other)
+                or _LENGTH_PARAM_RE.search(other_name or "")
+                or _INT_SCALAR_RE.fullmatch(other_base)
+            ):
+                return "bytes"
+        return ""
+    return ""
+
+
+def _bound_param_indices(params: list[str]) -> set[int]:
+    """Scalar parameters that bound a recognized byte buffer.
+
+    ``j(void *c, const void *b, int l)`` is a headerless parser in exactly the
+    same shape as ``parse(const uint8_t *d, size_t s)``; ``l`` is its bound and
+    must receive the fuzz length, not 0.
+    """
+    out: set[int] = set()
+    for i, p in enumerate(params):
+        if _input_kind(p, params, i) != "bytes":
+            continue
+        for j, other in enumerate(params):
+            if j == i or "(" in other:
+                continue
+            other_base, other_name, other_depth, _ = _param_shape(other)
+            if other_depth == 0 and (
+                re.search(r"\b(size_t|ssize_t)\b", other)
+                or _LENGTH_PARAM_RE.search(other_name or "")
+                or _INT_SCALAR_RE.fullmatch(other_base)
+            ):
+                out.add(j)
+    return out
+
+
+def _context_type(param: str) -> str:
+    """Type name of a writable struct pointer the target may need initialized."""
+    if "(" in param:
+        return ""
+    base, _, depth, is_const = _param_shape(param)
+    if depth != 1 or is_const:
+        return ""
+    if base in {"void", "char", "FILE", "struct FILE"} or _BYTE_INPUT_BASE_RE.fullmatch(base):
+        return ""
+    if _CALLBACK_TYPE_RE.search(base):
+        return ""
+    return base
+
+
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _snake_name(name: str) -> str:
+    """Normalize camelCase C/C++ API names for the name heuristics.
+
+    ``JS_NewRuntime``/``JS_NewContext`` are the same factory shape as
+    ``bf_context_init``; without the boundary split the init-name rules never
+    see the ``new`` token.
+    """
+    return _CAMEL_BOUNDARY_RE.sub("_", name).lower()
+
+
+def _is_init_entry(ef: EntryFunction) -> bool:
+    name = _snake_name(ef.name)
+    return bool(_INIT_NAME_RE.search(name)) and not _NOT_INIT_NAME_RE.search(name)
+
+
+#: Return types an out-parameter initializer may have. ``void``/``int`` status
+#: and enum-like ALL-CAPS status codes are accepted; a value type such as
+#: ``JSAtom`` means the call *reads* the context to compute a result
+#: (``JS_NewAtom(ctx, ...)``), which is not an initializer even though its name
+#: contains ``new``. Rejecting it lets the real factory be found instead.
+_STATUS_RETURN_RE = re.compile(
+    r"^(?:void|bool|_Bool|int|unsigned(?:\s+int)?|signed\s+int|short|long|"
+    r"unsigned\s+long|size_t|ssize_t|intptr_t|u?int(?:8|16|32|64)_t)$",
+    re.I,
+)
+#: Status enums/typedefs: ``bf_status_t``, ``MPC_STATUS``, ``x_result``.
+#: Case-sensitive on purpose: ``JSAtom`` (a value type) must NOT match.
+_STATUS_TYPE_RE = re.compile(
+    r"^(?:[A-Za-z_]\w*_status(?:_t)?|[A-Z][A-Z0-9_]*|\w+_(?:result|err|error)(?:_t)?)$"
+)
+
+
+def _is_init_return_type(return_type: str) -> bool:
+    value = return_type.strip()
+    return bool(
+        _STATUS_RETURN_RE.fullmatch(value) or _STATUS_TYPE_RE.fullmatch(value)
+    )
+
+
+def _init_entry_for(
+    spec: TargetSpec, type_name: str, depth: int = 0, stack: frozenset[str] = frozenset(),
+) -> EntryFunction | None:
+    """Find a public initializer that can produce a usable ``type_name`` value."""
+    if depth > 3 or type_name in stack:
+        return None
+    for ef in spec.entry_functions:
+        if not _is_init_entry(ef) or ef.name.startswith("__"):
+            continue
+        if not _is_init_return_type(ef.return_type):
+            continue
+        params = _params_of(ef)
+        if not any(_context_type(p) == type_name for p in params):
+            continue
+        usable = True
+        for p in params:
+            ctx = _context_type(p)
+            if ctx and ctx != type_name:
+                if _init_entry_for(spec, ctx, depth + 1, stack | {type_name}) is None:
+                    usable = False
+                    break
+                continue
+            if ctx == type_name:
+                continue
+            base, _, ptr_depth, is_const = _param_shape(p)
+            if "(" in p or _CALLBACK_TYPE_RE.search(base) or "func" in base.lower():
+                continue  # callback slots are rendered as va_realloc/va_free or NULL
+            if is_const and ptr_depth > 0:
+                usable = False  # an input parameter is not an initializer
+                break
+        if usable:
+            return ef
+    return None
+
+
+def _factory_entry_for(
+    spec: TargetSpec, type_name: str, depth: int = 0, stack: frozenset[str] = frozenset(),
+) -> EntryFunction | None:
+    """Find a public zero-input factory returning ``type_name *``.
+
+    ``ctx = foo_new()`` is the other common initializer shape. Factories that
+    take an input buffer are NOT used: the harness cannot decide what bytes to
+    feed them before fuzzing starts.
+    """
+    if depth > 3 or type_name in stack:
+        return None
+    pattern = re.compile(rf"{re.escape(type_name)}\s*\*+$")
+    for ef in spec.entry_functions:
+        if not _is_init_entry(ef) or ef.name.startswith("__"):
+            continue
+        if not pattern.fullmatch(ef.return_type.strip()):
+            continue
+        usable = True
+        for p in _params_of(ef):
+            ctx = _context_type(p)
+            if ctx:
+                if _context_initializer_for(spec, ctx, depth + 1, stack | {type_name}) is None:
+                    usable = False
+                    break
+                continue
+            base, _, ptr_depth, is_const = _param_shape(p)
+            if "(" in p or _CALLBACK_TYPE_RE.search(base) or "func" in base.lower():
+                continue
+            if is_const and ptr_depth > 0:
+                usable = False  # factory needs input, not a usable initializer
+                break
+        if usable:
+            return ef
+    return None
+
+
+def _context_initializer_for(
+    spec: TargetSpec, type_name: str, depth: int = 0, stack: frozenset[str] = frozenset(),
+) -> tuple[str, EntryFunction] | None:
+    """Return (``call``|``factory``, entry) for a resolvable context type.
+
+    A factory returning ``T *`` is preferred: it is a direct statement that the
+    call *creates* the context, while an ``init(T *)`` call may merely configure
+    one that must already exist (``js_std_init_handlers(rt)`` is not
+    ``JS_NewRuntime()``).
+    """
+    factory = _factory_entry_for(spec, type_name, depth, stack)
+    if factory is not None:
+        return ("factory", factory)
+    init = _init_entry_for(spec, type_name, depth, stack)
+    if init is not None:
+        return ("call", init)
+    return None
+
+
+def _cleanup_entry_for(spec: TargetSpec, type_name: str) -> EntryFunction | None:
+    """Find a public destructor/reset that releases a ``type_name`` value."""
+    best: tuple[tuple[int, int], EntryFunction] | None = None
+    # Longest word of the type name ("JSRuntime" -> "runtime"); used to prefer
+    # the destructor that names what it releases over a generic neighbour.
+    type_words = [w.lower() for w in _CAMEL_BOUNDARY_RE.split(type_name) if w]
+    type_stem = max(type_words, key=len) if type_words else ""
+    for ef in spec.entry_functions:
+        snake = _snake_name(ef.name)
+        if not (_CLEANUP_NAME_RE.search(snake) or _CLEANUP_PREFIX_RE.search(snake)):
+            continue
+        params = _params_of(ef)
+        indices = [i for i, p in enumerate(params) if _context_type(p) == type_name]
+        if len(indices) != 1:
+            continue
+        usable = True
+        for i, p in enumerate(params):
+            if i == indices[0]:
+                continue
+            _, _, ptr_depth, is_const = _param_shape(p)
+            if is_const and ptr_depth > 0:
+                usable = False  # needs input; not a destructor signature
+                break
+        if not usable:
+            continue
+        # Prefer the destructor that names the type it releases
+        # (``free_runtime`` over a generic ``free_handlers``), so the context
+        # itself is released and a per-execution leak cannot exhaust memory.
+        affinity = 0 if type_stem and type_stem in re.sub(
+            r"[^a-z0-9]", "", ef.name.lower()
+        ) else 1
+        key = (len(params), affinity)
+        if best is None or key < best[0]:
+            best = (key, ef)
+    return best[1] if best else None
+
+
+class _ContextBuilder:
+    """Emit create->use initialization for struct pointers the input entry needs."""
+
+    def __init__(self, spec: TargetSpec) -> None:
+        self.spec = spec
+        self.lines: list[str] = []
+        self.vars: dict[str, str] = {}
+        self.owned: list[tuple[str, str, bool]] = []
+        self.blocked: set[str] = set()
+        self.callbacks: set[str] = set()
+        #: Types initialized by a factory: override values are the pointer
+        #: itself, not its address.
+        self.direct: set[str] = set()
+
+    def ensure(self, type_name: str, depth: int = 0) -> str | None:
+        if type_name in self.vars:
+            return self.vars[type_name]
+        if type_name in self.blocked or depth > 3:
+            return None
+        resolved = _context_initializer_for(self.spec, type_name, depth)
+        if resolved is None:
+            self.blocked.add(type_name)
+            return None
+        style, init = resolved
+        local = f"va_obj_{re.sub(r'[^A-Za-z0-9]', '_', type_name)}_{len(self.vars)}"
+        args: list[str] = []
+        for param in _params_of(init):
+            ctx = _context_type(param)
+            if ctx == type_name and style == "call":
+                args.append("&" + local)
+                continue
+            if ctx:
+                sub = self.ensure(ctx, depth + 1)
+                if sub is None:
+                    self.blocked.add(type_name)
+                    return None
+                args.append(sub if ctx in self.direct else "&" + sub)
+                continue
+            base, name, ptr_depth, is_const = _param_shape(param)
+            lowered = f"{base} {name}".lower()
+            if "(" in param or _CALLBACK_TYPE_RE.search(base) or "func" in lowered:
+                if "realloc" in lowered:
+                    self.callbacks.add("realloc")
+                    args.append("va_realloc")
+                elif "free" in lowered:
+                    self.callbacks.add("free")
+                    args.append("va_free")
+                else:
+                    self.blocked.add(type_name)
+                    return None
+            elif ptr_depth > 0:
+                if is_const:
+                    self.blocked.add(type_name)
+                    return None
+                args.append("NULL")
+            else:
+                args.append("0")
+        if style == "factory":
+            self.lines.append(f"    {type_name} *{local} = {init.name}({', '.join(args)});")
+            self.lines.append(f"    if ({local} == NULL) return 0;")
+            self.direct.add(type_name)
+            self.vars[type_name] = local
+            self.owned.append((type_name, local, True))
+            return local
+        self.lines.append(f"    {type_name} {local} = {{0}};")
+        self.lines.append(f"    {init.name}({', '.join(args)});")
+        self.vars[type_name] = local
+        self.owned.append((type_name, local, False))
+        return local
+
+    def cleanup_lines(self) -> list[str]:
+        """Release initialized contexts so a long campaign does not leak per run."""
+        out: list[str] = []
+        for type_name, local, is_pointer in reversed(self.owned):
+            dtor = _cleanup_entry_for(self.spec, type_name)
+            if dtor is None:
+                continue
+            args: list[str] = []
+            for param in _params_of(dtor):
+                if _context_type(param) == type_name:
+                    args.append(local if is_pointer else "&" + local)
+                    continue
+                base, _, ptr_depth, _ = _param_shape(param)
+                if ptr_depth > 0 and not _CALLBACK_TYPE_RE.search(base):
+                    args.append("NULL")
+                else:
+                    args.append("0")
+            out.append(f"    {dtor.name}({', '.join(args)});")
+        return out
+
+
+def _matching_brace(text: str, start: int) -> int | None:
+    """Index of the ``}`` matching the ``{`` at ``start``, skipping literals."""
+    depth = 0
+    i = start
+    while i < len(text):
+        c = text[i]
+        if c in {'"', "'"}:
+            quote = c
+            i += 1
+            while i < len(text) and text[i] != quote:
+                if text[i] == "\\":
+                    i += 1
+                i += 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = len(text) if end == -1 else end + 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i + 2)
+            i = len(text) if end == -1 else end
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _first_use_writes_pointee(body: str, pname: str) -> bool:
+    """True when the FIRST use of ``pname`` in ``body`` writes through it.
+
+    Header declarations never show whether a writable struct pointer is an
+    out-parameter or required input state. The definition does: a function that
+    starts with ``memset(tar, 0, sizeof(*tar))`` or ``ctx->field = ...``
+    produces that state, while one that starts with ``ctx->pos + n`` consumes
+    it. Only the first use counts, so an in-state parameter that is later
+    updated is not mistaken for an out-parameter.
+    """
+    match = re.search(
+        rf"\b{re.escape(pname)}\b", _strip_c_comments_and_strings(body),
+    )
+    if match is None:
+        return False
+    body = _strip_c_comments_and_strings(body)
+    head = body[max(0, match.start() - 48): match.start()]
+    tail = body[match.end(): match.end() + 96]
+    if re.search(r"\bmemset\s*\(\s*(?:\([^)]*\)\s*)?$", head) and tail.lstrip().startswith(","):
+        return True
+    if re.match(r"\s*->\s*\w+\s*(?:[-+*/%&|^]?=(?!=)|\+\+|--)", tail):
+        return True
+    if re.match(r"\s*\[[^\]\n]*\]\s*(?:[-+*/%&|^]?=(?!=)|\+\+|--)", tail):
+        return True
+    if head.rstrip().endswith("*") and re.match(r"\s*=(?!=)", tail):
+        return True
+    return False
+
+
+class _SourceBodies:
+    """Bounded, lazy view of the target's implementation files.
+
+    Entry signatures come from headers; distinguishing an out-parameter from
+    required input state needs the definition body. This is a decision aid, not
+    a parser: file count and byte volume are capped, and an unreadable or
+    missing body simply means "no evidence" (the caller keeps the old rule).
+    """
+
+    _MAX_FILES = 48
+    _MAX_FILE_BYTES = 2 * 1024 * 1024
+    _MAX_TOTAL_BYTES = 8 * 1024 * 1024
+
+    def __init__(self, spec: TargetSpec) -> None:
+        self.spec = spec
+        self._texts: list[str] | None = None
+
+    def _load(self) -> list[str]:
+        if self._texts is not None:
+            return self._texts
+        texts: list[str] = []
+        total = 0
+        # Admission keeps a canonical layout: ``<workspace>/src`` is the source
+        # root and ``source_files`` are relative to it. Older/local specs may
+        # already point the workspace at the sources, so try both.
+        roots = [Path(self.spec.workspace) / "src", Path(self.spec.workspace)]
+        for rel in self.spec.source_files[: self._MAX_FILES]:
+            path = next((root / rel for root in roots if (root / rel).is_file()), None)
+            if path is None:
+                continue
+            try:
+                if path.stat().st_size > self._MAX_FILE_BYTES:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            total += len(text)
+            if total > self._MAX_TOTAL_BYTES:
+                break
+            texts.append(text)
+        self._texts = texts
+        return texts
+
+    def definition_body(self, ef: EntryFunction) -> str:
+        if not ef.name or not re.fullmatch(r"[A-Za-z_]\w*", ef.name):
+            return ""
+        pattern = re.compile(rf"(?m)^[^\n;{{}}#]*\b{re.escape(ef.name)}\s*\(")
+        for text in self._load():
+            match = pattern.search(text)
+            while match is not None:
+                brace = text.find("{", match.end())
+                semi = text.find(";", match.end())
+                if brace == -1:
+                    break
+                if semi != -1 and semi < brace:
+                    match = pattern.search(text, semi)
+                    continue
+                end = _matching_brace(text, brace)
+                if end is None:
+                    break
+                return text[brace + 1: end]
+        return ""
+
+    def writes_pointee_first(self, ef: EntryFunction, pname: str) -> bool:
+        body = self.definition_body(ef)
+        if not body:
+            return False
+        return _first_use_writes_pointee(body, pname)
+
+
+def _is_output_param(
+    spec: TargetSpec,
+    ef: EntryFunction,
+    param: str,
+    index: int,
+    params: list[str],
+    bodies: _SourceBodies,
+) -> bool:
+    """Whether a writable struct slot is an out-parameter the caller may zero.
+
+    Position or an ``out``/``result`` name is the cheap signal; when neither
+    applies, the definition body decides: a pointer that is written before it
+    is read is storage the call fills, so zero-initializing it is correct even
+    when it sits at position 0. Anything else stays "unresolved" and the entry
+    is excluded instead of being called on zeroed input state.
+    """
+    base, name, depth, is_const = _param_shape(param)
+    if depth != 1 or is_const:
+        return False
+    if name and re.search(r"(^|_)(out|output|result|res|ret|dst|dest)($|_|\d)", name.lower()):
+        return True
+    if index == len(params) - 1:
+        return True
+    if not name:
+        return False
+    return bodies.writes_pointee_first(ef, name)
+
+
+def derive_input_entry_candidates(spec: TargetSpec) -> tuple[InputCandidate, ...]:
+    """Derive which public entries can actually consume the fuzz bytes.
+
+    Input carriers are recognized from the parsed declarations alone:
+    ``const char *`` (NUL-terminated text, or a file path when the name says
+    so), ``const <byte> *`` paired with a length parameter, ``FILE *``, and
+    name-marked ``int fd`` descriptors (the last three are materialized to a
+    temp file). Entries whose writable struct pointers cannot be initialized
+    from another public entry are dropped, because calling them on zeroed
+    storage is what produced the NULL-context crashes the old template caused.
+    A const struct parameter that is only zero-initialized keeps the entry but
+    marks it low confidence.
+    """
+    out: list[InputCandidate] = []
+    bodies = _SourceBodies(spec)
+    for ef in spec.entry_functions:
+        if ef.header and Path(ef.header).name.lower() in OS_ONLY_HEADER_BASENAMES:
+            logger.warning(
+                "template harness: skipping entry %s declared in OS-only header %s "
+                "(target=%s); not compilable in the Linux fuzz container",
+                ef.name, ef.header, spec.name,
+            )
+            continue
+        name = _snake_name(ef.name)
+        if re.search(
+            r"(^|_)(free|end|finish|close|destroy|teardown|uninit|release|cleanup|"
+            r"deinit|dispose)(_|$)",
+            name,
+        ):
+            continue
+        if _DIAGNOSTIC_ENTRY_RE.search(name):
+            # A formatter consumes bytes only to print them; it is not an
+            # ingestion boundary and its per-execution stdout would dominate
+            # the round log.
+            logger.info(
+                "template harness: skipping diagnostic entry %s (target=%s)",
+                ef.name, spec.name,
+            )
+            continue
+        params = _params_of(ef)
+        kinds: list[str] = []
+        reasons: list[str] = []
+        for i, p in enumerate(params):
+            kind = _input_kind(p, params, i)
+            if not kind:
+                continue
+            kinds.append(kind)
+            base, pname, _, _ = _param_shape(p)
+            if kind == "cstring":
+                reasons.append(f"param {i} `{base} *{pname}` is a NUL-terminated string")
+            elif kind == "bytes":
+                reasons.append(f"param {i} `{base} *{pname}` is a length-bounded buffer")
+            elif kind == "path":
+                reasons.append(
+                    f"param {i} `{base} *{pname}` is a file path; fuzz bytes are "
+                    "materialized to a temp file and the path is passed")
+            elif kind == "fd":
+                reasons.append(
+                    f"param {i} `{base} {pname}` is a file descriptor; fuzz bytes are "
+                    "materialized to a temp file and its descriptor is passed")
+            else:
+                reasons.append(f"param {i} `FILE *{pname}` reads the input from a file")
+        if not kinds:
+            continue
+        # A const struct pointer with no initializer is zero-initialized by
+        # _entry_call. That is sometimes the only executable call, but it is not
+        # proven meaningful state -- mark it low confidence instead of silently
+        # treating it as a normal candidate.
+        confidence = "high"
+        confidence_reason = ""
+        for i, p in enumerate(params):
+            base, pname, depth, is_const = _param_shape(p)
+            if (
+                depth == 1 and is_const
+                and base not in {"char", "void", "FILE", "struct FILE"}
+                and not _BYTE_INPUT_BASE_RE.fullmatch(base)
+                and not _CALLBACK_TYPE_RE.search(base)
+                and _context_initializer_for(spec, base) is None
+            ):
+                confidence = "low"
+                confidence_reason = (
+                    f"param {i} `const {base} *{pname}` is zero-initialized; no "
+                    "public initializer proves the value is usable")
+                break
+        context_types_list: list[str] = []
+        unresolved = False
+        for i, p in enumerate(params):
+            ctype = _context_type(p)
+            if not ctype:
+                continue
+            if _context_initializer_for(spec, ctype) is not None:
+                context_types_list.append(ctype)
+            elif not _is_output_param(spec, ef, p, i, params, bodies):
+                # A writable struct the target may treat as mandatory state,
+                # with no way to initialize it. Calling it on zeroed storage is
+                # how the old template produced NULL-context crashes.
+                unresolved = True
+                break
+        if unresolved:
+            continue
+        context_types = tuple(dict.fromkeys(context_types_list))
+        out.append(InputCandidate(
+            entry=ef,
+            kinds=tuple(kinds),
+            reason="; ".join(reasons),
+            context_types=context_types,
+            confidence=confidence,
+            confidence_reason=confidence_reason,
+        ))
+    priority = {"cstring": 3, "bytes": 3, "path": 2, "fd": 2, "file": 1}
+    revised = PARSER_NAME_HINTS + ("ato", "strto", "token", "scan")
+
+    def rank(c: InputCandidate) -> tuple[int, int, int, str]:
+        norm = _norm_hint(c.entry.name)
+        hits = sum(1 for h in revised if h in norm)
+        return (
+            -hits,
+            0 if c.context_types else 1,
+            -max(priority.get(k, 0) for k in c.kinds),
+            c.entry.name,
+        )
+
+    return tuple(sorted(out, key=rank))[:MAX_HARNESS_ENTRIES]
+
+
+
 _PARAM_TYPE_WORDS = frozenset({
     "const", "restrict", "volatile", "static", "extern", "unsigned",
     "signed", "void", "char", "short", "int", "long", "float", "double",
@@ -453,6 +1327,31 @@ def validate_harness(
                 r"\bmem(?:cpy|move)\s*\(\s*([A-Za-z_]\w*)\s*,\s*(data|input)\b", body,
             )
         }
+        # FILE* entries receive a stream that the harness filled with the fuzz
+        # bytes (fwrite(data, 1, n, stream)); that stream is fuzz-derived too.
+        fuzz_buffers.update(
+            m.group(2)
+            for m in re.finditer(
+                r"\bfwrite\s*\(\s*(data|input)\b[^)]*,\s*([A-Za-z_]\w*)\s*\)", body,
+            )
+        )
+        # Path and fd entries receive a file that was written from the fuzz
+        # bytes. Only count them when the harness actually writes fuzz data, so
+        # an arbitrary fopen()/open() does not launder a non-fuzz path.
+        if re.search(r"\bfwrite\s*\(\s*(data|input)\b", body):
+            fuzz_buffers.update(
+                m.group(1)
+                for m in re.finditer(r"\bfopen\s*\(\s*([A-Za-z_]\w*)\s*,", body)
+            )
+            fuzz_buffers.update(
+                m.group(1)
+                for m in re.finditer(r"\bopen\s*\(\s*([A-Za-z_]\w*)\s*,", body)
+            )
+            # int fd = open(...): the descriptor is the fuzz-derived handle.
+            fuzz_buffers.update(
+                m.group(1)
+                for m in re.finditer(r"([A-Za-z_]\w*)\s*=\s*open\s*\(", body)
+            )
         passes = False
         if fuzz_params and known:
             for args in _calls_to_known_entries(body, known):
@@ -601,6 +1500,17 @@ def _include_for_header(header_rel: str, include_roots: tuple[str, ...]) -> str:
     return Path(header_rel).name
 
 
+def _headers_called_in(spec: TargetSpec, text: str) -> list[str]:
+    """Headers of the spec entries whose names appear as calls in ``text``."""
+    headers: list[str] = []
+    for ef in spec.entry_functions:
+        if not ef.header or ef.header in headers:
+            continue
+        if re.search(rf"\b{re.escape(ef.name)}\s*\(", text):
+            headers.append(ef.header)
+    return headers
+
+
 def _render_lifecycle_plan_harness(spec: TargetSpec, plan) -> str | None:
     """Render the degraded-template harness from an inferred LifecyclePlan.
 
@@ -650,6 +1560,98 @@ static char g_text[65536];
 '''
 
 
+def _call_name_and_args(text: str) -> tuple[str, list[str]] | None:
+    """First real call in ``text`` -> (function name, top-level arguments)."""
+    match = re.search(r"\b([A-Za-z_]\w*)\s*\(", text)
+    if match is None:
+        return None
+    depth = 1
+    i = match.end()
+    while i < len(text) and depth:
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+        i += 1
+    return match.group(1), _split_params(text[match.end(): i - 1])
+
+
+def _is_struct_pointer_param(param: str) -> bool:
+    base, _, depth, is_const = _param_shape(param)
+    return (
+        depth == 1
+        and not is_const
+        and base not in {"void", "char", "FILE", "struct FILE"}
+        and not _BYTE_INPUT_BASE_RE.fullmatch(base)
+        and not _CALLBACK_TYPE_RE.search(base)
+    )
+
+
+_NULL_ARG_RE = re.compile(
+    r"^(?:\(\s*(?:const\s+)?(?:void|char)\s*\*+\s*\)\s*)?(?:NULL|0|nullptr)$", re.I,
+)
+
+
+def _lifecycle_plan_binds_context_safely(plan) -> bool:
+    """Reject a type-guessed lifecycle plan whose context binding cannot work.
+
+    The plan's call skeleton is inferred from names, not types, so two shapes
+    are checked:
+
+    * a context declared as ``T ctx;`` handed to a ``T *`` parameter -- a
+      compile error at best, a garbage call at worst;
+    * ``NULL``/``0`` handed to a pointer-to-struct parameter -- a guaranteed
+      null-dereference at the first member access (a NULL runtime crashed on
+      the empty input, producing a fake "finding" with one execution and no
+      coverage).
+
+    Anything unparseable keeps the plan, so correct plans (pointer contexts,
+    ``&ctx`` value contexts, optional NULL callback slots) still win.
+    """
+    sigs: dict[str, list[str]] = {}
+    for ef in (plan.ctor, plan.work, *plan.dtors):
+        if ef is not None:
+            sigs[ef.name] = _params_of(ef)
+    value_vars: set[str] = set()
+    pointer_vars: set[str] = set()
+    for line in plan.setup_calls:
+        head = re.split(r"[=;]", line, maxsplit=1)[0]
+        # ``js_State* ctx``, ``js_State *ctx`` and ``a_t ctx`` are all legal
+        # declarations; only the presence of ``*`` before the name matters.
+        match = re.match(
+            r"\s*[A-Za-z_][A-Za-z0-9_\s]*?\s*(\*+)?\s*([A-Za-z_]\w*)\s*$", head,
+        )
+        if match is None:
+            continue
+        (pointer_vars if match.group(1) else value_vars).add(match.group(2))
+    value_vars -= pointer_vars
+    for call in (*plan.setup_calls, plan.work_call, *plan.teardown_calls):
+        parsed = _call_name_and_args(call)
+        if parsed is None:
+            continue
+        name, args = parsed
+        params = sigs.get(name)
+        if params is None:
+            continue
+        for index, arg in enumerate(args):
+            if index >= len(params) or not _is_struct_pointer_param(params[index]):
+                continue
+            stripped = arg.strip()
+            if stripped in value_vars:
+                logger.warning(
+                    "lifecycle plan passes value context %s to %s (expects %s); "
+                    "rejecting the plan", stripped, name, params[index],
+                )
+                return False
+            if _NULL_ARG_RE.fullmatch(stripped):
+                logger.warning(
+                    "lifecycle plan passes %s to %s (expects %s); "
+                    "rejecting the plan", stripped, name, params[index],
+                )
+                return False
+    return True
+
+
 def _template_harness(spec: TargetSpec) -> str:
     # Generic inferred lifecycle first: when the public headers expose a whole
     # create->use->destroy family (mujs-style js_newstate/js_dostring/
@@ -658,77 +1660,174 @@ def _template_harness(spec: TargetSpec) -> str:
     plan = infer_lifecycle(spec.entry_functions)
     if plan.status == "ready" and plan.ctor is not None and plan.work is not None:
         rendered = _render_lifecycle_plan_harness(spec, plan)
-        if rendered is not None:
+        if rendered is not None and _lifecycle_plan_binds_context_safely(plan):
             return rendered
-    raw_candidates = select_entry_candidates(spec.entry_functions, spec.name)
-    # Drop entries declared in OS-only headers: including them (e.g.
-    # win32thread.h -> windows.h) fails to compile in the Linux container, and
-    # calling their symbols fails to link there. Skipping the whole entry --
-    # include AND call -- keeps the template cross-platform rather than leaving
-    # a guaranteed build failure.
-    candidates: list[EntryFunction] = []
-    for ef in raw_candidates:
-        if ef.header and Path(ef.header).name.lower() in OS_ONLY_HEADER_BASENAMES:
-            logger.warning(
-                "template harness: skipping entry %s declared in OS-only header "
-                "%s (target=%s); not compilable in the Linux fuzz container",
-                ef.name, ef.header, spec.name,
-            )
-            continue
-        candidates.append(ef)
-    candidates = tuple(candidates)
-    # Only include the headers that actually declare a selected entry, and use
-    # the path relative to a detected public include root -- never an arbitrary
-    # benchmark/test header pulled in by basename.
+    candidates = derive_input_entry_candidates(spec)
+    if not candidates:
+        return _unidentified_template(
+            spec, "no public entry takes a const string/bounded byte buffer/FILE *."
+        )
     seen_inc: list[str] = []
     seen_set: set[str] = set()
-    for ef in candidates:
-        if not ef.header:
+    for cand in candidates:
+        if not cand.entry.header:
             continue
-        inc = _include_for_header(ef.header, spec.include_roots)
+        inc = _include_for_header(cand.entry.header, spec.include_roots)
         if inc not in seen_set:
             seen_set.add(inc)
             seen_inc.append(inc)
-    inc_lines = "\n".join(f'#include "{inc}"' for inc in seen_inc)
     # With a single source file and no public header, the admission probe has
     # already identified externally linkable definitions. Declare only the
     # selected functions so the harness can call into the separately compiled
     # target translation unit without including its implementation file.
     source_declarations = "\n".join(
-        f"extern {ef.signature};"
-        for ef in candidates if ef.source_file and ef.signature
+        f"extern {cand.entry.signature};"
+        for cand in candidates if cand.entry.source_file and cand.entry.signature
     )
-    groups: dict[str, list[str]] = {"decoder": [], "encoder": [], "emitter": [], "generic": []}
-    for ef in candidates:
-        groups[classify_entry_kind(ef.name)].append(_entry_call(ef))
-    sections: list[str] = []
-    labels = {"decoder": "decoder / parse path", "encoder": "encoder / write path",
-              "emitter": "emitter / generate path", "generic": "other public entry"}
-    for kind in ("decoder", "encoder", "emitter", "generic"):
-        if groups[kind]:
-            sections.append(f"    /* --- {labels[kind]} --- */\n" + "\n".join(groups[kind]))
-    if not sections:
-        sections.append("    /* no public entry API discovered; wire the parser entry manually */")
-    calls_text = "\n".join(sections)
+    ctx = _ContextBuilder(spec)
+    calls: list[str] = []
+    reasons: list[str] = []
+    uses_file = False
+    uses_path = False
+    uses_fd = False
+    for cand in candidates:
+        overrides: dict[int, str] = {}
+        failed = False
+        for i, param in enumerate(_params_of(cand.entry)):
+            ctype = _context_type(param)
+            # Only types the derivation actually resolved get an initializer.
+            # Output-like slots are left to _entry_call's zero-initialized
+            # local; anything else would have excluded the entry earlier.
+            if not ctype or ctype not in cand.context_types:
+                continue
+            var = ctx.ensure(ctype)
+            if var is None:
+                failed = True
+                break
+            overrides[i] = var if ctype in ctx.direct else "&" + var
+        if failed:
+            continue
+        call_text = _entry_call(cand.entry, overrides=overrides, file_var="va_fp", spec=spec)
+        if "file" in cand.kinds:
+            # Each FILE* entry starts from the beginning of the bytes the
+            # harness just wrote, not from wherever the previous call stopped.
+            call_text = "    if (va_fp != NULL) rewind(va_fp);\n" + call_text
+        if "fd" in cand.kinds:
+            # A descriptor has its own file position; restart at byte 0.
+            call_text = "    if (va_fd >= 0) lseek(va_fd, 0, SEEK_SET);\n" + call_text
+        uses_file = uses_file or "file" in cand.kinds
+        uses_path = uses_path or "path" in cand.kinds
+        uses_fd = uses_fd or "fd" in cand.kinds
+        calls.append(call_text)
+        note = f"{cand.entry.name}: {cand.reason}"
+        if cand.confidence != "high":
+            note += f" [low confidence: {cand.confidence_reason}]"
+        reasons.append(note)
+    if not calls:
+        return _unidentified_template(
+            spec, "input entries were found but their writable context could not be initialized."
+        )
+    callbacks = ""
+    if "realloc" in ctx.callbacks or "free" in ctx.callbacks:
+        callbacks += "#include <stdlib.h>\n"
+        callbacks += (
+            "static void *va_realloc(void *opaque, void *ptr, size_t size) {\n"
+            "    (void)opaque;\n"
+            "    if (size == 0) { free(ptr); return NULL; }\n"
+            "    return realloc(ptr, size);\n"
+            "}\n"
+        )
+    if "free" in ctx.callbacks:
+        callbacks += (
+            "static void va_free(void *opaque, void *ptr) {\n"
+            "    (void)opaque;\n"
+            "    free(ptr);\n"
+            "}\n"
+        )
+    file_block = ""
+    file_close = ""
+    extra_includes = ""
+    uses_input_file = uses_file or uses_path or uses_fd
+    if uses_input_file:
+        # One temp file serves FILE*, path and fd entries: the bytes written by
+        # the harness are the bytes the target reads, so the data flow is
+        # direct.  The path is overridable through ``VULNAGENT_INPUT_PATH`` so
+        # the smoke gate can hand out a per-run nonce name and observe, from
+        # outside the harness, whether the target really opens that file
+        # (static analysis cannot follow a path argument into fopen()).
+        parts = [
+            '    const char *va_env_path = getenv("VULNAGENT_INPUT_PATH");\n',
+            '    char va_input_path[512];\n',
+            '    if (va_env_path != NULL && va_env_path[0] != \'\\0\') {\n',
+            '        snprintf(va_input_path, sizeof(va_input_path), "%s", va_env_path);\n',
+            '    } else {\n',
+            '        snprintf(va_input_path, sizeof(va_input_path), "%s", "/tmp/vulnagent_fuzz_input");\n',
+            '    }\n',
+            '    FILE *va_fp = fopen(va_input_path, "wb+");\n',
+            '    if (va_fp != NULL) {\n',
+            '        fwrite(data, 1, n, va_fp);\n',
+            '        fflush(va_fp);\n',
+            '        rewind(va_fp);\n',
+            '    }\n',
+        ]
+        if uses_fd:
+            parts.append(
+                '    int va_fd = open(va_input_path, O_RDWR);\n'
+            )
+            extra_includes = "#include <fcntl.h>\n#include <unistd.h>\n"
+        # getenv()/snprintf(): stdlib is not otherwise included by the template.
+        extra_includes = "#include <stdlib.h>\n" + extra_includes
+        file_block = "".join(parts)
+        closes = []
+        if uses_fd:
+            closes.append("    if (va_fd >= 0) close(va_fd);\n")
+        closes.append("    if (va_fp != NULL) fclose(va_fp);\n")
+        file_close = "".join(closes)
+    reason_text = "\n".join(f" *   - {line}" for line in reasons)
+    cleanup = "\n".join(ctx.cleanup_lines())
+    # Initializers/destructors can live in a header the entry does not include
+    # (a runtime factory in the ``-libc.h`` companion while the entry is in the
+    # core header), so include the header of EVERY spec entry the harness calls.
+    for header in _headers_called_in(
+        spec, "\n".join(ctx.lines) + "\n" + cleanup + "\n" + "\n".join(calls)
+    ):
+        inc = _include_for_header(header, spec.include_roots)
+        if inc not in seen_set:
+            seen_set.add(inc)
+            seen_inc.append(inc)
+    inc_lines = "\n".join(f'#include "{inc}"' for inc in seen_inc)
     # Plain-C targets compile the .c harness in C mode: extern "C" is a syntax
     # error there; only C++ targets keep it.
     linkage = 'extern "C" ' if spec.language == "c++" else ""
     return f'''/* Auto-generated libFuzzer harness for {spec.name}.
  * generator: template (model generation disabled, unavailable, or rejected).
- * Arguments are mapped from parsed public declarations; build and smoke gates
- * must pass before any fuzz campaign is admitted.
+ * Input-consuming entries were derived from the public declarations:
+{reason_text}
+ * Build and smoke gates must pass before any fuzz campaign is admitted.
  */
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
-{inc_lines}
+{extra_includes}{inc_lines}
 {source_declarations}
-
+{callbacks}/* LeakSanitizer would abort the campaign on parser-owned scratch buffers
+ * that are intentionally reused; leaks are outside this crash-only channel. */
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    include <sanitizer/lsan_interface.h>
+#    define VA_LSAN_OFF() __lsan_disable()
+#  endif
+#endif
+#ifndef VA_LSAN_OFF
+#  define VA_LSAN_OFF() ((void)0)
+#endif
 static uint8_t g_scratch[65536];
 static char g_text[65536];
 
 {linkage}int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {{
     if (size < 8) return 0;
+    VA_LSAN_OFF();
     size_t n = size < sizeof(g_scratch) ? size : sizeof(g_scratch);
     memcpy(g_scratch, data, n);
     /* NUL-terminated text buffer: C-string entries (js_dostring-style) read
@@ -737,10 +1836,78 @@ static char g_text[65536];
     memcpy(g_text, data, nt);
     g_text[nt] = '\\0';
 
-{calls_text}
+{file_block}{chr(10).join(ctx.lines)}
+{chr(10).join(calls)}
+{cleanup}
+{file_close}    return 0;
+}}
+'''
+
+
+def _unidentified_template(spec: TargetSpec, detail: str) -> str:
+    """Explicit no-op template: never guess an entry that consumes no input."""
+    return f'''/* Auto-generated libFuzzer harness for {spec.name}.
+ * generator: template-degraded, NO input-consuming entry identified.
+ * {detail}
+ * No target call is emitted on purpose: guessing an entry would execute target
+ * code with zeroed context and produce harness-induced crashes, not findings.
+ */
+#include <stdint.h>
+#include <stddef.h>
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {{
+    (void)data;
+    (void)size;
     return 0;
 }}
 '''
+
+
+def _candidate_payload(spec: TargetSpec) -> tuple[dict[str, str], ...]:
+    """Serializable record of which entries were selected and why."""
+    return tuple(
+        {
+            "name": cand.entry.name,
+            "signature": cand.entry.signature,
+            "header": cand.entry.header,
+            "input_kinds": ",".join(cand.kinds),
+            "reason": cand.reason,
+            "context_types": ",".join(cand.context_types),
+            "confidence": cand.confidence,
+            "confidence_reason": cand.confidence_reason,
+        }
+        for cand in derive_input_entry_candidates(spec)
+    )
+
+
+def _validated_template_harness(spec: TargetSpec) -> str:
+    """Template output must pass the same self-check as model output.
+
+    A target whose declarations expose no derivable input carrier gets an
+    explicit failure instead of a guessed call: a no-op harness would compile,
+    pass smoke, and then spin for the whole budget while ``cov`` stayed flat.
+    """
+    if not derive_input_entry_candidates(spec):
+        logger.warning(
+            "harness entry derivation failed for target=%s: examined %d public "
+            "entries (%s); none declares a const char *, length-bounded byte "
+            "buffer, or FILE * input",
+            spec.name,
+            len(spec.entry_functions),
+            ", ".join(e.name for e in spec.entry_functions[:12]) or "(none)",
+        )
+        raise ValueError(
+            f"unable to identify an input-consuming entry for {spec.name}: no "
+            "public entry takes a const char *, a length-bounded byte buffer, "
+            "or a FILE *; refusing to guess an entry"
+        )
+    harness = _template_harness(spec)
+    ok, why = validate_harness(harness, spec)
+    if not ok:
+        raise ValueError(f"template harness failed self-check: {why}")
+    return harness
+
+
 
 
 def _model_harness(client: OllamaClient, spec: TargetSpec, model: str) -> str:
@@ -802,19 +1969,53 @@ _HEADER_ONLY_IMPL: dict[str, tuple[str, str]] = {
 }
 
 
-def _is_libarchive_target(spec: TargetSpec) -> bool:
-    """Return whether an ingested target identifies libarchive.
+def _profile_link_fragments(build_spec: ProfileBuildSpec | None) -> tuple[str, str, str]:
+    """Derive link setup, archive search, and extra flags from a declarative build spec."""
+    if build_spec is None:
+        return "", 'LIB=$(find "$SRC" "$B" -name \'lib*.a\' | head -1)', ""
+    if build_spec.pkgconfig_subpath:
+        pc_path = shlex.quote(build_spec.pkgconfig_subpath)
+        link_setup = (
+            f'PROFILE_PC="$B"/{pc_path}\n'
+            'PROFILE_LINK_LIBS=""\n'
+            'if [ -r "$PROFILE_PC" ]; then\n'
+            '  PROFILE_LINK_LIBS=$(sed -n \'s/^Libs.private: //p\' "$PROFILE_PC")\n'
+            'fi\n'
+        )
+        link_flags = "${PROFILE_LINK_LIBS}"
+    else:
+        link_setup = ""
+        link_flags = ""
+    if build_spec.static_lib_name:
+        lib_name = shlex.quote(build_spec.static_lib_name)
+        lib_find = f'LIB=$(find "$B" -name {lib_name} | head -1)'
+    else:
+        lib_find = 'LIB=$(find "$SRC" "$B" -name \'lib*.a\' | head -1)'
+    return link_setup, lib_find, link_flags
 
-    Local admission names a directory target after its last path component
-    (e.g. ``src``), so a snapshot of libarchive can arrive with a generic name.
-    Keep the build specialization attached to the admitted source identity as
-    well as the display name.
-    """
-    return any(
-        "libarchive" in value.strip().lower()
-        for value in (spec.name, spec.source_url)
-        if value
+
+def _profile_cmake_fragments(build_spec: ProfileBuildSpec | None) -> tuple[str, str]:
+    """Derive optional CMake configure flags and build invocation from a build spec."""
+    if build_spec is None:
+        return "", 'cmake --build "$B" -j"$(nproc)"\n'
+    options = (
+        "".join(f"  {shlex.quote(opt)} \\\n" for opt in build_spec.cmake_options)
+        if build_spec.cmake_options
+        else ""
     )
+    if build_spec.cmake_build_target:
+        parallel = (
+            f"--parallel {build_spec.cmake_parallel}"
+            if build_spec.cmake_parallel is not None
+            else '-j"$(nproc)"'
+        )
+        build_cmd = (
+            f'cmake --build "$B" --target {shlex.quote(build_spec.cmake_build_target)} '
+            f"{parallel}\n"
+        )
+    else:
+        build_cmd = 'cmake --build "$B" -j"$(nproc)"\n'
+    return options, build_cmd
 
 
 def _snapshot_restore_sh(build_dir: str) -> str:
@@ -863,6 +2064,273 @@ def _single_translation_unit(spec: TargetSpec) -> str | None:
     return shlex.quote(path.as_posix())
 
 
+def _multi_translation_unit_sources(spec: TargetSpec) -> list[tuple[str, str]]:
+    """C sources to archive directly when the target ships no build system.
+
+    A no-build-system target with more than one ``.c`` used to be an immediate
+    "not a single C translation unit" build failure. Compile every translation
+    unit except the ones that cannot live in a library: files defining a fuzzer
+    entry point or a ``main`` (they collide with libFuzzer's own ``main``).
+    Selection is content-based, not name-based, so no project needs a special
+    case.
+    """
+    if spec.language != "c" or spec.build_system != "unknown" or len(spec.source_files) < 2:
+        return []
+    roots = [Path(spec.workspace) / "src", Path(spec.workspace)]
+    pending: list[tuple[str, str]] = []
+    for rel in spec.source_files:
+        path = Path(rel)
+        if path.is_absolute() or not rel or any(part in {"", ".", ".."} for part in path.parts):
+            continue
+        if "\n" in rel or "\r" in rel or not rel.lower().endswith(".c"):
+            continue
+        pending.append((shlex.quote(path.as_posix()), rel))
+    if len(pending) < 2:
+        return []
+    out: list[tuple[str, str]] = []
+    for quoted, rel in pending:
+        text = ""
+        for root in roots:
+            try:
+                text = (root / rel).read_text(encoding="utf-8", errors="replace")
+                break
+            except OSError:
+                continue
+        if "LLVMFuzzerTestOneInput" in text or re.search(r"\b(?:int|void)\s+main\s*\(", text):
+            continue
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", rel.replace("/", "_"))[:-2]
+        out.append((quoted, stem))
+    return out
+
+
+_C_TEXTUAL_INCLUDE_RE = re.compile(
+    r'^[ \t]*#[ \t]*include[ \t]+"([^"]+\.(?:c|cc|cpp|cxx))"', re.MULTILINE
+)
+
+
+def _textually_included_sources(spec: TargetSpec) -> frozenset[str]:
+    """Sources that another admitted source ``#include``\\ s verbatim.
+
+    Amalgamation / unity builds ship both the aggregate (``#include "a.c"``)
+    and the individual sources it contains. Compiling both archives every
+    symbol twice and the fallback link dies with "multiple definition of ...".
+    Prefer the aggregate and drop the members it already contains; the decision
+    is content-based (real ``#include`` directives), never name-based.
+
+    An includer that the fallback would skip anyway (it defines ``main`` or the
+    fuzzer entry point) must not suppress its members, or the archive loses the
+    only copy of that code.
+    """
+    given = {Path(rel).as_posix() for rel in spec.source_files}
+    roots = [Path(spec.workspace) / "src", Path(spec.workspace)]
+    included: set[str] = set()
+    for rel in spec.source_files:
+        rel_posix = Path(rel).as_posix()
+        text = ""
+        for root in roots:
+            try:
+                text = (root / rel).read_text(encoding="utf-8", errors="replace")
+                break
+            except OSError:
+                continue
+        if not text:
+            continue
+        if "LLVMFuzzerTestOneInput" in text or re.search(r"\b(?:int|void)\s+main\s*\(", text):
+            continue
+        base = posixpath.dirname(rel_posix)
+        for inc in _C_TEXTUAL_INCLUDE_RE.findall(text):
+            norm = posixpath.normpath(posixpath.join(base, inc))
+            if norm.startswith("..") or norm == rel_posix or norm not in given:
+                continue
+            included.add(norm)
+    return frozenset(included)
+
+
+def _fallback_link_sh(
+    spec: TargetSpec, *, instrument_marker: str, compile_flags_var: str,
+) -> str:
+    """Shell that mounts the harness on whatever the target build really produced.
+
+    Two real-world target shapes break a template that insists on ``lib*.a``:
+
+    * executable-only projects that only ever link their own CLI programs and
+      ship no static-library target;
+    * self-linking Makefiles that run their own ``$(CC) ... -o prog`` step, so
+      sanitizer flags injected by the build script reach the objects but never
+      the link (undefined ``__asan_*`` / ``__ubsan_*`` references).
+
+    The rule stays output-shape driven rather than target-name driven: probe the
+    objects the build actually emitted, archive the instrumented ones that are
+    not program entry points, and only when none are usable compile the admitted
+    library sources with the same flags. ``main`` is excluded because libFuzzer
+    supplies the entry point for the fuzz binary.
+    """
+    cl = "clang++" if spec.language == "c++" else "clang"
+    include_flags = " ".join(
+        f'-I"/workspace/src/{r}"' if r != "." else '-I"/workspace/src"'
+        for r in spec.include_roots or (".",)
+    )
+    name = spec.name
+    included = _textually_included_sources(spec)
+    kept = [rel for rel in spec.source_files if Path(rel).as_posix() not in included]
+    sources = "\n".join(kept or spec.source_files)
+    return f'''# Generic output-shape fallback: only runs when the target build produced no
+# usable lib*.a. Env/interface: sets LIB (shell variable) and never requires a
+# target-specific branch.
+if [ -z "$LIB" ]; then
+  echo "== no static archive; probing actual build outputs =="
+  defines_main() {{
+    command -v nm >/dev/null 2>&1 || return 1
+    nm "$1" 2>/dev/null | grep -q ' T main$'
+  }}
+  is_instrumented() {{
+    command -v nm >/dev/null 2>&1 || return 1
+    nm "$1" 2>/dev/null | grep -Eq '{instrument_marker}'
+  }}
+  find "$SRC" "$B" -type f -name '*.o' 2>/dev/null > "$OUT/objects.list"
+  rm -f "$OUT/lib{name}_objects.a"
+  OBJ_FOUND=0
+  while IFS= read -r obj; do
+    [ -n "$obj" ] || continue
+    if defines_main "$obj"; then
+      echo "skip program-entry object: $obj"
+      continue
+    fi
+    if ! is_instrumented "$obj"; then
+      echo "skip uninstrumented object: $obj"
+      continue
+    fi
+    ar rcs "$OUT/lib{name}_objects.a" "$obj"
+    OBJ_FOUND=1
+  done < "$OUT/objects.list"
+  if [ "$OBJ_FOUND" = 1 ]; then
+    LIB="$OUT/lib{name}_objects.a"
+    echo "using object archive: $LIB"
+  fi
+fi
+if [ -z "$LIB" ]; then
+  echo "== no linkable objects; compiling admitted library sources =="
+  rm -f "$OUT/lib{name}_src.a"
+  SRC_FOUND=0
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    [ -f "$SRC/$rel" ] || continue
+    if grep -Eq '(^|[^A-Za-z0-9_])main[[:space:]]*\\(' "$SRC/$rel"; then
+      echo "skip program-entry source: $rel"
+      continue
+    fi
+    obj="$B/fallback_$(printf '%s' "$rel" | tr -c 'A-Za-z0-9' '_')"
+    echo "compile library source: $rel"
+    {cl} ${compile_flags_var} {include_flags} -c "$SRC/$rel" -o "$obj"
+    ar rcs "$OUT/lib{name}_src.a" "$obj"
+    SRC_FOUND=1
+  done <<'VULNAGENT_LIB_SOURCES'
+{sources}
+VULNAGENT_LIB_SOURCES
+  if [ "$SRC_FOUND" = 1 ]; then
+    LIB="$OUT/lib{name}_src.a"
+    echo "using source archive: $LIB"
+  fi
+fi
+'''
+
+
+#: An archive left behind by the sanitizer build must never satisfy the
+#: coverage link: its members carry ASan/UBSan instrumentation that the cov
+#: link (no ASan runtime) cannot resolve. Drop it and let the fallback compile
+#: the sources with COVCFLAGS instead of silently linking ASan code.
+_ASAN_ARCHIVE_GUARD_SH = (
+    'if [ -n "$LIB" ] && [ -f "$LIB" ] && nm "$LIB" 2>/dev/null | grep -q "__asan_"; then\n'
+    '  echo "== coverage build: $LIB is ASan-instrumented; rebuilding from sources ==" >&2\n'
+    '  LIB=""\n'
+    'fi\n'
+)
+
+
+def _make_var_fold_sh(var: str, suffix: str = "", source: str | None = None) -> str:
+    """Shell that folds the target Makefile's own ``$var`` into it.
+
+    ``make CFLAGS=...`` / ``make LDFLAGS=...`` are *command-line* assignments:
+    they replace the makefile's value instead of extending it, so every macro
+    the target needs to compile at all (``-D_GNU_SOURCE``,
+    ``-DCONFIG_VERSION=\\"...\\"``, ``-D_FILE_OFFSET_BITS=64``, ...) or every
+    link input it declares silently disappears, and the build dies with
+    unrelated "implicit declaration" / "undefined reference" errors. Read the
+    makefile's effective value from its own database (``make -pn``, which
+    parses but does not build) and PREPEND it, so target flags survive while
+    the caller's flags (``suffix``) still win where both set the same option.
+
+    ``source`` names the makefile variable to read when the toolchain variable
+    has a different name (``COVCFLAGS`` is our own name; the makefile only
+    knows ``CFLAGS``).
+    """
+    origin = source or var
+    if suffix:
+        # No target value to fold: still apply the caller's flags on their own.
+        on_empty = f'  {var}="{suffix.lstrip()}"\n'
+        on_folded = f'  {var}="$MAKE_TARGET_{origin}{suffix} ${var}"\n'
+    else:
+        on_empty = ""
+        on_folded = f'  {var}="$MAKE_TARGET_{origin} ${var}"\n'
+    return (
+        f'MAKE_TARGET_{origin}=$(make -C "$SRC" -pn 2>/dev/null'
+        f' | sed -n "s/^{origin}[[:space:]]*[:+?]*=[[:space:]]*//p" | head -n 1)\n'
+        f'if [ -n "$MAKE_TARGET_{origin}" ]; then\n'
+        + on_folded
+        + f'  echo "== make: folded target {origin} into {var} =="\n'
+        'else\n'
+        + on_empty
+        + f'  echo "== make: target Makefile exposes no {origin}; using {var} only =="\n'
+        'fi\n'
+    )
+
+
+#: Rebuild the archive symbol index before linking. A target build that was
+#: killed part-way (memory pressure, timeout) can leave ``lib*.a`` on disk
+#: without an index; the link then fails with "archive has no index" although
+#: both the archive contents and the harness are fine. ``llvm-ranlib`` handles
+#: LLVM-bitcode archives; plain ``ranlib`` is the fallback.
+_ARCHIVE_RANLIB_SH = (
+    'if [ -n "$LIB" ] && [ -f "$LIB" ]; then\n'
+    '  if command -v llvm-ranlib >/dev/null 2>&1; then\n'
+    '    llvm-ranlib "$LIB" 2>/dev/null || true\n'
+    '  else\n'
+    '    ranlib "$LIB" 2>/dev/null || true\n'
+    '  fi\n'
+    'fi\n'
+)
+
+#: Parallelism for the sanitizer build. The build container is memory-capped
+#: (2 GiB by default) while ``-fsanitize=address`` + ``-flto`` translation units
+#: can need ~1 GiB each: ``-j$(nproc)`` gets OOM-killed on a 16-core host and
+#: leaves a truncated archive. Derive the job count from the container's own
+#: memory instead, capped by the CPU count.
+_BUILD_JOBS_SH = (
+    'JOBS=$(nproc 2>/dev/null || echo 2)\n'
+    # /proc/meminfo reports the HOST memory inside a container, so it cannot
+    # bound a memory-capped build. The cgroup limit is the real budget.
+    'MEM_KB=""\n'
+    'for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do\n'
+    '  [ -r "$f" ] || continue\n'
+    '  v=$(cat "$f" 2>/dev/null)\n'
+    '  case "$v" in ""|max|*[!0-9]*) continue ;; esac\n'
+    '  MEM_KB=$(( v / 1024 ))\n'
+    '  break\n'
+    'done\n'
+    'if [ -z "$MEM_KB" ]; then\n'
+    '  MEM_KB=$(awk \'/^MemTotal:/ {print $2}\' /proc/meminfo 2>/dev/null || echo 2097152)\n'
+    'fi\n'
+    'case "$MEM_KB" in ""|*[!0-9]*) MEM_KB=2097152 ;; esac\n'
+    # Per-job reserve: instrumented LTO links alone peak near 1.5 GB, so a
+    # 2 GB container can only run ONE job without the OOM killer picking a
+    # link. nproc alone (16) OOM-kills; 3 parallel jobs OOM-kill links.
+    'MEM_JOBS=$(( MEM_KB / 1572864 ))\n'
+    'if [ "$MEM_JOBS" -lt 1 ]; then MEM_JOBS=1; fi\n'
+    'if [ "$JOBS" -gt "$MEM_JOBS" ]; then JOBS=$MEM_JOBS; fi\n'
+    'echo "== build jobs: $JOBS (cpus=$(nproc 2>/dev/null || echo ?), mem_kb=$MEM_KB) =="\n'
+)
+
+
 def _build_sh(spec: TargetSpec) -> str:
     cl = "clang++" if spec.language == "c++" else "clang"
     name = spec.name
@@ -871,21 +2339,10 @@ def _build_sh(spec: TargetSpec) -> str:
         f'-I"/workspace/src/{r}"' if r != "." else '-I"/workspace/src"'
         for r in spec.include_roots or (".",)
     )
-    is_libarchive = _is_libarchive_target(spec)
+    build_spec = match_build_profile(spec)
     single_source = _single_translation_unit(spec)
-    if is_libarchive:
-        archive_link_setup = '''ARCHIVE_PC="$B/build/pkgconfig/libarchive.pc"
-ARCHIVE_LINK_LIBS=""
-if [ -r "$ARCHIVE_PC" ]; then
-  ARCHIVE_LINK_LIBS=$(sed -n 's/^Libs.private: //p' "$ARCHIVE_PC")
-fi
-'''
-        lib_find = 'LIB=$(find "$B" -name "libarchive.a" | head -1)'
-        archive_link_flags = "${ARCHIVE_LINK_LIBS}"
-    else:
-        archive_link_setup = ""
-        lib_find = 'LIB=$(find "$SRC" "$B" -name \'lib*.a\' | head -1)'
-        archive_link_flags = ""
+    multi_sources = _multi_translation_unit_sources(spec)
+    archive_link_setup, lib_find, archive_link_flags = _profile_link_fragments(build_spec)
     # Header-only single-IMPLEMENTATION libraries (cgltf, miniaudio) ship no
     # buildable static archive: we compile one implementation TU that defines
     # the *_IMPLEMENTATION macro and archive it. Keyed on project name so it
@@ -918,18 +2375,21 @@ fi
             f'ar rcs "$B/lib{name}.a" "$B/{name}.o"\n'
         )
         lib_find = f'LIB="$B/lib{name}.a"'
+    elif multi_sources:
+        objs = " ".join(f'"$B/{stem}.o"' for _, stem in multi_sources)
+        compile_lines = "".join(
+            f'{cl} $CFLAGS {include_flags} -c "$SRC"/{rel} -o "$B/{stem}.o"\n'
+            for rel, stem in multi_sources
+        )
+        configure = (
+            f'echo "== direct multi-translation-unit C build ({len(multi_sources)} TUs, no build system) =="\n'
+            f'rm -f "$B/lib{name}.a"\n'
+            + compile_lines
+            + f'ar rcs "$B/lib{name}.a" {objs}\n'
+        )
+        lib_find = f'LIB="$B/lib{name}.a"'
     elif bs == "cmake":
-        cmake_target_options = (
-            '  -DENABLE_TEST=OFF \\\n'
-            '  -DENABLE_TAR=OFF -DENABLE_CPIO=OFF \\\n'
-            '  -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \\\n'
-            if is_libarchive else ""
-        )
-        cmake_build = (
-            'cmake --build "$B" --target archive_static --parallel 2\n'
-            if is_libarchive else
-            'cmake --build "$B" -j"$(nproc)"\n'
-        )
+        cmake_target_options, cmake_build = _profile_cmake_fragments(build_spec)
         configure = (
             'echo "== cmake configure =="\n'
             'cmake_with_probe_cache() {\n'
@@ -955,6 +2415,14 @@ fi
             'make -C "$SRC" -j"$(nproc)"\n'
         )
     elif bs == "make":
+        # C++ flags inherit the instrumented C flags first, then the makefile's
+        # own CXXFLAGS are folded in. Passing CXXFLAGS="$CFLAGS" at the make
+        # invocation would silently discard the CXXFLAGS fold (and its macros).
+        cxxflags_fold = (
+            'CXXFLAGS="$CFLAGS"\n'
+            + _make_var_fold_sh("CXXFLAGS")
+            if spec.language == "c++" else ""
+        )
         configure = (
             'echo "== plain make build =="\n'
             # Some makefiles (mujs) try to curl external data files at build time
@@ -967,8 +2435,26 @@ fi
             'for f in UnicodeData.txt SpecialCasing.txt; do\n'
             '  if [ ! -f "$SRC/$f" ]; then touch -d "2000-01-01 00:00:00" "$SRC/$f"; fi\n'
             'done\n'
-            'make -C "$SRC" CC=clang CXX=clang++ CFLAGS="$CFLAGS" CXXFLAGS="$CFLAGS" '
-            '-j"$(nproc)" || true\n'
+            # Never REPLACE the makefile's CFLAGS: fold them in first, otherwise
+            # -D_GNU_SOURCE / -DCONFIG_VERSION and friends are silently dropped
+            # and the target stops compiling.
+            + _make_var_fold_sh("CFLAGS")
+            + cxxflags_fold
+            # The target's own programs must also link under the sanitizers:
+            # their objects carry ASan/UBSan/coverage instrumentation and the
+            # makefile's LDFLAGS know nothing about it. Linking them without
+            # the runtimes floods stderr with thousands of undefined
+            # ``__asan_*``/``__sanitizer_cov_*`` references; keep the target's
+            # own LDFLAGS and append the sanitizer link flags.
+            + _make_var_fold_sh(
+                "LDFLAGS", " -fsanitize=address,undefined,fuzzer-no-link",
+            )
+            + _BUILD_JOBS_SH
+            # C targets keep the old behaviour (CXXFLAGS mirrors CFLAGS); C++
+            # targets keep their folded CXXFLAGS.
+            + 'CXXFLAGS="${CXXFLAGS:-$CFLAGS}"\n'
+            + 'make -C "$SRC" CC=clang CXX=clang++ CFLAGS="$CFLAGS" CXXFLAGS="$CXXFLAGS" '
+            'LDFLAGS="$LDFLAGS" -j"$JOBS" || true\n'
             # Some makefiles (mujs) build only the CLI binary by default and
             # expose the static archive behind a named target (debug/static/lib).
             # Retry those so the run never dies at "no lib*.a built" merely
@@ -977,7 +2463,7 @@ fi
             '  echo "== retrying library-oriented make targets =="\n'
             '  for t in debug static lib; do\n'
             '    make -C "$SRC" "$t" CC=clang CXX=clang++ CFLAGS="$CFLAGS" '
-            'CXXFLAGS="$CFLAGS" -j"$(nproc)" || true\n'
+            'CXXFLAGS="$CXXFLAGS" LDFLAGS="$LDFLAGS" -j"$JOBS" || true\n'
             '  done\n'
             'fi\n'
         )
@@ -1019,8 +2505,9 @@ if [ -f "$B/CMakeCache.txt" ] && [ "$B" != "$OUT/cmbuild" ]; then
 fi
 echo "== locating built static archive =="
 {lib_find}
+{_ARCHIVE_RANLIB_SH}{_fallback_link_sh(spec, instrument_marker="__asan_", compile_flags_var="CFLAGS")}
 if [ -z "$LIB" ]; then
-  echo "ERROR: no lib*.a built; adjust the configure block above for this target." >&2
+  echo "ERROR: no linkable archive, instrumented objects or library sources for this target." >&2
   exit 1
 fi
 echo "static lib = $LIB ($(stat -c%s "$LIB") bytes)"
@@ -1088,21 +2575,10 @@ def _build_cov_sh(spec: TargetSpec) -> str:
         f'-I"/workspace/src/{r}"' if r != "." else '-I"/workspace/src"'
         for r in spec.include_roots or (".",)
     )
-    is_libarchive = _is_libarchive_target(spec)
+    build_spec = match_build_profile(spec)
     single_source = _single_translation_unit(spec)
-    if is_libarchive:
-        archive_link_setup = '''ARCHIVE_PC="$B/build/pkgconfig/libarchive.pc"
-ARCHIVE_LINK_LIBS=""
-if [ -r "$ARCHIVE_PC" ]; then
-  ARCHIVE_LINK_LIBS=$(sed -n 's/^Libs.private: //p' "$ARCHIVE_PC")
-fi
-'''
-        lib_find = 'LIB=$(find "$B" -name "libarchive.a" | head -1)'
-        archive_link_flags = "${ARCHIVE_LINK_LIBS}"
-    else:
-        archive_link_setup = ""
-        lib_find = 'LIB=$(find "$SRC" "$B" -name \'lib*.a\' | head -1)'
-        archive_link_flags = ""
+    multi_sources = _multi_translation_unit_sources(spec)
+    archive_link_setup, lib_find, archive_link_flags = _profile_link_fragments(build_spec)
     if single_source is not None:
         configure = (
             'echo "== direct single-translation-unit C coverage build =="\n'
@@ -1110,18 +2586,21 @@ fi
             f'ar rcs "$B/lib{name}.a" "$B/{name}.o"\n'
         )
         lib_find = f'LIB="$B/lib{name}.a"'
+    elif multi_sources:
+        objs = " ".join(f'"$B/{stem}.o"' for _, stem in multi_sources)
+        compile_lines = "".join(
+            f'{cl} $COVCFLAGS {include_flags} -c "$SRC"/{rel} -o "$B/{stem}.o"\n'
+            for rel, stem in multi_sources
+        )
+        configure = (
+            f'echo "== direct multi-translation-unit C coverage build ({len(multi_sources)} TUs) =="\n'
+            f'rm -f "$B/lib{name}.a"\n'
+            + compile_lines
+            + f'ar rcs "$B/lib{name}.a" {objs}\n'
+        )
+        lib_find = f'LIB="$B/lib{name}.a"'
     elif bs == "cmake":
-        cmake_target_options = (
-            '  -DENABLE_TEST=OFF \\\n'
-            '  -DENABLE_TAR=OFF -DENABLE_CPIO=OFF \\\n'
-            '  -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \\\n'
-            if is_libarchive else ""
-        )
-        cmake_build = (
-            'cmake --build "$B" --target archive_static --parallel 2\n'
-            if is_libarchive else
-            'cmake --build "$B" -j"$(nproc)"\n'
-        )
+        cmake_target_options, cmake_build = _profile_cmake_fragments(build_spec)
         configure = (
             'cmake_with_probe_cache() {\n'
             '  probe_init="$1"; shift\n'
@@ -1140,7 +2619,30 @@ fi
             'CC=clang CFLAGS="$COVCFLAGS" && make -C "$SRC" -j"$(nproc)"\n'
         )
     elif bs == "make":
-        configure = 'make -C "$SRC" CC=clang CFLAGS="$COVCFLAGS" -j"$(nproc)"\n'
+        # build.sh has already populated $SRC with sanitizer objects, so the
+        # coverage build must not reuse them. ``-B`` is the wrong way to force
+        # that: it also remakes generated-data rules (e.g. a header rule that
+        # downloads a data file with curl), which fails in an offline container
+        # and leaves the stale ASan archive in place. Clean instead, then build
+        # normally so existing generated inputs are treated as up to date.
+        configure = (
+            # Same rule as build.sh: the makefile's own macros must survive the
+            # flags assignment, or the coverage build fails where the fuzz build
+            # succeeds (or vice versa).
+            _make_var_fold_sh("COVCFLAGS", source="CFLAGS")
+            + _make_var_fold_sh(
+                "COVLDFLAGS",
+                " -fprofile-instr-generate -fsanitize=fuzzer-no-link",
+                source="LDFLAGS",
+            )
+            + _BUILD_JOBS_SH
+            + 'if make -C "$SRC" -qp 2>/dev/null | grep -q \'^clean:\'; then\n'
+            '  echo "== coverage build: make clean ==" \n'
+            '  make -C "$SRC" clean >/dev/null 2>&1 || true\n'
+            'fi\n'
+            + 'make -C "$SRC" CC=clang CXX=clang++ CFLAGS="$COVCFLAGS" '
+            'CXXFLAGS="$COVCFLAGS" LDFLAGS="$COVLDFLAGS" -j"$JOBS" || true\n'
+        )
     else:
         configure = (
             'echo "ERROR: no coverage build system detected and target is not a single C translation unit." >&2\n'
@@ -1166,7 +2668,8 @@ if [ -f "$B/CMakeCache.txt" ] && [ "$B" != "$OUT/cmbuild-cov" ]; then
   cp "$B/CMakeCache.txt" "$OUT/cmbuild-cov/CMakeCache.txt"
 fi
 {lib_find}
-[ -n "$LIB" ] || {{ echo "ERROR: no coverage static archive" >&2; exit 1; }}
+{_ASAN_ARCHIVE_GUARD_SH}{_ARCHIVE_RANLIB_SH}{_fallback_link_sh(spec, instrument_marker="__llvm_prf|__profc_|__covrec_", compile_flags_var="COVCFLAGS")}
+[ -n "$LIB" ] || {{ echo "ERROR: no coverage-linkable archive, objects or sources for this target" >&2; exit 1; }}
 {archive_link_setup}
 {cl} -c -g -O1 -fno-omit-frame-pointer -fprofile-instr-generate -fcoverage-mapping \\
   {include_flags} /workspace/harness/{name}_fuzzer.c \\
@@ -1232,13 +2735,12 @@ class HarnessGenerator:
         # duktape) that crashed on the first seed.
         profile = match_lifecycle_profile(self.spec)
         if profile is not None:
-            focused_archive = profile.profile_id == "libarchive-focused"
             required_calls = tuple(dict.fromkeys(
                 (*profile.required_symbols, *self.focus_symbols)
             ))
             excluded_calls = tuple(dict.fromkeys((
                 *self.excluded_symbols,
-                *(('archive_read_support_format_zip',) if focused_archive else ()),
+                *profile.excluded_symbols,
             )))
             available_symbols = {entry.name for entry in self.spec.entry_functions}
             missing_focus = tuple(
@@ -1262,34 +2764,26 @@ class HarnessGenerator:
                         build_sh=_build_sh(self.spec),
                         build_cov_sh=_build_cov_sh(self.spec),
                         build_fixed_sh=_build_fixed_sh(self.spec),
-                        dict_text="" if focused_archive else dict_text,
+                        dict_text="" if profile.omit_default_dict else dict_text,
                         generator=f"lifecycle:{profile.profile_id}",
                         degraded=False,
                         degradation_reason="",
+                        focused_mode=profile.focused_mode,
                     )
                 logger.warning(
                     "lifecycle harness for %s failed self-check (%s); degrading",
                     self.spec.name, why,
                 )
-                if focused_archive:
+                if profile.strict_gate:
                     raise ValueError(
-                        f"focused libarchive harness failed its required-call gate: {why}"
+                        f"focused lifecycle harness ({profile.profile_id}) failed its required-call gate: {why}"
                     )
             except (ValueError, OSError) as exc:
                 logger.warning("lifecycle harness render failed for %s: %s", self.spec.name, exc)
-                if focused_archive:
+                if profile.strict_gate:
                     raise
         if not self.allow_model_generation:
-            return HarnessArtifact(
-                harness_c=_template_harness(self.spec),
-                build_sh=_build_sh(self.spec),
-                build_cov_sh=_build_cov_sh(self.spec),
-                build_fixed_sh=_build_fixed_sh(self.spec),
-                dict_text=dict_text,
-                generator="template",
-                degraded=False,
-                degradation_reason="",
-            )
+            return self._template_artifact(dict_text, degraded=False, reason="")
         ok, info = self.client.is_available()
         if ok:
             model = self._forced_model or info
@@ -1315,29 +2809,27 @@ class HarnessGenerator:
                 reason = f"model output rejected: {exc}"
         else:
             if info == "model generation disabled":
-                return HarnessArtifact(
-                    harness_c=_template_harness(self.spec),
-                    build_sh=_build_sh(self.spec),
-                    build_cov_sh=_build_cov_sh(self.spec),
-                    build_fixed_sh=_build_fixed_sh(self.spec),
-                    dict_text=dict_text,
-                    generator="template",
-                    degraded=False,
-                    degradation_reason="",
-                )
+                return self._template_artifact(dict_text, degraded=False, reason="")
             logger.warning(
                 "harness model unavailable for target=%s (%s); degrading to the "
                 "template harness (generator=template)",
                 self.spec.name, info,
             )
             reason = info
+        return self._template_artifact(dict_text, degraded=True, reason=reason)
+
+    def _template_artifact(
+        self, dict_text: str, *, degraded: bool, reason: str,
+    ) -> HarnessArtifact:
+        """Degraded template artifact, gated by the same self-check as models."""
         return HarnessArtifact(
-            harness_c=_template_harness(self.spec),
+            harness_c=_validated_template_harness(self.spec),
             build_sh=_build_sh(self.spec),
             build_cov_sh=_build_cov_sh(self.spec),
             build_fixed_sh=_build_fixed_sh(self.spec),
             dict_text=dict_text,
             generator="template",
-            degraded=True,
+            degraded=degraded,
             degradation_reason=reason,
+            entry_candidates=_candidate_payload(self.spec),
         )

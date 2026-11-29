@@ -22,11 +22,39 @@ from vulnagent.report.generator import MockReportGenerator
 from vulnagent.verification.evidence_verifier import EvidenceVerifier
 
 
+class _SurfaceMockSourceAuditor(MockSourceAuditor):
+    """Mock discovery whose finding carries a concrete, testable lead.
+
+    R4 requires a static lead to declare a file/line and a testable surface
+    before it reaches the independent verifier; this fixture keeps the
+    composition-root test focused on the real ``EvidenceVerifier``.
+    """
+
+    async def audit(self, result):
+        findings = await super().audit(result)
+        enriched = []
+        for finding in findings:
+            location = finding.location
+            if location is not None and location.line_start is None:
+                location = location.model_copy(
+                    update={"line_start": 1, "line_end": 1},
+                )
+            metadata = dict(finding.metadata or {})
+            metadata.setdefault("test_surface", {"entry": "mock-fixture"})
+            enriched.append(
+                finding.model_copy(
+                    update={"location": location, "metadata": metadata},
+                )
+            )
+        return enriched
+
+
+
 async def test_evidence_verifier_runs_through_public_composition_root() -> None:
     services = build_application(
         CapabilityBundle(
             source_parser=MockSourceParser(),
-            source_auditor=MockSourceAuditor(),
+            source_auditor=_SurfaceMockSourceAuditor(),
             binary_analyzer=MockBinaryReverseAnalyzer(),
             binary_logic_analyzer=MockLogicAnalyzer(),
             binary_obfuscation_analyzer=MockObfuscationAnalyzer(),

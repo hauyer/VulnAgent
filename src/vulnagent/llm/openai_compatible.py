@@ -201,6 +201,9 @@ class OpenAICompatibleLLM(BaseLLM):
         self._api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
+        # Backend-reported model for the latest successful request. Used by
+        # startup preflight to record what the provider actually served.
+        self.last_response_model: str | None = None
         self.timeout_seconds = timeout_seconds
         self.request_deadline_seconds = deadline
         self.connect_timeout_seconds = connect_timeout_seconds or timeout_seconds
@@ -669,6 +672,9 @@ class OpenAICompatibleLLM(BaseLLM):
                 started_at=attempt_started_at, started=attempt_started,
                 status_code=status_code, request_id=request_id,
             )
+            backend_model = data.get("model")
+            if isinstance(backend_model, str) and backend_model.strip():
+                self.last_response_model = backend_model.strip()
             return data, request_id
 
         raise LLMProviderError(

@@ -48,6 +48,7 @@ class TestEvidenceLinkage:
             Hypothesis(
                 hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
                 reach_chain=("parse", "strcpy"),
+                callsite="cJSON.c:120",
                 falsification="if strcpy uncovered, dies",
             ),
         ]
@@ -65,11 +66,13 @@ class TestEvidenceLinkage:
             Hypothesis(
                 hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
                 reach_chain=("parse", "strcpy"),
+                callsite="cJSON.c:120",
                 falsification="if strcpy uncovered, dies",
             ),
             Hypothesis(
                 hypothesis_id="h-2", cwe="CWE-119", target_sink="memcpy",
                 reach_chain=("parse", "memcpy"),
+                callsite="cJSON.c:121",
                 falsification="if memcpy uncovered, dies",
             ),
         ]
@@ -89,6 +92,7 @@ class TestEvidenceLinkage:
             Hypothesis(
                 hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
                 reach_chain=("parse", "strcpy"),
+                callsite="cJSON.c:120",
                 falsification="if strcpy uncovered, dies",
             ),
         ]

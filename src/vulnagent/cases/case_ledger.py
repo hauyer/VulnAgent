@@ -287,6 +287,8 @@ class CaseEntry:
     counts_as_independent: bool = False
     #: 边界、口径与待补项说明。
     notes: str = ""
+    #: 可选的决策轨迹工件（相对仓库根）；用于前端展示每一步动作/观测，不是模型私有推理。
+    trace_path: str = ""
     # -- AUD-07 / AUD-10 追加字段（均有缺省值，历史 JSON 反序列化不炸） ------
     #: 产出该案例的运行 profile（mock / v03-source / research / ...）。
     #: 缺失为空串，按"非 mock"处理；mock 判定以案例来源运行为准，不看导入进程。

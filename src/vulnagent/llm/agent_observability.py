@@ -16,6 +16,7 @@ from vulnagent.contracts import (
     Task,
 )
 from vulnagent.llm.openai_compatible import LLMProviderError
+from vulnagent.llm.model_io_audit import audit_text, write_model_io
 from vulnagent.llm.observability import (
     ModelCallRecorder,
     new_model_call_id,
@@ -514,6 +515,36 @@ class AgentModelCallObserver:
             )
             evidence.append(consume_event)
             persist_task_progress(consume_event)
+            # Explicit decision audit: actual request/response bodies. Separate
+            # from the metadata-only recorder; failures stay advisory.
+            write_model_io(workspace, {
+                "call_id": call_id,
+                "task_id": task.task_id,
+                "run_id": run_id,
+                "purpose": purpose.value,
+                "downstream_consumer": downstream_consumer,
+                "provider": route.provider,
+                "model": route.model,
+                "route_role": route.role,
+                "route_fallback_status": route.fallback_status,
+                "route_degradation": route.degradation,
+                "status": status,
+                "validation_status": validation_status,
+                "fallback_action": fallback_action,
+                "consumer_status": consumer_status,
+                "decision_source": (
+                    "model" if result_source == "model"
+                    else "deterministic_fallback"
+                ),
+                "prompt": audit_text(prompt),
+                "system_prompt": audit_text(system_prompt),
+                "response": audit_text(
+                    output_text if final_content else None
+                ),
+                "started_at": call_started_at,
+                "ended_at": call_record.get("ended_at"),
+                "duration_ms": call_record.get("duration_ms"),
+            })
         except Exception as exc:
             if was_cancelled:
                 raise asyncio.CancelledError from exc

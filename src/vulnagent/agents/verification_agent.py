@@ -24,6 +24,10 @@ import logging
 from datetime import datetime, timezone
 
 from vulnagent.agents.base import BaseAgent
+from vulnagent.agents.static_lead_gate import (
+    assess_static_lead,
+    blocked_verification_result,
+)
 from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Evidence, EvidenceType, ModuleExecutionError, Task, VerificationContext, VerificationResult, VulnerabilityCandidate, VulnerabilityStatus, VulnerabilityVerifier
 
 logger = logging.getLogger(__name__)
@@ -275,6 +279,9 @@ class VerificationAgent(BaseAgent):
         # Canonicalization is part of the verification boundary: exact duplicates
         # are merged (evidence fused, ids traced) before an independent verdict.
         findings, merged_count = canonicalize_candidates(findings)
+        evidence_by_id = {
+            item.evidence_id: item for item in context.evidence
+        }
 
         # G3: the formal task hands the discovery-side remaining budget to the
         # independent verifier as a reserve.  It is a snapshot (ms), not a
@@ -293,6 +300,17 @@ class VerificationAgent(BaseAgent):
             pool_ms = deadline_ms if pool_ms is None else min(pool_ms, deadline_ms)
         verifications: list[VerificationResult] = []
         for finding in findings:
+            readiness = assess_static_lead(
+                finding, evidence_by_id, context.metadata,
+            )
+            if readiness.applicable and not readiness.ready:
+                # R4: a static lead without a concrete file/line and a testable
+                # input surface stays UNVERIFIED.  It never reaches the verifier,
+                # so no model review or static corroboration can promote it.
+                verifications.append(
+                    blocked_verification_result(finding, readiness)
+                )
+                continue
             deadline_ms, deadline_problem = remaining_task_deadline_ms(
                 context.metadata.get("task_execution"),
             )

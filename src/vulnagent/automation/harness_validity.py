@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from vulnagent.verification import crash_signature
 
@@ -61,6 +61,10 @@ __all__ = [
     "INPUT_REACH_NOT_REACHED_PROVEN",
     "INPUT_REACH_UNDETERMINED",
     "INPUT_REACH_STATES",
+    # Runtime observation for path-shaped inputs (no static proof needed).
+    "INPUT_PATH_ENV",
+    "runtime_input_read_evidence",
+    "apply_runtime_input_reach",
 ]
 
 #: Smoke outcomes.
@@ -999,6 +1003,135 @@ def static_harness_validity(
         reasons=tuple(reasons),
         input_reach_state=input_reach_state,
     )
+
+
+#: Env var the generated harness reads for its materialized input path.
+INPUT_PATH_ENV = "VULNAGENT_INPUT_PATH"
+
+_STRACE_OPEN_RE = re.compile(
+    r"^(?:\d+\s+)?(?:openat|open)\((.*)\)\s+=\s+(-?\d+)\s*$"
+)
+_STRACE_READ_RE = re.compile(
+    r"^(?:\d+\s+)?(?:read|pread64)\(\s*(\d+)\s*,.*\)\s+=\s+(-?\d+)\s*$"
+)
+_STRACE_CLOSE_RE = re.compile(
+    r"^(?:\d+\s+)?close\(\s*(\d+)\s*\)\s+=\s+-?\d+\s*$"
+)
+
+
+def _strace_quoted_path(argstr: str) -> str:
+    match = re.search(r'"((?:[^"\\]|\\.)*)"', argstr)
+    if not match:
+        return ""
+    return match.group(1).replace('\\"', '"').replace("\\\\", "\\")
+
+
+def runtime_input_read_evidence(trace: str, *, path: str) -> dict:
+    """Observe the target reading the bytes we materialized.
+
+    Three channels, one invariant -- a positive ``read`` on the per-run nonce
+    file, which only the target performs (the harness only writes):
+
+    * ``path``: the entry gets a filename and must reopen it; a read-only open
+      of ``path`` followed by a positive read on *that* fd.
+    * ``FILE*``: the entry gets the harness's ``FILE*``; a positive read on the
+      fd returned by the harness's creating ``open``.
+    * ``fd``: the entry gets an fd the harness opened on ``path``; a positive
+      read on that fd.
+
+    No trace or no such read means no evidence, and the caller keeps the
+    fail-closed ``undetermined`` state.
+    """
+    created_line = 0
+    created_fd: int | None = None
+    extra_fds: set[int] = set()
+    readonly_fd: int | None = None
+    readonly_line = 0
+    read_fds: set[int] = set()
+    read_line = 0
+    read_bytes = 0
+    # fd -> channel, valid only between its open and close. The loader may have
+    # read fd 3 long before the harness reuses that number; without this the
+    # loader's read would masquerade as the target reading our file.
+    tracked: dict[int, str] = {}
+    path_open_read = False
+    fd_read = False
+    for index, raw in enumerate(trace.splitlines(), start=1):
+        line = raw.strip()
+        closed = _STRACE_CLOSE_RE.match(line)
+        if closed:
+            tracked.pop(int(closed.group(1)), None)
+            continue
+        opened = _STRACE_OPEN_RE.match(line)
+        if opened:
+            args, fd_text = opened.group(1), opened.group(2)
+            if _strace_quoted_path(args) != path:
+                continue
+            fd = int(fd_text) if fd_text.isdigit() else None
+            if fd is None:
+                continue
+            if "O_CREAT" in args:
+                if not created_line:
+                    created_line, created_fd = index, fd
+                tracked[fd] = "created"
+            elif "O_RDONLY" in args:
+                tracked[fd] = "readonly"
+                if not readonly_line:
+                    readonly_line, readonly_fd = index, fd
+            else:
+                tracked[fd] = "extra"
+                extra_fds.add(fd)
+            continue
+        read = _STRACE_READ_RE.match(line)
+        if read:
+            fd = int(read.group(1))
+            count = int(read.group(2))
+            channel = tracked.get(fd)
+            if count > 0 and channel is not None:
+                read_fds.add(fd)
+                read_line, read_bytes = index, count
+                if channel == "readonly":
+                    path_open_read = True
+                else:
+                    fd_read = True
+    return {
+        "schema": "runtime-reach/2",
+        "path": path,
+        "created_line": created_line,
+        "opened_line": readonly_line,
+        "read_line": read_line,
+        "read_bytes": read_bytes,
+        "created_fd": created_fd,
+        "readonly_fd": readonly_fd,
+        "read_fds": sorted(read_fds),
+        "mode": "path_open" if path_open_read else ("fd_read" if fd_read else ""),
+        "consumed": path_open_read or fd_read,
+        "opened": path_open_read,
+        "read": bool(read_line),
+    }
+
+
+def apply_runtime_input_reach(
+    validity: HarnessValidity, trace: str, *, path: str,
+) -> tuple[HarnessValidity, dict | None]:
+    """Promote only ``undetermined`` and only on an observed positive read.
+
+    ``not_reached_proven`` and ``reached`` are never touched, and a trace
+    without a read on the materialized file leaves the tri-state at
+    ``undetermined`` -- the gate stays closed.
+    """
+    if validity.input_reach_state != INPUT_REACH_UNDETERMINED:
+        return validity, None
+    evidence = runtime_input_read_evidence(trace, path=path)
+    if not evidence["consumed"]:
+        return validity, evidence
+    promoted = replace(
+        validity,
+        input_reached_entry=True,
+        input_reach_state=INPUT_REACH_REACHED,
+        reasons=validity.reasons + ("input_reach_runtime_attested",),
+    )
+    return promoted, evidence
 
 
 def blocking_harness_diagnostics(build_log: str, harness_filename: str) -> list[str]:

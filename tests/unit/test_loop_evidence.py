@@ -21,6 +21,7 @@ def _hyp() -> Hypothesis:
     return Hypothesis(
         hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
         reach_chain=("cJSON_Parse", "strcpy"),
+        callsite="cJSON.c:120",
         falsification="if strcpy uncovered, dies",
     )
 

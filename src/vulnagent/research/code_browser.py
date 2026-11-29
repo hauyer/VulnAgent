@@ -1,0 +1,727 @@
+"""Sandboxed interactive source-code browser and sibling-route control differ.
+
+Provides bounded, read-only workspace inspection primitives that agents can invoke
+repeatedly inside an :class:`InteractiveAgentLoop` without blowing context
+windows or escaping the admitted source tree:
+
+- ``list_files``: bounded relative path discovery;
+- ``search_text``: fast literal/regex search across the whole repository
+  (removes fixed 9,000-char single-pass visibility ceilings);
+- ``read_lines``: exact line-numbered slice with file SHA-256 provenance;
+- ``find_callers``: cross-file callsite and definition lookup for one symbol;
+- ``diff_sibling_routes``: compares route/endpoint declarations in the same
+  file/directory to surface endpoints missing auth/ownership/guard controls
+  present on >=50% of sibling routes (targets missing-control vulnerabilities).
+
+Security & integrity:
+- Fail-closed path containment under ``source_root`` (blocks ``..``, absolute
+  escapes, and symlinks leaving ``source_root``).
+- Denylists benchmark answer/ground-truth and secret paths (``answers``,
+  ``ground_truth``, ``.env``).
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+_SOURCE_EXTENSIONS = frozenset({
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".svelte", ".vue",
+    ".go", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".java", ".rs", ".php",
+    ".rb", ".json", ".yaml", ".yml",
+})
+_SKIP_DIRS = frozenset({
+    ".git", "node_modules", "dist", "build", "__pycache__", ".venv", "venv",
+    "vendor", "third_party", "target", "bin", "obj", ".next", "coverage",
+    "answers",
+})
+_DENYLIST_SEGMENTS = frozenset({
+    "answers", "ground_truth", ".env",
+})
+_MAX_FILE_BYTES = 1_024 * 1_024
+_MAX_READ_SPAN = 220
+
+_ROUTE_DECL_RE = re.compile(
+    r"(?:"
+    r"(?:app|router|server|api|fastify|hono|r|mux|bp|blueprint|\w+_router)\s*\.\s*"
+    r"(?P<js_method>get|post|put|delete|patch|all|head|options|route|api_route|HandleFunc|Handle)\s*\(\s*['\"`](?P<js_path>[^'\"`]{0,160})"
+    r"|@(?P<dec_method>Get|Post|Put|Delete|Patch|All|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping)\s*\(\s*(?:value\s*=\s*)?['\"`]?(?P<dec_path>[^'\"`)\n]{0,160})"
+    r"|@\w+\.(?P<py_method>route|get|post|put|delete|patch|api_route)\s*\(\s*['\"](?P<py_path>[^'\"]{0,160})"
+    r"|(?:\w+\s*\.\s*)?(?P<rpc_method>registerHandler|registerTool|registerCommand|"
+    r"registerMethod|addTool|defineTool|onMethod|handleMethod)\s*\(\s*['\"`](?P<rpc_path>[^'\"`]{1,160})"
+    r")",
+    re.IGNORECASE,
+)
+
+_GUARD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("auth_middleware", re.compile(
+        r"\b(?:authenticate|requireAuth|isAuthenticated|ensureAuth|authMiddleware|"
+        r"verifyToken|verifyJwt|jwtAuth|passport\.authenticate|login_required|"
+        r"AuthGuard|UseGuards|HTTPBearer|OAuth2|Security\(|"
+        r"get_verified_user|get_current_user|get_active_user|CurrentActiveUser|"
+        r"CurrentUser|verify_token|verify_auth|check_auth|"
+        r"Depends\([^)]*(?:auth|user|token|session|key|bearer))",
+        re.IGNORECASE,
+    )),
+    ("authz_permission", re.compile(
+        r"\b(?:authorize|requireAdmin|require_admin|requireRole|require_role|"
+        r"checkPermission|check_permission|hasPermission|has_permission|"
+        r"hasScope|isAllowed|checkAccess|canAccess|Roles\(|PermissionGuard|"
+        r"GlobalScope|ProjectScope|ResourceScope|allowlist|isWhitelisted|"
+        r"assertAuthorized|requireScope|checkPolicy|enforcePolicy|requireOperator|verifyScope|"
+        r"get_admin_user|Depends\([^)]*(?:admin|perm|role|scope))",
+        re.IGNORECASE,
+    )),
+    ("ownership_tenant", re.compile(
+        r"\b(?:checkOwner|isOwner|ownerId|organizationId|tenantId|workspaceId|"
+        r"projectId|userId\s*===|req\.user\.id|current_user\.id|user\.id|belongsTo)",
+        re.IGNORECASE,
+    )),
+    ("input_validation", re.compile(
+        r"\b(?:validate|sanitize|ZodSchema|Joi\.|class-validator|IsString|"
+        r"checkPath|isContainedWithin|checkDenyList|isDeniedIP|safeUrl|csrf|"
+        r"isAllowedPath|resolveSafePath|validateCommand|assertSafePath|verifySignature|checkOrigin)",
+        re.IGNORECASE,
+    )),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RouteGuardRecord:
+    """One discovered HTTP/API route and the controls observed around it."""
+
+    file: str
+    line: int
+    method: str
+    route_path: str
+    guards: tuple[str, ...]
+    snippet: str
+
+
+class WorkspaceCodeBrowser:
+    """Bounded, read-only code browser pinned to one admitted source root."""
+
+    def __init__(
+        self,
+        source_root: str | Path,
+        *,
+        max_files: int = 12_000,
+        extra_denylist: tuple[str, ...] = (),
+    ) -> None:
+        self.root = Path(source_root).resolve()
+        if not self.root.is_dir():
+            raise ValueError(f"source_root is not an existing directory: {self.root}")
+        self.max_files = max(1, int(max_files))
+        self._denylist = _DENYLIST_SEGMENTS | frozenset(
+            item.strip().lower() for item in extra_denylist if item.strip()
+        )
+        self._all_files_cache: list[tuple[str, Path]] | None = None
+
+    def _is_denied_relpath(self, relpath: str) -> bool:
+        parts = [part.lower() for part in PurePosixPath(relpath).parts]
+        for part in parts:
+            if part in self._denylist or part.startswith(".env."):
+                return True
+        return False
+
+    def _resolve_safe_file(self, relpath: str) -> Path:
+        normalized = str(relpath or "").replace("\\", "/").lstrip("./")
+        rel = PurePosixPath(normalized)
+        if (
+            not normalized
+            or rel.is_absolute()
+            or any(part in {"", ".", ".."} for part in rel.parts)
+            or ":" in rel.parts[0]
+            or self._is_denied_relpath(normalized)
+        ):
+            raise ValueError(f"unsafe or denylisted path: {relpath!r}")
+        candidate = self.root
+        for part in rel.parts:
+            candidate = candidate / part
+            if candidate.is_symlink():
+                raise ValueError(f"symlink path refused: {relpath!r}")
+        resolved = candidate.resolve(strict=True)
+        if not resolved.is_relative_to(self.root) or not resolved.is_file():
+            raise ValueError(f"path escapes source_root or is not a file: {relpath!r}")
+        return resolved
+
+    def _walk_files(self, start: Path) -> list[tuple[str, Path]]:
+        results: list[tuple[str, Path]] = []
+        for current, dirnames, filenames in os.walk(start, topdown=True, followlinks=False):
+            current_path = Path(current)
+            dirnames[:] = sorted(
+                name for name in dirnames
+                if name.lower() not in _SKIP_DIRS
+                and name.lower() not in self._denylist
+                and not (current_path / name).is_symlink()
+            )
+            for name in sorted(filenames):
+                if len(results) >= self.max_files:
+                    return results
+                path = current_path / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                if path.suffix.lower() not in _SOURCE_EXTENSIONS:
+                    continue
+                rel = path.relative_to(self.root).as_posix()
+                if self._is_denied_relpath(rel):
+                    continue
+                try:
+                    if path.stat().st_size > _MAX_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                results.append((rel, path))
+        return results
+
+    def _iter_source_files(self, directory: str = "") -> list[tuple[str, Path]]:
+        norm = str(directory or "").replace("\\", "/").strip("/")
+        if norm in {"", "."}:
+            if self._all_files_cache is None:
+                self._all_files_cache = self._walk_files(self.root)
+            return list(self._all_files_cache)
+        rel = PurePosixPath(norm)
+        if rel.is_absolute() or any(part in {"", ".", ".."} for part in rel.parts):
+            raise ValueError(f"unsafe directory: {directory!r}")
+        candidate = (self.root / Path(*rel.parts)).resolve()
+        if not candidate.is_relative_to(self.root) or not candidate.is_dir():
+            return []
+        if self._all_files_cache is not None and len(self._all_files_cache) < self.max_files:
+            prefix = f"{norm}/"
+            return [
+                item for item in self._all_files_cache
+                if item[0].startswith(prefix)
+            ]
+        return self._walk_files(candidate)
+
+    def list_files(
+        self,
+        *,
+        glob_pattern: str = "*",
+        directory: str = "",
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        """Return bounded repository-relative files matching ``glob_pattern``."""
+        cap = max(1, min(int(limit), 200))
+        pattern = (glob_pattern or "*").replace("\\", "/")
+        matched: list[str] = []
+        total_seen = 0
+        for rel, _path in self._iter_source_files(directory=directory):
+            total_seen += 1
+            if (
+                pattern == "*"
+                or fnmatch.fnmatch(rel.lower(), pattern.lower())
+                or fnmatch.fnmatch(PurePosixPath(rel).name.lower(), pattern.lower())
+            ):
+                matched.append(rel)
+        return {
+            "tool": "code.list_files",
+            "directory": directory or ".",
+            "glob": pattern,
+            "total_scanned": total_seen,
+            "total_matched": len(matched),
+            "truncated": len(matched) > cap,
+            "files": matched[:cap],
+        }
+
+    def search_text(
+        self,
+        query: str,
+        *,
+        glob_pattern: str = "",
+        max_hits: int = 30,
+        regex: bool = False,
+        case_sensitive: bool = False,
+    ) -> dict[str, Any]:
+        """Search all admitted source files for a literal or bounded regex."""
+        if not isinstance(query, str) or not query.strip():
+            return {"tool": "code.search_text", "error": "query must be non-empty", "hits": []}
+        cap = max(1, min(int(max_hits), 80))
+        flags = 0 if case_sensitive else re.IGNORECASE
+        try:
+            matcher = re.compile(query if regex else re.escape(query), flags)
+        except re.error as exc:
+            return {"tool": "code.search_text", "error": f"invalid regex: {exc}", "hits": []}
+
+        hits: list[dict[str, Any]] = []
+        files_matched = 0
+        for rel, path in self._iter_source_files():
+            if glob_pattern and not (
+                fnmatch.fnmatch(rel.lower(), glob_pattern.lower())
+                or fnmatch.fnmatch(PurePosixPath(rel).name.lower(), glob_pattern.lower())
+            ):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if not matcher.search(text):
+                continue
+            files_matched += 1
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if matcher.search(line):
+                    hits.append({
+                        "file": rel,
+                        "line": lineno,
+                        "text": line.strip()[:220],
+                    })
+                    if len(hits) >= cap:
+                        return {
+                            "tool": "code.search_text",
+                            "query": query,
+                            "files_matched": files_matched,
+                            "truncated": True,
+                            "hits": hits,
+                        }
+        return {
+            "tool": "code.search_text",
+            "query": query,
+            "files_matched": files_matched,
+            "truncated": False,
+            "hits": hits,
+        }
+
+    def read_lines(
+        self,
+        relpath: str,
+        *,
+        start_line: int = 1,
+        end_line: int = 120,
+    ) -> dict[str, Any]:
+        """Read a bounded, line-numbered slice with SHA-256 provenance."""
+        try:
+            path = self._resolve_safe_file(relpath)
+            raw = path.read_bytes()
+        except (OSError, ValueError) as exc:
+            return {
+                "tool": "code.read_lines",
+                "file": relpath,
+                "error": str(exc),
+                "content": "",
+            }
+        if len(raw) > _MAX_FILE_BYTES:
+            return {
+                "tool": "code.read_lines",
+                "file": relpath,
+                "error": "file exceeds size cap",
+                "content": "",
+            }
+        sha256 = hashlib.sha256(raw).hexdigest()
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        total = len(lines)
+        start = max(1, int(start_line))
+        if total == 0 or start > total:
+            return {
+                "tool": "code.read_lines",
+                "file": path.relative_to(self.root).as_posix(),
+                "sha256": sha256,
+                "total_lines": total,
+                "start_line": start,
+                "end_line": total,
+                "truncated": False,
+                "eof": True,
+                "remaining_lines": 0,
+                "note": f"Reached EOF (file has {total} lines); inspect another file or finish.",
+                "content": "",
+            }
+        requested_end = max(start, int(end_line))
+        end = min(total, start + _MAX_READ_SPAN - 1, requested_end)
+        numbered = "\n".join(
+            f"{idx}: {lines[idx - 1][:260]}"
+            for idx in range(start, end + 1)
+        )
+        return {
+            "tool": "code.read_lines",
+            "file": path.relative_to(self.root).as_posix(),
+            "sha256": sha256,
+            "total_lines": total,
+            "start_line": start,
+            "end_line": end,
+            "truncated": end < min(total, requested_end),
+            "eof": end >= total,
+            "remaining_lines": max(0, total - end),
+            "content": numbered,
+        }
+
+    def find_callers(
+        self,
+        symbol: str,
+        *,
+        max_hits: int = 30,
+    ) -> dict[str, Any]:
+        """Locate definitions and cross-file call sites for ``symbol``."""
+        cleaned = str(symbol or "").strip()
+        if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$.]{1,120}", cleaned):
+            return {
+                "tool": "code.find_callers",
+                "symbol": cleaned,
+                "error": "symbol must be an identifier",
+                "definitions": [],
+                "callers": [],
+            }
+        short = cleaned.rsplit(".", 1)[-1]
+        call_re = re.compile(rf"\b{re.escape(short)}\s*\(")
+        def_re = re.compile(
+            rf"(?:def|function|func|class|async\s+function|async\s+def)\s+{re.escape(short)}\b"
+            rf"|(?:const|let|var)\s+{re.escape(short)}\s*="
+            rf"|^\s*(?:public|private|protected|static|async|\s)*{re.escape(short)}\s*\("
+        )
+        cap = max(1, min(int(max_hits), 60))
+        definitions: list[dict[str, Any]] = []
+        callers: list[dict[str, Any]] = []
+        for rel, path in self._iter_source_files():
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if short not in text:
+                continue
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if short not in line:
+                    continue
+                stripped = line.strip()
+                if stripped.startswith(("import ", "from ", "//", "#", "*")):
+                    continue
+                if def_re.search(line):
+                    if len(definitions) < 12:
+                        definitions.append({"file": rel, "line": lineno, "text": stripped[:200]})
+                elif call_re.search(line):
+                    if len(callers) < cap:
+                        callers.append({"file": rel, "line": lineno, "text": stripped[:200]})
+            if len(callers) >= cap and len(definitions) >= 12:
+                break
+        return {
+            "tool": "code.find_callers",
+            "symbol": cleaned,
+            "definitions": definitions,
+            "callers": callers,
+        }
+
+    def diff_sibling_routes(
+        self,
+        *,
+        directory: str = "",
+        max_anomalies: int = 20,
+    ) -> dict[str, Any]:
+        """Compare sibling routes in each file/dir to expose missing controls.
+
+        For every group of >=2 sibling routes (same file first, then same
+        directory), any guard family observed on >=50% of siblings (and at
+        least 2 siblings) is treated as the expected peer baseline. Routes
+        lacking one or more baseline controls are returned as structured
+        missing-control anomalies for follow-up inspection.
+        """
+        records: list[RouteGuardRecord] = []
+        files = self._iter_source_files(directory=directory)
+        if len(files) > 1500 and directory == "":
+            route_fragment = re.compile(
+                r"route|router|controller|handler|api|endpoint|server|view|"
+                r"rpc|gateway|tool|command|dispatch|method|plugin|channel",
+                re.IGNORECASE,
+            )
+            filtered = [
+                (rel, path) for rel, path in files
+                if route_fragment.search(rel)
+            ]
+            if filtered:
+                files = filtered
+        for rel, path in files:
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            file_level_guards = _detect_router_level_guards(lines)
+            route_positions: list[tuple[int, re.Match[str]]] = []
+            for idx, line in enumerate(lines, start=1):
+                match = _ROUTE_DECL_RE.search(line)
+                if match:
+                    route_positions.append((idx, match))
+            for pos_i, (idx, match) in enumerate(route_positions):
+                method = (
+                    match.group("js_method")
+                    or match.group("dec_method")
+                    or match.group("py_method")
+                    or match.group("rpc_method")
+                    or "ROUTE"
+                ).upper()
+                route_path = (
+                    match.group("js_path")
+                    or match.group("dec_path")
+                    or match.group("py_path")
+                    or match.group("rpc_path")
+                    or ""
+                ).strip()
+                # Walk upward ONLY through contiguous decorators/comments belonging
+                # to this route so sibling routes above never bleed guards into it.
+                dec_start = idx - 1
+                while dec_start > 0:
+                    prev = lines[dec_start - 1].strip()
+                    if prev.startswith("@") or not prev:
+                        dec_start -= 1
+                    else:
+                        break
+                next_route_line = (
+                    route_positions[pos_i + 1][0]
+                    if pos_i + 1 < len(route_positions)
+                    else len(lines) + 1
+                )
+                # Bound downward span before the next sibling route declaration.
+                span_end = min(len(lines), idx + 18, next_route_line - 1)
+                window = "\n".join(lines[dec_start:span_end])
+                local_guards = _detect_guards(window)
+                guards = tuple(sorted(local_guards | file_level_guards))
+                records.append(
+                    RouteGuardRecord(
+                        file=rel,
+                        line=idx,
+                        method=method,
+                        route_path=route_path,
+                        guards=guards,
+                        snippet=lines[idx - 1].strip()[:180],
+                    )
+                )
+
+        # Group by file first (tightest peer group), fallback to parent directory.
+        by_group: dict[str, list[RouteGuardRecord]] = {}
+        for rec in records:
+            key = rec.file
+            by_group.setdefault(key, []).append(rec)
+        dir_groups: dict[str, list[RouteGuardRecord]] = {}
+        for rec in records:
+            parent = PurePosixPath(rec.file).parent.as_posix()
+            dir_groups.setdefault(parent, []).append(rec)
+
+        anomalies: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, int]] = set()
+        for scope_kind, groups in (("file", by_group), ("directory", dir_groups)):
+            for group_name, peers in sorted(groups.items()):
+                if len(peers) < 3:
+                    continue
+                guard_counts: dict[str, int] = {}
+                for peer in peers:
+                    for g in peer.guards:
+                        guard_counts[g] = guard_counts.get(g, 0) + 1
+                baseline = sorted(
+                    g for g, cnt in guard_counts.items()
+                    if cnt >= 2 and (cnt / len(peers)) >= 0.5
+                )
+                if not baseline:
+                    continue
+                for peer in peers:
+                    missing = [g for g in baseline if g not in peer.guards]
+                    if not missing:
+                        continue
+                    key = (peer.file, peer.line)
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    protected_examples = [
+                        f"{p.file}:{p.line} ({p.method} {p.route_path})"
+                        for p in peers
+                        if all(g in p.guards for g in missing)
+                    ][:3]
+                    anomalies.append({
+                        "file": peer.file,
+                        "line": peer.line,
+                        "method": peer.method,
+                        "route_path": peer.route_path,
+                        "observed_guards": list(peer.guards),
+                        "missing_guards": missing,
+                        "peer_scope": scope_kind,
+                        "peer_group": group_name,
+                        "peer_count": len(peers),
+                        "protected_sibling_examples": protected_examples,
+                        "snippet": peer.snippet,
+                    })
+
+        anomalies.sort(
+            key=lambda item: (
+                -len(item["missing_guards"]),
+                -int(item["peer_count"]),
+                item["file"],
+                int(item["line"]),
+            )
+        )
+        cap = max(1, min(int(max_anomalies), 60))
+        return {
+            "tool": "code.diff_sibling_routes",
+            "routes_scanned": len(records),
+            "anomaly_count": len(anomalies),
+            "truncated": len(anomalies) > cap,
+            "anomalies": anomalies[:cap],
+        }
+
+    @staticmethod
+    def tool_descriptions() -> dict[str, str]:
+        """Exact argument-schema descriptions for InteractiveAgentLoop prompts."""
+        return {
+            "code.list_files": (
+                "List admitted source files. Args: "
+                '{"glob_pattern":"*","directory":"","limit":60}'
+            ),
+            "code.search_text": (
+                "Search literal/regex across whole repo. Args: "
+                '{"query":"text","glob_pattern":"","regex":false,"case_sensitive":false,"max_hits":30}'
+            ),
+            "code.read_lines": (
+                "Read exact 1-based line-numbered slice with SHA-256. Args: "
+                '{"relpath":"path/to/file","start_line":1,"end_line":120}'
+            ),
+            "code.find_callers": (
+                "Find definitions and cross-file call sites for a symbol. Args: "
+                '{"symbol":"funcName","max_hits":30}'
+            ),
+            "code.diff_sibling_routes": (
+                "Compare sibling routes to surface missing auth/permission guards. Args: "
+                '{"directory":"","max_anomalies":20}'
+            ),
+        }
+
+    def as_async_tools(self) -> dict[str, Any]:
+        """Expose bounded async tool adapters ready for ``InteractiveAgentLoop``.
+
+        Accepts common LLM argument aliases (e.g. ``glob``/``pattern``,
+        ``file``/``path``, ``start``/``end``) while keeping strict path containment.
+        """
+
+        async def _list_files(**kwargs: Any) -> dict[str, Any]:
+            glob_pattern = str(
+                kwargs.get("glob_pattern")
+                or kwargs.get("glob")
+                or kwargs.get("pattern")
+                or "*"
+            )
+            directory = str(
+                kwargs.get("directory")
+                or kwargs.get("dir")
+                or kwargs.get("path")
+                or ""
+            )
+            limit = int(kwargs.get("limit") or kwargs.get("max_results") or 60)
+            return self.list_files(glob_pattern=glob_pattern, directory=directory, limit=limit)
+
+        async def _search_text(**kwargs: Any) -> dict[str, Any]:
+            query = str(
+                kwargs.get("query")
+                or kwargs.get("pattern")
+                or kwargs.get("text")
+                or kwargs.get("term")
+                or ""
+            )
+            glob_pattern = str(
+                kwargs.get("glob_pattern")
+                or kwargs.get("glob")
+                or kwargs.get("file_glob")
+                or kwargs.get("path")
+                or ""
+            )
+            max_hits = int(
+                kwargs.get("max_hits")
+                or kwargs.get("limit")
+                or kwargs.get("max_results")
+                or 30
+            )
+            regex = bool(kwargs.get("regex", False))
+            if "case_sensitive" in kwargs:
+                case_sensitive = bool(kwargs["case_sensitive"])
+            elif "ignore_case" in kwargs:
+                case_sensitive = not bool(kwargs["ignore_case"])
+            elif "case_insensitive" in kwargs:
+                case_sensitive = not bool(kwargs["case_insensitive"])
+            else:
+                case_sensitive = False
+            return self.search_text(
+                query,
+                glob_pattern=glob_pattern,
+                max_hits=max_hits,
+                regex=regex,
+                case_sensitive=case_sensitive,
+            )
+
+        async def _read_lines(**kwargs: Any) -> dict[str, Any]:
+            relpath = str(
+                kwargs.get("relpath")
+                or kwargs.get("file")
+                or kwargs.get("path")
+                or ""
+            )
+            start_line = int(
+                kwargs.get("start_line")
+                or kwargs.get("start")
+                or kwargs.get("from_line")
+                or 1
+            )
+            end_line = int(
+                kwargs.get("end_line")
+                or kwargs.get("end")
+                or kwargs.get("to_line")
+                or (start_line + 119)
+            )
+            return self.read_lines(relpath, start_line=start_line, end_line=end_line)
+
+        async def _find_callers(**kwargs: Any) -> dict[str, Any]:
+            symbol = str(
+                kwargs.get("symbol")
+                or kwargs.get("name")
+                or kwargs.get("query")
+                or ""
+            )
+            max_hits = int(kwargs.get("max_hits") or kwargs.get("limit") or 30)
+            return self.find_callers(symbol, max_hits=max_hits)
+
+        async def _diff_sibling_routes(**kwargs: Any) -> dict[str, Any]:
+            directory = str(
+                kwargs.get("directory")
+                or kwargs.get("dir")
+                or kwargs.get("path")
+                or ""
+            )
+            max_anomalies = int(kwargs.get("max_anomalies") or kwargs.get("limit") or 20)
+            return self.diff_sibling_routes(directory=directory, max_anomalies=max_anomalies)
+
+        return {
+            "code.list_files": _list_files,
+            "code.search_text": _search_text,
+            "code.read_lines": _read_lines,
+            "code.find_callers": _find_callers,
+            "code.diff_sibling_routes": _diff_sibling_routes,
+        }
+
+
+def _detect_guards(text: str) -> set[str]:
+    found: set[str] = set()
+    for name, pattern in _GUARD_PATTERNS:
+        if pattern.search(text):
+            found.add(name)
+    return found
+
+
+_ROUTER_LEVEL_MIDDLEWARE_RE = re.compile(
+    r"(?:router|app|server|api)\s*\.\s*use\s*\(|APIRouter\s*\([^)]*dependencies\s*=|@UseGuards\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _detect_router_level_guards(lines: list[str]) -> set[str]:
+    """Detect guards applied globally to the whole router/controller file."""
+    found: set[str] = set()
+    for idx, line in enumerate(lines):
+        if _ROUTER_LEVEL_MIDDLEWARE_RE.search(line):
+            # Class-level @UseGuards only applies when followed by a class declaration
+            if "@UseGuards" in line:
+                nearby = "\n".join(lines[idx : min(len(lines), idx + 4)])
+                if "class " not in nearby:
+                    continue
+            found.update(_detect_guards(line))
+    return found
+
+
+__all__ = [
+    "RouteGuardRecord",
+    "WorkspaceCodeBrowser",
+]

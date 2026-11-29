@@ -274,8 +274,13 @@ def find_legacy_direction_probe(
             if directory_sha256(old_seed_dir) != current_seed_hash:
                 continue
             version = str(identity.get("build_config") or "harness-v0").removeprefix("harness-v")
-            binary = workspace / f"build-v{version}" / "vulnagent-libarchive_fuzzer"
-            if not binary.is_file() or _file_sha256(binary) != binary_sha256:
+            build_dir = workspace / f"build-v{version}"
+            binary = _resolve_matching_binary(
+                build_dir,
+                binary_sha256,
+                declared_name=str(identity.get("binary_name") or identity.get("fuzzer_binary") or ""),
+            )
+            if binary is None:
                 continue
             prior_probe_budget = direction_payload.get("probe_budget", {})
             if not isinstance(prior_probe_budget, dict) or max_len <= 0:
@@ -321,6 +326,25 @@ def directory_sha256(root: Path) -> str:
         digest.update(b"\n")
         count += 1
     return digest.hexdigest() if count else ""
+
+
+def _resolve_matching_binary(
+    build_dir: Path,
+    binary_sha256: str,
+    *,
+    declared_name: str = "",
+) -> Path | None:
+    """Locate a built binary in ``build_dir`` matching ``binary_sha256``."""
+    if not build_dir.is_dir():
+        return None
+    if declared_name and "/" not in declared_name and "\\" not in declared_name:
+        candidate = build_dir / declared_name
+        if candidate.is_file() and _file_sha256(candidate) == binary_sha256:
+            return candidate
+    for entry in sorted(build_dir.iterdir()):
+        if entry.is_file() and _file_sha256(entry) == binary_sha256:
+            return entry
+    return None
 
 
 def _file_sha256(path: Path) -> str:

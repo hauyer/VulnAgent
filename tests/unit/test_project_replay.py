@@ -176,10 +176,15 @@ def test_zero_budget_does_not_create_project_runner_or_build(tmp_path):
 
 def test_verification_agent_keeps_shared_budget_across_project_candidates(tmp_path):
     root, first = _project(tmp_path)
+    # R4: a replay-backed lead still needs a concrete file/line on the candidate
+    # before it may reach the independent verifier.
+    first.location = VulnerabilityLocation(
+        file_path="src/parser.c", function_name="parse", line_start=12,
+    )
     second = first.model_copy(deep=True)
     second.vulnerability_id = "v2"
     second.location = VulnerabilityLocation(
-        file_path="src/parser.c", function_name="parse_v2",
+        file_path="src/parser.c", function_name="parse_v2", line_start=12,
     )
     factory = _RunnerFactory()
     verifier = ProjectReplayVerifier(

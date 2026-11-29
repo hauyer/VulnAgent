@@ -36,7 +36,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from vulnagent.research.hypothesis import Hypothesis
-from vulnagent.research.sink_catalog import DANGEROUS_SINKS
+from vulnagent.research.sink_catalog import (
+    DANGEROUS_SINKS,
+    SINK_BY_NAME,
+    SINK_TIER_ORDER,
+)
 
 __all__ = [
     "EntryFact",
@@ -48,6 +52,9 @@ __all__ = [
     "ValidatedLLMPicks",
     "build_static_candidates",
     "select_top_k",
+    "build_function_frontier",
+    "FunctionFrontier",
+    "FunctionFrontierEntry",
     "validate_llm_picks",
     "llm_pick_to_candidate",
     "boost_by_coverage",
@@ -400,6 +407,198 @@ def select_top_k(
         truncated_to_quota=max(0, len(eligible) - budget.top_k),
     )
     return kept, report
+
+
+# ---------------------------------------------------------------------------
+# R1: function-centric frontier (read-only projection)
+# ---------------------------------------------------------------------------
+
+
+_REACH_RANK: dict[str, int] = {
+    REACH_REACHABLE: 0,
+    REACH_UNKNOWN: 1,
+    REACH_UNREACHABLE: 2,
+}
+_TIER_RANK: dict[str, int] = {
+    tier: index for index, tier in enumerate(SINK_TIER_ORDER)
+}
+
+
+def _sink_tier(callee: str) -> str:
+    """Read the catalog tier for a callee; unknown names stay ``unknown``."""
+    sink = SINK_BY_NAME.get(callee)
+    return sink.tier if sink is not None else "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class FunctionFrontierEntry:
+    """One function in the function-level frontier.
+
+    This is a *projection* over already-selected candidates.  It never changes
+    a candidate's score, status, or ordering; it only groups them by
+    ``sink.enclosing`` so a planner can ask "which functions deserve the next
+    deep look" without re-reading every (entry, sink) pair.
+    """
+
+    function: str
+    file: str
+    top_score: float
+    sink_tiers: tuple[str, ...]
+    reachability: tuple[str, ...]
+    coverage_gap: str  # covered | uncovered | unknown
+    candidate_ids: tuple[str, ...]
+    locations: tuple[str, ...]
+
+    @property
+    def best_reachability(self) -> str:
+        if not self.reachability:
+            return REACH_UNKNOWN
+        return min(
+            self.reachability,
+            key=lambda item: _REACH_RANK.get(item, len(_REACH_RANK)),
+        )
+
+    @property
+    def best_tier(self) -> str:
+        if not self.sink_tiers:
+            return "unknown"
+        return min(
+            self.sink_tiers,
+            key=lambda item: _TIER_RANK.get(item, len(_TIER_RANK)),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "function": self.function,
+            "file": self.file,
+            "top_score": self.top_score,
+            "sink_tiers": list(self.sink_tiers),
+            "reachability": list(self.reachability),
+            "best_reachability": self.best_reachability,
+            "best_tier": self.best_tier,
+            "coverage_gap": self.coverage_gap,
+            "candidate_ids": list(self.candidate_ids),
+            "locations": list(self.locations),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FunctionFrontier:
+    """Top-N functions plus the honest denominators behind the projection."""
+
+    entries: tuple[FunctionFrontierEntry, ...]
+    total_functions: int
+    total_candidates: int
+    top_n: int
+    truncated_functions: int
+    coverage_known: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "entries": [entry.to_dict() for entry in self.entries],
+            "total_functions": self.total_functions,
+            "total_candidates": self.total_candidates,
+            "top_n": self.top_n,
+            "truncated_functions": self.truncated_functions,
+            "coverage_known": self.coverage_known,
+        }
+
+
+def build_function_frontier(
+    candidates: list[LocalizedCandidate],
+    *,
+    covered: frozenset[str] | set[str] | None = None,
+    top_n: int = 10,
+) -> FunctionFrontier:
+    """Aggregate selected candidates by enclosing function (read-only).
+
+    ``covered`` is the dynamically observed function set, when available.  When
+    it is ``None`` every entry reports ``coverage_gap="unknown"`` rather than
+    pretending the function is uncovered.  Candidates are grouped by
+    ``(sink.enclosing, sink.file)`` because the same function name can exist in
+    different files.
+
+    The projection keeps the original candidate ids as back-pointers, so a
+    report can still count vulnerabilities rather than functions.
+    """
+
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for candidate in candidates:
+        function = candidate.sink.enclosing
+        file = candidate.sink.file or candidate.entry.file or ""
+        key = (function, file)
+        group = groups.setdefault(
+            key,
+            {
+                "score": float("-inf"),
+                "tiers": [],
+                "reachability": [],
+                "candidate_ids": [],
+                "locations": [],
+            },
+        )
+        group["score"] = max(group["score"], candidate.ranking_score)
+        group["tiers"].append(_sink_tier(candidate.sink.callee))
+        group["reachability"].append(candidate.reachability)
+        group["candidate_ids"].append(candidate.candidate_id)
+        if candidate.sink.file:
+            location = f"{candidate.sink.file}:{candidate.sink.line}"
+        else:
+            location = function
+        group["locations"].append(location)
+
+    entries: list[FunctionFrontierEntry] = []
+    for (function, file), group in groups.items():
+        if covered is None:
+            coverage_gap = "unknown"
+        elif function in covered:
+            coverage_gap = "covered"
+        else:
+            coverage_gap = "uncovered"
+        tiers = tuple(
+            sorted(
+                set(group["tiers"]),
+                key=lambda item: _TIER_RANK.get(item, len(_TIER_RANK)),
+            )
+        )
+        reachability = tuple(
+            sorted(
+                set(group["reachability"]),
+                key=lambda item: _REACH_RANK.get(item, len(_REACH_RANK)),
+            )
+        )
+        entries.append(
+            FunctionFrontierEntry(
+                function=function,
+                file=file,
+                top_score=round(group["score"], 6),
+                sink_tiers=tiers,
+                reachability=reachability,
+                coverage_gap=coverage_gap,
+                candidate_ids=tuple(dict.fromkeys(group["candidate_ids"])),
+                locations=tuple(dict.fromkeys(group["locations"])),
+            )
+        )
+
+    entries.sort(
+        key=lambda entry: (
+            -entry.top_score,
+            _REACH_RANK.get(entry.best_reachability, len(_REACH_RANK)),
+            _TIER_RANK.get(entry.best_tier, len(_TIER_RANK)),
+            entry.function,
+            entry.file,
+        )
+    )
+    total_functions = len(entries)
+    emitted = tuple(entries[: max(0, top_n)])
+    return FunctionFrontier(
+        entries=emitted,
+        total_functions=total_functions,
+        total_candidates=len(candidates),
+        top_n=top_n,
+        truncated_functions=total_functions - len(emitted),
+        coverage_known=covered is not None,
+    )
 
 
 # ---------------------------------------------------------------------------

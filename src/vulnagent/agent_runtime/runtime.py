@@ -32,6 +32,7 @@ from .state import RuntimeState, initial_runtime_state
 from .supervisor import Supervisor
 from .tool_registry import ToolRegistry
 from .compaction import CompactionPolicy, compact_history
+from .fact_graph import LayeredFactGraph
 from .output_guard import DISCOVERY_ROUTES, OutputGuard
 from vulnagent.prompts import delegation_spec
 
@@ -837,6 +838,13 @@ class AgentRuntime:
                 result,
                 replace_findings=route is AgentRoute.VERIFICATION,
                 stage_route=route.value,
+            )
+            # Refresh the three-layer Fact-Intent Graph projection over the
+            # merged shared context so Commander routing, checkpoints, and
+            # resumed workers read compact Layer-1/Layer-2 views without
+            # duplicating raw evidence payloads.
+            context.metadata["fact_graph"] = (
+                LayeredFactGraph.project_from_context(context).to_dict()
             )
             history = [*state["route_history"], route.value]
             completed = list(state["completed_agents"])

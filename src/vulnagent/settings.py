@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     glm_api_key: str | None = None
     kimi_api_key: str | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
-    deepseek_model: str = "deepseek-flash"
+    deepseek_model: str = "deepseek-chat"
     glm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     glm_model: str = "glm-5.2"
     kimi_base_url: str = "https://api.moonshot.cn/v1"
@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     # whole-switch behavior; route-level defaults come from
     # ``vulnagent.llm.effort.default_effort_for_route``.
     llm_reasoning_effort: str = "off"
+
+    # Explicit local audit of actual model inputs/outputs for unattended
+    # acceptance runs.  Kept separate from the metadata-only ModelCallRecorder;
+    # set MODEL_IO_AUDIT_ENABLED=false to disable prompt/response persistence.
+    model_io_audit_enabled: bool = True
 
     # P0-2: visible-text budget for structured agent output (chars).
     # Analysis belongs to internal reasoning, not to visible messages.

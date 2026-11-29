@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from vulnagent.research.coverage_plateau import (
+    SAMPLED_COVERAGE_SOURCE,
     RoundObservation,
     next_time_budget_seconds,
     should_stop_on_plateau,
 )
 
 
-def _obs(round_index: int, cov: float, wall: float = 10.0) -> RoundObservation:
+def _obs(round_index: int, cov: float, wall: float = 10.0,
+         source: str = "full_corpus") -> RoundObservation:
     return RoundObservation(
-        round_index=round_index, coverage_value=cov, wall_seconds=wall
+        round_index=round_index, coverage_value=cov, wall_seconds=wall,
+        coverage_source=source,
     )
 
 
@@ -68,6 +71,46 @@ def test_big_gain_after_a_previous_plateau_resets_the_counter():
     assert decision.stop is False
     assert decision.reason == "progressing"
     assert decision.consecutive_flat_rounds == 0
+
+
+def test_sampled_points_cannot_trigger_early_stop():
+    """A sampled tail that looks flat must not stop a still-growing full run."""
+    observations = [
+        _obs(0, 6100.0, source="full_corpus"),
+        _obs(1, 6120.0, source=SAMPLED_COVERAGE_SOURCE),
+        _obs(2, 6125.0, source=SAMPLED_COVERAGE_SOURCE),
+        _obs(3, 6500.0, source="full_corpus"),
+    ]
+    decision = should_stop_on_plateau(observations)
+    assert decision.stop is False
+    assert decision.reason == "progressing"
+    assert decision.consecutive_flat_rounds == 0
+
+
+def test_only_sampled_points_disable_early_stop():
+    """With no full-corpus point, the plateau rule must not decide at all."""
+    observations = [
+        _obs(0, 6100.0, source=SAMPLED_COVERAGE_SOURCE),
+        _obs(1, 6101.0, source=SAMPLED_COVERAGE_SOURCE),
+        _obs(2, 6102.0, source=SAMPLED_COVERAGE_SOURCE),
+    ]
+    decision = should_stop_on_plateau(observations)
+    assert decision.stop is False
+    assert decision.reason == "insufficient_full_history"
+
+
+def test_full_points_still_trigger_stop_while_a_sample_spikes():
+    """Conversely, sampled noise cannot mask a genuine full-corpus plateau."""
+    observations = [
+        _obs(0, 10.0),
+        _obs(1, 10.2),
+        _obs(2, 30.0, source=SAMPLED_COVERAGE_SOURCE),
+        _obs(3, 10.3),
+    ]
+    decision = should_stop_on_plateau(observations)
+    assert decision.stop is True
+    assert decision.reason == "plateau_detected"
+    assert decision.consecutive_flat_rounds == 2
 
 
 def test_time_budget_doubles_each_round():

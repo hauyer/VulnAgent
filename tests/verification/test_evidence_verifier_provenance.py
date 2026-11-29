@@ -24,6 +24,7 @@ def make_candidate(
     evidence_ids: list[str] | None = None,
     *,
     location: VulnerabilityLocation | None = None,
+    metadata: dict | None = None,
 ) -> VulnerabilityCandidate:
     return VulnerabilityCandidate(
         vulnerability_id="v1",
@@ -38,6 +39,7 @@ def make_candidate(
         confidence=0.6,
         severity="HIGH",
         evidence_ids=evidence_ids or [],
+        metadata=dict(metadata or {}),
     )
 
 
@@ -63,8 +65,8 @@ def make_evidence(
     )
 
 
-async def verify(candidate: VulnerabilityCandidate, evidence: list[Evidence]) -> VerificationResult:
-    verifier = EvidenceVerifier()
+async def verify(candidate: VulnerabilityCandidate, evidence: list[Evidence], *, artifact_root=None) -> VerificationResult:
+    verifier = EvidenceVerifier(artifact_root=artifact_root)
     return await verifier.verify(candidate, VerificationContext(task_id=TASK_ID, evidence=evidence))
 
 
@@ -85,27 +87,33 @@ async def test_one_analysis_family_three_types_is_not_confirmed() -> None:
     assert result.metadata["independent_sources"] == ["native-taint"]
 
 
-async def test_two_independent_groups_confirm() -> None:
+async def test_two_independent_groups_confirm(tmp_path, execution_record) -> None:
+    run_id = execution_record()
     evidence = [
         make_evidence("e1", EvidenceType.SOURCE_LOCATION, group="native-taint"),
         make_evidence("e2", EvidenceType.CODE_SNIPPET, group="semgrep"),
     ]
-    candidate = make_candidate(["e1", "e2"])
-    result = await verify(candidate, evidence)
+    candidate = make_candidate(
+        ["e1", "e2"], metadata={"verification_run_id": run_id},
+    )
+    result = await verify(candidate, evidence, artifact_root=tmp_path)
     assert result.status is VulnerabilityStatus.CONFIRMED
     assert result.metadata["stage"] == "static_corroboration"
     assert result.metadata["independent_count"] == 2
     assert result.metadata["independent_sources"] == ["native-taint", "semgrep"]
 
 
-async def test_legacy_evidence_without_groups_keeps_old_behaviour() -> None:
+async def test_legacy_evidence_without_groups_keeps_old_behaviour(tmp_path, execution_record) -> None:
     # No provenance anywhere: falls back to evidence types -> 2 sources -> confirm.
+    run_id = execution_record()
     evidence = [
         make_evidence("e1", EvidenceType.SOURCE_LOCATION),
         make_evidence("e2", EvidenceType.CODE_SNIPPET),
     ]
-    candidate = make_candidate(["e1", "e2"])
-    result = await verify(candidate, evidence)
+    candidate = make_candidate(
+        ["e1", "e2"], metadata={"verification_run_id": run_id},
+    )
+    result = await verify(candidate, evidence, artifact_root=tmp_path)
     assert result.status is VulnerabilityStatus.CONFIRMED
     assert result.metadata["independent_count"] == 2
 

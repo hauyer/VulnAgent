@@ -23,6 +23,11 @@ from vulnagent.llm.base import BaseLLM
 from vulnagent.llm.effort import ReasoningEffort
 from vulnagent.llm.agent_observability import AgentModelCallObserver
 from vulnagent.llm.policy import ModelPurpose
+from vulnagent.agent_runtime.fact_graph import LayeredFactGraph
+from vulnagent.agent_runtime.interactive_loop import (
+    InteractiveAgentLoop,
+    InteractiveLoopConfig,
+)
 from vulnagent.prompts import role_instructions
 from vulnagent.utils.ids import new_evidence_id, new_message_id
 from vulnagent.utils.task_progress import persist_task_progress
@@ -70,6 +75,7 @@ class CodeAuditAgent(BaseAgent):
         context_slice_provider: ContextSlicer | None = None,
         reasoning_effort: str | ReasoningEffort | None = None,
         model_observer: AgentModelCallObserver | None = None,
+        code_browser_factory: Any | None = None,
     ) -> None:
         self.llm = llm
         self.context_slice_provider = context_slice_provider
@@ -77,6 +83,7 @@ class CodeAuditAgent(BaseAgent):
         # thinking-switch behavior; any other value drives the adapter.
         self.reasoning_effort = ReasoningEffort.parse(reasoning_effort)
         self.model_observer = model_observer
+        self.code_browser_factory = code_browser_factory
         try:
             self._system_prompt = _PROMPT_PATH.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
@@ -141,6 +148,20 @@ class CodeAuditAgent(BaseAgent):
                 )
             )
             evidence.extend(slice_evidence)
+        interactive_trace = await self._run_interactive_browse(task, context, candidates)
+        if interactive_trace is not None:
+            evidence.append(
+                Evidence(
+                    evidence_id=new_evidence_id(),
+                    task_id=task.task_id,
+                    evidence_type=EvidenceType.MODEL_REASONING_SUMMARY,
+                    source=f"{self.name}.interactive_browse",
+                    description="Bounded multi-turn code-browser investigation trace; auxiliary evidence only.",
+                    data=interactive_trace,
+                    reliability=0.6,
+                    created_by=self.name,
+                )
+            )
         message = AgentMessage(
             message_id=new_message_id(),
             task_id=task.task_id,
@@ -195,6 +216,55 @@ class CodeAuditAgent(BaseAgent):
             return []
         result = self.context_slice_provider.slice_project(project_root, symbols)
         return list(getattr(result, "slices", []) or [])
+
+    async def _run_interactive_browse(
+        self,
+        task: Task,
+        context: AnalysisContext,
+        candidates: list[VulnerabilityCandidate],
+    ) -> dict[str, Any] | None:
+        """Optional bounded multi-turn code browsing over admitted workspace."""
+        if (
+            self.llm is None
+            or self.code_browser_factory is None
+            or not task.target.metadata.get("interactive_code_browse")
+        ):
+            return None
+        project_root = Path(task.target.path)
+        if not project_root.is_dir():
+            return None
+        browser = self.code_browser_factory(project_root)
+        graph = LayeredFactGraph.project_from_context(context)
+        max_turns = max(1, min(int(task.target.metadata.get("interactive_max_turns", 4)), 8))
+        loop = InteractiveAgentLoop(
+            self.llm,
+            browser.as_async_tools(),
+            tool_descriptions=browser.tool_descriptions(),
+            config=InteractiveLoopConfig(max_turns=max_turns, max_tool_calls_per_turn=2),
+            worker_name="code_audit_browser",
+        )
+        candidate_titles = [
+            f"{item.vulnerability_id}: {item.title} ({item.cwe_id or item.vulnerability_type})"
+            for item in candidates[:8]
+        ]
+        result = await loop.run(
+            objective=(
+                "Inspect callers, guards, and sibling route controls for the listed "
+                "software-code candidates using read-only code tools, then summarize "
+                "supporting/contradicting factual locations."
+            ),
+            initial_context="\n".join(candidate_titles),
+            fact_graph=graph,
+            finish_schema_hint='{"verified_locations":[{"file":"...","line":1,"role":"entry|guard|sink"}],"summary":"..."}',
+        )
+        context.metadata["fact_graph"] = result.fact_graph.to_dict()
+        return {
+            "stop_reason": result.stop_reason,
+            "turns_executed": result.turns_executed,
+            "tool_calls_executed": result.tool_calls_executed,
+            "final_answer": result.final_answer,
+            "trace": [item.to_dict() for item in result.trace],
+        }
 
     async def _assess(
         self,

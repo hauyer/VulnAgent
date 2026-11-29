@@ -381,6 +381,11 @@ def validate_tool_registry(
             + ", ".join(missing)
         )
 
+def _default_code_browser_factory():
+    from vulnagent.research.code_browser import WorkspaceCodeBrowser
+    return WorkspaceCodeBrowser
+
+
 def build_agent_registry(
     capabilities: CapabilityBundle,
     llm: BaseLLM | None = None,
@@ -457,6 +462,7 @@ def build_agent_registry(
             CodeAuditAgent(
                 llm,
                 context_slice_provider=ContextSliceProvider(),
+                code_browser_factory=_default_code_browser_factory(),
                 reasoning_effort=reasoning_effort,
                 model_observer=model_observer,
             ),
@@ -972,6 +978,7 @@ def build_research_application(*, settings: Settings | None = None,
         from vulnagent.benchmark.course_task_executor import (
             CourseTaskExecutor,
             CyberGymCourseTaskExecutor,
+            ExploitGymCourseTaskExecutor,
             VulnGymCourseTaskExecutor,
         )
 
@@ -992,6 +999,10 @@ def build_research_application(*, settings: Settings | None = None,
                     model_policy=model_policy,
                     model_call_recorder=model_call_recorder,
                     model_timeout_seconds=resolved.deepseek_timeout_seconds,
+                ),
+                "exploitgym": ExploitGymCourseTaskExecutor(
+                    model,
+                    artifact_root=course_artifact_root,
                 ),
             },
         )

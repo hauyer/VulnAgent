@@ -39,7 +39,13 @@ def make_evidence(evidence_id: str, evidence_type: EvidenceType, *, reliability:
     )
 
 
-def source_candidate(vulnerability_id: str, *, evidence_ids: list[str], location: VulnerabilityLocation) -> VulnerabilityCandidate:
+def source_candidate(
+    vulnerability_id: str,
+    *,
+    evidence_ids: list[str],
+    location: VulnerabilityLocation,
+    execution_run_id: str | None = None,
+) -> VulnerabilityCandidate:
     return VulnerabilityCandidate(
         vulnerability_id=vulnerability_id,
         task_id=TASK_ID,
@@ -53,6 +59,14 @@ def source_candidate(vulnerability_id: str, *, evidence_ids: list[str], location
         confidence=0.6,
         severity="HIGH",
         evidence_ids=evidence_ids,
+        # R4: a static lead only reaches the independent verifier (and can only
+        # be CONFIRMED) when it references a COMPLETED execution record whose
+        # run manifest verifies on disk.
+        metadata=(
+            {"verification_run_id": execution_run_id}
+            if execution_run_id
+            else {}
+        ),
     )
 
 
@@ -68,7 +82,8 @@ def merge_result(context: AnalysisContext, result) -> None:
     context.verifications.extend(result.verifications)
 
 
-async def test_evidence_driven_source_loop_confirms_and_filters() -> None:
+async def test_evidence_driven_source_loop_confirms_and_filters(tmp_path, execution_record) -> None:
+    run_id = execution_record()
     task = make_task()
     loc_real = VulnerabilityLocation(file_path="app/parser.py", function_name="parse_cmd", line_start=40, line_end=48)
     loc_fp = VulnerabilityLocation(file_path="app/parser.py", function_name="parse_cmd", line_start=120, line_end=125)
@@ -80,16 +95,16 @@ async def test_evidence_driven_source_loop_confirms_and_filters() -> None:
         make_evidence("e-snip", EvidenceType.CODE_SNIPPET, reliability=0.75),
         make_evidence("e-call", EvidenceType.CALL_PATH, reliability=0.7),
     ]
-    real_vuln = source_candidate("vuln-real", evidence_ids=["e-loc", "e-snip", "e-call"], location=loc_real)
+    real_vuln = source_candidate("vuln-real", evidence_ids=["e-loc", "e-snip", "e-call"], location=loc_real, execution_run_id=run_id)
 
     # False positive: only one weak static signal (under-proven).
     fp_evidence = [make_evidence("e-fp", EvidenceType.SOURCE_LOCATION, reliability=0.35)]
-    false_positive = source_candidate("vuln-fp", evidence_ids=["e-fp"], location=loc_fp)
+    false_positive = source_candidate("vuln-fp", evidence_ids=["e-fp"], location=loc_fp, execution_run_id=run_id)
 
     # LLM-only claim: no code/runtime corroboration; S3 guard rejects a
     # root cause that rests only on model reasoning.
     llm_evidence = [make_evidence("e-llm", EvidenceType.MODEL_REASONING_SUMMARY, reliability=0.5)]
-    llm_only = source_candidate("vuln-llm", evidence_ids=["e-llm"], location=loc_llm)
+    llm_only = source_candidate("vuln-llm", evidence_ids=["e-llm"], location=loc_llm, execution_run_id=run_id)
 
     context = AnalysisContext(
         task=task,
@@ -97,7 +112,7 @@ async def test_evidence_driven_source_loop_confirms_and_filters() -> None:
         evidence=[*evidence, *fp_evidence, *llm_evidence],
     )
 
-    result = await VerificationAgent(EvidenceVerifier()).run(task, context)
+    result = await VerificationAgent(EvidenceVerifier(artifact_root=tmp_path)).run(task, context)
     merge_result(context, result)
 
     status_by_id = {item.vulnerability_id: item.status for item in context.findings}
@@ -123,12 +138,16 @@ async def test_evidence_driven_source_loop_confirms_and_filters() -> None:
     assert review_payload["review_notes"] == []
 
 
-async def test_evidence_driven_loop_rejects_evidence_free_candidate() -> None:
+async def test_evidence_driven_loop_rejects_evidence_free_candidate(execution_record) -> None:
     task = make_task()
+    # The gate only admits leads that reference a completed run.  This candidate
+    # still carries no evidence, so the independent verifier must REJECT it.
+    run_id = execution_record()
     no_evidence = source_candidate(
         "vuln-empty",
         evidence_ids=[],
         location=VulnerabilityLocation(file_path="app/parser.py", function_name="parse_cmd", line_start=40, line_end=48),
+        execution_run_id=run_id,
     )
     context = AnalysisContext(task=task, findings=[no_evidence], evidence=[])
 

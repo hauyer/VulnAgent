@@ -93,12 +93,13 @@ def sha256_file(path: Path, *, chunk_size: int = 1 << 20) -> str:
     return digest.hexdigest()
 
 
-def _run_git(root: Path, args: list[str]) -> tuple[bool, str]:
+def _run_git(root: Path, args: list[str], *, stdin: str | None = None) -> tuple[bool, str]:
     """Best-effort git invocation. Returns (ok, stdout). Never raises."""
     try:
         res = subprocess.run(
             ["git", *args],
             cwd=str(root),
+            input=stdin,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -147,10 +148,55 @@ def _git_tracked_and_untracked(root: Path) -> tuple[set[str], set[str], bool]:
     return tracked, untracked, True
 
 
+def _git_ignored_root_dirs(root: Path) -> frozenset[str]:
+    """Root-level directories that git itself ignores.
+
+    The hardcoded ``DEFAULT_IGNORE_DIRS`` list goes stale: a new gitignored
+    vendor/scratch tree (7 GB, 200k files) is otherwise walked and hashed into
+    every run's code identity, which can take tens of minutes per process.
+    Asking git once keeps the skip list aligned with ``.gitignore``.
+    """
+    try:
+        names = sorted(p.name for p in root.iterdir() if p.is_dir())
+    except OSError:
+        return frozenset()
+    if not names:
+        return frozenset()
+    # Only meaningful when ``root`` IS the repository top level: for a nested
+    # tree inside a larger checkout, git resolves these names against the
+    # outer repo and can report unrelated matches.
+    ok_top, top = _run_git(root, ["rev-parse", "--show-toplevel"])
+    if not ok_top or not top.strip():
+        return frozenset()
+    try:
+        if Path(top.strip()).resolve() != root.resolve():
+            return frozenset()
+    except OSError:
+        return frozenset()
+    try:
+        res = subprocess.run(
+            ["git", "check-ignore", "--", *names],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.info("git check-ignore unavailable: %s", exc)
+        return frozenset()
+    # Exit code 1 means "nothing ignored", which is a valid answer.
+    if res.returncode not in (0, 1):
+        return frozenset()
+    return frozenset(line.strip().replace("\\", "/") for line in res.stdout.splitlines() if line.strip())
+
+
 def _iter_allowed_files(
     root: Path,
     ignore_dirs: set[str],
     ignore_suffixes: tuple[str, ...],
+    git_ignored_root_dirs: frozenset[str] = frozenset(),
 ) -> Iterable[Path]:
     # Prune ignored directories before descent.  Filtering a sorted rglob
     # result after enumeration skips hashing, but still walks every file in
@@ -162,6 +208,7 @@ def _iter_allowed_files(
         dirnames[:] = sorted(
             name for name in dirnames
             if name not in ignore_dirs
+            and not (is_root and name in git_ignored_root_dirs)
             and not (
                 is_root
                 and any(name.startswith(prefix)
@@ -220,10 +267,13 @@ def build_content_manifest(
     extra_rules = list(extra_ignore_rules or [])
 
     tracked, untracked, git_available = _git_tracked_and_untracked(root_path)
+    git_ignored_root_dirs = _git_ignored_root_dirs(root_path) if git_available else frozenset()
 
     files: list[dict[str, Any]] = []
     counts = {"tracked": 0, "untracked": 0, "unknown": 0}
-    for path in _iter_allowed_files(root_path, effective_ignore_dirs, ignore_suffixes):
+    for path in _iter_allowed_files(
+        root_path, effective_ignore_dirs, ignore_suffixes, git_ignored_root_dirs,
+    ):
         rel = path.relative_to(root_path).as_posix()
         if git_available and rel in tracked:
             status = "tracked"
@@ -255,6 +305,7 @@ def build_content_manifest(
         "ignore_rules": {
             "dirs": sorted(effective_ignore_dirs),
             "root_prefixes": list(DEFAULT_IGNORE_ROOT_PREFIXES),
+            "git_ignored_root_dirs": sorted(git_ignored_root_dirs),
             "suffixes": list(ignore_suffixes),
             "extra": extra_rules,
         },

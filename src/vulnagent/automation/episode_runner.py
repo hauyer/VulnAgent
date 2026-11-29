@@ -45,6 +45,7 @@ from vulnagent.harness.images import (
 )
 from vulnagent.research import reachable_gap
 from vulnagent.research.coverage_plateau import (
+    FULL_COVERAGE_SOURCE,
     RoundObservation,
     should_stop_on_plateau,
 )
@@ -111,13 +112,29 @@ logger = logging.getLogger(__name__)
 DEFAULT_ROUNDS: tuple[int, ...] = (60, 60, 90, 120)
 
 # A TaskBudgetedContainerRunner reserves ``round_seconds + 30`` for the
-# libFuzzer command. Keep five minutes unspent for bounded log/crash/corpus
-# readback, optional crash staging, and final evidence collection. Expensive
-# coverage rebuild/replay is separately deferred when its complete budget is
-# unavailable. Long episodes are shortened to this safe window instead of
-# letting the outer Docker timeout kill an otherwise healthy run.
+# libFuzzer command. Post-round readback is bounded by the sealed artifacts:
+# a 5-minute libbf round produced a 120 KB log and sealed (hash + inventory +
+# crash staging) in ~2 s; the slowest observed readback stayed under 30 s, so
+# 120 s keeps ~4x headroom. The previous 300 s floor refused a 311 s remainder
+# even though a 161 s round would have fit -- that is wasted budget, not safety.
+# Expensive coverage rebuild/replay is separately deferred when its complete
+# budget is unavailable.
 _TASK_ROUND_TIMEOUT_OVERHEAD_S = 30
-_TASK_POST_ROUND_RESERVE_S = 300
+_TASK_POST_ROUND_RESERVE_S = 120
+#: A round shorter than this cannot produce a meaningful new edge; report
+#: exhaustion instead of launching a fuzz process that is torn down at once.
+_TASK_MIN_ROUND_S = 30
+#: Per-round stdout+stderr quota enforced INSIDE the container. The smoke gate
+#: and the sealing-time truncation both run after the fact: a harness that
+#: prints on every execution can still write hundreds of MB during fuzzing,
+#: slow the round past its wall timeout, and leave no sealed evidence at all
+#: (observed: a legal harness whose per-input ``SyntaxError`` output pushed a
+#: 300 s round past 418 s with an empty rounds/ directory). The watchdog below
+#: measures the round log once a second, stops the fuzzer AT the quota, and
+#: leaves a marker so the round is sealed as ``output_limit`` -- never as a
+#: clean run. 8 MiB matches the sealing cap, so the kept prefix is the full
+#: evidence the sealing stage would retain anyway.
+_ROUND_OUTPUT_QUOTA_BYTES = 8 * 1024 * 1024
 
 
 def bound_episode_budgets(
@@ -399,6 +416,12 @@ class RoundResult:
     execution_count_complete: bool = False
     #: libFuzzer-reported throughput from the same sealed round log.
     execs_per_sec: int | None = None
+    #: True when the in-container watchdog stopped the fuzzer at the round
+    #: output quota. The kept log is a PREFIX of the real output; such a round
+    #: carries verdict ``output_limit`` and is never reported as a clean run.
+    output_quota_exceeded: bool = False
+    #: Bytes of round output that made it into the sealed log prefix.
+    output_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2853,16 +2876,60 @@ class EpisodeRunner:
         # (ASan crash=1, libFuzzer timeout=77 on a crash-stop round) collapse
         # to 0; the numeric status is still recorded in the marker for
         # _validate_round.
+        #
+        # The fuzzer runs as a background job with an in-container watchdog:
+        # round output is measured once a second and the run is stopped at the
+        # quota. The shell then appends an explicit marker to the log and to
+        # stdout. Leaving the shell ends the container, so no orphaned worker
+        # can keep writing after the round is sealed.
+        #
+        # libFuzzer's ``-jobs`` mode redirects each worker's stdout/stderr to
+        # ``fuzz-<n>.log`` in its CURRENT DIRECTORY and only echoes that file
+        # back into our log once the job finishes. Watching ``round_N.log``
+        # alone therefore reads ~0 bytes for the whole round while a flooding
+        # target writes unbounded bytes into the child log. Each round gets its
+        # own job directory inside the sealed rounds tree, and the watchdog
+        # sums both the wrapper log and the child log(s).
+        log = f"/workspace/rounds/round_{index}.log"
+        jobs_dir = f"/workspace/rounds/round_{index}.d"
+        binary_path = f"/workspace/build/{self.binary_name}"
         return (
             f"{_ENV_EXPORT}"
-            f"mkdir -p /workspace/rounds /workspace/crashes {corpus}; "
+            f"mkdir -p /workspace/rounds /workspace/crashes {corpus} {jobs_dir}; "
             f"test -x {binary} || {{ echo episode_error=missing_binary >&2; exit 127; }}; "
-            f"{binary} {corpus}/{seed_args} "
+            f"rm -f {jobs_dir}/fuzz-*.log; : > {log}; "
+            f"( cd {jobs_dir} && exec {binary} {corpus}/{seed_args} "
             f"-max_total_time={secs} -print_final_stats=1 -jobs=1 -workers=1{extra}{flags} "
             f"{seed_flag}{focus_flag} "
             f"-artifact_prefix=/workspace/crashes/ "
-            f"> /workspace/rounds/round_{index}.log 2>&1; "
-            f"rc=$?; echo round_{index}_exit=$rc; "
+            f"> {log} 2>&1 ) & "
+            f"fuzz_pid=$!; quota_hit=0; "
+            f"watch_bytes() {{ __t=0; "
+            f"for __f in {log} {jobs_dir}/fuzz-*.log; do "
+            f"  [ -f \"$__f\" ] || continue; "
+            f"  __c=$(wc -c < \"$__f\" 2>/dev/null || echo 0); "
+            f"  case \"$__c\" in ''|*[!0-9]*) __c=0 ;; esac; "
+            f"  __t=$(( __t + __c )); "
+            f"done; echo \"$__t\"; }}; "
+            f"while kill -0 \"$fuzz_pid\" 2>/dev/null; do "
+            f"  if [ \"$(watch_bytes)\" -ge {_ROUND_OUTPUT_QUOTA_BYTES} ]; then "
+            f"    quota_hit=1; "
+            f"    kill -TERM \"$fuzz_pid\" 2>/dev/null || true; sleep 2; "
+            f"    kill -KILL \"$fuzz_pid\" 2>/dev/null || true; "
+            # -jobs spawns a worker; a TERM'd parent may leave it writing.
+            f"    pkill -KILL -f {shlex.quote(binary_path)} 2>/dev/null || true; break; "
+            f"  fi; "
+            f"  sleep 1; "
+            f"done; "
+            f"wait \"$fuzz_pid\" 2>/dev/null; rc=$?; "
+            f"if [ \"$quota_hit\" = 1 ]; then "
+            f"  kept=$(watch_bytes); "
+            f"  printf '\\n[vulnagent] round_output_quota_exceeded kept_bytes=%s quota_bytes=%s child_log=%s\\n' "
+            f"\"$kept\" {_ROUND_OUTPUT_QUOTA_BYTES} {jobs_dir}/fuzz-0.log >> {log}; "
+            f"  echo round_{index}_output_quota=exceeded kept_bytes=$kept; "
+            f"fi; "
+            f"echo round_{index}_exit=$rc; "
+            f"if [ \"$quota_hit\" = 1 ]; then exit 0; fi; "
             f"if [ $rc -eq 1 ] || [ $rc -eq 77 ]; then exit 0; fi; exit $rc"
         )
 
@@ -3029,14 +3096,17 @@ class EpisodeRunner:
             available = self._runner_available_seconds()
             if available is not None:
                 # Budget at the process boundary includes a 30s shutdown
-                # allowance and a 60s reserve for post-round evidence reads.
+                # allowance and a bounded post-round readback reserve.
                 # Recompute for every round because the shared Task ledger may
-                # have been spent by previous rounds or other stages.
+                # have been spent by previous rounds or other stages. If the
+                # remainder cannot fund the planned length, run a SHORTENED
+                # final round instead of refusing outright; only a remainder
+                # below the useful minimum counts as exhaustion.
                 spendable = math.floor(
                     available - _TASK_ROUND_TIMEOUT_OVERHEAD_S
                     - _TASK_POST_ROUND_RESERVE_S
                 )
-                if spendable <= 0:
+                if spendable < _TASK_MIN_ROUND_S:
                     task_budget_limited = True
                     break
                 round_secs = min(round_secs, spendable)
@@ -3062,6 +3132,24 @@ class EpisodeRunner:
                     idx, current_exports,
                 )
                 parsed = parse_round_log(log_text)
+                quota_marker = re.search(
+                    rf"^round_{idx}_output_quota=exceeded(?:\s+kept_bytes=(\d+))?\s*$",
+                    outcome.stdout, flags=re.MULTILINE,
+                )
+                if quota_marker is not None:
+                    kept_bytes = (
+                        int(quota_marker.group(1))
+                        if quota_marker.group(1) is not None else None
+                    )
+                    raise self._quota_limited_round(
+                        index=idx, round_secs=round_secs, ignore=ignore,
+                        parsed=parsed, log_text=log_text,
+                        kept_bytes=kept_bytes,
+                        rounds=rounds, crashes=crashes,
+                        known_crashes=known_crashes, spent=spent,
+                        total_budget_s=total_budget_s,
+                        artifact_exports=tuple(artifact_exports),
+                    )
                 self._validate_round(idx, outcome, log_text, parsed)
             except EpisodeExecutionError as exc:
                 spent += max(1, math.ceil(time.monotonic() - round_started))
@@ -3155,7 +3243,12 @@ class EpisodeRunner:
                 plateau = None
             else:
                 observations.append(RoundObservation(
-                    round_index=idx, coverage_value=float(parsed.ft), wall_seconds=float(secs),
+                    round_index=idx, coverage_value=float(parsed.ft),
+                    wall_seconds=float(secs),
+                    # This pipeline measures the whole corpus per round; any
+                    # fixed-size sub-sample must be labelled otherwise so the
+                    # plateau rule excludes it.
+                    coverage_source=FULL_COVERAGE_SOURCE,
                 ))
                 plateau = should_stop_on_plateau(observations)
                 if plateau.stop:
@@ -3220,6 +3313,75 @@ class EpisodeRunner:
             seed_touched_sha256=seed_touched,
             artifact_exports=tuple(artifact_exports),
         )
+
+    def _quota_limited_round(
+        self,
+        *,
+        index: int,
+        round_secs: int,
+        ignore: bool,
+        parsed: RoundResult,
+        log_text: str,
+        kept_bytes: int | None = None,
+        rounds: list[RoundResult],
+        crashes: list[CrashRecord],
+        known_crashes: set[str],
+        spent: int,
+        total_budget_s: float | None,
+        artifact_exports: tuple[dict[str, object], ...],
+    ) -> EpisodeExecutionError:
+        """Seal a round stopped by the in-container output quota, then stop.
+
+        The kept bytes are real evidence: coverage counters and execution
+        counts are parsed from the prefix exactly like a normal round. The
+        verdict is ``output_limit`` (never ``clean``), and the explicit
+        ``output_quota_exceeded``/``output_bytes`` fields record that the log is
+        a prefix. Further rounds are not started -- they would flood again.
+        """
+        rounds.append(RoundResult(
+            round_index=index, secs=round_secs, cov=parsed.cov, ft=parsed.ft,
+            initial_ft=parsed.initial_ft, executed=parsed.executed,
+            new_units=parsed.new_units, crashed=parsed.crashed,
+            ignore_crashes=ignore, verdict=RunVerdict.OUTPUT_LIMIT,
+            execution_count_source=parsed.execution_count_source,
+            execution_count_complete=False,
+            execs_per_sec=parsed.execs_per_sec,
+            output_quota_exceeded=True,
+            output_bytes=(
+                kept_bytes if kept_bytes is not None
+                else len(log_text.encode("utf-8", "replace"))
+            ),
+        ))
+        # A crash produced before the quota trip is still a real artifact.
+        try:
+            new_crashes = set(self.runner.list_crash_files()) - known_crashes
+        except Exception as exc:  # listing must not mask the quota verdict
+            logger.warning("crash listing after output quota failed: %s", exc)
+            new_crashes = set()
+        if new_crashes:
+            sha_by_name = self._stage_poc_artifacts(sorted(new_crashes), "unattributed")
+            known_crashes.update(new_crashes)
+            crashes.extend(
+                CrashRecord(
+                    input_name=name, round_index=index, fault_kind="unknown",
+                    root_cause_key="unattributed",
+                    input_sha256=sha_by_name.get(name, ""),
+                )
+                for name in sorted(new_crashes)
+            )
+        failure = EpisodeExecutionError(
+            RunVerdict.OUTPUT_LIMIT,
+            f"episode {index} stopped at the {_ROUND_OUTPUT_QUOTA_BYTES} byte "
+            "round-output quota; the sealed log is a prefix, not the whole run",
+        )
+        failure.partial_report = self._partial_report(
+            rounds=rounds, crashes=crashes, spent=spent + round_secs,
+            total_budget_s=total_budget_s,
+            failure_kind=RunVerdict.OUTPUT_LIMIT,
+            failure_reason=str(failure),
+            artifact_exports=artifact_exports,
+        )
+        return failure
 
     def _runner_available_seconds(self) -> float | None:
         """Read an optional Task-scoped balance from a budget-aware runner."""

@@ -19,18 +19,32 @@ from vulnagent.fuzz.corpus import CORPUS_MODES
 
 NATIVE_SPEC_SCHEMA = "native-campaign-spec/1"
 
-# Q4=C: the only configuration header the native backend may compile with.
-# Hash verified against artifacts/native_asan_probe_2026-11-03/manual_build/
-# probe_config.h (body byte-identical to the header used by the real build).
+# Q4=C: sealed configuration headers are declared in the manifest under
+# sandbox/native_config/manifest.json rather than hardcoded per project here.
+NATIVE_CONFIG_DIR = Path(__file__).resolve().parents[1] / "sandbox" / "native_config"
+NATIVE_CONFIG_MANIFEST_PATH = NATIVE_CONFIG_DIR / "manifest.json"
+
+
+def _load_sealed_config_manifest() -> tuple[dict[str, dict[str, Any]], str]:
+    if not NATIVE_CONFIG_MANIFEST_PATH.is_file():
+        return {}, ""
+    payload = json.loads(NATIVE_CONFIG_MANIFEST_PATH.read_text(encoding="utf-8"))
+    entries: dict[str, dict[str, Any]] = {}
+    for row in payload.get("entries", []):
+        if isinstance(row, Mapping) and isinstance(row.get("config_id"), str):
+            entries[row["config_id"]] = dict(row)
+    default_id = str(payload.get("default_config_id") or "")
+    return entries, default_id
+
+
+_SEALED_CONFIG_ENTRIES, _DEFAULT_SEALED_CONFIG_ID = _load_sealed_config_manifest()
+_DEFAULT_SEALED_ENTRY = _SEALED_CONFIG_ENTRIES.get(_DEFAULT_SEALED_CONFIG_ID, {})
 SEALED_CONFIG_HEADER_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "sandbox"
-    / "native_config"
-    / "libarchive_3_9_windows_msvc.h"
+    NATIVE_CONFIG_DIR / str(_DEFAULT_SEALED_ENTRY["filename"])
+    if _DEFAULT_SEALED_ENTRY.get("filename")
+    else NATIVE_CONFIG_DIR / "missing_sealed_config.h"
 )
-SEALED_CONFIG_HEADER_SHA256 = (
-    "b6c82046d47fed475ae13f94199bae1e0636cc2dd63d803c1062cca559e34306"
-)
+SEALED_CONFIG_HEADER_SHA256 = str(_DEFAULT_SEALED_ENTRY.get("sha256") or "")
 
 #: Parallel workers for a native campaign: N INDEPENDENT libFuzzer processes,
 #: each with its own writable corpus and ``-artifact_prefix``.
@@ -217,13 +231,14 @@ def load_native_campaign_spec(request: object) -> NativeCampaignSpec:
     config_header_path, config_header_sha = _resolve_config_header(
         source_root, raw.get("config_header")
     )
-    if config_header_path is None and _looks_like_libarchive(
+    required_marker = _requires_sealed_config_header(
         source_root, source_files, include_dirs
-    ):
+    )
+    if config_header_path is None and required_marker is not None:
         raise NativeSpecError(
             "native_spec_invalid:config_header",
-            "libarchive sources require config_header='sealed'; compiling with "
-            "source default macros is forbidden",
+            f"sources containing {required_marker!r} require config_header='sealed'; "
+            "compiling with source default macros is forbidden",
         )
 
     prebuilt_binary, prebuilt_sha = _resolve_prebuilt_binary(raw.get("prebuilt_binary"))
@@ -533,15 +548,23 @@ def _resolve_config_header(root: Path, value: object) -> tuple[Path | None, str 
     return resolved, _file_sha256(resolved)
 
 
-def _looks_like_libarchive(
+def _requires_sealed_config_header(
     root: Path, source_files: tuple[Path, ...], include_dirs: tuple[Path, ...]
-) -> bool:
-    """Detect the libarchive tree so its config header requirement cannot be skipped."""
+) -> str | None:
+    """Return the manifest-declared marker header if this tree requires a sealed config."""
 
-    for directory in (root, *include_dirs):
-        if (directory / "archive_platform.h").is_file():
-            return True
-    return any(path.name == "archive_platform.h" for path in source_files)
+    markers: list[str] = []
+    for entry in _SEALED_CONFIG_ENTRIES.values():
+        raw_markers = entry.get("required_marker_headers") or ()
+        if isinstance(raw_markers, list):
+            markers.extend(str(item) for item in raw_markers if isinstance(item, str))
+    for marker in markers:
+        for directory in (root, *include_dirs):
+            if (directory / marker).is_file():
+                return marker
+        if any(path.name == marker for path in source_files):
+            return marker
+    return None
 
 
 def _resolve_prebuilt_binary(value: object) -> tuple[Path | None, str | None]:

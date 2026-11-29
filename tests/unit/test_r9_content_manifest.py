@@ -91,6 +91,26 @@ def test_ignored_dirs_excluded_but_rules_recorded(git_repo: Path) -> None:
     assert "__pycache__" in manifest["ignore_rules"]["dirs"]
 
 
+def test_gitignored_root_directory_is_not_hashed(git_repo: Path) -> None:
+    """Regression: a gitignored root tree used to be walked and hashed.
+
+    A 7.5 GB / 207k-file ``_external`` checkout made every process spend ~25
+    minutes hashing its application identity before any work started.
+    """
+    (git_repo / ".gitignore").write_text("/_external/\n", encoding="utf-8", newline="\n")
+    external = git_repo / "_external"
+    external.mkdir()
+    (external / "blob.bin").write_bytes(b"\x01" * (1 << 20))
+
+    manifest = build_content_manifest(git_repo)
+    paths = {f["path"] for f in manifest["files"]}
+    assert "_external/blob.bin" not in paths
+    # The skip is a recorded rule, never a silent omission.
+    assert "_external" in manifest["ignore_rules"]["git_ignored_root_dirs"]
+    # Tracked sources are still hashed as before.
+    assert "tracked.c" in paths
+
+
 def test_ignored_directories_are_pruned_before_descent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

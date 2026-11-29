@@ -19,6 +19,7 @@ def _h() -> Hypothesis:
     return Hypothesis(
         hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
         reach_chain=("parse", "strcpy"),
+        callsite="cJSON.c:120",
         falsification="if uncovered, dies",
     )
 
@@ -30,6 +31,27 @@ class TestCandidateAdapter:
         assert cand is not None
         assert cand.status == VulnerabilityStatus.CANDIDATE  # NOT confirmed
         assert cand.cwe_id == "CWE-120"
+
+    def test_callsite_derives_concrete_location(self) -> None:
+        """A confirmed result must carry a file locator, never file_path=None."""
+        res = HypothesisResult("h-1", "confirmed_candidate", "covered", True, True)
+        cand = result_to_candidate(_h(), res, task_id="t1", target_id="cjson")
+        assert cand is not None
+        assert cand.location is not None
+        assert cand.location.file_path == "cJSON.c"
+        assert cand.location.line_start == 120
+
+    def test_missing_file_locator_drops_candidate(self) -> None:
+        """No location_file and no callsite -> no candidate (not file_path=None)."""
+        no_locator = Hypothesis(
+            hypothesis_id="h-1", cwe="CWE-120", target_sink="strcpy",
+            reach_chain=("parse", "strcpy"),
+            falsification="if uncovered, dies",
+        )
+        res = HypothesisResult("h-1", "confirmed_candidate", "covered", True, True)
+        assert result_to_candidate(
+            no_locator, res, task_id="t1", target_id="cjson",
+        ) is None
 
     def test_not_observed_no_candidate(self) -> None:
         res = HypothesisResult("h-1", "not_observed", "under-observation", False, False)

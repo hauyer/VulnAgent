@@ -10,6 +10,9 @@ from fastapi.staticfiles import StaticFiles
 from vulnagent.api import dossiers, experiments
 from vulnagent.api.routes import (
     acceptance,
+    course_cases,
+    course_examples,
+    course_suite,
     evidence,
     findings,
     health,
@@ -171,6 +174,7 @@ def create_app(
         Path(__file__).resolve().parents[3] / "artifacts" / "acceptance-batches.json"
     )
     repository_root = Path(__file__).resolve().parents[3]
+    application.state.repository_root = repository_root
     poc_artifacts_root = repository_root / "artifacts" / "controlled-poc"
     application.state.controlled_poc = ControlledPocService(
         repository_root=repository_root,
@@ -193,6 +197,9 @@ def create_app(
     application.include_router(verifications.router)
     application.include_router(uploads.router)
     application.include_router(acceptance.router)
+    application.include_router(course_suite.router)
+    application.include_router(course_cases.router)
+    application.include_router(course_examples.router)
     application.include_router(health.router, prefix="/api")
     application.include_router(tasks.router, prefix="/api")
     application.include_router(testlab.router, prefix="/api")
@@ -207,6 +214,9 @@ def create_app(
     application.include_router(verifications.router, prefix="/api")
     application.include_router(uploads.router, prefix="/api")
     application.include_router(acceptance.router, prefix="/api")
+    application.include_router(course_suite.router, prefix="/api")
+    application.include_router(course_cases.router, prefix="/api")
+    application.include_router(course_examples.router, prefix="/api")
     application.state.frontend_mounted = _mount_built_frontend(
         application,
         repository_root,

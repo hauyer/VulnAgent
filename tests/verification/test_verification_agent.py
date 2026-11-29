@@ -36,7 +36,13 @@ def make_candidate(
     location: VulnerabilityLocation | None = None,
     evidence_ids: list[str] | None = None,
     metadata: dict | None = None,
+    test_surface: bool = True,
 ) -> VulnerabilityCandidate:
+    merged_metadata = dict(metadata or {})
+    if test_surface:
+        merged_metadata.setdefault(
+            "test_surface", {"entry": "unit-test-harness"},
+        )
     return VulnerabilityCandidate(
         vulnerability_id=vulnerability_id,
         task_id="task-1",
@@ -50,7 +56,7 @@ def make_candidate(
         confidence=0.6,
         severity="HIGH",
         evidence_ids=evidence_ids or [],
-        metadata=metadata or {},
+        metadata=merged_metadata,
     )
 
 

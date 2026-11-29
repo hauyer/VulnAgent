@@ -38,8 +38,10 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "FormatEntryNames",
+    "ProfileBuildSpec",
     "LifecycleProfile",
     "LIFECYCLE_PROFILES",
+    "match_build_profile",
     "match_lifecycle_profile",
     "mine_lifecycle_evidence",
     "build_lifecycle_harness",
@@ -47,6 +49,17 @@ __all__ = [
     "profile_taint_entry_names",
     "profile_taint_scope_files",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileBuildSpec:
+    """Declarative static-library build overrides owned by a target profile."""
+
+    cmake_options: tuple[str, ...] = ()
+    cmake_build_target: str = ""
+    cmake_parallel: int | None = None
+    static_lib_name: str = ""
+    pkgconfig_subpath: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +106,13 @@ class LifecycleProfile:
     source_evidence: str
     # AUD-18: per declared format, the REAL read-side entry functions.
     format_entry_names: tuple[FormatEntryNames, ...] = ()
+    # Declarative profile capability flags (replaces per-product branches in
+    # generic harness generation and discovery).
+    focused_mode: bool = False
+    excluded_symbols: tuple[str, ...] = ()
+    omit_default_dict: bool = False
+    strict_gate: bool = False
+    build_spec: ProfileBuildSpec | None = None
 
 
 _MUJS_HARNESS = '''\
@@ -449,6 +469,23 @@ LIFECYCLE_PROFILES: tuple[LifecycleProfile, ...] = (
                 source_files=("libarchive/archive_read_support_filter_xz.c",),
             ),
         ),
+        focused_mode=True,
+        excluded_symbols=("archive_read_support_format_zip",),
+        omit_default_dict=True,
+        strict_gate=True,
+        build_spec=ProfileBuildSpec(
+            cmake_options=(
+                "-DENABLE_TEST=OFF",
+                "-DENABLE_TAR=OFF",
+                "-DENABLE_CPIO=OFF",
+                "-DENABLE_CAT=OFF",
+                "-DENABLE_UNZIP=OFF",
+            ),
+            cmake_build_target="archive_static",
+            cmake_parallel=2,
+            static_lib_name="libarchive.a",
+            pkgconfig_subpath="build/pkgconfig/libarchive.pc",
+        ),
     ),
     LifecycleProfile(
         profile_id="mujs",
@@ -597,6 +634,18 @@ def intake_metadata_with_taint_entries(
     if scope:
         enriched["taint_scope_files"] = list(scope)
     return enriched
+
+
+def match_build_profile(spec: TargetSpec) -> ProfileBuildSpec | None:
+    """Return any declarative build specialization registered for this target family."""
+
+    family_text = f"{spec.name} {spec.source_url}".lower()
+    for profile in LIFECYCLE_PROFILES:
+        if profile.build_spec is None:
+            continue
+        if any(sub in family_text for sub in profile.project_substrings):
+            return profile.build_spec
+    return None
 
 
 def match_lifecycle_profile(spec: TargetSpec) -> LifecycleProfile | None:

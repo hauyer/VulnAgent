@@ -547,3 +547,149 @@ class TestInputReachTriState:
         })
         assert norm is not None
         assert norm.state == HARNESS_INVALID
+
+
+# --------------------------------------------------------------------------- #
+# Runtime reach observation for path-shaped entries.
+#
+# A path entry reads behind fopen(); the static pass legitimately cannot prove
+# it. The smoke gate may promote ``undetermined`` ONLY when the syscall trace
+# shows the target opening the harness-created nonce file read-only.
+# --------------------------------------------------------------------------- #
+
+from dataclasses import replace as _replace  # noqa: E402
+
+from vulnagent.automation.harness_validity import (  # noqa: E402
+    INPUT_REACH_REACHED,
+    HarnessValidity,
+    apply_runtime_input_reach,
+    runtime_input_read_evidence,
+)
+
+
+def _undetermined_validity() -> HarnessValidity:
+    return HarnessValidity(
+        build_valid=True,
+        preconditions_ok=True,
+        input_reached_entry=False,
+        input_reach_state=INPUT_REACH_UNDETERMINED,
+        reasons=("input_reach_undetermined",),
+    )
+
+
+_P = "/tmp/vulnagent_reach_abc"
+
+#: path channel: the entry reopens the filename read-only, then reads it.
+_PATH_TRACE = f"""\
+1791  openat(AT_FDCWD, "{_P}", O_RDWR|O_CREAT|O_TRUNC, 0666) = 3
+1791  openat(AT_FDCWD, "{_P}", O_RDONLY) = 4
+1791  read(4, "\\177ELF", 512) = 512
+"""
+
+#: FILE* channel: the entry reads the harness's own FILE* fd (3).
+_FILE_TRACE = f"""\
+1791  openat(AT_FDCWD, "{_P}", O_RDWR|O_CREAT|O_TRUNC, 0666) = 3
+1791  read(3, "\\177ELF", 64) = 64
+"""
+
+#: fd channel: the harness opens a second fd (4) on the path for the entry.
+_FD_TRACE = f"""\
+1791  openat(AT_FDCWD, "{_P}", O_RDWR|O_CREAT|O_TRUNC, 0666) = 3
+1791  openat(AT_FDCWD, "{_P}", O_RDWR) = 4
+1791  read(4, "\\177ELF", 64) = 64
+"""
+
+_HARNESS_ONLY_TRACE = f"""\
+1791  openat(AT_FDCWD, "{_P}", O_RDWR|O_CREAT|O_TRUNC, 0666) = 3
+1791  close(3) = 0
+"""
+
+#: A positive read that is unrelated to our file must not count.
+_WRONG_FD_TRACE = f"""\
+1791  openat(AT_FDCWD, "{_P}", O_RDWR|O_CREAT|O_TRUNC, 0666) = 3
+1791  read(9, "unrelated", 9) = 9
+"""
+
+#: The loader reads fd 3 before the harness reuses that number; must not count.
+_LOADER_READ_TRACE = f"""\
+1791  read(3, "\\177ELF", 832) = 832
+1791  openat(AT_FDCWD, "{_P}", O_RDWR|O_CREAT|O_TRUNC, 0666) = 3
+1791  close(3) = 0
+"""
+
+
+def test_runtime_evidence_accepts_a_target_read_only_open():
+    evidence = runtime_input_read_evidence(_PATH_TRACE, path=_P)
+    assert evidence["mode"] == "path_open"
+    assert evidence["consumed"] is True
+    assert evidence["read_bytes"] == 512
+
+
+def test_runtime_evidence_accepts_a_file_star_read_on_the_harness_fd():
+    evidence = runtime_input_read_evidence(_FILE_TRACE, path=_P)
+    assert evidence["mode"] == "fd_read"
+    assert evidence["consumed"] is True
+    assert evidence["created_fd"] == 3
+
+
+def test_runtime_evidence_accepts_an_fd_read_on_the_second_open():
+    evidence = runtime_input_read_evidence(_FD_TRACE, path=_P)
+    assert evidence["mode"] == "fd_read"
+    assert evidence["consumed"] is True
+    assert 4 in evidence["read_fds"]
+
+
+def test_runtime_evidence_rejects_a_path_nobody_reopened():
+    evidence = runtime_input_read_evidence(_HARNESS_ONLY_TRACE, path=_P)
+    assert evidence["consumed"] is False
+    assert evidence["read"] is False
+
+
+def test_runtime_evidence_rejects_a_read_on_an_unrelated_fd():
+    evidence = runtime_input_read_evidence(_WRONG_FD_TRACE, path=_P)
+    assert evidence["consumed"] is False
+
+
+def test_runtime_evidence_ignores_a_read_before_the_harness_open():
+    """fd numbers are reused: a pre-open read is not evidence of consumption."""
+    evidence = runtime_input_read_evidence(_LOADER_READ_TRACE, path=_P)
+    assert evidence["consumed"] is False
+    assert evidence["read"] is False
+
+
+def test_runtime_evidence_rejects_a_different_path():
+    evidence = runtime_input_read_evidence(_PATH_TRACE, path="/tmp/other")
+    assert evidence["consumed"] is False
+
+
+def test_runtime_evidence_promotes_only_with_observed_read():
+    for trace in (_PATH_TRACE, _FILE_TRACE, _FD_TRACE):
+        promoted, evidence = apply_runtime_input_reach(
+            _undetermined_validity(), trace, path=_P,
+        )
+        assert evidence["consumed"] is True
+        assert promoted.input_reached_entry is True
+        assert promoted.input_reach_state == INPUT_REACH_REACHED
+        assert "input_reach_runtime_attested" in promoted.reasons
+
+
+def test_runtime_evidence_keeps_undetermined_fail_closed():
+    for trace in (_HARNESS_ONLY_TRACE, _WRONG_FD_TRACE, _LOADER_READ_TRACE):
+        unchanged, evidence = apply_runtime_input_reach(
+            _undetermined_validity(), trace, path=_P,
+        )
+        assert evidence["consumed"] is False
+        assert unchanged.input_reached_entry is False
+        assert unchanged.input_reach_state == INPUT_REACH_UNDETERMINED
+
+
+def test_runtime_evidence_never_overrides_a_proven_static_verdict():
+    proven = _replace(
+        _undetermined_validity(),
+        input_reach_state=INPUT_REACH_NOT_REACHED_PROVEN,
+    )
+    verdict, evidence = apply_runtime_input_reach(
+        proven, _PATH_TRACE, path=_P,
+    )
+    assert verdict is proven
+    assert evidence is None

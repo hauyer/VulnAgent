@@ -16,7 +16,7 @@ from vulnagent.verification.evidence_verifier import EvidenceVerifier
 TASK_ID = "task-1"
 
 
-def make_candidate(vulnerability_id: str = "v1", *, evidence_ids: list[str] | None = None, title: str = "Potential command injection", location: VulnerabilityLocation | None = None) -> VulnerabilityCandidate:
+def make_candidate(vulnerability_id: str = "v1", *, evidence_ids: list[str] | None = None, title: str = "Potential command injection", location: VulnerabilityLocation | None = None, metadata: dict | None = None) -> VulnerabilityCandidate:
     return VulnerabilityCandidate(
         vulnerability_id=vulnerability_id,
         task_id=TASK_ID,
@@ -30,6 +30,7 @@ def make_candidate(vulnerability_id: str = "v1", *, evidence_ids: list[str] | No
         confidence=0.6,
         severity="HIGH",
         evidence_ids=evidence_ids or [],
+        metadata=dict(metadata or {}),
     )
 
 
@@ -45,8 +46,8 @@ def make_evidence(evidence_id: str, evidence_type: EvidenceType, *, reliability:
     )
 
 
-async def verify(candidate: VulnerabilityCandidate, evidence: list[Evidence]) -> VerificationResult:
-    verifier = EvidenceVerifier()
+async def verify(candidate: VulnerabilityCandidate, evidence: list[Evidence], *, artifact_root=None) -> VerificationResult:
+    verifier = EvidenceVerifier(artifact_root=artifact_root)
     return await verifier.verify(candidate, VerificationContext(task_id=TASK_ID, evidence=evidence))
 
 
@@ -102,14 +103,18 @@ async def test_model_plus_single_code_snippet_is_still_uncertain() -> None:
     assert result.status is VulnerabilityStatus.UNCERTAIN
 
 
-async def test_multikind_source_corroboration_confirms() -> None:
+async def test_multikind_source_corroboration_confirms(tmp_path, execution_record) -> None:
+    run_id = execution_record()
     evidence = [
         make_evidence("e1", EvidenceType.SOURCE_LOCATION, reliability=0.6),
         make_evidence("e2", EvidenceType.CODE_SNIPPET, reliability=0.7),
         make_evidence("e3", EvidenceType.CALL_PATH, reliability=0.7),
     ]
-    candidate = make_candidate(evidence_ids=["e1", "e2", "e3"])
-    result = await verify(candidate, evidence)
+    candidate = make_candidate(
+        evidence_ids=["e1", "e2", "e3"],
+        metadata={"verification_run_id": run_id},
+    )
+    result = await verify(candidate, evidence, artifact_root=tmp_path)
     assert result.status is VulnerabilityStatus.CONFIRMED
     assert result.metadata["stage"] == "static_corroboration"
     assert result.confidence >= 0.5
@@ -168,15 +173,19 @@ async def test_low_reliability_probative_does_not_confirm() -> None:
     assert result.metadata["stage"] == "no_qualifying_evidence"
 
 
-async def test_probative_at_threshold_plus_auxiliary_still_confirms() -> None:
+async def test_probative_at_threshold_plus_auxiliary_still_confirms(tmp_path, execution_record) -> None:
     # Two probative kinds above threshold confirm even when auxiliary is present.
+    run_id = execution_record()
     evidence = [
         make_evidence("e1", EvidenceType.SOURCE_LOCATION, reliability=0.6),
         make_evidence("e2", EvidenceType.CODE_SNIPPET, reliability=0.7),
         make_evidence("e3", EvidenceType.COVERAGE, reliability=0.9),
     ]
-    candidate = make_candidate(evidence_ids=["e1", "e2", "e3"])
-    result = await verify(candidate, evidence)
+    candidate = make_candidate(
+        evidence_ids=["e1", "e2", "e3"],
+        metadata={"verification_run_id": run_id},
+    )
+    result = await verify(candidate, evidence, artifact_root=tmp_path)
     assert result.status is VulnerabilityStatus.CONFIRMED
     assert result.metadata["participating_types"] == ["code_snippet", "source_location"]
 

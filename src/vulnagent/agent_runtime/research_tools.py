@@ -18,6 +18,7 @@ from typing import Any
 
 from ..harness.images import DEFAULT_RESEARCH_IMAGE
 from ..research.call_site import extract_call_sites
+from ..research.code_browser import WorkspaceCodeBrowser
 from ..research.container_policy import DEFAULT_POLICY, validate_mounts
 from ..research.crash_cluster import cluster
 from ..research.coverage_profile import build_profile
@@ -28,6 +29,7 @@ from ..research.hypothesis_generator import (
     localize_ranked_candidates,
 )
 from ..research.loop_executor import run_auto_loop
+from ..research.localized_candidates import build_function_frontier
 from ..research.patch_contrast import PatchContrastRunner
 from ..research.readiness_gate import assess_readiness
 from ..research.reachability import classify_reachable
@@ -160,6 +162,11 @@ async def _generate_hypotheses(
         program_map, covered=set(covered or []),
         llm_picks=llm_picks,
     )
+    frontier = build_function_frontier(
+        kept,
+        covered=None if covered is None else set(covered),
+        top_n=top_k,
+    )
     return {
         # old key / shape preserved
         "hypotheses": legacy,
@@ -192,6 +199,9 @@ async def _generate_hypotheses(
             "review_effort": report.review_effort,
             "truncated_to_quota": report.truncated_to_quota,
         },
+        # R1: read-only function-level projection over the kept candidates.
+        # Counts remain vulnerability-centric; this is a planning view only.
+        "function_frontier": frontier.to_dict(),
     }
 
 
@@ -256,6 +266,48 @@ async def _patch_contrast(
         "vuln_exit_code": report.vuln_exit_code,
         "fixed_exit_code": report.fixed_exit_code,
     }
+
+
+async def _code_list_files(
+    source_root: str, glob_pattern: str = "*", directory: str = "", limit: int = 60,
+) -> dict:
+    return WorkspaceCodeBrowser(source_root).list_files(
+        glob_pattern=glob_pattern, directory=directory, limit=limit,
+    )
+
+
+async def _code_search_text(
+    source_root: str,
+    query: str,
+    glob_pattern: str = "",
+    max_hits: int = 30,
+    regex: bool = False,
+) -> dict:
+    return WorkspaceCodeBrowser(source_root).search_text(
+        query, glob_pattern=glob_pattern, max_hits=max_hits, regex=regex,
+    )
+
+
+async def _code_read_lines(
+    source_root: str, relpath: str, start_line: int = 1, end_line: int = 120,
+) -> dict:
+    return WorkspaceCodeBrowser(source_root).read_lines(
+        relpath, start_line=start_line, end_line=end_line,
+    )
+
+
+async def _code_find_callers(
+    source_root: str, symbol: str, max_hits: int = 30,
+) -> dict:
+    return WorkspaceCodeBrowser(source_root).find_callers(symbol, max_hits=max_hits)
+
+
+async def _code_diff_sibling_routes(
+    source_root: str, directory: str = "", max_anomalies: int = 20,
+) -> dict:
+    return WorkspaceCodeBrowser(source_root).diff_sibling_routes(
+        directory=directory, max_anomalies=max_anomalies,
+    )
 
 
 async def _build_report(loop_output: Any, **kw) -> dict:
@@ -396,6 +448,41 @@ def register_research_tools(registry: ToolRegistry) -> list[str]:
             adapter=_patch_contrast,
             owner="research",
             capability_type="verification",
+        ),
+        ToolSpec(
+            name="research.code_list_files",
+            description="List admitted source files matching a glob inside source_root.",
+            adapter=_code_list_files,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_search_text",
+            description="Search admitted source files for a literal or regex query.",
+            adapter=_code_search_text,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_read_lines",
+            description="Read a bounded, line-numbered, SHA-256-tagged slice from an admitted source file.",
+            adapter=_code_read_lines,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_find_callers",
+            description="Locate definitions and cross-file call sites for a symbol in an admitted source tree.",
+            adapter=_code_find_callers,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_diff_sibling_routes",
+            description="Compare sibling routes in the same file/dir to expose missing auth/guard controls.",
+            adapter=_code_diff_sibling_routes,
+            owner="research",
+            capability_type="analysis",
         ),
         ToolSpec(
             name="research.build_report",

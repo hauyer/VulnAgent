@@ -17,11 +17,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 __all__ = [
+    "FULL_COVERAGE_SOURCE",
+    "SAMPLED_COVERAGE_SOURCE",
     "RoundObservation",
     "PlateauDecision",
     "should_stop_on_plateau",
     "next_time_budget_seconds",
 ]
+
+#: Only measurements taken over the whole corpus may influence early stop.
+#: Sub-sampled probes systematically under-report late growth, so feeding them
+#: to the plateau rule would stop fuzzing earlier than the full data warrants.
+FULL_COVERAGE_SOURCE = "full_corpus"
+SAMPLED_COVERAGE_SOURCE = "sampled_subset"
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,11 +41,15 @@ class RoundObservation:
         coverage_value: whatever coverage metric the caller tracks (ft count,
             coverage percentage, ...). The module treats it as opaque.
         wall_seconds: wall-clock time the round actually consumed.
+        coverage_source: ``full_corpus`` for a whole-corpus measurement,
+            ``sampled_subset`` for a fixed-size sub-sample. Defaults to
+            ``full_corpus`` for callers that only ever measure the full corpus.
     """
 
     round_index: int
     coverage_value: float
     wall_seconds: float
+    coverage_source: str = FULL_COVERAGE_SOURCE
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +86,10 @@ def should_stop_on_plateau(
 
     With fewer than two observations there is nothing to compare, so the
     decision is always ``continue`` with ``reason="insufficient_history"`` —
-    the module does not invent a verdict on missing data.
+    the module does not invent a verdict on missing data. Only observations
+    with ``coverage_source="full_corpus"`` participate in the gain scan; when
+    fewer than two of those exist (e.g. only sampled probes were taken), the
+    reason is ``insufficient_full_history`` and stopping is disabled.
 
     Args:
         observations: rounds completed so far, in chronological order.
@@ -94,9 +109,18 @@ def should_stop_on_plateau(
             stop=False, reason="insufficient_history", consecutive_flat_rounds=0
         )
 
+    # Sub-sampled points are excluded outright: a 400-unit sample can look
+    # flat in the tail while the full corpus is still growing.
+    full = [o for o in observations if o.coverage_source == FULL_COVERAGE_SOURCE]
+    if len(full) < 2:
+        return PlateauDecision(
+            stop=False, reason="insufficient_full_history",
+            consecutive_flat_rounds=0,
+        )
+
     flat = 0
     # Walk from the newest adjacent pair backwards.
-    for newer, older in zip(reversed(observations), reversed(observations[:-1])):
+    for newer, older in zip(reversed(full), reversed(full[:-1])):
         gain = newer.coverage_value - older.coverage_value
         if gain < plateau_gain_pp:
             flat += 1

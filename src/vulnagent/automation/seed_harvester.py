@@ -46,10 +46,16 @@ __all__ = [
     "SeedCorpusAssembly",
     "CorpusSplit",
     "SeedSourceFetchReport",
+    "HarvestEntry",
+    "HarvestSelection",
     "PUBLIC_SEED_SOURCES",
+    "HARVEST_SOURCE",
+    "TEXT_FORMATS",
+    "SAMPLE_SEGMENT_RE",
     "find_seed_dirs",
     "harvest_seeds",
     "classify_seed_file",
+    "classify_seed_bytes",
     "sniff_magic",
     "bundled_samples",
     "validate_seed_command",
@@ -58,6 +64,13 @@ __all__ = [
     "assemble_seed_corpus",
     "apply_verdicts",
     "download_seed_sources",
+    "format_family",
+    "infer_expected_formats",
+    "parse_harvest_report",
+    "select_harvested",
+    "dict_tokens",
+    "harvest_script_body",
+    "nul_terminated_twins",
 ]
 
 logger = logging.getLogger(__name__)
@@ -103,6 +116,7 @@ _EXT_FMT = {
     ".gz": "gz", ".tgz": "gz", ".zip": "zip", ".zlib": "zlib", ".zz": "zlib",
     ".json": "json", ".xml": "xml", ".svg": "xml", ".xhtml": "xml",
     ".html": "html", ".htm": "html",
+    ".js": "js", ".mjs": "js", ".cjs": "js",
     ".wav": "wav", ".pdf": "pdf",
     ".ini": "ini", ".conf": "ini", ".cfg": "ini",
     ".csv": "csv", ".txt": "txt", ".md": "txt",
@@ -113,6 +127,34 @@ _EXT_FMT = {
 #: Formats that a format-pinned harvest still accepts as parser-agnostic extras
 #: (plain text / config / CSV are harmless warm-up bytes for most parsers).
 _GENERIC_FORMATS = frozenset({"txt", "ini", "csv", "plain", "binary"})
+
+#: Formats whose bytes are text a parser reads character-by-character. Used to
+#: infer the target's expected input family from its own zip/dict evidence.
+TEXT_FORMATS = frozenset({
+    "txt", "js", "xml", "json", "html", "csv", "ini", "yaml", "svg", "plain",
+})
+
+#: ``seed_source`` channel for real samples harvested from the target's own
+#: source tree inside the image. Distinct from the OSS seed ``zip`` and the
+#: dictionary-token ``dict`` channels so reports can attribute coverage.
+HARVEST_SOURCE = "harvest"
+
+#: Generic path-segment pattern for directories that conventionally hold
+#: sample inputs. It deliberately names *semantics* (test / example / corpus /
+#: fixture / regression), never a concrete project or directory layout, so the
+#: same rule applies to every target.
+SAMPLE_SEGMENT_RE = re.compile(
+    r"(?:^|[/_.-])"
+    r"(?:tests?|testdata|testsdata|examples?|demos?|samples?|corpus|fuzz(?:ing)?|"
+    r"regression|regress|fixtures?|testcases?)"
+    r"(?:$|[/_.-])",
+    re.IGNORECASE,
+)
+
+#: Extensions that are harness source / build output, never corpus input.
+_HARVEST_EXCLUDED_EXT = _EXCLUDED_EXT | frozenset({
+    ".m4", ".am", ".in", ".tmpl", ".rst", ".tex", ".1", ".3", ".html.in",
+})
 
 #: Conservative, convention-based public corpus locations. These are NEVER
 #: touched by default: the caller must inject a ``downloader`` AND opt in.
@@ -192,6 +234,35 @@ class CorpusSplit:
     rejected: tuple[CorpusSeed, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class HarvestEntry:
+    """One candidate reported by the in-image generic harvest script.
+
+    The script only copies bytes and reports identity + origin; classification
+    and selection happen host-side so they stay pure and unit-testable.
+    """
+
+    sha256: str
+    size: int
+    relpath: str      # image-relative path under /src
+    category: str     # sample-token segment name, or "referenced"
+
+
+@dataclass(frozen=True, slots=True)
+class HarvestSelection:
+    """Result of applying the generic relevance + distribution quota rules."""
+
+    selected: tuple[HarvestedSeed, ...]
+    by_category: dict[str, int]
+    by_size_bucket: dict[str, int]
+    dropped: dict[str, int]
+    total_candidates: int
+
+    @property
+    def kept(self) -> int:
+        return len(self.selected)
+
+
 # ---------------------------------------------------------------------------
 # Format identification
 # ---------------------------------------------------------------------------
@@ -227,18 +298,22 @@ def classify_seed_file(path: Path) -> str:
     """Classify one candidate file: magic bytes win over extension, extension
     over a text/binary guess. Returns ``""`` when it cannot be recognized."""
     try:
-        head = Path(path).read_bytes()[:16]
+        head = Path(path).read_bytes()[:256]
     except OSError:
         return ""
-    magic = sniff_magic(head)
+    return classify_seed_bytes(head, name=Path(path).name)
+
+
+def classify_seed_bytes(data: bytes, *, name: str = "") -> str:
+    """Classify in-memory bytes; ``name`` supplies a usable extension hint."""
+    magic = sniff_magic(data[:16])
     if magic:
         return magic
-    ext = Path(path).suffix.lower()
+    ext = Path(name).suffix.lower() if name else ""
     if ext in _EXT_FMT:
         return _EXT_FMT[ext]
-    # No known magic, no known extension: cheap text probe.
     try:
-        head.decode("utf-8")
+        data[:64].decode("utf-8")
         return "txt"
     except UnicodeDecodeError:
         return ""
@@ -380,6 +455,304 @@ def harvest_seeds(
                 fmt=file_fmt,
             ))
     return out
+
+
+# ---------------------------------------------------------------------------
+# Generic in-image harvest: category derivation, report parsing, selection
+# ---------------------------------------------------------------------------
+
+def _entry_category(relpath: str) -> str:
+    """Derive a provenance category from a path using the generic semantics
+    pattern; paths that only matched a test-script reference fall back to
+    ``referenced``."""
+    for segment in relpath.replace("\\", "/").split("/"):
+        if SAMPLE_SEGMENT_RE.fullmatch(segment):
+            return segment.lower()
+    return "referenced"
+
+
+def parse_harvest_report(text: str) -> list[HarvestEntry]:
+    """Parse the ``HARVEST<TAB>sha<TAB>size<TAB>relpath`` lines emitted by the
+    in-image harvest script. Unknown/garbled lines are ignored, never guessed.
+    """
+    entries: list[HarvestEntry] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        parts = line.rstrip("\r").split("\t")
+        if len(parts) != 4 or parts[0] != "HARVEST":
+            continue
+        digest, size_raw, relpath = parts[1], parts[2], parts[3]
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            continue
+        try:
+            size = int(size_raw)
+        except ValueError:
+            continue
+        if size <= 0 or digest in seen or not relpath:
+            continue
+        seen.add(digest)
+        entries.append(HarvestEntry(
+            sha256=digest, size=size, relpath=relpath,
+            category=_entry_category(relpath)))
+    return entries
+
+
+def format_family(fmt: str) -> str:
+    """Map a concrete format key to ``text`` / ``binary`` / ``unknown``."""
+    if fmt in TEXT_FORMATS:
+        return "text"
+    return "binary" if fmt else "unknown"
+
+
+def infer_expected_formats(formats: Iterable[str]) -> frozenset[str]:
+    """Infer the target's expected input family from its own seed evidence.
+
+    The OSS seed zip and the shipped ``.dict`` are produced by the same project
+    as the fuzzer, so their formats are a target-agnostic proxy for "what the
+    entry point accepts". Returns concrete formats plus the family tags.
+    """
+    concrete = {f for f in formats if f}
+    if not concrete:
+        return frozenset()
+    families = {format_family(f) for f in concrete}
+    return frozenset(concrete | families)
+
+
+def _matches_expected(fmt: str, expected: frozenset[str]) -> bool:
+    if not expected:
+        return True
+    if fmt in expected:
+        return True
+    return format_family(fmt) in expected
+
+
+def _size_bucket(size: int) -> str:
+    """Log2 size bucket (1 B .. 256 KiB+), used to keep the corpus spread out
+    instead of dominated by whichever directory ships the largest files."""
+    return f"2^{min(18, max(0, size.bit_length() - 1))}"
+
+
+def select_harvested(
+    entries: Sequence[HarvestedSeed],
+    *,
+    expected_formats: Iterable[str] = (),
+    max_files: int = 1024,
+    per_category_cap: int = 320,
+    per_size_bucket_cap: int = 320,
+) -> HarvestSelection:
+    """Filter + trim harvested samples with generic, testable rules.
+
+    Rules, in order:
+      1. drop unclassified bytes and files whose family contradicts the
+         target's own evidence (``expected_formats``);
+      2. interleave the log2 size buckets so small fixture files and a few
+         larger documents both survive (reasonable size distribution);
+      3. cap per category and per size bucket, then the global ``max_files``.
+
+    Everything is deterministic: equal inputs always yield the same corpus.
+    """
+    expected = frozenset(expected_formats)
+    dropped = {
+        "unclassified": 0,
+        "format_mismatch": 0,
+        "category_cap": 0,
+        "size_bucket_cap": 0,
+        "max_files": 0,
+    }
+    candidates = [e for e in entries if e.size > 0]
+    eligible: list[HarvestedSeed] = []
+    for seed in candidates:
+        if not seed.fmt:
+            dropped["unclassified"] += 1
+            continue
+        if not _matches_expected(seed.fmt, expected):
+            dropped["format_mismatch"] += 1
+            continue
+        eligible.append(seed)
+
+    buckets: dict[str, list[HarvestedSeed]] = {}
+    for seed in sorted(
+            eligible, key=lambda s: (s.source_category, s.size, s.relpath)):
+        buckets.setdefault(_size_bucket(seed.size), []).append(seed)
+    cursors = {k: 0 for k in buckets}
+    ordered: list[HarvestedSeed] = []
+    while True:
+        progressed = False
+        for bucket in sorted(buckets):
+            i = cursors[bucket]
+            if i < len(buckets[bucket]):
+                ordered.append(buckets[bucket][i])
+                cursors[bucket] = i + 1
+                progressed = True
+        if not progressed:
+            break
+
+    selected: list[HarvestedSeed] = []
+    by_category: dict[str, int] = {}
+    by_bucket: dict[str, int] = {}
+    seen: set[str] = set()
+    for seed in ordered:
+        if len(selected) >= max_files:
+            dropped["max_files"] += 1
+            continue
+        category = seed.source_category
+        bucket = _size_bucket(seed.size)
+        if by_category.get(category, 0) >= per_category_cap:
+            dropped["category_cap"] += 1
+            continue
+        if by_bucket.get(bucket, 0) >= per_size_bucket_cap:
+            dropped["size_bucket_cap"] += 1
+            continue
+        if seed.sha256 in seen:
+            continue
+        seen.add(seed.sha256)
+        by_category[category] = by_category.get(category, 0) + 1
+        by_bucket[bucket] = by_bucket.get(bucket, 0) + 1
+        selected.append(seed)
+
+    return HarvestSelection(
+        selected=tuple(selected),
+        by_category=dict(sorted(by_category.items())),
+        by_size_bucket=dict(sorted(by_bucket.items())),
+        dropped=dropped,
+        total_candidates=len(candidates),
+    )
+
+
+#: libFuzzer dictionary token parser (``name="token"`` / ``"token"`` lines).
+_DICT_TOKEN_RE = re.compile(r'^\s*(?:[A-Za-z0-9_.-]+\s*=\s*)?"((?:[^"\\]|\\.)*)"\s*$')
+
+
+def dict_tokens(text: str, *, limit: int = 256) -> list[str]:
+    """Extract deterministic, deduplicated string tokens from a libFuzzer dict.
+
+    Used as a low-cost grammar channel when an image ships a dictionary but no
+    seed zip: tokens are legitimate warm-up bytes, not fabricated structure.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = _DICT_TOKEN_RE.match(line)
+        if not m:
+            continue
+        token = m.group(1).encode("utf-8").decode("unicode_escape", "ignore")
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        out.append(token)
+        if len(out) >= limit:
+            break
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Generic in-image harvest script (pure text; executed by the campaign)
+# ---------------------------------------------------------------------------
+
+def harvest_script_body(
+    *,
+    src_root: str = "/src",
+    raw_dir: str = "/ws/seed_raw",
+    max_bytes: int = 262_144,
+    max_candidates: int = 4_000,
+    max_scripts: int = 300,
+) -> list[str]:
+    """Return the bash lines that harvest real inputs from an unpacked target.
+
+    Selection is expressed only with portable, target-agnostic signals:
+
+      * **semantic path segments** (tests / examples / corpus / fixtures /
+        regression / ...) anywhere under the project roots -- no concrete
+        project or directory name is ever referenced;
+      * **test-script references**: data-file names that appear inside the
+        project's own test drivers are kept even when they live outside a
+        conventionally named directory;
+      * **size window**: non-empty files up to ``max_bytes`` only.
+
+    OSS-Fuzz runtime trees are excluded by role, not by target. Every copied
+    file is named by its sha256 and reported as ``HARVEST<TAB>sha<TAB>bytes
+    <TAB>path``; the caller performs classification, dedup and quota selection.
+    """
+    seg_pattern = (
+        r".*/(tests?|testdata|testsdata|examples?|demos?|samples?|corpus|"
+        r"fuzz(ing)?|regression|regress|fixtures?|testcases?)(/.*)?"
+    )
+    return [
+        "set -u",
+        f"RAW={raw_dir}",
+        'HARV="$RAW/harvest"',
+        'IDX="$RAW/harvest_index.tsv"',
+        'mkdir -p "$HARV"',
+        ': > "$IDX"',
+        ': > "$RAW/harvest_dup.txt"',
+        ': > "$RAW/harvest_candidates.txt"',
+        f"MAXB={int(max_bytes)}",
+        "ROOTS=''",
+        f"for d in {src_root}/*/; do",
+        '  [ -d "$d" ] || continue',
+        '  base=$(basename "$d")',
+        "  case \"$base\" in llvm-project|compiler-rt|libfuzzer|libfuzzer-*|"
+        "aflplusplus|honggfuzz) continue;; esac",
+        '  ROOTS="$ROOTS $d"',
+        "done",
+        f"[ -n \"$ROOTS\" ] || ROOTS={src_root}",
+        'echo "SEED_ROOTS=$ROOTS"',
+        "# signal A: conventionally named sample directories (generic semantics)",
+        "find $ROOTS -type f -size -${MAXB}c -size +0c \\",
+        "  -not -path '*/build/*' -not -path '*/CMakeFiles/*' \\",
+        "  -not -path '*/.git/*' -not -path '*/node_modules/*' \\",
+        "  -not -path '*/__pycache__/*' \\",
+        '  -regextype posix-extended -regex "' + seg_pattern + '" \\',
+        '  2>/dev/null > "$RAW/harvest_candidates.txt" || true',
+        "# signal B: data files referenced by the project's own test drivers",
+        'for d in $ROOTS; do',
+        "  find \"$d\" -type f \\( -name '*.sh' -o -name 'Makefile*' -o "
+        "-name '*.mk' -o -name 'test*.py' -o -name '*_test.py' -o "
+        "-name '*.tcl' -o -name '*.pl' \\) -size -256k 2>/dev/null",
+        f"done | head -{int(max_scripts)} > \"$RAW/harvest_scripts.txt\" || true",
+        'if [ -s "$RAW/harvest_scripts.txt" ]; then',
+        "  xargs -r grep -hoE '[A-Za-z0-9_.%+-]+\\.[A-Za-z0-9]{1,8}' "
+        '< "$RAW/harvest_scripts.txt" 2>/dev/null | sort -u | '
+        f'head -{int(max_scripts)} > "$RAW/harvest_refnames.txt" || true',
+        "fi",
+        'if [ -s "$RAW/harvest_refnames.txt" ]; then',
+        '  while IFS= read -r n; do',
+        '    case "$n" in *.c|*.cc|*.cpp|*.cxx|*.h|*.o|*.so|*.a|*.py|*.sh|'
+        "*.pl|*.tcl|*.mk|*.cmake|*.log|*.md) continue;; esac",
+        '    for d in $ROOTS; do',
+        '      find "$d" -type f -size -${MAXB}c -size +0c -name "$n" '
+        '2>/dev/null',
+        "    done",
+        '  done < "$RAW/harvest_refnames.txt" >> "$RAW/harvest_candidates.txt" '
+        "|| true",
+        "fi",
+        "# dedupe by sha256 and copy into the staging pool",
+        'sort -u "$RAW/harvest_candidates.txt" | '
+        f'head -{int(max_candidates)} > "$RAW/harvest_pool.txt" || true',
+        'while IFS= read -r f; do',
+        '  [ -f "$f" ] || continue',
+        '  case "$f" in */build/*|*/CMakeFiles/*|*/.git/*|*/node_modules/*|'
+        "*/__pycache__/*|*.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.o|*.obj|*.so|"
+        "*.a|*.la|*.lo|*.class|*.pyc|*.py|*.sh|*.pl|*.tcl|*.mk|*.cmake|"
+        "*.bzl|*.in|*.am|*.ac|*.m4|*.md|*.rst|*BUILD|*BUILD.bazel|"
+        "*CMakeLists.txt|*Makefile|*Makefile.*) continue;; esac",
+        '  h=$(sha256sum "$f" 2>/dev/null) || continue',
+        '  h=${h%% *}',
+        '  [ -n "$h" ] || continue',
+        '  if [ -e "$HARV/$h" ]; then echo "$h" >> "$RAW/harvest_dup.txt"; '
+        "continue; fi",
+        '  cp "$f" "$HARV/$h" 2>/dev/null || continue',
+        '  sz=$(stat -c %s "$HARV/$h" 2>/dev/null || echo 0)',
+        "  printf 'HARVEST\\t%s\\t%s\\t%s\\n' \"$h\" \"$sz\" \"${f#"
+        + src_root.rstrip("/") + "/}\" >> \"$IDX\"",
+        'done < "$RAW/harvest_pool.txt"',
+        'echo "SEED_HARVEST_COUNT=$(wc -l < "$IDX")"',
+        'echo "SEED_HARVEST_DUP=$(wc -l < "$RAW/harvest_dup.txt")"',
+        'echo "SEED_HARVEST_CANDIDATES=$(wc -l < "$RAW/harvest_pool.txt")"',
+        'cat "$IDX"',
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -584,20 +957,27 @@ def assemble_seed_corpus(
     harvested: Iterable[HarvestedSeed] = (),
     bundled: Iterable[bytes] = (),
     public_seeds: Iterable[bytes] = (),
+    zip_seeds: Iterable[tuple[str, bytes]] = (),
+    dict_seeds: Iterable[tuple[str, bytes]] = (),
     fmt: str | None = None,
+    expected_formats: Iterable[str] = (),
     max_files: int = 1024,
 ) -> SeedCorpusAssembly:
     """Merge every seed source into one deduplicated, provenance-tagged list.
 
     Precedence keeps the first occurrence (harvested real samples win over
-    bundled fallbacks). Returns counts and skip-reason stats so the report can
-    show exactly how many inputs each source contributed.
+    bundled fallbacks; the shipped OSS ``zip`` wins over ``dict`` tokens).
+    ``zip_seeds`` / ``dict_seeds`` are ``(name, bytes)`` pairs; the name is
+    retained only for reporting. ``expected_formats`` accepts a concrete format
+    or a family tag (``text`` / ``binary``) and is how the campaign keeps
+    harvested samples aligned with the target's own evidence.
     """
     items: list[CorpusSeed] = []
     seen: set[str] = set()
     by_provenance: dict[str, int] = {}
     skipped = {"duplicate": 0, "fmt_filter": 0}
     candidates = 0
+    expected = frozenset(expected_formats)
 
     def _add(data: bytes, provenance: str, item_fmt: str) -> None:
         nonlocal candidates
@@ -609,6 +989,9 @@ def assemble_seed_corpus(
         if fmt and item_fmt != fmt and item_fmt not in _GENERIC_FORMATS:
             skipped["fmt_filter"] += 1
             return
+        if expected and not _matches_expected(item_fmt, expected):
+            skipped["fmt_filter"] += 1
+            return
         seen.add(digest)
         items.append(CorpusSeed(
             name=digest[:16], data=data, sha256=digest,
@@ -616,8 +999,12 @@ def assemble_seed_corpus(
         ))
         by_provenance[provenance] = by_provenance.get(provenance, 0) + 1
 
+    for name, data in zip_seeds:
+        _add(data, "zip", classify_seed_bytes(data, name=name) or (fmt or "binary"))
     for seed in harvested:
         _add(seed.data, f"harvested:{seed.source_category}", seed.fmt)
+    for name, data in dict_seeds:
+        _add(data, "dict", classify_seed_bytes(data, name=name) or (fmt or "txt"))
     for data in bundled:
         _add(data, "bundled", fmt or "txt")
     for data in public_seeds:
@@ -631,6 +1018,39 @@ def assemble_seed_corpus(
         by_provenance=dict(by_provenance),
         skipped=dict(skipped),
     )
+
+
+def nul_terminated_twins(
+    items: Iterable[CorpusSeed],
+) -> tuple[list[CorpusSeed], dict[str, int]]:
+    """Add a ``NUL``-terminated twin for every text seed lacking one.
+
+    Many C/C++ fuzzing entry points consume ``const char *`` and silently
+    ignore input unless the last byte is ``\\0`` (the target still sees the
+    original buffer length). This does not fabricate content: it is a byte
+    normalization of a real document, the raw seed is kept alongside it, and
+    every twin carries ``+nul`` provenance so the manifest can attribute any
+    coverage gain. Non-text seeds and already-terminated seeds are untouched.
+    """
+    original = list(items)
+    seen = {item.sha256 for item in original}
+    twins: list[CorpusSeed] = []
+    by_source: dict[str, int] = {}
+    for item in original:
+        if format_family(item.fmt) != "text" or item.data.endswith(b"\x00"):
+            continue
+        data = item.data + b"\x00"
+        digest = sha256(data).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        provenance = f"{item.provenance}+nul"
+        twins.append(CorpusSeed(
+            name=digest[:16], data=data, sha256=digest, size=len(data),
+            fmt=item.fmt, provenance=provenance,
+        ))
+        by_source[provenance] = by_source.get(provenance, 0) + 1
+    return twins, dict(sorted(by_source.items()))
 
 
 def apply_verdicts(

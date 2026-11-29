@@ -98,6 +98,36 @@ class EmptySourceAuditor:
         return []
 
 
+class SurfaceMockSourceAuditor(MockSourceAuditor):
+    """Mock discovery whose finding carries a concrete, testable lead.
+
+    R4 keeps a static lead at UNVERIFIED unless it declares a file/line and a
+    testable surface; this fixture lets status-propagation tests reach the
+    injected verifier.
+    """
+
+    async def audit(
+        self,
+        result: SourceAnalysisResult,
+    ) -> list[VulnerabilityCandidate]:
+        findings = await super().audit(result)
+        enriched: list[VulnerabilityCandidate] = []
+        for finding in findings:
+            location = finding.location
+            if location is not None and location.line_start is None:
+                location = location.model_copy(
+                    update={"line_start": 1, "line_end": 1},
+                )
+            metadata = dict(finding.metadata or {})
+            metadata.setdefault("test_surface", {"entry": "mock-fixture"})
+            enriched.append(
+                finding.model_copy(
+                    update={"location": location, "metadata": metadata},
+                )
+            )
+        return enriched
+
+
 class InvalidStatusAuditor:
     """Malicious/invalid discovery implementation.
 
@@ -830,7 +860,8 @@ async def test_verification_additional_analysis_is_bounded() -> None:
     task = make_task()
 
     result = await build_runtime(
-        verifier=RetryVerifier()
+        verifier=RetryVerifier(),
+        source_auditor=SurfaceMockSourceAuditor(),
     ).run(
         task,
         AnalysisContext(
@@ -888,6 +919,7 @@ async def test_analysis_retry_can_be_disabled_by_policy() -> None:
 
     result = await build_runtime(
         verifier=RetryVerifier(),
+        source_auditor=SurfaceMockSourceAuditor(),
         policy=policy,
     ).run(
         task,
@@ -941,6 +973,7 @@ async def test_analysis_retry_counter_matches_actual_retry_events() -> None:
 
     result = await build_runtime(
         verifier=RetryVerifier(),
+        source_auditor=SurfaceMockSourceAuditor(),
         events=events,
     ).run(
         task,
@@ -1595,6 +1628,7 @@ async def test_only_verification_agent_applies_final_status(
         verifier=StatusVerifier(
             status
         ),
+        source_auditor=SurfaceMockSourceAuditor(),
         events=events,
     ).run(
         task,

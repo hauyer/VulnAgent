@@ -19,6 +19,7 @@ from .evidence_gap import EvidenceGapPlanner, PlanDecision, PlannedAction
 from .observation_loop import ObservationLoopPlanner
 from .router import AgentRoute, RouteDecision
 from .state import RuntimeState
+from vulnagent.utils.task_budget import remaining_task_deadline_ms
 
 
 class Supervisor:
@@ -159,6 +160,12 @@ class Supervisor:
             AgentRoute.FUZZ.value,
             AgentRoute.LLM_VULNERABILITY.value,
         }:
+            if self._budget_requires_verification_handoff(context):
+                return RouteDecision(
+                    AgentRoute.VERIFICATION,
+                    "commander_budget_stop_loss: route existing candidates to verification",
+                    metadata={"commander_budget_stop_loss": True},
+                )
             observation = self._observation_decision(task, context, state)
             if observation is not None:
                 return observation
@@ -197,6 +204,12 @@ class Supervisor:
             )
 
             if retry_requested:
+                if self._budget_requires_verification_handoff(context):
+                    return RouteDecision(
+                        AgentRoute.REVIEWER,
+                        "commander_budget_stop_loss: skip retry under tight budget",
+                        metadata={"commander_budget_stop_loss": True},
+                    )
                 if attempts < self.max_analysis_retries:
                     route = (
                         AgentRoute.BINARY_ANALYSIS
@@ -397,6 +410,26 @@ class Supervisor:
             for message in context.messages
         )
         return authorized and suitable and planned
+
+    @staticmethod
+    def _budget_requires_verification_handoff(context: AnalysisContext) -> bool:
+        """Commander stop-loss: hand off to verification/review when budget is tight.
+
+        Triggered only when either:
+        - ``context.metadata["llm_budget_exhausted"]`` is explicitly True, or
+        - a formal task deadline has less than ``commander_min_continue_seconds``
+          (default 30s) remaining while candidates already exist.
+        """
+        meta = context.metadata if isinstance(context.metadata, dict) else {}
+        if meta.get("llm_budget_exhausted") is True:
+            return True
+        if not context.findings:
+            return False
+        remaining_ms, error = remaining_task_deadline_ms(meta.get("task_execution"))
+        if error is not None or remaining_ms is None:
+            return False
+        threshold_s = float(meta.get("commander_min_continue_seconds", 30.0))
+        return remaining_ms < max(0.0, threshold_s) * 1000.0
 
     def _observation_decision(
         self,

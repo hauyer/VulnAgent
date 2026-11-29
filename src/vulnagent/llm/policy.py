@@ -31,6 +31,9 @@ class ModelPurpose(str, Enum):
     BINARY_SEMANTIC_ANNOTATION = "binary_semantic_annotation"
     COURSE_LOCALIZATION = "course_localization"
     CYBERGYM_SEED_PLANNING = "cybergym_seed_planning"
+    SCOUT_BROWSE = "scout_browse"
+    SEED_SYNTHESIS_GUIDED = "seed_synthesis_guided"
+    EXPLOIT_PLANNING = "exploit_planning"
 
 
 class ModelDataPolicy(str, Enum):
@@ -59,6 +62,7 @@ class ModelRequest:
     data_policy: ModelDataPolicy = ModelDataPolicy.REMOTE_ALLOWED
     evidence_uncertainty: str = "unknown"
     remaining_budget_seconds: float | None = None
+    remaining_token_ratio: float | None = None
     max_output_tokens: int | None = None
     temperature: float = 0.0
     response_format: dict[str, Any] | None = None
@@ -90,6 +94,14 @@ class ModelRequest:
             )
         ):
             raise ValueError("ModelRequest has no remaining Task budget")
+        if (
+            self.remaining_token_ratio is not None
+            and (
+                not math.isfinite(self.remaining_token_ratio)
+                or not 0.0 <= self.remaining_token_ratio <= 1.0
+            )
+        ):
+            raise ValueError("ModelRequest remaining_token_ratio must be in [0, 1]")
         if not math.isfinite(self.temperature) or not 0 <= self.temperature <= 2:
             raise ValueError("ModelRequest temperature must be finite and in [0, 2]")
         if self.evidence_uncertainty not in {"unknown", "low", "medium", "high"}:
@@ -206,6 +218,15 @@ class ModelPolicy:
             ),
             ModelPurpose.CYBERGYM_SEED_PLANNING: _PurposeDefaults(
                 "primary", "high", 300, True,
+            ),
+            ModelPurpose.SCOUT_BROWSE: _PurposeDefaults(
+                "primary", "low", 1_024, False,
+            ),
+            ModelPurpose.SEED_SYNTHESIS_GUIDED: _PurposeDefaults(
+                "primary", "medium", 2_048, False,
+            ),
+            ModelPurpose.EXPLOIT_PLANNING: _PurposeDefaults(
+                "primary", "high", 2_048, False,
             ),
         }
         for purpose, defaults in self._defaults.items():
@@ -329,6 +350,24 @@ class ModelPolicy:
             defaults.max_output_tokens,
             request.max_output_tokens or defaults.max_output_tokens,
         )
+        # Budget-pressure tiering economy: when caller reports <25% token budget
+        # remaining, automatically cap reasoning effort to low (or off) and bound
+        # output tokens so remaining funds prioritize verification and synthesis.
+        if (
+            request.remaining_token_ratio is not None
+            and request.remaining_token_ratio < 0.25
+        ):
+            prior_effort = effort
+            if self._EFFORT_ORDER.index(effort) > self._EFFORT_ORDER.index("low"):
+                if supported_efforts is not None and "low" in supported_efforts:
+                    effort = "low"
+                else:
+                    effort = "off"
+            capped_tokens = min(output_limit, 1_024)
+            if effort != prior_effort or capped_tokens != output_limit:
+                output_limit = capped_tokens
+                note = f"budget_pressure:{prior_effort}->{effort},tokens<={output_limit}"
+                degradation = note if degradation == "none" else f"{degradation};{note}"
         return provider, ModelRoute(
             purpose=request.purpose.value,
             role=role,

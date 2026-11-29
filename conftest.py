@@ -39,6 +39,14 @@ def pytest_configure(config: pytest.Config) -> None:
             "--basetemp must stay outside the repository worktree: in-tree "
             "pytest output changes code_tree_hash and breaks checkpoint resume"
         )
+    # Outside the worktree is not enough: a drive root (``D:\``) or one of its
+    # direct children (``D:\_va_tmp_*``) never gets cleaned up and shows up as
+    # machine-level clutter.  Point pytest at a real temp directory instead.
+    if candidate.parent == Path(candidate.anchor):
+        raise pytest.UsageError(
+            "--basetemp must not live at a drive root or directly under one: "
+            r"use $env:TEMP\vulnagent-pytest, or omit --basetemp entirely"
+        )
 
 
 @pytest.fixture

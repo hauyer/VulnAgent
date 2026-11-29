@@ -19,15 +19,23 @@ from pathlib import Path
 
 from vulnagent.automation.seed_harvester import (
     CorpusSeed,
+    HarvestedSeed,
     SeedVerdict,
     apply_verdicts,
     assemble_seed_corpus,
     bundled_samples,
     classify_seed_run,
     classify_seed_file,
+    dict_tokens,
     fetch_public_seed_corpus,
     find_seed_dirs,
+    format_family,
+    harvest_script_body,
     harvest_seeds,
+    infer_expected_formats,
+    nul_terminated_twins,
+    parse_harvest_report,
+    select_harvested,
     sniff_magic,
     validate_seed_command,
 )
@@ -301,3 +309,140 @@ class TestAssembly:
         assert asm.total_after_dedup == len(asm.items)
         # every item carries provenance + sha256 identity.
         assert all(i.sha256 and i.provenance for i in asm.items)
+
+
+class TestHarvestReport:
+    def test_parses_identity_and_category(self) -> None:
+        sha = "a" * 64
+        out = (
+            f"HARVEST\t{sha}\t12\ttests/data/doc.xml\n"
+            f"HARVEST\t{sha}\t12\ttests/data/doc.xml\n"          # duplicate
+            "HARVEST\tdeadbeef\t12\ttests/x\n"                   # bad sha
+            "HARVEST\t" + "b" * 64 + "\tzero\ttests/x\n"         # bad size
+            "noise line\n"
+            "HARVEST\t" + "c" * 64 + "\t3\texamples/run.js\n"
+        )
+        entries = parse_harvest_report(out)
+        assert [e.relpath for e in entries] == [
+            "tests/data/doc.xml", "examples/run.js"]
+        assert entries[0].category == "tests"
+        assert entries[1].category == "examples"
+
+    def test_referenced_fallback_category(self) -> None:
+        sha = "d" * 64
+        entries = parse_harvest_report(f"HARVEST\t{sha}\t4\tdocs/sample.txt\n")
+        assert entries[0].category == "referenced"
+
+
+class TestHarvestSelection:
+    def _seed(self, sha_char: str, size: int, category: str,
+              fmt: str = "xml") -> HarvestedSeed:
+        data = bytes([ord(sha_char)]) * size
+        return HarvestedSeed(
+            relpath=f"{category}/f_{sha_char}_{size}", data=data,
+            sha256=sha_char * 64, size=size, source_category=category,
+            fmt=fmt)
+
+    def test_format_family_filter(self) -> None:
+        seeds = [
+            self._seed("a", 10, "tests", fmt="xml"),
+            self._seed("b", 10, "examples", fmt="png"),
+            self._seed("c", 10, "tests", fmt=""),
+        ]
+        sel = select_harvested(seeds, expected_formats={"text"})
+        assert [s.sha256[0] for s in sel.selected] == ["a"]
+        assert sel.dropped["format_mismatch"] == 1
+        assert sel.dropped["unclassified"] == 1
+
+    def test_size_bucket_diversity_beats_one_dir(self) -> None:
+        # 10 tiny + 10 medium files from the same category. With a per-bucket
+        # cap of 2 the selection must keep small and medium, not only the
+        # first directory's tiny files.
+        seeds = [self._seed(chr(ord("a") + i), 8, "tests") for i in range(10)]
+        seeds += [self._seed(chr(ord("k") + i), 3000, "tests") for i in range(10)]
+        sel = select_harvested(
+            seeds, max_files=10, per_size_bucket_cap=2, per_category_cap=10)
+        sizes = [s.size for s in sel.selected]
+        assert sizes.count(8) == 2 and sizes.count(3000) == 2
+        assert sel.dropped["size_bucket_cap"] == 16
+
+    def test_category_cap_and_max_files(self) -> None:
+        seeds = [self._seed(chr(ord("a") + i), 8 + i, "tests") for i in range(6)]
+        seeds += [self._seed(chr(ord("a") + i), 4000 + i, "examples")
+                  for i in range(4)]
+        sel = select_harvested(
+            seeds, max_files=3, per_category_cap=2,
+            per_size_bucket_cap=99)
+        assert sel.kept == 3
+        assert sel.by_category.get("tests", 0) <= 2
+        assert sel.dropped["category_cap"] + sel.dropped["max_files"] > 0
+
+    def test_expectation_inference(self) -> None:
+        assert format_family("js") == "text"
+        assert format_family("png") == "binary"
+        assert infer_expected_formats(["js", "xml"]) == frozenset(
+            {"js", "xml", "text"})
+        assert infer_expected_formats([]) == frozenset()
+
+
+class TestDictTokens:
+    def test_parses_named_and_bare_tokens(self) -> None:
+        tokens = dict_tokens(
+            '# comment\nnode="<root>"\n"<?xml"\nempty=""\nnode="<root>"\n')
+        assert tokens == ["<root>", "<?xml"]
+
+    def test_escaped_bytes_decode(self) -> None:
+        assert dict_tokens('x="\\x00abc"') == ["\x00abc"]
+
+    def test_limit(self) -> None:
+        text = "\n".join(f't{i}="t{i}"' for i in range(10))
+        assert len(dict_tokens(text, limit=3)) == 3
+
+    def test_assembly_labels_zip_and_dict(self) -> None:
+        asm = assemble_seed_corpus(
+            zip_seeds=[("a.js", b"var x = 1;")],
+            dict_seeds=[("tok", b"var")],
+            expected_formats={"text"},
+        )
+        assert asm.by_provenance == {"zip": 1, "dict": 1}
+        assert {i.fmt for i in asm.items} == {"js", "txt"}
+
+
+class TestNulTwins:
+    def test_adds_twin_for_text_only(self) -> None:
+        items = (
+            CorpusSeed("a", b"var x=1;", "h1", 8, "js", "zip"),
+            CorpusSeed("b", b"\x89PNG\r\n\x1a\n", "h2", 8, "png", "harvested:tests"),
+            CorpusSeed("c", b"done\x00", "h3", 5, "txt", "dict"),
+        )
+        twins, by_source = nul_terminated_twins(items)
+        assert len(twins) == 1
+        assert twins[0].data == b"var x=1;\x00"
+        assert twins[0].provenance == "zip+nul"
+        assert by_source == {"zip+nul": 1}
+
+    def test_twin_follows_format_family(self) -> None:
+        items = (
+            CorpusSeed("a", b"<r/>", "h1", 4, "xml", "harvested:test"),
+            CorpusSeed("b", b"x", "h2", 1, "gz", "zip"),
+        )
+        twins, _ = nul_terminated_twins(items)
+        assert [t.fmt for t in twins] == ["xml"]
+
+
+class TestHarvestScript:
+    def test_script_is_target_agnostic_and_role_based(self) -> None:
+        body = "\n".join(harvest_script_body()).lower()
+        assert "harvest_index.tsv" in body
+        assert "/src/*/" in body
+        # framework trees are excluded by role, not by target id
+        assert "llvm-project" in body and "compiler-rt" in body
+        for literal in ("libxml2", "quickjs", "pcre2", "1972", "65393"):
+            assert literal not in body
+
+    def test_script_covers_semantic_and_reference_signals(self) -> None:
+        body = "\n".join(harvest_script_body())
+        assert "regextype posix-extended" in body
+        assert "tests?|testdata" in body
+        assert "harvest_refnames.txt" in body
+

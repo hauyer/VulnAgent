@@ -725,6 +725,18 @@ _HARNESS_PAIR_MIN_RESERVE_SECONDS = (
     + 90  # isolated candidate smoke gate
     + 180  # bounded candidate build allowance
 )
+#: Smoke output quota. A normal libFuzzer smoke run (``-runs=1``) prints a few
+#: KB of status; 1 MiB (~200x that) accommodates verbose builds while catching
+#: a harness or target that writes on every execution. Smoke runs at most a
+#: couple of units, so exceeding this really does mean "writes output per call".
+_SMOKE_OUTPUT_QUOTA_BYTES = 1024 * 1024
+#: Only this much of the offending stream is copied into the stage record; the
+#: full output stays in the runner manifest.
+_SMOKE_OUTPUT_SAMPLE_BYTES = 16 * 1024
+#: One sealed round log is capped at 8 MiB. Observed libbf rounds were 30-120 KB
+#: (~70-250x below this), and eight capped logs still fit the 64 MiB episode
+#: inventory budget. Exceeding it is recorded, never silently dropped.
+_ROUND_LOG_TRUNCATE_BYTES = 8 * 1024 * 1024
 
 
 def _harness_pair_execution_metrics(episode: EpisodeReport | None) -> dict[str, object]:
@@ -891,10 +903,12 @@ from vulnagent.automation.episode_runner import (
 from vulnagent.automation.budgeted_runner import TaskBudgetedContainerRunner
 from vulnagent.automation.harness_gen import HarnessGenerator, validate_harness
 from vulnagent.automation.harness_validity import (
+    INPUT_PATH_ENV,
     INPUT_REACH_UNDETERMINED,
     SMOKE_CRASH_ON_SEED,
     SMOKE_OK,
     SMOKE_UNKNOWN,
+    apply_runtime_input_reach,
     attribute_crash,
     blocking_harness_diagnostics,
     cap_taint_confidence,
@@ -958,6 +972,7 @@ from vulnagent.llm.observability import (
     sha256_text,
     utc_now_iso,
 )
+from vulnagent.llm.model_io_audit import audit_text, write_model_io
 from vulnagent.research.artifact_gate import gate_harness_build, gate_seed_value
 from vulnagent.research.coverage_adapt import decide_strategy
 from vulnagent.research.cve_lookup import audit_crash
@@ -1939,6 +1954,109 @@ def _seal_chunk_episode(workspace: Path, *, result, attempt_id: int,
     )
 
 
+_HARNESS_STDOUT_WRITE_RE = re.compile(
+    r"\b(?:printf|puts|putchar|putc)\s*\(|"
+    r"\b(?:fprintf|fputs|fputc|fwrite)\s*\([^;]*?\bstdout\b"
+)
+
+
+def _smoke_output_assessment(
+    smoke_log: str, harness_text: str,
+) -> dict[str, object]:
+    """Attribute smoke output volume, without trusting the harness name.
+
+    A smoke run executes at most a couple of units, so output beyond the quota
+    means "this writes on every execution". Static stdout call sites in the
+    harness source separate a harness defect from a chatty target; the two get
+    different diagnostics but both stop the campaign (fail-closed).
+    """
+    raw = smoke_log.encode("utf-8", "replace")
+    assessment: dict[str, object] = {
+        "schema": "smoke-output-quota/1",
+        "bytes": len(raw),
+        "quota_bytes": _SMOKE_OUTPUT_QUOTA_BYTES,
+        "status": "within_quota",
+    }
+    if len(raw) <= _SMOKE_OUTPUT_QUOTA_BYTES:
+        return assessment
+    stripped = re.sub(r"/\*.*?\*/|//[^\n]*", " ", harness_text, flags=re.S)
+    sites = len(_HARNESS_STDOUT_WRITE_RE.findall(stripped))
+    assessment.update({
+        "status": "quota_exceeded",
+        "attribution": "harness" if sites else "target",
+        "attribution_basis": (
+            f"{sites} stdout write site(s) in the harness source"
+            if sites else
+            "no stdout write site in the harness source; the target itself writes"
+        ),
+        "sample": smoke_log[:_SMOKE_OUTPUT_SAMPLE_BYTES],
+    })
+    return assessment
+
+
+def _smoke_output_diagnostic(assessment: dict[str, object]) -> str:
+    """Human- and machine-readable reason for a quota-exceeded smoke run."""
+    attribution = str(assessment.get("attribution") or "unknown")
+    if attribution == "harness":
+        hint = (
+            "the harness writes output on every execution; remove its print "
+            "calls -- a fuzz harness must stay silent"
+        )
+    else:
+        hint = (
+            "the target writes output on every execution; quiet or redirect its "
+            "logging before fuzzing, otherwise the round log is pure noise"
+        )
+    return (
+        f"smoke output quota exceeded ({attribution}): "
+        f"{assessment.get('bytes')} bytes > {assessment.get('quota_bytes')}; {hint}"
+    )
+
+
+def _truncate_round_logs(episode_dir: Path) -> list[dict[str, object]]:
+    """Cap sealed round logs and leave an explicit truncation record.
+
+    The file keeps its first ``_ROUND_LOG_TRUNCATE_BYTES``; the original size
+    and the kept size are written next to it as ``<log>.truncation.json`` and
+    into the episode manifest, so downstream consumers know the evidence is
+    incomplete instead of assuming the log is whole.
+    """
+    rounds_dir = episode_dir / "rounds"
+    truncated: list[dict[str, object]] = []
+    if rounds_dir.is_symlink() or not rounds_dir.is_dir():
+        return truncated
+    for path in sorted(rounds_dir.glob("*.log")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        original_bytes = path.stat().st_size
+        if original_bytes <= _ROUND_LOG_TRUNCATE_BYTES:
+            continue
+        with path.open("rb") as stream:
+            head = stream.read(_ROUND_LOG_TRUNCATE_BYTES)
+        temporary = path.with_name(f".{path.name}.truncate.tmp")
+        with temporary.open("wb") as stream:
+            stream.write(head)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        row: dict[str, object] = {
+            "schema": "round-log-truncation/1",
+            "path": f"rounds/{path.name}",
+            "truncated": True,
+            "original_bytes": original_bytes,
+            "kept_bytes": len(head),
+            "reason": "round log exceeded the per-log cap; later bytes were dropped",
+        }
+        sidecar = path.with_name(f"{path.name}.truncation.json")
+        sidecar.write_text(
+            json.dumps(row, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        truncated.append(row)
+    return truncated
+
+
 def _episode_file_inventory(episode_dir: Path) -> list[dict[str, object]]:
     """Return a bounded content inventory for one sealed episode directory."""
     inventory: list[dict[str, object]] = []
@@ -2069,6 +2187,14 @@ def _write_episode_record_manifest(
         raw = getattr(record, field_name)
         if Path(raw).resolve(strict=False) != expected_path.resolve(strict=True):
             raise ValueError(f"Episode {field_name} does not match its manifest directory")
+
+    # Cap oversized round logs BEFORE the content inventory and seal, and put
+    # the truncation fact into the signed manifest. The 64 MiB inventory cap
+    # alone would abort the whole episode (as it did for a 426 MB libbf log);
+    # this keeps the head of the log and records what was dropped.
+    truncations = _truncate_round_logs(episode_dir)
+    if truncations:
+        observation["round_log_truncation"] = truncations
 
     inventory = _episode_file_inventory(episode_dir)
     by_path = {str(item["path"]): item for item in inventory}
@@ -5828,6 +5954,43 @@ class AutomationDiscoveryEngine:
                             },
                             run_dir / str(call_ref["artifact_path"]),
                         )
+                        # Explicit decision audit: the actual request/response
+                        # bodies behind this call. Separate from the
+                        # metadata-only recorder; failure is advisory only.
+                        write_model_io(run_dir, {
+                            "call_id": call_id,
+                            "task_id": request.task_id,
+                            "run_id": run_id,
+                            "purpose": purpose.value,
+                            "downstream_consumer": downstream_consumer,
+                            "provider": call_record.get("provider"),
+                            "model": call_record.get("model"),
+                            "route_role": call_record.get("route_role"),
+                            "route_fallback_status": call_record.get(
+                                "route_fallback_status",
+                            ),
+                            "route_degradation": call_record.get(
+                                "route_degradation",
+                            ),
+                            "status": status,
+                            "validation_status": call_record.get(
+                                "validation_status",
+                            ),
+                            "fallback_action": call_record.get(
+                                "fallback_action",
+                            ),
+                            "decision_source": (
+                                "model"
+                                if output is not None
+                                and status == "response_returned"
+                                else "deterministic_fallback"
+                            ),
+                            "prompt": audit_text(prompt),
+                            "response": audit_text(output),
+                            "started_at": call_record.get("started_at"),
+                            "ended_at": call_record.get("ended_at"),
+                            "duration_ms": call_record.get("duration_ms"),
+                        })
                         legacy_model_call_summaries.append({
                             "call_id": call_id,
                             "purpose": purpose.value,
@@ -6075,10 +6238,14 @@ class AutomationDiscoveryEngine:
             harness_model_call_summaries = legacy_model_call_summaries[
                 harness_model_summary_start:
             ]
-            focused_libarchive = artifact.generator == "lifecycle:libarchive-focused"
+            focused_libarchive = bool(getattr(artifact, "focused_mode", False))
             files = {f"{spec.name}_fuzzer.c": artifact.harness_c,
                      "build.sh": artifact.build_sh, "build_cov.sh": artifact.build_cov_sh,
                      "build_fixed.sh": artifact.build_fixed_sh, f"{spec.name}.dict": artifact.dict_text}
+            if artifact.entry_candidates:
+                files["harness_candidates.json"] = json.dumps(
+                    list(artifact.entry_candidates), ensure_ascii=False, indent=2,
+                )
             # W2: the initial harness is an IMMUTABLE harness-v0 snapshot.  Repair
             # and coverage improvement later produce harness-v1/v2/... instead of
             # overwriting bytes an earlier Evidence already hashed.  The
@@ -6288,7 +6455,7 @@ class AutomationDiscoveryEngine:
                     (workspace / "focused_seed_manifest.json").write_text(
                         json.dumps({
                             "schema": "focused-archive-seeds/1",
-                            "target": "libarchive",
+                            "target": spec.name or "unknown",
                             "focus_symbols": list(focus_symbols),
                             "excluded_symbols": list(excluded_symbols),
                             "excluded_zip_seed_count": excluded_zip_seeds,
@@ -7057,7 +7224,15 @@ class AutomationDiscoveryEngine:
                                      if harness_consumption else None
                                  ),
                                  "files": list(files), "active_version": active_version,
-                                 "snapshot_dir": str(vdir)}
+                                 "snapshot_dir": str(vdir),
+                                 "low_confidence_entries": [
+                                     {
+                                         "name": item.get("name"),
+                                         "reason": item.get("confidence_reason"),
+                                     }
+                                     for item in artifact.entry_candidates
+                                     if item.get("confidence") == "low"
+                                 ]}
             # Evidence binds the IMMUTABLE harness-v0 snapshot, not the promoted view.
             record("harness", stages["harness"], vdir / f"{spec.name}_fuzzer.c")
             # W0: even a prepare-only (deferred) run records its identity; the
@@ -8372,8 +8547,11 @@ class AutomationDiscoveryEngine:
                 # passes fuzz bytes to a public entry, or that dies on the very
                 # first seed is recorded as harness_invalid: its crashes stop
                 # here and are never promoted to target candidates below.
+                harness_source = harness_path.read_text(
+                    encoding="utf-8", errors="replace",
+                )
                 harness_validity = static_harness_validity(
-                    harness_path.read_text(encoding="utf-8"),
+                    harness_source,
                     known_entries=frozenset(e.name for e in spec.entry_functions),
                     entry_signatures={e.name: e.signature for e in spec.entry_functions},
                     lifecycle_profile=(
@@ -8392,6 +8570,15 @@ class AutomationDiscoveryEngine:
                 smoke_state = "smoke_unknown"
                 smoke_rc: int | None = None
                 smoke_units: int | None = None
+                smoke_output: dict[str, object] = {"status": "not_measured"}
+                # Runtime reach probe: only harnesses that materialize the fuzz
+                # bytes to a path (the template exposes INPUT_PATH_ENV) can be
+                # observed opening that file. A nonce name binds the evidence to
+                # this smoke run; no trace means no promotion.
+                reach_probe_path = ""
+                reach_trace_path = "/workspace/smoke_reach_trace.log"
+                uses_path_probe = INPUT_PATH_ENV in harness_source
+                runtime_reach_evidence: dict | None = None
                 smoke_operation_id = f"op-{uuid.uuid4().hex}"
                 smoke_decision = record_required_task_event(
                     "research_turn_decision",
@@ -8422,6 +8609,26 @@ class AutomationDiscoveryEngine:
                     # R3 / P0-C: do NOT pipe through `tail` -- that would hide
                     # the real exit code. Run the binary directly, capture its
                     # return code and full log; the tail is display-only.
+                    smoke_argv = (
+                        f'/workspace/build/{binary_name} /workspace/smoke_corpus '
+                        f'-runs=1 -max_len=4096 -print_final_stats=1'
+                    )
+                    if uses_path_probe:
+                        reach_probe_path = f"/tmp/vulnagent_reach_{uuid.uuid4().hex}"
+                        smoke_run = (
+                            f'rm -f {reach_trace_path}; '
+                            f'if command -v strace >/dev/null 2>&1; then '
+                            # LeakSanitizer aborts under ptrace and would turn a
+                            # clean smoke into exit 1 + an empty "crash"
+                            # artifact; leak checks are not part of smoke.
+                            f'ASAN_OPTIONS=detect_leaks=0 '
+                            f'{INPUT_PATH_ENV}={reach_probe_path} strace -f -qq '
+                            f'-e trace=openat,open,read,pread64,close '
+                            f'-o {reach_trace_path} {smoke_argv}; '
+                            f'else {INPUT_PATH_ENV}={reach_probe_path} {smoke_argv}; fi'
+                        )
+                    else:
+                        smoke_run = smoke_argv
                     with bind_research_operation(smoke_operation_id) as smoke_capture:
                         smoke_res = runner.run_shell(
                             # libFuzzer expects a corpus directory. `bootstrap` is
@@ -8429,13 +8636,18 @@ class AutomationDiscoveryEngine:
                             # instead of passing the file or mutating the campaign corpus.
                             f'mkdir -p /workspace/smoke_corpus && '
                             f'cp /workspace/corpus/bootstrap /workspace/smoke_corpus/bootstrap && '
-                            f'/workspace/build/{binary_name} /workspace/smoke_corpus '
-                            f'-runs=1 -max_len=4096 -print_final_stats=1',
+                            f'{smoke_run}',
                             timeout_s=90,
                         )
                     smoke_log = (smoke_res.stdout or "") + (smoke_res.stderr or "")
                     smoke_rc = smoke_res.returncode
                     smoke_units = _parse_libfuzzer_units(smoke_log)
+                    smoke_output = _smoke_output_assessment(
+                        smoke_log,
+                        harness_path.read_text(
+                            encoding="utf-8", errors="replace",
+                        ),
+                    )
                     smoke_state = classify_smoke(
                         smoke_log,
                         executed_units=smoke_units if smoke_units is not None else 0,
@@ -8443,6 +8655,38 @@ class AutomationDiscoveryEngine:
                     )
                     if smoke_state == SMOKE_OK and (smoke_units or 0) > 0:
                         executed = True
+                    if smoke_output["status"] == "quota_exceeded":
+                        # Measured on the real smoke stream, so a model harness
+                        # is covered too -- not just template entries filtered
+                        # by name. Both attributions fail closed, with distinct
+                        # repair guidance.
+                        bad_harness_diags.append(
+                            _smoke_output_diagnostic(smoke_output))
+                        smoke_state = "smoke_output_quota_exceeded"
+                    if (
+                        uses_path_probe
+                        and smoke_state == SMOKE_OK
+                        and harness_validity.input_reach_state
+                        == INPUT_REACH_UNDETERMINED
+                    ):
+                        # Only observed file access may promote the tri-state;
+                        # a missing/empty trace keeps it fail-closed.
+                        try:
+                            trace_text = runner.read_file(
+                                reach_trace_path, timeout_s=30,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "runtime reach trace read failed: %s", exc,
+                            )
+                            trace_text = ""
+                        if trace_text:
+                            harness_validity, runtime_reach_evidence = (
+                                apply_runtime_input_reach(
+                                    harness_validity, trace_text,
+                                    path=reach_probe_path,
+                                )
+                            )
                 except Exception as exc:
                     smoke_action_failed = True
                     smoke_actual_action = smoke_capture.snapshot()
@@ -8483,6 +8727,7 @@ class AutomationDiscoveryEngine:
                             "status": str(smoke_state)[:96],
                             "exit_code": smoke_rc,
                             "executed_units": smoke_units,
+                            "output_quota": smoke_output,
                             "artifact_file_refs": runner_output_manifest_refs(
                                 smoke_actual_action,
                             ),
@@ -8516,10 +8761,20 @@ class AutomationDiscoveryEngine:
                     "type_origin": harness_validity.type_origin,
                     "lifecycle_profile": harness_validity.lifecycle_profile,
                     "reasons": list(harness_validity.reasons),
+                    # How the reach verdict was obtained: static analysis or the
+                    # smoke-run syscall observation (per-run nonce path).
+                    "input_reach_source": (
+                        "runtime"
+                        if runtime_reach_evidence
+                        and runtime_reach_evidence.get("consumed")
+                        else "static_gate"
+                    ),
+                    "input_reach_evidence": runtime_reach_evidence,
                     "blocking_harness_diagnostics": bad_harness_diags,
                     "smoke": smoke_state,
                     "smoke_exit_code": smoke_rc,
                     "smoke_executed_units": smoke_units,
+                    "smoke_output": smoke_output,
                     "smoke_tail_display": (smoke_log or "")[-2048:],
                 }
                 record("harness_validity", stages["harness_validity"])
@@ -10514,6 +10769,7 @@ class AutomationDiscoveryEngine:
                     },
                 )
                 smoke_action_failed = False
+                smoke_output: dict[str, object] = {"status": "not_measured"}
                 try:
                     with bind_research_operation(smoke_operation_id) as smoke_capture:
                         smoke_res = runner.run_shell(
@@ -10524,11 +10780,19 @@ class AutomationDiscoveryEngine:
                     smoke_log = (smoke_res.stdout or "") + (smoke_res.stderr or "")
                     smoke_rc = smoke_res.returncode
                     smoke_units = _parse_libfuzzer_units(smoke_log)
+                    smoke_output = _smoke_output_assessment(
+                        smoke_log,
+                        harness_path.read_text(
+                            encoding="utf-8", errors="replace",
+                        ),
+                    )
                     smoke_state = classify_smoke(
                         smoke_log,
                         executed_units=smoke_units if smoke_units is not None else 0,
                         exit_code=smoke_rc,
                     )
+                    if smoke_output["status"] == "quota_exceeded":
+                        smoke_state = "smoke_output_quota_exceeded"
                 except Exception as exc:
                     smoke_action_failed = True
                     smoke_unavailable_reason = f"no-model smoke run failed: {exc}"
@@ -10574,6 +10838,7 @@ class AutomationDiscoveryEngine:
                             "status": str(smoke_state)[:96],
                             "exit_code": smoke_rc,
                             "executed_units": smoke_units,
+                            "output_quota": smoke_output,
                             "artifact_file_refs": runner_output_manifest_refs(
                                 smoke_actual_action,
                             ),
@@ -10609,6 +10874,9 @@ class AutomationDiscoveryEngine:
                     pass
                 bad_harness_diags = blocking_harness_diagnostics(
                     build_log_text, f"{spec.name}_fuzzer.c")
+                if smoke_output["status"] == "quota_exceeded":
+                    bad_harness_diags.append(
+                        _smoke_output_diagnostic(smoke_output))
                 stages["harness_validity"] = {
                     "build_valid": harness_validity.build_valid,
                     "preconditions_ok": harness_validity.preconditions_ok,
@@ -10621,6 +10889,7 @@ class AutomationDiscoveryEngine:
                     "smoke": smoke_state,
                     "smoke_exit_code": smoke_rc,
                     "smoke_executed_units": smoke_units,
+                    "smoke_output": smoke_output,
                     "smoke_tail_display": (smoke_log or "")[-2048:],
                     "gate_path": "no_model_post_episodes",
                     "smoke_unavailable_reason": smoke_unavailable_reason,

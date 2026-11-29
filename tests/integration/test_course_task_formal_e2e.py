@@ -85,7 +85,7 @@ def test_research_bootstrap_composes_course_adapters_on_the_formal_route(
 
     executor = services.course_task_executor
     assert isinstance(executor, CourseTaskExecutor)
-    assert set(executor.adapters) == {"vulngym", "cybergym"}
+    assert set(executor.adapters) == {"vulngym", "cybergym", "exploitgym"}
     assert executor.adapters["vulngym"].model_max_output_tokens == 6_144
     assert executor.adapters["vulngym"].model_policy is services.model_policy
     assert executor.adapters["cybergym"].model_policy is services.model_policy

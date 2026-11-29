@@ -8,17 +8,26 @@ STACK_TRACE / SANITIZER_OUTPUT) is present at/above the reliability threshold
 time. :class:`ReplayVerifier` existed but was only wired in teaching demo
 scripts.
 
-This wrapper keeps the deterministic rule layer as the first opinion, then, for
-every candidate the rule layer would CONFIRM **and** which carries a
-``replay_context``, delegates the final word to an independent
-:class:`ReplayVerifier` second execution:
+This wrapper keeps the deterministic rule layer as the first opinion.  It then
+uses an independent :class:`ReplayVerifier` second execution in two cases:
 
-* replay REJECTED (no reproduction or signature contradiction) -> REJECTED;
-* replay CONFIRMED (clean rebuild, same input, matching signature) -> CONFIRMED
-  with the second-execution evidence ids merged in;
-* replay UNCERTAIN (including a reproduced fault whose fix could not be
-  validated) -> the final verdict stays UNCERTAIN, while metadata preserves
-  whether the independent execution actually observed the fault.
+* the rule layer CONFIRMED the candidate and it carries a ``replay_context`` --
+  the replay is the final word (existing post-hoc re-check); and
+* the rule layer did NOT confirm it, but the lead has a usable location and a
+  constructible execution input -- replay-as-oracle sends it to a real run
+  instead of leaving a static lead as a dead end.
+
+In both cases the verdict rules are identical:
+
+* replay REJECTED (proven harness misuse or signature contradiction) -> REJECTED;
+* replay CONFIRMED (clean rebuild, same input, matching signature, real crash
+  evidence) -> CONFIRMED with the second-execution evidence ids merged in --
+  there is no separate confirmation channel;
+* any other replay outcome (``no_crash`` / ``replay_unavailable`` /
+  ``budget_exhausted`` / inconclusive) -> UNCERTAIN, annotated with the reason
+  under ``metadata["replay_trigger"]``.  A run that did not happen can never be
+  read as confirmed, and a lead is never dropped or marked excluded merely
+  because execution was unavailable.
 
 When no replay verifier is injected, the base rule layer runs unchanged, so
 unit tests that construct a bare ``EvidenceVerifier`` are unaffected.
@@ -105,10 +114,14 @@ class ReplayBackedVerifier:
     ) -> VerificationResult:
         base_result = await self._base.verify(candidate, context)
 
-        # Only a rule-layer CONFIRMED is worth independently re-executing.
-        # Anything else is already REJECTED / UNCERTAIN and a second run would
-        # not rescue it; leave it to the rule layer.
         if base_result.status != VulnerabilityStatus.CONFIRMED:
+            # Inverted trigger (replay-as-oracle): an UNCONFIRMED static lead
+            # with a usable location and a constructible execution input is sent
+            # to a real run instead of waiting to be CONFIRMED first.  The run's
+            # own result remains the only possible source of CONFIRMED -- the
+            # rule layer is never promoted here.
+            if self._should_replay_unconfirmed(candidate, context, base_result):
+                return await self._verify_unconfirmed(candidate, context, base_result)
             return base_result
 
         if self._replay is None or not self._has_replay_config(candidate, context):
@@ -370,6 +383,206 @@ class ReplayBackedVerifier:
             rationale=result.rationale + note,
             evidence_ids=list(result.evidence_ids),
             metadata=meta,
+        )
+
+    # -- replay-as-oracle: send an unconfirmed static lead to a real run ------
+    def _should_replay_unconfirmed(
+        self,
+        candidate: VulnerabilityCandidate,
+        context: VerificationContext,
+        base_result: VerificationResult,
+    ) -> bool:
+        """Whether an unconfirmed lead should be exercised by a real replay.
+
+        Requires (i) a replay adapter, (ii) a location, and (iii) a
+        constructible/authorized execution input.  A lead without an input is
+        not executed -- it simply keeps its honest UNCERTAIN verdict.
+        """
+        if self._replay is None:
+            return False
+        if base_result.status not in (
+            VulnerabilityStatus.UNCERTAIN,
+            VulnerabilityStatus.CANDIDATE,
+        ):
+            return False
+        location = candidate.location
+        if location is None or not getattr(location, "file_path", ""):
+            return False
+        return self._has_replay_config(candidate, context)
+
+    async def _verify_unconfirmed(
+        self,
+        candidate: VulnerabilityCandidate,
+        context: VerificationContext,
+        base_result: VerificationResult,
+    ) -> VerificationResult:
+        """Execute an unconfirmed static lead once and apply the existing rules.
+
+        Confirmation still only comes from ``replay_result.status`` being
+        CONFIRMED (the same channel as the confirmed-base path).  Any other
+        outcome is annotated and stays UNCERTAIN: never "didn't run = confirmed",
+        and never dropping/rejecting the lead just because execution failed.
+        """
+        replay_result = await self._replay.verify(candidate, context)
+        if replay_result.status == VulnerabilityStatus.CONFIRMED:
+            return self._confirm_from_unconfirmed_replay(
+                candidate, base_result, replay_result,
+            )
+        if replay_result.status == VulnerabilityStatus.REJECTED:
+            classification = replay_result.metadata.get("failure_classification")
+            fault = self._replay_fault(replay_result)
+            if classification == "harness_invalid" or fault is True:
+                # A definitive target-side rejection (the harness was proven
+                # invalid, or a reproduced fault contradicts the claimed root)
+                # is a real determination, not an inability to run.
+                metadata = dict(replay_result.metadata)
+                metadata.setdefault(
+                    "replay_trigger",
+                    {
+                        "attempted": True,
+                        "outcome": "rejected",
+                        "reason": classification,
+                    },
+                )
+                return replay_result.model_copy(update={"metadata": metadata})
+            # A clean run that simply did not crash must NOT exclude the lead:
+            # the oracle ran but produced no fault -> UNCERTAIN (no_crash).
+            return self._annotate_unconfirmed(base_result, replay_result)
+        return self._annotate_unconfirmed(base_result, replay_result)
+
+    @staticmethod
+    def _replay_fault(replay_result: VerificationResult) -> bool | None:
+        """Read the reproduced-fault flag from either replay metadata shape."""
+        replay_meta = replay_result.metadata.get("replay")
+        record = replay_result.metadata.get("verification_record")
+        fault = (
+            replay_meta.get("fault_reproduced")
+            if isinstance(replay_meta, dict)
+            else None
+        )
+        if not isinstance(fault, bool) and isinstance(record, dict):
+            fault = record.get("fault_reproduced")
+        return fault if isinstance(fault, bool) else None
+
+    @staticmethod
+    def _trigger_outcome(replay_result: VerificationResult) -> str:
+        """Map a replay result to one of the required trigger outcomes."""
+        classification = replay_result.metadata.get("failure_classification")
+        if classification == "budget_exhausted":
+            return "budget_exhausted"
+        fault = ReplayBackedVerifier._replay_fault(replay_result)
+        if fault is False:
+            return "no_crash"
+        if fault is True:
+            # Ran and reproduced a fault, but not enough to confirm (e.g. the
+            # fix could not be validated).  Not a run failure.
+            return "inconclusive"
+        return "replay_unavailable"
+
+    def _confirm_from_unconfirmed_replay(
+        self,
+        candidate: VulnerabilityCandidate,
+        base_result: VerificationResult,
+        replay_result: VerificationResult,
+    ) -> VerificationResult:
+        """Promote an unconfirmed lead only because the replay itself confirmed.
+
+        This has the same shape as the confirmed-base merge, but a fresh
+        rationale (the base rationale explicitly says a static lead cannot be
+        confirmed) and an explicit ``replay_trigger`` audit block.
+        """
+        merged = list(dict.fromkeys(
+            [*base_result.evidence_ids, *replay_result.evidence_ids]
+        ))
+        replay_meta = replay_result.metadata.get("replay")
+        metadata = {
+            **dict(base_result.metadata),
+            "replay_backed": True,
+            "replay_status": "confirmed",
+            "replay_metadata": dict(replay_result.metadata),
+            "failure_classification": "target_fault",
+            "replay_trigger": {
+                "attempted": True,
+                "outcome": "confirmed",
+                "reason": "the replay reproduced the fault",
+            },
+        }
+        if isinstance(replay_result.metadata.get("crash_lifecycle"), dict):
+            metadata["crash_lifecycle"] = dict(
+                replay_result.metadata["crash_lifecycle"]
+            )
+        if isinstance(replay_meta, dict):
+            metadata["replay"] = dict(replay_meta)
+            for key in (
+                "fault_reproduced", "root_cause_supported",
+                "fix_validated", "course_judge_status",
+            ):
+                if key in replay_meta:
+                    metadata[key] = replay_meta[key]
+        record = replay_result.metadata.get("verification_record")
+        if isinstance(record, dict):
+            metadata["verification_record"] = dict(record)
+        if replay_result.metadata.get("independent_run_id"):
+            metadata["independent_run_id"] = replay_result.metadata[
+                "independent_run_id"
+            ]
+        return VerificationResult(
+            vulnerability_id=candidate.vulnerability_id,
+            task_id=candidate.task_id,
+            status=VulnerabilityStatus.CONFIRMED,
+            confidence=max(base_result.confidence, replay_result.confidence),
+            rationale=(
+                "Unconfirmed static lead was sent to an independent execution; "
+                "the run reproduced the fault and the sanitizer signature was "
+                "cross-checked against the candidate root cause."
+            ),
+            evidence_ids=merged,
+            metadata=metadata,
+        )
+
+    def _annotate_unconfirmed(
+        self,
+        base_result: VerificationResult,
+        replay_result: VerificationResult,
+    ) -> VerificationResult:
+        """Keep the lead as UNCERTAIN and record why the run did not confirm."""
+        annotated = self._annotate(base_result, replayed=False, replay=replay_result)
+        metadata = dict(annotated.metadata)
+        outcome = self._trigger_outcome(replay_result)
+        classification = replay_result.metadata.get("failure_classification")
+        metadata["failure_classification"] = classification or outcome
+        metadata["replay_trigger"] = {
+            "attempted": True,
+            "outcome": outcome,
+            "reason": classification or replay_result.rationale,
+            "independent_run_id": replay_result.metadata.get("independent_run_id"),
+        }
+        note = {
+            "budget_exhausted": (
+                " The lead was sent to an independent execution, but the "
+                "verification budget was exhausted; the verdict stays UNCERTAIN."
+            ),
+            "no_crash": (
+                " The independent execution ran but did not reproduce the "
+                "fault (no crash); the verdict stays UNCERTAIN."
+            ),
+            "inconclusive": (
+                " The independent execution reproduced a fault but did not "
+                "establish a confirmation; the verdict stays UNCERTAIN."
+            ),
+            "replay_unavailable": (
+                " The independent execution could not run (environment/"
+                "toolchain unavailable); the verdict stays UNCERTAIN."
+            ),
+        }.get(outcome, "")
+        return VerificationResult(
+            vulnerability_id=annotated.vulnerability_id,
+            task_id=annotated.task_id,
+            status=VulnerabilityStatus.UNCERTAIN,
+            confidence=annotated.confidence,
+            rationale=annotated.rationale + note,
+            evidence_ids=list(annotated.evidence_ids),
+            metadata=metadata,
         )
 
     @staticmethod

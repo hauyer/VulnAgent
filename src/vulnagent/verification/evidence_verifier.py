@@ -9,10 +9,18 @@ why a candidate was confirmed, rejected, or left uncertain:
 
 * ``CRASH_LOG`` / ``STACK_TRACE`` / ``SANITIZER_OUTPUT`` at/above the runtime
   reliability threshold prove a reachable runtime fault (``CONFIRMED``).
-* ``CONFIRMED`` from static signals requires **at least two distinct probative
-  evidence kinds** (each at/above the probative reliability threshold) **and** a
-  usable location.  Auxiliary signals (fuzz input, coverage, tool result,
-  runtime trace) never count toward confirmation on their own.
+* Static corroboration (two or more independent probative sources at a usable
+  location) is **not** sufficient on its own: it may only ``CONFIRM`` when the
+  candidate references a *completed execution record* -- a real replay / sealed
+  run whose manifest resolves on disk (matching run id, a terminal exit code /
+  state, and every recorded artifact hash).  A declared surface -- a
+  ``test_surface``, a ``replay_context``/``replay_config`` job hand-off, an
+  input recipe, or a PoC path -- is only a *request* to execute; "the path
+  points at an existing file" is no longer a surface.  Without runtime proof or
+  a validated completed-run record the lead stays ``UNCERTAIN``: static
+  agreement can never stand in for execution.  Auxiliary signals (fuzz input,
+  coverage, tool result, runtime trace) never count toward confirmation on
+  their own.
 * A single probative signal is plausible but under-proven -> ``UNCERTAIN``.
 * ``MODEL_REASONING_SUMMARY`` is only ever auxiliary; it can never confirm and
   never raises confidence.  A candidate whose root cause rests ONLY on model
@@ -39,6 +47,7 @@ observed -> root-cause -> impact -> uncertain and never invents a status.
 Only this boundary may emit ``CONFIRMED`` / ``REJECTED`` / ``UNCERTAIN``.
 """
 
+import json
 from collections import Counter
 from enum import Enum
 from pathlib import Path
@@ -163,6 +172,86 @@ def _memory_fault_class(candidate: VulnerabilityCandidate) -> bool:
     return cwe in _MEMORY_FAULT_CWES
 
 
+#: Metadata keys that may name a COMPLETED execution record (an executed replay
+#: or verification run).  A pre-execution hand-off token such as
+#: ``replay_job_id`` is deliberately absent: a job id issued before the run is
+#: not an execution trace.  Every reference is resolved against the on-disk run
+#: manifest (matching run id + terminal exit code/state + verified artifacts).
+_RUN_REFERENCE_KEYS = (
+    "verification_run_id",
+    "independent_run_id",
+    "replay_run_id",
+    "run_id",
+)
+_SENTINEL_VALUES = frozenset(
+    {"", "unknown", "unavailable", "none", "n/a", "false", "no"}
+)
+#: File name of the per-run manifest written by an execution backend.
+_RUN_MANIFEST_NAME = "run_manifest.json"
+
+
+def _concrete(value: object) -> bool:
+    """Reject empty values and the honesty sentinels used elsewhere."""
+    if isinstance(value, str):
+        return value.strip().lower() not in _SENTINEL_VALUES
+    if isinstance(value, (list, tuple, set, dict)):
+        return bool(value)
+    return bool(value)
+
+
+def _sha256_file(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _surface_specs(
+    candidate_metadata: dict | None,
+    context_metadata: dict | None,
+) -> list[tuple[str, object]]:
+    """Return every surface *reference* as ``(name, spec)`` in priority order.
+
+    Each entry is only a candidate reference.  It counts as a surface solely
+    when ``EvidenceVerifier._execution_record`` resolves it to a completed run.
+    """
+    metadata = candidate_metadata or {}
+    context_metadata = context_metadata or {}
+    specs: list[tuple[str, object]] = []
+    # A completed execution record named directly on the candidate / context.
+    for source in (metadata, context_metadata):
+        for key in _RUN_REFERENCE_KEYS:
+            if source.get(key) is not None:
+                specs.append(("execution_record", {key: source.get(key)}))
+    replay_context = metadata.get("replay_context")
+    if replay_context is not None:
+        specs.append(("replay_context", replay_context))
+    replay_config = context_metadata.get("replay_config")
+    if replay_config is not None:
+        specs.append(("replay_config", replay_config))
+    declared = metadata.get("test_surface")
+    if declared is not None:
+        specs.append(("test_surface", declared))
+    if _concrete(metadata.get("input_recipe")) and _concrete(
+        metadata.get("harness_executes")
+    ):
+        specs.append(
+            ("input_recipe+harness", {"harness": metadata.get("harness_executes")})
+        )
+    if _concrete(metadata.get("poc_path")) and (
+        _concrete(metadata.get("image")) or _concrete(metadata.get("command"))
+    ):
+        specs.append(("sealed_image", {"poc_path": metadata.get("poc_path")}))
+    replay = metadata.get("replay")
+    if replay is not None:
+        specs.append(("sealed_image", replay))
+    return specs
+
+
+
 def _referenced_evidence(
     candidate: VulnerabilityCandidate,
     context: VerificationContext,
@@ -201,6 +290,96 @@ class EvidenceVerifier:
             Path(artifact_root) if artifact_root is not None else None
         )
         self._enforce_artifact_identity = enforce_artifact_identity
+
+    # -- R4: a declared surface counts only with a completed execution record --
+    def _load_run_manifest(self, run_id: object) -> dict | None:
+        """Resolve a COMPLETED execution record by its run id, else ``None``.
+
+        An execution record is the manifest an execution backend writes after a
+        real run.  It counts only when the manifest on disk agrees with itself:
+        its ``run_id`` matches, it recorded a terminal exit code or run state,
+        and every artifact it lists still exists with the recorded SHA-256.  A
+        well-formed but dangling reference therefore resolves to ``None`` -- the
+        structure of a field is never trusted on its own.
+        """
+        if self._artifact_root is None or not _concrete(run_id):
+            return None
+        text = str(run_id).strip()
+        if not text or any(sep in text for sep in ("/", "\\", "..")):
+            return None
+        manifest_path = self._artifact_root / text / _RUN_MANIFEST_NAME
+        try:
+            if not manifest_path.is_file():
+                return None
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(manifest, dict) or manifest.get("run_id") != text:
+            return None
+        terminal = isinstance(manifest.get("exit_code"), int) or _concrete(
+            manifest.get("state")
+        )
+        if not terminal:
+            return None
+        entries = manifest.get("evidence")
+        if entries is None:
+            entries = []
+        if not isinstance(entries, list):
+            return None
+        for entry in entries:
+            if not isinstance(entry, dict):
+                return None
+            artifact = entry.get("artifact_path")
+            recorded = entry.get("sha256")
+            if not _concrete(artifact) or not _concrete(recorded):
+                return None
+            path = Path(str(artifact))
+            if not path.is_absolute():
+                path = self._artifact_root / path
+            try:
+                if not path.is_file():
+                    return None
+                digest = _sha256_file(path)
+            except OSError:
+                return None
+            if digest != str(recorded).strip().lower():
+                return None
+        return manifest
+
+    def _execution_record(self, spec: object) -> str | None:
+        """Return the run id when ``spec`` references a completed run, else ``None``.
+
+        Every declared surface (``test_surface``, ``replay_context`` /
+        ``replay_config``, an input recipe, a PoC path) is only a *request* to
+        execute.  It becomes a surface solely when it names a run that a program
+        fact -- the on-disk manifest -- confirms actually executed.
+        """
+        if not isinstance(spec, dict):
+            return None
+        for key in _RUN_REFERENCE_KEYS:
+            value = spec.get(key)
+            if _concrete(value) and self._load_run_manifest(value) is not None:
+                return str(value).strip()
+        return None
+
+    def _execution_surface(
+        self,
+        candidate: VulnerabilityCandidate,
+        context: VerificationContext,
+    ) -> tuple[str, str] | None:
+        """Return ``(surface name, run id)`` only for a completed execution.
+
+        Confirmation from static corroboration is only meaningful when a real
+        execution already happened.  A declaration that merely points at an
+        existing file -- or at a job that never ran -- is not a surface.
+        """
+        for name, spec in _surface_specs(
+            candidate.metadata, context.metadata,
+        ):
+            run_id = self._execution_record(spec)
+            if run_id is not None:
+                return name, run_id
+        return None
 
     def _missing_artifacts(self, items: list[Evidence]) -> list[str]:
         """Return descriptions of runtime-proof artifacts that do not exist OR
@@ -438,6 +617,7 @@ class EvidenceVerifier:
                 unresolved=unresolved,
                 extra={
                     "stage": "runtime_proof",
+                    "confirmation_basis": "runtime_proof",
                     "participating_types": _unique_types(runtime_proof),
                     "independent_sources": self._independence.independent_sources(runtime_proof),
                     "layers": layers,
@@ -445,9 +625,49 @@ class EvidenceVerifier:
             )
 
         # 5. Root-cause corroboration (>=2 independent probative sources +
-        #    usable location).  Guard: memory-fault classes confirm exactly here
-        #    (or via observed_fault), never via impact/auxiliary alone.
+        #    usable location).  Static agreement alone can never confirm: with
+        #    no runtime proof (step 4) it additionally requires a COMPLETED
+        #    execution record (a run manifest that verifies on disk).  A merely
+        #    declared surface is a request to execute, not evidence of it.  This
+        #    closes the "confirmed without execution" hole at the verifier
+        #    itself, not only at the agent gate.  Guard: memory-fault classes
+        #    confirm exactly here (with a record) or via observed_fault, never
+        #    via impact/auxiliary alone.
         if independent_count >= 2 and location_ok:
+            record = self._execution_surface(candidate, context)
+            if record is None:
+                return self._result(
+                    candidate,
+                    status=VulnerabilityStatus.UNCERTAIN,
+                    confidence=round(
+                        min(0.6, 0.3 + _max_reliability(probative) * 0.5),
+                        3,
+                    ),
+                    rationale=(
+                        "Layer root_cause_supported reached "
+                        f"{independent_count} independent probative sources "
+                        f"({', '.join(sorted(probative_kinds))}) at a usable "
+                        "location, but no runtime proof and no completed "
+                        "execution record were supplied.  A declared surface "
+                        "(test surface, replay job, input recipe or PoC path) "
+                        "counts only when the run manifest on disk proves it "
+                        "actually executed; a static-only lead cannot be "
+                        "CONFIRMED without execution."
+                    ),
+                    evidence_ids=evidence_ids,
+                    counts=counts,
+                    unresolved=unresolved,
+                    extra={
+                        "stage": "static_only_no_execution_surface",
+                        "confirmation_basis": None,
+                        "surface_grounding": "unresolved",
+                        "participating_types": probative_kinds,
+                        "independent_sources": independent_sources,
+                        "independent_count": independent_count,
+                        "layers": layers,
+                    },
+                )
+            surface, run_id = record
             return self._result(
                 candidate,
                 status=VulnerabilityStatus.CONFIRMED,
@@ -459,7 +679,9 @@ class EvidenceVerifier:
                     "Layer root_cause_supported: multiple probative evidence "
                     f"kinds ({', '.join(sorted(probative_kinds))}) from "
                     f"{independent_count} independent analysis sources at/above the "
-                    "reliability threshold agree on a usable candidate location."
+                    "reliability threshold agree on a usable candidate location, "
+                    f"and the lead references a completed execution record "
+                    f"({surface}, run id {run_id}) whose manifest verifies on disk."
                     + (
                         " Security-impact layer additionally supported by "
                         "taint/data-flow/call-path to the localized sink."
@@ -472,6 +694,9 @@ class EvidenceVerifier:
                 unresolved=unresolved,
                 extra={
                     "stage": "static_corroboration",
+                    "confirmation_basis": "execution_record",
+                    "execution_surface": surface,
+                    "execution_run_id": run_id,
                     "participating_types": probative_kinds,
                     "independent_sources": independent_sources,
                     "independent_count": independent_count,

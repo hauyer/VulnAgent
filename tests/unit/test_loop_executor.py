@@ -15,6 +15,7 @@ def _h(hid: str) -> Hypothesis:
     return Hypothesis(
         hypothesis_id=hid, cwe="CWE-120", target_sink="strcpy",
         reach_chain=("parse", "strcpy"),
+        callsite="cJSON.c:120",
         falsification="if uncovered, dies",
     )
 

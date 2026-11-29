@@ -35,6 +35,36 @@ from vulnagent.verification.replay_job_builder import build_replay_job
 __all__ = ["result_to_candidate", "evidence_items_to_contracts"]
 
 
+def _derive_location(
+    hypothesis: Hypothesis,
+    location_file: str,
+    location_line: int | None,
+) -> tuple[str, int | None] | None:
+    """Return a concrete ``(file, line)`` or ``None`` when no file is known.
+
+    A candidate without a file locator cannot be verified or reported, so the
+    adapter must not manufacture one with ``file_path=None``.  When the caller
+    does not pass ``location_file`` we fall back to the hypothesis' own
+    ``callsite`` display locator (``file:line``).
+    """
+    file_path = (location_file or "").strip()
+    line = location_line
+    if not file_path:
+        callsite = (hypothesis.callsite or "").strip()
+        if callsite:
+            head, sep, tail = callsite.rpartition(":")
+            if sep and head.strip() and tail.strip().isdigit():
+                file_path = head.strip()
+                if line is None:
+                    line = int(tail.strip())
+            else:
+                file_path = callsite
+    if not file_path:
+        return None
+    return file_path, line
+
+
+
 def _evidence_id(task_id: str, etype: EvidenceType, desc: str, data: dict,
                  artifact_path: str = "") -> str:
     """Deterministic evidence ID bound to task, type, and content hash."""
@@ -73,7 +103,9 @@ def result_to_candidate(
     """Promote a confirmed reflexion result to a frozen CANDIDATE.
 
     Returns None for every non-confirming status — under-observation, Mock,
-    untestable, and inconclusive never become a candidate.
+    untestable, and inconclusive never become a candidate.  A confirmed result
+    with no derivable file locator is also dropped: a candidate is never
+    emitted with ``file_path=None``.
 
     The candidate carries ``evidence_ids`` so the evidence chain is never
     broken; downstream verification can trace the candidate back to raw logs.
@@ -87,6 +119,14 @@ def result_to_candidate(
     """
     if result.status != "confirmed_candidate":
         return None
+
+    # R4 (source half): never emit a candidate with ``file_path=None``.  A
+    # missing locator means the lead cannot be verified or reported, so it is
+    # dropped here rather than entering the queue and being blocked later.
+    location = _derive_location(hypothesis, location_file, location_line)
+    if location is None:
+        return None
+    resolved_file, resolved_line = location
 
     metadata = {"reflexion_status": result.status}
     if vuln_sources and input_path:
@@ -124,9 +164,9 @@ def result_to_candidate(
         ),
         target_id=target_id,
         location=VulnerabilityLocation(
-            file_path=location_file or None,
+            file_path=resolved_file,
             function_name=hypothesis.target_sink,
-            line_start=location_line,
+            line_start=resolved_line,
         ),
         source_agent="research.reflexion",
         source_type="research",
