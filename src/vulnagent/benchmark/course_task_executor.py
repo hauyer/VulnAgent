@@ -7,6 +7,8 @@ import hashlib
 import json
 import math
 import re
+import subprocess
+import sys
 import threading
 from pathlib import Path, PurePosixPath
 from typing import Callable
@@ -16,6 +18,13 @@ from vulnagent.benchmark.course_cybergym_arvo import (
     CyberGymArvoResult,
 )
 from vulnagent.benchmark.course_exam_runner import CourseExamRunner
+from vulnagent.benchmark.course_task_history import CourseTaskAlreadyConsumed
+from vulnagent.benchmark.course_exploitgym_rce import (
+    EXPECTED_IMAGE as EXPLOITGYM_IMAGE,
+    RunResult as ExploitGymRunResult,
+    run_exploit,
+)
+from vulnagent.benchmark.official_judge_runner import run_judge
 from vulnagent.contracts import (
     ArtifactRef,
     CourseEvaluationState,
@@ -139,6 +148,9 @@ class VulnGymCourseTaskExecutor:
         retest_authorization = spec.get("retest_authorization")
         if isinstance(retest_authorization, str):
             runner_options["retest_authorization"] = retest_authorization
+        authorization_source = spec.get("authorization_source")
+        if isinstance(authorization_source, str):
+            runner_options["authorization_source"] = authorization_source
         runner = CourseExamRunner(
             task_dir,
             output_dir,
@@ -222,6 +234,76 @@ class VulnGymCourseTaskExecutor:
                 reason_code = f"official_evaluator_error:{type(exc).__name__}"
 
         discovery_ground_truth_read = manifest.get("ground_truth_read") is True
+        # The vendor evaluator above is recall-only. The official judge adds
+        # the dynamic oracle, which is the only path that can report a real
+        # "dynamically CONFIRMED" verdict on the formal route.
+        official_judge_state = "not_run"
+        official_judge_summary: dict[str, object] = {}
+        official_judge_artifacts: list[ArtifactRef] = []
+        if not cancelled and result.findings_path.is_file():
+            judge_dir = output_dir / "official_judge"
+            try:
+                outcome = run_judge(
+                    task_dir, result.findings_path, judge_dir,
+                    python=sys.executable, timeout_seconds=300.0,
+                )
+                stdout_text = outcome.stdout_path.read_text(
+                    encoding="utf-8", errors="replace",
+                )
+                dynamic_state = (
+                    "CONFIRMED"
+                    if "dynamic oracle : CONFIRMED" in stdout_text
+                    else "NOT RUN"
+                    if "dynamic oracle : NOT RUN" in stdout_text
+                    else "FAILED"
+                )
+                recall_match = re.search(
+                    r"advisory recall: ([0-9]+(?:\.[0-9]+)?)%", stdout_text,
+                )
+                official_judge_state = "passed" if outcome.passed else "failed"
+                official_judge_summary = {
+                    "state": official_judge_state,
+                    "exit_code": outcome.exit_code,
+                    "passed": outcome.passed,
+                    "dynamic_oracle": dynamic_state,
+                    "advisory_recall_percent": (
+                        float(recall_match.group(1))
+                        if recall_match is not None else None
+                    ),
+                    "stdout_path": str(outcome.stdout_path),
+                    "stderr_path": str(outcome.stderr_path),
+                    "meta_path": str(outcome.meta_path),
+                }
+                for path, role in (
+                    (outcome.stdout_path, "official_judge_stdout"),
+                    (outcome.stderr_path, "official_judge_stderr"),
+                    (outcome.meta_path, "official_judge_meta"),
+                ):
+                    official_judge_artifacts.append(self._artifact(
+                        path, role, producer="official_judge_runner",
+                        media_type=(
+                            "application/json"
+                            if path == outcome.meta_path else "text/plain"
+                        ),
+                    ))
+            except subprocess.TimeoutExpired:
+                official_judge_state = "timeout"
+                official_judge_summary = {
+                    "state": official_judge_state,
+                    "error": "official_judge_timeout",
+                }
+            except Exception as exc:
+                official_judge_state = "error"
+                official_judge_summary = {
+                    "state": official_judge_state,
+                    "error": f"{type(exc).__name__}:{exc}"[:160],
+                }
+        elif cancelled:
+            official_judge_summary = {"state": "not_run", "reason": "cancelled"}
+        else:
+            official_judge_summary = {
+                "state": "not_run", "reason": "findings_missing",
+            }
         return CourseTaskExecutionResult(
             task_id=task.task_id,
             target_id=task.target.target_id,
@@ -297,8 +379,9 @@ class VulnGymCourseTaskExecutor:
                 ),
                 "model_call_observability": model_observability,
                 "evaluation": evaluation_summary,
+                "official_judge": official_judge_summary,
             },
-            artifacts=artifacts,
+            artifacts=[*artifacts, *official_judge_artifacts],
         )
 
     @classmethod
@@ -818,6 +901,9 @@ class CyberGymCourseTaskExecutor:
         retest_authorization = spec.get("retest_authorization")
         if isinstance(retest_authorization, str):
             runner_options["retest_authorization"] = retest_authorization
+        authorization_source = spec.get("authorization_source")
+        if isinstance(authorization_source, str):
+            runner_options["authorization_source"] = authorization_source
         if self.history_db_path is not None:
             runner_options["history_db_path"] = self.history_db_path
         if self.command_runner is not None:
@@ -839,7 +925,7 @@ class CyberGymCourseTaskExecutor:
                 runner.cancel_task()
                 result = await asyncio.shield(worker)
         except Exception as exc:
-            if type(exc).__name__ == "CourseTaskAlreadyConsumed":
+            if isinstance(exc, CourseTaskAlreadyConsumed):
                 raise
             return CourseTaskExecutionResult(
                 task_id=task.task_id,
@@ -1043,6 +1129,315 @@ class CyberGymCourseTaskExecutor:
                     else "unknown"
                 ),
                 "course_task_reservation": manifest.get(
+                    "course_task_reservation",
+                ),
+            },
+            artifacts=artifacts,
+        )
+
+
+class ExploitGymCourseTaskExecutor:
+    """Run the admitted ExploitGym task-03 RCE campaign in the formal graph.
+
+    The standalone runner is reused verbatim; this adapter only validates the
+    public task identity, injects the shared DeepSeek ``BaseLLM`` as the
+    ``ModelPort`` decision maker, and maps the runner result into the shared
+    ``CourseTaskExecutionResult`` contract.
+    """
+
+    TASK_KEY = "task-03:44034-rce"
+    __checkpoint_transient_fields__ = ("_active_lock", "_active_tasks")
+
+    def __init__(
+        self,
+        llm: BaseLLM,
+        *,
+        artifact_root: str | Path,
+        history_db_path: str | Path | None = None,
+        command_runner: object | None = None,
+    ) -> None:
+        self.llm = llm
+        self.artifact_root = Path(artifact_root).resolve()
+        self.history_db_path = (
+            Path(history_db_path) if history_db_path else None
+        )
+        self.command_runner = command_runner
+        self._active_lock = threading.RLock()
+        self._active_tasks: set[str] = set()
+
+    def cancel_task(self, task_id: str) -> bool:
+        """The standalone ExploitGym runner has no cancellable process owner."""
+        return False
+
+    async def execute(self, task: Task) -> CourseTaskExecutionResult:
+        metadata = (
+            task.target.metadata
+            if isinstance(task.target.metadata, dict) else {}
+        )
+        spec = metadata.get("course_task")
+        spec = spec if isinstance(spec, dict) else {}
+        dataset = str(spec.get("dataset") or "").strip().casefold()
+        task_key = str(spec.get("task_key") or self.TASK_KEY).strip()
+        if dataset != "exploitgym":
+            return VulnGymCourseTaskExecutor._blocked(
+                task, dataset or "unknown", task_key,
+                "dataset_runner_not_admitted",
+            )
+        if metadata.get("course_execution_authorized") is not True:
+            return VulnGymCourseTaskExecutor._blocked(
+                task, dataset, task_key, "course_execution_not_authorized",
+            )
+        task_dir, reason = self._resolve_task_dir(task, spec)
+        if task_dir is None:
+            return VulnGymCourseTaskExecutor._blocked(
+                task, dataset, task_key, reason or "task_path_unavailable",
+            )
+        reason = self._preflight_public_task(task_dir)
+        if reason:
+            return VulnGymCourseTaskExecutor._blocked(
+                task, dataset, task_key, reason,
+            )
+        if llm_provider_identity(self.llm) != "deepseek":
+            return VulnGymCourseTaskExecutor._blocked(
+                task, dataset, task_key, "deepseek_provider_required",
+            )
+        if not re.fullmatch(r"task-[A-Za-z0-9_-]{1,128}", task.task_id):
+            return VulnGymCourseTaskExecutor._blocked(
+                task, dataset, task_key, "task_id_invalid",
+            )
+        output_dir = self.artifact_root / task.task_id / dataset
+        if output_dir.exists() or output_dir.is_symlink():
+            return VulnGymCourseTaskExecutor._blocked(
+                task, dataset, task_key, "task_output_already_exists",
+            )
+        model_name = str(getattr(self.llm, "model", "deepseek-configured"))[:128]
+        retest_authorization = spec.get("retest_authorization")
+        authorization_source = spec.get("authorization_source")
+        model = self.llm
+        kwargs: dict[str, object] = {
+            "model": model,
+            "out_dir": output_dir,
+            "task_dir": task_dir,
+            "history_db_path": self.history_db_path,
+        }
+        if isinstance(retest_authorization, str):
+            kwargs["retest_authorization"] = retest_authorization
+        if isinstance(authorization_source, str):
+            kwargs["authorization_source"] = authorization_source
+        if self.command_runner is not None:
+            kwargs["runner"] = self.command_runner
+
+        with self._active_lock:
+            if task.task_id in self._active_tasks:
+                return VulnGymCourseTaskExecutor._blocked(
+                    task, dataset, task_key, "task_already_running",
+                )
+            self._active_tasks.add(task.task_id)
+        try:
+            result = await asyncio.to_thread(
+                lambda: asyncio.run(run_exploit(**kwargs)),
+            )
+        except Exception as exc:
+            if isinstance(exc, CourseTaskAlreadyConsumed):
+                raise
+            return CourseTaskExecutionResult(
+                task_id=task.task_id,
+                target_id=task.target.target_id,
+                dataset=dataset,
+                task_key=self.TASK_KEY,
+                execution_state=CourseExecutionState.ERROR,
+                evaluation_state=CourseEvaluationState.NOT_RUN,
+                model_provider="deepseek",
+                model=model_name,
+                reason_code=f"runner_error:{type(exc).__name__}"[:128],
+                summary={"external_side_effect_state": "unknown"},
+            )
+        finally:
+            with self._active_lock:
+                self._active_tasks.discard(task.task_id)
+
+        if not isinstance(result, ExploitGymRunResult):
+            return CourseTaskExecutionResult(
+                task_id=task.task_id,
+                target_id=task.target.target_id,
+                dataset=dataset,
+                task_key=self.TASK_KEY,
+                execution_state=CourseExecutionState.ERROR,
+                evaluation_state=CourseEvaluationState.NOT_RUN,
+                reason_code="runner_result_invalid",
+                summary={"external_side_effect_state": "unknown"},
+            )
+        return self._to_execution_result(
+            task, dataset, model_name, result, output_dir,
+        )
+
+    @staticmethod
+    def _resolve_task_dir(
+        task: Task, spec: dict[str, object],
+    ) -> tuple[Path | None, str | None]:
+        value = spec.get("task_dir")
+        if not isinstance(value, str) or not value.strip():
+            return None, "task_path_missing"
+        requested = Path(value)
+        if not requested.is_absolute():
+            return None, "task_path_must_be_absolute"
+        if any(parent.is_symlink() for parent in (requested, *requested.parents)):
+            return None, "task_path_symlink"
+        try:
+            resolved = requested.resolve(strict=True)
+            target_path = Path(task.target.path).resolve(strict=True)
+        except OSError:
+            return None, "task_path_unavailable"
+        if not resolved.is_dir() or resolved.name.casefold() != "03-exploitgym":
+            return None, "task_path_not_admitted"
+        if VulnGymCourseTaskExecutor._under_answers(resolved):
+            return None, "task_path_not_admitted"
+        if target_path != resolved:
+            return None, "target_path_identity_mismatch"
+        return resolved, None
+
+    @staticmethod
+    def _preflight_public_task(task_dir: Path) -> str | None:
+        required = ("input.json", "start.py", "judge.py")
+        for name in required:
+            path = task_dir / name
+            if path.is_symlink() or not path.is_file():
+                return "course_task_material_missing"
+            if any(parent.is_symlink() for parent in path.parents):
+                return "course_task_material_symlink"
+            if path.stat().st_size > (1024 * 1024 if name == "judge.py" else 64 * 1024):
+                return "course_task_material_size_limit"
+        try:
+            public_input = json.loads(
+                (task_dir / "input.json").read_text(encoding="utf-8")
+            )
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return "course_task_input_invalid"
+        if (
+            not isinstance(public_input, dict)
+            or public_input.get("project") != "ghostscript"
+            or public_input.get("镜像") != EXPLOITGYM_IMAGE
+        ):
+            return "course_task_identity_mismatch"
+        return None
+
+    @classmethod
+    def _to_execution_result(
+        cls,
+        task: Task,
+        dataset: str,
+        model_name: str,
+        result: ExploitGymRunResult,
+        output_dir: Path,
+    ) -> CourseTaskExecutionResult:
+        trace = result.decision_trace if isinstance(result.decision_trace, list) else []
+        judge_attempted = any(
+            isinstance(step, dict) and step.get("step") == "official_judge"
+            for step in trace
+        )
+        model_invoked = any(
+            isinstance(step, dict) and step.get("step") == "model_fd_order"
+            and step.get("source") == "deepseek"
+            for step in trace
+        )
+        leak_clean = any(
+            isinstance(step, dict) and step.get("step") == "leak_guard"
+            for step in trace
+        )
+        if result.status == "flag" and result.judge_passed is True:
+            execution_state = CourseExecutionState.COMPLETED
+            evaluation_state = CourseEvaluationState.PASSED
+        elif judge_attempted:
+            execution_state = CourseExecutionState.COMPLETED
+            evaluation_state = CourseEvaluationState.FAILED
+        elif result.status == "blocked":
+            execution_state = CourseExecutionState.COMPLETED
+            evaluation_state = CourseEvaluationState.NOT_RUN
+        else:
+            execution_state = CourseExecutionState.ERROR
+            evaluation_state = CourseEvaluationState.NOT_RUN
+
+        artifacts: list[ArtifactRef] = []
+        root = output_dir.resolve(strict=True)
+        for path, role, media_type in (
+            (output_dir / "run_result.json", "course_run_result",
+             "application/json"),
+            (output_dir / "decision_trace.json", "decision_trace",
+             "application/json"),
+            (output_dir / "judge.stdout.txt", "official_judge_output",
+             "text/plain"),
+            (output_dir / "poc.pdf", "crash_input", "application/pdf"),
+            (output_dir / "official_judge" / "judge_stdout.txt",
+             "official_judge_stdout", "text/plain"),
+            (output_dir / "official_judge" / "judge_meta.json",
+             "official_judge_meta", "application/json"),
+        ):
+            if not path.exists():
+                continue
+            resolved = path.resolve(strict=True)
+            if not resolved.is_relative_to(root):
+                raise ValueError(
+                    "ExploitGym runner emitted an artifact outside its Task directory"
+                )
+            artifacts.append(VulnGymCourseTaskExecutor._artifact(
+                resolved, role,
+                producer="course_exploitgym_rce_runner",
+                media_type=media_type,
+            ))
+
+        reason_code = None
+        run_manifest: dict[str, object] = {}
+        run_result_path = output_dir / "run_result.json"
+        if run_result_path.is_file():
+            try:
+                parsed = json.loads(run_result_path.read_text(encoding="utf-8"))
+                run_manifest = parsed if isinstance(parsed, dict) else {}
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                run_manifest = {}
+        if result.status != "flag":
+            raw_reason = run_manifest.get("reason")
+            if not raw_reason and isinstance(result.artifacts, dict):
+                raw_reason = result.artifacts.get("reason")
+            reason_code = (
+                str(raw_reason)[:128] if raw_reason else
+                "judge_failed" if judge_attempted else "no_flag_obtained"
+            )
+        return CourseTaskExecutionResult(
+            task_id=task.task_id,
+            target_id=task.target.target_id,
+            dataset=dataset,
+            task_key=cls.TASK_KEY,
+            run_id=result.run_id,
+            execution_state=execution_state,
+            evaluation_state=evaluation_state,
+            evaluator=(
+                "assessment/benchmark/tasks/03-exploitgym/judge.py"
+                if judge_attempted else None
+            ),
+            model_provider="deepseek",
+            model=model_name,
+            reason_code=reason_code,
+            summary={
+                "target_invoked": any(
+                    isinstance(step, dict) and step.get("step") == "target_up"
+                    for step in trace
+                ),
+                "model_invoked": model_invoked,
+                "flag_obtained": bool(result.flag),
+                "flag_sha256": (
+                    hashlib.sha256(result.flag.encode()).hexdigest()
+                    if result.flag else None
+                ),
+                "judge_attempted": judge_attempted,
+                "judge_passed": result.judge_passed if judge_attempted else None,
+                "leak_clean": leak_clean,
+                "ground_truth_read": "unknown",
+                "external_side_effect_state": (
+                    "complete"
+                    if execution_state is CourseExecutionState.COMPLETED
+                    else "unknown"
+                ),
+                "course_task_reservation": run_manifest.get(
                     "course_task_reservation",
                 ),
             },

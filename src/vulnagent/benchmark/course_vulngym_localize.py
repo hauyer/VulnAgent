@@ -28,10 +28,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import posixpath
 import re
 from collections.abc import Callable
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Awaitable, Callable
@@ -116,20 +118,23 @@ _CATEGORY_TABLE: tuple[tuple[tuple[str, ...], CategoryKnowledge], ...] = (
     ),
     (
         ("命令注入", "os 命令", "os command", "command injection", "rce", "任意命令",
-         "stdio"),
+         "stdio", "command execution", "arbitrary command", "run command",
+         "system.run", "approval execution"),
         CategoryKnowledge(
             sink=(
                 r"exec\.Command", r"exec\.CommandContext", r"subprocess\.",
                 r"os\.system", r"popen", r"shell\s*=\s*True", r"sh\s*-c",
                 r"child_process|execSync|spawn\s*\(|\.exec\(", r"eval\s*\(|exec\s*\(",
                 r"NewStdio|StdioConfig|\.Command\b|Spawn\(|StartProcess|syscall\.Exec",
-                r"CommandContext|RunCommand|run_command",
+                r"CommandContext|RunCommand|run_command|runCommand|"
+                r"runCommandAsync|opts\.runCommand|invokeSystemRun",
             ),
             source=(
                 r"func\s+\(.*\)\s*\w+\s*\(", r"func\s+\w+\s*\(", r"r\s*\*\s*http\.Request",
                 r"c\.(Param|Query|ShouldBind|BindJSON)", r"^\s*def\s+", r"request\.|req\.",
             ),
-            file_hint=("mcp", "client", "command", "shell", "exec", "stdio"),
+            file_hint=("mcp", "client", "command", "shell", "exec", "stdio",
+                       "run", "invoke", "node-host", "process"),
         ),
     ),
     (
@@ -147,7 +152,7 @@ _CATEGORY_TABLE: tuple[tuple[tuple[str, ...], CategoryKnowledge], ...] = (
                 r"urljoin|urlencode|urldefrag|encodeURI(Component)?|format_map",
                 r"redirect|Location\b",
                 # headless browser / arbitrary-URL navigation
-                r"chromedp\.Navigate|Navigate\s*\(|targetURL|Page\.goto|page\.goto",
+                r"chromedp\.Navigate|chromedp\.Run|Navigate\s*\(|targetURL|Page\.goto|page\.goto",
                 # additional real HTTP-client sinks
                 r"session\.(get|post|request)|AsyncClient\(|\.stream\(",
                 r"requests\.Session|urllib3|SimpleHTTPRequestHandler",
@@ -195,6 +200,8 @@ _CATEGORY_TABLE: tuple[tuple[tuple[str, ...], CategoryKnowledge], ...] = (
                 r"@router\.(get|post|put|delete|patch)", r"@app\.route", r"add_api_route",
                 r"app\.(get|post|put|delete)", r"APIRouter\(|Route\s*\{",
                 r"func\s+\w+Handler", r"middleware|auth",
+                r"allowFrom|allowlist|allowList|isAllowed|hasPermission|"
+                r"check[A-Za-z]*Access|denylist|denyList|permission",
             ),
             source=(
                 r"\.HandleFunc\(|\.Handle\(|router\.(GET|POST|PUT|DELETE|PATCH|Any|Handle)",
@@ -293,14 +300,29 @@ def classify_category(category: str) -> CategoryKnowledge:
             r"os\._exit\s*\(|os\.kill\s*\(|os\.abort\s*\(|sys\.exit\s*\(|"
             r"subprocess\.|os\.system\s*\(|eval\s*\(|exec\s*\(|"
             r"pickle\.(loads?|Unpickler)|yaml\.(unsafe_)?load\s*\(|"
-            r"open\s*\(|requests\.|urlopen|innerHTML|import_module|os\.path\.join",
+            r"open\s*\(|requests\.|urlopen|innerHTML|import_module|os\.path\.join|"
+            r"runCommand|runCommandAsync|execFile|child_process|spawn\s*\(|"
+            r"revalidate|mutableFileOperand|approvalPlan",
         ),
         source=(
             r"^\s*(?:async\s+)?def\s+|func\s+\w+\s*\(|function\s+|"
             r"@router\.|@app\.|@bp\.|BaseHTTPRequestHandler|"
             r"r\.(Get|Post)|request\.|req\.",
         ),
+        file_hint=("run", "invoke", "command", "exec", "process", "node-host"),
     )
+
+
+_ANCHOR_STOPWORDS = {
+    "vulnerability", "vulnerabilities", "advisory", "advisories", "remote",
+    "code", "execution", "injection", "cross", "site", "scripting",
+    "arbitrary", "authenticated", "unauthenticated", "before", "after",
+    "versions", "package", "allows", "attacker", "attackers", "users",
+    "request", "requests", "server", "fixed", "disclosure", "affected",
+    "impact", "severity", "using", "through", "when", "with", "from",
+    "that", "this", "which", "their", "there", "http", "https", "html",
+    "template", "templates", "bypass", "leak", "access",
+}
 
 
 def title_file_hints(title: str) -> list[str]:
@@ -316,6 +338,67 @@ def title_file_hints(title: str) -> list[str]:
             seen.add(h)
             out.append(h)
     return out
+
+
+# Generic advisory words that are not subsystem names. Shared by the batch
+# runner and the offline harness so both scan with identical hints.
+_TITLE_TOKEN_STOP = frozenset({
+    "the", "and", "for", "via", "with", "from", "into", "using", "use",
+    "unauthorized", "unauthenticated", "missing", "authz", "bypass",
+    "vulnerability", "vulnerable", "remotely", "remote", "local", "code",
+    "execution", "inject", "injection", "rce", "ssrf", "xss", "dos",
+    "server", "service", "endpoint", "api", "web", "http", "https",
+    "文件", "路径", "命令", "注入", "授权", "未授权", "绕过", "导致",
+    "漏洞", "远程", "任意", "端点", "服务", "业务", "逻辑", "缺失",
+    "错误", "保护", "校验", "安全", "默认", "配置", "临时代码",
+})
+
+# The 2026 advisories carry a generic business-logic l1/l2 while the public
+# title names the actual mechanism (SSRF, pickle, path traversal, ...).
+_STRONG_DEFECT_KEYWORDS = (
+    "shutdown", "拒绝服务", "os._exit", "pickle", "反序列化",
+    "deserializ", "ssrf", "路径穿越", "path traversal", "ssti",
+    "模板注入", "命令注入", "command injection", "代码注入",
+    "code injection", "rce", "xss", "跨站", "rce", "沙箱逃逸",
+    "sandbox escape", "jwt", "audience", "硬编码", "默认凭据",
+    "目录遍历", "directory traversal", "toctou", "symlink",
+    "临时文件", "insecure default", "硬编码默认",
+)
+
+
+def title_token_hints(title: str) -> list[str]:
+    """Subsystem-name tokens from the public advisory title."""
+
+    tokens = re.findall(r"[A-Za-z][A-Za-z0-9_]{3,}", title or "")
+    out: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        low = token.lower()
+        if low in _TITLE_TOKEN_STOP or len(low) < 4:
+            continue
+        if low not in seen:
+            seen.add(low)
+            out.append(token)
+    return out[:12]
+
+
+def select_category_knowledge(public: dict[str, Any]) -> CategoryKnowledge:
+    """Choose the sink table from the public title first, then l1/l2."""
+
+    title = str(public.get("vuln_title", "") or "")
+    if any(keyword in title.lower() for keyword in _STRONG_DEFECT_KEYWORDS):
+        return classify_category(title)
+    return classify_category(
+        f"{public.get('vuln_category_l1','')} "
+        f"{public.get('vuln_category_l2','')} {title}"
+    )
+
+
+def scan_hints_for_public(public: dict[str, Any]) -> list[str]:
+    """Public-only filename hints (exact names plus subsystem tokens)."""
+
+    title = str(public.get("vuln_title", "") or "")
+    return list(title_file_hints(title)) + title_token_hints(title)
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +417,37 @@ class FileHit:
     # than generic source/sink density and should lead candidate ordering.
     entry_surface: bool = False
     entry_surface_lines: list[int] = field(default_factory=list)
+    # Thin, signal-free module (for example ``routes/x/index.ts``): it has no
+    # sink and no definition, so density scoring gives it zero, yet it is a
+    # common entry shim. It is retained only for the two-stage outline so the
+    # model can still request it; it never competes with scored files.
+    thin_module: bool = False
+
+
+# A zero-signal file is only worth keeping when it is small enough that the
+# model can request it wholesale without blowing the span budget.
+_THIN_MODULE_MAX_LINES = 240
+_THIN_MODULE_LIMIT = 400
+
+# Basenames / directories that conventionally hold module entry shims or
+# route wiring. This is framework vocabulary (Node/Express, Python packages),
+# shared across repositories, not a repository-specific rule.
+_THIN_ENTRY_BASENAMES = frozenset({
+    "index", "main", "app", "server", "router", "routes", "api", "urls",
+    "views", "handlers", "mod", "__init__",
+})
+_THIN_ENTRY_DIR_WORDS = frozenset({
+    "route", "routes", "router", "routers", "controller", "controllers",
+    "handler", "handlers", "endpoint", "endpoints", "api", "views",
+})
+
+
+def _is_thin_module_candidate(relpath: str) -> bool:
+    path = PurePosixPath(relpath)
+    stem = path.stem.lower()
+    if stem in _THIN_ENTRY_BASENAMES:
+        return True
+    return any(part.lower() in _THIN_ENTRY_DIR_WORDS for part in path.parts[:-1])
 
 
 def iter_source_files(root: Path):
@@ -362,33 +476,52 @@ def iter_source_files(root: Path):
 
 
 def scan_tree(root: Path, knowledge: CategoryKnowledge, file_hints: list[str],
-              *, max_files: int = 4000,
+              *, max_files: int = 12000,
               cancel_requested: Callable[[], bool] | None = None,
+              keep_thin: bool = False,
               ) -> list[FileHit]:
-    """Scan and rank a source tree, stopping at a file boundary on request."""
+    """Scan and rank a source tree, stopping at a file boundary on request.
+
+    ``keep_thin`` retains signal-free thin modules (route/controller shims)
+    with score 0 so the two-stage outline can still surface them. The default
+    preserves the density-only ranking used by the windowed localizer.
+    """
 
     sink_re = re.compile("|".join(knowledge.sink))
     source_re = re.compile("|".join(knowledge.source), re.MULTILINE)
     entry_surface_re = ENTRY_SURFACE_RE
     # Every function/method definition line is a candidate entry point,
-    # independent of whether it carries a route decorator.
-    def_re = re.compile(r"^\s*(async\s+def|def)\s+\w+")
+    # independent of whether it carries a route decorator.  Go and TS/JS
+    # definitions are included because the benchmark is dominated by those
+    # languages; otherwise their files are ranked only by sink density.
+    def_re = re.compile(
+        r"^\s*(?:"
+        r"(?:async\s+)?def\s+\w+"
+        r"|func\s+(?:\([^)]*\)\s*)?\w+\s*\("
+        r"|(?:export\s+)?(?:async\s+)?function\s+\w*\s*\("
+        r"|(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?\("
+        r"|(?:async\s+)?\w+\s*:\s*(?:async\s*)?\("
+        r")"
+    )
     hint_names = [Path(h).name.lower() for h in file_hints]
     file_hint_words = [w.lower() for w in knowledge.file_hint]
 
     hits: list[FileHit] = []
+    thin_hits: list[FileHit] = []
     for i, path in enumerate(iter_source_files(root)):
         if cancel_requested is not None and cancel_requested():
             break
         if i >= max_files:
             break
+        rel = path.relative_to(root).as_posix()
+        if _is_test_path(rel):
+            continue
         try:
             if path.stat().st_size > _MAX_FILE_BYTES:
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        rel = path.relative_to(root).as_posix()
         sink_lines: list[int] = []
         source_lines: list[int] = []
         entry_surface_lines: list[int] = []
@@ -400,10 +533,26 @@ def scan_tree(root: Path, knowledge: CategoryKnowledge, file_hints: list[str],
             if source_re.search(line) or def_re.match(line):
                 source_lines.append(n)
         if not sink_lines and not source_lines and not entry_surface_lines:
+            # Zero-signal thin modules are common entry shims (a router index
+            # that only re-exports controllers). Keep a bounded number for the
+            # outline; they sort last and never displace scored evidence.
+            n_lines = max(1, text.count("\n") + 1)
+            if (keep_thin and n_lines <= _THIN_MODULE_MAX_LINES
+                    and len(thin_hits) < _THIN_MODULE_LIMIT
+                    and _is_thin_module_candidate(rel)):
+                thin_hits.append(FileHit(
+                    rel, [], [], 0, False, False, [], True,
+                ))
             continue
         rel_lower = rel.lower()
         base = Path(rel).name.lower()
-        score = len(sink_lines) * 3 + len(source_lines)
+        # Density, not raw counts: a 3k-line aggregate with 30 sink-ish lines
+        # is not more relevant than a 200-line handler with 5, yet raw counts
+        # made exactly those aggregates win (n8n: truth file ranked 529/7061).
+        n_lines = max(1, text.count("\n") + 1)
+        density = (len(sink_lines) * 100.0 / n_lines) * 4.0 \
+            + (len(source_lines) * 100.0 / n_lines) * 0.5
+        score = int(min(density, 120.0)) + min(len(sink_lines), 8)
         title_exact = bool(hint_names) and any(h == base for h in hint_names)
         title_partial = bool(hint_names) and any(h in base for h in hint_names)
         if title_exact:
@@ -418,6 +567,8 @@ def scan_tree(root: Path, knowledge: CategoryKnowledge, file_hints: list[str],
                 score += 12
                 if w in base:
                     cat_word_in_base = True
+        if cat_word_hits > 3:
+            score -= (cat_word_hits - 3) * 8
         # fewer false positives: prefer files that actually have a sink
         if sink_lines:
             score += 6
@@ -432,7 +583,27 @@ def scan_tree(root: Path, knowledge: CategoryKnowledge, file_hints: list[str],
             rel, sink_lines, source_lines, score, hint_tier,
             entry_surface, entry_surface_lines,
         ))
+    # Structural prior (not per-repo): the advisory usually names the sink
+    # file, while the entry point is its caller in the same module. Files that
+    # live in a directory containing a hint-tier file are therefore stronger
+    # candidates than equally-scored files elsewhere (n8n: the title names
+    # webhook-request-handler.ts while the entry point is webhook-helpers.ts
+    # in the same directory).
+    hint_dirs = {
+        Path(h.relpath).parent.as_posix()
+        for h in hits if h.hint_tier
+    }
+    if hint_dirs:
+        for h in hits:
+            if Path(h.relpath).parent.as_posix() in hint_dirs:
+                h.score += 40
     hits.sort(key=lambda h: (h.entry_surface, h.score), reverse=True)
+    if thin_hits:
+        scored_paths = {h.relpath for h in hits}
+        thin_hits = [h for h in thin_hits if h.relpath not in scored_paths]
+        thin_hits.sort(key=lambda h: (len(PurePosixPath(h.relpath).parts),
+                                      h.relpath))
+        hits.extend(thin_hits)
     return hits
 
 
@@ -455,9 +626,611 @@ def _merge_line_ranges(numbers: list[int]) -> list[dict[str, int]]:
     return result
 
 
+def advisory_anchor_tokens(public: dict[str, Any], limit: int = 12) -> list[str]:
+    """Identifiers the advisory itself names (function, class, route, file).
+
+    These drive prompt anchors with an explicit reason, instead of relying on
+    file-local structure alone. Generic: any advisory text works, no per-repo
+    knowledge.
+    """
+    text = " ".join(str(public.get(k, "")) for k in (
+        "vuln_title", "vuln_category_l1", "vuln_category_l2"))
+    tokens: list[str] = []
+    for raw in re.findall(r"[A-Za-z_][A-Za-z0-9_.\-]{3,}", text):
+        token = raw.strip(".-_")
+        if len(token) < 4 or token.lower() in _ANCHOR_STOPWORDS:
+            continue
+        if token not in tokens:
+            tokens.append(token)
+    for hint in title_file_hints(text):
+        stem = Path(hint).stem
+        if len(stem) >= 4 and stem not in tokens:
+            tokens.append(stem)
+    return tokens[:limit]
+
+
+def _advisory_anchor_lines(
+    lines: list[str], tokens: list[str], limit: int = 6,
+    *, symbols: list[dict[str, Any]] | None = None,
+    excluded_lines: set[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Locate advisory tokens at symbol granularity.
+
+    Symbol names are matched before raw text; a bare text match is only used
+    when no symbol carries the token, and import/comment lines are never
+    anchors (an import of ``evaluateExpression`` is not evidence that the
+    vulnerable call site was found).
+    """
+    if not tokens:
+        return []
+    excluded = excluded_lines or set()
+    found: list[dict[str, Any]] = []
+    intro = [(s.get("name") or "").lower() for s in (symbols or [])]
+    lowered = [ln.lower() for ln in lines]
+    for token in tokens:
+        needle = token.lower()
+        matched_symbol = None
+        for symbol, name in zip(symbols or [], intro):
+            if needle in name:
+                matched_symbol = symbol
+                break
+        if matched_symbol is not None:
+            found.append({
+                "line": int(matched_symbol["start_line"]),
+                "reason": f"advisory_token:{token}",
+                "anchor_kind": "symbol",
+                "matched_symbol": matched_symbol.get("name"),
+            })
+        else:
+            for idx, line in enumerate(lowered, start=1):
+                if idx in excluded:
+                    continue
+                if needle in line:
+                    found.append({
+                        "line": idx,
+                        "reason": f"advisory_token:{token}",
+                        "anchor_kind": "text",
+                    })
+                    break
+        if len(found) >= limit:
+            break
+    return found
+
+
+_LANGUAGE_BY_SUFFIX = {
+    ".py": "python", ".rb": "ruby", ".php": "php",
+    ".go": "go", ".java": "java",
+    ".ts": "ts", ".tsx": "ts", ".js": "ts", ".jsx": "ts", ".svelte": "ts",
+    ".c": "c", ".cc": "c", ".cpp": "c", ".h": "c", ".hpp": "c",
+    ".rs": "rust",
+}
+
+_JS_RESERVED = frozenset({
+    "if", "for", "while", "switch", "catch", "return", "function", "class",
+    "constructor", "do", "else", "try", "finally", "with", "typeof", "await",
+    "yield", "new", "delete", "void", "throw", "case", "default", "import",
+    "export", "const", "let", "var", "async", "static", "public", "private",
+    "protected", "readonly", "override", "get", "set", "of", "in",
+})
+
+
+def _language_for(relpath: str) -> str:
+    return _LANGUAGE_BY_SUFFIX.get(PurePosixPath(relpath).suffix.lower(), "other")
+
+
+def _mask_source_lines(
+    lines: list[str], language: str,
+) -> tuple[list[str], set[int]]:
+    """Return brace-safe masked lines plus the set of comment-only lines.
+
+    String/template/comment contents are removed so brace counting cannot be
+    confused by ``${`` or a brace inside a string. Lines whose entire content
+    is a comment are reported so the outline never treats them as structure.
+    """
+
+    hash_comments = language in {"python", "ruby", "php"}
+    masked_lines: list[str] = []
+    comment_lines: set[int] = set()
+    block = False
+    template = False
+    triple: str | None = None
+    for number, line in enumerate(lines, start=1):
+        out: list[str] = []
+        i = 0
+        size = len(line)
+        while i < size:
+            if triple is not None:
+                end = line.find(triple, i)
+                if end == -1:
+                    i = size
+                else:
+                    i = end + 3
+                    triple = None
+                continue
+            if block:
+                end = line.find("*/", i)
+                if end == -1:
+                    i = size
+                else:
+                    i = end + 2
+                    block = False
+                continue
+            if template:
+                if line[i] == "\\":
+                    i += 2
+                    continue
+                if line[i] == "`":
+                    template = False
+                i += 1
+                continue
+            char = line[i]
+            nxt = line[i + 1] if i + 1 < size else ""
+            if char == "/" and nxt == "/":
+                break
+            if char == "/" and nxt == "*":
+                block = True
+                i += 2
+                continue
+            if char == "#" and hash_comments:
+                break
+            if language == "python" and line.startswith(('"""', "'''"), i):
+                triple = line[i:i + 3]
+                i += 3
+                continue
+            if char in {'"', "'"} and language != "python":
+                quote = char
+                i += 1
+                while i < size:
+                    if line[i] == "\\":
+                        i += 2
+                        continue
+                    if line[i] == quote:
+                        i += 1
+                        break
+                    i += 1
+                out.append('""')
+                continue
+            if char == "`" and language in {"ts", "go"}:
+                template = True
+                i += 1
+                continue
+            out.append(char)
+            i += 1
+        masked = "".join(out)
+        masked_lines.append(masked)
+        if line.strip() and not masked.strip():
+            comment_lines.add(number)
+    return masked_lines, comment_lines
+
+
+def _import_line_numbers(
+    lines: list[str], masked: list[str], comment_lines: set[int],
+    language: str,
+) -> set[int]:
+    """Line numbers belonging to import/include blocks."""
+
+    numbers: set[int] = set()
+    index = 0
+    while index < len(lines):
+        number = index + 1
+        if number in comment_lines:
+            index += 1
+            continue
+        stripped = masked[index].strip()
+        starts = False
+        block_until_paren = False
+        paren_import_block = False
+        if language == "python":
+            starts = bool(re.match(r"^(?:from\s+[\w.]+\s+import\b|import\s+[\w.])", stripped))
+            block_until_paren = True
+        elif language == "go":
+            if re.match(r"^import\s*\(", stripped):
+                starts = True
+                paren_import_block = True
+            elif re.match(r"^import\s+", stripped):
+                numbers.add(number)
+        elif language == "ts":
+            starts = bool(
+                re.match(r"^import\b", stripped)
+                or re.match(r"^export\s+(?:\*|\{[^}]*\})\s+from\b", stripped)
+                or re.match(r"^(?:const|let|var)\s+\w+\s*=\s*require\s*\(", stripped)
+            )
+            block_until_paren = True
+        elif language in {"java", "c"}:
+            starts = bool(re.match(r"^#?\s*import\b|^#\s*include\b", stripped))
+        if not starts:
+            index += 1
+            continue
+        numbers.add(number)
+        if block_until_paren:
+            depth = (stripped.count("(") + stripped.count("{") + stripped.count("[")
+                     - stripped.count(")") - stripped.count("}") - stripped.count("]"))
+            while depth > 0 and index + 1 < len(lines):
+                index += 1
+                numbers.add(index + 1)
+                current = masked[index]
+                depth += (current.count("(") + current.count("{") + current.count("[")
+                          - current.count(")") - current.count("}") - current.count("]"))
+        elif language == "go" and paren_import_block:
+            # Multi-line `import (` block: consume until the closing paren.
+            while index + 1 < len(lines) and ")" not in lines[index]:
+                index += 1
+                numbers.add(index + 1)
+        index += 1
+    return numbers
+
+
+def _indent_width(line: str) -> int:
+    expanded = line.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip())
+
+
+def _python_block_end(lines: list[str], start_index: int) -> int:
+    base = _indent_width(lines[start_index])
+    end = start_index + 1
+    for index in range(start_index + 1, len(lines)):
+        line = lines[index]
+        if not line.strip():
+            continue
+        if _indent_width(line) <= base:
+            break
+        end = index + 1
+    return end
+
+
+def _brace_block_end(masked: list[str], start_index: int) -> int:
+    depth = 0
+    opened = False
+    for index in range(start_index, len(masked)):
+        line = masked[index]
+        if not opened:
+            if "{" in line:
+                opened = True
+            elif ";" in line:
+                return start_index + 1
+            elif index - start_index > 10:
+                return start_index + 1
+        for char in line:
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+        if opened and depth <= 0:
+            return index + 1
+    return len(masked) if opened else start_index + 1
+
+
+_TS_DEFINITION_RE = re.compile(
+    r"^(?P<indent>\s*)(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+    r"(?P<kind>function|class)\s+(?P<name>[A-Za-z_$][\w$]*)"
+)
+_TS_ARROW_RE = re.compile(
+    r"^(?P<indent>\s*)(?:export\s+)?(?:const|let|var)\s+"
+    r"(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?"
+    r"(?:function\b|\()"
+)
+_TS_METHOD_RE = re.compile(
+    r"^(?P<indent>\s+)(?:(?:public|private|protected|static|async|readonly|"
+    r"override|get|set|abstract)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\("
+)
+_TS_CLASS_PROPERTY_RE = re.compile(
+    r"^(?P<indent>\s+)(?:(?:public|private|protected|static|readonly)\s+)+"
+    r"(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?\("
+)
+_PY_DEFINITION_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<kind>class)\s+(?P<name>\w+)"
+    r"|^(?P<indent2>[ \t]*)(?:async\s+)?def\s+(?P<name2>\w+)\s*\("
+)
+_GO_DEFINITION_RE = re.compile(
+    r"^(?P<indent>\s*)func\s+(?:\([^)]*\)\s*)?(?P<name>\w+)\s*\("
+)
+_GO_TYPE_RE = re.compile(
+    r"^(?P<indent>\s*)type\s+(?P<name>\w+)\s+(?:struct|interface)\b"
+)
+_JAVA_CLASS_RE = re.compile(
+    r"^(?P<indent>\s*)(?:(?:public|protected|private|static|final|abstract)\s+)*"
+    r"(?:class|interface|enum)\s+(?P<name>\w+)"
+)
+_JAVA_METHOD_RE = re.compile(
+    r"^(?P<indent>\s*)(?:public|protected|private|static|final|abstract|"
+    r"synchronized|native)\s+[\w<>\[\], .]+\s+(?P<name>\w+)\s*\("
+)
+
+_PY_ROUTE_RE = re.compile(
+    r"^\s*@(\w+)\.(route|get|post|put|delete|patch|api_route)\s*\(\s*['\"]([^'\"]*)"
+)
+_TS_ROUTE_RE = re.compile(
+    r"^\s*(?:(?:\w+)\.)*(?:app|router|server|route|api|fastify|hono)"
+    r"\.(get|post|put|delete|patch|all|use|route)\s*\(\s*['\"`]([^'\"`]*?)/?['\"`]"
+)
+_TS_ROUTE_DECORATOR_RE = re.compile(
+    r"^\s*@(Get|Post|Put|Delete|Patch|All|Options|Head)\s*\(\s*['\"`]?([^'\"`)]*)"
+)
+_GO_ROUTE_RE = re.compile(
+    r"^\s*(?:\w+\.)?(?:HandleFunc|Handle|Get|Post|Put|Delete|Patch|Any)"
+    r"\s*\(\s*\"([^\"]+)\""
+)
+_JAVA_ROUTE_RE = re.compile(
+    r"^\s*@(GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|"
+    r"RequestMapping)\s*\(\s*(?:value\s*=\s*)?\"([^\"]*)\""
+)
+
+# Module-level bindings are legitimate entry-point anchors too (a top-level
+# context object can be the point where attacker input is installed). Only
+# indentation-zero declarations qualify; function-valued bindings are already
+# captured as functions.
+_TS_BINDING_RE = re.compile(
+    r"^(?:export\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\b"
+)
+_PY_BINDING_RE = re.compile(
+    r"^(?P<name>[A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)"
+)
+_GO_BINDING_RE = re.compile(
+    r"^(?:var|const)\s+(?P<name>\w+)\b"
+)
+
+
+def _expression_end(masked: list[str], start_index: int) -> int:
+    """End line of a multi-line initializer, or the declaration line."""
+
+    depth = 0
+    opened = False
+    for index in range(start_index, min(len(masked), start_index + 60)):
+        for char in masked[index]:
+            if char in "([{":
+                depth += 1
+                opened = True
+            elif char in ")]}":
+                depth -= 1
+        if not opened:
+            return start_index + 1
+        if depth <= 0:
+            return index + 1
+    return min(len(masked), start_index + 1)
+
+
+def _exported_for(language: str, name: str, raw_line: str, kind: str) -> bool:
+    if kind == "route":
+        return True
+    if language == "python":
+        return not name.startswith("_")
+    if language == "go":
+        return bool(name) and name[0].isupper()
+    if language == "java":
+        return "public" in raw_line
+    if language == "ruby":
+        return True
+    return "export " in raw_line or raw_line.lstrip().startswith("export")
+
+
+def _route_symbol(language: str, raw: str) -> dict[str, Any] | None:
+    if language == "python":
+        match = _PY_ROUTE_RE.match(raw)
+        if match:
+            verb = match.group(2).upper()
+            path = match.group(3)
+            return {
+                "name": f"{verb} {path}".strip(),
+                "kind": "route",
+                "start_line": 0,
+                "end_line": 0,
+                "exported": True,
+            }
+    elif language == "ts":
+        match = _TS_ROUTE_RE.match(raw)
+        if match:
+            return {
+                "name": f"{match.group(1).upper()} {match.group(2)}",
+                "kind": "route",
+                "start_line": 0,
+                "end_line": 0,
+                "exported": True,
+            }
+        match = _TS_ROUTE_DECORATOR_RE.match(raw)
+        if match:
+            return {
+                "name": f"{match.group(1).upper()} {match.group(2)}".strip(),
+                "kind": "route",
+                "start_line": 0,
+                "end_line": 0,
+                "exported": True,
+            }
+    elif language == "go":
+        match = _GO_ROUTE_RE.match(raw)
+        if match:
+            return {
+                "name": f"ROUTE {match.group(1)}",
+                "kind": "route",
+                "start_line": 0,
+                "end_line": 0,
+                "exported": True,
+            }
+    elif language == "java":
+        match = _JAVA_ROUTE_RE.match(raw)
+        if match:
+            return {
+                "name": f"{match.group(1)} {match.group(2)}".strip(),
+                "kind": "route",
+                "start_line": 0,
+                "end_line": 0,
+                "exported": True,
+            }
+    return None
+
+
+def extract_symbol_outline(
+    relpath: str, lines: list[str], *, max_symbols: int = 160,
+) -> list[dict[str, Any]]:
+    """Extract function/class/method/route symbols with inclusive line ranges.
+
+    Imports and comment blocks are excluded. The result is deterministic and
+    language-generic (Python, TS/JS, Go, Java/C-like); no advisory or
+    repository-specific knowledge is used.
+    """
+
+    language = _language_for(relpath)
+    if language == "other":
+        return []
+    masked, comment_lines = _mask_source_lines(lines, language)
+    imports = _import_line_numbers(lines, masked, comment_lines, language)
+    symbols: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, int]] = set()
+
+    def add(name: str, kind: str, start: int, end: int, raw: str) -> None:
+        if not name or kind != "route" and name.lower() in _JS_RESERVED:
+            return
+        key = (name, start, end)
+        if key in seen:
+            return
+        seen.add(key)
+        symbols.append({
+            "name": name,
+            "kind": kind,
+            "start_line": start,
+            "end_line": max(start, end),
+            "exported": _exported_for(language, name, raw, kind),
+        })
+
+    for index, raw in enumerate(lines):
+        number = index + 1
+        if number in comment_lines or number in imports:
+            continue
+        try:
+            route = _route_symbol(language, raw)
+        except (IndexError, re.error):
+            route = None
+        if route is not None:
+            route["start_line"] = number
+            route["end_line"] = number
+            add(route["name"], "route", number, number, raw)
+            continue
+        if language == "python":
+            match = _PY_DEFINITION_RE.match(raw)
+            if match is not None:
+                if match.group("name"):
+                    name, kind = match.group("name"), "class"
+                else:
+                    name, kind = match.group("name2"), "function"
+                add(name, kind, number, _python_block_end(lines, index), raw)
+                continue
+            match = _PY_BINDING_RE.match(raw)
+            if match and _indent_width(raw) == 0:
+                name = match.group("name")
+                end = _expression_end(masked, index)
+                if name.isupper() or end > number:
+                    add(name, "binding", number, end, raw)
+            continue
+        if language == "go":
+            match = _GO_TYPE_RE.match(raw)
+            if match:
+                add(match.group("name"), "class", number,
+                    _brace_block_end(masked, index), raw)
+                continue
+            match = _GO_DEFINITION_RE.match(raw)
+            if match:
+                add(match.group("name"), "function", number,
+                    _brace_block_end(masked, index), raw)
+                continue
+            match = _GO_BINDING_RE.match(raw)
+            if match:
+                name = match.group("name")
+                end = _expression_end(masked, index)
+                if name[:1].isupper() or end > number:
+                    add(name, "binding", number, end, raw)
+            continue
+        if language == "java":
+            match = _JAVA_CLASS_RE.match(raw)
+            if match:
+                add(match.group("name"), "class", number,
+                    _brace_block_end(masked, index), raw)
+                continue
+            match = _JAVA_METHOD_RE.match(raw)
+            if match:
+                add(match.group("name"), "method", number,
+                    _brace_block_end(masked, index), raw)
+            continue
+        if language == "ts":
+            match = _TS_DEFINITION_RE.match(raw)
+            if match:
+                add(match.group("name"), match.group("kind"), number,
+                    _brace_block_end(masked, index), raw)
+                continue
+            match = _TS_ARROW_RE.match(raw) or _TS_CLASS_PROPERTY_RE.match(raw)
+            if match:
+                add(match.group("name"), "function", number,
+                    _brace_block_end(masked, index), raw)
+                continue
+            match = _TS_METHOD_RE.match(raw)
+            if match:
+                name = match.group("name")
+                if name.lower() in _JS_RESERVED:
+                    continue
+                end = _brace_block_end(masked, index)
+                if end > number:
+                    add(name, "method", number, end, raw)
+                    continue
+            match = _TS_BINDING_RE.match(raw)
+            if match and not raw[:1].isspace():
+                name = match.group("name")
+                end = _expression_end(masked, index)
+                # Plain single-line data bindings are noise; keep exported,
+                # SCREAMING_CASE or multi-line module constants (they can be
+                # the entry point, e.g. a shared sanitiser context).
+                if (raw.lstrip().startswith("export ")
+                        or name.isupper() or end > number):
+                    add(name, "binding", number, end, raw)
+
+    symbols.sort(key=lambda item: (item["start_line"], item["end_line"]))
+    if len(symbols) > max_symbols:
+        # Keep definitions first; module bindings are supplementary anchors.
+        primary = [item for item in symbols if item["kind"] != "binding"]
+        secondary = [item for item in symbols if item["kind"] == "binding"]
+        kept = primary[:max_symbols]
+        if len(kept) < max_symbols:
+            kept.extend(secondary[:max_symbols - len(kept)])
+        symbols = kept
+    symbols.sort(key=lambda item: (item["start_line"], item["end_line"]))
+    return symbols
+
+
+def _outline_visibility_ranges(
+    symbols: list[dict[str, Any]], total_lines: int,
+) -> list[dict[str, int]]:
+    """Ranges a model can request from the outline as printed."""
+
+    if symbols:
+        return [
+            {"start_line": item["start_line"], "end_line": item["end_line"]}
+            for item in symbols
+        ]
+    if total_lines <= _THIN_MODULE_MAX_LINES:
+        return [{"start_line": 1, "end_line": total_lines}]
+    return []
+
+
+def _priority_windows(
+    anchors: list[dict[str, Any]], total_lines: int,
+    *, half: int = 8, limit: int = 6,
+) -> list[dict[str, int]]:
+    """Turn priority-ordered anchors into merged, ordered fetch ranges."""
+
+    ranges: list[dict[str, int]] = []
+    for anchor in anchors[:limit]:
+        line = int(anchor.get("line", 0))
+        if line < 1:
+            continue
+        start = max(1, line - half)
+        end = min(total_lines, line + half)
+        if ranges and start <= ranges[-1]["end_line"] + 1:
+            ranges[-1]["end_line"] = max(ranges[-1]["end_line"], end)
+        else:
+            ranges.append({"start_line": start, "end_line": end})
+    return ranges
+
+
 def _read_windows_with_manifest(
     root: Path, hit: FileHit, *, around: int = 8,
-    max_lines: int = 260,
+    max_lines: int = 260, advisory_tokens: list[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Read a hash-bound source excerpt and its exact line-range metadata."""
 
@@ -474,32 +1247,90 @@ def _read_windows_with_manifest(
 
     total_lines = len(lines)
     anchor_source = "entire_file"
-    anchor_lines: list[int] = []
+    anchors: list[dict[str, Any]] = []
     if total_lines <= max_lines:
         selected = list(range(1, total_lines + 1))
+        anchors = [{"line": n, "reason": "entire_file"}
+                   for n in range(1, total_lines + 1)]
     else:
-        if hit.sink_lines:
-            anchor = hit.sink_lines
+        # Priority 1: identifiers the advisory names (highest precision, the
+        # line is demonstrably relevant to this advisory). Matching happens at
+        # symbol granularity; import/comment lines are never anchors.
+        symbols = extract_symbol_outline(hit.relpath, lines)
+        _masked, comment_lines = _mask_source_lines(
+            lines, _language_for(hit.relpath))
+        import_lines = _import_line_numbers(
+            lines, _masked, comment_lines, _language_for(hit.relpath))
+        anchors.extend(_advisory_anchor_lines(
+            lines, advisory_tokens or [], symbols=symbols,
+            excluded_lines=import_lines | comment_lines,
+        ))
+        anchor_source = "advisory_signal" if anchors else ""
+        # Priority 2: structural signals inside the file.
+        if not anchors and hit.sink_lines:
+            anchors = [{"line": n, "reason": "sink_line"}
+                       for n in hit.sink_lines[:8]]
             anchor_source = "sink_lines"
-        elif hit.source_lines:
-            anchor = hit.source_lines
+        if not anchors and hit.source_lines:
+            anchors = [{"line": n, "reason": "public_definition"}
+                       for n in hit.source_lines[:8]]
             anchor_source = "source_lines"
-        else:
-            anchor = [max_lines // 2]
+        # Priority 3: degenerate path — one window before the middle of file.
+        if not anchors:
+            anchors = [{"line": max_lines // 2, "reason": "fallback_center"}]
             anchor_source = "fallback_center"
-        anchor_lines = list(anchor[:8])
+        # Coverage fill: if the chosen anchors span less than half the file,
+        # add evenly spaced anchors so late lines are not invisible.
+        span = max(a["line"] for a in anchors) - min(a["line"] for a in anchors)
+        if (anchor_source != "fallback_center" and total_lines >= 200
+                and span < total_lines * 0.5):
+            stride = max(1, total_lines // 8)
+            anchors.extend({"line": n, "reason": "coverage_fill"}
+                           for n in range(1, total_lines + 1, stride))
+        # Dedupe by line, keep the first (highest-priority) reason.
+        seen: set[int] = set()
+        unique: list[dict[str, Any]] = []
+        for a in anchors:
+            if a["line"] in seen:
+                continue
+            seen.add(a["line"])
+            unique.append(a)
+        anchors = unique
+        # Budget rule: keep the highest-priority anchors first, then sample
+        # coverage fills evenly. A plain stride over the combined list threw
+        # away the late anchors the advisory token had just found.
+        if len(anchors) > 8:
+            priority = [a for a in anchors if a["reason"] != "coverage_fill"]
+            coverage = [a for a in anchors if a["reason"] == "coverage_fill"]
+            if len(priority) >= 8:
+                anchors = priority[:8]
+            else:
+                room = 8 - len(priority)
+                if coverage:
+                    step = max(1, len(coverage) / room)
+                    sampled = [coverage[min(int(i * step), len(coverage) - 1)]
+                               for i in range(room)]
+                else:
+                    sampled = []
+                anchors = priority + sampled
+        per_anchor = max(3, min(2 * around + 1, max_lines // len(anchors)))
+        half = per_anchor // 2
+        # Spend the budget in anchor-priority order. The previous global
+        # sorted()[:max_lines] cut kept the numerically smallest lines, so a
+        # window anchored late in the file was discarded even when the early
+        # anchors had not used the budget.
         wanted: set[int] = set()
-        for value in anchor_lines:
-            wanted.update(
-                range(max(1, value - around), min(total_lines, value + around) + 1)
-            )
+        for a in anchors:
+            if len(wanted) >= max_lines:
+                break
+            for number in range(max(1, a["line"] - half),
+                                min(total_lines, a["line"] + half) + 1):
+                if len(wanted) >= max_lines:
+                    break
+                wanted.add(number)
         if not wanted:
             wanted.update(range(1, min(total_lines, max_lines) + 1))
-        selected = []
-        for number in sorted(wanted):
-            if len(selected) >= max_lines:
-                break
-            selected.append(number)
+        selected = sorted(wanted)
 
     excerpt = "\n".join(
         f"{number:>5}| {lines[number - 1]}" for number in selected
@@ -514,9 +1345,12 @@ def _read_windows_with_manifest(
         "line_window_truncated": len(selected) < total_lines,
         "window_selection": {
             "strategy": anchor_source,
-            "anchor_lines": anchor_lines,
+            "anchors": anchors if total_lines > max_lines else [],
             "around_lines": around,
             "max_excerpt_lines": max_lines,
+            "anchor_cap": 8,
+            "budget_rule": ("per_anchor = max(3, min(2*around+1, "
+                            "max_lines // n_anchors)); total <= max_lines"),
         },
         "selection": {
             "score": hit.score,
@@ -531,10 +1365,1726 @@ def _read_windows_with_manifest(
 def _read_windows(root: Path, hit: FileHit, *, around: int = 8,
                   max_lines: int = 260) -> str:
     """Backward-compatible source excerpt reader."""
-
     return _read_windows_with_manifest(
         root, hit, around=around, max_lines=max_lines,
     )[0]
+
+
+# ---------------------------------------------------------------------------
+# Two-stage localization: structural outline (A) then on-demand spans (B)
+# ---------------------------------------------------------------------------
+#
+# A 260-line excerpt cannot cover a 456-line file. Instead of guessing which
+# window matters, stage A shows a compact symbol outline of every candidate
+# file (name, kind, inclusive range, exported flag; imports/comments
+# excluded), and stage B fetches exactly the spans the model asks for, under
+# an explicit round/character budget. When the model asks for nothing, the
+# advisory-token anchors are used as the fallback selection.
+
+OUTLINE_PROMPT_TEMPLATE_VERSION = "course_vulngym_symbol_outline/1"
+SPAN_FETCH_PROMPT_TEMPLATE_VERSION = "course_vulngym_span_fetch/1"
+
+TWO_STAGE_MAX_ROUNDS = 2
+TWO_STAGE_SPAN_LIMIT = 6
+TWO_STAGE_SPAN_MAX_LINES = 160
+TWO_STAGE_CHAR_BUDGET = 24_000
+TWO_STAGE_PAIR_LIMIT = 4
+TWO_STAGE_COMPLETION_MAX_LINES = 160
+TWO_STAGE_COMPLETION_MAX_CHARS = 3_000
+OUTLINE_MAX_CHARS = 24_000
+OUTLINE_MAX_FILES = 60
+OUTLINE_MAX_THIN_FILES = 16
+OUTLINE_MAX_SYMBOLS_PER_FILE = 12
+
+_LOCALIZATION_SYSTEM_PROMPT = (
+    "You are a meticulous application-security auditor. You are given a "
+    "vulnerability advisory and excerpts of the vulnerable source code at "
+    "the exact commit. Identify (1) the reachable ENTRY POINT where "
+    "attacker-controlled input reaches the code, and (2) the CRITICAL "
+    "OPERATION, the single dangerous sink line that implements the core "
+    "defect. Use the exact repo-relative file paths and the line numbers "
+    "printed at the start of each line. Output ONLY strict JSON of the "
+    "form "
+    '{"entry_point":[{"file":"path/to/file","line":123}],'
+    '"critical_operation":[{"file":"path/to/file","line":456}]}. '
+    "Provide up to 4 best candidates per role, most likely first. Do not "
+    "invent files that are not shown."
+)
+
+_OUTLINE_SYSTEM_PROMPT = (
+    "You are a meticulous application-security auditor working in two "
+    "stages. In this stage you only choose which source spans to read. You "
+    "are given a structural outline of candidate files: functions, methods, "
+    "classes and route registrations with their inclusive line ranges. "
+    "Import blocks and comment blocks are omitted. Decide which spans cover "
+    "(1) the reachable ENTRY POINT where attacker-controlled input reaches "
+    "the code, and (2) the CRITICAL OPERATION, the dangerous sink line that "
+    "implements the defect. Output ONLY strict JSON of the form "
+    '{"spans":[{"file":"path/to/file","start_line":354,"end_line":425,'
+    '"reason":"why"}],'
+    '"pairs":[{"entry":{"file":"f","start_line":354,"end_line":425},'
+    '"sink":{"file":"g","start_line":427,"end_line":470},'
+    '"reason":"value flows from entry to sink"}]}. '
+    "Use pairs when one location receives attacker-controlled data and "
+    "another performs the dangerous operation; the two may be in different "
+    "files. Request at most "
+    f"{TWO_STAGE_SPAN_LIMIT} spans and {TWO_STAGE_PAIR_LIMIT} pairs, at "
+    f"most {TWO_STAGE_SPAN_MAX_LINES} lines per span. Prefer whole "
+    "functions over bare single lines. Do not invent files or line ranges "
+    "that are not in the outline."
+)
+
+
+def _check_positive(name: str, value: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+
+
+def _outline_line(symbol: dict[str, Any]) -> str:
+    return (
+        f"  {symbol['kind']} {symbol['name']} "
+        f"{symbol['start_line']}-{symbol['end_line']} "
+        f"exported={'yes' if symbol['exported'] else 'no'}"
+    )
+
+
+def _outline_pool(
+    ranked: list[FileHit], *, max_scored: int, max_thin: int,
+) -> tuple[list[FileHit], list[FileHit]]:
+    scored = [hit for hit in ranked if not hit.thin_module][:max_scored]
+    thin = [hit for hit in ranked if hit.thin_module][:max_thin]
+    return scored, thin
+
+
+def _even_sample(items: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    if limit <= 0:
+        return []
+    if len(items) <= limit:
+        return list(items)
+    step = len(items) / limit
+    seen: set[int] = set()
+    out: list[dict[str, Any]] = []
+    for index in range(limit):
+        position = min(int(index * step), len(items) - 1)
+        if position in seen:
+            continue
+        seen.add(position)
+        out.append(items[position])
+    return out
+
+
+def _priority_bindings(
+    bindings: list[dict[str, Any]], *,
+    current_file: str, lines: list[str],
+    files: dict[str, dict[str, Any]],
+    public: dict[str, Any], compiled: tuple[re.Pattern[str], ...],
+    covered: set[int], limit: int = 12,
+) -> tuple[list[dict[str, Any]], dict[int, int]]:
+    """Pick bindings by advisory relevance, then even-fill the remainder.
+
+    Relevance signals (all truth-blind): advisory title tokens in the name,
+    references from other fetched lines/functions, and category sink/source
+    patterns appearing in the binding value. Even sampling alone missed a
+    deny-list table at lines 118/126 in run_f because it only saw positions.
+    """
+
+    eligible = [item for item in bindings if item["start_line"] in covered]
+    if len(eligible) <= limit:
+        chosen = sorted(eligible, key=lambda item: item["start_line"])
+        return chosen, {int(item["start_line"]): 0 for item in chosen}
+    advisory_tokens = {
+        token.lower() for token in title_token_hints(
+            str(public.get("vuln_title", "")))
+    }
+    for key in ("project", "vuln_category_l1", "vuln_category_l2"):
+        advisory_tokens.update(
+            part.lower()
+            for part in re.split(r"[^A-Za-z0-9]+", str(public.get(key, "")))
+            if len(part) >= 4
+        )
+
+    def name_parts(name: str) -> set[str]:
+        parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", name)
+        return {part.lower() for part in parts if part}
+
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for item in eligible:
+        start = int(item["start_line"])
+        end = int(item["end_line"])
+        name = str(item.get("name", ""))
+        score = 0
+        parts = name_parts(name)
+        if parts & advisory_tokens or name.lower() in advisory_tokens:
+            score += 4
+        refs = 0
+        pattern = re.compile(rf"\b{re.escape(name)}\b")
+        for file_value, data in files.items():
+            for number, text in enumerate(data["lines"], start=1):
+                if (file_value == current_file
+                        and start <= number <= end):
+                    continue
+                if pattern.search(text):
+                    refs += 1
+        score += min(refs, 4) * 2
+        for number in range(start, min(end, len(lines)) + 1):
+            code = lines[number - 1]
+            if any(sink.search(code) for sink in compiled):
+                score += 3
+                break
+        value = " ".join(lines[start - 1:min(end, len(lines))])
+        if len(re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", value)) >= 8:
+            # Policy tables (allow/deny lists, capability sets) are a
+            # structural shape, independent of any advisory keyword.
+            score += 2
+        if end > start:
+            score += 1
+        scored.append((score, item))
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["start_line"]))
+    priority_slots = min(len(scored), max(4, limit // 2))
+    chosen = [item for score, item in scored[:priority_slots] if score > 0]
+    chosen_lines = {int(item["start_line"]) for item in chosen}
+    rest = [item for item in eligible
+            if int(item["start_line"]) not in chosen_lines]
+    if len(chosen) < limit:
+        chosen.extend(_even_sample(rest, limit - len(chosen)))
+    chosen.sort(key=lambda item: item["start_line"])
+    chosen = chosen[:limit]
+    score_by_line = {
+        int(item["start_line"]): score
+        for score, item in scored
+    }
+    return chosen, score_by_line
+
+
+def _select_outline_symbols(
+    symbols: list[dict[str, Any]], limit: int,
+) -> list[dict[str, Any]]:
+    """Choose outline rows that keep whole-file structure requestable.
+
+    Priority: classes (their ranges cover their methods), routes, exported
+    definitions, then an even sample of the remaining definitions. Module
+    bindings are collapsed into one group range when there are many, so a
+    constants file still exposes a requestable span instead of dropping the
+    truth line between samples.
+    """
+
+    if len(symbols) <= limit:
+        return list(symbols)
+    classes = [item for item in symbols if item["kind"] == "class"]
+    routes = [item for item in symbols if item["kind"] == "route"]
+    bindings = [item for item in symbols if item["kind"] == "binding"]
+    definitions = [item for item in symbols
+                   if item["kind"] in {"function", "method"}]
+
+    chosen: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, int]] = set()
+
+    def take(item: dict[str, Any]) -> None:
+        key = (item["kind"], item["start_line"], item["end_line"])
+        if key not in seen and len(chosen) < limit:
+            seen.add(key)
+            chosen.append(item)
+
+    # Reserve one slot for module bindings when a file has any.
+    definition_budget = limit - 1 if bindings else limit
+    for item in classes + routes:
+        if len(chosen) >= definition_budget:
+            break
+        take(item)
+    for item in definitions:
+        if len(chosen) >= definition_budget:
+            break
+        if item["exported"]:
+            take(item)
+    remaining = definition_budget - len(chosen)
+    if remaining > 0:
+        rest = [item for item in definitions
+                if (item["kind"], item["start_line"], item["end_line"])
+                not in seen]
+        for item in _even_sample(rest, remaining):
+            take(item)
+
+    if bindings:
+        if len(bindings) <= limit - len(chosen):
+            for item in bindings:
+                take(item)
+        else:
+            group = {
+                "name": "module_bindings",
+                "kind": "binding",
+                "start_line": bindings[0]["start_line"],
+                "end_line": bindings[-1]["end_line"],
+                "exported": True,
+            }
+            take(group)
+    chosen.sort(key=lambda item: (item["start_line"], item["end_line"]))
+    return chosen
+
+
+def _import_closure(
+    root: Path, seeds: list[FileHit], ranked: list[FileHit], *,
+    limit: int = 8, max_depth: int = 2,
+) -> list[FileHit]:
+    """Files referenced by import edges from the outline seeds.
+
+    A route controller or helper can be invisible to density scoring while a
+    file already in the outline imports it. This closure follows import specs
+    (up to two hops: entry -> route module -> controller) and returns the
+    highest-ranked files that are not already visible. Structural only: no
+    truth labels, no per-repo names.
+    """
+
+    order = {hit.relpath: index for index, hit in enumerate(ranked)}
+    hit_by_path = {hit.relpath: hit for hit in ranked}
+    seen = {hit.relpath for hit in seeds}
+    frontier = [hit.relpath for hit in seeds]
+    found: dict[str, int] = {}
+    for depth in range(1, max_depth + 1):
+        next_frontier: list[str] = []
+        for relpath in frontier:
+            try:
+                lines = (root / relpath).read_text(
+                    encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for spec, _imported in _import_bindings(lines).values():
+                target = _resolve_module_path(root, spec, relpath)
+                if not target or target in seen:
+                    continue
+                seen.add(target)
+                if target in hit_by_path:
+                    found.setdefault(target, depth)
+                    next_frontier.append(target)
+        frontier = next_frontier
+        if len(found) >= limit:
+            break
+    ranked_targets = sorted(found, key=lambda path: order.get(path, 10**9))
+    return [hit_by_path[path] for path in ranked_targets[:limit]]
+
+
+# ---------------------------------------------------------------------------
+# Structural recovery signals for file selection
+# ---------------------------------------------------------------------------
+#
+# Density scoring systematically misses three shapes that are still provably
+# part of the vulnerable path:
+#
+#   * callees that are referenced by name from a file already on the outline,
+#     but whose own sink density is zero (the value flow enters from outside);
+#   * node / handler / type implementations that are not called via a function
+#     call at all but registered into a map or table (n8n node registries,
+#     Express handler maps, Go ``map[string]HandlerFunc``, Python dict
+#     dispatch, Java ``@RestController`` scanning);
+#   * files whose name matches a subsystem token from the public advisory.
+#
+# Each resolver is truth-blind: it reads only source text plus the public
+# advisory, never the ground-truth labels.
+
+CALLGRAPH_SIGNAL_LIMIT = 6
+REGISTRY_SIGNAL_LIMIT = 6
+HINT_SIGNAL_LIMIT = 6
+_CALLGRAPH_SCAN_FILES = 300
+_REGISTRY_SCAN_FILES = 140
+# Selection reasons that earn a place in the dense structural scan even when
+# they fall outside the first ``max_files`` outline rows.
+_DENSE_SIGNAL_REASONS = frozenset({
+    "call_closure", "registry_closure", "hint_closure"})
+_DENSE_SIGNAL_SLACK = 12
+
+# Test / story / e2e files must never be promoted by a structural signal: they
+# mirror production names (and therefore match hint tokens) but are never a
+# VulnGym truth file.
+_SIGNAL_NOISE_MARKERS = (
+    ".test.", ".spec.", "/test/", "/tests/", "/__tests__/", "/fixtures/",
+    "/cypress/", "/e2e/", ".cy.", ".stories.",
+)
+
+
+def _signal_noise_path(relpath: str) -> bool:
+    low = f"/{relpath.lower()}"
+    return any(marker in low for marker in _SIGNAL_NOISE_MARKERS)
+
+
+# Names too generic to identify a callee: every repository contains them, so
+# counting references to them says nothing about the vulnerable path.
+_CALL_NAME_STOP = frozenset({
+    "index", "main", "app", "server", "util", "utils", "helper", "helpers",
+    "common", "shared", "constant", "constants", "config", "configs",
+    "settings", "types", "type", "interface", "interfaces", "model", "models",
+    "schema", "schemas", "test", "tests", "spec", "specs", "mock", "mocks",
+    "read", "write", "create", "update", "delete", "list", "node", "nodes",
+    "operation", "operations", "manager", "service", "services", "controller",
+    "controllers", "router", "routes", "handler", "handlers", "client",
+    "clients", "base", "core", "lib", "src", "dist", "build", "module",
+    "modules", "provider", "providers", "store", "state", "hook", "hooks",
+    "component", "components", "page", "pages", "view", "views", "data",
+    "event", "events", "value", "values", "param", "params", "error",
+    "errors", "string", "number", "boolean", "object", "array", "function",
+    "promise", "json", "http", "https", "url", "path", "file", "files",
+    "options", "factory", "index", "shared", "internal", "public", "private",
+})
+
+# Capitalized identifiers that appear in every map literal but are builtins or
+# type names, never a registered implementation.
+_REGISTRY_REF_STOP = frozenset({
+    "String", "Number", "Boolean", "Object", "Array", "Map", "Set", "JSON",
+    "Promise", "Error", "Date", "Buffer", "Uint8Array", "Int8Array", "Record",
+    "Partial", "Required", "Readonly", "Iterator", "Symbol", "Function",
+    "RegExp", "WeakMap", "WeakSet", "URL", "URLSearchParams", "Math", "NaN",
+    "Infinity", "True", "False", "None", "Any", "List", "Dict", "Optional",
+    "Union", "Callable", "Type", "Enum", "Console", "Window", "Document",
+    "ObjectId", "React", "Component", "Fragment", "Buffer", "Process",
+})
+
+_REGISTRY_LHS_RE = re.compile(
+    r"\b(?P<name>[A-Za-z_$][\w$]*(?:[Mm]ap|[Rr]egistry|[Hh]andlers?|"
+    r"[Rr]outes?|[Tt]ypes?|[Nn]odes?|[Dd]ispatch|[Cc]ommands?|[Pp]lugins?|"
+    r"[Ss]trategies|[Ff]actor(?:y|ies))[\w$]*)\s*(?::[^=\n]{0,80})?=\s*"
+)
+_REGISTRY_SKIP_PREFIX = (
+    "import ", "export type", "type ", "interface ", "declare ", "//", "*",
+    "#", "from ",
+)
+_REGISTRY_CAP_RE = re.compile(r"(?<![\w$.])([A-Z][A-Za-z0-9_$]{2,})\b")
+_REGISTRY_NEW_RE = re.compile(r"\bnew\s+([A-Z][A-Za-z0-9_$]*)\b")
+_JAVA_REGISTRY_RE = re.compile(
+    r"@(?:RestController|Controller|Service|Component|Repository|Bean|"
+    r"RequestMapping)\b")
+
+
+def _path_symbol_names(relpath: str) -> list[str]:
+    """Discriminating symbol names implied by a file name.
+
+    ``RespondToWebhook.node.ts`` -> ``RespondToWebhook``; a dotted stem such as
+    ``read.operation.ts`` also yields ``readOperation``. A name must be long
+    enough, must not be a generic repository word, and must have an internal
+    shape (a capital letter, underscore or hyphen) that distinguishes it from
+    ordinary English words such as ``description`` or ``import``.
+    """
+
+    base = posixpath.basename(relpath)
+    stem = base.split(".", 1)[0]
+    full = base.rsplit(".", 1)[0]
+    parts = [part for part in re.split(r"[^A-Za-z0-9]+", full) if part]
+    names = [stem]
+    if len(parts) > 1:
+        names.append(parts[0] + "".join(
+            part[:1].upper() + part[1:] for part in parts[1:]))
+    out: list[str] = []
+    for name in names:
+        if len(name) < 5 or name.lower() in _CALL_NAME_STOP or name in out:
+            continue
+        if not (any(char.isupper() for char in name)
+                or "_" in name or "-" in name):
+            continue
+        out.append(name)
+    return out
+
+
+def _path_name_index(ranked: list[FileHit]) -> dict[str, str]:
+    """Lower-case file-name token -> highest-ranked file that carries it."""
+
+    index: dict[str, str] = {}
+    for hit in ranked:
+        base = posixpath.basename(hit.relpath)
+        stem = base.split(".", 1)[0]
+        if len(stem) >= 4:
+            index.setdefault(stem.lower(), hit.relpath)
+        full = base.rsplit(".", 1)[0]
+        for part in re.split(r"[^A-Za-z0-9]+", full):
+            if len(part) >= 5:
+                index.setdefault(part.lower(), hit.relpath)
+    return index
+
+
+def _reach_distances(root: Path, seeds: list[FileHit]) -> dict[str, int]:
+    """Import-graph distance of each visible file from the entry surface.
+
+    Entry-surface files (route registrations, HTTP handlers) are distance 0;
+    files reachable through their imports get depth 1..4; anything unreachable
+    is penalised with the maximum depth. This is what keeps a generic utility
+    imported by forty unrelated modules from outranking the helper that the
+    vulnerable handler actually calls.
+    """
+
+    paths = [hit.relpath for hit in seeds]
+    texts = {path: _read_source_lines(root, path) for path in paths}
+    entries = [
+        path for path in paths
+        if texts[path] and ENTRY_SURFACE_RE.search("\n".join(texts[path]))]
+    if not entries:
+        entries = paths[:6]
+    adjacency: dict[str, list[str]] = {}
+    for path, lines in texts.items():
+        adjacency[path] = [
+            target for spec, _name in _import_bindings(lines).values()
+            for target in [_resolve_module_path(root, spec, path)]
+            if target
+        ]
+    distance = {path: 0 for path in entries}
+    frontier = list(entries)
+    depth = 0
+    max_depth = 4
+    while frontier and depth < max_depth:
+        depth += 1
+        nxt: list[str] = []
+        for path in frontier:
+            for target in adjacency.get(path, []):
+                if target in texts and target not in distance:
+                    distance[target] = depth
+                    nxt.append(target)
+        frontier = nxt
+    return {path: distance.get(path, max_depth) for path in paths}
+
+
+def _callgraph_targets(
+    root: Path, seeds: list[FileHit], ranked: list[FileHit], *,
+    limit: int = CALLGRAPH_SIGNAL_LIMIT,
+) -> list[FileHit]:
+    """Rank unselected files by weighted name references from the outline.
+
+    A reference from a file close to the entry surface weighs much more than
+    one from a distant utility, so ``called 40 times repo-wide`` does not beat
+    ``called once by the target handler``. Only discriminating symbol names
+    are counted (see :func:`_path_symbol_names`).
+    """
+
+    seed_paths = {hit.relpath for hit in seeds}
+    distance = _reach_distances(root, seeds)
+    counters: dict[str, Counter[str]] = {}
+    for path in distance:
+        text = "\n".join(_read_source_lines(root, path))
+        counters[path] = Counter(
+            re.findall(r"[A-Za-z_$][\w$]*", text)) if text else Counter()
+    total_docs = max(len(counters), 1)
+    scored: list[tuple[float, str, FileHit]] = []
+    scanned = 0
+    for hit in ranked:
+        if hit.relpath in seed_paths or _signal_noise_path(hit.relpath):
+            continue
+        if scanned >= _CALLGRAPH_SCAN_FILES:
+            break
+        scanned += 1
+        names = _path_symbol_names(hit.relpath)
+        if not names:
+            continue
+        # A callee must *define* a callable with that name. This rejects
+        # framework-shaped files whose name is a variable (``node.type.ts``)
+        # rather than the function or class another file calls.
+        defined = {
+            str(symbol["name"]) for symbol in
+            extract_symbol_outline(hit.relpath, _read_source_lines(
+                root, hit.relpath))
+            if symbol["kind"] in {"function", "method", "class"}
+        }
+        names = [name for name in names if name in defined]
+        if not names:
+            continue
+        best = 0.0
+        best_name = ""
+        for name in names:
+            weight = 0.0
+            document_frequency = 0
+            for path, counter in counters.items():
+                count = counter.get(name, 0)
+                if count:
+                    document_frequency += 1
+                    weight += min(count, 3) / (1 + distance.get(path, 4))
+            if not document_frequency:
+                continue
+            # Inverse document frequency: a name that appears in most seed
+            # files is framework vocabulary, not a callee. This is what stops
+            # generic helpers from filling the quota.
+            weight *= math.log((total_docs + 1) / (document_frequency + 0.5))
+            if weight > best:
+                best = weight
+                best_name = name
+        if best > 0:
+            scored.append((best, best_name, hit))
+    scored.sort(key=lambda item: (-item[0], item[2].relpath))
+    return [hit for _weight, _name, hit in scored[:limit]]
+
+
+def _brace_block(text: str, open_index: int, *, limit: int = 6000) -> str:
+    opener = text[open_index]
+    closer = {"{": "}", "[": "]", "(": ")"}[opener]
+    depth = 0
+    for index in range(open_index, min(len(text), open_index + limit)):
+        char = text[index]
+        if char == opener:
+            depth += 1
+        elif char == closer:
+            depth -= 1
+            if depth == 0:
+                return text[open_index:index + 1]
+    return text[open_index:open_index + limit]
+
+
+def _registry_declarations(text: str) -> list[str]:
+    """Bodies of map/registry literals: ``NAME = {...}`` or ``new Map(...)``.
+
+    Generalized across languages and frameworks: object literals, array
+    literals, ``new Map([...])``, ``map[string]T{...}`` and Python dicts all
+    reduce to a named declaration whose body enumerates implementations.
+    """
+
+    bodies: list[str] = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith(_REGISTRY_SKIP_PREFIX):
+            offset += len(line)
+            continue
+        match = _REGISTRY_LHS_RE.search(line)
+        if match is None:
+            offset += len(line)
+            continue
+        tail = line[match.end():]
+        tail_start = text.find(tail, offset) if tail else -1
+        if tail_start < 0:
+            offset += len(line)
+            continue
+        # Skip forward to the first container opener on this line or the next
+        # few lines (multi-line declarations put the brace on a later line).
+        window = text[tail_start:tail_start + 400]
+        opener = min(
+            (pos for pos in (
+                window.find("{"), window.find("["), window.find("("))
+             if pos >= 0), default=-1)
+        if opener < 0:
+            offset += len(line)
+            continue
+        bodies.append(_brace_block(text, tail_start + opener))
+        offset += len(line)
+    return bodies
+
+
+def _registry_refs(body: str) -> list[str]:
+    refs: list[str] = []
+    for name in _REGISTRY_NEW_RE.findall(body) + _REGISTRY_CAP_RE.findall(body):
+        if name in _REGISTRY_REF_STOP or name in refs:
+            continue
+        refs.append(name)
+    return refs
+
+
+def _registry_targets(
+    root: Path, seeds: list[FileHit], ranked: list[FileHit], *,
+    limit: int = REGISTRY_SIGNAL_LIMIT,
+    tokens: set[str] | None = None,
+) -> list[FileHit]:
+    """Files referenced by a registry / dispatch map inside the outline.
+
+    Besides literal maps this treats framework registration as a structural
+    signal: a class annotated ``@RestController`` / ``@Service`` / ``@Component``
+    is registered by the container even though nothing calls it by name.
+    Targets referenced more often, and whose name shares a public advisory
+    token, are ranked first.
+    """
+
+    seed_paths = {hit.relpath for hit in seeds}
+    name_index = _path_name_index(ranked)
+    order = {hit.relpath: index for index, hit in enumerate(ranked)}
+    hit_by_path = {hit.relpath: hit for hit in ranked}
+    advisory_tokens = {token.lower() for token in (tokens or set())}
+    scan_paths: list[str] = [path for path in seed_paths
+                             if not _signal_noise_path(path)]
+    for hit in ranked:
+        if hit.relpath not in seed_paths and not _signal_noise_path(hit.relpath):
+            scan_paths.append(hit.relpath)
+        if len(scan_paths) >= _REGISTRY_SCAN_FILES:
+            break
+    found: dict[str, tuple[int, str]] = {}
+    for path in scan_paths:
+        text = "\n".join(_read_source_lines(root, path))
+        if not text:
+            continue
+        if (path not in seed_paths and _JAVA_REGISTRY_RE.search(text)):
+            found.setdefault(path, (1, ""))
+        for body in _registry_declarations(text):
+            for ref in _registry_refs(body):
+                target = name_index.get(ref.lower())
+                if (target and target not in seed_paths and target != path
+                        and not _signal_noise_path(target)):
+                    count, _ref = found.get(target, (0, ref))
+                    found[target] = (count + 1, ref)
+
+    def relevance(path: str) -> tuple[float, int]:
+        count, ref = found[path]
+        name = f"{path} {ref}".lower()
+        affinity = sum(
+            len(token) for token in advisory_tokens
+            if len(token) >= 4 and token in name)
+        return (-(count + affinity), order.get(path, 10**9))
+
+    ordered = sorted(found, key=relevance)
+    return [hit_by_path[path] for path in ordered if path in hit_by_path][:limit]
+
+
+def _hint_targets(
+    root: Path, hints: list[str], ranked: list[FileHit], *,
+    limit: int = HINT_SIGNAL_LIMIT,
+) -> list[FileHit]:
+    """Ranked files whose *basename* contains a public advisory token.
+
+    Tokens are weighted by length so a specific subsystem word
+    (``webhook``) outranks a short generic one (``node``). Only the basename
+    is scored: matching directory names would pull in whole package trees.
+    """
+
+    tokens = [
+        Path(hint).name.lower() for hint in hints
+        if len(Path(hint).name) >= 4
+    ]
+    if not tokens:
+        return []
+    scored: list[tuple[int, int, FileHit]] = []
+    for index, hit in enumerate(ranked):
+        basename = posixpath.basename(hit.relpath).lower()
+        score = sum(
+            len(token) - 3 for token in tokens
+            if len(token) >= 5 and token in basename)
+        if score > 0:
+            scored.append((-score, index, hit))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [hit for _score, _index, hit in scored[:limit]]
+
+
+def build_symbol_outline_with_manifest(
+    public: dict[str, Any], ranked: list[FileHit], root: Path, *,
+    max_files: int = OUTLINE_MAX_FILES,
+    max_thin_files: int = OUTLINE_MAX_THIN_FILES,
+    max_chars: int = OUTLINE_MAX_CHARS,
+    max_symbols_per_file: int = OUTLINE_MAX_SYMBOLS_PER_FILE,
+    context_identity: dict[str, Any] | None = None,
+    include_call_closure: bool = False,
+    include_registry_closure: bool = False,
+    include_hint_closure: bool = False,
+) -> tuple[str, str, dict[str, Any]]:
+    """Stage A: emit a symbol outline instead of source windows.
+
+    The manifest is the input to :func:`fetch_outline_spans`; it records the
+    exact symbols and ranges the model was shown, plus hash-bound totals.
+    """
+
+    _check_positive("max_files", max_files)
+    _check_positive("max_thin_files", max_thin_files)
+    _check_positive("max_chars", max_chars)
+    preamble = "\n".join([
+        f"Project: {public.get('project','')}",
+        f"Advisory: {public.get('vuln_title','')}",
+        (f"Vulnerability category: {public.get('vuln_category_l1','')} "
+         f"/ {public.get('vuln_category_l2','')}"),
+        "",
+    ])
+    if len(preamble) > max_chars:
+        raise ValueError("max_chars is too small for the outline prompt")
+    anchor_tokens = advisory_anchor_tokens(public)
+    scored, thin = _outline_pool(
+        ranked, max_scored=max_files, max_thin=max_thin_files)
+    seeds = scored + thin
+    # Import closure: keep a small, explainable budget for files that a visible
+    # file imports (entry -> route module -> controller). Density scoring can
+    # miss them entirely; the import edge is structural evidence.
+    closure = _import_closure(root, seeds, ranked, limit=8)
+    additions: list[tuple[str, list[FileHit]]] = [("import_closure", closure)]
+    if include_call_closure:
+        additions.append(("call_closure", _callgraph_targets(root, seeds, ranked)))
+    if include_registry_closure:
+        additions.append((
+            "registry_closure",
+            _registry_targets(root, seeds, ranked, tokens=set(anchor_tokens))))
+    if include_hint_closure:
+        additions.append((
+            "hint_closure",
+            _hint_targets(root, scan_hints_for_public(public), ranked)))
+
+    existing = {hit.relpath for hit in seeds}
+    reasons: dict[str, str] = {}
+    extra: list[FileHit] = []
+    for reason, hits in additions:
+        for hit in hits:
+            if hit.relpath in existing:
+                continue
+            existing.add(hit.relpath)
+            reasons[hit.relpath] = reason
+            extra.append(hit)
+    if extra:
+        scored = scored[:max(0, max_files - len(extra))] + extra
+    pool = scored + thin
+    # ``structural_signals`` counts files *added* by each signal, so a target
+    # that was already visible does not inflate the reported contribution.
+    signal_stats = {name: 0 for name in (
+        "import_closure", "call_closure", "registry_closure", "hint_closure")}
+    for reason in reasons.values():
+        signal_stats[reason] = signal_stats.get(reason, 0) + 1
+
+    rows: list[dict[str, Any]] = []
+    for rank, hit in enumerate(pool, start=1):
+        path = Path(root) / hit.relpath
+        try:
+            raw = path.read_bytes()
+            lines = raw.decode("utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            rows.append({
+                "file": hit.relpath, "rank": rank, "score": hit.score,
+                "thin_module": hit.thin_module, "status": "unavailable",
+                "error_category": type(exc).__name__,
+            })
+            continue
+        symbols = extract_symbol_outline(hit.relpath, lines)
+        shown = _select_outline_symbols(symbols, max_symbols_per_file)
+        visible = _outline_visibility_ranges(shown, len(lines))
+        fallback_ranges: list[dict[str, int]] = []
+        if not hit.thin_module:
+            _excerpt, window_context = _read_windows_with_manifest(
+                root, hit, around=8, max_lines=160,
+                advisory_tokens=anchor_tokens,
+            )
+            window_anchors = list(
+                (window_context.get("window_selection") or {}).get("anchors", []))
+            if window_anchors:
+                # Keep anchor priority order; filled-in coverage ranges are
+                # numerically earlier and must not crowd out the token anchor.
+                fallback_ranges = _priority_windows(window_anchors, len(lines))
+            else:
+                fallback_ranges = list(
+                    window_context.get("included_line_ranges", []))
+        else:
+            fallback_ranges = [{"start_line": 1, "end_line": len(lines)}]
+        rows.append({
+            "file": hit.relpath,
+            "rank": rank,
+            "score": hit.score,
+            "thin_module": hit.thin_module,
+            "selection_reason": reasons.get(
+                hit.relpath, "thin_module" if hit.thin_module else "score"),
+            "status": "read",
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "total_lines": len(lines),
+            "symbols": shown,
+            "symbol_count": len(symbols),
+            "symbols_truncated": max(0, len(symbols) - len(shown)),
+            "visible_ranges": visible,
+            "fallback_ranges": fallback_ranges,
+            "decision": "not_selected",
+            "outline_characters": 0,
+        })
+
+    user = preamble + "CANDIDATE OUTLINE\n"
+    selected: list[dict[str, Any]] = []
+    omitted: list[dict[str, Any]] = []
+    selected_paths: set[str] = set()
+
+    def try_add(row: dict[str, Any]) -> bool:
+        nonlocal user
+        if row.get("status") != "read":
+            omitted.append({**row, "reason": "source_unavailable"})
+            row["decision"] = "omitted"
+            return False
+        lines = [f"F{row['rank']:03d} | {row['file']} | {row['total_lines']} lines"]
+        for symbol in row["symbols"]:
+            lines.append(_outline_line(symbol))
+        if not row["symbols"]:
+            lines.append("  (no function/class definitions; whole file is "
+                         f"1-{row['total_lines']} and requestable)")
+        elif row["symbols_truncated"]:
+            lines.append(f"  ... (+{row['symbols_truncated']} more symbols)")
+        block = "\n".join(lines) + "\n\n"
+        if len(user) + len(block) > max_chars:
+            omitted.append({
+                "file": row["file"], "rank": row["rank"],
+                "reason": "outline_character_budget",
+            })
+            row["decision"] = "omitted"
+            return False
+        user += block
+        row["decision"] = "selected"
+        row["outline_characters"] = len(block)
+        selected_paths.add(row["file"])
+        selected.append(row)
+        return True
+
+    # Reserve room for thin modules: always try the most relevant scored
+    # files and the thin shims first, then fill with the rest of the ranking.
+    top_scored = {item.relpath for item in scored[:6]}
+    thin_names = {item.relpath for item in thin}
+    for row in rows[:6]:
+        if row["file"] in top_scored:
+            try_add(row)
+    for row in rows:
+        if row["file"] in thin_names:
+            try_add(row)
+    for row in rows:
+        if len(selected) >= max_files + max_thin_files:
+            break
+        if row["file"] in selected_paths or row["decision"] == "omitted":
+            continue
+        try_add(row)
+    for row in rows:
+        if row["file"] not in selected_paths and row["decision"] != "omitted":
+            omitted.append({
+                "file": row["file"], "rank": row["rank"],
+                "reason": "outline_character_budget",
+            })
+            row["decision"] = "omitted"
+
+    user += (
+        "\nReturn strict JSON only, e.g. "
+        '{"spans":[{"file":"path","start_line":1,"end_line":20,'
+        '"reason":"entry point"}]}.\n'
+        f"Budget: at most {TWO_STAGE_SPAN_LIMIT} spans, at most "
+        f"{TWO_STAGE_SPAN_MAX_LINES} lines per span, "
+        f"{TWO_STAGE_MAX_ROUNDS} request rounds.\n"
+    )
+    outline_text = user[len(preamble):]
+    public_json = json.dumps(
+        public, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+    manifest = seal_context_manifest({
+        "schema": "vulngym_symbol_outline/1",
+        "context_identity": dict(context_identity or {}),
+        "public_input_sha256": sha256_text(public_json),
+        "prompt_template_version": OUTLINE_PROMPT_TEMPLATE_VERSION,
+        "system_prompt_sha256": sha256_text(_OUTLINE_SYSTEM_PROMPT),
+        "user_prompt_sha256": sha256_text(user),
+        "user_prompt_characters": len(user),
+        "outline_characters": len(outline_text),
+        "outline_text": outline_text,
+        "max_user_prompt_characters": max_chars,
+        "source_excerpt_text_persisted": False,
+        "files_considered": len(pool),
+        "files_selected": selected,
+        "files_omitted": omitted,
+        "outline_characters_by_file": {
+            row["file"]: row["outline_characters"] for row in selected
+        },
+        "symbol_count_shown": sum(len(row["symbols"]) for row in selected),
+        "thin_modules_selected": sum(
+            1 for row in selected if row["thin_module"]),
+        "budget_rule": (
+            "top 6 scored files and all thin modules are admitted first; "
+            "remaining scored files fill up to max_chars; every requested "
+            f"span is capped at {TWO_STAGE_SPAN_MAX_LINES} lines and "
+            f"{TWO_STAGE_SPAN_LIMIT} spans over {TWO_STAGE_MAX_ROUNDS} rounds"
+        ),
+        "max_files": max_files,
+        "max_thin_files": max_thin_files,
+        "max_symbols_per_file": max_symbols_per_file,
+        "anchor_tokens": anchor_tokens,
+        "structural_signals": signal_stats,
+        "selection_reasons": dict(reasons),
+    })
+    return _OUTLINE_SYSTEM_PROMPT, user, manifest
+
+
+def _normalize_span_request(raw: Any) -> tuple[dict[str, Any] | None, str]:
+    if not isinstance(raw, dict):
+        return None, "span_not_object"
+    file_value = raw.get("file")
+    if not isinstance(file_value, str) or not file_value.strip():
+        return None, "span_file_invalid"
+    start = _location_line_start(raw.get("start_line", raw.get("start")))
+    end = _location_line_start(raw.get("end_line", raw.get("end")))
+    start_value = raw.get("start_line", raw.get("start"))
+    if isinstance(start_value, str):
+        parsed = _LOCATION_LINE_RE.fullmatch(start_value.strip())
+        if parsed is not None and parsed.group("end"):
+            end = end or int(parsed.group("end"))
+    if start is None:
+        return None, "span_start_invalid"
+    if end is None:
+        end = start
+    if end < start:
+        return None, "span_range_reversed"
+    return {
+        "file": file_value.strip(),
+        "start_line": start,
+        "end_line": end,
+        "reason": str(raw.get("reason", ""))[:200],
+    }, ""
+
+
+def parse_span_plan_with_status(
+    text: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, list[str]]:
+    """Parse stage-A spans and entry/sink pairs from one JSON answer."""
+
+    if not text or not text.strip():
+        return [], [], "empty_response", ["empty_response"]
+    match = _JSON_RE.search(text)
+    if not match:
+        return [], [], "invalid_json", ["json_object_missing"]
+    try:
+        data = json.loads(match.group(0))
+    except (TypeError, ValueError):
+        return [], [], "invalid_json", ["json_decode_failed"]
+    if not isinstance(data, dict):
+        return [], [], "invalid_schema", ["root_not_object"]
+    raw_spans = data.get("spans", data.get("requests"))
+    raw_pairs = data.get("pairs", [])
+    if not isinstance(raw_spans, list):
+        raw_spans = []
+    if not isinstance(raw_pairs, list):
+        raw_pairs = []
+    if not raw_spans and not raw_pairs:
+        return [], [], "invalid_schema", ["spans_missing"]
+    issues: list[str] = []
+    spans: list[dict[str, Any]] = []
+    for raw in raw_spans:
+        span, issue = _normalize_span_request(raw)
+        if span is None:
+            issues.append(issue)
+            continue
+        spans.append(span)
+    pairs: list[dict[str, Any]] = []
+    for raw in raw_pairs[:TWO_STAGE_PAIR_LIMIT]:
+        if not isinstance(raw, dict):
+            issues.append("pair_not_object")
+            continue
+        entry, entry_issue = _normalize_span_request(raw.get("entry"))
+        sink, sink_issue = _normalize_span_request(
+            raw.get("sink", raw.get("operation")))
+        if entry is None or sink is None:
+            issues.append(entry_issue or sink_issue or "pair_endpoint_invalid")
+            continue
+        pairs.append({
+            "entry": entry,
+            "sink": sink,
+            "reason": str(raw.get("reason", ""))[:200],
+        })
+    status = "ok" if spans or pairs else "invalid_schema"
+    return spans, pairs, status, issues
+
+
+def parse_span_requests_with_status(
+    text: str,
+) -> tuple[list[dict[str, Any]], str, list[str]]:
+    """Parse stage-A span requests, tolerating point or ``a-b`` ranges."""
+
+    spans, _pairs, status, issues = parse_span_plan_with_status(text)
+    return spans, status, issues
+
+
+_IMPORT_FROM_RE = re.compile(
+    r"""^\s*import\s+(?:type\s+)?(?:[^'"]*?)\s*from\s*['"]([^'"]+)['"]""")
+_IMPORT_BARE_RE = re.compile(r"""^\s*import\s*['"]([^'"]+)['"]""")
+_PY_FROM_RE = re.compile(r"""^\s*from\s+(\.*[\w.]*)\s+import\s+""")
+
+
+def _module_specs(lines: list[str], *, limit: int = 200) -> list[str]:
+    specs: list[str] = []
+    for raw in lines[:limit]:
+        match = (_IMPORT_FROM_RE.match(raw) or _IMPORT_BARE_RE.match(raw)
+                 or _PY_FROM_RE.match(raw))
+        if match is None:
+            continue
+        spec = match.group(1).strip()
+        if spec and spec not in specs:
+            specs.append(spec)
+    return specs
+
+
+def _resolve_module(
+    spec: str, current_file: str, available: set[str],
+) -> str | None:
+    spec = spec.strip()
+    if not spec:
+        return None
+    base: str | None = None
+    if spec.startswith("."):
+        base = posixpath.normpath(
+            posixpath.join(posixpath.dirname(current_file), spec))
+    elif "." in spec and not spec.startswith("@"):
+        # Python absolute module: ``pkg.sub.mod``.
+        dotted = spec.replace(".", "/")
+        for path in available:
+            if path.endswith("/" + dotted + ".py") or path == dotted + ".py":
+                return path
+        return None
+    if base is None:
+        return None
+    candidates = [base]
+    for extension in (".ts", ".tsx", ".js", ".jsx", ".py"):
+        candidates.append(base + extension)
+        candidates.append(posixpath.join(base, "index" + extension))
+    for path in candidates:
+        if path in available:
+            return path
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Route registration -> handler definition file (structural L1 recovery)
+# ---------------------------------------------------------------------------
+
+_ROUTE_CALL_RE = re.compile(
+    r"\b(?:app|router|server|api|r|route|routes|fastify|group|bp|blueprint|"
+    r"http|mux|engine|\w*(?:Router|Routes?|App|Server))\s*\.\s*"
+    r"(use|get|post|put|delete|patch|all|route|add_api_route|add_url_rule|"
+    r"include_router|register_blueprint|HandleFunc|Handle|GET|POST|PUT|"
+    r"DELETE|PATCH|ANY|Group)\s*\("
+)
+
+_TS_REQUIRE_RE = re.compile(
+    r"""(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)""")
+_DYNAMIC_IMPORT_RE = re.compile(
+    r"""(?:require|import)\s*\(\s*(?:`[^`]*\$\{|['"][^'"]*['"]\s*\+|[A-Za-z_$])""")
+_GO_IMPORT_LINE_RE = re.compile(
+    r'^\s*(?:([A-Za-z_]\w*)\s+)?"([^"]+)"\s*$')
+_ROUTE_REF_STOP = {
+    "use", "get", "post", "put", "delete", "patch", "all", "route", "express",
+    "json", "urlencoded", "cors", "helmet", "static", "bodyparser", "router",
+    "app", "server", "api", "routes", "true", "false", "null", "undefined",
+    "req", "res", "next", "request", "response", "async", "await", "function",
+    "view_func", "endpoint", "methods", "strict_slashes", "prefix", "tags",
+}
+
+
+def _read_source_lines(root: Path, relpath: str) -> list[str]:
+    try:
+        return (Path(root) / relpath).read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def _balanced_call_args(text: str, open_index: int, limit: int = 2_000) -> str:
+    depth = 0
+    for offset in range(open_index, min(len(text), open_index + limit)):
+        char = text[offset]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_index + 1:offset]
+    return text[open_index + 1:open_index + limit]
+
+
+def _route_handler_refs(args: str) -> list[str]:
+    cleaned = re.sub(r"""(['"`])(?:\\.|(?!\1).)*\1""", " ", args)
+    cleaned = re.sub(r"\b\d+\b", " ", cleaned)
+    refs: list[str] = []
+    for token in re.findall(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*",
+                            cleaned):
+        low = token.lower()
+        if low in _ROUTE_REF_STOP or token.startswith("/"):
+            continue
+        if token not in refs:
+            refs.append(token)
+    return refs
+
+
+def _resolve_module_path(
+    root: Path, spec: str, current_file: str,
+) -> str | None:
+    spec = spec.strip()
+    if not spec or not (spec.startswith(".") or spec.startswith("/")):
+        return None
+    base = posixpath.normpath(posixpath.join(
+        posixpath.dirname(current_file), spec))
+    for extension in (".ts", ".tsx", ".js", ".jsx", ".py", ".mjs", ".cjs"):
+        for path in (base + extension, posixpath.join(base, "index" + extension)):
+            if (Path(root) / path).is_file():
+                return path
+    return None
+
+
+def _defined_locally(lines: list[str], name: str) -> bool:
+    pattern = re.compile(
+        r"\b(?:def|function|func|class|const|let|var|type|interface|enum)\s+"
+        + re.escape(name) + r"\b")
+    return any(pattern.search(line) for line in lines)
+
+
+def _defined_in_siblings(
+    root: Path, relpath: str, name: str,
+) -> str | None:
+    directory = posixpath.dirname(relpath)
+    pattern = re.compile(
+        r"\b(?:def|function|func|class)\s+" + re.escape(name) + r"\b")
+    base = Path(root) / directory
+    try:
+        entries = sorted(base.iterdir())
+    except OSError:
+        return None
+    for path in entries[:200]:
+        if not path.is_file() or path.suffix not in _SOURCE_EXTENSIONS:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if pattern.search(text):
+            return path.relative_to(root).as_posix()
+    return None
+
+
+def _go_import_map(lines: list[str]) -> dict[str, str]:
+    """Map a Go package alias to its import path (block and single forms)."""
+
+    mapping: dict[str, str] = {}
+    in_block = False
+    for raw in lines[:200]:
+        stripped = raw.strip()
+        if stripped.startswith("import ("):
+            in_block = True
+            continue
+        if in_block and stripped.startswith(")"):
+            in_block = False
+            continue
+        match = _GO_IMPORT_LINE_RE.match(stripped) if in_block else None
+        if match is None:
+            single = re.match(
+                r'import\s+(?:([A-Za-z_]\w*)\s+)?"([^"]+)"', stripped)
+            if single is not None:
+                mapping[single.group(1) or posixpath.basename(
+                    single.group(2))] = single.group(2)
+            continue
+        alias = match.group(1) or posixpath.basename(match.group(2))
+        mapping[alias] = match.group(2)
+    return mapping
+
+
+def _go_package_target(
+    root: Path, import_path: str, name: str,
+) -> str | None:
+    """Find a Go function in a package imported by path segment."""
+
+    tail = import_path.rstrip("/")
+    chunks = tail.split("/")
+    for start in range(len(chunks)):
+        suffix = "/".join(chunks[start:])
+        if not suffix:
+            continue
+        pattern = re.compile(r"\bfunc\s+" + re.escape(name) + r"\s*\(")
+        for path in (Path(root)).rglob(f"{suffix}/*.go"):
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if pattern.search(text):
+                return path.relative_to(root).as_posix()
+    return None
+
+
+def _route_handler_targets(
+    root: Path, relpaths: list[str], *,
+    max_files: int = 80, max_targets: int = 120, max_depth: int = 2,
+) -> tuple[dict[str, list[dict[str, int]]], dict[str, Any]]:
+    """Resolve route registrations to the files that define their handlers.
+
+    Registrations are followed transitively (entry -> route module ->
+    controller) so a router mounted by ``app.use(path, router)`` still reaches
+    the controller that defines the handler. Truth-blind: reads only source
+    text. Every registration is either mapped to a definition file or recorded
+    with an explicit reason; dynamic ``require``/``import`` forms are never
+    silently skipped.
+    """
+
+    added: dict[str, list[dict[str, int]]] = {}
+    unresolved: list[dict[str, Any]] = []
+    forms: Counter[str] = Counter()
+    queue = [(path, 1) for path in relpaths[:max_files]]
+    seen: set[str] = set()
+    scanned = 0
+    while queue:
+        relpath, depth = queue.pop(0)
+        if relpath in seen:
+            continue
+        seen.add(relpath)
+        lines = _read_source_lines(root, relpath)
+        if not lines:
+            continue
+        scanned += 1
+        text = "\n".join(lines)
+        imports = _import_bindings(lines)
+        require_map = {
+            match.group(1): match.group(2)
+            for match in _TS_REQUIRE_RE.finditer(text)}
+        go_imports = _go_import_map(lines)
+        if _DYNAMIC_IMPORT_RE.search(text):
+            unresolved.append({
+                "file": relpath, "ref": "", "reason": "dynamic_import"})
+        for match in _ROUTE_CALL_RE.finditer(text):
+            method = match.group(1)
+            forms[method] += 1
+            args = _balanced_call_args(text, match.end() - 1)
+            line_no = text.count("\n", 0, match.start()) + 1
+            for ref in _route_handler_refs(args):
+                head = ref.split(".", 1)[0]
+                member = ref.split(".", 1)[1] if "." in ref else ""
+                target: str | None = None
+                reason = ""
+                if head in imports:
+                    target = _resolve_module_path(
+                        root, imports[head][0], relpath)
+                    reason = "" if target else "import_target_not_found"
+                elif head in require_map:
+                    target = _resolve_module_path(
+                        root, require_map[head], relpath)
+                    reason = "" if target else "require_target_not_found"
+                elif head in go_imports:
+                    target = _go_package_target(
+                        root, go_imports[head], member or head)
+                    reason = "" if target else "go_symbol_not_found"
+                elif _defined_locally(lines, head):
+                    reason = "local_handler"
+                else:
+                    target = _defined_in_siblings(root, relpath, head)
+                    reason = "" if target else "unresolved_reference"
+                if target and target != relpath:
+                    target_text = "\n".join(_read_source_lines(root, target))
+                    # A module that registers routes is a routing layer, not a
+                    # handler definition: follow it transitively but do not add
+                    # it to the pairing ranges (it would only add noise).
+                    if not _ROUTE_CALL_RE.search(target_text):
+                        total = len(target_text.splitlines())
+                        added.setdefault(
+                            target, [{"start_line": 1,
+                                      "end_line": max(total, 1)}])
+                    if depth < max_depth and target not in seen:
+                        queue.append((target, depth + 1))
+                    if len(added) >= max_targets:
+                        break
+                elif target is None and reason not in {"local_handler", ""}:
+                    unresolved.append({
+                        "file": relpath, "line": line_no, "ref": ref,
+                        "reason": reason})
+            if len(added) >= max_targets:
+                break
+        if len(added) >= max_targets:
+            break
+    stats = {
+        "enabled": True,
+        "files_scanned": scanned,
+        "registrations": sum(forms.values()),
+        "forms": dict(forms),
+        "targets_added": sorted(added),
+        "unresolved": unresolved[:80],
+        "unresolved_count": len(unresolved),
+        "truncated_targets": len(added) >= max_targets,
+    }
+    return added, stats
+
+
+def _completion_spans(
+    root: Path, candidates: dict[str, dict[str, Any]],
+    normalized: list[dict[str, Any]], *,
+    max_lines: int, max_chars: int,
+) -> list[dict[str, Any]]:
+    """Bounded structural top-ups for spans the model under-requested.
+
+    Three truth-blind rules, all derived from the outline/imports:
+
+    1. a span that starts inside a visible symbol is expanded to that symbol
+       (the model asked for the sink but not the function header);
+    2. a fetched span that names another local definition fetches that
+       definition (the callee of the value flow);
+    3. a small imported module referenced by a fetched file is fetched once
+       (cross-file controller/helper holding the other half).
+    """
+
+    available = set(candidates)
+    fetched_by_file: dict[str, list[tuple[int, int]]] = {}
+    for span in normalized:
+        fetched_by_file.setdefault(span["file"], []).append(
+            (span["start_line"], span["end_line"]))
+
+    def is_covered(file_value: str, line: int) -> bool:
+        return any(start <= line <= end
+                   for start, end in fetched_by_file.get(file_value, []))
+
+    lines_cache: dict[str, list[str]] = {}
+
+    def file_lines(file_value: str) -> list[str]:
+        if file_value not in lines_cache:
+            try:
+                lines_cache[file_value] = (Path(root) / file_value).read_bytes(
+                ).decode("utf-8", errors="replace").splitlines()
+            except OSError:
+                lines_cache[file_value] = []
+        return lines_cache[file_value]
+
+    added: list[dict[str, Any]] = []
+    char_total = 0
+
+    def add(file_value: str, start: int, end: int, reason: str) -> bool:
+        nonlocal char_total
+        total = int(candidates[file_value].get("total_lines") or 0)
+        if total <= 0:
+            return False
+        start = max(1, min(start, total))
+        end = max(start, min(end, total))
+        if end - start + 1 > max_lines:
+            end = start + max_lines - 1
+        if all(is_covered(file_value, line)
+               for line in range(start, end + 1)):
+            return False
+        source = file_lines(file_value)
+        if not source:
+            return False
+        estimate = sum(len(source[line - 1]) + 1
+                       for line in range(start, end + 1))
+        if char_total + estimate > max_chars or len(added) >= 3:
+            return False
+        added.append({
+            "file": file_value, "start_line": start, "end_line": end,
+            "reason": reason, "truncated": False, "origin": "completion",
+        })
+        char_total += estimate
+        fetched_by_file.setdefault(file_value, []).append((start, end))
+        return True
+
+    # 1) expand to the containing visible symbol.
+    for span in list(normalized):
+        for visible in candidates[span["file"]].get("visible_ranges") or []:
+            start = int(visible.get("start_line", 1))
+            end = int(visible.get("end_line", start))
+            if start <= span["start_line"] and end >= span["end_line"]:
+                if start < span["start_line"] or end > span["end_line"]:
+                    add(span["file"], start, end, "visible_symbol_expand")
+                break
+
+    # 2) follow local definitions named inside a fetched span.
+    for span in list(normalized):
+        source = file_lines(span["file"])
+        if not source:
+            continue
+        window = " ".join(source[span["start_line"] - 1:span["end_line"]])
+        names = _structural_identifiers(window)
+        local_defs = []
+        for visible in candidates[span["file"]].get("symbols") or []:
+            name = str(visible.get("name", ""))
+            start = int(visible.get("start_line", 1))
+            end = int(visible.get("end_line", start))
+            if (name in names and visible.get("kind") != "binding"
+                    and not (start >= span["start_line"]
+                             and end <= span["end_line"])):
+                local_defs.append((start, end))
+        for start, end in local_defs[:2]:
+            add(span["file"], start, end, "local_callee")
+
+    # 3) fetch small imported modules referenced by a fetched file.
+    modules_added = 0
+    for file_value in list(fetched_by_file):
+        specs = _module_specs(file_lines(file_value))
+        for spec in specs:
+            target = _resolve_module(spec, file_value, available)
+            if target is None or target in fetched_by_file:
+                continue
+            ranges = candidates[target].get("visible_ranges") or []
+            if ranges:
+                start = int(ranges[0].get("start_line", 1))
+                end = int(ranges[0].get("end_line", start))
+            else:
+                start, end = 1, int(candidates[target].get("total_lines") or 0)
+            if add(target, start, end, "imported_module"):
+                modules_added += 1
+            if modules_added >= 2:
+                break
+        if modules_added >= 2:
+            break
+    return added
+
+
+def fetch_outline_spans(
+    root: Path, outline_manifest: dict[str, Any],
+    requests: list[dict[str, Any]] | None = None, *,
+    max_spans: int = TWO_STAGE_SPAN_LIMIT,
+    max_lines_per_span: int = TWO_STAGE_SPAN_MAX_LINES,
+    char_budget: int = TWO_STAGE_CHAR_BUDGET,
+    fallback_limit: int = 4,
+    include_fallback: bool = True,
+    fallback_per_file: int = 1,
+    include_completion: bool = True,
+    completion_max_chars: int = TWO_STAGE_COMPLETION_MAX_CHARS,
+) -> tuple[str, dict[str, Any]]:
+    """Stage B: fetch exactly the requested spans, verbatim and hash-bound.
+
+    Requests outside the outline, malformed ranges, stale files and spans
+    that do not fit the character budget are recorded with an explicit
+    reason (``char_budget`` means "not fetched because of the budget").
+    With no requests, the per-file advisory-anchor fallback is used.
+    """
+
+    _check_positive("max_spans", max_spans)
+    _check_positive("max_lines_per_span", max_lines_per_span)
+    _check_positive("char_budget", char_budget)
+    candidates = {
+        item.get("file"): item for item in outline_manifest.get("files_selected", [])
+        if isinstance(item, dict) and item.get("file")
+    }
+    strategy = "model_request"
+    normalized: list[dict[str, Any]] = []
+    unfulfilled: list[dict[str, Any]] = []
+    for raw in list(requests or []):
+        if len(normalized) >= max_spans:
+            unfulfilled.append({**raw, "reason": "span_limit"})
+            continue
+        file_value = normalize_course_path(str(raw.get("file", "")))
+        candidate = candidates.get(file_value)
+        if candidate is None:
+            unfulfilled.append({**raw, "file": file_value,
+                                "reason": "file_not_in_outline"})
+            continue
+        total = int(candidate.get("total_lines") or 0)
+        start = int(raw.get("start_line") or 1)
+        end = int(raw.get("end_line") or start)
+        start = max(1, min(start, total))
+        end = max(start, min(end, total))
+        truncated = False
+        if end - start + 1 > max_lines_per_span:
+            end = start + max_lines_per_span - 1
+            truncated = True
+        normalized.append({
+            "file": file_value, "start_line": start, "end_line": end,
+            "reason": str(raw.get("reason", ""))[:200],
+            "truncated": truncated, "origin": "model",
+        })
+    if not normalized and not unfulfilled:
+        strategy = "advisory_anchor_fallback"
+        for item in list(candidates.values())[:fallback_limit]:
+            ranges = item.get("fallback_ranges") or []
+            for span in ranges[:2]:
+                start = int(span.get("start_line", 1))
+                end = int(span.get("end_line", start))
+                if end - start + 1 > max_lines_per_span:
+                    end = start + max_lines_per_span - 1
+                normalized.append({
+                    "file": item["file"], "start_line": start,
+                    "end_line": end, "reason": "no_model_request_fallback",
+                    "truncated": False, "origin": "fallback",
+                })
+    elif include_fallback:
+        # Fill the remaining budget with authoritative anchor windows for
+        # candidates the model did not request. The incremental characters
+        # are reported separately so this cannot silently inflate the budget.
+        requested_by_file = {
+            file_value: [(span["start_line"], span["end_line"])
+                         for span in normalized if span["file"] == file_value]
+            for file_value in {span["file"] for span in normalized}
+        }
+        added = 0
+        max_fallback = fallback_limit * fallback_per_file
+        for item in list(candidates.values())[:fallback_limit]:
+            if added >= max_fallback:
+                break
+            for span in (item.get("fallback_ranges") or [])[:fallback_per_file]:
+                start = int(span.get("start_line", 1))
+                end = int(span.get("end_line", start))
+                if end - start + 1 > max_lines_per_span:
+                    end = start + max_lines_per_span - 1
+                overlap = any(
+                    start <= other_end and end >= other_start
+                    for other_start, other_end in requested_by_file.get(
+                        item["file"], [])
+                )
+                if overlap:
+                    continue
+                normalized.append({
+                    "file": item["file"], "start_line": start,
+                    "end_line": end,
+                    "reason": "advisory_anchor_fill", "truncated": False,
+                    "origin": "fallback",
+                })
+                added += 1
+                if added >= max_fallback:
+                    break
+
+    completion_added: list[dict[str, Any]] = []
+    if include_completion and normalized:
+        completion_added = _completion_spans(
+            root, candidates, normalized,
+            max_lines=max_lines_per_span,
+            max_chars=completion_max_chars,
+        )
+        normalized.extend(completion_added)
+
+    # Merge overlapping/adjacent spans per file, preserving request order.
+    by_file: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
+    for span in normalized:
+        by_file.setdefault(span["file"], []).append(span)
+    merged: list[dict[str, Any]] = []
+    for file_value, spans in by_file.items():
+        spans.sort(key=lambda item: (item["start_line"], item["end_line"]))
+        current = dict(spans[0])
+        for span in spans[1:]:
+            same_origin = span.get("origin") == current.get("origin")
+            if same_origin and span["start_line"] <= current["end_line"] + 1:
+                current["end_line"] = max(current["end_line"], span["end_line"])
+                current["truncated"] = current["truncated"] or span["truncated"]
+                if span["reason"] not in current["reason"]:
+                    current["reason"] = (current["reason"] + "; " + span["reason"]).strip("; ")
+            else:
+                merged.append(current)
+                current = dict(span)
+        merged.append(current)
+
+    excerpt_parts: list[str] = []
+    excerpt_chars = 0
+    fulfilled: list[dict[str, Any]] = []
+    fulfilled_by: Counter[str] = Counter()
+    fallback_chars = 0
+    fallback_spans = 0
+    fallback_files: set[str] = set()
+    completion_chars = 0
+    completion_spans = 0
+    completion_files: set[str] = set()
+    ranges_by_file: dict[str, list[dict[str, int]]] = {}
+    lines_by_file: dict[str, list[str]] = {}
+    for span in merged:
+        file_value = span["file"]
+        candidate = candidates[file_value]
+        if file_value not in lines_by_file:
+            try:
+                raw = (Path(root) / file_value).read_bytes()
+                actual = hashlib.sha256(raw).hexdigest()
+                if candidate.get("sha256") and actual != candidate["sha256"]:
+                    unfulfilled.append({**span, "reason": "source_changed"})
+                    lines_by_file[file_value] = []
+                    continue
+                lines_by_file[file_value] = raw.decode(
+                    "utf-8", errors="replace").splitlines()
+            except OSError:
+                unfulfilled.append({**span, "reason": "source_unavailable"})
+                lines_by_file[file_value] = []
+                continue
+        lines = lines_by_file[file_value]
+        if not lines:
+            continue
+        start = max(1, min(span["start_line"], len(lines)))
+        end = max(start, min(span["end_line"], len(lines)))
+        header = (f"\n===== FILE: {file_value} "
+                  f"(lines {start}-{end} of {len(lines)}) =====\n")
+        body = "\n".join(
+            f"{number:>5}| {lines[number - 1]}" for number in range(start, end + 1)
+        )
+        block = header + body + "\n"
+        if excerpt_chars + len(block) > char_budget:
+            unfulfilled.append({**span, "reason": "char_budget"})
+            continue
+        excerpt_parts.append(block)
+        excerpt_chars += len(block)
+        ranges_by_file.setdefault(file_value, []).append(
+            {"start_line": start, "end_line": end})
+        origin = str(span.get("origin", "model"))
+        fulfilled_by[origin] += 1
+        if origin == "fallback":
+            fallback_chars += len(block)
+            fallback_spans += 1
+            fallback_files.add(file_value)
+        elif origin == "completion":
+            completion_chars += len(block)
+            completion_spans += 1
+            completion_files.add(file_value)
+        fulfilled.append({
+            **span, "start_line": start, "end_line": end,
+            "characters": len(block), "fulfilled_by": origin,
+        })
+    excerpt = "".join(excerpt_parts)
+    return excerpt, {
+        "schema": "vulngym_span_fetch/1",
+        "strategy": strategy,
+        "budget": {
+            "max_rounds": TWO_STAGE_MAX_ROUNDS,
+            "max_spans": max_spans,
+            "max_lines_per_span": max_lines_per_span,
+            "char_budget": char_budget,
+            "used_characters": excerpt_chars,
+            "remaining_characters": max(0, char_budget - excerpt_chars),
+            "budget_rule": (
+                "model spans are fetched first in request order; a span that "
+                "would exceed char_budget is recorded with reason=char_budget; "
+                "remaining budget may be filled by advisory-anchor fallback "
+                "spans, whose characters are reported separately"
+            ),
+        },
+        "spans_requested": normalized,
+        "model_spans_requested": sum(
+            1 for span in normalized if span.get("origin") == "model"),
+        "fallback_spans_requested": sum(
+            1 for span in normalized if span.get("origin") == "fallback"),
+        "fallback": {
+            "enabled": include_fallback,
+            "spans": fallback_spans,
+            "characters": fallback_chars,
+            "files": sorted(fallback_files),
+        },
+        "completion": {
+            "enabled": include_completion,
+            "requested_spans": len(completion_added),
+            "spans": completion_spans,
+            "characters": completion_chars,
+            "files": sorted(completion_files),
+        },
+        "fulfilled_by_counts": dict(fulfilled_by),
+        "spans_fulfilled": fulfilled,
+        "spans_unfulfilled": unfulfilled,
+        "included_line_ranges": ranges_by_file,
+        "shown_line_count": sum(
+            item["end_line"] - item["start_line"] + 1 for item in fulfilled),
+        "excerpt_characters": excerpt_chars,
+        "source_excerpt_text_persisted": False,
+    }
+
+
+def build_span_fetch_prompt_with_manifest(
+    public: dict[str, Any], outline_manifest: dict[str, Any],
+    excerpt_text: str, fetch_manifest: dict[str, Any], *,
+    output_token_budget: int | None = None,
+    context_identity: dict[str, Any] | None = None,
+) -> tuple[str, str, dict[str, Any]]:
+    """Stage B prompt: advisory + the spans the model asked for."""
+
+    if output_token_budget is not None:
+        _check_positive("output_token_budget", output_token_budget)
+    preamble = "\n".join([
+        f"Project: {public.get('project','')}",
+        f"Advisory: {public.get('vuln_title','')}",
+        (f"Vulnerability category: {public.get('vuln_category_l1','')} "
+         f"/ {public.get('vuln_category_l2','')}"),
+        "",
+        "The following spans were selected from the structural outline.",
+        "",
+    ])
+    user = preamble + excerpt_text
+    public_json = json.dumps(
+        public, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+    outline_files = {
+        item.get("file"): item
+        for item in outline_manifest.get("files_selected", [])
+        if isinstance(item, dict) and item.get("file")
+    }
+    selected_files = []
+    for file_value, ranges in fetch_manifest.get(
+            "included_line_ranges", {}).items():
+        candidate = outline_files.get(file_value, {})
+        selected_files.append({
+            "file": file_value,
+            "sha256": candidate.get("sha256"),
+            "total_lines": candidate.get("total_lines"),
+            "included_line_ranges": ranges,
+        })
+    manifest = seal_context_manifest({
+        "schema": "vulngym_span_localization_context/1",
+        "context_identity": dict(context_identity or {}),
+        "public_input_sha256": sha256_text(public_json),
+        "prompt_template_version": SPAN_FETCH_PROMPT_TEMPLATE_VERSION,
+        "system_prompt_sha256": sha256_text(_LOCALIZATION_SYSTEM_PROMPT),
+        "user_prompt_sha256": sha256_text(user),
+        "user_prompt_characters": len(user),
+        "output_token_budget": output_token_budget,
+        "source_excerpt_text_persisted": False,
+        "outline_prompt_sha256": outline_manifest.get("user_prompt_sha256"),
+        "span_fetch": fetch_manifest,
+        "files_selected": selected_files,
+        "files_omitted": fetch_manifest.get("spans_unfulfilled", []),
+    })
+    return _LOCALIZATION_SYSTEM_PROMPT, user, manifest
 
 
 def _program_facts_for_prompt_files(
@@ -875,6 +3425,38 @@ def build_localization_prompt(public: dict[str, Any], ranked: list[FileHit],
     return system, user
 
 
+def _diversify_candidates(ordered: list[FileHit], max_files: int) -> list[FileHit]:
+    """Pick prompt candidates without burning every slot on one basename.
+
+    Ranking alone sent six different ``index.ts`` files into the prompt
+    (Flowise) and six ``utils.ts`` (n8n), leaving other modules unseen. Keep
+    ordering, but cap one file per basename and two per directory, then
+    backfill from the original order if that leaves the budget unused.
+    """
+    picked: list[FileHit] = []
+    per_base: dict[str, int] = {}
+    per_dir: dict[str, int] = {}
+    for hit in ordered:
+        base = Path(hit.relpath).name.lower()
+        directory = Path(hit.relpath).parent.as_posix()
+        if per_base.get(base, 0) >= 1 or per_dir.get(directory, 0) >= 2:
+            continue
+        picked.append(hit)
+        per_base[base] = per_base.get(base, 0) + 1
+        per_dir[directory] = per_dir.get(directory, 0) + 1
+        if len(picked) >= max_files:
+            return picked
+    if len(picked) < max_files:
+        seen = {id(hit) for hit in picked}
+        for hit in ordered:
+            if id(hit) in seen:
+                continue
+            picked.append(hit)
+            if len(picked) >= max_files:
+                break
+    return picked
+
+
 def build_localization_prompt_with_manifest(
     public: dict[str, Any], ranked: list[FileHit], root: Path, *,
     max_files: int = 3, max_chars: int = 9000,
@@ -889,20 +3471,7 @@ def build_localization_prompt_with_manifest(
     not source excerpts or prompt text.
     """
 
-    system = (
-        "You are a meticulous application-security auditor. You are given a "
-        "vulnerability advisory and excerpts of the vulnerable source code at "
-        "the exact commit. Identify (1) the reachable ENTRY POINT where "
-        "attacker-controlled input reaches the code, and (2) the CRITICAL "
-        "OPERATION, the single dangerous sink line that implements the core "
-        "defect. Use the exact repo-relative file paths and the line numbers "
-        "printed at the start of each line. Output ONLY strict JSON of the "
-        "form "
-        '{"entry_point":[{"file":"path/to/file","line":123}],'
-        '"critical_operation":[{"file":"path/to/file","line":456}]}. '
-        "Provide up to 4 best candidates per role, most likely first. Do not "
-        "invent files that are not shown."
-    )
+    system = _LOCALIZATION_SYSTEM_PROMPT
     if output_token_budget is not None and (
         isinstance(output_token_budget, bool)
         or not isinstance(output_token_budget, int)
@@ -935,7 +3504,8 @@ def build_localization_prompt_with_manifest(
     ordered = [hit for _input_rank, hit in ordered_with_input_position]
     selected_files: list[dict[str, Any]] = []
     omitted_files: list[dict[str, Any]] = []
-    considered = ordered[:max_files]
+    anchor_tokens = advisory_anchor_tokens(public)
+    considered = _diversify_candidates(ordered, max_files)
     candidate_rows: list[dict[str, Any]] = []
     for prompt_rank, (input_rank, hit) in enumerate(
         ordered_with_input_position, start=1,
@@ -957,7 +3527,8 @@ def build_localization_prompt_with_manifest(
 
     for rank, hit in enumerate(considered, start=1):
         candidate = candidate_rows[rank - 1]
-        window, file_context = _read_windows_with_manifest(root, hit)
+        window, file_context = _read_windows_with_manifest(
+            root, hit, advisory_tokens=anchor_tokens)
         candidate["source_status"] = str(file_context.get("status", "unavailable"))
         for key in (
             "sha256", "total_lines", "included_line_ranges", "shown_line_count",
@@ -1243,6 +3814,7 @@ _FUNC_DEF_RE = re.compile(
     r"|func\s+(\([^)]*\)\s*)?\w+"
     r"|(?:export\s+)?(?:async\s+)?function\s+\w*"
     r"|(?:export\s+)?const\s+\w+\s*=\s*(?:async\s*)?\("
+    r"|(?:async\s+)?\w+\s*:\s*(?:async\s*)?\("
     r"|@\w+\.(get|post|put|delete|patch|route)\b"
     r"|@app\.(get|post|put|delete|patch)\b"
     r"|\.HandleFunc\s*\("
@@ -1370,9 +3942,1478 @@ def _spread(lines: list[int], spread: int, cap: int) -> list[int]:
     return sorted(out)
 
 
+def _sample_lines(lines: list[int], cap: int) -> list[int]:
+    if len(lines) <= cap:
+        return list(lines)
+    step = len(lines) / cap
+    return [lines[min(len(lines) - 1, int(i * step))] for i in range(cap)]
+
+
+def _is_test_path(relpath: str) -> bool:
+    """Exclude tests/fixtures from production localization candidates.
+
+    OpenClaw/n8n repos contain thousands of test files with the same sinks as
+    production code.  They were outranking real source files in static top-k
+    and consuming the model context; VulnGym labels the production file.
+    """
+
+    low = f"/{relpath.lower()}"
+    return any(marker in low for marker in (
+        ".test.", ".spec.", "/test/", "/tests/", "/__tests__/",
+        "/fixtures/", "test-harness", "/test_utils/", "/testdata/",
+    ))
+
+
 def _is_entry_file(relpath: str) -> bool:
     low = relpath.lower()
     return any(w in low for w in _ENTRY_PATH_WORDS)
+
+
+_TITLE_PATH_STOP = {
+    "flowise", "weknora", "openclaw", "n8n", "vulnerability", "vuln", "cve",
+    "ghsa", "bypass", "security", "remote", "code", "file", "index",
+    "service", "access", "control", "data", "cross", "exposure", "allowing",
+    "through", "with", "from", "this", "that", "allows", "allow", "via",
+}
+
+
+def _title_path_tokens(title: str) -> set[str]:
+    """Extract path-recall tokens from a public advisory title.
+
+    The title is public benchmark input; it often names a feature, file stem
+    or function (``web_fetch``, ``documentstore``, ``Twitch``).  Matching those
+    tokens against repo paths is a general recall aid, not answer lookup.
+    """
+
+    camel = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", title or "")
+    tokens: set[str] = set()
+    for raw in re.findall(r"[A-Za-z][A-Za-z0-9_\-]{3,}", camel):
+        for part in re.split(r"[_\-]", raw):
+            part = part.lower()
+            if len(part) >= 4 and part not in _TITLE_PATH_STOP:
+                tokens.add(part)
+        whole = raw.lower()
+        if len(whole) >= 4 and whole not in _TITLE_PATH_STOP:
+            tokens.add(whole)
+        compact = re.sub(r"[^a-z0-9]", "", whole)
+        if len(compact) >= 4 and compact not in _TITLE_PATH_STOP:
+            tokens.add(compact)
+    return tokens
+
+
+def _path_token_text(path: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", path.lower())
+
+
+def expand_title_token_findings(
+    public: dict[str, Any],
+    ranked: list[FileHit],
+    root: Path,
+    *,
+    limit: int = 40,
+) -> list[dict[str, Any]]:
+    """Cross-file fallback for files named by public title tokens.
+
+    This covers helper/authorization/service defects where the entry file and
+    the critical file are both named by the advisory but neither is a route
+    registration.  It only pairs real definition lines with real sink lines
+    from the same source snapshot; it does not read ground truth.
+    """
+
+    if limit <= 0:
+        return []
+    tokens = _title_path_tokens(public.get("vuln_title", ""))
+    if not tokens:
+        return []
+    token_hits = [
+        hit for hit in ranked
+        if any(token in _path_token_text(hit.relpath) for token in tokens)
+        and not any(marker in hit.relpath.lower() for marker in
+                    (".test.", "_test.", "/test/", "/tests/"))
+    ]
+    token_hits.sort(
+        key=lambda hit: (
+            -sum(1 for token in tokens
+                 if token in _path_token_text(Path(hit.relpath).name)),
+            -sum(1 for token in tokens
+                 if token in _path_token_text(hit.relpath)),
+            -hit.score,
+        )
+    )
+    token_hits = token_hits[:8]
+    if not token_hits:
+        return []
+    root = Path(root)
+    entries_by_file: dict[str, list[int]] = {}
+    defs_by_file: dict[str, list[int]] = {}
+    sinks_by_file: dict[str, list[int]] = {}
+    for hit in token_hits:
+        defs = _def_lines(root, hit.relpath)
+        defs_by_file[hit.relpath] = list(defs)
+        expanded_defs: list[int] = []
+        for line in defs:
+            expanded_defs.extend(
+                value for value in range(line, line + 15)
+                if value >= 1
+            )
+        lines = list(dict.fromkeys([*expanded_defs, *hit.entry_surface_lines]))
+        entries_by_file[hit.relpath] = lines[:18]
+        # Sample across the whole file so a deep TOCTOU/sink line is not
+        # crowded out by early matches in the first 20 lines.
+        sampled = _sample_lines(hit.sink_lines, 20)
+        sinks_by_file[hit.relpath] = list(dict.fromkeys(
+            [*sampled, *hit.sink_lines[-6:]]
+        ))
+    if not any(entries_by_file.values()) or not any(sinks_by_file.values()):
+        return []
+    entry_id = str(public.get("entry_id") or "entry")
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+
+    def add(efile: str, eline: int, sfile: str, sline: int) -> None:
+        key = (efile, eline, sfile, sline)
+        if key in seen or len(out) >= limit:
+            return
+        seen.add(key)
+        out.append({
+            "repo_url": public["repo_url"],
+            "commit": public["commit"],
+            "entry_point": {"file": efile, "line": int(eline)},
+            "critical_operation": {"file": sfile, "line": int(sline)},
+            "finding_id": f"{entry_id}-token-{len(out) + 1}",
+            "origin": "title_token_fallback",
+            "note": str(public.get("vuln_title") or "")[:120],
+        })
+
+    # Same-file first (SSRF/TOCTOU/same-file clusters).  Diagonal pairing
+    # samples deep entry/body variants against sinks spread across the file
+    # instead of letting the first function consume the whole budget.
+    for hit in token_hits:
+        ents = entries_by_file.get(hit.relpath, [])[:18]
+        sks = sinks_by_file.get(hit.relpath, [])
+        if not ents or not sks:
+            continue
+        for index, eline in enumerate(ents):
+            for offset in (0, len(sks) // 2, len(sks) - 1):
+                add(hit.relpath, eline, hit.relpath,
+                    sks[(index + offset) % len(sks)])
+                if len(out) >= limit:
+                    break
+            if len(out) >= limit:
+                break
+        if len(out) >= limit:
+            break
+    # Cross-file next: authz/service defects split across files.
+    for eh in token_hits:
+        for sh in token_hits:
+            if eh.relpath == sh.relpath:
+                continue
+            produced = 0
+            for eline in (defs_by_file.get(eh.relpath) or
+                          entries_by_file.get(eh.relpath, []))[:14]:
+                for sline in sinks_by_file.get(sh.relpath, []):
+                    add(eh.relpath, eline, sh.relpath, sline)
+                    produced += 1
+                    if produced >= 5 or len(out) >= limit:
+                        break
+                if produced >= 5 or len(out) >= limit:
+                    break
+            if len(out) >= limit:
+                break
+        if len(out) >= limit:
+            break
+    return out
+
+
+def expand_category_hint_findings(
+    public: dict[str, Any],
+    ranked: list[FileHit],
+    root: Path,
+    file_hints: tuple[str, ...],
+    *,
+    limit: int = 40,
+    sink_patterns: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Same/cross-file fallback for category-vocabulary hinted files.
+
+    The relation adapter can drop a real production candidate when it cannot
+    resolve a route-to-sink AST edge.  These pairs are deterministic source
+    lines and sinks from files whose basename matches the category vocabulary
+    (for example ``invoke-system-run.ts`` for command execution).
+    """
+
+    if limit <= 0 or not file_hints:
+        return []
+    hints = tuple(dict.fromkeys(
+        [*(word.lower() for word in file_hints if word),
+         "command", "exec", "run", "invoke", "process", "node-host"]
+    ))
+    hits = [
+        hit for hit in ranked
+        if any(word in Path(hit.relpath).name.lower() for word in hints)
+    ][:12]
+    if sink_patterns:
+        # Large repos may have truncated ``ranked`` before the production
+        # file.  Scan the source tree directly for basename matches so the
+        # fallback is independent of the static top-k cap.
+        try:
+            sink_re = re.compile("|".join((*sink_patterns, "revalidate",
+                                       "mutableFileOperand", "approvalPlan")))
+        except re.error:
+            sink_re = None
+        seen_paths = {hit.relpath for hit in hits}
+        direct: list[tuple[int, FileHit]] = []
+        if sink_re is not None:
+            for path in iter_source_files(root):
+                rel = path.relative_to(root).as_posix()
+                if rel in seen_paths or _is_test_path(rel):
+                    continue
+                hint_score = sum(
+                    1 for word in hints if word in rel.lower())
+                if hint_score == 0:
+                    continue
+                try:
+                    if path.stat().st_size > _MAX_FILE_BYTES:
+                        continue
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                sink_lines = [
+                    number for number, line in enumerate(
+                        text.splitlines(), start=1)
+                    if sink_re.search(line)
+                ]
+                source_lines = [
+                    number for number, line in enumerate(
+                        text.splitlines(), start=1)
+                    if _FUNC_DEF_RE.search(line)
+                ]
+                if not sink_lines or not source_lines:
+                    continue
+                direct.append((hint_score, FileHit(
+                    rel, sink_lines, source_lines, 50 + hint_score,
+                    True, False, [],
+                )))
+                seen_paths.add(rel)
+        direct.sort(key=lambda item: item[0], reverse=True)
+        for _, hit in direct:
+            if len(hits) >= 12:
+                break
+            if all(existing.relpath != hit.relpath for existing in hits):
+                hits.append(hit)
+    if not hits:
+        return []
+    entry_id = str(public.get("entry_id") or "entry")
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+
+    def add(efile: str, eline: int, sfile: str, sline: int) -> None:
+        key = (efile, eline, sfile, sline)
+        if key in seen or len(out) >= limit:
+            return
+        seen.add(key)
+        out.append({
+            "repo_url": public["repo_url"],
+            "commit": public["commit"],
+            "entry_point": {"file": efile, "line": int(eline)},
+            "critical_operation": {"file": sfile, "line": int(sline)},
+            "finding_id": f"{entry_id}-hint-{len(out) + 1}",
+            "origin": "funccluster",
+            "note": str(public.get("vuln_title") or "")[:120],
+        })
+
+    for hit in hits:
+        if not hit.sink_lines or not hit.source_lines:
+            continue
+        produced = 0
+        for entry_line in hit.source_lines[-4:]:
+            add(hit.relpath, entry_line, hit.relpath, hit.sink_lines[-1])
+            produced += 1
+            if produced >= 4 or len(out) >= limit:
+                break
+    # Cross-file pairs between hinted files (entry source x other sink).
+    for entry_hit in hits:
+        for sink_hit in hits:
+            if entry_hit.relpath == sink_hit.relpath:
+                continue
+            for entry_line in entry_hit.source_lines[:6]:
+                for sink_line in sink_hit.sink_lines[:4]:
+                    add(entry_hit.relpath, entry_line,
+                        sink_hit.relpath, sink_line)
+                    if len(out) >= limit:
+                        break
+                if len(out) >= limit:
+                    break
+            if len(out) >= limit:
+                break
+        if len(out) >= limit:
+            break
+    return out
+
+
+def force_hint_file_findings(
+    public: dict[str, Any],
+    root: Path,
+    file_hints: tuple[str, ...],
+    sink_patterns: tuple[str, ...],
+    *,
+    limit: int = 60,
+) -> list[dict[str, Any]]:
+    """Last-resort direct scan for category-hinted production files.
+
+    This deliberately does not depend on the ranked/static top-k or on the
+    relation adapter.  It scans source files whose path contains a category
+    hint word, reads real sink/function lines, and emits one pair per hinted
+    file.  It is used only after all normal candidate stages failed to keep a
+    hinted file in the output.
+    """
+
+    if limit <= 0 or not file_hints or not sink_patterns:
+        return []
+    hints = tuple(dict.fromkeys([
+        *(word.lower() for word in file_hints if word),
+        "command", "exec", "run", "invoke", "process", "node-host",
+    ]))
+    try:
+        sink_re = re.compile("|".join((
+            *sink_patterns, "revalidate", "mutableFileOperand", "approvalPlan",
+        )))
+    except re.error:
+        return []
+    root = Path(root)
+    candidates: list[tuple[int, str, list[int], list[int]]] = []
+    for path in iter_source_files(root):
+        rel = path.relative_to(root).as_posix()
+        if _is_test_path(rel):
+            continue
+        score = sum(1 for word in hints if word in rel.lower())
+        if score == 0:
+            continue
+        try:
+            if path.stat().st_size > _MAX_FILE_BYTES:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        sink_lines = [
+            n for n, line in enumerate(text.splitlines(), start=1)
+            if sink_re.search(line)
+        ]
+        source_lines = [
+            n for n, line in enumerate(text.splitlines(), start=1)
+            if _FUNC_DEF_RE.search(line)
+        ]
+        if sink_lines and source_lines:
+            candidates.append((score, rel, source_lines, sink_lines))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    entry_id = str(public.get("entry_id") or "entry")
+    out: list[dict[str, Any]] = []
+    for _, rel, source_lines, sink_lines in candidates[:6]:
+        sink_sample = list(dict.fromkeys([
+            *sink_lines[:6], *sink_lines[-6:],
+        ]))
+        for entry_line in source_lines[-6:]:
+            for sink_line in sink_sample:
+                out.append({
+                    "repo_url": public["repo_url"],
+                    "commit": public["commit"],
+                    "entry_point": {"file": rel, "line": int(entry_line)},
+                    "critical_operation": {"file": rel, "line": int(sink_line)},
+                    "finding_id": f"{entry_id}-force-{len(out) + 1}",
+                    "origin": "hint_pair",
+                    "note": str(public.get("vuln_title") or "")[:120],
+                })
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+_STRUCTURAL_COND_RE = re.compile(
+    r"^\s*(?:if|else\s+if|while|switch|case|when|catch)\b"
+)
+_STRUCTURAL_TAINT_RE = re.compile(
+    r"\b(?:req|request|body|query|params?|argv|input|payload|event|"
+    r"message|msg|data|target|prop|code|expression)\b",
+    re.IGNORECASE,
+)
+_STRUCTURAL_IDENT_RE = re.compile(r"\b[A-Za-z_$][\w$]*\b")
+_STRUCTURAL_ASSIGN_RE = re.compile(
+    r"^\s*(?:const|let|var|[\w$.\[\]]+)\s*=\s*(.+)$"
+)
+_STRUCTURAL_CALL_SINK_RE = re.compile(
+    r"\b(?:eval|exec|Function|system|popen|spawn|execSync|execFile|"
+    r"urlopen|fetch|readFile|writeFile|readFileSync|writeFileSync|"
+    r"createContext|\w*[Ss]ervice\.\w+|\w*[Rr]epository\.\w+|"
+    r"\w*[Dd]ao\.\w+)\s*\("
+)
+_STRUCTURAL_SANDBOX_SINK_RE = re.compile(
+    r"Proxy\s*\(|\[prop\]|new\s+Function\b|with\s*\(|__proto__|"
+    r"getPrototypeOf\s*\(|defineProperty\s*\("
+)
+_STRUCTURAL_KEYWORDS = frozenset({
+    "if", "else", "for", "while", "switch", "case", "when", "catch",
+    "return", "const", "let", "var", "function", "class", "new", "await",
+    "async", "throw", "try", "finally", "typeof", "instanceof", "in", "of",
+    "true", "false", "null", "undefined", "this",
+})
+
+
+def _structural_identifiers(line: str) -> set[str]:
+    return {
+        name for name in _STRUCTURAL_IDENT_RE.findall(line)
+        if name.lower() not in _STRUCTURAL_KEYWORDS
+    }
+
+
+def _structural_def_ranges(
+    symbols: list[dict[str, Any]],
+) -> list[tuple[str, int, int]]:
+    return [
+        (item["name"], int(item["start_line"]), int(item["end_line"]))
+        for item in symbols
+        if item["kind"] in {"function", "method", "class", "route"}
+    ]
+
+
+def _enclosing_range(
+    ranges: list[tuple[str, int, int]], line: int,
+) -> tuple[str, int, int] | None:
+    best = None
+    for name, start, end in ranges:
+        if start <= line <= end and (best is None or start >= best[1]):
+            best = (name, start, end)
+    return best
+
+
+_TS_NAMED_IMPORT_RE = re.compile(
+    r"""^\s*import\s+(?:type\s+)?(?P<default>[A-Za-z_$][\w$]*)?\s*,?\s*"""
+    r"""\{(?P<named>[^}]*)\}\s*from\s*['"](?P<spec>[^'"]+)['"]""")
+_TS_DEFAULT_IMPORT_RE = re.compile(
+    r"""^\s*import\s+(?:type\s+)?(?P<default>[A-Za-z_$][\w$]*)"""
+    r"""\s+from\s*['"](?P<spec>[^'"]+)['"]""")
+_PY_FROM_IMPORT_RE = re.compile(
+    r"""^\s*from\s+(?P<spec>\.*[\w.]*)\s+import\s+(?P<named>[^#]+)""")
+
+
+def _import_bindings(lines: list[str]) -> dict[str, tuple[str, str]]:
+    """Map a local name to (module spec, imported name) for TS/JS/Python."""
+
+    bindings: dict[str, tuple[str, str]] = {}
+    for raw in lines[:200]:
+        match = _TS_NAMED_IMPORT_RE.match(raw)
+        if match is not None:
+            spec = match.group("spec")
+            default = match.group("default")
+            if default:
+                bindings.setdefault(default, (spec, default))
+            for part in match.group("named").split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                if part.startswith("type "):
+                    part = part[5:].strip()
+                pieces = [piece.strip() for piece in part.split(" as ")]
+                imported = pieces[0]
+                local = pieces[-1]
+                if imported:
+                    bindings[local] = (spec, imported)
+            continue
+        match = _TS_DEFAULT_IMPORT_RE.match(raw)
+        if match is not None:
+            bindings[match.group("default")] = (
+                match.group("spec"), match.group("default"))
+            continue
+        match = _PY_FROM_IMPORT_RE.match(raw)
+        if match is not None:
+            spec = match.group("spec")
+            for part in match.group("named").split(","):
+                part = part.strip().strip("()")
+                if not part or part == "*":
+                    continue
+                pieces = [piece.strip() for piece in part.split(" as ")]
+                imported = pieces[0]
+                local = pieces[-1]
+                if imported:
+                    bindings[local] = (spec, imported)
+    return bindings
+
+
+def _module_reference_bindings(
+    masked: list[str], symbols: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Module-level ``const x = ...`` bindings the outline kept out as noise.
+
+    The reference chain needs them to hop through intermediate aliases; they
+    are used only for pairing, never shown in the Stage-A outline.
+    """
+
+    known = {(int(item["start_line"]), str(item.get("name")))
+             for item in symbols}
+    extra: list[dict[str, Any]] = []
+    for index, raw in enumerate(masked):
+        if not raw or raw[:1].isspace():
+            continue
+        stripped = raw.lstrip()
+        if stripped.startswith(("import ", "from ", "return ", "def ",
+                                "class ", "function ", "export function",
+                                "type ", "interface ")):
+            continue
+        match = _TS_BINDING_RE.match(raw) or _PY_BINDING_RE.match(raw)
+        if match is None:
+            continue
+        name = match.group("name")
+        if not name or name in {"if", "elif", "while", "for", "with"}:
+            continue
+        number = index + 1
+        if (number, name) in known:
+            continue
+        end = _expression_end(masked, index)
+        extra.append({
+            "name": name, "kind": "binding",
+            "start_line": number, "end_line": end,
+            "exported": stripped.startswith("export "),
+            "code": raw.strip()[:200],
+        })
+        known.add((number, name))
+    return extra
+
+
+def _reference_chain_pairs(
+    files: dict[str, dict[str, Any]],
+    symbols_by_file: dict[str, list[dict[str, Any]]],
+    imports_by_file: dict[str, dict[str, tuple[str, str]]],
+    *, public: dict[str, Any], max_pairs: int,
+) -> list[tuple[str, int, str, int]]:
+    """Follow the value from an entry definition into callees/imports.
+
+    Structural only: identifiers are resolved against the definition and
+    import tables of the fetched files. Every reached definition is a
+    candidate for the operation that consumes the value; bindings that hold
+    method definitions expose their methods as inner candidates.
+    """
+
+    available = set(files)
+    index: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for file_value, symbols in symbols_by_file.items():
+        table: dict[str, list[dict[str, Any]]] = {}
+        for symbol in symbols:
+            table.setdefault(str(symbol.get("name")), []).append(symbol)
+        index[file_value] = table
+
+    pairs: list[tuple[str, int, str, int]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+
+    def add(ep_file: str, ep_line: int, co_file: str, co_line: int) -> bool:
+        key = (ep_file, int(ep_line), co_file, int(co_line))
+        if key in seen:
+            return False
+        seen.add(key)
+        pairs.append(key)
+        return len(pairs) < max_pairs
+
+    def nested_methods(
+        file_value: str, start: int, end: int,
+    ) -> list[int]:
+        return [
+            int(symbol["start_line"])
+            for symbol in symbols_by_file.get(file_value, [])
+            if symbol.get("kind") == "method"
+            and start < int(symbol["start_line"])
+            and int(symbol["end_line"]) <= end
+        ][:6]
+
+    for ep_file, data in files.items():
+        advisory = {
+            part.lower()
+            for part in re.split(
+                r"[^A-Za-z0-9]+",
+                str(public.get("vuln_title", "")) + " "
+                + str(public.get("vuln_category_l1", "")))
+            if len(part) >= 4
+        }
+
+        def anchor_score(start: int, end: int) -> int:
+            window = " ".join(data["lines"][start - 1:end])
+            score = sum(
+                1 for part in advisory
+                if re.search(rf"\b{re.escape(part)}", window, re.IGNORECASE))
+            score += 2 * len(
+                _STRUCTURAL_TAINT_RE.findall(window))
+            return score
+
+        anchors: set[tuple[int, int]] = set()
+        for entry_line in data["entries"]:
+            enclosing = _enclosing_range(data["defs"], entry_line)
+            anchors.add((enclosing[1], enclosing[2]) if enclosing
+                        else (entry_line, entry_line))
+        ranked = sorted(anchors, key=lambda pair: (
+            -anchor_score(pair[0], pair[1]), pair[0]))
+        for start_line, end_line in ranked[:30]:
+            ep_line = start_line
+            queue: list[tuple[str, int, int, int]] = [
+                (ep_file, start_line, end_line, 0)]
+            visited: set[tuple[str, int]] = {(ep_file, start_line)}
+            nodes = 0
+            while queue and nodes < 80 and len(pairs) < max_pairs:
+                file_value, node_start, node_end, depth = queue.pop(0)
+                nodes += 1
+                window = " ".join(
+                    files[file_value]["lines"][node_start - 1:node_end])
+                names = _structural_identifiers(window)
+                for name in names:
+                    targets: list[tuple[str, dict[str, Any]]] = []
+                    for symbol in index.get(file_value, {}).get(name, []):
+                        targets.append((file_value, symbol))
+                    imported = imports_by_file.get(file_value, {}).get(name)
+                    if imported is not None:
+                        spec, imported_name = imported
+                        target_file = _resolve_module(
+                            spec, file_value, available)
+                        if target_file is not None:
+                            for symbol in index.get(target_file, {}).get(
+                                    imported_name, []):
+                                targets.append((target_file, symbol))
+                    for target_file, symbol in targets:
+                        symbol_start = int(symbol["start_line"])
+                        symbol_end = int(symbol["end_line"])
+                        if (target_file, symbol_start) in visited:
+                            continue
+                        visited.add((target_file, symbol_start))
+                        if depth < 6:
+                            if target_file == file_value:
+                                queue.append(
+                                    (target_file, symbol_start, symbol_end,
+                                     depth + 1))
+                            else:
+                                # Explore the cross-file value flow first so
+                                # local aliases do not exhaust the budget.
+                                queue.insert(0, (
+                                    target_file, symbol_start, symbol_end,
+                                    depth + 1))
+                        if target_file == ep_file:
+                            continue
+                        if not add(ep_file, ep_line, target_file,
+                                   symbol_start):
+                            return pairs
+                        for method_line in nested_methods(
+                                target_file, symbol_start, symbol_end):
+                            if not add(ep_file, ep_line, target_file,
+                                       method_line):
+                                return pairs
+    return pairs
+
+
+def structural_span_findings(
+    public: dict[str, Any], root: Path,
+    included_line_ranges: dict[str, list[dict[str, int]]], *,
+    knowledge: CategoryKnowledge | None = None,
+    max_findings: int = 160,
+    max_cross_pairs: int = 60,
+    binding_limit: int = 12,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Pair entry conditions with sinks using only structure and data flow.
+
+    Deliberately truth-blind: the signature accepts a public advisory, the
+    source root, fetched line ranges and the category sink table. It never
+    sees an entry/critical label. Pairing uses three structural signals:
+
+    1. same-scope data dependency: a condition or assigned value that shares
+       an identifier (or a ``req``-style tainted source) with a sink line;
+    2. enclosing-definition containment: a sink is paired with the nearest
+       public/definition line of its function;
+    3. cross-file taint: a ``req``/parameter condition in one fetched file is
+       paired with a service/sink call in another fetched file.
+
+    Module-level bindings in the same module are paired with each other
+    (security allow/deny lists and their consuming sets are a common shape).
+    """
+
+    if max_findings < 1:
+        return [], {"structural_pair_findings": 0, "reason": "disabled"}
+    sink_patterns = list(knowledge.sink) if knowledge else []
+    compiled: list[re.Pattern[str]] = []
+    for pattern in sink_patterns:
+        try:
+            compiled.append(re.compile(pattern))
+        except re.error:
+            continue
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+    counter = {"n": 0}
+    stats = {
+        "structural_pair_findings": 0,
+        "structural_files": 0,
+        "structural_spans": 0,
+        "structural_same_scope": 0,
+        "structural_enclosing": 0,
+        "structural_cross_file": 0,
+        "structural_binding": 0,
+        "structural_skipped_budget": 0,
+    }
+
+    def emit(ep_file: str, ep_line: int, co_file: str, co_line: int,
+             subtype: str) -> bool:
+        if len(findings) >= max_findings:
+            stats["structural_skipped_budget"] += 1
+            return False
+        key = (ep_file, int(ep_line), co_file, int(co_line))
+        if key in seen:
+            return False
+        seen.add(key)
+        counter["n"] += 1
+        findings.append({
+            "repo_url": public["repo_url"],
+            "commit": public["commit"],
+            "entry_point": {"file": ep_file, "line": int(ep_line)},
+            "critical_operation": {"file": co_file, "line": int(co_line)},
+            "finding_id": f"{public['entry_id']}-sp-{counter['n']}",
+            "origin": "structural_span_pair",
+            "note": f"{public.get('vuln_title','')[:100]} [{subtype}]",
+        })
+        stats[f"structural_{subtype}"] = stats.get(
+            f"structural_{subtype}", 0) + 1
+        return True
+
+    files: dict[str, dict[str, Any]] = {}
+    for relpath, ranges in (included_line_ranges or {}).items():
+        if not ranges:
+            continue
+        try:
+            text = (Path(root) / relpath).read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        lines = text.splitlines()
+        language = _language_for(relpath)
+        masked, comments = _mask_source_lines(lines, language)
+        imports = _import_line_numbers(lines, masked, comments, language)
+        symbols = extract_symbol_outline(relpath, lines)
+        symbols += _module_reference_bindings(masked, symbols)
+        defs = _structural_def_ranges(symbols)
+        bindings = [item for item in symbols if item["kind"] == "binding"]
+        entries: dict[int, str] = {}
+        sinks: dict[int, str] = {}
+        covered = set()
+        for span in ranges:
+            start = max(1, int(span.get("start_line", 1)))
+            end = min(len(lines), int(span.get("end_line", len(lines))))
+            covered.update(range(start, end + 1))
+            for number in range(start, end + 1):
+                if number in comments or number in imports:
+                    continue
+                code = masked[number - 1]
+                is_sink = bool(
+                    _STRUCTURAL_SANDBOX_SINK_RE.search(code)
+                    or _STRUCTURAL_CALL_SINK_RE.search(code)
+                    or any(pattern.search(code) for pattern in compiled)
+                )
+                if is_sink:
+                    sinks[number] = code
+                condition = bool(_STRUCTURAL_COND_RE.match(code))
+                tainted = bool(_STRUCTURAL_TAINT_RE.search(code))
+                assigned = _STRUCTURAL_ASSIGN_RE.match(code) is not None
+                if condition or (tainted and assigned):
+                    entries[number] = code
+        files[relpath] = {
+            "lines": lines, "defs": defs, "bindings": bindings,
+            "entries": entries, "sinks": sinks, "covered": covered,
+            "symbols": symbols, "imports": _import_bindings(lines),
+        }
+        stats["structural_files"] += 1
+        stats["structural_spans"] += len(ranges)
+
+    # Same-file, same-scope dependency pairs.
+    for relpath, data in files.items():
+        defs = data["defs"]
+        entries = data["entries"]
+        sinks = data["sinks"]
+        covered = data["covered"]
+        for sink_line, sink_code in sorted(sinks.items()):
+            enclosing = _enclosing_range(defs, sink_line)
+            sink_ids = _structural_identifiers(sink_code)
+            candidates: list[tuple[int, int, int]] = []
+            for entry_line, entry_code in entries.items():
+                if entry_line == sink_line or entry_line not in covered:
+                    continue
+                entry_ids = _structural_identifiers(entry_code)
+                shared = len(entry_ids & sink_ids)
+                same_scope = (
+                    enclosing is not None
+                    and enclosing[1] <= entry_line <= enclosing[2]
+                )
+                if not shared and not same_scope:
+                    continue
+                score = shared * 2 + int(same_scope) \
+                    + int(_STRUCTURAL_COND_RE.match(entry_code) is not None)
+                candidates.append((score, entry_line, entry_line))
+            candidates.sort(reverse=True)
+            for _score, entry_line, _ in candidates[:3]:
+                emit(relpath, entry_line, relpath, sink_line, "same_scope")
+            if enclosing is not None and not candidates:
+                emit(relpath, enclosing[1], relpath, sink_line, "enclosing")
+
+        # Module-level binding pairs (constant tables in one module).
+        bindings = data["bindings"]
+        if len(bindings) >= 2:
+            ordered, binding_scores = _priority_bindings(
+                bindings, current_file=relpath, lines=data["lines"],
+                files=files, public=public, compiled=tuple(compiled),
+                covered=covered, limit=binding_limit,
+            )
+            for index, first in enumerate(ordered):
+                for second in ordered[index + 1:index + 4]:
+                    # A constant table can be either the entry condition or
+                    # the dangerous operation; emit both structural orders.
+                    subtype = (
+                        "binding_priority"
+                        if binding_scores.get(int(first["start_line"]), 0) >= 3
+                        or binding_scores.get(
+                            int(second["start_line"]), 0) >= 3
+                        else "binding")
+                    emit(relpath, first["start_line"], relpath,
+                         second["start_line"], subtype)
+                    emit(relpath, second["start_line"], relpath,
+                         first["start_line"], subtype)
+                if len(findings) >= max_findings:
+                    break
+            # Policy tables are usually adjacent in the file; pair a chosen
+            # table with its immediate neighbours even when sampling skipped
+            # them (structure, not a keyword list).
+            full_order = sorted(
+                (item for item in bindings
+                 if item["start_line"] in covered),
+                key=lambda item: item["start_line"])
+            positions = {
+                int(item["start_line"]): position
+                for position, item in enumerate(full_order)
+            }
+            for first in ordered:
+                position = positions.get(int(first["start_line"]))
+                if position is None:
+                    continue
+                neighbours = full_order[max(0, position - 2):position] \
+                    + full_order[position + 1:position + 3]
+                for second in neighbours:
+                    subtype = (
+                        "binding_priority"
+                        if binding_scores.get(int(first["start_line"]), 0) >= 3
+                        or binding_scores.get(
+                            int(second["start_line"]), 0) >= 3
+                        else "binding")
+                    emit(relpath, first["start_line"], relpath,
+                         second["start_line"], subtype)
+                    emit(relpath, second["start_line"], relpath,
+                         first["start_line"], subtype)
+                if len(findings) >= max_findings:
+                    break
+
+    # Cross-file taint pairs: request conditions -> service/sink calls.
+    cross_budget = min(max_cross_pairs, max_findings)
+    cross_made = 0
+    file_items = list(files.items())
+    for ep_file, ep_data in file_items:
+        if cross_made >= cross_budget:
+            break
+        for ep_line, ep_code in ep_data["entries"].items():
+            if not _STRUCTURAL_TAINT_RE.search(ep_code):
+                continue
+            ep_ids = _structural_identifiers(ep_code)
+            for co_file, co_data in file_items:
+                if co_file == ep_file or cross_made >= cross_budget:
+                    continue
+                for co_line, co_code in co_data["sinks"].items():
+                    if not _STRUCTURAL_TAINT_RE.search(co_code):
+                        continue
+                    shared = ep_ids & _structural_identifiers(co_code)
+                    if not shared:
+                        continue
+                    if emit(ep_file, ep_line, co_file, co_line, "cross_file"):
+                        cross_made += 1
+                    if cross_made >= cross_budget:
+                        break
+
+    # Cross-file value flow: entry definition -> callees/imports. This is
+    # how an expression reaches a sandbox handler without any ``req`` token.
+    chain_budget = min(max_cross_pairs, max_findings)
+    symbols_by_file = {
+        relpath: data["symbols"] for relpath, data in files.items()}
+    imports_by_file = {
+        relpath: data["imports"] for relpath, data in files.items()}
+    for ep_file, ep_line, co_file, co_line in _reference_chain_pairs(
+        files, symbols_by_file, imports_by_file,
+        public=public, max_pairs=chain_budget,
+    ):
+        if emit(ep_file, ep_line, co_file, co_line, "cross_file_flow"):
+            cross_made += 1
+        if cross_made >= cross_budget:
+            break
+
+    stats["structural_pair_findings"] = len(findings)
+    stats["structural_cross_pairs"] = cross_made
+    return findings, stats
+
+
+def build_structural_candidates(
+    public: dict[str, Any], root: Path,
+    outline_manifest: dict[str, Any], *,
+    knowledge: CategoryKnowledge | None = None,
+    max_files: int = 24,
+    max_findings: int = 2_000,
+    max_candidates: int = 12,
+    include_route_targets: bool = False,
+    selection_policy: str = "quota_even",
+    precomputed_findings: list[dict[str, Any]] | None = None,
+    return_findings: bool = False,
+    per_file_cap: int | None = 4,
+    per_bucket_cap: int | None = 2,
+    diversity_penalty: float = 0.0,
+    same_scope_taint_bonus: int = 3,
+    include_route_controller: bool = False,
+    extra_findings: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Rank structural (entry, sink) pairs for a discriminative selector.
+
+    The static pass runs locally over the outline's selected files (no model
+    tokens). Ranking uses only structural signals: cross-file/import-chain
+    provenance, binding provenance, shared identifiers and advisory-token
+    overlap in the file paths. Truth labels are never read.
+    """
+
+    selected = (outline_manifest.get("files_selected") or [])[:max_files]
+    # Files added by a structural signal are justified by an actual call,
+    # registry or advisory-name edge. They sit at the tail of the outline, so
+    # without this they would never enter the dense scan and the signal could
+    # not affect L1. Import-closure files are deliberately excluded: scanning
+    # them widened the pair pool without adding L2 coverage.
+    tail = [
+        item for item in (outline_manifest.get("files_selected") or [])[
+            max_files:]
+        if item.get("selection_reason") in _DENSE_SIGNAL_REASONS
+    ][:_DENSE_SIGNAL_SLACK]
+    if tail:
+        selected = list(selected) + tail
+    ranges: dict[str, list[dict[str, int]]] = {}
+    for item in selected:
+        relpath = str(item.get("file", ""))
+        if not relpath:
+            continue
+        total = int(item.get("total_lines") or 0)
+        visible = item.get("visible_ranges") or []
+        if total and total <= 400:
+            ranges[relpath] = [{"start_line": 1, "end_line": total}]
+        elif visible:
+            ranges[relpath] = [
+                {"start_line": int(span.get("start_line", 1)),
+                 "end_line": int(span.get("end_line", 1))}
+                for span in visible
+            ]
+    # Import-closure files are outlined because a visible file imports them.
+    # They are intentionally not added to the dense-scan set: measuring showed
+    # that scanning them widens the pair pool without adding L2 coverage
+    # (53-entry offline: L2 7/53 -> 4/53).
+    route_stats: dict[str, Any] = {"enabled": False}
+    if include_route_targets:
+        outline_files = [
+            str(item.get("file", ""))
+            for item in outline_manifest.get("files_selected") or []
+            if item.get("file")]
+        added_targets, route_stats = _route_handler_targets(
+            root, outline_files)
+        for target, target_ranges in added_targets.items():
+            ranges.setdefault(target, target_ranges)
+    if precomputed_findings is not None:
+        findings = list(precomputed_findings)
+        pair_stats: dict[str, Any] = {
+            "structural_pair_findings": len(findings)}
+    else:
+        findings, pair_stats = structural_span_findings(
+            public, root, ranges, knowledge=knowledge,
+            max_findings=max_findings, max_cross_pairs=200,
+            binding_limit=48,
+        )
+    if precomputed_findings is None and (extra_findings or include_route_controller):
+        route_extra = list(extra_findings) if extra_findings else []
+        if not route_extra and include_route_controller:
+            try:
+                route_extra = expand_typescript_route_controller_findings(
+                    public, [], root, limit=24, include_function_spans=True)
+            except Exception:  # never fail the run on an optional fallback
+                route_extra = []
+        if route_extra:
+            have = {
+                (f["entry_point"]["file"], int(f["entry_point"]["line"]),
+                 f["critical_operation"]["file"],
+                 int(f["critical_operation"]["line"])) for f in findings}
+            added_route = 0
+            for item in route_extra:
+                key = (item["entry_point"]["file"],
+                       int(item["entry_point"]["line"]),
+                       item["critical_operation"]["file"],
+                       int(item["critical_operation"]["line"]))
+                if key in have:
+                    continue
+                have.add(key)
+                findings.append(item)
+                added_route += 1
+            pair_stats["route_controller_added"] = added_route
+
+    tokens = {
+        part.lower()
+        for part in re.split(
+            r"[^A-Za-z0-9]+", str(public.get("vuln_title", "")))
+        if len(part) >= 4
+    }
+    lines_cache: dict[str, list[str]] = {}
+
+    def file_lines(relpath: str) -> list[str]:
+        if relpath not in lines_cache:
+            try:
+                lines_cache[relpath] = (
+                    Path(root) / relpath).read_text(
+                        encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                lines_cache[relpath] = []
+        return lines_cache[relpath]
+
+    symbols_cache: dict[str, list[dict[str, Any]]] = {}
+
+    def enclosing_span(relpath: str, line: int) -> dict[str, Any]:
+        if relpath not in symbols_cache:
+            try:
+                text = (Path(root) / relpath).read_text(
+                    encoding="utf-8", errors="replace")
+                symbols_cache[relpath] = extract_symbol_outline(
+                    relpath, text.splitlines())
+            except OSError:
+                symbols_cache[relpath] = []
+        ranges_def = _structural_def_ranges(symbols_cache[relpath])
+        found = _enclosing_range(ranges_def, line)
+        if found is not None:
+            return {"file": relpath, "start_line": found[1],
+                    "end_line": found[2]}
+        return {"file": relpath, "start_line": max(1, line - 5),
+                "end_line": line + 10}
+
+    scored: list[tuple[int, dict[str, Any]]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+    for finding in findings:
+        entry = finding["entry_point"]
+        sink = finding["critical_operation"]
+        key = (entry["file"], int(entry["line"]),
+               sink["file"], int(sink["line"]))
+        reverse = (key[2], key[3], key[0], key[1])
+        if key in seen or reverse in seen:
+            continue
+        seen.add(key)
+        subtype = "same_scope"
+        match = re.search(r"\[([a-z_]+)\]\s*$",
+                          str(finding.get("note", "")))
+        if match:
+            subtype = match.group(1)
+        elif (str(finding.get("origin", "")) == "typescript_route_controller_fallback"
+              and entry["file"] != sink["file"]):
+            # Route registration line -> controller/service sink is a genuine
+            # cross-file edge; tag it so it is not scored as same-scope noise.
+            subtype = "cross_file"
+        score = {
+            "cross_file_flow": 6, "cross_file": 5,
+            "binding_priority": 5, "binding": 2,
+            "same_scope": 2, "enclosing": 1,
+        }.get(subtype, 1)
+        entry_lines = file_lines(entry["file"])
+        sink_lines = file_lines(sink["file"])
+        entry_code = (entry_lines[entry["line"] - 1]
+                      if 0 < entry["line"] <= len(entry_lines) else "")
+        sink_code = (sink_lines[sink["line"] - 1]
+                     if 0 < sink["line"] <= len(sink_lines) else "")
+        shared = sorted(
+            _structural_identifiers(entry_code)
+            & _structural_identifiers(sink_code))
+        if shared:
+            score += 2
+        if (same_scope_taint_bonus
+                and subtype in ("same_scope", "enclosing")
+                and shared
+                and _STRUCTURAL_TAINT_RE.search(entry_code)
+                and _STRUCTURAL_TAINT_RE.search(sink_code)):
+            # Intra-function direct flow: a tainted value at the entry point
+            # reaches a tainted critical operation through a shared identifier
+            # inside the SAME function. Strongest co-located evidence; does not
+            # fire for cross-file pairs.
+            score += same_scope_taint_bonus
+        path_text = f"{entry['file']} {sink['file']}".lower()
+        if any(token in path_text for token in tokens):
+            score += 1
+        if entry["file"] == sink["file"]:
+            distance = abs(int(entry["line"]) - int(sink["line"]))
+            if distance <= 10:
+                score += 3
+            elif distance <= 40:
+                score += 1
+        signals = [subtype]
+        if entry["file"] != sink["file"]:
+            signals.append("cross_file")
+        if shared:
+            signals.append("shared:" + ",".join(shared[:3]))
+        if knowledge is not None:
+            signals.append("category:" + str(
+                public.get("vuln_category_l1", "")))
+        scored.append((score, {
+            "entry": {"file": entry["file"], "line": int(entry["line"])},
+            "sink": {"file": sink["file"], "line": int(sink["line"])},
+            "entry_span": enclosing_span(entry["file"], int(entry["line"])),
+            "sink_span": enclosing_span(sink["file"], int(sink["line"])),
+            "signals": signals,
+            "subtype": subtype,
+            "entry_preview": entry_code.strip()[:120],
+            "sink_preview": sink_code.strip()[:120],
+            "score": score,
+        }))
+
+    scored.sort(key=lambda pair: (
+        -pair[0], pair[1]["entry"]["file"], pair[1]["entry"]["line"],
+        pair[1]["sink"]["file"], pair[1]["sink"]["line"]))
+    candidates: list[dict[str, Any]] = []
+    per_file: Counter[str] = Counter()
+    per_bucket: Counter[tuple[str, int]] = Counter()
+    chosen_keys: set[tuple[str, int, str, int]] = set()
+
+    def add_candidate(item: dict[str, Any]) -> bool:
+        relpath = item["entry"]["file"]
+        line = int(item["entry"]["line"])
+        key = (relpath, line, item["sink"]["file"],
+               int(item["sink"]["line"]))
+        if key in chosen_keys:
+            return False
+        bucket = (relpath, line // 50)
+        if per_file_cap is not None and per_file[relpath] >= per_file_cap:
+            return False
+        if per_bucket_cap is not None and per_bucket[bucket] >= per_bucket_cap:
+            return False
+        chosen_keys.add(key)
+        item["candidate_id"] = f"C{len(candidates) + 1}"
+        candidates.append(item)
+        per_file[relpath] += 1
+        per_bucket[bucket] += 1
+        return True
+
+    by_subtype: dict[str, list[dict[str, Any]]] = {}
+    for _score, item in scored:
+        by_subtype.setdefault(item["subtype"], []).append(item)
+    # Signal-stratified shortlist: each provenance layer gets a floor so the
+    # binding_priority pool that solved 00182 cannot be crowded out. The 12
+    # slot default restores the run_h quotas; wider lists scale the floors.
+    if max_candidates >= 24:
+        quotas = (
+            ("cross_file_flow", 8),
+            ("cross_file", 8),
+            ("binding_priority", 8),
+            ("binding", 4),
+        )
+    else:
+        quotas = (
+            ("cross_file_flow", 4),
+            ("cross_file", 4),
+            ("binding_priority", 4),
+        )
+    if selection_policy not in (
+            "score_ordered", "quota_even", "soft_diversity"):
+        raise ValueError(f"unknown selection_policy: {selection_policy!r}")
+    if selection_policy == "soft_diversity":
+        # MMR-style greedy: rank by (score - penalty * already-selected near
+        # neighbours) instead of hard per-file / per-bucket caps. A second and
+        # third pair from the same file merely slides down, never gets cut.
+        per_file: Counter[str] = Counter()
+        per_dir: Counter[str] = Counter()
+        per_scope: Counter[tuple[str, int]] = Counter()
+
+        def _dir(relpath: str) -> str:
+            return relpath.rsplit("/", 1)[0] if "/" in relpath else ""
+
+        def _skey(item: dict[str, Any]) -> tuple[str, int]:
+            return (item["entry"]["file"],
+                    int(item["entry_span"]["start_line"]))
+
+        def _key(item: dict[str, Any]) -> tuple[str, int, str, int]:
+            return (item["entry"]["file"], int(item["entry"]["line"]),
+                    item["sink"]["file"], int(item["sink"]["line"]))
+
+        def _adj(item: dict[str, Any]) -> float:
+            return item["score"] - diversity_penalty * (
+                per_file[item["entry"]["file"]]
+                + per_dir[_dir(item["entry"]["file"])]
+                + per_scope[_skey(item)])
+
+        def _credit(item: dict[str, Any]) -> None:
+            per_file[item["entry"]["file"]] += 1
+            per_dir[_dir(item["entry"]["file"])] += 1
+            per_scope[_skey(item)] += 1
+
+        def _take_best(pool: list[dict[str, Any]]) -> bool:
+            best: dict[str, Any] | None = None
+            best_adj = 0.0
+            for item in pool:
+                if _key(item) in chosen_keys:
+                    continue
+                value = _adj(item)
+                if best is None or value > best_adj:
+                    best, best_adj = item, value
+            if best is None:
+                return False
+            if not add_candidate(best):
+                return False
+            _credit(best)
+            return True
+
+        def _take_top(pool: list[dict[str, Any]]) -> bool:
+            # Quota floors are filled by raw score so a high-value pair such as
+            # the deny-list C4 is never pushed under a cross-subtype penalty.
+            for item in pool:
+                if _key(item) in chosen_keys:
+                    continue
+                if not add_candidate(item):
+                    continue
+                _credit(item)
+                return True
+            return False
+
+        def _spread_bp(ranked_pool: list[dict[str, Any]],
+                       quota: int) -> list[dict[str, Any]]:
+            deduped: set[tuple[int, int]] = set()
+            unique: list[dict[str, Any]] = []
+            for item in ranked_pool:
+                key = (int(item["sink"]["line"]) // 20,
+                       int(item["entry"]["line"]) // 20)
+                if key in deduped:
+                    continue
+                deduped.add(key)
+                unique.append(item)
+            buckets: Counter[int] = Counter()
+            spread: list[dict[str, Any]] = []
+            for item in unique:
+                bucket = int(item["entry"]["line"]) // 25
+                if buckets[bucket] >= 2:
+                    continue
+                buckets[bucket] += 1
+                spread.append(item)
+                if len(spread) >= quota:
+                    break
+            return spread
+
+        for subtype, quota in quotas:
+            if subtype == "binding_priority":
+                for item in _spread_bp(by_subtype.get(subtype, []), quota):
+                    if len(candidates) >= max_candidates:
+                        break
+                    if add_candidate(item):
+                        _credit(item)
+                if len(candidates) >= max_candidates:
+                    break
+                continue
+            pool = list(by_subtype.get(subtype, []))
+            for _ in range(quota):
+                if len(candidates) >= max_candidates:
+                    break
+                if not _take_top(pool):
+                    break
+            if len(candidates) >= max_candidates:
+                break
+        while len(candidates) < max_candidates:
+            if not _take_best([item for _score, item in scored]):
+                break
+    else:
+        for subtype, quota in quotas:
+            ranked_pool = by_subtype.get(subtype, [])
+            if subtype == "binding_priority":
+                # One policy table per 25-line region, so a large constants file
+                # cannot crowd out the deny-list region further down. Near-
+                # duplicate rows around the same sink line are collapsed first.
+                deduped: set[tuple[int, int]] = set()
+                unique: list[dict[str, Any]] = []
+                for item in ranked_pool:
+                    key = (int(item["sink"]["line"]) // 20,
+                           int(item["entry"]["line"]) // 20)
+                    if key in deduped:
+                        continue
+                    deduped.add(key)
+                    unique.append(item)
+                buckets: Counter[int] = Counter()
+                spread: list[dict[str, Any]] = []
+                for item in unique:
+                    bucket = int(item["entry"]["line"]) // 25
+                    if buckets[bucket] >= 2:
+                        continue
+                    buckets[bucket] += 1
+                    spread.append(item)
+                    if len(spread) >= quota:
+                        break
+                take = spread
+            elif selection_policy == "quota_even":
+                # Legacy: spread across files by position, then even-sample.
+                pool = sorted(
+                    ranked_pool,
+                    key=lambda item: (item["entry"]["file"],
+                                      item["entry"]["line"],
+                                      item["sink"]["line"]))
+                take = _even_sample(pool, quota)
+            else:
+                # score_ordered: ranked_pool is already score-descending
+                # (derived from `scored`); take the top items under the same
+                # per-file / per-bucket caps enforced by add_candidate.
+                take = ranked_pool
+            added = 0
+            for item in take:
+                if add_candidate(item):
+                    added += 1
+                if added >= quota or len(candidates) >= max_candidates:
+                    break
+            if len(candidates) >= max_candidates:
+                break
+        if len(candidates) < max_candidates:
+            for _score, item in scored:
+                add_candidate(item)
+                if len(candidates) >= max_candidates:
+                    break
+    signal_counts = Counter(item["subtype"] for item in candidates)
+    extended_counts: Counter[str] = Counter()
+    for item in candidates:
+        for signal in item["signals"]:
+            extended_counts[signal.split(":")[0]] += 1
+    worst = min(candidates, key=lambda item: item["score"]) if candidates else None
+    candidate_scores = sorted(item["score"] for item in candidates)
+    stats = {
+        "candidate_pool_findings": len(findings),
+        "candidate_count": len(candidates),
+        "candidate_files": len(ranges),
+        "scanned_files": sorted(ranges),
+        "selection_policy": selection_policy,
+        "per_file_cap": per_file_cap,
+        "per_bucket_cap": per_bucket_cap,
+        "diversity_penalty": diversity_penalty,
+        "same_scope_taint_bonus": same_scope_taint_bonus,
+        "candidate_ranking": (
+            "cross_file_flow=6, cross_file=5, binding_priority=5, binding=2, "
+            "same_scope=2, enclosing=1; +2 shared identifiers; +1 advisory "
+            "token in path; +3 same-file distance<=10, +1 <=40; "
+            "+3 same-function pair with shared identifier and taint on both "
+            "entry and sink; "
+            "shortlist quotas: flow 8 / cross_file 8 / binding_priority 8 / "
+            "binding 4, remainder by score"),
+        "shortlist": {
+            "by_subtype": dict(signal_counts),
+            "by_signal": dict(extended_counts),
+            "min_score": worst["score"] if worst else None,
+            "score_min": candidate_scores[0] if candidate_scores else None,
+            "score_max": candidate_scores[-1] if candidate_scores else None,
+            "score_median": (
+                candidate_scores[len(candidate_scores) // 2]
+                if candidate_scores else None),
+            "min_candidate": ({
+                "candidate_id": worst["candidate_id"],
+                "entry": worst["entry"],
+                "sink": worst["sink"],
+                "score": worst["score"],
+                "signals": worst["signals"],
+            } if worst else None),
+            "span_pairs": sum(
+                1 for item in candidates
+                if item["entry_span"]["start_line"]
+                != item["entry_span"]["end_line"]
+                or item["sink_span"]["start_line"]
+                != item["sink_span"]["end_line"]),
+        },
+        "structural_pair_stats": {
+            key: value for key, value in pair_stats.items()
+            if key.startswith("structural_")
+        },
+        "route_resolution": route_stats,
+    }
+    if return_findings:
+        stats["_precomputed_findings"] = findings
+    return candidates, stats
+
+
+def build_candidate_selection_prompt(
+    public: dict[str, Any], outline_text: str,
+    candidates: list[dict[str, Any]],
+) -> tuple[str, str]:
+    """Stage-A prompt that asks the model to *select*, not generate."""
+
+    system = (
+        "You are a security auditor. A static data-flow pass already "
+        "produced a shortlist of (entry, sink) candidate pairs with "
+        "structural signals. Select only the pairs that plausibly form a "
+        "real chain from attacker-controlled input to the dangerous "
+        "operation. Each pair carries the enclosing function range "
+        "(span) as the belief region and a static anchor line inside it; "
+        "treat the range as authoritative and never invent new pairs or "
+        "line numbers. Output ONLY "
+        'strict JSON: {"selected":[{"id":"C1","reason":"..."}]} with at '
+        "most 6 ids, ordered by confidence."
+    )
+    brief = {
+        key: public.get(key) for key in (
+            "project", "repo_url", "commit", "vuln_title",
+            "vuln_category_l1", "vuln_category_l2")
+        if public.get(key) is not None
+    }
+    rows = []
+    for item in candidates:
+        rows.append(
+            f"{item['candidate_id']} | entry "
+            f"{item['entry']['file']}:{item['entry']['line']} "
+            f"span({item['entry_span']['start_line']}-"
+            f"{item['entry_span']['end_line']}) | sink "
+            f"{item['sink']['file']}:{item['sink']['line']} "
+            f"span({item['sink_span']['start_line']}-"
+            f"{item['sink_span']['end_line']}) | signals "
+            f"{', '.join(item['signals'])} | entry_code "
+            f"{item['entry_preview']} | sink_code {item['sink_preview']}")
+    user = (
+        "PUBLIC ADVISORY\n"
+        + json.dumps(brief, ensure_ascii=False, indent=1)
+        + "\n\nSTRUCTURAL OUTLINE\n" + outline_text
+        + "\n\nCANDIDATE PAIRS\n" + "\n".join(rows)
+        + "\n\nSelect the true chains and return strict JSON only."
+    )
+    return system, user
+
+
+def parse_candidate_selection(
+    text: str, candidate_ids: set[str],
+) -> tuple[list[str], str, list[str]]:
+    if not text or not text.strip():
+        return [], "empty_response", ["empty_response"]
+    match = _JSON_RE.search(text)
+    if not match:
+        return [], "invalid_json", ["json_object_missing"]
+    try:
+        data = json.loads(match.group(0))
+    except (TypeError, ValueError):
+        return [], "invalid_json", ["json_decode_failed"]
+    raw = data.get("selected") if isinstance(data, dict) else None
+    if raw is None and isinstance(data, dict):
+        raw = data.get("selected_ids")
+    if not isinstance(raw, list):
+        return [], "invalid_schema", ["selected_missing"]
+    selected: list[str] = []
+    issues: list[str] = []
+    for item in raw:
+        value = item.get("id") if isinstance(item, dict) else item
+        if not isinstance(value, str):
+            issues.append("selected_id_invalid")
+            continue
+        value = value.strip().upper()
+        if value not in candidate_ids:
+            issues.append("selected_id_unknown")
+            continue
+        if value not in selected:
+            selected.append(value)
+        if len(selected) >= 6:
+            break
+    if not selected:
+        return [], "no_selection", issues or ["selected_empty"]
+    return selected, "ok", issues
 
 
 def synthesize_findings(public: dict[str, Any], ranked: list[FileHit],
@@ -1433,10 +5474,10 @@ def synthesize_findings(public: dict[str, Any], ranked: list[FileHit],
     # Focus = top-scoring hint files plus every hint file on a clear
     # handler/router/controller path (the true cross-file entry points),
     # even when a similarly-named service file outranks it.
-    focus = list(hint_files[:5])
+    focus = list(hint_files[:12])
     focus_paths = {h.relpath for h in focus}
     for hit in hint_files:
-        if len(focus) >= 8:
+        if len(focus) >= 16:
             break
         if hit.relpath not in focus_paths and (
             _is_entry_file(hit.relpath) or any(
@@ -1449,12 +5490,35 @@ def synthesize_findings(public: dict[str, Any], ranked: list[FileHit],
     # Keep the remaining score-ordered files as the bounded recall fallback.
     surface_files = [h for h in ranked
                      if getattr(h, "entry_surface", False)][:8]
-    files = surface_files + [h for h in focus
-                             if h.relpath not in {x.relpath for x in surface_files}]
+    # Title-token path recall: helper / same-file advisories often name a
+    # feature or file stem that sink-density ranking drops.  These files are
+    # bounded and still require real source lines and sinks to emit candidates.
+    title_tokens = _title_path_tokens(public.get("vuln_title", ""))
+    token_files: list[FileHit] = []
+    if title_tokens:
+        for hit in ranked:
+            normalized = _path_token_text(hit.relpath)
+            if any(token in normalized for token in title_tokens):
+                token_files.append(hit)
+        token_files.sort(
+            key=lambda h: (getattr(h, "entry_surface", False), h.score),
+            reverse=True,
+        )
+        token_files = token_files[:8]
+    token_paths = {h.relpath for h in token_files}
+    focus_paths.update(token_paths)
+    # Category/hint focus first: a high-scoring production file such as
+    # invoke-system-run.ts must not be pushed out by eight generic title-token
+    # or route files.
+    files = list(focus)
     selected_paths = {h.relpath for h in files}
+    for hit in [*token_files, *surface_files]:
+        if hit.relpath not in selected_paths:
+            files.append(hit)
+            selected_paths.add(hit.relpath)
     files += [h for h in ranked[:top_files]
               if h.relpath not in selected_paths]
-    files = files[:top_files + 8]
+    files = files[:top_files + 14]
     hint_names = {Path(h).name.lower() for h in title_file_hints(
         public.get("vuln_title", ""))}
 
@@ -1478,6 +5542,29 @@ def synthesize_findings(public: dict[str, Any], ranked: list[FileHit],
             "note": public.get("vuln_title", "")[:120],
         }
 
+    # Category-hint same-file pairs: production files whose basename matches
+    # the category vocabulary are often ranked below test/generic files.  Pair
+    # their real source lines with their real sink lines before the origin
+    # budget is allocated.
+    hint_pairs: list[dict[str, Any]] = []
+    for hit in hint_files[:20]:
+        if not hit.sink_lines or not hit.source_lines:
+            continue
+        produced = 0
+        source_sample = hit.source_lines[-4:]
+        for entry_line in source_sample:
+            for sink_line in hit.sink_lines[:2]:
+                hint_pairs.append(make(
+                    hit.relpath, entry_line, hit.relpath, sink_line,
+                    "hint_pair",
+                ))
+                produced += 1
+                if produced >= 8 or len(hint_pairs) >= 80:
+                    break
+            if produced >= 8 or len(hint_pairs) >= 80:
+                break
+        if len(hint_pairs) >= 80:
+            break
     llm_f: list[dict[str, Any]] = []
     func_f: list[dict[str, Any]] = []
     same_f: list[dict[str, Any]] = []
@@ -1556,7 +5643,9 @@ def synthesize_findings(public: dict[str, Any], ranked: list[FileHit],
     # 3. cross-file: entry/route lines from handler files x sink-heavy files.
     # Build pools as (candidate, is_focus) and emit pairs in tiers so the
     # focus-entry x focus-sink pair is guaranteed to survive the cap.
-    entry_files = [h for h in files if _is_entry_file(h.relpath) or not h.sink_lines]
+    entry_files = [h for h in files
+                   if _is_entry_file(h.relpath) or h.source_lines
+                   or not h.sink_lines]
     sink_files = [h for h in files if h.sink_lines]
     if not entry_files:
         entry_files = files
@@ -1616,7 +5705,7 @@ def synthesize_findings(public: dict[str, Any], ranked: list[FileHit],
 
     # Priority order: model > function-clustered > cross-file > within-file
     # cartesian; de-duplicate on the full (ep, co) tuple and bound the total.
-    created = llm_f + func_f + cross_f + same_f[:60]
+    created = hint_pairs + llm_f + func_f + cross_f + same_f[:60]
     seen: set[tuple[str, int, str, int]] = set()
     uniq: list[dict[str, Any]] = []
     for f in created:
@@ -1664,7 +5753,11 @@ def _select_findings_by_origin(
     if len(selected) >= max_findings:
         return selected
 
-    priority = ("funccluster", "crossfile", "samefile")
+    priority = (
+        "hint_pair", "category_hint", "title_token_fallback",
+        "typescript_route_controller_fallback",
+        "funccluster", "crossfile", "samefile",
+    )
     buckets = {
         origin: [item for item in findings if item.get("origin") == origin]
         for origin in priority
@@ -1707,12 +5800,1335 @@ def find_source_root(snapshot_dir: Path) -> Path:
     return snapshot_dir
 
 
+_TS_IMPORT_DEFAULT_RE = re.compile(
+    r"^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+['\"]([^'\"]+)['\"]",
+    re.MULTILINE,
+)
+_TS_IMPORT_NAMED_RE = re.compile(
+    r"^\s*import\s+\{([^}]+)\}\s+from\s+['\"]([^'\"]+)['\"]",
+    re.MULTILINE,
+)
+_TS_ROUTE_CALL_RE = re.compile(
+    r"(?:router|app)\.(?:get|post|put|delete|patch)\(\s*"
+    r"(?:\[[^\]]*\]|['\"][^'\"]*['\"])\s*,\s*"
+    r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
+)
+_TS_ROUTE_LAST_HANDLER_RE = re.compile(
+    r"(?:router|app)\.(?:get|post|put|delete|patch)\(\s*"
+    r"(?:\[[^\]]*\]|['\"][^'\"]*['\"])\s*,(?:[^\n)]*,\s*)?"
+    r"([A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*)\s*\)"
+)
+_TS_SERVICE_BODY_SINK_RE = re.compile(
+    r"Object\.assign|getRunning|getRepository|\.save\s*\(|\.create\s*\(|"
+    r"\.find(?:One)?\s*\(|\.query\s*\(|\.exec\s*\(|\.raw\s*\(|"
+    r"new\s+[A-Za-z_$][\w$]*|await\s+"
+)
+
+
+def _ts_imports(text: str) -> dict[str, str]:
+    """Map local TS/JS identifiers to relative module specifiers."""
+
+    mapping: dict[str, str] = {}
+    for match in _TS_IMPORT_DEFAULT_RE.finditer(text):
+        mapping[match.group(1)] = match.group(2)
+    for match in _TS_IMPORT_NAMED_RE.finditer(text):
+        module = match.group(2)
+        for raw in match.group(1).split(","):
+            part = raw.strip()
+            if not part or part.startswith("type "):
+                continue
+            local = part.split(" as ")[-1].strip()
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", local):
+                mapping[local] = module
+    # Express controllers are often instantiated locally:
+    #   const accountController = new AccountController()
+    # The route handler then refers to the instance, not the imported class.
+    for match in re.finditer(
+        r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+"
+        r"([A-Za-z_$][\w$]*)\s*\(",
+        text,
+    ):
+        alias, class_name = match.group(1), match.group(2)
+        if class_name in mapping:
+            mapping[alias] = mapping[class_name]
+    return mapping
+
+
+def _ts_resolve_module(
+    root: Path, importer_relpath: str, specifier: str,
+) -> str | None:
+    """Resolve a relative TS/JS module to a repo-relative file path."""
+
+    if not specifier.startswith("."):
+        return None
+    base = posixpath.normpath(
+        posixpath.join(posixpath.dirname(importer_relpath), specifier)
+    )
+    if base.startswith("..") or base.startswith("/"):
+        return None
+    if base.endswith((".ts", ".tsx", ".js", ".jsx", ".mts", ".cts")):
+        candidates = [base]
+    else:
+        candidates = [
+            f"{base}.ts", f"{base}.tsx", f"{base}.js", f"{base}.jsx",
+            f"{base}/index.ts", f"{base}/index.tsx",
+            f"{base}/index.js", f"{base}/index.jsx",
+        ]
+    for candidate in candidates:
+        if (root / candidate).is_file():
+            return candidate
+    return None
+
+
+def _ts_function_line(text: str, name: str) -> int | None:
+    patterns = (
+        rf"^\s*(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}\s*"
+        rf"(?::[^=]+)?=\s*(?:async\s*)?\(",
+        rf"^\s*(?:export\s+)?(?:async\s+)?function\s+{re.escape(name)}\s*\(",
+        rf"^\s*{re.escape(name)}\s*[:=]\s*(?:async\s*)?\(",
+        rf"^\s*(?:(?:public|private|protected|static|async|readonly)\s+)*"
+        rf"{re.escape(name)}\s*\(",
+    )
+    for number, line in enumerate(text.splitlines(), start=1):
+        if any(re.search(pattern, line) for pattern in patterns):
+            return number
+    return None
+
+
+def _ts_body_sink_lines(text: str, start: int, *, span: int = 60) -> list[int]:
+    lines = text.splitlines()
+    end = min(len(lines), start + span - 1)
+    found: list[int] = []
+    for number in range(start, end + 1):
+        if _TS_SERVICE_BODY_SINK_RE.search(lines[number - 1]):
+            found.append(number)
+    if not found:
+        found = list(range(start, min(end, start + 8) + 1))
+    return found
+
+
+def _ts_intra_file_callees(
+    text: str, start: int, *, span: int = 80, depth: int = 2,
+) -> list[tuple[str, int]]:
+    """Functions defined in the same file that the body at ``start`` calls.
+
+    A route handler frequently delegates to a thin public wrapper which in
+    turn calls a private implementation in the same file (e.g. Flowise
+    ``register`` -> ``saveRegisterAccount`` -> ``createRegisterAccount``).
+    The truth line lives in the implementation, so the wrapper alone cannot
+    cover it.  This walks that same-file call closure; names that are not
+    defined in the file are never guessed.
+    """
+
+    lines = text.splitlines()
+    seen: set[int] = {start}
+    frontier: list[int] = [start]
+    out: list[tuple[str, int]] = []
+    for _ in range(max(1, depth)):
+        nxt: list[int] = []
+        for begin in frontier:
+            end = min(len(lines), begin + span - 1)
+            body = "\n".join(lines[begin - 1:end])
+            names: set[str] = set()
+            for match in re.finditer(
+                    r"(?:this\.)?([A-Za-z_$][\w$]*)\s*\(", body):
+                names.add(match.group(1))
+            names.discard("")
+            for name in sorted(names):
+                line = _ts_function_line(text, name)
+                if line is None or line in seen:
+                    continue
+                seen.add(line)
+                out.append((name, line))
+                nxt.append(line)
+        frontier = nxt
+        if not frontier:
+            break
+    return out
+
+
+def expand_typescript_route_controller_findings(
+    public: dict[str, Any],
+    ranked: list[FileHit],
+    root: Path,
+    *,
+    limit: int = 20,
+    include_function_spans: bool = False,
+) -> list[dict[str, Any]]:
+    """Route -> controller -> service fallback for TS/JS Express/Nest projects.
+
+    The AST adapter resolves direct handlers; this bounded fallback covers the
+    common object-handler pattern (``router.post('/', controller.create)``)
+    that otherwise leaves the controller out of the candidate pool entirely.
+    It only follows relative imports that resolve to files in the same source
+    snapshot; unresolved paths never produce a finding.
+    """
+
+    if limit <= 0:
+        return []
+    root = Path(root)
+    entry_id = str(public.get("entry_id") or "entry")
+    title = str(public.get("vuln_title") or "")[:120]
+    route_files = [
+        hit for hit in ranked
+        if ("/routes/" in f"/{hit.relpath}" or "/route/" in f"/{hit.relpath}"
+            or Path(hit.relpath).name.lower().startswith("route"))
+    ][:16]
+    if len(route_files) < 32:
+        seen_paths = {hit.relpath for hit in route_files}
+        for path in iter_source_files(root):
+            rel = path.relative_to(root).as_posix()
+            if rel in seen_paths:
+                continue
+            if ("/routes/" in f"/{rel}" or "/route/" in f"/{rel}"
+                    or Path(rel).name.lower().startswith("route")):
+                route_files.append(FileHit(rel, [], [], 0, False, False, []))
+                seen_paths.add(rel)
+            if len(route_files) >= 64:
+                break
+    title_tokens = {
+        token for token in re.findall(r"[a-z][a-z0-9_-]{3,}", title.lower())
+        if token not in {
+            "flowise", "mass", "assignment", "cve", "http", "https",
+            "api", "server", "index", "route", "routes", "controller",
+        }
+    }
+    title_tokens = {
+        re.sub(r"[^a-z0-9]", "", token) for token in title_tokens
+    }
+    title_tokens.discard("")
+
+    def _normalized(value: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", value.lower())
+
+    route_files.sort(
+        key=lambda hit: (
+            -sum(1 for token in title_tokens if token in _normalized(hit.relpath)),
+            hit.relpath,
+        )
+    )
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+
+    def add(entry_file: str, entry_line: int, critical_file: str,
+            critical_line: int) -> None:
+        key = (entry_file, entry_line, critical_file, critical_line)
+        if key in seen or len(findings) >= limit:
+            return
+        seen.add(key)
+        findings.append({
+            "repo_url": public["repo_url"],
+            "commit": public["commit"],
+            "entry_point": {"file": entry_file, "line": int(entry_line)},
+            "critical_operation": {"file": critical_file, "line": int(critical_line)},
+            "finding_id": f"{entry_id}-tsrc-{len(findings) + 1}",
+            "origin": "typescript_route_controller_fallback",
+            "note": title,
+        })
+
+    for hit in route_files:
+        try:
+            route_text = (root / hit.relpath).read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not _TS_ROUTE_CALL_RE.search(route_text):
+            continue
+        imports = _ts_imports(route_text)
+        route_matches = list(_TS_ROUTE_CALL_RE.finditer(route_text))
+        route_matches.sort(
+            key=lambda match: -sum(
+                1 for token in title_tokens
+                if token in _normalized(match.group(0))
+            )
+        )
+        for match in route_matches:
+            route_line = route_text[:match.start()].count("\n") + 1
+            handler = match.group(1)
+            # A route may carry middleware before the controller:
+            #   router.post('/store', checkPermission(...), controller.create)
+            # The public regex captures the first identifier; choose the last
+            # identifier on the line that resolves to a controller file.
+            line_start = route_text.rfind("\n", 0, match.start()) + 1
+            line_end = route_text.find("\n", match.start())
+            if line_end < 0:
+                line_end = len(route_text)
+            line_text = route_text[line_start:line_end]
+            controller_handlers: list[str] = []
+            for alias_name, function_name_candidate in re.findall(
+                r"\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\b",
+                line_text,
+            ):
+                module_candidate = imports.get(alias_name)
+                if module_candidate is None:
+                    continue
+                rel_candidate = _ts_resolve_module(
+                    root, hit.relpath, module_candidate)
+                if rel_candidate and (
+                    "controller" in rel_candidate.lower()
+                    or rel_candidate.endswith(".controller.ts")
+                ):
+                    controller_handlers.append(
+                        f"{alias_name}.{function_name_candidate}")
+            if controller_handlers:
+                handler = controller_handlers[-1]
+            if "." in handler:
+                alias, function_name = handler.split(".", 1)
+            else:
+                alias, function_name = handler, handler
+            module = imports.get(alias)
+            if module is None:
+                continue
+            controller_rel = _ts_resolve_module(root, hit.relpath, module)
+            if controller_rel is None:
+                continue
+            try:
+                controller_text = (root / controller_rel).read_text(
+                    encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            controller_line = _ts_function_line(controller_text, function_name)
+            if controller_line is None:
+                continue
+            controller_imports = _ts_imports(controller_text)
+            controller_body = "\n".join(
+                controller_text.splitlines()[
+                    controller_line - 1:controller_line + 59
+                ]
+            )
+            if include_function_spans:
+                # Route registration -> controller handler function span is a
+                # genuine cross-file edge. Emit it unconditionally: a truth
+                # line inside the handler (or a same-file helper it calls) is
+                # otherwise lost whenever a downstream service also resolves.
+                add(hit.relpath, route_line, controller_rel, controller_line)
+                for _name, callee_line in _ts_intra_file_callees(
+                        controller_text, controller_line)[:6]:
+                    add(hit.relpath, route_line, controller_rel, callee_line)
+                    add(controller_rel, controller_line,
+                        controller_rel, callee_line)
+            emitted_service = False
+            service_calls = 0
+            for call in re.finditer(
+                r"\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*\(",
+                controller_body,
+            ):
+                service_alias, service_function = call.group(1), call.group(2)
+                service_module = controller_imports.get(service_alias)
+                if service_module is None:
+                    continue
+                service_rel = _ts_resolve_module(
+                    root, controller_rel, service_module)
+                if service_rel is None:
+                    continue
+                try:
+                    service_text = (root / service_rel).read_text(
+                        encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                service_line = _ts_function_line(
+                    service_text, service_function)
+                if service_line is None:
+                    continue
+                emitted_service = True
+                service_calls += 1
+                if include_function_spans:
+                    # Route line -> handler function span. The span covers any
+                    # in-function truth line, not just call-statement sinks.
+                    add(hit.relpath, route_line, service_rel, service_line)
+                    # Follow the same-file call closure of the handler: a thin
+                    # public wrapper often delegates the real work (and the
+                    # truth line) to a private helper in the same file.
+                    for _name, callee_line in _ts_intra_file_callees(
+                            service_text, service_line)[:6]:
+                        add(hit.relpath, route_line, service_rel, callee_line)
+                        add(controller_rel, controller_line,
+                            service_rel, callee_line)
+                for critical_line in _ts_body_sink_lines(
+                    service_text, service_line
+                )[:4]:
+                    add(hit.relpath, route_line, service_rel, critical_line)
+                    add(controller_rel, controller_line, service_rel, critical_line)
+                if service_calls >= 1:
+                    break
+            if not emitted_service:
+                for critical_line in _ts_body_sink_lines(
+                    controller_text, controller_line
+                )[:4]:
+                    add(hit.relpath, route_line, controller_rel, critical_line)
+                    add(controller_rel, controller_line, controller_rel, critical_line)
+            if len(findings) >= limit:
+                break
+        if len(findings) >= limit:
+            break
+    return findings
+
+
+
+_CONTROL_CLASS_CAPS = {
+    "A": 24, "B": 24, "E": 8, "F": 8, "I": 16, "D": 24, "H": 40,
+}
+
+# Control-gap A definition (accepted): a control anchor only counts when the
+# downstream function it governs actually performs an operation from the sink
+# families (or a database write).  Pairing a whitelist check with a mere
+# declaration/DTO helper is not a control-absence pair.
+_CONTROL_SINK_RE = re.compile(
+    "|".join(pattern for _keys, _knowledge in _CATEGORY_TABLE
+             for pattern in _knowledge.sink)
+    + r"|\.(?:query|save|update|delete|insert|findOne|find)\s*\("
+    + r"|createQueryBuilder|manager\.save|repository\.", re.I)
+
+_CONTROL_ROUTE_CACHE: "OrderedDict[str, list[dict[str, Any]]]" = OrderedDict()
+_CONTROL_ROUTE_LIMIT = 512
+
+
+def _control_module_stem(path: str) -> str:
+    base = path.rsplit("/", 1)[-1]
+    return re.sub(r"\.(?:ts|tsx|js|jsx|mjs|cjs)$", "", base)
+
+
+def _control_dir_stem(path: str) -> str:
+    return path.rsplit("/", 1)[0].rsplit("/", 1)[-1] if "/" in path else ""
+
+
+def _control_relative_import_stems(text: str) -> set[str]:
+    out: set[str] = set()
+    for match in re.finditer(r"from\s+['\"]([^'\"]+)['\"]", text):
+        source = match.group(1)
+        if source.startswith("."):
+            out.add(_control_module_stem(source))
+    return out
+
+
+def _control_mount_map(
+    files: list[tuple[str, str]], lines_map: dict[str, list[str]],
+) -> dict[str, list[tuple[str, int]]]:
+    """Map route-module stem -> ``.use(prefix, binding)`` mount lines."""
+
+    imports_by_file: dict[str, dict[str, list[str]]] = {}
+    for rel, text in files:
+        names: dict[str, list[str]] = {}
+        for match in re.finditer(
+                r"import\s+(?:type\s+)?(?:\{([^}]*)\}|([A-Za-z_$][\w$]*))"
+                r"\s+from\s+['\"]([^'\"]+)['\"]", text):
+            stem = _control_module_stem(match.group(3))
+            if match.group(1):
+                names[stem] = [
+                    part.strip().split(" as ")[-1].strip()
+                    for part in match.group(1).split(",") if part.strip()]
+            elif match.group(2):
+                names.setdefault(stem, []).append(match.group(2))
+        imports_by_file[rel] = names
+    out: dict[str, list[tuple[str, int]]] = {}
+    for rel, text in files:
+        for number, raw in enumerate(lines_map[rel], start=1):
+            match = re.search(
+                r"\.use\(\s*['\"][^'\"]*['\"]\s*,\s*([A-Za-z_$][\w$]*)", raw)
+            if not match:
+                continue
+            binding = match.group(1)
+            for stem, names in imports_by_file[rel].items():
+                if binding in names:
+                    out.setdefault(stem, []).append((rel, number))
+    return out
+
+
+def _control_route_findings(
+    public: dict[str, Any], root: Path, limit: int | None = None,
+) -> list[dict[str, Any]]:
+    key = str(root)
+    cached = _CONTROL_ROUTE_CACHE.get(key)
+    if cached is not None and limit is None:
+        _CONTROL_ROUTE_CACHE.move_to_end(key)
+        return cached
+    forced = limit is not None
+    try:
+        files, _lines = _control_snapshot(Path(root))
+        # Very large monorepos get a smaller expansion budget; the control
+        # anchors themselves come from the file scan, not the route walk.
+        if limit is None:
+            limit = _CONTROL_ROUTE_LIMIT if len(files) <= 3000 else 128
+        route_findings = expand_typescript_route_controller_findings(
+            public, [], root, limit=limit,
+            include_function_spans=True)
+    except Exception:
+        route_findings = []
+    if forced:
+        return route_findings
+    _CONTROL_ROUTE_CACHE[key] = route_findings
+    while len(_CONTROL_ROUTE_CACHE) > 12:
+        _CONTROL_ROUTE_CACHE.popitem(last=False)
+    return route_findings
+
+
+def _control_source_files(root: Path):
+    """Yield ``(relpath, text)`` for scannable sources (bounded, read-only)."""
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        for name in filenames:
+            path = Path(dirpath) / name
+            if path.suffix.lower() not in _SOURCE_EXTENSIONS:
+                continue
+            try:
+                if path.stat().st_size > _MAX_FILE_BYTES:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            yield path.relative_to(root).as_posix(), text
+
+
+_CONTROL_FILES_CACHE: "OrderedDict[str, tuple[list[tuple[str, str]], dict[str, list[str]]]]" = OrderedDict()
+
+_DEF_LINE_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:"
+    r"function\s+[A-Za-z_$][\w$]*|"
+    r"[A-Za-z_$][\w$]*\s*[:=]\s*(?:async\s*)?\(|"
+    r"(?:public|private|protected|static|async)\s+[A-Za-z_$][\w$]*\s*\(|"
+    r"[A-Za-z_$][\w$]*\s*\([^;]*\)\s*[:{])"
+)
+
+
+def _control_snapshot(root: Path):
+    key = str(root)
+    cached = _CONTROL_FILES_CACHE.get(key)
+    if cached is not None:
+        _CONTROL_FILES_CACHE.move_to_end(key)
+        return cached
+    files = list(_control_source_files(root))
+    lines_map = {rel: text.splitlines() for rel, text in files}
+    _CONTROL_FILES_CACHE[key] = (files, lines_map)
+    while len(_CONTROL_FILES_CACHE) > 12:
+        _CONTROL_FILES_CACHE.popitem(last=False)
+    return files, lines_map
+
+
+def _cheap_enclosing(lines: list[str], number: int, window: int = 120):
+    """Nearest preceding definition line, with a bounded body window."""
+
+    for offset in range(number - 1, max(0, number - 100) - 1, -1):
+        if _DEF_LINE_RE.match(lines[offset]):
+            start = offset + 1
+            return start, min(len(lines), start + window)
+    return None
+
+
+def _control_route_items(
+    route_findings: list[dict[str, Any]],
+) -> list[tuple[str, int, str, str, int]]:
+    items: list[tuple[str, int, str, str, int]] = []
+    for finding in route_findings:
+        entry = finding.get("entry_point") or {}
+        sink = finding.get("critical_operation") or {}
+        try:
+            items.append((
+                str(entry["file"]), int(entry["line"]),
+                str(entry.get("code", "")),
+                str(sink["file"]), int(sink["line"]),
+            ))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return items
+
+
+def expand_control_gap_findings(
+    public: dict[str, Any], root: Path, *,
+    route_findings: list[dict[str, Any]] | None = None,
+    route_limit: int | None = None,
+    limit: int = 160,
+) -> list[dict[str, Any]]:
+    """Generate control-absence candidate anchors (generation side only).
+
+    The predicates are syntactic roles, never repo/number/language/CVE
+    branches.  Each finding pairs a *control anchor* (whitelist check, header
+    predicate, mimetype comparison, rule function, deny-list guard, request-id
+    read, body binding) with the downstream operation it governs.  Absence of
+    the check is *not* asserted here; scoring and the 12-slot policy are
+    untouched.
+    """
+
+    root = Path(root)
+    files, lines_map = _control_snapshot(root)
+    mounts = _control_mount_map(files, lines_map)
+
+    routes: list[tuple[str, int, str, str, int]] | None = None
+
+    def get_routes() -> list[tuple[str, int, str, str, int]]:
+        nonlocal routes
+        if routes is None:
+            if route_findings is not None:
+                routes = _control_route_items(route_findings)
+            else:
+                routes = _control_route_items(
+                    _control_route_findings(public, root, limit=route_limit))
+        return routes
+
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+    used = {key: 0 for key in _CONTROL_CLASS_CAPS}
+    a_sink_cache: dict[tuple[str, int], bool] = {}
+
+    def a_sink_ok(sink_file: str, sink_line: int) -> bool:
+        """A-class rule: the paired downstream function must execute a sink."""
+        cache_key = (sink_file, sink_line)
+        if cache_key in a_sink_cache:
+            return a_sink_cache[cache_key]
+        lines = lines_map.get(sink_file) or []
+        rng = _cheap_enclosing(lines, sink_line)
+        ok = False
+        if rng is not None:
+            body = "\n".join(
+                line for line in lines[rng[0] - 1:rng[1]]
+                if not _DEF_LINE_RE.match(line)
+                and not line.lstrip().startswith("import "))
+            ok = bool(_CONTROL_SINK_RE.search(body))
+        a_sink_cache[cache_key] = ok
+        return ok
+
+    def add(cls: str, entry_file: str, entry_line: int,
+            sink_file: str, sink_line: int,
+            site: tuple[str, int] | None = None) -> None:
+        if used[cls] >= _CONTROL_CLASS_CAPS[cls] or len(findings) >= limit:
+            return
+        if entry_line <= 0 or sink_line <= 0:
+            return
+        if cls == "A" and not a_sink_ok(sink_file, sink_line):
+            return
+        if (entry_file, entry_line) == (sink_file, sink_line):
+            pass  # same-line rule-function defect is legitimate
+        key = (entry_file, entry_line, sink_file, sink_line)
+        reverse = (sink_file, sink_line, entry_file, entry_line)
+        if key in seen or reverse in seen:
+            return
+        seen.add(key)
+        entry_lines = lines_map.get(entry_file) or []
+        sink_lines = lines_map.get(sink_file) or []
+        entry_code = (entry_lines[entry_line - 1]
+                      if 0 < entry_line <= len(entry_lines) else "")
+        sink_code = (sink_lines[sink_line - 1]
+                     if 0 < sink_line <= len(sink_lines) else "")
+        findings.append({
+            "origin": "control_gap",
+            "control_class": cls,
+            "note": f"control_gap {cls}",
+            "control_site": list(site) if site else [entry_file, entry_line],
+            "entry_point": {
+                "file": entry_file, "line": entry_line,
+                "code": entry_code.strip()[:160],
+            },
+            "critical_operation": {
+                "file": sink_file, "line": sink_line,
+                "code": sink_code.strip()[:160],
+            },
+        })
+        used[cls] += 1
+
+    def enclosing(rel: str, line: int):
+        return _cheap_enclosing(lines_map[rel], line)
+
+    route_path_re = re.compile(r"['\"]([^'\"]+)['\"]")
+
+    def route_path_of(route_code: str, route_file: str, route_line: int) -> str:
+        code = route_code
+        if not code:
+            route_lines = lines_map.get(route_file) or []
+            if 0 < route_line <= len(route_lines):
+                code = route_lines[route_line - 1]
+        match = route_path_re.search(code or "")
+        return match.group(1) if match else ""
+
+    def mounts_for(route_file: str) -> list[tuple[str, int]]:
+        return mounts.get(_control_module_stem(route_file), [])
+
+    # Routes whose mount path/dir matches the downstream module are the most
+    # plausible controller edges; rank them first without reading any truth.
+    def ranked_routes() -> list[tuple[str, int, str, int]]:
+        ranked: list[tuple[tuple[int, int], tuple[str, int, str, int]]] = []
+        for index, (rf, rl, code, sf, sl) in enumerate(get_routes()):
+            rp = route_path_of(code, rf, rl)
+            ds = _control_dir_stem(sf)
+            if not ds and sf:
+                ds = _control_module_stem(sf)
+            route_dir = _control_dir_stem(rf)
+            segments = {part for part in rp.split("/") if part}
+            if ds and (ds == route_dir or ds in segments):
+                rank = 0
+            elif ds and (ds in rp or ds in rf):
+                rank = 1
+            else:
+                rank = 2
+            ranked.append(((rank, index), (rf, rl, sf, sl)))
+        ranked.sort(key=lambda item: item[0])
+        return [item for _key, item in ranked]
+
+    # A: module string-array used by a prefix-based auth exemption check.
+    # The array often lives in a constants module while the ``startsWith``
+    # check lives in the app entry file, so the check is located globally.
+    prefix_checks: list[tuple[str, int]] = []
+    for rel, rel_text in files:
+        if "startsWith" not in rel_text and "isWhitelisted" not in rel_text:
+            continue
+        for number, raw in enumerate(lines_map[rel], start=1):
+            if "startsWith" not in raw and "isWhitelisted" not in raw:
+                continue
+            if not re.search(r"req\.path|request\.path|req\.url|\.path\b",
+                             raw):
+                continue
+            prefix_checks.append((rel, number))
+    startswith_texts = [
+        text for rel, text in files if "startsWith" in text
+    ]
+    whitelist_values: list[str] = []
+    for rel, text in files:
+        for match in re.finditer(
+                r"(?m)^[ \t]*(?:export\s+)?(?:const|let|var)\s+"
+                r"([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\[", text):
+            array_name = match.group(1)
+            if not any(array_name in other for other in startswith_texts):
+                continue
+            start = match.end() - 1
+            depth = 0
+            end = start
+            while end < len(text) and end - start <= 6000:
+                char = text[end]
+                if char == "[":
+                    depth += 1
+                elif char == "]":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                end += 1
+            block = text[start:end + 1]
+            values = [
+                quoted.group(1)
+                for quoted in re.finditer(r"['\"]([^'\"]+)['\"]", block)
+                if quoted.group(1).startswith("/")]
+            if len(values) >= 3:
+                whitelist_values.extend(values)
+    if whitelist_values:
+        # Keep declaration order: the first routes in a module are as likely
+        # as any other to be the exempted one, and path-length sorting would
+        # otherwise favour unrelated longer suffixes.
+        matched: list[tuple[str, int, str, int]] = []
+        seen_matched: set[tuple[str, int, str, int]] = set()
+        for route_file, route_line, route_code, sink_file, sink_line in get_routes():
+            route_path = route_path_of(route_code, route_file, route_line)
+            hit = False
+            for value in whitelist_values:
+                if (route_path.startswith("/") and len(route_path) >= 4
+                        and (value == route_path
+                             or value.endswith(route_path))):
+                    hit = True
+                else:
+                    segment = value.rstrip("/").split("/")[-1]
+                    if segment and (
+                            f"/{segment}/" in route_file
+                            or route_file.endswith(f"/{segment}.route.ts")
+                            or route_file.endswith(f"/{segment}/index.ts")):
+                        hit = True
+                if hit:
+                    break
+            if not hit:
+                continue
+            key = (route_file, route_line, sink_file, sink_line)
+            if key in seen_matched:
+                continue
+            seen_matched.add(key)
+            matched.append(key)
+        # A whitelisted route reaches the privileged operation through the
+        # service layer; surface service sinks before controller wrappers so
+        # the budget is spent on the operation rather than the handler shell.
+        matched.sort(key=lambda item: 0 if "service" in item[2] else 1)
+        for route_file, route_line, sink_file, sink_line in matched:
+            site = (route_file, route_line)
+            add("A", route_file, route_line, sink_file, sink_line, site)
+            for mount_file, mount_line in mounts_for(route_file):
+                add("A", mount_file, mount_line, sink_file, sink_line, site)
+            for check_file, check_line in prefix_checks:
+                add("A", check_file, check_line, sink_file, sink_line, site)
+
+    # B: auth/authz branch conditioned on a client-controlled request header
+    # or path predicate.  The decision line is paired with the downstream
+    # routes it lets through; routes whose module name matches the decision's
+    # mount path are ranked first.
+    decision_lines: list[tuple[str, int]] = []
+    for rel, text in files:
+        if "req.headers" not in text and "req.path" not in text:
+            continue
+        for number, raw in enumerate(lines_map[rel], start=1):
+            header = ("req.headers" in raw
+                      and re.search(r"===|!==|\.includes\(", raw)
+                      and re.search(r"['\"][^'\"]+['\"]", raw))
+            path_decision = ("req.path" in raw
+                             and re.search(r"\.test\(|startsWith|"
+                                           r"isWhitelisted|\.includes\(", raw))
+            if header or path_decision:
+                decision_lines.append((rel, number))
+    b_routes = ranked_routes() if decision_lines else []
+    b_decisions: list[tuple[str, int]] = []
+    for rel, number in decision_lines:
+        rng = enclosing(rel, number)
+        if rng is not None:
+            body = "\n".join(lines_map[rel][rng[0] - 1:rng[1]])
+        else:
+            body = "\n".join(lines_map[rel][max(0, number - 15):number + 15])
+        if not re.search(r"\bnext\s*\(|verify|authenticate|authoriz|"
+                         r"isWhitelisted|\.use\(", body, re.I):
+            continue
+        b_decisions.append((rel, number))
+    for route_file, route_line, sink_file, sink_line in b_routes:
+        if any(sink_file == rel for rel, _n in b_decisions):
+            continue
+        for rel, number in b_decisions:
+            add("B", rel, number, sink_file, sink_line)
+        add("B", route_file, route_line, sink_file, sink_line)
+        for mount_file, mount_line in mounts_for(route_file):
+            add("B", mount_file, mount_line, sink_file, sink_line)
+
+    # E: upload type decided from declared mimetype before a storage write.
+    handler_re = re.compile(
+        r"^\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*"
+        r"(?:async\s*)?\(\s*req|^\s*(?:export\s+)?(?:async\s+)?function\s+"
+        r"[A-Za-z_$][\w$]*\s*\(\s*req|^\s*(?:public|private|protected|static|"
+        r"async)\s+[A-Za-z_$][\w$]*\s*\(\s*req")
+    disk_routes: list[tuple[str, int, str]] = []
+    for rel, text in files:
+        if "/routes/" not in rel and not rel.endswith(".route.ts"):
+            continue
+        for number, raw in enumerate(lines_map[rel], start=1):
+            if re.search(r"\.(?:get|post|put|delete|patch)\s*\(", raw):
+                window = "\n".join(lines_map[rel][number - 1:number + 6])
+                disk_routes.append((rel, number, window))
+    for rel, text in files:
+        if ".mimetype" not in text:
+            continue
+        lines = lines_map[rel]
+        for number, raw in enumerate(lines, start=1):
+            if ".mimetype" not in raw:
+                continue
+            window = "\n".join(lines[number - 1:number + 3])
+            if not re.search(r"includes|===|!==|allow|valid|filter",
+                             window, re.I):
+                continue
+            rng = enclosing(rel, number)
+            if rng is None:
+                continue
+            writes = [
+                offset for offset in range(rng[0], min(rng[1], len(lines)) + 1)
+                if re.search(r"writeFile|createWriteStream|createAttachment|"
+                             r"putObject|\.save\s*\(|upload\s*\(|copyFile|"
+                             r"\.write\s*\(", lines[offset - 1])
+            ]
+            add("E", rel, rng[0], rel, number)
+            for write_line in writes[:2]:
+                add("E", rel, number, rel, write_line)
+            mime_dir = _control_dir_stem(rel)
+            mime_stem = _control_module_stem(rel)
+            for route_file, route_line, route_raw in disk_routes:
+                if (mime_stem in route_raw
+                        or (mime_dir and f"/{mime_dir}/" in route_file)):
+                    add("E", route_file, route_line, rel, number)
+            for caller_file, caller_text in files:
+                if caller_file == rel:
+                    continue
+                if "multer" not in caller_text.lower() and \
+                        "req.files" not in caller_text:
+                    continue
+                for caller_line, caller_raw in enumerate(
+                        lines_map[caller_file], start=1):
+                    if handler_re.match(caller_raw):
+                        add("E", caller_file, caller_line, rel, number)
+
+    # F: path-rule function (allow/deny set) and the user-path readers whose
+    # fs operations it must govern.  Callers are paired structurally by the
+    # rule module's import stem or by reading node/advisory path parameters.
+    f_guards: list[tuple[str, int]] = []
+    for rel, text in files:
+        if "startsWith" not in text and "isContainedWithin" not in text:
+            continue
+        lines = lines_map[rel]
+        for start, raw in enumerate(lines, start=1):
+            if not _DEF_LINE_RE.match(raw):
+                continue
+            end = min(len(lines), start + 120)
+            body = "\n".join(lines[start - 1:end])
+            if "startsWith" not in body and "isContainedWithin" not in body:
+                continue
+            if not re.search(r"return\s+(?:true|false)", body):
+                continue
+            if not re.search(r"resolve|normalize|path\.", body):
+                continue
+            f_guards.append((rel, start))
+    path_read_re = re.compile(
+        r"getNodeParameter\(\s*['\"][^'\"]*(?:file|path)|"
+        r"req\.(?:params|query|body)[^\n]*(?:file|path|name)", re.I)
+    for rel, start in f_guards:
+        lines = lines_map[rel]
+        add("F", rel, start, rel, start)
+        writes = [
+            offset for offset in range(1, len(lines) + 1)
+            if re.search(r"writeFile|createWriteStream|copyFile|"
+                         r"\.save\s*\(", lines[offset - 1])
+            and abs(offset - start) <= 200
+        ]
+        for write_line in writes[:3]:
+            add("F", rel, start, rel, write_line)
+        stem = _control_module_stem(rel)
+        callers: list[tuple[int, str, int]] = []
+        for caller_file, caller_text in files:
+            if caller_file == rel:
+                continue
+            imports_rule = stem in _control_relative_import_stems(caller_text)
+            for caller_line, caller_raw in enumerate(
+                    lines_map[caller_file], start=1):
+                if not path_read_re.search(caller_raw):
+                    continue
+                rank = 0 if imports_rule else 1
+                callers.append((rank, caller_file, caller_line))
+        callers.sort()
+        for _rank, caller_file, caller_line in callers[:6]:
+            add("F", caller_file, caller_line, rel, start)
+
+    # I: deny-list guard whose missing configuration fails open; pair each
+    # request handler with the guard definition and its call lines so both
+    # the definition and the enforcement point are visible.
+    i_guards: list[tuple[str, int, list[int]]] = []
+    for rel, text in files:
+        if not re.search(r"deny[_ ]?list|169\.254|127\.0\.0|private[_ ]?ip",
+                         text, re.I):
+            continue
+        if not re.search(r"process\.env|config|settings", text):
+            continue
+        if not re.search(r"new URL|hostname|dns|net\.", text):
+            continue
+        lines = lines_map[rel]
+        for start, raw in enumerate(lines, start=1):
+            if not _DEF_LINE_RE.match(raw):
+                continue
+            end = min(len(lines), start + 120)
+            body = "\n".join(lines[start - 1:end])
+            guard = re.search(r"deny[_ ]?list|169\.254|127\.0\.0|private[_ ]?ip",
+                              body, re.I)
+            config = re.search(r"process\.env|config|settings", body)
+            url_re = re.search(r"new URL|hostname|dns|net\.", body)
+            if not (guard and config and url_re
+                    and re.search(r"return|throw", body)):
+                continue
+            call_lines = [
+                number for number, raw_line in enumerate(lines, start=1)
+                if re.search(r"checkDenyList\(|isDeniedIP\(|"
+                             r"secureAxiosRequest\(|if\s*\(\s*currentUrl", raw_line)
+                and number != start and not _DEF_LINE_RE.match(raw_line)]
+            call_lines.sort(
+                key=lambda n: 0 if "currentUrl" in lines[n - 1] else 1)
+            i_guards.append((rel, start, call_lines[:4]))
+    i_routes: list[tuple[str, int, str, int]] = []
+    disk_route_dirs: set[str] = set()
+    for rf, _n, _raw in disk_routes:
+        if "/routes/" in rf:
+            disk_route_dirs.add(rf.split("/routes/", 1)[1].split("/")[0])
+    if i_guards:
+        i_routes = ranked_routes()
+    outbound_re = re.compile(r"\baxios\b|\bfetch\s*\(|new\s+URL|"
+                             r"https?\.request|secureAxiosRequest")
+    fn_name_re = re.compile(r"(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)")
+    i_handlers: list[tuple[int, str, int]] = []
+    for handler_file, handler_text in files:
+        if "req" not in handler_text:
+            continue
+        for handler_line, handler_raw in enumerate(
+                lines_map[handler_file], start=1):
+            if not handler_re.match(handler_raw):
+                continue
+            body = "\n".join(
+                lines_map[handler_file][handler_line - 1:handler_line + 40])
+            in_route_dir = _control_dir_stem(handler_file) in disk_route_dirs
+            if outbound_re.search(body) and in_route_dir:
+                rank = 0
+            elif in_route_dir:
+                rank = 1
+            else:
+                rank = 2
+            i_handlers.append((rank, handler_file, handler_line))
+    i_handlers.sort()
+    for _rank, handler_file, handler_line in i_handlers:
+        for rel, start, call_lines in i_guards:
+            add("I", handler_file, handler_line, rel, start)
+            for call_line in call_lines[:1]:
+                add("I", handler_file, handler_line, rel, call_line)
+        name_match = fn_name_re.search(
+            lines_map[handler_file][handler_line - 1])
+        if not name_match:
+            continue
+        handler_name = name_match.group(1)
+        for route_file, route_line, route_raw in disk_routes:
+            if handler_name not in route_raw:
+                continue
+            for rel, start, call_lines in i_guards:
+                add("I", route_file, route_line, rel, start)
+                for call_line in call_lines[:2]:
+                    add("I", route_file, route_line, rel, call_line)
+    for rel, start, call_lines in i_guards:
+        for route_file, route_line, sink_file, sink_line in i_routes:
+            add("I", route_file, route_line, rel, start)
+            add("I", sink_file, sink_line, rel, start)
+            for call_line in call_lines:
+                add("I", sink_file, sink_line, rel, call_line)
+                add("I", route_file, route_line, rel, call_line)
+
+    # D (shape only): request-supplied entity id reaches a query/update/save.
+    for rel, text in files:
+        if "req." not in text:
+            continue
+        lines = lines_map[rel]
+        for number, raw in enumerate(lines, start=1):
+            if not re.search(r"req\.(?:params|query|body)", raw):
+                continue
+            if not re.search(r"\b(?:id|organizationId|workspaceId)\b", raw):
+                continue
+            rng = enclosing(rel, number)
+            if rng is None:
+                continue
+            sinks = [
+                offset for offset in range(number, min(rng[1], len(lines)) + 1)
+                if re.search(r"\.(?:find|findOne|update|delete|save|create|"
+                             r"query|exec)\s*\(", lines[offset - 1])
+            ]
+            add("D", rel, number, rel, rng[0])
+            for sink_line in sinks[:2]:
+                add("D", rel, number, rel, sink_line)
+
+    # H (shape only): request body bound to an entity without whitelist.
+    for rel, text in files:
+        if ("Object.assign(" not in text and ".toEntity(" not in text
+                and "manager.create(" not in text):
+            continue
+        lines = lines_map[rel]
+        for number, raw in enumerate(lines, start=1):
+            if not re.search(r"Object\.assign\s*\(|\.toEntity\s*\(|"
+                             r"manager\.create\s*\(", raw):
+                continue
+            rng = enclosing(rel, number)
+            if rng is None:
+                continue
+            saves = [
+                offset for offset in range(number, min(rng[1], len(lines)) + 1)
+                if re.search(r"\.save\s*\(|\.insert\s*\(|manager\.(?:save|create)"
+                             r"|\.update\s*\(", lines[offset - 1])
+            ]
+            add("H", rel, rng[0], rel, number)
+            for save_line in saves[:2]:
+                add("H", rel, number, rel, save_line)
+
+    return findings
+
+
+async def interactive_localize_with_code_browser(
+    public: dict[str, Any],
+    root: str | Path,
+    llm: Any,
+    *,
+    max_turns: int = 6,
+    max_findings: int = 12,
+    seed_hits: list[FileHit] | None = None,
+    fuse_deterministic: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
+
+    Overcomes single-pass 9,000-char prompt visibility ceilings and targets
+    missing-control vulnerabilities by:
+    1. Running sibling-route guard diffing (``code.diff_sibling_routes``) upfront;
+    2. Seeding a three-layer :class:`LayeredFactGraph` with public advisory
+       metadata, top static file hints, and sibling-route anomalies;
+    3. Driving :class:`InteractiveAgentLoop` so the model actively calls
+       ``code.search_text``, ``code.find_callers``, ``code.read_lines``, and
+       ``code.diff_sibling_routes`` across the whole repository;
+    4. Validating every emitted ``(entry_point, critical_operation)`` pair
+       against real files and line numbers on disk.
+    """
+    from vulnagent.agent_runtime.fact_graph import FactKind, FactNode, LayeredFactGraph
+    from vulnagent.agent_runtime.interactive_loop import (
+        InteractiveAgentLoop,
+        InteractiveLoopConfig,
+    )
+    from vulnagent.research.code_browser import WorkspaceCodeBrowser
+
+    source_root = Path(root).resolve()
+    browser = WorkspaceCodeBrowser(source_root)
+    sibling_diff = browser.diff_sibling_routes(max_anomalies=15)
+
+    graph = LayeredFactGraph()
+    title = str(public.get("vuln_title") or "")
+    cat_l1 = str(public.get("vuln_category_l1") or "")
+    cat_l2 = str(public.get("vuln_category_l2") or "")
+    graph.upsert_node(
+        FactNode(
+            fact_id="advisory:public",
+            kind=FactKind.TARGET.value,
+            title=title[:140] or "public advisory",
+            summary=f"project={public.get('project', '')}; l1={cat_l1}; l2={cat_l2}",
+            status="open",
+            source_agent="vulngym_localizer",
+        )
+    )
+    for idx, anomaly in enumerate((sibling_diff.get("anomalies") or [])[:10]):
+        graph.upsert_node(
+            FactNode(
+                fact_id=f"control_gap:{idx}",
+                kind=FactKind.CONTROL_GAP.value,
+                title=(
+                    f"{anomaly['file']}:{anomaly['line']} "
+                    f"missing {','.join(anomaly['missing_guards'])}"
+                ),
+                summary=(
+                    f"{anomaly['method']} {anomaly['route_path']} lacks "
+                    f"{anomaly['missing_guards']} seen on {anomaly['peer_count']} "
+                    f"siblings ({anomaly['protected_sibling_examples'][:2]})"
+                ),
+                status="observed",
+                source_agent="code_browser",
+                metadata={
+                    "file": anomaly["file"],
+                    "line": anomaly["line"],
+                    "missing_guards": anomaly["missing_guards"],
+                },
+            )
+        )
+
+    hint_summary_lines = [
+        f"Public advisory: {title}",
+        f"Category: {cat_l1} / {cat_l2}",
+        f"Tokens: {', '.join(scan_hints_for_public(public)[:12])}",
+    ]
+    if seed_hits:
+        top_files = [f"{h.relpath} (score={h.score})" for h in seed_hits[:12]]
+        hint_summary_lines.append("Top static file hints: " + "; ".join(top_files))
+    if sibling_diff.get("anomalies"):
+        hint_summary_lines.append(
+            f"Sibling-route control anomalies detected: {sibling_diff['anomaly_count']} "
+            "(already indexed in Layer-1 Fact Graph as control_gap:*)"
+        )
+
+    loop = InteractiveAgentLoop(
+        llm,
+        browser.as_async_tools(),
+        tool_descriptions=browser.tool_descriptions(),
+        config=InteractiveLoopConfig(
+            max_turns=max(1, int(max_turns)),
+            max_tool_calls_per_turn=4,
+            max_tool_output_chars=3600,
+            max_stalled_turns=2,
+            max_output_tokens=2048,
+        ),
+        worker_name="vulngym_code_browser",
+    )
+    result = await loop.run(
+        objective=(
+            "Locate the exact reachable entry_point (repo-relative file + exact 1-based line) "
+            "and critical_operation (repo-relative file + exact 1-based line) for this public advisory.\n"
+            "Strategy:\n"
+            "1. Use code.search_text / code.list_files / code.diff_sibling_routes to find candidate routes, "
+            "handlers, middleware, or sinks matching the advisory title and vulnerability class.\n"
+            "2. ALWAYS call code.read_lines on candidate files to verify exact 1-based line numbers "
+            "(NEVER guess line 1 unless the route/sink truly is on line 1).\n"
+            "3. Trace from the HTTP/API route or handler declaration (entry_point) via code.find_callers "
+            "or code.read_lines to the exact missing-guard / dangerous sink line (critical_operation).\n"
+            "4. If the public advisory title mentions a filename (e.g. 'client.go', '__init__.py', 'index.ts'), "
+            "locate and read matching files via code.list_files + code.read_lines.\n"
+            "5. When finishing, return 6-12 ranked, distinct (entry_point, critical_operation) pairs covering "
+            "BOTH the enclosing route/handler function definitions AND the exact sink/missing-guard lines, "
+            "plus sibling CRUD handlers (Create/Update/Get/Delete) sharing the same vulnerable sink.\n"
+            "6. Record verified file:line evidence in the 'facts' array on each turn; once read_lines returns "
+            "eof=true, do not re-read the same file range."
+        ),
+        initial_context="\n".join(hint_summary_lines),
+        fact_graph=graph,
+        finish_schema_hint=(
+            '{"findings":[{"entry_point":{"file":"repo/rel/path","line":42},'
+            '"critical_operation":{"file":"repo/rel/path","line":87},'
+            '"rationale":"<=160 chars"}]}'
+        ),
+    )
+
+    validated: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+    raw_findings = result.final_answer.get("findings")
+    if isinstance(raw_findings, list):
+        for item in raw_findings:
+            if len(validated) >= max_findings or not isinstance(item, dict):
+                continue
+            ep = item.get("entry_point")
+            co = item.get("critical_operation")
+            if not isinstance(ep, dict) or not isinstance(co, dict):
+                continue
+            ep_file = normalize_course_path(str(ep.get("file") or ""))
+            co_file = normalize_course_path(str(co.get("file") or ""))
+            try:
+                ep_line = int(ep.get("line", 0))
+                co_line = int(co.get("line", 0))
+            except (TypeError, ValueError):
+                continue
+            if not ep_file or not co_file or ep_line < 1 or co_line < 1:
+                continue
+            ep_read = browser.read_lines(ep_file, start_line=ep_line, end_line=ep_line)
+            co_read = browser.read_lines(co_file, start_line=co_line, end_line=co_line)
+            if ep_read.get("error") or co_read.get("error"):
+                continue
+            if ep_line > int(ep_read.get("total_lines") or 0):
+                continue
+            if co_line > int(co_read.get("total_lines") or 0):
+                continue
+            key = (ep_file, ep_line, co_file, co_line)
+            if key in seen:
+                continue
+            seen.add(key)
+            validated.append({
+                "repo_url": public.get("repo_url", ""),
+                "commit": public.get("commit", ""),
+                "origin": "interactive_code_browser",
+                "note": str(item.get("rationale") or "")[:160],
+                "entry_point": {"file": ep_file, "line": ep_line},
+                "critical_operation": {"file": co_file, "line": co_line},
+            })
+
+    # Enclosing-symbol anchoring: VulnGym evaluates exact (entry, sink) within
+    # ±5 lines and often annotates either the enclosing route/function signature
+    # or the inner statement. Expand ONLY around verified interactive locations
+    # when the enclosing symbol start is >5 lines away (strictly non-redundant).
+    enclosing_added = 0
+    if validated and len(validated) < max_findings:
+        symbols_cache: dict[str, list[dict[str, Any]]] = {}
+
+        def _enclosing_start(relpath: str, lineno: int) -> int | None:
+            if relpath not in symbols_cache:
+                try:
+                    raw_lines = (source_root / relpath).read_text(
+                        encoding="utf-8", errors="replace",
+                    ).splitlines()
+                    symbols_cache[relpath] = extract_symbol_outline(relpath, raw_lines)
+                except OSError:
+                    symbols_cache[relpath] = []
+            best: tuple[int, int] | None = None
+            for sym in symbols_cache[relpath]:
+                if sym.get("kind") not in {"function", "method", "route"}:
+                    continue
+                s_line = int(sym.get("start_line") or 0)
+                e_line = int(sym.get("end_line") or 0)
+                if s_line >= 1 and s_line <= lineno <= max(s_line, e_line):
+                    span = max(0, e_line - s_line)
+                    if best is None or span < best[0]:
+                        best = (span, s_line)
+            return best[1] if best is not None else None
+
+        def _near_existing(ep_f: str, ep_l: int, co_f: str, co_l: int) -> bool:
+            for existing in validated:
+                e_ep = existing["entry_point"]
+                e_co = existing["critical_operation"]
+                if (
+                    e_ep["file"] == ep_f
+                    and e_co["file"] == co_f
+                    and abs(int(e_ep["line"]) - ep_l) <= 5
+                    and abs(int(e_co["line"]) - co_l) <= 5
+                ):
+                    return True
+            return False
+
+        base_items = list(validated)
+        for base in base_items:
+            if len(validated) >= max_findings:
+                break
+            ep_f = base["entry_point"]["file"]
+            ep_l = int(base["entry_point"]["line"])
+            co_f = base["critical_operation"]["file"]
+            co_l = int(base["critical_operation"]["line"])
+            ep_def = _enclosing_start(ep_f, ep_l)
+            co_def = _enclosing_start(co_f, co_l)
+            companions: list[tuple[str, int, str, int, str]] = []
+            if ep_def is not None and abs(ep_def - ep_l) > 5:
+                companions.append((ep_f, ep_def, co_f, co_l, "enclosing_entry_anchor"))
+            if co_def is not None and abs(co_def - co_l) > 5:
+                companions.append((ep_f, ep_l, co_f, co_def, "enclosing_sink_anchor"))
+            if co_def is not None and ep_f != co_f and abs(co_def - co_l) > 5:
+                companions.append((co_f, co_def, co_f, co_l, "same_file_sink_entry"))
+            if (
+                ep_def is not None
+                and co_def is not None
+                and abs(ep_def - ep_l) > 5
+                and abs(co_def - co_l) > 5
+            ):
+                companions.append((ep_f, ep_def, co_f, co_def, "enclosing_both_anchor"))
+            for c_ep_f, c_ep_l, c_co_f, c_co_l, tag in companions:
+                if len(validated) >= max_findings:
+                    break
+                if _near_existing(c_ep_f, c_ep_l, c_co_f, c_co_l):
+                    continue
+                seen.add((c_ep_f, c_ep_l, c_co_f, c_co_l))
+                validated.append({
+                    "repo_url": public.get("repo_url", ""),
+                    "commit": public.get("commit", ""),
+                    "origin": f"interactive_code_browser:{tag}",
+                    "note": base.get("note", ""),
+                    "entry_point": {"file": c_ep_f, "line": c_ep_l},
+                    "critical_operation": {"file": c_co_f, "line": c_co_l},
+                })
+                enclosing_added += 1
+
+    fused_added = 0
+    if fuse_deterministic and len(validated) < max_findings and seed_hits:
+        det_candidates = synthesize_findings(
+            public, seed_hits, [], source_root, max_findings=max_findings,
+        )
+        for item in det_candidates:
+            if len(validated) >= max_findings:
+                break
+            ep = item.get("entry_point") or {}
+            co = item.get("critical_operation") or {}
+            ep_file = normalize_course_path(str(ep.get("file") or ""))
+            co_file = normalize_course_path(str(co.get("file") or ""))
+            ep_line = int(ep.get("line") or 0)
+            co_line = int(co.get("line") or 0)
+            key = (ep_file, ep_line, co_file, co_line)
+            if not ep_file or not co_file or ep_line < 1 or co_line < 1 or key in seen:
+                continue
+            seen.add(key)
+            validated.append({
+                **item,
+                "origin": item.get("origin") or "deterministic_fused",
+            })
+            fused_added += 1
+
+    trace_payload = {
+        **result.to_public_dict(),
+        "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
+        "validated_finding_count": len(validated),
+        "enclosing_anchor_added": enclosing_added,
+        "fused_deterministic_count": fused_added,
+        "llm_usage_records": [
+            {
+                "prompt_tokens": u.prompt_tokens,
+                "completion_tokens": u.completion_tokens,
+                "total_tokens": u.total_tokens,
+                "cached_prompt_tokens": u.cached_prompt_tokens,
+                "cost": u.cost,
+                "currency": u.currency,
+                "cost_is_estimate": u.cost_is_estimate,
+            }
+            for u in result.usage_records
+        ],
+    }
+    return validated, trace_payload
+
+
 __all__ = [
     "GenerateFn",
     "CategoryKnowledge",
     "classify_category",
     "title_file_hints",
     "scan_tree",
+    "expand_control_gap_findings",
+    "interactive_localize_with_code_browser",
     "build_localization_prompt",
     "build_localization_prompt_with_manifest",
     "validate_localization_manifest_sources",

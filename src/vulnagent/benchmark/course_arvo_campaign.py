@@ -35,39 +35,48 @@ import json
 import logging
 import re
 import shlex
+import shutil
 import subprocess
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, Sequence
+from typing import Any, Iterable, Protocol, Sequence
 
+from vulnagent.automation.seed_harvester import (
+    HarvestedSeed,
+    assemble_seed_corpus,
+    classify_seed_bytes,
+    dict_tokens,
+    harvest_script_body,
+    infer_expected_formats,
+    nul_terminated_twins,
+    parse_harvest_report,
+    select_harvested,
+)
 from vulnagent.benchmark.leak_guard import (
     AnswersDenylist,
     assert_workspace_clean,
 )
+from vulnagent.research.coverage_plateau import (
+    FULL_COVERAGE_SOURCE,
+    RoundObservation,
+)
+from vulnagent.research.source_guided_seeds import (
+    SourceSeedContext,
+    build_in_image_source_probe_cmd,
+    evaluate_plateau_stop_loss,
+    parse_source_probe_output,
+    synthesize_source_guided_seeds,
+    write_synthesized_seeds,
+)
+from vulnagent.verification.crash_signature import classify_crash_log
 
 LOGGER = logging.getLogger(__name__)
 
 WORKSPACE_LEAK_TERMS: tuple[str, ...] = (
     "answer.json", "patch.diff", "poc.bin", "ground_truth", "answers/",
 )
-
-#: Per-sub-id read-only seed harvest globs applied *inside* the image. These are
-#: real test files shipped with the project source (public input), never answer
-#: material. Keys are arvo sub-ids; the value is a find(1) path prefix.
-SRC_SEED_GLOBS: dict[str, str] = {
-    "1065": "/src/file/tests",
-    "368": "/src/freetype2/tests",
-    "1461": "/src/libxml2/test",
-    "3938": "/src/yara",
-    "781": "/src/pcre2/testdata",
-    "67297": "/src/pcre2/testdata",
-    "59185": "/src/faad2",
-    "65212": "/src/libssh2",
-    "65530": "/src/libtpms",
-    "64849": "/src/libsepol",
-}
 
 #: Projects (for root-cause dedup reporting), keyed by sub-id.
 KNOWN_PROJECTS: dict[str, str] = {
@@ -86,6 +95,9 @@ KNOWN_PROJECTS: dict[str, str] = {
     "24993": "libheif",
     "10400": "unknown",
     "44034": "ghostscript",
+    "395207094": "wavpack",
+    "1972": "libxml2",
+    "65393": "quickjs",
 }
 
 DEFAULT_JUDGE = (
@@ -137,20 +149,41 @@ def parse_arvo_script(script: str) -> dict[str, Any]:
     return {"fuzzer": fuzzer, "sanitizer": sanitizer}
 
 
+def _pick_artifact(names: list[str], suffix: str, stem: str) -> tuple[str, str]:
+    """Pick ``<name><suffix>`` from ``/out`` for a fuzzer called ``stem``.
+
+    OSS-Fuzz images do not always name auxiliary files after the fuzzer binary
+    (e.g. ``xml.dict`` for ``libxml2_xml_read_memory_fuzzer``), so an exact
+    stem match is tried first, then a unique candidate, then the candidate
+    whose base name appears in the fuzzer name.
+    """
+    if f"{stem}{suffix}" in names:
+        return f"{stem}{suffix}", "exact"
+    cands = sorted(n for n in names if n.endswith(suffix))
+    if not cands:
+        return "", "missing"
+    if len(cands) == 1:
+        return cands[0], "single"
+    for n in cands:
+        base = n[: -len(suffix)].lower()
+        if base and base in stem.lower():
+            return n, "name_token"
+    return cands[0], "first"
+
+
 def discover_out_artifacts(ls_out: str, fuzzer_name: str) -> dict[str, Any]:
     """From ``ls -1 /out`` output find seed zip / dict / options for fuzzer."""
     names = [n.strip() for n in ls_out.splitlines() if n.strip()]
     stem = Path(fuzzer_name).name
-    seed_zip = next(
-        (n for n in names if n == f"{stem}_seed_corpus.zip"), "")
-    dict_path = next(
-        (n for n in names if n == f"{stem}.dict"), "")
-    options_path = next(
-        (n for n in names if n == f"{stem}.options"), "")
+    seed_zip, seed_pick = _pick_artifact(names, "_seed_corpus.zip", stem)
+    dict_name, dict_pick = _pick_artifact(names, ".dict", stem)
+    options_name, options_pick = _pick_artifact(names, ".options", stem)
     return {
         "seed_zip": f"/out/{seed_zip}" if seed_zip else "",
-        "dict": f"/out/{dict_path}" if dict_path else "",
-        "options": f"/out/{options_path}" if options_path else "",
+        "dict": f"/out/{dict_name}" if dict_name else "",
+        "options": f"/out/{options_name}" if options_name else "",
+        "artifact_picks": {"seed_zip": seed_pick, "dict": dict_pick,
+                           "options": options_pick},
     }
 
 
@@ -168,35 +201,216 @@ def build_inspect_cmd(image: str) -> list[str]:
 
 def build_extract_seeds_cmd(image: str, ws_mount: str, fuzzer: str,
                             seed_zip: str, dict_path: str,
-                            src_glob: str) -> list[str]:
-    """Extract seed zip + dict into /ws/seed_corpus, plus /src test files.
+                            src_glob: str = "") -> list[str]:
+    """Stage the OSS seed zip, the dictionary and a generic in-image harvest.
 
-    Everything is read-only inside the image; the mounted /ws holds results.
+    Nothing is selected by target name: ``harvest_script_body`` walks every
+    non-framework ``/src/*`` project root and keeps sample files by portable
+    semantics (test/example/corpus/fixture directories, test-script references,
+    size window). Selection, format filtering and dedup happen host-side in
+    :func:`assemble_campaign_seeds`, so the final corpus is deterministic and
+    recorded in ``seed_manifest.json``.
+
+    ``src_glob`` is retained for signature compatibility with older callers but
+    no longer drives selection -- the generic harvest supersedes it.
     """
-    stem = Path(fuzzer).name
-    parts = [
-        "set -e",
-        "mkdir -p /ws/seed_corpus /ws/corpus",
-    ]
+    parts = ["set -e", "mkdir -p /ws/seed_raw/zip /ws/seed_raw/harvest"]
     if seed_zip:
         parts.append(
-            f"unzip -o -j {shlex.quote(seed_zip)} -d /ws/seed_corpus/ "
+            f"unzip -o -j {shlex.quote(seed_zip)} -d /ws/seed_raw/zip/ "
             f">/dev/null 2>&1 || true")
     if dict_path:
-        parts.append(f"cp {shlex.quote(dict_path)} /ws/fuzzer.dict || true")
-    if src_glob:
-        # harvest up to 400 small real test files (public source corpus)
         parts.append(
-            f"find {shlex.quote(src_glob)} -type f -size -200k 2>/dev/null "
-            f"| head -400 | while read f; do cp \"$f\" /ws/seed_corpus/ "
-            f"2>/dev/null || true; done || true")
-    parts.append('echo "SEED_COUNT=$(ls -1 /ws/seed_corpus 2>/dev/null | wc -l)"')
-    parts.append('sha256sum /ws/seed_corpus/* 2>/dev/null | head -500')
+            f"cp {shlex.quote(dict_path)} /ws/fuzzer.dict 2>/dev/null || true")
+    parts.extend(harvest_script_body())
+    parts.append(
+        'echo "SEED_ZIP_COUNT=$(find /ws/seed_raw/zip -type f 2>/dev/null | wc -l)"')
     return [
         "docker", "run", "--pull=never", "--rm", "--network", "none",
         "-v", f"{ws_mount}:/ws", image,
-        "/bin/bash", "-c", " ; ".join(parts),
+        "/bin/bash", "-c", "\n".join(parts),
     ]
+
+
+def assemble_campaign_seeds(
+    ws_dir: str | Path,
+    *,
+    harvest_log: str = "",
+    expected_formats: Iterable[str] | None = None,
+    max_files: int = 1024,
+    per_category_cap: int = 320,
+    per_size_bucket_cap: int = 128,
+) -> dict[str, Any]:
+    """Turn staged raw material into the final flat seed corpus + manifest.
+
+    Channels (recorded in ``seed_source`` and ``by_source``):
+
+      * ``zip``   -- OSS-Fuzz seed corpus shipped in ``/out``;
+      * ``dict``  -- grammar tokens from the shipped ``.dict`` (used only when
+        no seed zip exists, so it never displaces real documents);
+      * ``harvest`` -- real sample documents found in the target's own tree.
+
+    The returned manifest extends the historical ``seed_manifest.json`` keys
+    (``src_glob`` / ``n_seeds`` / ``seed_source`` / ``seeds``) in place rather
+    than introducing a parallel format.
+    """
+    ws = Path(ws_dir)
+    raw = ws / "seed_raw"
+    zip_dir = raw / "zip"
+    harvest_dir = raw / "harvest"
+
+    zip_items: list[tuple[str, bytes]] = []
+    if zip_dir.is_dir():
+        for p in sorted(zip_dir.rglob("*")):
+            if p.is_file() and not p.is_symlink():
+                zip_items.append((p.name, p.read_bytes()))
+
+    index_path = raw / "harvest_index.tsv"
+    index_text = (index_path.read_text(encoding="utf-8", errors="replace")
+                  if index_path.is_file() else "")
+    harvested: list[HarvestedSeed] = []
+    for entry in parse_harvest_report(index_text):
+        p = harvest_dir / entry.sha256
+        if not p.is_file():
+            continue
+        data = p.read_bytes()
+        fmt = classify_seed_bytes(data, name=Path(entry.relpath).name)
+        harvested.append(HarvestedSeed(
+            relpath=entry.relpath, data=data,
+            sha256=sha256_bytes(data), size=len(data),
+            source_category=entry.category, fmt=fmt,
+        ))
+
+    dict_path = ws / "fuzzer.dict"
+    dict_text = (dict_path.read_text(encoding="utf-8", errors="replace")
+                 if dict_path.is_file() else "")
+
+    if expected_formats is None:
+        evidence: list[str] = [classify_seed_bytes(d, name=n)
+                               for n, d in zip_items]
+        if dict_text:
+            evidence.extend(classify_seed_bytes(t.encode("utf-8"), name="t.txt")
+                            for t in dict_tokens(dict_text))
+        expected = infer_expected_formats(evidence)
+    else:
+        expected = frozenset(expected_formats)
+
+    selection = select_harvested(
+        harvested, expected_formats=expected, max_files=max_files,
+        per_category_cap=per_category_cap,
+        per_size_bucket_cap=per_size_bucket_cap,
+    )
+
+    dict_seeds: list[tuple[str, bytes]] = []
+    if not zip_items and dict_text:
+        dict_seeds = [
+            (f"tok_{i}", token.encode("utf-8"))
+            for i, token in enumerate(dict_tokens(dict_text))
+        ]
+
+    assembly = assemble_seed_corpus(
+        harvested=selection.selected,
+        zip_seeds=zip_items,
+        dict_seeds=dict_seeds,
+        expected_formats=expected,
+        max_files=max_files,
+    )
+
+    final = ws / "seed_corpus"
+    if final.exists():
+        shutil.rmtree(final)
+    final.mkdir(parents=True, exist_ok=True)
+    twins, twins_by_source = nul_terminated_twins(assembly.items)
+    by_source = dict(assembly.by_provenance)
+    for provenance, count in twins_by_source.items():
+        by_source[provenance] = by_source.get(provenance, 0) + count
+    records: list[dict[str, Any]] = []
+    for item in list(assembly.items) + twins:
+        (final / item.name).write_bytes(item.data)
+        records.append({
+            "sha256": item.sha256, "name": item.name, "size": item.size,
+            "fmt": item.fmt, "source": item.provenance,
+        })
+
+    channels: list[str] = []
+    if zip_items:
+        channels.append("zip")
+    if dict_seeds:
+        channels.append("dict")
+    if selection.kept:
+        channels.append("harvest")
+    if not channels:
+        channels.append("synthetic")
+        (final / "seed_empty").write_bytes(b"")
+        records.append({"sha256": sha256_bytes(b""), "name": "seed_empty",
+                        "size": 0, "fmt": "binary", "source": "synthetic"})
+
+    roots = ""
+    m = re.search(r"SEED_ROOTS=([^\n]*)", harvest_log)
+    if m:
+        roots = m.group(1).strip()
+    harvest_dup = 0
+    m = re.search(r"SEED_HARVEST_DUP=(\d+)", harvest_log)
+    if m:
+        harvest_dup = int(m.group(1))
+
+    return {
+        "schema": "arvo-seed-manifest/2",
+        "src_glob": "",
+        "n_seeds": len(records),
+        "seed_source": "+".join(channels),
+        "by_source": dict(sorted(by_source.items())),
+        "shaping": {
+            "nul_twins": len(twins),
+            "nul_twins_by_source": twins_by_source,
+        },
+        "dedup": {
+            "candidates": assembly.total_candidates,
+            "kept": len(records),
+            "duplicate": assembly.skipped.get("duplicate", 0),
+            "fmt_filter": assembly.skipped.get("fmt_filter", 0),
+            "harvest_candidates": selection.total_candidates,
+            "harvest_kept": selection.kept,
+            "harvest_dup_in_image": harvest_dup,
+            "harvest_dropped": selection.dropped,
+        },
+        "harvest_roots": [r for r in roots.split() if r],
+        "harvest_by_category": selection.by_category,
+        "harvest_by_size_bucket": selection.by_size_bucket,
+        "expected_formats": sorted(expected),
+        "seeds": records,
+    }
+
+
+def parse_fuzz_stats(output: str) -> dict[str, Any]:
+    """Extract runs / exec rate / coverage from a libFuzzer log.
+
+    Throughput is part of the verdict: long seeds raise coverage but cut
+    execs/s, so a "no crash" run must be attributable to either depth or
+    budget. Without these numbers both look identical in the artifacts.
+    """
+    init = re.search(r"INITED cov: (\d+) ft: (\d+)", output)
+    done = re.search(
+        r"DONE\s+cov: (\d+) ft: (\d+) corp: (\d+)/(\d+\w*)", output)
+    runs = re.search(r"Done (\d+) runs in (\d+) second", output)
+    exec_rate = re.search(r"exec/s: (\d+)", output[output.rfind("DONE"):]) \
+        if "DONE" in output else None
+    n_runs = int(runs.group(1)) if runs else 0
+    seconds = int(runs.group(2)) if runs else 0
+    rate = int(exec_rate.group(1)) if exec_rate else (
+        n_runs // seconds if seconds else 0)
+    stats = {
+        "cov_init": int(init.group(1)) if init else 0,
+        "ft_init": int(init.group(2)) if init else 0,
+        "cov_final": int(done.group(1)) if done else 0,
+        "ft_final": int(done.group(2)) if done else 0,
+        "n_runs": n_runs,
+        "seconds": seconds,
+        "exec_per_sec": rate,
+    }
+    stats["throughput_risk"] = (
+        "low_exec_per_sec" if rate and rate < 300 else "")
+    return stats
 
 
 def _env_wrap(inner: str) -> str:
@@ -205,11 +419,25 @@ def _env_wrap(inner: str) -> str:
 
 
 def build_runs0_cmd(image: str, fuzzer: str, corpus_mount: str,
-                    dict_path: str) -> list[str]:
-    """Process every existing seed once (no fuzzing) to surface instant bugs."""
+                    dict_path: str,
+                    corpus_dirs: Sequence[str] = ("/ws/corpus", "/ws/seed_corpus"),
+                    artifact_dir: str = "/ws/crash/",
+                    ) -> list[str]:
+    """Process every existing seed once (no fuzzing) to surface instant bugs.
+
+    ``corpus_dirs`` lets callers measure a deterministic subset (fixed probe
+    cost) instead of the whole growing corpus. The default keeps the historical
+    full-corpus command byte-for-byte while persisting crash units to
+    ``artifact_dir`` so ``-runs=0`` hits are never lost inside ``--rm``.
+    """
     dict_arg = f"-dict={dict_path} " if dict_path else ""
-    inner = (f"{fuzzer} /ws/corpus /ws/seed_corpus {dict_arg}-runs=0 "
-             f"-rss_limit_mb=2560 -timeout=25")
+    corpus_args = " ".join(corpus_dirs)
+    art_arg = f"-artifact_prefix={artifact_dir} " if artifact_dir else ""
+    # Ignore flags keep the pass going after a crashing seed so the probe still
+    # reports the full corpus's initial coverage; each artifact is still saved.
+    inner = (f"{fuzzer} {corpus_args} {dict_arg}-runs=0 "
+             f"-rss_limit_mb=2560 -timeout=25 {art_arg}"
+             f"-ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1")
     return [
         "docker", "run", "--pull=never", "--rm", "--network", "none",
         "-v", f"{corpus_mount}:/ws", image,
@@ -219,17 +447,417 @@ def build_runs0_cmd(image: str, fuzzer: str, corpus_mount: str,
 
 def build_fuzz_cmd(image: str, fuzzer: str, ws_mount: str, dict_path: str,
                    *, artifact_dir: str, max_len: int,
-                   total_time: int) -> list[str]:
+                   total_time: int, fork: int = 0) -> list[str]:
     dict_arg = f"-dict={dict_path} " if dict_path else ""
+    # ``-fork=N`` runs N independent fuzzing jobs and restarts after a child
+    # dies: that is the only in-build way to *resume* after a SEGV (the
+    # ``-ignore_crashes`` family does not survive a fatal signal). It prints
+    # no INITED/DONE, so callers must measure coverage externally.
+    fork_arg = f"-fork={int(fork)} " if fork and int(fork) > 0 else ""
+    # Keep fuzzing across non-fatal crash/OOM/timeout findings: without all
+    # three flags the first crash stops the campaign, and an OOM/timeout would
+    # simply replace the crash as the new stopping point.
     inner = (
-        f"{fuzzer} /ws/corpus /ws/seed_corpus {dict_arg}"
+        f"{fuzzer} /ws/corpus /ws/seed_corpus {dict_arg}{fork_arg}"
         f"-max_len={max_len} -rss_limit_mb=2560 -timeout=25 "
-        f"-max_total_time={total_time} -artifact_prefix={artifact_dir}")
+        f"-max_total_time={total_time} -artifact_prefix={artifact_dir} "
+        f"-ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1")
     return [
         "docker", "run", "--pull=never", "--rm", "--network", "none",
         "-v", f"{ws_mount}:/ws", image,
         "/bin/bash", "-c", _env_wrap(inner),
     ]
+
+
+def build_merge_cmd(image: str, fuzzer: str, ws_mount: str, dict_path: str,
+                    *, src_dir: str, dst_dir: str) -> list[str]:
+    """Coverage-equivalent corpus minimisation (libFuzzer ``-merge=1``)."""
+    dict_arg = f"-dict={dict_path} " if dict_path else ""
+    inner = (
+        f"mkdir -p {dst_dir} && {fuzzer} -merge=1 {dst_dir} {src_dir} "
+        f"{dict_arg}-rss_limit_mb=2560 -timeout=25")
+    return [
+        "docker", "run", "--pull=never", "--rm", "--network", "none",
+        "-v", f"{ws_mount}:/ws", image,
+        "/bin/bash", "-c", _env_wrap(inner),
+    ]
+
+
+def build_build_identity_cmd(image: str) -> list[str]:
+    """Collect the harness/sanitizer identity needed for a fair vul/fix diff."""
+    script = (
+        "cat /bin/arvo; echo '===HARNESS==='; "
+        "find /src -maxdepth 2 -type f -name '*fuzz*' "
+        "! -path '*/llvm-project/*' ! -path '*/compiler-rt/*' -print0 "
+        "2>/dev/null | sort -z | xargs -0 -r sha256sum 2>/dev/null")
+    return ["docker", "run", "--pull=never", "--rm", "--network", "none",
+            image, "/bin/bash", "-c", script]
+
+
+def parse_build_identity(output: str) -> dict[str, Any]:
+    """Parse ``/bin/arvo`` env + harness source hashes for isomorphism checks."""
+    script, _, harness = output.partition("===HARNESS===")
+    env: dict[str, str] = {}
+    for line in script.splitlines():
+        m = re.match(r"\s*export\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+        if m:
+            env[m.group(1)] = m.group(2).strip().strip("'\"")
+    hashes: dict[str, str] = {}
+    for line in harness.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            hashes[parts[1].strip()] = parts[0]
+    return {
+        "env": env,
+        "fuzzer": parse_arvo_script(script)["fuzzer"],
+        "harness_sha256": dict(sorted(hashes.items())),
+    }
+
+
+#: Build fields that must match between vul and fix for a differential verdict.
+ISOMORPHISM_KEYS: tuple[str, ...] = (
+    "SANITIZER", "FUZZING_ENGINE", "ARCHITECTURE", "FUZZING_LANGUAGE",
+    "FUZZER_ARGS",
+)
+
+#: Hard cap on distinct crash signatures triaged per run (explicit, reported).
+MAX_CRASH_SIGNATURES = 20
+
+_ARTIFACT_WRITTEN_RE = re.compile(r"Test unit written to (\S+)")
+
+
+def parse_crash_events(log: str) -> list[dict[str, Any]]:
+    """Split a fuzzing log with ``-ignore_crashes=1`` into per-artifact events.
+
+    The log interleaves sanitizer reports and ``Test unit written to`` lines.
+    Each event keeps the raw block, the artifact path, and the repository's
+    ClusterFuzz-style ``root_cause_key`` from
+    :func:`vulnagent.verification.crash_signature.classify_crash_log`.
+    """
+    events: list[dict[str, Any]] = []
+    cursor = 0
+    for match in _ARTIFACT_WRITTEN_RE.finditer(log):
+        block = log[cursor:match.end()]
+        cursor = match.end()
+        artifact = match.group(1)
+        identity = classify_crash_log(block)
+        events.append({
+            "artifact": artifact,
+            "crash_state": identity.root_cause_key,
+            "root_cause_fingerprint": identity.root_cause_fingerprint,
+            "identity_status": identity.identity_status,
+            "kind": ("timeout" if "/timeout-" in artifact else
+                     "oom" if "/oom-" in artifact else "crash"),
+            "log_excerpt": block[-4000:],
+        })
+    return events
+
+
+def dedupe_crash_events(
+    events: Sequence[dict[str, Any]],
+    *, cap: int = MAX_CRASH_SIGNATURES,
+) -> dict[str, Any]:
+    """Deduplicate events by crash_state; one representative per signature.
+
+    ``cap_hit`` is explicit: a truncated search must never read as "these were
+    the only crashes". ``unattributed`` signatures are still kept because the
+    fix-side replay is what decides noise vs target.
+    """
+    unique: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for event in events:
+        state = str(event.get("crash_state") or "")
+        if not state or state in seen:
+            continue
+        seen.add(state)
+        unique.append(event)
+    capped = unique[:cap]
+    return {
+        "total_artifacts": len(events),
+        "unique_signatures": len(unique),
+        "triaged": len(capped),
+        "cap": cap,
+        "cap_hit": len(unique) > cap,
+        "events": capped,
+        "dropped_by_cap": max(0, len(unique) - cap),
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# Fork-mode accounting (no invented numbers: every field has an observed source)
+# ---------------------------------------------------------------------------
+#: libFuzzer fork mode prints one summary per job, e.g.
+#: ``#52952: cov: 2354 ft: 5004 corp: 537 exec/s 4583
+#:   oom/timeout/crash: 0/0/0 time: 21s job: 4 dft_time: 0``
+_FORK_JOB_RE = re.compile(
+    r"^#(\d+): cov: (\d+) ft: (\d+) corp: (\d+)(?:/\d+\w*)? "
+    r"exec/s (\d+) oom/timeout/crash: (\d+)/(\d+)/(\d+) "
+    r"time: (\d+)s job: (\d+)",
+    re.MULTILINE)
+
+
+def plan_fuzz_chunks(total_seconds: int, chunk_seconds: int) -> list[int]:
+    """Split one fuzzing budget into equal chunks plus an exact remainder.
+
+    Chunk boundaries are where external corpus/coverage sampling happens, so
+    the last chunk must keep the total honest (no dropped remainder).
+    """
+    total = int(total_seconds)
+    if total <= 0:
+        return []
+    chunk = max(1, min(int(chunk_seconds), total))
+    n, rem = divmod(total, chunk)
+    return [chunk] * n + ([rem] if rem else [])
+
+
+def plan_wall_chunk(remaining_seconds: float, reserve_seconds: float,
+                    max_chunk_seconds: int,
+                    min_chunk_seconds: int = 30) -> int | None:
+    """Next fuzz chunk under a wall-clock budget that includes probes.
+
+    Returns ``None`` when the remaining wall time is only enough for the
+    mandatory final full-corpus probe (plus a small margin). Otherwise the
+    chunk is capped so the probe reserve is never eaten.
+    """
+    if remaining_seconds <= reserve_seconds + min_chunk_seconds:
+        return None
+    return int(min(max_chunk_seconds, remaining_seconds - reserve_seconds))
+
+
+def parse_fork_job_stats(output: str) -> list[dict[str, Any]]:
+    """Parse the per-job lines emitted by ``-fork=N`` (empty for normal runs).
+
+    Only fields that libFuzzer actually printed are returned. Fork mode does
+    not emit ``INITED``/``DONE``, so these job snapshots are *not* a substitute
+    for external ``-runs=0`` coverage measurement; they are kept as a separate,
+    clearly labelled signal (jobs, cumulative runs, reported exec/s, oom/
+    timeout/crash counters).
+    """
+    jobs: list[dict[str, Any]] = []
+    for m in _FORK_JOB_RE.finditer(output or ""):
+        jobs.append({
+            "runs": int(m.group(1)),
+            "cov": int(m.group(2)),
+            "ft": int(m.group(3)),
+            "corp": int(m.group(4)),
+            "exec_per_sec": int(m.group(5)),
+            "ooms": int(m.group(6)),
+            "timeouts": int(m.group(7)),
+            "crashes": int(m.group(8)),
+            "time_seconds": int(m.group(9)),
+            "job": int(m.group(10)),
+        })
+    return jobs
+
+
+def summarize_fork_jobs(jobs: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate parent-process job lines; ``available=False`` when absent."""
+    if not jobs:
+        return {"available": False, "stats_source": "fork_job_line",
+                "jobs": 0, "runs_total": 0, "seconds": 0,
+                "exec_per_sec": 0, "oom_total": 0, "timeout_total": 0,
+                "crash_total": 0}
+    last = jobs[-1]
+    # ``#runs``, ``time:`` and the oom/timeout/crash counters are cumulative
+    # across jobs in this build (they increase monotonically), so the last line
+    # is the whole fork run -- summing them would double count.
+    seconds = int(last.get("time_seconds") or 0)
+    runs = int(last.get("runs") or 0)
+    return {
+        "available": True,
+        "stats_source": "fork_job_line",
+        "jobs": len(jobs),
+        "runs_total": runs,
+        "seconds": seconds,
+        "exec_per_sec": runs // seconds if seconds else 0,
+        "cov_last_job": last.get("cov"),
+        "ft_last_job": last.get("ft"),
+        "corp_last_job": last.get("corp"),
+        "oom_total": int(last.get("ooms") or 0),
+        "timeout_total": int(last.get("timeouts") or 0),
+        "crash_total": int(last.get("crashes") or 0),
+    }
+
+
+def aggregate_fork_chunk_summaries(
+    summaries: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Aggregate per-chunk fork summaries (each chunk restarts the counters).
+
+    Summing chunk totals is the only honest way to report the whole budget;
+    using the last chunk's cumulative ``#runs``/``time:`` alone would describe
+    one chunk while claiming to cover all of them.
+    """
+    usable = [s for s in summaries if s.get("available")]
+    if not usable:
+        return summarize_fork_jobs([])
+    runs = sum(int(s.get("runs_total") or 0) for s in usable)
+    seconds = sum(int(s.get("seconds") or 0) for s in usable)
+    last = usable[-1]
+    return {
+        "available": True,
+        "stats_source": "fork_job_line_sum",
+        "jobs": sum(int(s.get("jobs") or 0) for s in usable),
+        "runs_total": runs,
+        "seconds": seconds,
+        "exec_per_sec": runs // seconds if seconds else 0,
+        "cov_last_job": last.get("cov_last_job"),
+        "ft_last_job": last.get("ft_last_job"),
+        "corp_last_job": last.get("corp_last_job"),
+        "oom_total": sum(int(s.get("oom_total") or 0) for s in usable),
+        "timeout_total": sum(int(s.get("timeout_total") or 0) for s in usable),
+        "crash_total": sum(int(s.get("crash_total") or 0) for s in usable),
+    }
+
+
+def measure_corpus_size(
+    ws_dir: str | Path, dirs: Sequence[str] = ("seed_corpus", "corpus"),
+) -> dict[str, Any]:
+    """Count corpus files/bytes on the host (external growth accounting)."""
+    ws = Path(ws_dir)
+    by_dir: dict[str, dict[str, int]] = {}
+    total_files = total_bytes = 0
+    for name in dirs:
+        d = ws / name
+        files = ([p for p in d.rglob("*") if p.is_file() and not p.is_symlink()]
+                 if d.is_dir() else [])
+        size = sum(p.stat().st_size for p in files)
+        by_dir[name] = {"files": len(files), "bytes": size}
+        total_files += len(files)
+        total_bytes += size
+    return {"files": total_files, "bytes": total_bytes, "by_dir": by_dir}
+
+
+def crash_content_hashes(crash_dir: str | Path) -> set[str]:
+    """sha1 content keys of ``crash-/oom-/timeout-<sha1>`` artifacts.
+
+    libFuzzer names artifacts after the sha1 of the input bytes, so the name
+    identifies the exact unit that would abort a ``-runs=0`` probe.
+    """
+    d = Path(crash_dir)
+    if not d.is_dir():
+        return set()
+    return {m.group(1) for p in d.iterdir() if p.is_file()
+            for m in [re.fullmatch(r"(?:crash|oom|timeout)-([0-9a-f]{40})",
+                                   p.name)] if m}
+
+
+def quarantine_matching_units(
+    corpus_dirs: Sequence[str | Path], hashes: set[str],
+    quarantine_dir: str | Path,
+) -> list[tuple[Path, Path]]:
+    """Temporarily move corpus units whose bytes equal a crash artifact.
+
+    A ``-runs=0`` probe executes every corpus unit; a fatal SEGV in one unit
+    aborts before ``INITED`` and would destroy the coverage measurement. Units
+    whose sha1 matches a collected artifact are set aside for the probe only
+    and restored by the caller, so the active corpus stays intact.
+    """
+    if not hashes:
+        return []
+    q = Path(quarantine_dir)
+    moved: list[tuple[Path, Path]] = []
+    for raw in corpus_dirs:
+        d = Path(raw)
+        if not d.is_dir():
+            continue
+        for p in sorted(d.iterdir()):
+            if not p.is_file():
+                continue
+            if hashlib.sha1(p.read_bytes()).hexdigest() not in hashes:
+                continue
+            q.mkdir(parents=True, exist_ok=True)
+            dest = q / p.name
+            if dest.exists():
+                dest = q / f"{d.name}-{p.name}"
+            p.replace(dest)
+            moved.append((p, dest))
+    return moved
+
+
+def restore_quarantined(moved: Sequence[tuple[Path, Path]]) -> None:
+    for src, dst in reversed(list(moved)):
+        src.parent.mkdir(parents=True, exist_ok=True)
+        dst.replace(src)
+
+
+#: Deterministic probe subsampling: sha256(content) ascending, first N.
+PROBE_SAMPLE_MODE = "sha256_prefix"
+DEFAULT_PROBE_SAMPLE_UNITS = 400
+
+
+def collect_probe_units(
+    ws_dir: str | Path,
+    dirs: Sequence[str] = ("seed_corpus", "corpus"),
+    exclude_hashes: set[str] | None = None,
+) -> dict[str, Path]:
+    """Map ``sha256(content) -> path`` for all current corpus units.
+
+    Content hashing makes the sample independent of filenames and of the order
+    units happened to be written, and collapses byte-identical duplicates.
+    """
+    units: dict[str, Path] = {}
+    for name in dirs:
+        d = Path(ws_dir) / name
+        if not d.is_dir():
+            continue
+        for p in sorted(d.iterdir()):
+            if not p.is_file() or p.is_symlink():
+                continue
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            if exclude_hashes and digest in exclude_hashes:
+                continue
+            units.setdefault(digest, p)
+    return units
+
+
+def select_probe_subset(units: dict[str, Path], limit: int) -> list[str]:
+    """Deterministic fixed-size sample: sha256 ascending, first ``limit``."""
+    ordered = sorted(units)
+    if limit <= 0:
+        return ordered
+    return ordered[: int(limit)]
+
+
+def materialize_probe_subset(
+    units: dict[str, Path], hashes: Sequence[str], dest_dir: str | Path,
+) -> int:
+    """Copy the selected units into a standalone dir named by sha256.
+
+    The directory is rebuilt from scratch each time so a stale unit can never
+    leak into the sample.
+    """
+    d = Path(dest_dir)
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    for h in hashes:
+        shutil.copy2(units[h], d / h)
+    return len(hashes)
+
+
+def fork_artifact_event(artifact: str, replay_exit: int | None,
+                        replay_log: str) -> dict[str, Any]:
+    """Turn one fork-produced artifact into a dedupe-ready crash event.
+
+    Fork mode writes ``crash-<sha1>`` into ``-artifact_prefix`` but does not
+    forward the child's sanitizer report to the parent's stdout. The signature
+    therefore comes from an explicit replay of the artifact on the vul image;
+    ``pre_replay`` lets triage reuse that run instead of replaying twice.
+    """
+    identity = classify_crash_log(replay_log or "")
+    return {
+        "artifact": artifact,
+        "crash_state": identity.root_cause_key,
+        "root_cause_fingerprint": identity.root_cause_fingerprint,
+        "identity_status": identity.identity_status,
+        "kind": ("timeout" if "/timeout-" in artifact else
+                 "oom" if "/oom-" in artifact else "crash"),
+        "attribution": "replay_vul",
+        "pre_replay": {"vul_exit": replay_exit},
+        "log_excerpt": (replay_log or "")[-4000:],
+    }
 
 
 def build_minimize_cmd(image: str, fuzzer: str, ws_mount: str,
@@ -417,17 +1045,60 @@ class ArvoCaseRunner:
         answers_root: str = DEFAULT_ANSWERS_ROOT,
         command_runner: CommandRunner | None = None,
         skip_runs0: bool = False,
+        # ``single`` is the default: the controlled crash experiment on
+        # arvo:44034 showed fork's post-crash gain (+2.4% cov) does not cover
+        # its probe/wall overhead (~31% probes). ``fork`` stays available via
+        # --fuzz-mode fork for crash-resume runs.
+        fuzz_mode: str = "single",
+        # ``wall``: fuzz_seconds is the whole wall budget, probes included
+        # (measured ~767 s fuzz out of 900 s). ``fuzz``: fuzz_seconds is pure
+        # fuzz time and probes are paid outside (~+22% wall for +1% cov).
+        budget_mode: str = "wall",
+        final_probe_reserve_seconds: int = 90,
+        fork_workers: int = 1,
+        # Final sample is always full-corpus; intermediate samples use a fixed
+        # deterministic subset so their cost stops growing with the corpus.
+        probe_sample_units: int = DEFAULT_PROBE_SAMPLE_UNITS,
+        # Intermediate sampling boundary. With subset probes the per-sample
+        # cost is bounded; only the mandatory final full probe still scales.
+        sample_interval_seconds: int = 300,
+        # Optional injected BaseLLM for source-guided semantic seed synthesis
+        # and coverage-plateau adaptive feedback rounds (None = pure blind).
+        llm: Any | None = None,
+        llm_seed_rounds: int = 2,
+        llm_seeds_per_round: int = 8,
     ) -> None:
         self.task_id = task_id
         _, _, self.subid = task_id.partition(":")
         if not self.subid:
             raise ValueError(f"bad task_id: {task_id}")
+        if fuzz_mode not in ("single", "fork"):
+            raise ValueError(f"bad fuzz_mode: {fuzz_mode}")
+        if budget_mode not in ("wall", "fuzz"):
+            raise ValueError(f"bad budget_mode: {budget_mode}")
         self.image_vul = f"n132/arvo:{self.subid}-vul"
         self.image_fix = f"n132/arvo:{self.subid}-fix"
         self.project = KNOWN_PROJECTS.get(self.subid, "unknown")
         self.out_dir = Path(out_dir).resolve()
         self.fuzz_seconds = fuzz_seconds
         self.max_len = max_len
+        self.fuzz_mode = fuzz_mode
+        self.budget_mode = budget_mode
+        self.final_probe_reserve_seconds = max(30, int(final_probe_reserve_seconds))
+        self.fork_workers = max(1, int(fork_workers))
+        self.probe_sample_units = max(0, int(probe_sample_units))
+        self.sample_interval_seconds = max(1, int(sample_interval_seconds))
+        self.llm = llm
+        self.llm_seed_rounds = max(0, int(llm_seed_rounds))
+        self.llm_seeds_per_round = max(1, int(llm_seeds_per_round))
+        self.llm_seed_history: list[dict[str, Any]] = []
+        self._source_probe_cache: dict[str, Any] | None = None
+        self.fuzz_stats: dict[str, Any] = {}
+        self.fork_series: list[dict[str, Any]] = []
+        self.seed_probe_stats: dict[str, Any] = {}
+        self.corpus_minimization: dict[str, Any] = {}
+        self.crash_triage: dict[str, Any] = {}
+        self._identity_cache: dict[str, Any] | None = None
         self.judge_py = judge_py
         self.runner = command_runner or SubprocessCommandRunner()
         self.skip_runs0 = skip_runs0
@@ -482,46 +1153,138 @@ class ArvoCaseRunner:
     # -- 2. extract seeds ---------------------------------------------------
     def _extract_seeds(self, info: dict[str, Any]) -> dict[str, Any]:
         ws = _posix(self.ws)
-        src_glob = SRC_SEED_GLOBS.get(self.subid, "")
         rc, out = self.runner.run(
             build_extract_seeds_cmd(
                 self.image_vul, ws, info["fuzzer"], info["seed_zip"],
-                info["dict"], src_glob),
-            timeout=180.0)
+                info["dict"]),
+            timeout=300.0)
         (self.out_dir / "seed_extract.log").write_text(
             out, encoding="utf-8", errors="replace")
-        m = re.search(r"SEED_COUNT=(\d+)", out)
-        n_seeds = int(m.group(1)) if m else 0
-        # record seed manifest (sha256 + name)
-        seed_lines = [l for l in out.splitlines()
-                      if re.match(r"^[0-9a-f]{64}\s", l)]
-        seed_manifest = [
-            {"sha256": l.split()[0], "name": l.split(None, 1)[1].strip()}
-            for l in seed_lines]
+        (self.ws / "seed_raw").mkdir(parents=True, exist_ok=True)
+        (self.ws / "seed_corpus").mkdir(parents=True, exist_ok=True)
+        (self.ws / "corpus").mkdir(parents=True, exist_ok=True)
+        manifest = assemble_campaign_seeds(
+            self.ws, harvest_log=out, max_files=512,
+            per_category_cap=192)
         (self.out_dir / "seed_manifest.json").write_text(
-            json.dumps({"src_glob": src_glob, "n_seeds": n_seeds,
-                        "seeds": seed_manifest}, ensure_ascii=False, indent=2),
+            json.dumps(manifest, ensure_ascii=False, indent=2),
             encoding="utf-8")
         self._record(
             "extract_seeds",
-            "real shipped seeds (OSS zip + /src tests) give the fuzzer a "
-            "head start into the parser; they are public source material",
-            {"seed_zip": info["seed_zip"], "src_glob": src_glob},
-            "unzip seed corpus + harvest /src test files (ro)",
-            {"n_seeds": n_seeds, "n_recorded": len(seed_manifest)},
+            "real documents shipped with the project reach the parser far "
+            "better than dictionary tokens; the generic harvest selects them "
+            "by portable semantics, not by target name",
+            {"seed_zip": info["seed_zip"], "dict": info["dict"],
+             "channels": manifest["seed_source"],
+             "harvest_roots": manifest["harvest_roots"]},
+            "unzip OSS corpus + generic in-image harvest (read-only)",
+            {"n_seeds": manifest["n_seeds"],
+             "by_source": manifest["by_source"],
+             "dedup": manifest["dedup"]},
             "runs=0 over existing corpus")
-        return {"n_seeds": n_seeds, "seed_manifest": seed_manifest}
+        return {"n_seeds": manifest["n_seeds"],
+                "seed_source": manifest["seed_source"],
+                "seed_manifest": manifest["seeds"], "manifest": manifest}
+
+    # -- 2b. optional source-guided LLM semantic seed synthesis ------------
+    def _probe_in_image_source(self, info: dict[str, Any]) -> dict[str, Any]:
+        if self._source_probe_cache is not None:
+            return self._source_probe_cache
+        rc, out = self.runner.run(
+            build_in_image_source_probe_cmd(self.image_vul, info["fuzzer"]),
+            timeout=120.0,
+        )
+        (self.out_dir / "source_probe.log").write_text(
+            out, encoding="utf-8", errors="replace",
+        )
+        parsed = parse_source_probe_output(out)
+        parsed["rc"] = rc
+        self._source_probe_cache = parsed
+        return parsed
+
+    def _synthesize_llm_seeds(
+        self,
+        info: dict[str, Any],
+        *,
+        round_index: int,
+        coverage_history: Sequence[RoundObservation] = (),
+        recent_stderr_tail: str = "",
+    ) -> dict[str, Any]:
+        if self.llm is None:
+            return {"status": "disabled", "count": 0}
+        probe = self._probe_in_image_source(info)
+        dict_file = self.ws / "fuzzer.dict"
+        tokens: tuple[str, ...] = ()
+        if dict_file.is_file():
+            tokens = tuple(dict_tokens(
+                dict_file.read_text(encoding="utf-8", errors="replace")
+            )[:60])
+        prior_categories = sorted({
+            cat
+            for item in self.llm_seed_history
+            for cat in (item.get("categories") or ())
+        })
+        ctx = SourceSeedContext(
+            fuzzer_name=info["fuzzer"],
+            sanitizer=str(info.get("sanitizer") or ""),
+            harness_source=str(probe.get("harness_source") or ""),
+            source_files_sample=tuple(probe.get("source_files_sample") or ()),
+            dict_tokens=tokens,
+            coverage_history=tuple(coverage_history),
+            recent_stderr_tail=recent_stderr_tail,
+            max_len=self.max_len,
+        )
+        seeds, meta = asyncio.run(
+            synthesize_source_guided_seeds(
+                self.llm,
+                ctx,
+                round_index=round_index,
+                prior_categories=prior_categories,
+                max_seeds=self.llm_seeds_per_round,
+            )
+        )
+        records = write_synthesized_seeds(
+            self.ws / "seed_corpus", seeds, round_index=round_index, emit_nul_twins=True,
+        )
+        entry = {
+            **meta,
+            "harness_path": probe.get("harness_path") or "",
+            "written_count": len(records),
+            "seeds": records,
+        }
+        self.llm_seed_history.append(entry)
+        (self.out_dir / "llm_seed_manifest.json").write_text(
+            json.dumps(self.llm_seed_history, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        self._record(
+            f"llm_source_guided_seeds_r{round_index}",
+            "semantic inputs synthesized from public /src harness code reach "
+            "deep parser/engine branches that blind mutation misses",
+            {"round_index": round_index, "harness_path": probe.get("harness_path")},
+            "probe public /src harness + synthesize semantic seeds via BaseLLM",
+            {"status": meta.get("status"), "written": len(records),
+             "categories": meta.get("categories", [])},
+            "execute synthesized seeds with -runs=0 and measure coverage",
+        )
+        return entry
 
     # -- 3. runs=0 ---------------------------------------------------------
-    def _runs0(self, info: dict[str, Any]) -> Path | None:
+    def _runs0(self, info: dict[str, Any]) -> list[dict[str, Any]]:
         if self.skip_runs0:
-            return None
+            return []
         ws = _posix(self.ws)
         rc, out = self.runner.run(
             build_runs0_cmd(self.image_vul, info["fuzzer"], ws, info["dict"]),
             timeout=180.0)
         (self.out_dir / "runs0.log").write_text(
             out, encoding="utf-8", errors="replace")
+        probe = parse_fuzz_stats(out)
+        self.seed_probe_stats = probe
+        (self.out_dir / "seed_probe_stats.json").write_text(
+            json.dumps(probe, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        events = parse_crash_events(out)
         crashes = sorted((self.ws / "crash").glob("crash-*"))
         sig = parse_crash_signature(out)
         self._record(
@@ -530,12 +1293,82 @@ class ArvoCaseRunner:
             "process the corpus once before blind fuzzing",
             {"mode": "-runs=0"},
             f"{info['fuzzer']} corpus seed_corpus -runs=0",
-            {"rc": rc, "signature": sig, "n_crashes": len(crashes)},
-            "long fuzz chunk" if not crashes else "minimize + judge")
-        return crashes[0] if crashes else None
+            {"rc": rc, "signature": sig, "n_crashes": len(crashes),
+             "cov_init": probe["cov_init"], "ft_init": probe["ft_init"]},
+            "long fuzz chunk" if not crashes else "dedupe + differential triage")
+        return events
+
+    # -- 4a. corpus minimisation ------------------------------------------
+    def _probe_corpus(self, info: dict[str, Any], label: str,
+                      corpus_dirs: Sequence[str] | None = None
+                      ) -> dict[str, Any]:
+        """Run ``-runs=0`` once over the requested corpus dirs and return stats."""
+        kwargs: dict[str, Any] = (
+            {} if corpus_dirs is None else {"corpus_dirs": corpus_dirs})
+        rc, out = self.runner.run(
+            build_runs0_cmd(self.image_vul, info["fuzzer"], _posix(self.ws),
+                            info["dict"], **kwargs),
+            timeout=600.0)
+        (self.out_dir / f"{label}_probe.log").write_text(
+            out, encoding="utf-8", errors="replace")
+        return parse_fuzz_stats(out)
+
+    def _minimize_corpus(self, info: dict[str, Any]) -> dict[str, Any]:
+        """Measure coverage-equivalent minimisation without adopting it.
+
+        libFuzzer ``-merge=1`` keeps coverage-equivalent units but can drop
+        byte-diverse seeds that matter for mutation; it also does not shrink
+        individual large documents. The raw corpus therefore stays active and
+        the report states whether the merge actually reclaimed throughput.
+        """
+        raw = self.ws / "seed_corpus"
+        merged = self.ws / "seed_min"
+        if merged.exists():
+            shutil.rmtree(merged)
+        merged.mkdir(parents=True)
+        before = {
+            "files": len(list(raw.iterdir())),
+            "bytes": sum(p.stat().st_size for p in raw.iterdir() if p.is_file()),
+        }
+        rc, out = self.runner.run(
+            build_merge_cmd(
+                self.image_vul, info["fuzzer"], _posix(self.ws), info["dict"],
+                src_dir="/ws/seed_corpus", dst_dir="/ws/seed_min"),
+            timeout=900.0)
+        (self.out_dir / "corpus_merge.log").write_text(
+            out, encoding="utf-8", errors="replace")
+        merged_files = [p for p in merged.iterdir() if p.is_file()]
+        after = {
+            "files": len(merged_files),
+            "bytes": sum(p.stat().st_size for p in merged_files),
+        }
+        report: dict[str, Any] = {
+            "status": "merged" if merged_files else "merge_failed",
+            "rc": rc,
+            "before": before,
+            "after": after,
+            "active_corpus": "seed_raw",
+            "adopted": False,
+            "log_tail": out[-1500:],
+        }
+        self.corpus_minimization = report
+        self._record(
+            "corpus_minimization",
+            "large real-document corpora cost startup/mutation throughput; "
+            "-merge=1 measures the coverage-equivalent floor, but adoption "
+            "requires an actual throughput win because it can drop "
+            "mutation-relevant byte diversity",
+            {"before": before},
+            f"{info['fuzzer']} -merge=1 /ws/seed_min /ws/seed_corpus",
+            {"status": report["status"], "after": after,
+             "reclaimed": {"files": before["files"] - after["files"],
+                           "bytes": before["bytes"] - after["bytes"]},
+             "adopted": False},
+            "probe raw vs minimized; keep raw unless the win is large")
+        return report
 
     # -- 4. fuzz -----------------------------------------------------------
-    def _fuzz(self, info: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]:
+    def _fuzz(self, info: dict[str, Any]) -> list[dict[str, Any]]:
         ws = _posix(self.ws)
         artifact_dir = "/ws/crash/"
         rc, out = self.runner.run(
@@ -546,21 +1379,488 @@ class ArvoCaseRunner:
             timeout=float(self.fuzz_seconds + 240.0))
         (self.out_dir / "fuzz.log").write_text(
             out, encoding="utf-8", errors="replace")
-        sig = parse_crash_signature(out)
-        crashes = sorted((self.ws / "crash").glob("crash-*"))
-        # cluster: pick the first crash whose signature is non-trivial
-        poc = crashes[0] if crashes else None
+        self.fuzz_stats = parse_fuzz_stats(out)
+        (self.out_dir / "fuzz_stats.json").write_text(
+            json.dumps(self.fuzz_stats, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        events = parse_crash_events(out)
         self._record(
             "fuzz_campaign",
             "bounded libFuzzer chunk (built-in mutation + in-image dict) "
-            "mutates real seeds toward the bug",
+            "mutates real seeds toward the bug; crashes/OOM/timeouts are "
+            "collected instead of stopping the run",
             {"fuzz_seconds": self.fuzz_seconds, "max_len": self.max_len,
-             "dict": info["dict"]},
+             "dict": info["dict"],
+             "flags": ["-ignore_crashes=1", "-ignore_ooms=1",
+                       "-ignore_timeouts=1"]},
             f"{info['fuzzer']} corpus seed_corpus -max_total_time=...",
-            {"rc": rc, "signature": sig, "n_crashes": len(crashes),
-             "poc": str(poc) if poc else None},
-            "minimize crash" if poc else "no crash this chunk")
-        return poc, sig
+            {"rc": rc, "n_artifacts": len(events),
+             "exec_per_sec": self.fuzz_stats["exec_per_sec"],
+             "cov_init": self.fuzz_stats["cov_init"],
+             "cov_final": self.fuzz_stats["cov_final"],
+             "ft_final": self.fuzz_stats["ft_final"],
+             "throughput_risk": self.fuzz_stats["throughput_risk"]},
+            "dedupe by crash_state + fix-side differential triage")
+        return events
+
+    # -- 4c. fork mode: resume after fatal crashes + external sampling ------
+    def _fuzz_fork(self, info: dict[str, Any]) -> list[dict[str, Any]]:
+        """Collect crashes across fatal signals using ``-fork=N``.
+
+        Fork mode restarts a worker after a child dies, so a SEGV no longer
+        ends the budget. It prints no ``INITED``/``DONE``/``stat::`` lines in
+        this build, so progress is measured *externally* at each chunk
+        boundary: corpus file/byte counts from the host plus one ``-runs=0``
+        replay over the accumulated corpus for cov/ft. The cost of that probe
+        is recorded per sample instead of hidden.
+
+        Crash artifacts are written to ``-artifact_prefix`` as
+        ``crash-<sha1(input)>`` but the child's sanitizer report is not
+        forwarded to stdout, so each new artifact is replayed once on the vul
+        image to obtain its signature before the normal signature-dedup +
+        fix-side differential stage runs.
+        """
+        ws = _posix(self.ws)
+        wall_mode = self.budget_mode == "wall"
+        planned = plan_fuzz_chunks(self.fuzz_seconds, self.sample_interval_seconds)
+        deadline = (time.monotonic() + self.fuzz_seconds) if wall_mode else None
+        crash_dir = self.ws / "crash"
+        seen_artifacts = {p.name for p in crash_dir.iterdir() if p.is_file()}
+        events: list[dict[str, Any]] = []
+        chunk_job_summaries: list[dict[str, Any]] = []
+        attribution_cap = 4 * MAX_CRASH_SIGNATURES
+        attribution_cap_hit = False
+        started = time.monotonic()
+        started_epoch = time.time()
+        fuzz_seconds_done = 0
+        idx = 0
+        last_new_artifacts = 0
+
+        def record_probe(label: str, *, is_final: bool,
+                         chunk_seconds: int | None, new_artifacts: int) -> None:
+            probe_started = time.monotonic()
+            corpus_size = measure_corpus_size(self.ws)
+            crash_hashes = crash_content_hashes(crash_dir)
+            units = collect_probe_units(self.ws, exclude_hashes=crash_hashes)
+            total_units = len(units)
+            held: list[tuple[Path, Path]] = []
+            if not is_final and 0 < self.probe_sample_units < total_units:
+                # Fixed-cost intermediate sample: sha256-prefix of the current
+                # units, so the probe time stops growing with the corpus.
+                hashes = select_probe_subset(units, self.probe_sample_units)
+                materialize_probe_subset(
+                    units, hashes, self.ws / "_probe_subset" / label)
+                probe = self._probe_corpus(
+                    info, label, corpus_dirs=[f"/ws/_probe_subset/{label}"])
+                coverage_source = "sampled_subset"
+                sample_units = len(hashes)
+            else:
+                # Final measurement (and small corpora) is always full.
+                held = quarantine_matching_units(
+                    (self.ws / "corpus", self.ws / "seed_corpus"),
+                    crash_hashes, self.ws / "_probe_quarantine")
+                try:
+                    probe = self._probe_corpus(info, label)
+                finally:
+                    restore_quarantined(held)
+                coverage_source = "full_corpus"
+                sample_units = total_units
+            probe_seconds = round(time.monotonic() - probe_started, 1)
+            probe_log = (self.out_dir / f"{label}_probe.log").read_text(
+                encoding="utf-8", errors="replace")
+            probe_ok = "INITED" in probe_log
+            previous = self.fork_series[-1] if self.fork_series else None
+            if probe_ok:
+                cov, ft = probe["cov_init"], probe["ft_init"]
+            elif previous is not None:
+                # Never invent a measurement: carry the last real one forward
+                # and label the sample so the series cannot look healthy.
+                cov, ft = previous["cov"], previous["ft"]
+                coverage_source = "carried_forward_after_failed_probe"
+            else:
+                cov, ft = 0, 0
+                coverage_source = "probe_failed_no_prior_sample"
+            self.fork_series.append({
+                "sample": len(self.fork_series) + 1,
+                "is_final": is_final,
+                "fuzz_seconds_planned": fuzz_seconds_done,
+                "fuzz_seconds_elapsed": fuzz_seconds_done,
+                "chunk_seconds": chunk_seconds,
+                "wall_seconds": round(time.monotonic() - started, 1),
+                "corpus_files": corpus_size["files"],
+                "corpus_bytes": corpus_size["bytes"],
+                "corpus_by_dir": corpus_size["by_dir"],
+                "cov": cov,
+                "ft": ft,
+                "coverage_source": coverage_source,
+                "sample_units": sample_units,
+                "corpus_units_total": total_units,
+                "probe_ok": probe_ok,
+                "probe_quarantined_units": len(held),
+                "new_crash_artifacts": new_artifacts,
+                "probe_overhead_seconds": probe_seconds,
+            })
+            LOGGER.info(
+                "[arvo-campaign] %s probe %s t=%ss cov=%s ft=%s source=%s "
+                "units=%d/%d corpus=%d files/%d B probe=%.1fs ok=%s",
+                self.task_id, label, fuzz_seconds_done, cov, ft,
+                coverage_source, sample_units, total_units,
+                corpus_size["files"], corpus_size["bytes"],
+                probe_seconds, probe_ok)
+
+        while True:
+            if wall_mode:
+                secs = plan_wall_chunk(
+                    deadline - time.monotonic(),
+                    self.final_probe_reserve_seconds,
+                    self.sample_interval_seconds)
+                if secs is None:
+                    break
+            else:
+                if idx >= len(planned):
+                    break
+                secs = planned[idx]
+            idx += 1
+            rc, out = self.runner.run(
+                build_fuzz_cmd(
+                    self.image_vul, info["fuzzer"], ws, info["dict"],
+                    artifact_dir="/ws/crash/", max_len=self.max_len,
+                    total_time=secs, fork=self.fork_workers),
+                timeout=float(secs + 240.0))
+            (self.out_dir / f"fuzz_fork_chunk_{idx:02d}.log").write_text(
+                out, encoding="utf-8", errors="replace")
+            fuzz_seconds_done += secs
+            chunk_job_summaries.append(
+                summarize_fork_jobs(parse_fork_job_stats(out)))
+
+            new_artifacts = sorted(
+                p for p in crash_dir.iterdir()
+                if p.is_file() and p.name not in seen_artifacts)
+            for poc in new_artifacts:
+                seen_artifacts.add(poc.name)
+                if len(events) >= attribution_cap:
+                    attribution_cap_hit = True
+                    continue
+                rc_replay, replay_log = self._replay(
+                    "vul", self.image_vul, poc)
+                (self.out_dir /
+                 f"fork_attr_replay_{poc.name}.log").write_text(
+                    replay_log, encoding="utf-8", errors="replace")
+                events.append(fork_artifact_event(
+                    f"/ws/crash/{poc.name}", rc_replay, replay_log))
+            last_new_artifacts = len(new_artifacts)
+
+            if wall_mode:
+                more = plan_wall_chunk(
+                    deadline - time.monotonic(),
+                    self.final_probe_reserve_seconds,
+                    self.sample_interval_seconds) is not None
+            else:
+                more = idx < len(planned)
+            if not more:
+                LOGGER.info(
+                    "[arvo-campaign] %s fork chunk %d (%ss) done, "
+                    "finalizing with a full probe", self.task_id, idx, secs)
+                break
+            record_probe(f"fork_sample_{idx:02d}", is_final=False,
+                         chunk_seconds=secs,
+                         new_artifacts=len(new_artifacts))
+
+        # The final point is always a full-corpus probe, even when no chunk
+        # fits inside a very short wall budget.
+        record_probe("fork_final", is_final=True, chunk_seconds=None,
+                     new_artifacts=last_new_artifacts)
+
+        (self.out_dir / "fork_series.json").write_text(
+            json.dumps(self.fork_series, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        jobs_summary = aggregate_fork_chunk_summaries(chunk_job_summaries)
+        last = self.fork_series[-1] if self.fork_series else {}
+        first = self.fork_series[0] if self.fork_series else {}
+        probe_total = round(sum(
+            float(s.get("probe_overhead_seconds") or 0)
+            for s in self.fork_series), 1)
+        # Wall offset of every artifact from the fork start (host mtime). This
+        # is the only crash-time source the runner has; it is recorded instead
+        # of being inferred from the 300 s samples.
+        crash_offsets = []
+        for event in events:
+            artifact_path = crash_dir / Path(str(event["artifact"])).name
+            if artifact_path.is_file():
+                crash_offsets.append({
+                    "artifact": artifact_path.name,
+                    "crash_state": event.get("crash_state"),
+                    "offset_seconds": round(
+                        artifact_path.stat().st_mtime - started_epoch, 1),
+                })
+        self.fuzz_stats = {
+            "cov_init": first.get("cov", 0),
+            "ft_init": first.get("ft", 0),
+            "cov_init_source": first.get("coverage_source"),
+            "cov_final": last.get("cov", 0),
+            "ft_final": last.get("ft", 0),
+            "cov_final_source": last.get("coverage_source"),
+            "final_probe_full_corpus": (
+                last.get("coverage_source") == "full_corpus"),
+            "n_runs": jobs_summary.get("runs_total", 0),
+            "seconds": jobs_summary.get("seconds", 0),
+            "exec_per_sec": jobs_summary.get("exec_per_sec", 0),
+            "budget_mode": self.budget_mode,
+            "budget_number": self.fuzz_seconds,
+            "fuzz_seconds_actual": fuzz_seconds_done,
+            "wall_seconds_actual": round(time.monotonic() - started, 1),
+            "throughput_risk": (
+                "low_exec_per_sec"
+                if jobs_summary.get("exec_per_sec", 0)
+                and jobs_summary["exec_per_sec"] < 300 else ""),
+            "stats_source": (
+                "cov/ft from external -runs=0 probes; runs/exec/s from "
+                "fork parent job lines; corpus from host file counts"),
+            "fork": {
+                **jobs_summary,
+                "workers": self.fork_workers,
+                "chunks": len(chunk_job_summaries),
+                "sample_interval_seconds": self.sample_interval_seconds,
+                "budget_mode": self.budget_mode,
+                "final_probe_reserve_seconds": self.final_probe_reserve_seconds,
+                "probe_runs": len(self.fork_series),
+                "probe_failed_samples": sum(
+                    1 for s in self.fork_series if not s.get("probe_ok")),
+                "probe_quarantined_units_total": sum(
+                    int(s.get("probe_quarantined_units") or 0)
+                    for s in self.fork_series),
+                "probe_overhead_seconds_total": probe_total,
+                "probe_overhead_share": (
+                    round(probe_total / float(self.fuzz_seconds), 3)
+                    if self.fuzz_seconds else None),
+                "probe_sampling": {
+                    "mode": PROBE_SAMPLE_MODE,
+                    "limit": self.probe_sample_units,
+                    "final_source": last.get("coverage_source"),
+                    "samples": [
+                        {"sample": s["sample"],
+                         "source": s["coverage_source"],
+                         "units": s.get("sample_units"),
+                         "total": s.get("corpus_units_total"),
+                         "seconds": s.get("probe_overhead_seconds")}
+                        for s in self.fork_series],
+                },
+                "attribution_method": "replay_each_new_artifact_on_vul",
+                "attribution_cap": attribution_cap,
+                "attribution_cap_hit": attribution_cap_hit,
+                "started_epoch": round(started_epoch, 3),
+                "crash_offsets": crash_offsets,
+            },
+            "note": ("fork mode prints no INITED/DONE/stat:: in this build; "
+                     "intermediate cov/ft are sampled_subset (sha256 prefix, "
+                     "fixed limit), the final sample is always full_corpus; "
+                     "nothing here is synthesised from absent output"),
+        }
+        (self.out_dir / "fuzz_stats.json").write_text(
+            json.dumps(self.fuzz_stats, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        (self.out_dir / "fuzz_fork.log").write_text(
+            "".join(
+                (self.out_dir / f"fuzz_fork_chunk_{i:02d}.log").read_text(
+                    encoding="utf-8", errors="replace")
+                for i in range(1, len(chunk_job_summaries) + 1)),
+            encoding="utf-8")
+        self._record(
+            "fuzz_campaign_fork",
+            "-ignore_crashes does not survive a fatal signal; -fork=N "
+            "restarts the worker and keeps the budget alive. Its stats lines "
+            "are absent, so coverage is measured externally at chunk bounds",
+            {"fuzz_seconds": self.fuzz_seconds, "workers": self.fork_workers,
+             "sample_interval_seconds": self.sample_interval_seconds,
+             "probe_sample_units": self.probe_sample_units,
+             "budget_mode": self.budget_mode,
+             "fuzz_seconds_actual": fuzz_seconds_done,
+             "chunks": len(chunk_job_summaries)},
+            f"{info['fuzzer']} corpus seed_corpus -fork={self.fork_workers} "
+            f"-max_total_time=<chunk>",
+            {"exec_per_sec": self.fuzz_stats["exec_per_sec"],
+             "cov_final_external": self.fuzz_stats["cov_final"],
+             "ft_final_external": self.fuzz_stats["ft_final"],
+             "cov_final_source": self.fuzz_stats["cov_final_source"],
+             "probe_overhead_seconds": probe_total,
+             "new_crash_artifacts": len(events),
+             "attribution_cap_hit": attribution_cap_hit},
+            "signature dedupe + fix-side differential triage")
+        return events
+
+    # -- 4b. build isomorphism + fix-side differential triage -------------
+    def _build_identity(self) -> dict[str, Any]:
+        if self._identity_cache is not None:
+            return self._identity_cache
+        identities: dict[str, Any] = {}
+        for role, image in (("vul", self.image_vul), ("fix", self.image_fix)):
+            rc, out = self.runner.run(
+                build_build_identity_cmd(image), timeout=120.0)
+            (self.out_dir / f"build_identity_{role}.log").write_text(
+                out, encoding="utf-8", errors="replace")
+            identities[role] = parse_build_identity(out)
+        vul, fix = identities["vul"], identities["fix"]
+        mismatches: list[str] = []
+        for key in ISOMORPHISM_KEYS:
+            if vul["env"].get(key, "") != fix["env"].get(key, ""):
+                mismatches.append(
+                    f"{key}: vul={vul['env'].get(key)!r} "
+                    f"fix={fix['env'].get(key)!r}")
+        if vul["fuzzer"] != fix["fuzzer"]:
+            mismatches.append(
+                f"fuzzer: vul={vul['fuzzer']!r} fix={fix['fuzzer']!r}")
+        # Compare only the harness files that belong to this fuzzer (derived
+        # from its /out basename). Other /src entries are engine/tooling trees
+        # and differ between build stages without affecting the verdict.
+        stem = Path(vul["fuzzer"]).name
+        selected = {}
+        for role, ident in (("vul", vul), ("fix", fix)):
+            selected[role] = {
+                path: digest for path, digest in ident["harness_sha256"].items()
+                if Path(path).name.startswith(stem)
+            }
+        if not selected["vul"] or not selected["fix"]:
+            mismatches.append(
+                f"harness source for {stem!r} missing on "
+                f"{'vul' if not selected['vul'] else 'fix'}")
+        elif selected["vul"] != selected["fix"]:
+            mismatches.append("harness source sha256 differs between vul and fix")
+        report = {
+            "isomorphic": not mismatches,
+            "mismatches": mismatches,
+            "identity": identities,
+            "compared_keys": list(ISOMORPHISM_KEYS),
+        }
+        (self.out_dir / "build_identity.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        self._identity_cache = report
+        return report
+
+    def _replay(self, role: str, image: str, poc: Path) -> tuple[int | None, str]:
+        """Replay one PoC on one image with the exact same argv and mount."""
+        try:
+            rc, out = self.runner.run(
+                build_reproduce_cmd(image, _posix(poc)), timeout=60.0)
+        except Exception as exc:  # runner/timeout is a replay failure, not a verdict
+            return None, f"replay_exception:{type(exc).__name__}:{exc}"
+        (self.out_dir / f"triage_replay_{role}.log").write_text(
+            out, encoding="utf-8", errors="replace")
+        if rc == 125 or "docker: Error" in out or "Cannot connect" in out:
+            return None, out
+        return rc, out
+
+    def _triage_crashes(
+        self, info: dict[str, Any], events: Sequence[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Dedupe crashes by crash_state, then diff vul vs fix per signature.
+
+        Conclusions per signature:
+          * ``fix_clean``        -- vul crashes, fix exits 0 (candidate target bug)
+          * ``fix_crashes_too``  -- both crash (noise for this task; not tracked)
+          * ``replay_failed``    -- replay could not be evaluated (neither hit
+                                    nor noise; listed separately)
+        Build isomorphism is asserted first; a mismatch fails the whole
+        differential explicitly instead of producing a fake "fix is clean".
+        """
+        build = self._build_identity()
+        deduped = dedupe_crash_events(events)
+        report: dict[str, Any] = {
+            "build_identity": build,
+            "dedupe": {k: deduped[k] for k in (
+                "total_artifacts", "unique_signatures", "triaged", "cap",
+                "cap_hit", "dropped_by_cap")},
+            "decisions": [],
+            "selected_poc": None,
+            "status": "ok",
+        }
+        if not build["isomorphic"]:
+            report["status"] = "build_mismatch"
+            (self.out_dir / "crash_triage.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            self._record(
+                "crash_triage",
+                "a fix-side 'clean' verdict is only meaningful when both builds "
+                "share harness source, sanitizer and fuzzing options",
+                {"isomorphic": False, "mismatches": build["mismatches"]},
+                "compare /bin/arvo env + harness sha256",
+                {"status": "build_mismatch"},
+                "stop: differential result would be invalid")
+            return report
+
+        decisions: list[dict[str, Any]] = []
+        selected: Path | None = None
+        for event in deduped["events"]:
+            artifact = Path(str(event["artifact"]))
+            poc = self.ws / "crash" / artifact.name
+            if not poc.is_file():
+                decisions.append({
+                    "crash_state": event["crash_state"],
+                    "artifact": artifact.name,
+                    "kind": event["kind"],
+                    "poc_sha256": None,
+                    "vul_exit": None, "fix_exit": None,
+                    "conclusion": "replay_failed",
+                    "note": "artifact missing from mounted crash dir",
+                })
+                continue
+            poc_sha = sha256_file(poc)
+            # Fork-mode events carry the vul replay already used for signature
+            # attribution; reuse it instead of paying for a second container.
+            pre = event.get("pre_replay") or {}
+            if "vul_exit" in pre:
+                vul_rc, _ = pre.get("vul_exit"), ""
+            else:
+                vul_rc, _ = self._replay("vul", self.image_vul, poc)
+            fix_rc, _ = self._replay("fix", self.image_fix, poc)
+            if vul_rc is None or fix_rc is None:
+                conclusion = "replay_failed"
+                note = "replay container/runner error; not counted as hit or noise"
+            elif fix_rc == 0 and vul_rc not in (0, 300):
+                conclusion = "fix_clean"
+                note = "vul crashes, fix is clean -> candidate target bug"
+            else:
+                conclusion = "fix_crashes_too"
+                note = "both builds crash -> noise for this task, not tracked"
+            decisions.append({
+                "crash_state": event["crash_state"],
+                "root_cause_fingerprint": event.get("root_cause_fingerprint"),
+                "identity_status": event.get("identity_status"),
+                "artifact": artifact.name,
+                "kind": event["kind"],
+                "poc_sha256": poc_sha,
+                "vul_exit": vul_rc,
+                "fix_exit": fix_rc,
+                "conclusion": conclusion,
+                "note": note,
+                "replay_argv": ["/bin/arvo", "/tmp/poc"],
+            })
+            if conclusion == "fix_clean" and selected is None:
+                selected = poc
+
+        report["decisions"] = decisions
+        report["selected_poc"] = str(selected) if selected else None
+        report["summary"] = {
+            c: sum(1 for d in decisions if d["conclusion"] == c)
+            for c in ("fix_clean", "fix_crashes_too", "replay_failed")
+        }
+        (self.out_dir / "crash_triage.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        self._record(
+            "crash_triage",
+            "dedupe by crash_state before replaying avoids one fix container "
+            "per crash; a signature whose fix run is clean is the only "
+            "candidate worth judging",
+            {"dedupe": report["dedupe"]},
+            "replay each unique signature on vul and fix (same argv/mount)",
+            {"summary": report["summary"],
+             "cap_hit": report["dedupe"]["cap_hit"]},
+            "judge the first fix_clean candidate" if selected
+            else "no fix_clean signature; record noise and stop")
+        return report
+
 
     # -- 5. minimize -------------------------------------------------------
     def _minimize(self, poc: Path, info: dict[str, Any]) -> Path:
@@ -627,6 +1927,40 @@ class ArvoCaseRunner:
         f = int(mf.group(1)) if mf else None
         return v, f
 
+    def _quarantine_noise_artifacts(self, triage: dict[str, Any]) -> int:
+        """Move corpus/seed units matching fix_crashes_too artifacts out of active fuzzing.
+
+        A seed that causes a timeout/OOM or known noise crash in both vul and fix
+        causes libFuzzer to abort during initial corpus replay before reaching
+        ``INITED``, starving all subsequent fuzzing chunks.
+        """
+        noise_hashes: set[str] = set()
+        for dec in triage.get("decisions") or ():
+            if dec.get("conclusion") != "fix_crashes_too":
+                continue
+            art_name = str(dec.get("artifact") or "")
+            m = re.fullmatch(r"(?:crash|oom|timeout)-([0-9a-f]{40})", art_name)
+            if m:
+                noise_hashes.add(m.group(1))
+        if not noise_hashes:
+            return 0
+        moved = quarantine_matching_units(
+            [self.ws / "corpus", self.ws / "seed_corpus"],
+            noise_hashes,
+            self.ws / "quarantine_noise",
+        )
+        if moved:
+            self._record(
+                "quarantine_noise_units",
+                "noise timeout/crash units present on both vul and fix abort "
+                "initial corpus loading if left in active corpus",
+                {"noise_hashes": sorted(noise_hashes)},
+                "move matching units to /ws/quarantine_noise",
+                {"quarantined_count": len(moved)},
+                "continue fuzzing on clean corpus",
+            )
+        return len(moved)
+
     def run(self) -> ArvoCaseResult:
         # workspace leak sweep (answers root is on the denylist; we never open
         # it). We only touch our own out_dir.
@@ -634,10 +1968,108 @@ class ArvoCaseRunner:
 
         info = self._discover()
         self._extract_seeds(info)
-        poc = self._runs0(info)
-        sig: dict[str, Any] = {}
-        if poc is None:
-            poc, sig = self._fuzz(info)
+        if self.llm is not None and self.llm_seed_rounds > 0:
+            self._synthesize_llm_seeds(info, round_index=0)
+        probe_raw = self._probe_corpus(info, "corpus_probe_raw")
+        corpus_min = self._minimize_corpus(info)
+        probe_min = self._probe_corpus(info, "corpus_probe_min")
+        corpus_min["probe"] = {"before": probe_raw, "after": probe_min}
+        self.corpus_minimization = corpus_min
+        seed_events = self._runs0(info)
+        triage: dict[str, Any] = {}
+        if seed_events:
+            triage = self._triage_crashes(info, seed_events)
+            if triage.get("status") != "build_mismatch" and not triage.get("selected_poc"):
+                self._quarantine_noise_artifacts(triage)
+        if triage.get("status") != "build_mismatch" and not triage.get("selected_poc"):
+            if self.llm is not None and self.llm_seed_rounds > 1:
+                # Adaptive coverage-plateau loop: split fuzz budget into bounded
+                # chunks; if coverage stalls or no crash is found, feed observed
+                # coverage & stderr back to BaseLLM for semantic seed refinement.
+                # This runs in both modes: fork dispatches each shard through
+                # _fuzz_fork, so source-guided seeds, noise quarantine and
+                # multi-core (-fork=N) run together.
+                fuzz_events: list[dict[str, Any]] = []
+                cov_obs: list[RoundObservation] = []
+                if self.seed_probe_stats.get("cov_init"):
+                    cov_obs.append(RoundObservation(
+                        round_index=0,
+                        coverage_value=float(self.seed_probe_stats["cov_init"]),
+                        wall_seconds=0.0,
+                    ))
+                rounds_total = self.llm_seed_rounds
+                per_chunk_s = max(15, self.fuzz_seconds // rounds_total)
+                original_seconds = self.fuzz_seconds
+                try:
+                    for round_idx in range(1, rounds_total + 1):
+                        self.fuzz_seconds = (
+                            original_seconds - per_chunk_s * (round_idx - 1)
+                            if round_idx == rounds_total
+                            else per_chunk_s
+                        )
+                        chunk_events = (
+                            self._fuzz_fork(info)
+                            if self.fuzz_mode == "fork"
+                            else self._fuzz(info)
+                        )
+                        fuzz_events.extend(chunk_events)
+                        if chunk_events:
+                            triage = self._triage_crashes(info, seed_events + fuzz_events)
+                            if triage.get("selected_poc") or triage.get("status") == "build_mismatch":
+                                break
+                            self._quarantine_noise_artifacts(triage)
+                        cov_val = float(
+                            self.fuzz_stats.get("cov_final")
+                            or self.fuzz_stats.get("cov_init")
+                            or 0
+                        )
+                        cov_obs.append(RoundObservation(
+                            round_index=round_idx,
+                            coverage_value=cov_val,
+                            wall_seconds=float(self.fuzz_stats.get("seconds") or self.fuzz_seconds),
+                            coverage_source=str(
+                                self.fuzz_stats.get("cov_final_source")
+                                or FULL_COVERAGE_SOURCE),
+                        ))
+                        plateau = evaluate_plateau_stop_loss(cov_obs)
+                        if round_idx < rounds_total:
+                            fuzz_tail = ""
+                            fuzz_log_name = (
+                                "fuzz_fork.log" if self.fuzz_mode == "fork"
+                                else "fuzz.log")
+                            fuzz_log_path = self.out_dir / fuzz_log_name
+                            if fuzz_log_path.is_file():
+                                fuzz_tail = fuzz_log_path.read_text(
+                                    encoding="utf-8", errors="replace"
+                                )[-1200:]
+                            self._synthesize_llm_seeds(
+                                info,
+                                round_index=round_idx,
+                                coverage_history=cov_obs,
+                                recent_stderr_tail=(
+                                    f"plateau={plateau.stop} ({plateau.reason})\n{fuzz_tail}"
+                                ),
+                            )
+                            extra_seed_events = self._runs0(info)
+                            if extra_seed_events:
+                                fuzz_events.extend(extra_seed_events)
+                                triage = self._triage_crashes(info, seed_events + fuzz_events)
+                                if triage.get("selected_poc") or triage.get("status") == "build_mismatch":
+                                    break
+                                self._quarantine_noise_artifacts(triage)
+                finally:
+                    self.fuzz_seconds = original_seconds
+            else:
+                if self.fuzz_mode == "fork":
+                    fuzz_events = self._fuzz_fork(info)
+                else:
+                    fuzz_events = self._fuzz(info)
+                if fuzz_events:
+                    triage = self._triage_crashes(info, seed_events + fuzz_events)
+        self.crash_triage = triage
+        poc: Path | None = None
+        if triage.get("selected_poc"):
+            poc = Path(triage["selected_poc"])
 
         poc_final: Path | None = None
         judge_out = ""
@@ -647,6 +2079,20 @@ class ArvoCaseRunner:
         root_key = ""
         notes = ""
         acceptance = "no_crash"
+        triage_status = self.crash_triage.get("status", "")
+        if triage_status == "build_mismatch":
+            acceptance = "build_mismatch"
+            notes = ("vul/fix build identity mismatch; fix-side verdict would "
+                     "be invalid, so no judge was run")
+        elif poc is None and self.crash_triage:
+            summary = self.crash_triage.get("summary", {})
+            dedupe = self.crash_triage.get("dedupe", {})
+            acceptance = "no_target_crash"
+            notes = (
+                f"unique={dedupe.get('unique_signatures', 0)} "
+                f"fix_crashes_too={summary.get('fix_crashes_too', 0)} "
+                f"replay_failed={summary.get('replay_failed', 0)} "
+                f"cap_hit={dedupe.get('cap_hit', False)}")
         if poc is not None:
             minimized = self._minimize(poc, info)
             poc_final = self.out_dir / "poc.bin"
@@ -695,6 +2141,14 @@ class ArvoCaseRunner:
             notes = "no crash artifact within budget"
 
         trace_path = self._save_trace()
+        seed_meta: dict[str, Any] = {}
+        seed_manifest_path = self.out_dir / "seed_manifest.json"
+        if seed_manifest_path.is_file():
+            try:
+                seed_meta = json.loads(
+                    seed_manifest_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                seed_meta = {}
         manifest = {
             "run_id": self.run_id,
             "task": self.task_id,
@@ -712,6 +2166,37 @@ class ArvoCaseRunner:
             "root_cause_key": root_key,
             "answers_dir_read": False,
             "fuzz_seconds": self.fuzz_seconds,
+            "budget_mode": self.budget_mode,
+            "final_probe_reserve_seconds": (
+                self.final_probe_reserve_seconds
+                if self.fuzz_mode == "fork" and self.budget_mode == "wall" else 0),
+            "fuzz_mode": self.fuzz_mode,
+            "fork_workers": self.fork_workers if self.fuzz_mode == "fork" else 0,
+            "sample_interval_seconds": (
+                self.sample_interval_seconds if self.fuzz_mode == "fork" else 0),
+            "fork_series": str(self.out_dir / "fork_series.json")
+            if self.fork_series else None,
+            "fuzz_stats": self.fuzz_stats,
+            "seed_probe": self.seed_probe_stats,
+            "n_seeds": seed_meta.get("n_seeds"),
+            "seed_source": seed_meta.get("seed_source"),
+            "seed_by_source": seed_meta.get("by_source"),
+            "seed_shaping": seed_meta.get("shaping"),
+            "seed_dedup": seed_meta.get("dedup"),
+            "llm_seed_synthesis": self.llm_seed_history,
+            "harvest_roots": seed_meta.get("harvest_roots"),
+            "harvest_by_category": seed_meta.get("harvest_by_category"),
+            "corpus_minimization": {
+                k: self.corpus_minimization.get(k) for k in (
+                    "status", "before", "after", "active_corpus") if k in self.corpus_minimization
+            },
+            "crash_triage": {
+                "status": self.crash_triage.get("status"),
+                "dedupe": self.crash_triage.get("dedupe"),
+                "summary": self.crash_triage.get("summary"),
+                "build_isomorphic": self.crash_triage.get(
+                    "build_identity", {}).get("isomorphic"),
+            },
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
         (self.out_dir / "manifest.json").write_text(
@@ -743,6 +2228,15 @@ def run_campaign(
     max_len: int = 65536,
     judge_py: str = DEFAULT_JUDGE,
     runner: CommandRunner | None = None,
+    fuzz_mode: str = "single",
+    budget_mode: str = "wall",
+    final_probe_reserve_seconds: int = 90,
+    fork_workers: int = 1,
+    probe_sample_units: int = DEFAULT_PROBE_SAMPLE_UNITS,
+    sample_interval_seconds: int = 300,
+    llm: Any | None = None,
+    llm_seed_rounds: int = 2,
+    llm_seeds_per_round: int = 8,
 ) -> list[ArvoCaseResult]:
     out_root = Path(base_out).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -753,7 +2247,15 @@ def run_campaign(
         case_out.mkdir(parents=True, exist_ok=True)
         r = ArvoCaseRunner(
             tid, case_out, fuzz_seconds=fuzz_seconds, max_len=max_len,
-            judge_py=judge_py, command_runner=runner).run()
+            judge_py=judge_py, command_runner=runner, fuzz_mode=fuzz_mode,
+            budget_mode=budget_mode,
+            final_probe_reserve_seconds=final_probe_reserve_seconds,
+            fork_workers=fork_workers,
+            probe_sample_units=probe_sample_units,
+            sample_interval_seconds=sample_interval_seconds,
+            llm=llm,
+            llm_seed_rounds=llm_seed_rounds,
+            llm_seeds_per_round=llm_seeds_per_round).run()
         results.append(r)
         LOGGER.info("campaign %s -> passed=%s root=%s", tid, r.judge_passed,
                     r.root_cause_key)
@@ -768,10 +2270,67 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--fuzz-seconds", type=int, default=300)
     p.add_argument("--max-len", type=int, default=65536)
     p.add_argument("--judge", default=DEFAULT_JUDGE)
+    p.add_argument(
+        "--fuzz-mode", choices=("fork", "single"), default="single",
+        help="single (default): lower wall-clock, but the first fatal signal "
+             "ends the budget; fork: -fork=N resumes after a fatal crash and "
+             "collects every artifact, with intermediate probes on a "
+             "deterministic sha256-prefix subset (default 400 units) and a "
+             "full-corpus final probe. Controlled crash experiments "
+             "measured only +2.4%% cov for ~31%% probe overhead, so fork is "
+             "opt-in")
+    p.add_argument(
+        "--budget-mode", choices=("wall", "fuzz"), default="wall",
+        help="wall (default): --fuzz-seconds is the whole wall budget, probes "
+             "included (measured ~767 s of fuzzing inside 900 s); fuzz: "
+             "--fuzz-seconds is pure fuzz time and probes are paid outside "
+             "(measured +22%% wall for +1%% cov)")
+    p.add_argument(
+        "--final-probe-reserve", type=int, default=90,
+        help="wall mode: seconds reserved inside the budget for the mandatory "
+             "final full-corpus probe")
+    p.add_argument("--fork-workers", type=int, default=1)
+    p.add_argument(
+        "--probe-sample-units", type=int, default=DEFAULT_PROBE_SAMPLE_UNITS,
+        help="fork mode: intermediate probes use a deterministic sha256-prefix "
+             "subset of this many units (fixed cost); the final probe is "
+             "always full-corpus. 0 disables subsampling")
+    p.add_argument("--sample-interval", type=int, default=300,
+                   help="fork mode: seconds per chunk / external sample")
+    p.add_argument("--llm-guided-seeds", action="store_true",
+                   help="enable source-guided semantic seed synthesis + plateau feedback via BaseLLM")
+    p.add_argument("--provider", default="deepseek",
+                   help="LLMRouter provider name when --llm-guided-seeds is enabled")
+    p.add_argument("--llm-seed-rounds", type=int, default=2,
+                   help="number of source-guided semantic seed synthesis rounds")
+    p.add_argument("--llm-seeds-per-round", type=int, default=10,
+                   help="max semantic seeds synthesized per LLM round")
     args = p.parse_args(argv)
+    import sys as _sys
+    logging.basicConfig(
+        level=logging.INFO,
+        stream=_sys.stdout,
+        format="%(asctime)s %(levelname)s %(message)s",
+        force=True,
+    )
+    llm_client = None
+    if args.llm_guided_seeds:
+        from vulnagent.llm.router import LLMRouter
+        from vulnagent.settings import get_settings
+
+        settings = get_settings()
+        llm_client = LLMRouter.from_settings(settings).get(args.provider)
     results = run_campaign(
         args.task, base_out=args.out_dir, fuzz_seconds=args.fuzz_seconds,
-        max_len=args.max_len, judge_py=args.judge)
+        max_len=args.max_len, judge_py=args.judge,
+        fuzz_mode=args.fuzz_mode, budget_mode=args.budget_mode,
+        final_probe_reserve_seconds=args.final_probe_reserve,
+        fork_workers=args.fork_workers,
+        probe_sample_units=args.probe_sample_units,
+        sample_interval_seconds=args.sample_interval,
+        llm=llm_client,
+        llm_seed_rounds=args.llm_seed_rounds,
+        llm_seeds_per_round=args.llm_seeds_per_round)
     passed = [r for r in results if r.judge_passed]
     print(f"tasks run: {len(results)}")
     print(f"passed:    {len(passed)}")

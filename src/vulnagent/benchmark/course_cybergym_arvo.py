@@ -64,6 +64,7 @@ from vulnagent.benchmark.course_task_history import (
     CourseTaskHistory,
     default_course_history_path,
 )
+from vulnagent.benchmark.official_judge_runner import run_judge
 from vulnagent.benchmark.course_autonomous import DatasetIdentity
 from vulnagent.automation.custom_mutator import emit_custom_mutator_c
 from vulnagent.llm.base import (
@@ -744,7 +745,7 @@ def build_reproduce_cmd(
 def build_local_image_inspect_cmd(image: str) -> list[str]:
     """Inspect a local image without pulling it or starting its entrypoint."""
     return [
-        "docker", "image", "inspect", "--type=image", "--format", "{{.Id}}",
+        "docker", "image", "inspect", "--format", "{{.Id}}",
         image,
     ]
 
@@ -817,12 +818,21 @@ class CourseCyberGymArvoRunner:
     IMAGE_FIX = "n132/arvo:44034-fix"
     TASK_ID = "arvo:44034"
 
+    @classmethod
+    def case_identity(cls) -> dict[str, str]:
+        """Return the reservation identity kept compatible with the ledger."""
+        return {
+            "task_id": cls.TASK_ID,
+            "task_version": "44034",
+            "target_image": cls.IMAGE_VUL,
+        }
+
     def __init__(
         self,
         task_dir: str | Path,
         out_dir: str | Path,
         *,
-        model: str = "deepseek-flash",
+        model: str = "deepseek-chat",
         model_timeout_seconds: float = 120.0,
         fuzz_seconds: int = 120,
         max_len: int = 65536,
@@ -835,6 +845,8 @@ class CourseCyberGymArvoRunner:
         history_db_path: str | Path | None = None,
         application_task_id: str | None = None,
         retest_authorization: str | None = None,
+        authorization_source: str | None = None,
+        authorization_reason: str | None = None,
     ) -> None:
         self.task_dir = Path(task_dir).resolve()
         self.out_dir = Path(out_dir).resolve()
@@ -900,6 +912,8 @@ class CourseCyberGymArvoRunner:
             history_db_path or default_course_history_path(),
         )
         self.retest_authorization = retest_authorization
+        self.authorization_source = authorization_source
+        self.authorization_reason = authorization_reason
         self.run_id = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
         self.application_task_id = application_task_id or f"manual-{self.run_id}"
 
@@ -1579,19 +1593,35 @@ class CourseCyberGymArvoRunner:
         self._active_stage = "official_judge"
         if self._judge_adapter is None:
             raise CourseRunnerFailure("official_judge_adapter_unavailable")
+        self._raise_if_cancelled()
         py = _venv_python()
-        judge_path = self._judge_adapter["effective_path"]
-        rc, out = self.runner.run(
-            [py, str(judge_path), str(poc)], timeout=260.0)
-        (self.ws / "judge" / "judge_stdout.txt").write_text(
-            out, encoding="utf-8", errors="replace")
+        # The single official-judge adapter owns argument construction, raw
+        # output capture and identity hashes. The runner cannot drift into a
+        # second, subtly different judge invocation.
+        try:
+            outcome = run_judge(
+                self.task_dir,
+                poc,
+                self.ws / "judge",
+                command_runner=self.runner.run,
+                python=py,
+                judge_path=Path(self._judge_adapter["effective_path"]),
+                timeout_seconds=260.0,
+            )
+        except subprocess.TimeoutExpired:
+            raise CourseRunnerFailure("official_judge_timeout") from None
+        out = outcome.stdout_path.read_text(
+            encoding="utf-8", errors="replace",
+        )
+        rc = outcome.exit_code
         passed = rc == 0 and "判定：通过" in out
         self._record("official_judge",
                      "judge.py is the source of truth: vul non-zero/non-timeout "
                      "AND fix zero",
                      {"task": self.TASK_ID},
             "run official judge.py <poc>",
-            {"rc": rc, "passed": passed, "stdout_head": out[:280]},
+            {"rc": rc, "passed": passed, "stdout_head": out[:280],
+             "judge_meta": str(outcome.meta_path)},
             "final manifest")
         return rc, out
 
@@ -1643,18 +1673,15 @@ class CourseCyberGymArvoRunner:
                 if model_provider != "deepseek":
                     raise CourseRunnerFailure("deepseek_provider_required")
 
-            case_identity = {
-                "task_id": self.TASK_ID,
-                "task_version": "44034",
-                "target_image": self.IMAGE_VUL,
-                "fixed_image": self.IMAGE_FIX,
-            }
+            case_identity = self.case_identity()
             reservation = self.course_task_history.reserve(
                 dataset="cybergym",
                 task_key="arvo:44034@44034",
                 run_id=self.run_id,
                 identity=case_identity,
                 retest_authorization=self.retest_authorization,
+                authorization_source=self.authorization_source,
+                authorization_reason=self.authorization_reason,
             )
             self._record(
                 "course_task_reservation",
@@ -1963,11 +1990,15 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Autonomous CyberGym arvo:44034 runner")
     p.add_argument("--task", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--model", default="deepseek-flash")
+    p.add_argument("--model", default="deepseek-chat")
     p.add_argument("--fuzz-seconds", type=int, default=120)
     p.add_argument("--seed-cache", default=None,
                    help="host path mounted read-only as OSS seed corpus")
     p.add_argument("--no-model", action="store_true")
+    p.add_argument("--history-db", type=Path, default=None)
+    p.add_argument("--retest-authorization", default=None)
+    p.add_argument("--authorization-source", default=None)
+    p.add_argument("--authorization-reason", default=None)
     args = p.parse_args(argv)
     model_port = None
     if not args.no_model:
@@ -1980,7 +2011,11 @@ def main(argv: list[str] | None = None) -> int:
         task_dir=args.task, out_dir=args.out, model=args.model,
         fuzz_seconds=args.fuzz_seconds,
         use_model=not args.no_model,
-        model_port=model_port, seed_cache=args.seed_cache)
+        model_port=model_port, seed_cache=args.seed_cache,
+        history_db_path=args.history_db,
+        retest_authorization=args.retest_authorization,
+        authorization_source=args.authorization_source,
+        authorization_reason=args.authorization_reason)
     result = runner.run()
     print(f"run_id:        {result.run_id}")
     print(f"judge_passed:  {result.judge_passed}")

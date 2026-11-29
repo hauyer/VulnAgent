@@ -73,8 +73,34 @@ def test_unknown_dataset_fails_closed(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="unsupported course task directory"):
         dataset_of(task)
+
     with pytest.raises(ValueError, match="unsupported course task directory"):
         run_judge(task, output, tmp_path / "artifacts", python=sys.executable)
+
+
+def test_run_judge_uses_injected_command_runner(tmp_path) -> None:
+    task = _make_task(tmp_path, "02-cybergym")
+    output = tmp_path / "poc.bin"
+    output.write_bytes(b"\x00\x01")
+    calls: list[tuple[list[str], float]] = []
+
+    def fake_runner(argv, timeout):
+        calls.append((argv, timeout))
+        return 0, "judge verdict via injected adapter"
+
+    outcome = run_judge(
+        task, output, tmp_path / "artifacts",
+        command_runner=fake_runner, python="python",
+    )
+
+    assert len(calls) == 1
+    argv, timeout = calls[0]
+    assert argv[0] == "python"
+    assert argv[1].endswith("judge.py")
+    assert timeout == 300.0
+    assert outcome.passed is True
+    assert "injected adapter" in outcome.stdout_path.read_text(encoding="utf-8")
+    assert outcome.stderr_path.read_text(encoding="utf-8") == ""
 
 
 def test_missing_output_fails_before_judge(tmp_path) -> None:

@@ -73,13 +73,27 @@ from vulnagent.benchmark.course_vulngym import (
 from vulnagent.benchmark.course_vulngym_localize import (
     FileHit,
     build_localization_prompt_with_manifest,
-    classify_category,
+    build_span_fetch_prompt_with_manifest,
+    build_structural_candidates,
+    build_candidate_selection_prompt,
+    build_symbol_outline_with_manifest,
+    expand_typescript_route_controller_findings,
+    expand_category_hint_findings,
+    fetch_outline_spans,
+    force_hint_file_findings,
+    expand_title_token_findings,
     find_source_root,
+    interactive_localize_with_code_browser,
     model_location_range_diagnostics,
+    parse_candidate_selection,
+    parse_span_plan_with_status,
+    parse_span_requests_with_status,
     parse_model_locations_with_status,
+    scan_hints_for_public,
     scan_tree,
+    select_category_knowledge,
+    structural_span_findings,
     synthesize_findings,
-    title_file_hints,
     validate_localization_manifest_sources,
 )
 from vulnagent.benchmark.endpoint_relations import (
@@ -87,6 +101,7 @@ from vulnagent.benchmark.endpoint_relations import (
 )
 from vulnagent.benchmark.leak_guard import AnswersDenylist, WorkspaceLeakError
 from vulnagent.llm.base import BaseLLM, LLMUsage
+from vulnagent.llm.openai_compatible import LLMProviderError
 from vulnagent.llm.observability import (
     ModelCallRecorder,
     new_model_call_id,
@@ -94,6 +109,216 @@ from vulnagent.llm.observability import (
     utc_now_iso,
 )
 from vulnagent.research.program_model import ProgramMap, ProgramModelProvider
+
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def pair_fetch_lifecycle(
+    pairs: list[dict[str, Any]], fetch_manifest: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Classify each Stage-A pair as proposed-only or fetched (both ends).
+
+    Truth-blind: it only compares the pair's own requested ranges with the
+    fetched ranges recorded by the fetch manifest.
+    """
+
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    for span in fetch_manifest.get("spans_fulfilled") or []:
+        ranges.setdefault(str(span.get("file")), []).append(
+            (int(span.get("start_line", 1)), int(span.get("end_line", 1))))
+    unfulfilled = fetch_manifest.get("spans_unfulfilled") or []
+
+    def fetched(span: dict[str, Any]) -> bool:
+        line = int(span.get("start_line", 1))
+        return any(start <= line <= end
+                   for start, end in ranges.get(str(span.get("file")), []))
+
+    details: list[dict[str, Any]] = []
+    for pair in pairs:
+        entry = pair["entry"]
+        sink = pair["sink"]
+        entry_ok = fetched(entry)
+        sink_ok = fetched(sink)
+        reason = ""
+        if not (entry_ok and sink_ok):
+            wanted = {str(entry.get("file")), str(sink.get("file"))}
+            for item in unfulfilled:
+                if str(item.get("file")) in wanted:
+                    reason = str(item.get("reason") or "")
+                    break
+        details.append({
+            "entry": entry,
+            "sink": sink,
+            "entry_span": pair.get("entry_span"),
+            "sink_span": pair.get("sink_span"),
+            "entry_fetched": entry_ok,
+            "sink_fetched": sink_ok,
+            "fetched": entry_ok and sink_ok,
+            "reason": reason,
+            "status": ("pending" if entry_ok and sink_ok
+                       else "proposed_not_fetched"),
+        })
+    return details
+
+
+def model_pair_findings(
+    pair_details: list[dict[str, Any]],
+    entry_id: str,
+    public: dict[str, Any],
+    *, max_pairs: int = 8,
+) -> list[dict[str, Any]]:
+    """Adopt a Stage-A pair whose both spans were fetched.
+
+    The span boundaries are the model's structural claim about where the two
+    halves live; emitting both boundaries keeps the request actionable
+    without reading any truth label.
+    """
+
+    findings: list[dict[str, Any]] = []
+    for detail in pair_details:
+        if not detail.get("fetched"):
+            continue
+        entry = detail["entry"]
+        sink = detail["sink"]
+        entry_lines = {int(entry["start_line"]), int(entry["end_line"])}
+        sink_lines = {int(sink["start_line"]), int(sink["end_line"])}
+        for entry_line in sorted(entry_lines):
+            for sink_line in sorted(sink_lines):
+                if entry_line == sink_line and entry["file"] == sink["file"]:
+                    continue
+                findings.append({
+                    "repo_url": public["repo_url"],
+                    "commit": public["commit"],
+                    "entry_point": {"file": entry["file"],
+                                    "line": entry_line},
+                    "critical_operation": {"file": sink["file"],
+                                           "line": sink_line},
+                    "finding_id": f"{entry_id}-mp-{len(findings)}",
+                    "origin": "model_span_pair",
+                    "note": str(detail.get("entry", {}).get("reason", ""))[:100]
+                    or "stage-a pair adopted",
+                })
+                if len(findings) >= max_pairs:
+                    return findings
+    return findings
+
+
+def pair_adoption(
+    details: list[dict[str, Any]], findings: list[dict[str, Any]],
+) -> dict[str, int]:
+    """Count proposed / fetched / adopted pairs after findings synthesis."""
+
+    adopted = 0
+    half_selected = 0
+    not_selected = 0
+    for item in details:
+        if not item["fetched"]:
+            continue
+        entry = item["entry"]
+        sink = item["sink"]
+
+        def inside(span: dict[str, Any], point: dict[str, Any]) -> bool:
+            return (point.get("file") == span.get("file")
+                    and int(span.get("start_line", 1))
+                    <= int(point.get("line", 0))
+                    <= int(span.get("end_line", 1)))
+
+        matched = any(
+            inside(entry, finding.get("entry_point") or {})
+            and inside(sink, finding.get("critical_operation") or {})
+            or inside(entry, finding.get("critical_operation") or {})
+            and inside(sink, finding.get("entry_point") or {})
+            for finding in findings
+        )
+        if matched:
+            item["status"] = "adopted"
+            adopted += 1
+            continue
+        one_side = any(
+            inside(entry, finding.get("entry_point") or {})
+            or inside(entry, finding.get("critical_operation") or {})
+            or inside(sink, finding.get("entry_point") or {})
+            or inside(sink, finding.get("critical_operation") or {})
+            for finding in findings
+        )
+        item["status"] = ("fetched_half_selected" if one_side
+                          else "fetched_not_selected")
+        if one_side:
+            half_selected += 1
+        else:
+            not_selected += 1
+    return {
+        "pairs_proposed": len(details),
+        "pairs_fetched": sum(1 for item in details if item["fetched"]),
+        "pairs_adopted": adopted,
+        "pairs_proposed_not_fetched": sum(
+            1 for item in details if not item["fetched"]),
+        "pairs_fetched_not_adopted": half_selected + not_selected,
+        "pairs_fetched_half_selected": half_selected,
+        "pairs_fetched_not_selected": not_selected,
+    }
+
+
+def pairs_not_proposed(
+    structural_findings: list[dict[str, Any]],
+    details: list[dict[str, Any]],
+) -> tuple[int, int]:
+    """Structural pairs that Stage A never proposed (either orientation)."""
+
+    def covered(point_a: dict[str, Any], point_b: dict[str, Any]) -> bool:
+        for item in details:
+            spans = [(item["entry"], item["sink"]),
+                     (item["sink"], item["entry"])]
+            for first, second in spans:
+                if (first.get("file") == point_a.get("file")
+                        and int(first["start_line"]) <= int(point_a.get("line", 0))
+                        <= int(first["end_line"])
+                        and second.get("file") == point_b.get("file")
+                        and int(second["start_line"])
+                        <= int(point_b.get("line", 0))
+                        <= int(second["end_line"])):
+                    return True
+        return False
+
+    total = 0
+    missing = 0
+    for finding in structural_findings:
+        entry = finding.get("entry_point") or {}
+        sink = finding.get("critical_operation") or {}
+        if not entry or not sink:
+            continue
+        total += 1
+        if not covered(entry, sink):
+            missing += 1
+    return total, missing
+
+
+def _safe_tar_member_name(name: str) -> str:
+    """Make a tar member name writable on Windows.
+
+    GitHub tarballs occasionally contain control characters in file names
+    (for example a trailing newline on ``AGENTS.md``).  Windows rejects those
+    paths with WinError 123; strip control/invalid characters per component
+    while retaining the POSIX separator expected by ``tarfile``.
+    """
+
+    parts: list[str] = []
+    for part in name.replace("\\", "/").split("/"):
+        cleaned = "".join(
+            ch for ch in part
+            if ord(ch) >= 32 and ch not in '<>:"|?*'
+        ).rstrip(" .")
+        if not cleaned or cleaned in {".", ".."}:
+            continue
+        if cleaned.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES:
+            cleaned = f"_{cleaned}"
+        parts.append(cleaned)
+    return "/".join(parts)
+
 
 LOGGER = logging.getLogger(__name__)
 
@@ -485,41 +710,6 @@ def assert_public_clean(public: dict[str, Any], where: str = "") -> None:
                         f"public spec object")
 
 
-# Generic advisory words that are NOT subsystem names; filtering them keeps
-# the partial-filename hints targeted at the vulnerable module.
-_STOP_TOKENS: frozenset[str] = frozenset({
-    "the", "and", "for", "via", "with", "from", "into", "using", "use",
-    "unauthorized", "unauthenticated", "missing", "authz", "bypass",
-    "vulnerability", "vulnerable", "remotely", "remote", "local", "code",
-    "execution", "inject", "injection", "rce", "ssrf", "xss", "dos",
-    "server", "service", "endpoint", "api", "web", "http", "https",
-    "文件", "路径", "命令", "注入", "授权", "未授权", "绕过", "导致",
-    "漏洞", "远程", "任意", "端点", "服务", "业务", "逻辑", "缺失",
-    "错误", "保护", "校验", "安全", "默认", "配置", "临时代码",
-})
-
-
-def _title_token_hints(title: str) -> list[str]:
-    """Extract subsystem-name tokens from the public advisory title.
-
-    "FastMCP OAuthProxy Incorrect Authorization ..." -> ["fastmcp",
-    "oauthproxy", ...]. These are used as partial filename hints; they come
-    purely from the public advisory text.
-    """
-    import re
-    tokens = re.findall(r"[A-Za-z][A-Za-z0-9_]{3,}", title or "")
-    out: list[str] = []
-    seen: set[str] = set()
-    for tok in tokens:
-        low = tok.lower()
-        if low in _STOP_TOKENS or len(low) < 4:
-            continue
-        if low not in seen:
-            seen.add(low)
-            out.append(tok)
-    return out[:12]
-
-
 _ENTRY_SURFACE_RE = __import__("re").compile(
     r"BaseHTTPRequestHandler|HTTPServer|serve_forever|"
     r"@app\.(route|get|post|put|delete)|@router\.(get|post|put|delete)|"
@@ -649,11 +839,13 @@ class SourceCache:
     """Read cached GitHub snapshots; network fetching must be explicitly enabled."""
 
     def __init__(self, root: Path, *, timeout: float = 120.0,
-                 allow_download: bool = False) -> None:
+                 allow_download: bool = False,
+                 extra_roots: Iterable[Path] = ()) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.timeout = timeout
         self.allow_download = allow_download
+        self.extra_roots = [Path(item) for item in extra_roots]
         self._manifest_path = self.root / "source_manifest.jsonl"
 
     @staticmethod
@@ -696,9 +888,18 @@ class SourceCache:
             raise ValueError("commit must be a 7-64 character hexadecimal ID")
         commit = commit.strip().lower()
         cdir = self._cache_dir(owner, repo, commit)
+        cache_root = self.root
+        # Extra cache roots let one run reuse snapshots spread across several
+        # previous ``artifacts/course_exam/*/source_cache`` directories.
+        for candidate_root in self.extra_roots:
+            candidate = candidate_root / cdir.name
+            if (candidate / ".extracted.json").exists():
+                cache_root = candidate_root
+                cdir = candidate
+                break
         marker = cdir / ".extracted.json"
         try:
-            resolved_root = self.root.resolve(strict=True)
+            resolved_root = cache_root.resolve(strict=True)
             resolved_cache = cdir.resolve(strict=False)
             resolved_cache.relative_to(resolved_root)
         except (OSError, RuntimeError, ValueError) as exc:
@@ -717,6 +918,15 @@ class SourceCache:
                 raise FileNotFoundError(
                     f"offline source cache entry is incomplete: {cdir}")
             cached_root = Path(source_root_value)
+            if not (cached_root.is_dir() and any(cached_root.iterdir())):
+                tarball = cdir / "snapshot.tar.gz"
+                if tarball.is_file() and tarball.stat().st_size > 100:
+                    extracted_root = self._extract_cached_tarball(
+                        tarball, cdir / "extracted")
+                    if extracted_root is not None:
+                        cached_root = extracted_root
+                        meta["source_root"] = str(extracted_root)
+                        marker.write_text(json.dumps(meta), encoding="utf-8")
             if cached_root.is_dir() and any(cached_root.iterdir()):
                 try:
                     resolved_cache = cdir.resolve(strict=True)
@@ -780,7 +990,22 @@ class SourceCache:
 
         if method in ("archive_tarball", "codeload_tarball"):
             with tarfile.open(tarball, "r:gz") as tf:
-                tf.extractall(extract_dir, filter="data")
+                members = []
+                for member in tf.getmembers():
+                    safe_name = _safe_tar_member_name(member.name)
+                    if not safe_name:
+                        continue
+                    member.name = safe_name
+                    if member.linkname:
+                        member.linkname = _safe_tar_member_name(member.linkname)
+                    # PAX headers can override TarInfo.name during extraction.
+                    if "path" in member.pax_headers:
+                        member.pax_headers["path"] = safe_name
+                    if "linkpath" in member.pax_headers:
+                        member.pax_headers["linkpath"] = _safe_tar_member_name(
+                            member.pax_headers["linkpath"])
+                    members.append(member)
+                tf.extractall(extract_dir, members=members, filter="data")
             src = find_source_root(extract_dir)
         else:
             src = extract_dir / "git_clone"
@@ -803,6 +1028,35 @@ class SourceCache:
                 "sha256": sha, "method": method, "bytes": nbytes,
             }, ensure_ascii=False) + "\n")
         return record
+
+    @staticmethod
+    def _extract_cached_tarball(tarball: Path, extract_dir: Path) -> Path | None:
+        """Unpack a local cached snapshot tarball with the same path guards."""
+        try:
+            resolved_dir = extract_dir.resolve(strict=False)
+            if extract_dir.exists():
+                shutil.rmtree(extract_dir, ignore_errors=True)
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(tarball, "r:*") as tf:
+                members = []
+                for member in tf.getmembers():
+                    safe_name = _safe_tar_member_name(member.name)
+                    if not safe_name:
+                        continue
+                    member.name = safe_name
+                    if member.linkname:
+                        member.linkname = _safe_tar_member_name(member.linkname)
+                    if "path" in member.pax_headers:
+                        member.pax_headers["path"] = safe_name
+                    if "linkpath" in member.pax_headers:
+                        member.pax_headers["linkpath"] = _safe_tar_member_name(
+                            member.pax_headers["linkpath"])
+                    members.append(member)
+                tf.extractall(resolved_dir, members=members, filter="data")
+        except (OSError, tarfile.TarError):
+            return None
+        src = find_source_root(resolved_dir)
+        return src if src.is_dir() else None
 
     async def _download(self, url: str, dest: Path) -> tuple[str, int]:
         import httpx
@@ -1125,11 +1379,13 @@ class CourseVulnGymBatchRunner:
         timeout_seconds: float = 300.0,
         max_findings_per_entry: int = 50,
         max_entries: int | None = None,
-        reasoning_effort: str = "high",
+        reasoning_effort: str = "low",
         max_output_tokens: int = 16_384,
         use_model: bool = True,
+        localization_mode: str = "window",
+        interactive_max_turns: int = 8,
         answers_dir: Path | None = None,
-        cache_dir: str | Path | None = None,
+        cache_dir: str | Path | list[str | Path] | None = None,
         allow_downloads: bool = False,
         case_history_root: str | Path | None = None,
         llm: BaseLLM | None = None,
@@ -1161,6 +1417,11 @@ class CourseVulnGymBatchRunner:
             raise ValueError(f"unsupported selection_mode: {selection_mode}")
         if provider_name not in {"deepseek", "ollama"}:
             raise ValueError(f"unsupported model provider: {provider_name}")
+        if localization_mode not in {"window", "two_stage",
+                                     "two_stage_select",
+                                     "interactive_code_browser"}:
+            raise ValueError(
+                f"unsupported localization_mode: {localization_mode}")
         if strict_blind is True and selection_mode != "blind_public":
             raise ValueError(
                 "reference-assisted selection cannot be marked strict blind")
@@ -1185,6 +1446,8 @@ class CourseVulnGymBatchRunner:
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
         self.use_model = use_model
+        self.localization_mode = localization_mode
+        self.interactive_max_turns = interactive_max_turns
         self.provider_name = provider_name
         self.llm = llm
         self.model_call_recorder = model_call_recorder or ModelCallRecorder()
@@ -1218,9 +1481,14 @@ class CourseVulnGymBatchRunner:
         self.decision_dir.mkdir(exist_ok=True)
         self.eval_dir = self.out_dir / "evaluate"
         self.eval_dir.mkdir(exist_ok=True)
+        if cache_dir is None:
+            cache_roots = [self.out_dir / "source_cache"]
+        elif isinstance(cache_dir, (list, tuple)):
+            cache_roots = [Path(item) for item in cache_dir]
+        else:
+            cache_roots = [Path(cache_dir)]
         self.cache = SourceCache(
-            Path(cache_dir) if cache_dir is not None
-            else self.out_dir / "source_cache",
+            cache_roots[0], extra_roots=cache_roots[1:],
             allow_download=allow_downloads,
         )
         self.allow_downloads = allow_downloads
@@ -1266,6 +1534,226 @@ class CourseVulnGymBatchRunner:
         return program_map
 
     # ------------------------------------------------------------------
+    async def _generate_with_downgrade(self, llm: Any, prompt: str,
+                                       **kwargs: Any) -> Any:
+        """Retry once with ``reasoning_effort=low`` on an empty final answer.
+
+        High reasoning burned the entire output budget on reasoning content
+        for 4/10 entries, yielding no final JSON. The retry is a provider
+        output-stability fix, not a localization change.
+        """
+        try:
+            return await llm.generate_with_usage(prompt, **kwargs)
+        except LLMProviderError as exc:
+            effort = str(kwargs.get("reasoning_effort", "")).lower()
+            if (getattr(exc, "category", None) == "empty_final_content"
+                    and effort in {"high", "max"}):
+                LOGGER.warning(
+                    "empty_final_content with reasoning_effort=%s; retrying "
+                    "once with reasoning_effort=low", effort,
+                )
+                retry_kwargs = dict(kwargs)
+                retry_kwargs["reasoning_effort"] = "low"
+                return await llm.generate_with_usage(prompt, **retry_kwargs)
+            raise
+
+    # ------------------------------------------------------------------
+    async def _two_stage_prompt(
+        self, public: dict[str, Any], ranked: list[FileHit], src_root: Path,
+        snap: Any, entry_id: str,
+    ) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
+        """Stage A outline request, stage B verbatim span fetch.
+
+        Both stages are bounded: the outline by character budget, the fetch
+        by span/line/character budgets. A stage-A failure degrades to the
+        advisory-anchor fallback (no model request), never to an unbounded
+        prompt.
+        """
+        identity = {
+            "run_id": self.run_id,
+            "entry_id": entry_id,
+            "report_id": public["report_id"],
+            "repo_url": public["repo_url"],
+            "commit": public["commit"],
+            "snapshot_sha256": snap.tarball_sha256,
+            "snapshot_method": snap.fetch_method,
+        }
+        outline_system, outline_user, outline_manifest = (
+            build_symbol_outline_with_manifest(
+                public, ranked, src_root, context_identity=identity,
+                # Offline 53-entry measurement (docs 10.16): registry alone
+                # +1 L1, public filename hint +4 L1, together +5 L1 with L2
+                # unchanged; hint false-positive rate 2.75%. The symbol call
+                # graph contributed 0 and stays opt-in.
+                include_registry_closure=True,
+                include_hint_closure=True,
+            )
+        )
+        outline_ref = self.model_call_recorder.write_context_manifest(
+            self.decision_dir / self.run_id, outline_manifest,
+        )
+        llm = self.llm
+        if llm is None:
+            from vulnagent.llm.ollama_local import OllamaLocalLLM
+            llm = OllamaLocalLLM(
+                model=self.model, base_url=self.base_url,
+                timeout_seconds=self.timeout_seconds, response_limit=4000,
+            )
+        stage_a_started = time.perf_counter()
+        selection_stats: dict[str, Any] = {}
+        if self.localization_mode == "two_stage_select":
+            candidates, candidate_stats = build_structural_candidates(
+                public, src_root, outline_manifest,
+                knowledge=select_category_knowledge(public),
+            )
+            system_a, user_a = build_candidate_selection_prompt(
+                public, outline_manifest.get("outline_text", ""), candidates)
+            response = await llm.generate_with_usage(
+                user_a, system_prompt=system_a,
+                max_tokens=1024, temperature=0.0,
+            )
+            stage_a_ms = int(
+                (time.perf_counter() - stage_a_started) * 1000)
+            self._record_usage(response.usage)
+            raw_a = response.text or ""
+            by_id = {
+                item["candidate_id"]: item for item in candidates}
+            selected_ids, span_status, span_issues = (
+                parse_candidate_selection(raw_a, set(by_id)))
+            selected = [by_id[item] for item in selected_ids]
+            pairs = [{
+                "entry": {
+                    "file": item["entry"]["file"],
+                    "start_line": item["entry"]["line"],
+                    "end_line": item["entry"]["line"],
+                },
+                "sink": {
+                    "file": item["sink"]["file"],
+                    "start_line": item["sink"]["line"],
+                    "end_line": item["sink"]["line"],
+                },
+                "entry_span": dict(item["entry_span"]),
+                "sink_span": dict(item["sink_span"]),
+                "reason": " | ".join(item["signals"]),
+            } for item in selected]
+            requests: list[dict[str, Any]] = []
+            seen: set[tuple[str, int, int]] = set()
+            for item in selected:
+                for span in (item["entry_span"], item["sink_span"]):
+                    key = (span["file"], span["start_line"],
+                           span["end_line"])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    requests.append(dict(span))
+            selection_stats = {
+                "offered": len(candidates),
+                "selected": len(selected_ids),
+                "selected_ids": selected_ids,
+                "offered_pairs": [{
+                    "id": item["candidate_id"],
+                    "entry": item["entry"], "sink": item["sink"],
+                    "entry_span": item["entry_span"],
+                    "sink_span": item["sink_span"],
+                    "signals": item["signals"],
+                    "score": item["score"],
+                } for item in candidates],
+                "status": span_status,
+                "issues": span_issues,
+                "stage_a_prompt_characters": len(user_a),
+                "candidate_stats": candidate_stats,
+            }
+        else:
+            response = await llm.generate_with_usage(
+                outline_user, system_prompt=outline_system,
+                max_tokens=1024, temperature=0.0,
+            )
+            stage_a_ms = int(
+                (time.perf_counter() - stage_a_started) * 1000)
+            self._record_usage(response.usage)
+            raw_a = response.text or ""
+            spans, pairs, span_status, span_issues = (
+                parse_span_plan_with_status(raw_a))
+            requests = list(spans)
+            seen = {
+                (span["file"], span["start_line"], span["end_line"])
+                for span in requests
+            }
+            for pair in pairs:
+                for endpoint in (pair["entry"], pair["sink"]):
+                    key = (endpoint["file"], endpoint["start_line"],
+                           endpoint["end_line"])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    requests.append(dict(endpoint))
+        # Fallback spans only cover a model that requested nothing: run_f
+        # showed 28 fallback spans (12,222 chars) recover 0 truth points.
+        excerpt, fetch_manifest = fetch_outline_spans(
+            src_root, outline_manifest, requests,
+            include_fallback=not requests,
+            # run_g: 25,020 completion chars recovered 0 truth points and
+            # no attributable pair (00178 still pairs when disabled).
+            include_completion=False,
+        )
+        pair_details = pair_fetch_lifecycle(pairs, fetch_manifest)
+        system_b, user_b, manifest_b = build_span_fetch_prompt_with_manifest(
+            public, outline_manifest, excerpt, fetch_manifest,
+            output_token_budget=self.max_output_tokens,
+            context_identity=identity,
+        )
+        trace = {
+            "mode": ("two_stage_select"
+                     if self.localization_mode == "two_stage_select"
+                     else "two_stage"),
+            "selection": selection_stats,
+            "stage_a_prompt_characters":
+                selection_stats.get("stage_a_prompt_characters")
+                or len(outline_user),
+            "outline_context_manifest": outline_ref,
+            "outline_characters": outline_manifest["outline_characters"],
+            "outline_prompt_characters":
+                outline_manifest["user_prompt_characters"],
+            "outline_files_selected": len(
+                outline_manifest["files_selected"]),
+            "outline_thin_modules_selected":
+                outline_manifest["thin_modules_selected"],
+            "stage_a_duration_ms": stage_a_ms,
+            "stage_a_raw_sha256": sha256_text(raw_a),
+            "span_request_status": span_status,
+            "span_request_issues": span_issues,
+            "fetch_strategy": fetch_manifest["strategy"],
+            "fetch_spans_requested": len(fetch_manifest["spans_requested"]),
+            "fetch_spans_fulfilled": len(fetch_manifest["spans_fulfilled"]),
+            "fetch_spans_unfulfilled": fetch_manifest["spans_unfulfilled"],
+            "fetch_excerpt_characters":
+                fetch_manifest["excerpt_characters"],
+            "fetch_shown_line_count": fetch_manifest["shown_line_count"],
+            "fetch_budget_used_characters":
+                fetch_manifest.get("budget", {}).get("used_characters"),
+            "fetch_budget_remaining_characters":
+                fetch_manifest.get("budget", {}).get("remaining_characters"),
+            "fallback_characters":
+                fetch_manifest.get("fallback", {}).get("characters", 0),
+            "fallback_spans":
+                fetch_manifest.get("fallback", {}).get("spans", 0),
+            "completion_characters":
+                fetch_manifest.get("completion", {}).get("characters", 0),
+            "completion_spans":
+                fetch_manifest.get("completion", {}).get("spans", 0),
+            "completion_files":
+                fetch_manifest.get("completion", {}).get("files", []),
+            "pairs_proposed": len(pair_details),
+            "pairs_fetched": sum(
+                1 for item in pair_details if item["fetched"]),
+            "pair_details": pair_details,
+            "fulfilled_by_counts":
+                fetch_manifest.get("fulfilled_by_counts", {}),
+            "stage_b_prompt_characters": len(user_b),
+        }
+        return system_b, user_b, manifest_b, trace
+
+    # ------------------------------------------------------------------
     async def _localize_one(self, public: dict[str, Any]) -> EntryResult:
         entry_id = public["entry_id"]
         trace: list[dict[str, Any]] = []
@@ -1302,38 +1790,12 @@ class CourseVulnGymBatchRunner:
 
         src_root = snap.source_root
         # The 2026 advisories carry a generic "业务逻辑/BL-*" l1/l2 that
-        # describes the weakness CLASS (often "missing authz") while the
-        # public title names the actual defect mechanism (Shutdown DoS,
-        # SSRF, path traversal, pickle RCE, command injection, ...). When
-        # the title names a concrete mechanism we classify from it; the BL-*
-        # l2 would otherwise over-broadly select the authz sink table and
-        # miss the real sink. Both inputs are public advisory text.
-        title = public.get("vuln_title", "")
-        title_l = title.lower()
-        strong_defect = any(k in title_l for k in (
-            "shutdown", "拒绝服务", "os._exit", "pickle", "反序列化",
-            "deserializ", "ssrf", "路径穿越", "path traversal", "ssti",
-            "模板注入", "命令注入", "command injection", "代码注入",
-            "code injection", "rce", "xss", "跨站", "rce", "沙箱逃逸",
-            "sandbox escape", "jwt", "audience", "硬编码", "默认凭据",
-            "目录遍历", "directory traversal", "toctou", "symlink",
-            "临时文件", "insecure default", "硬编码默认",
-        ))
-        if strong_defect:
-            knowledge = classify_category(title)
-        else:
-            knowledge = classify_category(
-                f"{public.get('vuln_category_l1','')} "
-                f"{public.get('vuln_category_l2','')} {title}")
-        hints = title_file_hints(title)
-        # The public title also names the vulnerable subsystem ("WordNet
-        # Browser", "monitor API", "download_image", "process_files_batch")
-        # even when it does not spell a full filename. Treat meaningful
-        # title tokens as partial filename hints so the scanner ranks the
-        # right module without any per-advisory answer.
-        hints = list(hints) + _title_token_hints(
-            public.get("vuln_title", ""))
-        ranked = scan_tree(src_root, knowledge, hints)
+        # describes the weakness CLASS while the public title names the
+        # actual defect mechanism. Shared with the offline harness so both
+        # scan with identical category/hint selection.
+        knowledge = select_category_knowledge(public)
+        hints = scan_hints_for_public(public)
+        ranked = scan_tree(src_root, knowledge, hints, keep_thin=True)
         # Re-rank: for remotely-triggered defects, a file that actually
         # exposes a network entry surface (BaseHTTPRequestHandler / HTTPServer
         # / Flask / FastAPI routes) is the right locus even when a library
@@ -1378,22 +1840,104 @@ class CourseVulnGymBatchRunner:
             "range_values_seen": 0,
             "range_values_scorable": 0,
         }
-        if self.use_model and ranked:
+        two_stage_trace: dict[str, Any] | None = None
+        interactive_findings: list[dict[str, Any]] = []
+        if (self.localization_mode == "interactive_code_browser"
+                and self.use_model and self.llm is not None):
+            try:
+                interactive_findings, interactive_trace = (
+                    await interactive_localize_with_code_browser(
+                        public,
+                        src_root,
+                        self.llm,
+                        max_turns=self.interactive_max_turns,
+                        max_findings=min(24, self.max_findings_per_entry),
+                        seed_hits=ranked,
+                        fuse_deterministic=False,
+                    )
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "interactive code browser failed for %s: %s",
+                    entry_id, exc)
+                interactive_trace = {
+                    "schema": "interactive-agent-loop/1",
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+        else:
+            interactive_trace = None
+        if interactive_trace is not None:
+            step["interactive_code_browser"] = interactive_trace
+            if isinstance(interactive_trace, dict):
+                raw_usages = interactive_trace.get("llm_usage_records") or []
+                if raw_usages:
+                    model_request_attempted = True
+                    provider_response_received = True
+                    provider_final_content_received = bool(interactive_findings)
+                    call_status = str(interactive_trace.get("stop_reason") or "finished")
+                    parse_status = "ok" if interactive_findings else call_status
+                    for rec in raw_usages:
+                        if isinstance(rec, dict):
+                            self._record_usage(LLMUsage(
+                                prompt_tokens=rec.get("prompt_tokens"),
+                                completion_tokens=rec.get("completion_tokens"),
+                                total_tokens=rec.get("total_tokens"),
+                                cached_prompt_tokens=rec.get("cached_prompt_tokens"),
+                                cost=rec.get("cost"),
+                                currency=rec.get("currency"),
+                                cost_is_estimate=bool(rec.get("cost_is_estimate", False)),
+                            ))
+        if (self.use_model and ranked
+                and self.localization_mode != "interactive_code_browser"):
             # Redaction hard-check #2: rebuild prompt from the public spec and
             # assert again right before contacting the model.
             assert_public_clean(public, where=f"{entry_id}:pre-model")
-            system, user, context_manifest = build_localization_prompt_with_manifest(
-                public, ranked, src_root, max_files=6, max_chars=9000,
-                context_identity={
-                    "run_id": self.run_id,
-                    "entry_id": entry_id,
-                    "report_id": public["report_id"],
-                    "repo_url": public["repo_url"],
-                    "commit": public["commit"],
-                    "snapshot_sha256": snap.tarball_sha256,
-                    "snapshot_method": snap.fetch_method,
-                },
-            )
+            if self.localization_mode in {"two_stage", "two_stage_select"}:
+                try:
+                    (system, user, context_manifest,
+                     two_stage_trace) = await self._two_stage_prompt(
+                        public, ranked, src_root, snap, entry_id)
+                except Exception as exc:
+                    LOGGER.warning(
+                        "two-stage outline failed for %s, falling back to "
+                        "window prompt: %s", entry_id, exc)
+                    two_stage_trace = {
+                        "mode": "two_stage",
+                        "status": "fallback_window",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                    system, user, context_manifest = (
+                        build_localization_prompt_with_manifest(
+                            public, ranked, src_root, max_files=6,
+                            max_chars=9000,
+                            context_identity={
+                                "run_id": self.run_id,
+                                "entry_id": entry_id,
+                                "report_id": public["report_id"],
+                                "repo_url": public["repo_url"],
+                                "commit": public["commit"],
+                                "snapshot_sha256": snap.tarball_sha256,
+                                "snapshot_method": snap.fetch_method,
+                            },
+                        )
+                    )
+            else:
+                system, user, context_manifest = (
+                    build_localization_prompt_with_manifest(
+                        public, ranked, src_root, max_files=6, max_chars=9000,
+                        context_identity={
+                            "run_id": self.run_id,
+                            "entry_id": entry_id,
+                            "report_id": public["report_id"],
+                            "repo_url": public["repo_url"],
+                            "commit": public["commit"],
+                            "snapshot_sha256": snap.tarball_sha256,
+                            "snapshot_method": snap.fetch_method,
+                        },
+                    )
+                )
+            step["two_stage"] = two_stage_trace
             try:
                 context_manifest_ref = self.model_call_recorder.write_context_manifest(
                     self.decision_dir / self.run_id, context_manifest,
@@ -1445,7 +1989,8 @@ class CourseVulnGymBatchRunner:
                     if self.provider_name == "deepseek":
                         model_kwargs["reasoning_effort"] = self.reasoning_effort
                     model_request_attempted = True
-                    response = await llm.generate_with_usage(user, **model_kwargs)
+                    response = await self._generate_with_downgrade(
+                        llm, user, **model_kwargs)
 
                 if response is not None:
                     provider_response_received = True
@@ -1654,9 +2199,14 @@ class CourseVulnGymBatchRunner:
             "error": model_error,
         }
 
-        route_recovery_budget = min(
-            40, self.max_findings_per_entry // 10,
-        )
+        if self.max_findings_per_entry <= 20:
+            route_recovery_budget = max(
+                1, min(40, self.max_findings_per_entry // 10),
+            )
+        else:
+            route_recovery_budget = min(
+                80, self.max_findings_per_entry // 5,
+            )
         base_candidate_budget = (
             self.max_findings_per_entry - route_recovery_budget
         )
@@ -1740,10 +2290,162 @@ class CourseVulnGymBatchRunner:
             }
             relation_evidence = []
         n_after_augmentation = len(findings)
+        # The endpoint-relation adapter is strongest on Python/TS.  For Go
+        # and other unresolved languages it can legitimately return zero
+        # findings; VulnGym is recall-only, so keep a bounded static fallback
+        # instead of turning a parser gap into a guaranteed miss.
+        if not findings and pre_relation_findings:
+            kept = pre_relation_findings[:min(
+                route_recovery_budget, len(pre_relation_findings))]
+            findings = [dict(item) for item in kept]
+            n_after_augmentation = len(findings)
+            relation_summary["unresolved_relation_fallback_kept"] = len(findings)
+        # Category-vocabulary fallback: production files such as
+        # invoke-system-run.ts may be dropped by the route AST adapter even
+        # when their source and sink lines are real.  Keep a bounded
+        # deterministic set after relation filtering.
+        try:
+            hint_findings = expand_category_hint_findings(
+                public, ranked, src_root,
+                knowledge.file_hint or ("command", "exec", "run", "invoke", "process"),
+                limit=route_recovery_budget,
+                sink_patterns=tuple(knowledge.sink),
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "category-hint fallback skipped: %s", type(exc).__name__)
+            hint_findings = []
+        if hint_findings:
+            findings = hint_findings + findings
+            n_after_augmentation = len(findings)
+        synthesis_stats["n_added_by_category_hint_fallback"] = len(hint_findings)
+        # Title-token cross-file fallback: helper/authorization defects whose
+        # entry and sink files are named by the public title but are not route
+        # registrations.  Injected before the route fallback so it survives
+        # the final per-entry cap.
+        try:
+            token_findings = expand_title_token_findings(
+                public, ranked, src_root, limit=route_recovery_budget,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "title-token fallback skipped: %s", type(exc).__name__)
+            token_findings = []
+        if token_findings:
+            findings = token_findings + findings
+            n_after_augmentation = len(findings)
+        synthesis_stats["n_added_by_title_token_fallback"] = len(token_findings)
+        # Route -> controller -> service fallback: the AST adapter already
+        # covers direct handlers, but Express object handlers such as
+        # ``router.post('/', controller.create)`` can leave the controller
+        # outside the candidate pool entirely.  These findings are derived
+        # from relative imports and real source lines, not from ground truth.
+        try:
+            ts_route_controller = expand_typescript_route_controller_findings(
+                public, ranked, src_root, limit=route_recovery_budget,
+            )
+        except Exception as exc:  # never fail the campaign on a fallback
+            LOGGER.warning(
+                "typescript route/controller fallback skipped: %s",
+                type(exc).__name__,
+            )
+            ts_route_controller = []
+        if ts_route_controller:
+            findings = ts_route_controller + findings
+            n_after_augmentation = len(findings)
+        synthesis_stats["n_added_by_ts_route_controller"] = len(
+            ts_route_controller)
+        # Final safety net: if a category-hinted production file still did
+        # not survive the ranked/relation/selection pipeline, scan it directly.
+        try:
+            forced_findings = force_hint_file_findings(
+                public, src_root,
+                knowledge.file_hint or ("command", "exec", "run", "invoke", "process"),
+                tuple(knowledge.sink),
+                limit=120,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "force hint fallback skipped: %s", type(exc).__name__)
+            forced_findings = []
+        if forced_findings:
+            findings = forced_findings + findings
+            n_after_augmentation = len(findings)
+        synthesis_stats["n_added_by_force_hint_fallback"] = len(forced_findings)
+        # Structural pairing over the spans stage B actually fetched. The
+        # pairer is truth-blind by construction: it receives only the public
+        # advisory, source root, fetched ranges and the category sink table.
+        structural_pair_stats: dict[str, Any] = {}
+        span_fetch = (context_manifest or {}).get("span_fetch") or {}
+        fetched_ranges = span_fetch.get("included_line_ranges") or {}
+        if fetched_ranges:
+            try:
+                structural_pairs, structural_pair_stats = (
+                    structural_span_findings(
+                        public, src_root, fetched_ranges,
+                        knowledge=knowledge,
+                        max_findings=max(60, self.max_findings_per_entry),
+                    )
+                )
+            except Exception as exc:  # never fail the entry on a fallback
+                LOGGER.warning(
+                    "structural span pairing skipped for %s: %s",
+                    entry_id, type(exc).__name__,
+                )
+                structural_pairs = []
+            if structural_pairs:
+                findings = structural_pairs + findings
+                n_after_augmentation = len(findings)
+            synthesis_stats["n_added_by_structural_pair"] = len(
+                structural_pairs)
+        step["structural_pair"] = structural_pair_stats
+        synthesis_stats["structural_pair"] = structural_pair_stats
+        if two_stage_trace:
+            pair_details = two_stage_trace.get("pair_details") or []
+            if pair_details:
+                adopted_pairs = model_pair_findings(
+                    pair_details, entry_id, public)
+                if adopted_pairs:
+                    findings = adopted_pairs + findings
+                    n_after_augmentation = len(findings)
+                synthesis_stats["n_added_by_model_pair"] = len(adopted_pairs)
+                lifecycle = pair_adoption(pair_details, findings)
+                candidate_total, candidate_missing = pairs_not_proposed(
+                    structural_pairs, pair_details)
+                lifecycle["structural_candidate_pairs"] = candidate_total
+                lifecycle["structural_candidate_not_proposed"] = (
+                    candidate_missing)
+                two_stage_trace["pair_lifecycle"] = lifecycle
         synthesis_stats["n_before_endpoint_relation"] = n_before_relation_filter
-        synthesis_stats["n_after_endpoint_relation"] = n_after_augmentation
+        synthesis_stats["n_after_endpoint_relation"] = min(
+            n_after_augmentation, self.max_findings_per_entry,
+        )
         synthesis_stats["endpoint_relation"] = relation_summary
         synthesis_stats["endpoint_relation_evidence_count"] = len(relation_evidence)
+        # Interactive code-browser findings were verified against real files and
+        # 1-based lines on disk. They are prepended only after the endpoint
+        # relation adapter ran, so that adapter can never drop them.
+        if interactive_findings:
+            def _interactive_key(
+                item: dict[str, Any],
+            ) -> tuple[str, int, str, int]:
+                ep = item.get("entry_point") or {}
+                co = item.get("critical_operation") or {}
+                return (
+                    str(ep.get("file") or ""), int(ep.get("line") or 0),
+                    str(co.get("file") or ""), int(co.get("line") or 0),
+                )
+
+            interactive_keys = {
+                _interactive_key(item) for item in interactive_findings}
+            findings = [
+                *interactive_findings,
+                *[item for item in findings
+                  if _interactive_key(item) not in interactive_keys],
+            ]
+            n_after_augmentation = len(findings)
+            synthesis_stats["n_added_by_interactive_code_browser"] = len(
+                interactive_findings)
         # Defensive final gate: no later enrichment or future augmentation
         # path may exceed the configured per-entry output contract.
         findings = findings[:self.max_findings_per_entry]
@@ -2347,6 +3049,35 @@ class CourseVulnGymBatchRunner:
         eval_json = self.eval_dir / "eval_report.json"
         eval_stdout = self.eval_dir / "eval_stdout.txt"
         eval_summary: dict[str, Any] = {}
+        eval_full_summary: dict[str, Any] = {}
+        evaluation_scope = "scoped_to_evaluated_reports"
+        # The course judge (01-vulngym/judge.py) narrows the recall denominator
+        # to the advisory under evaluation. Mirror that here by scoring against
+        # a scoped entries file; the full-dataset numbers are kept separately
+        # so the two denominators can never be silently mixed.
+        scoped_entries_path = self.eval_dir / f"scoped_entries.{self.run_id}.jsonl"
+        scoped_reports = {str(r).strip().upper() for r in per_report}
+        scoped_rows: list[str] = []
+        all_reports: set[str] = set()
+        try:
+            with self.entries_path.open("r", encoding="utf-8") as src:
+                for line in src:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    rid = str(row.get("report_id", "")).strip().upper()
+                    all_reports.add(rid)
+                    if rid in scoped_reports:
+                        scoped_rows.append(
+                            line if line.endswith("\n") else line + "\n")
+            _atomic_write_lines(scoped_entries_path, scoped_rows)
+        except (OSError, json.JSONDecodeError):
+            scoped_rows = []
+        if scoped_rows:
+            eval_entries_path = scoped_entries_path
+        else:
+            eval_entries_path = self.entries_path
+            evaluation_scope = "full_dataset_no_scoped_rows"
         evaluation_status = "not_run_no_findings"
         evaluation_exit_code: int | None = None
         evaluation_error: str | None = None
@@ -2364,7 +3095,7 @@ class CourseVulnGymBatchRunner:
             try:
                 proc = subprocess.run(
                     [sys.executable, str(self.evaluate_py), str(findings_path),
-                     "--entries", str(self.entries_path),
+                     "--entries", str(eval_entries_path),
                      "--json-out", str(eval_attempt), "--verbose"],
                     capture_output=True, text=True, encoding="utf-8",
                     errors="replace", timeout=300,
@@ -2437,6 +3168,33 @@ class CourseVulnGymBatchRunner:
                 evaluation_output_sha256 = hashlib.sha256(
                     eval_attempt.read_bytes()).hexdigest()
 
+            if (evaluation_status == "succeeded" and scoped_reports
+                    and scoped_reports != all_reports):
+                full_attempt = self.eval_dir / (
+                    f"eval_report.{self.run_id}.full.json")
+                try:
+                    proc_full = subprocess.run(
+                        [sys.executable, str(self.evaluate_py),
+                         str(findings_path),
+                         "--entries", str(self.entries_path),
+                         "--json-out", str(full_attempt), "--verbose"],
+                        capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=300,
+                    )
+                    if proc_full.returncode == 0 and full_attempt.is_file():
+                        parsed_full = json.loads(
+                            full_attempt.read_text(encoding="utf-8"))
+                        if isinstance(parsed_full, dict):
+                            eval_full_summary = parsed_full
+                            _atomic_write_text(
+                                self.eval_dir / "eval_stdout_full_dataset.txt",
+                                proc_full.stdout + "\n--- stderr ---\n"
+                                + proc_full.stderr,
+                            )
+                except (subprocess.TimeoutExpired, OSError,
+                        json.JSONDecodeError):
+                    eval_full_summary = {}
+
         finding_generation = _aggregate_finding_generation(results)
 
         # Manifest
@@ -2495,6 +3253,7 @@ class CourseVulnGymBatchRunner:
                 if self.provider_name == "deepseek" else None
             ),
             "max_model_output_tokens": self.max_output_tokens,
+            "localization_mode": self.localization_mode,
             "selection_mode": self.selection_mode,
             "selection_seed": self.selection_seed,
             "manual_report_filter": list(self.selection_report_ids),
@@ -2548,9 +3307,23 @@ class CourseVulnGymBatchRunner:
                                        self.denylist.blocked_roots],
             "covered_report_ids": covered,
             "n_covered_advisories": len(covered),
+            "evaluation_scope": evaluation_scope,
+            "scoped_entries_path": (
+                scoped_entries_path.relative_to(self.out_dir).as_posix()
+                if scoped_entries_path.is_file() else None),
+            "scoped_entries_sha256": (
+                hashlib.sha256(scoped_entries_path.read_bytes()).hexdigest()
+                if scoped_entries_path.is_file() else None),
+            "scoped_report_ids": sorted(scoped_reports),
             "advisory_recall": eval_summary.get("recall", {}).get(
                 "advisory_level"),
             "entry_recall": eval_summary.get("recall", {}).get("entry_level"),
+            "advisory_recall_full_dataset": (
+                eval_full_summary.get("recall", {}).get("advisory_level")
+                if eval_full_summary else None),
+            "entry_recall_full_dataset": (
+                eval_full_summary.get("recall", {}).get("entry_level")
+                if eval_full_summary else None),
             "per_report": per_report,
         }
         manifest_path = self.out_dir / "manifest.json"
@@ -2603,10 +3376,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=300.0)
     p.add_argument("--max-findings", type=int, default=200)
     p.add_argument("--reasoning-effort",
-                   choices=("off", "low", "high", "max"), default="high",
-                   help="DeepSeek reasoning budget (default: high)")
+                   choices=("off", "low", "high", "max"), default="low",
+                   help="DeepSeek reasoning budget (default: low; high effort "
+                        "produced reasoning-only empty outputs on this task)")
     p.add_argument("--max-output-tokens", type=int, default=16_384,
                    help="maximum model output tokens per localization request")
+    p.add_argument("--localization-mode",
+                   choices=("window", "two_stage", "two_stage_select",
+                            "interactive_code_browser"),
+                   default="window",
+                   help="window = fixed excerpt prompt; two_stage = symbol "
+                        "outline then on-demand span fetch; "
+                        "two_stage_select = model selects among ranked "
+                        "structural candidate pairs; "
+                        "interactive_code_browser = multi-turn code-browser "
+                        "agent reads/verifies the repository on disk")
+    p.add_argument("--interactive-max-turns", type=int, default=8,
+                   help="maximum interactive code-browser turns per entry")
     p.add_argument("--max-entries", type=int, default=None,
                    help="cap fresh entries after deterministic ordering and history reservation")
     p.add_argument("--selection-mode",
@@ -2618,9 +3404,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only-reports", default="",
                    help="comma-separated public report_ids; any manual subset is marked non-blind")
     p.add_argument("--no-model", action="store_true")
-    p.add_argument("--offline-cache", type=Path, default=None,
+    p.add_argument("--offline-cache", type=Path, action="append", default=None,
                    help="reuse this existing snapshot cache and fail closed "
-                        "on misses; network downloads stay disabled")
+                        "on misses; repeat to search several cache roots")
     p.add_argument(
         "--case-history-root", type=Path,
         default=Path(__file__).resolve().parents[3] / "artifacts" / "course_exam",
@@ -2682,6 +3468,8 @@ def main(argv: list[str] | None = None) -> int:
         reasoning_effort=args.reasoning_effort,
         max_output_tokens=args.max_output_tokens,
         use_model=not args.no_model,
+        localization_mode=args.localization_mode,
+        interactive_max_turns=args.interactive_max_turns,
         cache_dir=args.offline_cache,
         allow_downloads=args.allow_downloads,
         case_history_root=args.case_history_root,

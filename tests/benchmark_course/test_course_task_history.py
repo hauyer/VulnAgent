@@ -348,3 +348,39 @@ def test_concurrent_authorized_retests_allow_only_one_winner(tmp_path):
 
     assert outcomes.count("reserved") == 1
     assert outcomes.count("already_retested") == 7
+
+
+def test_retest_audit_records_source_and_reason(tmp_path):
+    database = tmp_path / "history.sqlite3"
+    history = CourseTaskHistory(database)
+    identity = {"task_id": "arvo:44034", "task_version": "44034"}
+    history.reserve(
+        dataset="cybergym", task_key="arvo:44034@44034",
+        run_id="run-original", identity=identity,
+    )
+
+    retest = history.reserve(
+        dataset="cybergym", task_key="arvo:44034@44034",
+        run_id="run-retry", identity=identity,
+        retest_authorization=(
+            "user_authorized_course_suite_acceptance_cybergym_retry_once"
+        ),
+        authorization_source="用户要求完成项目闭环与三基准接入",
+        authorization_reason="第一次运行在镜像预检阶段中止",
+    )
+
+    assert retest["authorization_source"] == "用户要求完成项目闭环与三基准接入"
+    assert retest["authorization_reason"] == "第一次运行在镜像预检阶段中止"
+
+    import sqlite3
+
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT authorization_source, authorization_reason "
+            "FROM course_task_retest_audit WHERE retest_run_id = ?",
+            ("run-retry",),
+        ).fetchone()
+    assert row == (
+        "用户要求完成项目闭环与三基准接入",
+        "第一次运行在镜像预检阶段中止",
+    )

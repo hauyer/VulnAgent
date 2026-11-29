@@ -30,7 +30,7 @@ Usage::
     python -m vulnagent.benchmark.course_exam_runner \
         --task D:/.../tasks/01-vulngym \
         --out  artifacts/course_exam/01-vulngym \
-        --model deepseek-flash
+        --model deepseek-chat
 """
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ class CourseExamRunner:
         task_dir: str | Path,
         out_dir: str | Path,
         *,
-        model: str = "deepseek-flash",
+        model: str = "deepseek-chat",
         llm: BaseLLM | None = None,
         timeout_seconds: float = 300.0,
         model_max_output_tokens: int = 8_192,
@@ -150,6 +150,8 @@ class CourseExamRunner:
         use_model: bool = True,
         history_db_path: str | Path | None = None,
         retest_authorization: str | None = None,
+        authorization_source: str | None = None,
+        authorization_reason: str | None = None,
     ) -> None:
         self.task_dir = Path(task_dir).resolve()
         self.out_dir = Path(out_dir).resolve()
@@ -198,15 +200,17 @@ class CourseExamRunner:
             assistant=None,
         )
         self.max_findings = max_findings
-        self.route_recovery_budget = min(40, max_findings // 10)
+        self.route_recovery_budget = max(1, min(40, max_findings // 10))
         self.candidate_generation_budget = max(
-            0, max_findings - self.route_recovery_budget,
+            1, max_findings - self.route_recovery_budget,
         )
         self.use_model = use_model
         self.course_task_history = CourseTaskHistory(
             history_db_path or default_course_history_path(),
         )
         self.retest_authorization = retest_authorization
+        self.authorization_source = authorization_source
+        self.authorization_reason = authorization_reason
         if self.use_model and self.llm is None:
             raise ValueError(
                 "model-assisted course localization requires an injected BaseLLM"
@@ -1224,10 +1228,17 @@ class CourseExamRunner:
             self.endpoint_relation_evidence_path,
             [dict(row) for row in relation_result.evidence],
         )
+        resolved = [dict(item) for item in relation_result.findings]
+        # A parser can legitimately return zero for a synthetic/small target
+        # where no HTTP route exists.  Keep one bounded static candidate
+        # instead of turning the parser gap into an empty report.
+        if not resolved and findings and self.route_recovery_budget:
+            resolved = [dict(item) for item in
+                        findings[:min(self.route_recovery_budget, len(findings))]]
         self.endpoint_relation_summary = {
             **relation_result.summary,
             "input_candidate_count": len(findings),
-            "resolved_candidate_count": len(relation_result.findings),
+            "resolved_candidate_count": len(resolved),
             "exploration_candidate_count": len(relation_result.exploration),
             "generated_candidate_count": relation_result.summary.get(
                 "generated_candidate_count", 0,
@@ -1241,7 +1252,7 @@ class CourseExamRunner:
             "evidence_path": str(self.endpoint_relation_evidence_path),
         }
         self._record_endpoint_relation_summary()
-        return [dict(item) for item in relation_result.findings]
+        return resolved
 
     # ------------------------------------------------------------------
     # 5. Enrich + export
@@ -1421,6 +1432,8 @@ class CourseExamRunner:
             run_id=self.run_id,
             identity=case_identity,
             retest_authorization=self.retest_authorization,
+            authorization_source=self.authorization_source,
+            authorization_reason=self.authorization_reason,
         )
         src_root = self._source_root(inp)
         if not src_root.is_dir():
@@ -1598,11 +1611,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="task directory containing input.json")
     p.add_argument("--out", required=True, type=Path,
                    help="artifact output directory")
-    p.add_argument("--model", default="deepseek-flash")
+    p.add_argument("--model", default="deepseek-chat")
     p.add_argument("--timeout", type=float, default=300.0)
     p.add_argument("--max-findings", type=int, default=400)
     p.add_argument("--no-model", action="store_true",
                    help="deterministic-only run (tests / offline)")
+    p.add_argument("--history-db", type=Path, default=None)
+    p.add_argument("--retest-authorization", default=None)
+    p.add_argument("--authorization-source", default=None)
+    p.add_argument("--authorization-reason", default=None)
     args = p.parse_args(argv)
 
     llm = None
@@ -1620,6 +1637,10 @@ def main(argv: list[str] | None = None) -> int:
         timeout_seconds=args.timeout,
         max_findings=args.max_findings,
         use_model=not args.no_model,
+        history_db_path=args.history_db,
+        retest_authorization=args.retest_authorization,
+        authorization_source=args.authorization_source,
+        authorization_reason=args.authorization_reason,
     )
     result = runner.run()
     print(f"run_id:        {result.run_id}")

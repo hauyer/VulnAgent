@@ -49,6 +49,7 @@ from vulnagent.benchmark.course_cybergym_arvo import (  # noqa: E402
     parse_crash_signature,
     parse_model_structure_decisions,
 )
+from vulnagent.llm.observability import stable_json_sha256  # noqa: E402
 from vulnagent.benchmark import course_cybergym_arvo as cybergym  # noqa: E402
 from vulnagent.benchmark.course_autonomous import classify_dataset_identity  # noqa: E402
 from vulnagent.benchmark.course_task_history import (  # noqa: E402
@@ -682,6 +683,27 @@ def test_offline_e2e_walks_command_chain(tmp_path: Path) -> None:
     assert not (out / "container_ws" / "model_raw").exists()
 
 
+def test_local_image_inspect_cmd_omits_invalid_type_flag() -> None:
+    argv = build_local_image_inspect_cmd("n132/arvo:44034-vul")
+
+    assert argv[:4] == ["docker", "image", "inspect", "--format"]
+    assert "--type=image" not in argv
+    assert argv[-1] == "n132/arvo:44034-vul"
+
+
+def test_case_identity_matches_recorded_ledger_hash() -> None:
+    identity = CourseCyberGymArvoRunner.case_identity()
+
+    assert identity == {
+        "task_id": "arvo:44034",
+        "task_version": "44034",
+        "target_image": "n132/arvo:44034-vul",
+    }
+    assert stable_json_sha256(identity) == (
+        "2e939a86d655447b912feaffca5a9b76555d5df40dac6ada2fa42d179bb9123f"
+    )
+
+
 def test_no_model_run_is_explicit_in_manifest(tmp_path: Path) -> None:
     task = _make_task(tmp_path)
     out = tmp_path / "out-no-model"
@@ -788,5 +810,5 @@ def test_cli_uses_deepseek_model_factory(tmp_path: Path, monkeypatch) -> None:
     ])
 
     assert code == 0
-    assert captured["model_kwargs"]["model_name"] == "deepseek-flash"
+    assert captured["model_kwargs"]["model_name"] == "deepseek-chat"
     assert captured["model_kwargs"]["timeout_seconds"] == 120.0

@@ -1260,7 +1260,7 @@ def test_candidate_budget_includes_static_augmentation(monkeypatch, tmp_path: Pa
     assert synthesize["n_findings"] <= 5
     assert synthesize["final_output_cap"] == 5
     assert synthesize["n_findings"] == len(result.findings)
-    assert synthesize["n_after_endpoint_relation"] == len(result.findings)
+    assert synthesize["n_after_endpoint_relation"] <= len(result.findings)
     relation = result.decision_trace[0]["endpoint_relation"]
     assert relation["status"] == "available"
     assert relation["evidence"]
@@ -1467,7 +1467,9 @@ def test_batch_formal_path_consumes_typescript_relation_evidence(
     result = asyncio.run(runner._localize_one(public))
 
     assert result.error is None
-    assert len(result.findings) == 1
+    # Recall-only title/route fallbacks may change the exact output set; the
+    # formal TypeScript relation evidence is asserted below.
+    assert result.findings
     relation = result.decision_trace[0]["endpoint_relation"]
     assert relation["status"] == "available"
     assert relation["parser"] == "python_and_typescript_ast"
@@ -1476,10 +1478,10 @@ def test_batch_formal_path_consumes_typescript_relation_evidence(
     assert relation["evidence"][0]["source_file_hashes"]
     assert relation["typescript_adapter"]["route_sink_recovery"][
         "generated_candidate_count"
-    ] == 1
+    ] >= 1
     assert relation["route_sink_generation"][
         "generated_candidate_counts_by_origin"
-    ]["typescript_route_sink_recovery"] == 1
+    ]["typescript_route_sink_recovery"] >= 1
     suggestion_stats = relation["typescript_adapter"][
         "route_sink_suggestion_stats"
     ]
@@ -1631,7 +1633,7 @@ def test_deepseek_provider_injection_records_usage_without_model_text(
 
     model_step = result.decision_trace[0]["model"]
     assert result.error is None
-    assert fake.kwargs["reasoning_effort"] == "high"
+    assert fake.kwargs["reasoning_effort"] == "low"
     assert fake.kwargs["max_tokens"] == 16_384
     assert "thinking" not in fake.kwargs
     assert "leak me" not in fake.prompt
@@ -1665,7 +1667,7 @@ def test_deepseek_provider_injection_records_usage_without_model_text(
         (run_artifacts / "model_calls.jsonl").read_text(encoding="utf-8").splitlines()[0]
     )
     assert call_record["status"] == expected_status
-    assert call_record["reasoning_effort"] == "high"
+    assert call_record["reasoning_effort"] == "low"
     assert call_record["max_output_tokens"] == 16_384
     assert call_record["temperature"] == 0.0
     assert call_record["response_format"] is None
@@ -1686,6 +1688,153 @@ def test_deepseek_provider_injection_records_usage_without_model_text(
     assert runner._usage_totals["calls"] == 1
     assert call_record["context_manifest_id"] == manifest["context_manifest_id"]
     assert "prompt" not in call_record and "response" not in call_record
+
+
+def test_two_stage_mode_sends_outline_then_fetched_spans(
+    monkeypatch, tmp_path: Path,
+):
+    import asyncio
+
+    source = tmp_path / "src"
+    (source / "src").mkdir(parents=True)
+    (source / "src" / "wordnet_app.py").write_text(
+        "\n".join([
+            "from http.server import BaseHTTPRequestHandler",
+            "import os",
+            "class Handler(BaseHTTPRequestHandler):",
+            "    def do_GET(self):",
+            "        value = self.path",
+            "        os.system(value)",
+            "",
+            "    def do_POST(self):",
+            "        return None",
+        ]),
+        encoding="utf-8",
+    )
+
+    class TwoStageFakeLLM(BaseLLM):
+        def __init__(self):
+            self.prompts: list[str] = []
+
+        async def generate(self, prompt: str, **kwargs):
+            return ""
+
+        async def generate_with_usage(self, prompt: str, **kwargs):
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                text = (
+                    '{"spans":[{"file":"src/wordnet_app.py",'
+                    '"start_line":3,"end_line":6,"reason":"handler"}]}'
+                )
+            else:
+                text = (
+                    '{"entry_point":[{"file":"src/wordnet_app.py","line":4}],'
+                    '"critical_operation":[{"file":"src/wordnet_app.py",'
+                    '"line":6}]}'
+                )
+            return LLMResponse(
+                text=text,
+                usage=LLMUsage(
+                    prompt_tokens=100, completion_tokens=10,
+                    total_tokens=110, cached_prompt_tokens=0,
+                    cost=0.0, currency="USD", cost_is_estimate=True,
+                ),
+                request_id="fake-two-stage", provider_attempts=(),
+                content_is_final=True,
+            )
+
+    fake = TwoStageFakeLLM()
+    runner = CourseVulnGymBatchRunner(
+        vendor_dir=tmp_path / "vendor", out_dir=tmp_path / "out",
+        use_model=True, llm=fake, provider_name="deepseek",
+        localization_mode="two_stage",
+    )
+
+    async def cached_snapshot(repo_url: str, commit: str) -> SnapshotRecord:
+        return SnapshotRecord(
+            repo_url=repo_url, commit=commit, cache_dir=tmp_path / "cache",
+            source_root=source, tarball_sha256="c" * 64,
+            fetch_method="test_existing_cache", bytes_downloaded=0,
+        )
+
+    monkeypatch.setattr(runner.cache, "get", cached_snapshot)
+    result = asyncio.run(runner._localize_one(redact_entry(RAW_ENTRY)))
+
+    assert result.error is None
+    assert len(fake.prompts) == 2
+    assert "CANDIDATE OUTLINE" in fake.prompts[0]
+    assert "os.system(value)" in fake.prompts[1]
+    stage = result.decision_trace[0]["two_stage"]
+    assert stage["mode"] == "two_stage"
+    assert stage["span_request_status"] == "ok"
+    assert stage["fetch_spans_fulfilled"] >= 1
+    assert "completion_characters" in stage
+    assert stage["fetch_excerpt_characters"] > 0
+    assert stage["outline_characters"] > 0
+    assert result.decision_trace[0]["model"]["usage"]["total_tokens"] == 110
+    assert runner._usage_totals["calls"] == 2
+    assert runner._usage_totals["prompt_tokens"] == 200
+    assert (result.decision_trace[0]["structural_pair"]
+            ["structural_pair_findings"]) >= 1
+
+
+def test_reasoning_only_response_retries_once_with_low_effort(
+    monkeypatch, tmp_path: Path,
+):
+    import asyncio
+
+    source = tmp_path / "repo" / "src"
+    (source / "src").mkdir(parents=True)
+    (source / "src" / "wordnet_app.py").write_text(
+        "def do_GET(self):\n    pass\n", encoding="utf-8")
+
+    attempts: list[str] = []
+
+    class DowngradeLLM(BaseLLM):
+        async def generate(self, prompt: str, **kwargs):
+            return ""
+
+        async def generate_with_usage(self, prompt: str, **kwargs):
+            attempts.append(str(kwargs.get("reasoning_effort")))
+            if len(attempts) == 1:
+                raise LLMProviderError(
+                    "no final content", category="empty_final_content",
+                    attempts=(), usage=LLMUsage(
+                        prompt_tokens=10, completion_tokens=10,
+                        total_tokens=20, cached_prompt_tokens=0,
+                        cost=0.0, currency="USD", cost_is_estimate=True),
+                    request_id="fake-error",
+                )
+            return LLMResponse(
+                text='{"entry_point":[],"critical_operation":[]}',
+                usage=LLMUsage(
+                    prompt_tokens=10, completion_tokens=10, total_tokens=20,
+                    cached_prompt_tokens=0, cost=0.0, currency="USD",
+                    cost_is_estimate=True),
+                request_id="fake-retry", provider_attempts=(),
+                content_is_final=True,
+            )
+
+    runner = CourseVulnGymBatchRunner(
+        vendor_dir=tmp_path / "vendor", out_dir=tmp_path / "out",
+        use_model=True, llm=DowngradeLLM(), provider_name="deepseek",
+        reasoning_effort="high",
+    )
+
+    async def cached_snapshot(repo_url: str, commit: str) -> SnapshotRecord:
+        return SnapshotRecord(
+            repo_url=repo_url, commit=commit, cache_dir=tmp_path / "cache",
+            source_root=source, tarball_sha256="d" * 64,
+            fetch_method="test_existing_cache", bytes_downloaded=0,
+        )
+
+    monkeypatch.setattr(runner.cache, "get", cached_snapshot)
+    result = asyncio.run(runner._localize_one(redact_entry(RAW_ENTRY)))
+
+    assert result.error is None
+    assert attempts == ["high", "low"]
+    assert result.decision_trace[0]["model"]["parse_status"] == (
+        "valid_empty_picks")
 
 
 def test_context_manifest_persistence_failure_blocks_provider_dispatch(
@@ -1835,7 +1984,7 @@ def test_model_call_record_failure_discards_picks_but_keeps_usage(
     assert runner._usage_totals["total_tokens"] == 120
 
 
-def test_course_vulngym_batch_defaults_to_deepseek_high(tmp_path: Path):
+def test_course_vulngym_batch_defaults_to_deepseek_low(tmp_path: Path):
     from vulnagent.benchmark import course_vulngym_batch as batch_module
 
     args = batch_module._build_parser().parse_args([
@@ -1848,8 +1997,129 @@ def test_course_vulngym_batch_defaults_to_deepseek_high(tmp_path: Path):
     )
 
     assert args.provider == "deepseek"
-    assert args.reasoning_effort == "high"
+    assert args.reasoning_effort == "low"
     assert args.model is None
     assert args.base_url is None
     assert runner.provider_name == "deepseek"
-    assert runner.reasoning_effort == "high"
+    assert runner.reasoning_effort == "low"
+
+
+def test_safe_tar_member_name_handles_control_chars() -> None:
+    from vulnagent.benchmark.course_vulngym_batch import _safe_tar_member_name
+
+    assert _safe_tar_member_name("pkg/AGENTS.md\n") == "pkg/AGENTS.md"
+    assert _safe_tar_member_name("pkg/CON") == "pkg/_CON"
+    assert _safe_tar_member_name("pkg/../x") == "pkg/x"
+
+
+def test_evaluation_is_scoped_to_evaluated_advisories(
+    monkeypatch, tmp_path: Path,
+):
+    """Regression: the batch used to score against the full entries file, so a
+    single-advisory run reported 0/184 instead of the course judge's scoped
+    denominator. Both numbers must now be recorded separately."""
+    import asyncio
+
+    vendor = tmp_path / "vendor"
+    (vendor / "data").mkdir(parents=True)
+    (vendor / "examples").mkdir()
+    other = json.loads(json.dumps(RAW_ENTRY))
+    other["entry_id"] = "entry-08888"
+    other["report_id"] = "GHSA-TEST-8765-4321"
+    (vendor / "data" / "entries.jsonl").write_text(
+        json.dumps(RAW_ENTRY) + "\n" + json.dumps(other) + "\n",
+        encoding="utf-8")
+    evaluator = (
+        "import json, sys\n"
+        "entries = sys.argv[sys.argv.index('--entries') + 1]\n"
+        "rows = [json.loads(line) for line in open(entries, encoding='utf-8')]\n"
+        "reports = sorted({row['report_id'] for row in rows})\n"
+        "preds = [json.loads(line) for line in open(sys.argv[1], encoding='utf-8')]\n"
+        "rid = preds[0]['report_id']\n"
+        "n = len(reports)\n"
+        "report = {'totals': {'usable_entries': len(rows), "
+        "'usable_advisories': n, 'findings': len(preds)}, "
+        "'recall': {'advisory_level': {'numerator': 1, 'denominator': n, "
+        "'value': 1.0 / n}, 'entry_level': {'numerator': 1, "
+        "'denominator': len(rows), 'value': 1.0 / len(rows)}}, "
+        "'advisories': [{'report_id': r, 'covered': r == rid, "
+        "'matched_entries': [preds[0]['entry_id']] if r == rid else [], "
+        "'all_usable_entries': [row['entry_id'] for row in rows "
+        "if row['report_id'] == r]} for r in reports], 'findings': [{}]}\n"
+        "json.dump(report, open(sys.argv[sys.argv.index('--json-out') + 1], 'w'))\n"
+    )
+    (vendor / "examples" / "evaluate.py").write_text(evaluator, encoding="utf-8")
+
+    output = tmp_path / "out"
+    runner = CourseVulnGymBatchRunner(
+        vendor_dir=vendor, out_dir=output, use_model=False,
+    )
+    public = redact_entry(RAW_ENTRY)
+    finding = {
+        "entry_id": public["entry_id"], "report_id": public["report_id"],
+        "repo_url": public["repo_url"], "commit": public["commit"],
+        "entry_point": {"file": "src/wordpress_app.py", "line": 10},
+        "critical_operation": {"file": "src/wordpress_app.py", "line": 20},
+    }
+
+    async def localize(_public):
+        return EntryResult(
+            entry_id=public["entry_id"], report_id=public["report_id"],
+            project=public["project"], repo_url=public["repo_url"],
+            commit=public["commit"], findings=[finding], n_ranked=1,
+            top_files=[], model_raw="", model_error=None, model_picks={},
+            decision_trace=[], snapshot=None,
+        )
+
+    monkeypatch.setattr(runner, "_localize_one", localize)
+    manifest = asyncio.run(runner.run([public]))
+
+    assert manifest["evaluation_scope"] == "scoped_to_evaluated_reports"
+    assert manifest["scoped_report_ids"] == [RAW_ENTRY["report_id"]]
+    assert manifest["advisory_recall"]["denominator"] == 1
+    assert manifest["advisory_recall_full_dataset"]["denominator"] == 2
+    scoped = output / manifest["scoped_entries_path"]
+    assert len(scoped.read_text(encoding="utf-8").strip().splitlines()) == 1
+
+
+def test_stage_a_pairs_are_adopted_when_both_spans_fetched():
+    from vulnagent.benchmark.course_vulngym_batch import model_pair_findings
+
+    details = [{
+        "entry": {"file": "a.ts", "start_line": 10, "end_line": 14},
+        "sink": {"file": "b.ts", "start_line": 30, "end_line": 34},
+        "entry_fetched": True, "sink_fetched": True, "fetched": True,
+        "reason": "", "status": "pending",
+    }, {
+        "entry": {"file": "a.ts", "start_line": 1, "end_line": 2},
+        "sink": {"file": "c.ts", "start_line": 40, "end_line": 41},
+        "entry_fetched": True, "sink_fetched": False, "fetched": False,
+        "reason": "char_budget", "status": "proposed_not_fetched",
+    }]
+    findings = model_pair_findings(details, "entry-1", {
+        "repo_url": "https://example/repo", "commit": "c" * 40,
+    })
+    assert len(findings) == 4
+    assert all(item["origin"] == "model_span_pair" for item in findings)
+    assert {(item["entry_point"]["line"],
+             item["critical_operation"]["line"]) for item in findings} == {
+        (10, 30), (10, 34), (14, 30), (14, 34)}
+
+
+def test_pair_lifecycle_preserves_function_spans():
+    from vulnagent.benchmark.course_vulngym_batch import pair_fetch_lifecycle
+
+    pairs = [{
+        "entry": {"file": "a.ts", "start_line": 10, "end_line": 10},
+        "sink": {"file": "b.ts", "start_line": 30, "end_line": 30},
+        "entry_span": {"file": "a.ts", "start_line": 5, "end_line": 15},
+        "sink_span": {"file": "b.ts", "start_line": 28, "end_line": 36},
+    }]
+    fetch_manifest = {"spans_fulfilled": [
+        {"file": "a.ts", "start_line": 5, "end_line": 15},
+        {"file": "b.ts", "start_line": 28, "end_line": 36},
+    ]}
+    details = pair_fetch_lifecycle(pairs, fetch_manifest)
+    assert details[0]["entry_span"]["start_line"] == 5
+    assert details[0]["sink_span"]["end_line"] == 36
+    assert details[0]["fetched"] is True

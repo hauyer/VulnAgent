@@ -38,6 +38,8 @@ class CourseTaskHistory:
         "user_authorized_context_manifest_once",
         "user_authorized_output_budget_once",
         "user_authorized_benchmark_integration_once",
+        "user_authorized_course_suite_acceptance_once",
+        "user_authorized_course_suite_acceptance_cybergym_retry_once",
     })
 
     def __init__(self, database_path: str | Path | None = None) -> None:
@@ -55,6 +57,8 @@ class CourseTaskHistory:
         run_id: str,
         identity: dict[str, Any],
         retest_authorization: str | None = None,
+        authorization_source: str | None = None,
+        authorization_reason: str | None = None,
     ) -> dict[str, str]:
         """Record a one-shot reservation before model, target, or evaluator I/O.
 
@@ -62,6 +66,10 @@ class CourseTaskHistory:
         scope has one slot for an exact previously consumed identity. Purpose-
         specific slots remain separate from the general retest and link to the
         latest earlier run so none can be mistaken for a fresh benchmark sample.
+
+        ``authorization_source`` records *who* requested the retest (for example
+        ``用户要求完成项目闭环与三基准接入``). It only annotates the retest
+        audit trail; it cannot widen the slot's one-shot scope.
         """
         dataset_value = dataset.strip().casefold()
         task_value = task_key.strip()
@@ -89,6 +97,28 @@ class CourseTaskHistory:
             and retest_authorization not in self._RETEST_AUTHORIZATIONS
         ):
             raise ValueError("course retest authorization is invalid")
+        source_value = (authorization_source or "").strip()
+        if retest_authorization is not None:
+            if not source_value:
+                source_value = "operator_provided"
+            if len(source_value) > 1024:
+                raise ValueError(
+                    "course retest authorization source is too long"
+                )
+        elif source_value:
+            raise ValueError(
+                "authorization source requires a retest authorization"
+            )
+        reason_value = (authorization_reason or "").strip()
+        if retest_authorization is not None:
+            if len(reason_value) > 2048:
+                raise ValueError(
+                    "course retest authorization reason is too long"
+                )
+        elif reason_value:
+            raise ValueError(
+                "authorization reason requires a retest authorization"
+            )
         canonical_identity = json.dumps(
             identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
         )
@@ -123,6 +153,25 @@ class CourseTaskHistory:
                 "authorization TEXT NOT NULL, "
                 "PRIMARY KEY (dataset, task_key, authorization))"
             )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS course_task_retest_audit ("
+                "retest_run_id TEXT NOT NULL, dataset TEXT NOT NULL, "
+                "task_key TEXT NOT NULL, authorization TEXT NOT NULL, "
+                "authorization_source TEXT NOT NULL, "
+                "authorization_reason TEXT NOT NULL DEFAULT '', "
+                "recorded_at TEXT NOT NULL, "
+                "PRIMARY KEY (retest_run_id))"
+            )
+            audit_columns = {
+                row[1] for row in connection.execute(
+                    "PRAGMA table_info(course_task_retest_audit)"
+                )
+            }
+            if "authorization_reason" not in audit_columns:
+                connection.execute(
+                    "ALTER TABLE course_task_retest_audit "
+                    "ADD COLUMN authorization_reason TEXT NOT NULL DEFAULT ''"
+                )
             connection.execute(
                 "INSERT OR IGNORE INTO course_task_retests_v2 "
                 "(dataset, task_key, retest_run_id, parent_run_id, reserved_at, "
@@ -175,6 +224,14 @@ class CourseTaskHistory:
                         f"course task already used this authorized retest slot "
                         f"({retest_authorization}): {dataset_value}/{task_value}"
                     ) from exc
+                connection.execute(
+                    "INSERT INTO course_task_retest_audit "
+                    "(retest_run_id, dataset, task_key, authorization, "
+                    "authorization_source, authorization_reason, recorded_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (run_id, dataset_value, task_value, retest_authorization,
+                     source_value, reason_value, reserved_at),
+                )
                 connection.commit()
                 return {
                     "dataset": dataset_value,
@@ -184,6 +241,8 @@ class CourseTaskHistory:
                     "reserved_at": reserved_at,
                     "identity_sha256": identity_sha256,
                     "authorization": retest_authorization,
+                    "authorization_source": source_value,
+                    "authorization_reason": reason_value,
                     "state": "retest_consumed_before_execution",
                 }
             if retest_authorization is not None:
