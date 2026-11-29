@@ -1,0 +1,98 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "course_delivery registry",
+  "description": "案例登记表：只允许出现路径、结构选择器与处置标签；不得出现漏洞标题、CVE 编号、CVSS、产品名等字段值。字段值一律由生成器从证据文件抽取。",
+  "type": "object",
+  "required": ["schema_version", "delivery", "benchmarks", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "delivery": {
+      "type": "object",
+      "required": ["name_prefix", "template"],
+      "additionalProperties": false,
+      "properties": {
+        "name_prefix": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+        "template": {"type": "string"}
+      }
+    },
+    "benchmarks": {
+      "type": "object",
+      "required": ["root", "datasets", "selection"],
+      "additionalProperties": false,
+      "properties": {
+        "root": {"type": "string"},
+        "datasets": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "selection": {"type": "string", "enum": ["latest_completed_per_dataset"]},
+        "history": {"type": "string", "enum": ["all_runs"]},
+        "ledger": {"type": "string"},
+        "image_inventory": {"type": "string"}
+      }
+    },
+    "campaign_runs": {"type": "array", "items": {"$ref": "#/definitions/campaign_run"}},
+    "cases": {"type": "array", "items": {"$ref": "#/definitions/case"}},
+    "appendix": {"type": "array", "items": {"$ref": "#/definitions/appendix"}}
+  },
+  "definitions": {
+    "campaign_run": {
+      "type": "object",
+      "required": ["key", "dataset", "run_dir", "disposition"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+        "dataset": {"type": "string", "enum": ["vulngym", "cybergym", "exploitgym"]},
+        "run_dir": {"type": "string"},
+        "disposition": {"type": "string", "enum": ["报送", "备选", "归档"]}
+      }
+    },
+    "selector": {
+      "type": "object",
+      "required": ["heading"],
+      "additionalProperties": false,
+      "properties": {
+        "heading": {"type": "string", "description": "标题前缀；'*' 表示整篇文档"},
+        "table_row": {"type": "string", "description": "在该标题作用域内，取首列以该值开头的表格行"},
+        "context": {"type": "array", "items": {"type": "string"}, "description": "额外并入抽取上下文的标题前缀（不进入正文）"}
+      }
+    },
+    "case": {
+      "type": "object",
+      "required": ["key", "doc", "group_by", "units", "disposition", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+        "doc": {"type": "string"},
+        "group_by": {"type": "string", "enum": ["submission_unit", "cve", "section"]},
+        "units": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"type": "array", "items": {"$ref": "#/definitions/selector"}, "minItems": 1}
+        },
+        "disposition": {"type": "string", "enum": ["报送", "备选", "归档"]},
+        "secondary_docs": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"type": "array", "items": {"$ref": "#/definitions/evidence"}},
+        "session": {"type": "string", "enum": ["missing"]}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string"},
+        "include": {"type": "array", "items": {"type": "string"}},
+        "dest": {"type": "string"}
+      }
+    },
+    "appendix": {
+      "type": "object",
+      "required": ["key", "path", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {"type": "string"},
+        "path": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    }
+  }
+}

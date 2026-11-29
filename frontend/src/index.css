@@ -26,9 +26,14 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #fdf6e3;
-    color: #2b3638;
+    background-color: #f4f6f9;
+    color: #0f172a;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  ::selection {
+    background: #99f6e4;
+    color: #042f2e;
   }
 
   code, pre, kbd {
@@ -108,20 +113,20 @@
   box-shadow: 0 4px 20px rgba(42, 161, 152, 0.12);
 }
 
-/* Custom scrollbars for Warm Solarized Light theme */
+/* Custom scrollbars for the course workspace */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #eee8d5;
+  background: #eef2f6;
 }
 ::-webkit-scrollbar-thumb {
-  background: #d3c7ad;
+  background: #cbd5e1;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #2aa198;
+  background: #0f766e;
 }
 
 /* Pulse animation for packet telemetry */

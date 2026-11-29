@@ -1,8 +1,16 @@
 # 当前项目文档索引
 
-更新：2026-10-26。此目录同时保存现行依据和历史快照。先按本页选择文档；带日期的旧审查、计划、案例清单和阶段报告只说明生成时的工作区，不覆盖最新状态。
+更新：2026-11-14。此目录同时保存现行依据和历史快照。先按本页选择文档；带日期的旧审查、计划、案例清单和阶段报告只说明生成时的工作区，不覆盖最新状态。
 
 ## 当前权威入口
+
+- [阶段性报告（2026-11-14）](stage_report_2026-11-14.md)：课程要求、三基准、台账、多 Agent / LangGraph / ReAct、源码分析与 Fuzz 链路的当前汇报稿。
+- [案例扩展与能力升级方案（2026-11-14）](approach_upgrade_2026-11-14.md)：Case Pack、VulnGym/CyberGym/ExploitGym 三条扩样线路、两周执行计划。
+- [课程案例攻坚记录（2026-11-14）](case_hunt_log_2026-11-14.md)：3/3 复跑、VulnGym 64 个 report 的命中统计、CyberGym 4 个通过（含 3 个 A0 参考复现）。
+- [VulnGym 批量操作手册（2026-11-15）](vulngym_operator_guide.md)：候选列表、5–10 个 report 的批量命令、命中检查、Word 刷新。
+- [Word 阶段报告（2026-11-14）](../../artifacts/VulnAgent_stage_report_2026-11-14.docx)：含多智能体编排架构图与端到端运行流程图，可直接提交/打印。
+- [三测试集案例报告（2026-11-12）](course_suite_case_reports_2026-11-12.md)：VulnGym / CyberGym / ExploitGym 三个官方案例的 run id、判分、CWE 与限制。
+- [前端重做记录（2026-11-12）](frontend_redesign_2026-11-12.md)：课程工作台的信息架构、案例卡片、决策轨迹与旧版入口。
 
 - [课程要求](requirements.md)：按用户提供的《课程考核.pptx》转写。课程测试集和 Benchmark 仍按用户安排暂缓。
 - [项目目标](project_goal.md)：当前研究范围与授权边界。

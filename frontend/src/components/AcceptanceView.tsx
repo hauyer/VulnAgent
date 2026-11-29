@@ -31,6 +31,7 @@ import {
 } from "../types.js";
 import { useTranslation } from "../i18n.js";
 import { protectionMethodLabel } from "../protectionMethods.js";
+import { CourseSuitePanel } from "./CourseSuitePanel.js";
 
 const STATUS_STYLES: Record<AcceptanceStatus, string> = {
   pass: "bg-[#edf5d3] text-[#859900] border-[#cce38d]",
@@ -307,6 +308,8 @@ export const AcceptanceView: React.FC<{ onOpenTestLab?: () => void }> = ({ onOpe
               </div>
             </div>
           </div>
+
+          <CourseSuitePanel />
 
           <LLMUsageOverview group={llmGroup} summary={overview.llm_comparison_summary} />
 

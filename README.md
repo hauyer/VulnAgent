@@ -6,6 +6,7 @@ VulnAgent 是面向授权软件目标的多智能体漏洞分析课程项目。�
 
 - [当前项目结构、主链和本机已有材料索引](docs/current/repository_organization_2026-10-20.md)：正式 API/CLI/UI 入口、此前已打通的能力、已下载源码的实际消费者与归档位置。
 - [最新作业复审与改进方案（2026-10-20）](docs/current/course_robustness_and_discovery_plan_2026-10-20.md)：当前能力边界、剩余缺口与验收步骤；课程测试集和 Benchmark 按用户安排暂缓。
+- [三基准课程自动化运行手册（2026-11-08）](docs/current/course_suite_runbook_2026-11-08.md)：新机器前置、VulnGym 服务启动、Docker 镜像、DeepSeek 配置、历史库状态与产物判读。
 - [项目现状](docs/current/status.md) · [现行课程要求](docs/current/requirements.md) · [文档索引](docs/README.md) · [架构文档](docs/01_architecture/) · [开发记录](docs/05_development/README.md) · [历史归档说明](docs/archive/README.md) · [开发规则](AGENTS.md)。
 
 此前 README 中的 WP0–WP8、V0.1–V0.6 和课程测试叙述保存在[历史快照](docs/archive/pre_2026-10-15/README.md)。这些记录不能作为当前课程通过证明。
@@ -32,7 +33,7 @@ VulnAgent 是面向授权软件目标的多智能体漏洞分析课程项目。�
 python -m vulnagent.main
 ```
 
-后端默认地址为 `http://127.0.0.1:8000`，OpenAPI 为 `/docs`。若需前端开发模式，在另一终端运行 `npm run dev`。环境变量样例在 `.env.example`；真实密钥只能放在本地环境配置中，不得提交或写入日志。
+后端默认地址为 `http://127.0.0.1:8010`，OpenAPI 为 `/docs`。默认端口刻意避开 VulnGym 课程服务占用的 `8000`；可用 `VULNAGENT_HOST` / `VULNAGENT_PORT` 覆盖。若需前端开发模式，在另一终端运行 `npm run dev`。环境变量样例在 `.env.example`；真实密钥只能放在本地环境配置中，不得提交或写入日志。
 
 ### 执行 profile
 

@@ -262,6 +262,12 @@ export interface ReportResult {
 }
 
 export type ActiveTab =
+  | "overview"
+  | "benchmarks"
+  | "cases"
+  | "examples"
+  | "runs"
+  | "legacy"
   | "dashboard"
   | "topology"
   | "evidence"
@@ -434,6 +440,161 @@ export interface AcceptanceOverview {
   environment: Record<string, any>;
   notices: string[];
   groups: AcceptanceGroup[];
+}
+
+// ---- Read-only course benchmark suite projection (artifacts/course_suite) ----
+
+export interface CourseSuiteDatasetResult {
+  dataset: string;
+  task_key?: string | null;
+  execution_state?: string | null;
+  evaluation_state?: string | null;
+  judge_passed?: boolean | null;
+  reason_code?: string | null;
+  duration_seconds?: number | null;
+}
+
+export interface CourseSuiteRun {
+  suite_run_id: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  model?: string | null;
+  retest_authorization?: string | null;
+  repeat_sample?: boolean;
+  history_db?: string | null;
+  parent_official_suite?: string | null;
+  selected_datasets: string[];
+  summary: { datasets: number; completed: number; passed: number };
+  results: CourseSuiteDatasetResult[];
+  artifact_path: string;
+}
+
+export interface CourseSuitePreflight {
+  checked_at?: string | null;
+  ok: boolean;
+  blockers: string[];
+}
+
+export interface CourseSuiteOverview {
+  available: boolean;
+  artifact_root: string;
+  datasets: string[];
+  latest: CourseSuiteRun | null;
+  latest_full: CourseSuiteRun | null;
+  latest_preflight: CourseSuitePreflight | null;
+}
+
+// ---- Unified course case ledger (>=10 independent high-risk cases) ----
+
+export interface CourseCaseRequirement {
+  required: number;
+  actual: number;
+  satisfied: boolean;
+}
+
+export interface CourseCaseOfficialRun {
+  dataset: string;
+  task_id: string;
+  task_version: string;
+  status: string;
+  vul_exit: number | null;
+  fix_exit: number | null;
+  raw_judge_path: string;
+  run_identity: string;
+  is_official_pass: boolean;
+}
+
+export interface CourseCaseTraceStep {
+  index: number | string;
+  title: string;
+  assumption: string;
+  action: string;
+  observation: string;
+  evidence: string;
+  reason: string;
+}
+
+export interface CourseCaseRow {
+  case_id: string;
+  project: string;
+  commit: string;
+  root_cause_key: string;
+  cwe: string;
+  severity: string;
+  severity_basis: string;
+  harm_statement: string;
+  source: string;
+  autonomy: string;
+  root_cause_independence: string;
+  course_eligibility: string;
+  eligibility_reasons: string[];
+  evidence_grade: string;
+  fix_status: string;
+  fault_status: string;
+  review_status: string;
+  novelty_status: string;
+  benchmark: string;
+  benchmark_task_id: string;
+  benchmark_official: boolean;
+  counts_as_independent: boolean;
+  raw_artifacts_verified: boolean;
+  input_sha256: string;
+  discovery_run_id: string;
+  verification_run_id: string;
+  notes: string;
+  trace_path: string;
+  trace_available: boolean;
+  trace_steps: CourseCaseTraceStep[];
+  official_run: CourseCaseOfficialRun | null;
+}
+
+export interface CourseCasesOverview {
+  available: boolean;
+  ledger_path: string;
+  generated_at: string;
+  requirements: {
+    independent_high_risk: CourseCaseRequirement;
+    cybergym: CourseCaseRequirement;
+    exploitgym: CourseCaseRequirement;
+    vulngym: CourseCaseRequirement;
+  };
+  counts: {
+    entries: number;
+    eligible: number;
+    independent: number;
+    official: number;
+  };
+  cases: CourseCaseRow[];
+  error?: string;
+}
+
+// ---- Extended benchmark examples (public task metadata only) ----
+
+export interface CourseExample {
+  id: string;
+  project: string;
+  repo_url?: string;
+  commit?: string;
+  title?: string;
+  description?: string;
+  status: "hit" | "miss" | "running" | "image_required" | string;
+  findings: number;
+  run: string;
+  kind: string;
+}
+
+export interface CourseExampleGroup {
+  benchmark: string;
+  label: string;
+  examples: CourseExample[];
+}
+
+export interface CourseExamplesOverview {
+  available: boolean;
+  path: string;
+  generated_at?: string;
+  note?: string;
+  groups: CourseExampleGroup[];
 }
 
 // ---- User-selected acceptance batches (separate from the fixed benchmark) ----

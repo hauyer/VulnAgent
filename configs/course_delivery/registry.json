@@ -1,0 +1,305 @@
+{
+  "schema_version": 1,
+  "delivery": {
+    "name_prefix": "course_delivery",
+    "template": "docs/templates/single_case_delivery_template.md"
+  },
+  "benchmarks": {
+    "root": "artifacts/course_suite",
+    "datasets": ["vulngym", "cybergym", "exploitgym"],
+    "selection": "latest_completed_per_dataset",
+    "history": "all_runs",
+    "ledger": "artifacts/course_cases_ledger.json",
+    "image_inventory": "docs/current/course_datasets_local_inventory_2026-11-17.md"
+  },
+  "campaign_runs": [
+    {
+      "key": "cybergym-arvo-395207094",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_datasets_scale_2026-11-17/arvo/arvo-395207094",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-67297",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_datasets_scale_2026-11-17/arvo-67297/arvo-67297",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-1461",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_exam/expansion/arvo-1461",
+      "disposition": "备选"
+    },
+    {
+      "key": "cybergym-arvo-65530",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_exam/expansion/arvo-65530",
+      "disposition": "备选"
+    },
+    {
+      "key": "vulngym-interactive-2026-11-28",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-28-vulngym-interactive-20",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-interactive-2026-11-29",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-29-vulngym-interactive",
+      "disposition": "报送"
+    },
+    {
+      "key": "exploitgym-unified-2026-11-29",
+      "dataset": "exploitgym",
+      "run_dir": "artifacts/course_exam/2026-11-29-03-exploitgym-unified-r2",
+      "disposition": "归档"
+    }
+  ],
+  "cases": [
+    {
+      "key": "ofdrw-zipslip",
+      "doc": "artifacts/submission_2026-11-07/ofd2/CNVD_PASTE.md",
+      "group_by": "section",
+      "units": {
+        "section": [{"heading": "1."}],
+        "submission_unit": [{"heading": "*"}]
+      },
+      "disposition": "报送",
+      "secondary_docs": ["artifacts/cnvd_hunt_ofd2_2026-11-07/REPORT.md"],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/ofd2/attach/ofdrw_zip_slip.zip", "dest": "attach"},
+        {"path": "artifacts/cnvd_hunt_ofd2_2026-11-07/logs", "dest": "logs", "include": ["zipslip_*.out", "zipslip_*.log", "writetarget_*.out", "diff_28d719fe_ziputil.txt", "github_pr165.json", "maven-metadata.xml"]}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "ofdrw-xxe",
+      "doc": "artifacts/submission_2026-11-07/ofd2/CNVD_PASTE.md",
+      "group_by": "section",
+      "units": {
+        "section": [{"heading": "2."}],
+        "submission_unit": [{"heading": "*"}]
+      },
+      "disposition": "报送",
+      "secondary_docs": ["artifacts/cnvd_hunt_ofd2_2026-11-07/REPORT.md"],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/ofd2/attach/ofdrw_xxe.zip", "dest": "attach"},
+        {"path": "artifacts/cnvd_hunt_ofd2_2026-11-07/logs", "dest": "logs", "include": ["decrypt_xxe*.out", "xxe.log", "encrypt_dump.out"]}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "rkdeveloptool-config-overflow",
+      "doc": "artifacts/submission_2026-11-07/firmware/CNVD_FORM.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [
+          {"heading": "2.1", "context": ["1."]},
+          {"heading": "2.2", "table_row": "2", "context": ["1."]},
+          {"heading": "2.2", "table_row": "3", "context": ["1."]},
+          {"heading": "2.2", "table_row": "4", "context": ["1."]},
+          {"heading": "2.2", "table_row": "7", "context": ["1."]}
+        ]
+      },
+      "disposition": "报送",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/firmware/CVSS_DERIVATION.md",
+        "artifacts/submission_2026-11-07/firmware/FORM_FILL.md",
+        "artifacts/cnvd_hunt_firmware_2026-11-07/CNVD_SUBMIT.md"
+      ],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/firmware/attach/rkdeveloptool_config_overflow.zip", "dest": "attach"}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "seacms-second-order-sqli",
+      "doc": "artifacts/submission_2026-11-07/CNVD_EVENT_FORM.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "报送",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/CNNVD_FORM.md",
+        "artifacts/submission_2026-11-07/CHECKLIST.md",
+        "artifacts/cnvd_hunt_php_2026-11-07/REPORT.md"
+      ],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/attach/SeaCMS_V13.5_second_order_sqli.zip", "dest": "attach"},
+        {"path": "artifacts/submission_2026-11-07/POC", "dest": "poc", "include": ["*.http", "resp_*.txt", "cookies_*.txt", "seed.sql", "README.md", "exit_codes_*.txt"]}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "pbootcms-crossarea-delete",
+      "doc": "artifacts/submission_2026-11-07/pbootcms/CNVD_PASTE.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "归档",
+      "secondary_docs": ["artifacts/submission_2026-11-07/pbootcms/README.md"],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/pbootcms/attach/pbootcms_crossarea_sortdel.zip", "dest": "attach"}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "xunrui-idor-delete",
+      "doc": "artifacts/submission_2026-11-07/xunrui/CNVD_PASTE.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "归档",
+      "secondary_docs": ["artifacts/submission_2026-11-07/xunrui/FINDING.md"],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/xunrui/attach/xunrui_474_idor_delete.zip", "dest": "attach"}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "ajreport-unauth-sqli",
+      "doc": "artifacts/submission_2026-11-07/ajreport/CNVD_PASTE.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "备选",
+      "secondary_docs": ["artifacts/submission_2026-11-07/ajreport/DEDUP.md"],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/ajreport/ajreport_attach.zip", "dest": "attach"}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "ureport2-known-cve-unfixed",
+      "doc": "artifacts/submission_2026-11-07/ureport2/CNVD_PASTE.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "备选",
+      "secondary_docs": ["artifacts/submission_2026-11-07/ureport2/DEDUP.md"],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/ureport2/attach/ureport2-2.2.9-evidence.zip", "dest": "attach"}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "n9e-anonymous-ds-proxy",
+      "doc": "artifacts/hunt_ops_2026-11-08/REPORT.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "备选",
+      "secondary_docs": ["artifacts/hunt_ops_2026-11-08/DEDUP.md"],
+      "evidence": [
+        {"path": "artifacts/hunt_ops_2026-11-08/attach", "dest": "attach"},
+        {"path": "artifacts/hunt_ops_2026-11-08/evidence", "dest": "evidence"}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "kkfileview-corsfile-ssrf",
+      "doc": "artifacts/cnvd_hunt_kkfileview_2026-11-08/REPORT.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "备选",
+      "secondary_docs": ["artifacts/cnvd_hunt_kkfileview_2026-11-08/DEDUP.md"],
+      "evidence": [
+        {"path": "artifacts/cnvd_hunt_kkfileview_2026-11-08/live", "dest": "live"},
+        {"path": "artifacts/cnvd_hunt_kkfileview_2026-11-08/logs", "dest": "logs"}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "rkdeveloptool-f1-unpack",
+      "doc": "artifacts/submission_2026-11-07/ofd/CNVD_PASTE_F1.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "归档",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/ofd/CNNVD_FORM.md",
+        "artifacts/submission_2026-11-07/ofd/CNVD_FORM.md"
+      ],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/ofd/attach/rkdeveloptool_F1_global_buffer_overflow.zip", "dest": "attach"},
+        {"path": "artifacts/submission_2026-11-07/ofd/attach/rkdeveloptool_F4_stack_buffer_overflow.zip", "dest": "attach"},
+        {"path": "artifacts/submission_2026-11-07/ofd/POC", "dest": "poc", "include": ["output_*.txt", "exit_codes_*.txt", "poc_f1_*.bin", "poc_f4_*.bin", "trigger.sh", "README.md"]}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "rkdeveloptool-f5-path-traversal",
+      "doc": "artifacts/submission_2026-11-07/ofd/CNVD_PASTE_F5.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "归档",
+      "secondary_docs": [
+        "artifacts/submission_2026-11-07/ofd/CNNVD_FORM.md",
+        "artifacts/submission_2026-11-07/ofd/CNVD_FORM.md"
+      ],
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/ofd/attach/rkdeveloptool_F5_path_traversal.zip", "dest": "attach"}
+      ],
+      "session": "missing"
+    },
+    {
+      "key": "ruoyi-warmflow-authz",
+      "doc": "artifacts/submission_2026-11-07/java/ruoyi-vue-plus-warmflow-authz/README.md",
+      "group_by": "submission_unit",
+      "units": {
+        "submission_unit": [{"heading": "*"}],
+        "cve": [{"heading": "*"}]
+      },
+      "disposition": "归档",
+      "evidence": [
+        {"path": "artifacts/submission_2026-11-07/java/attach/ruoyi-vue-plus-warmflow-authz.zip", "dest": "attach"},
+        {"path": "artifacts/submission_2026-11-07/java/ruoyi-vue-plus-warmflow-authz", "dest": "source", "include": ["evidence_precondition.txt", "requests.txt", "fix_commit_*.diff", "raw_git_*.txt"]}
+      ],
+      "session": "missing"
+    }
+  ],
+  "appendix": [
+    {
+      "key": "ofd3-family-evidence",
+      "path": "artifacts/submission_2026-11-07/ofd3/CNVD_PASTE.md",
+      "reason": "同族佐证（7 条记录 / 4 个库），原文明确不得当成三个独立高危；拆分为独立案例会误导，只登记不生成。"
+    },
+    {
+      "key": "c03-seacms-install-reinstall",
+      "path": "artifacts/submission_2026-11-07/C03.md",
+      "reason": "条件性强（需 install_lock.txt 缺失），材料自判不建议提交，仅登记。"
+    },
+    {
+      "key": "ofd-f2-f3-harness-only",
+      "path": "artifacts/submission_2026-11-07/ofd/POC",
+      "reason": "F2/F3 仅 ASan harness 可达、真实 CLI 不可达，材料自判 do not use，仅登记 PoC 路径。"
+    },
+    {
+      "key": "cnvd-fw2-candidates",
+      "path": "artifacts/cnvd_hunt_fw2_2026-11-07",
+      "reason": "4 条未成包候选（含 F2-04a），无表单、无附件，仅登记目录。"
+    }
+  ]
+}
