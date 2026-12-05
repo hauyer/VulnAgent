@@ -1232,3 +1232,43 @@ def test_crash_location_attributes_through_asan_interceptor() -> None:
     assert crash_location_is_target(framework_only, "demo") == (
         False, "harness_noise:/src/llvm-project/compiler-rt/lib/fuzzer/FuzzerLoop.cpp",
     )
+
+@pytest.mark.asyncio
+async def test_interactive_loop_records_structured_phase_critique_and_args_preview(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.py").write_text("def handler():\n    return 1\n", encoding="utf-8")
+    browser = WorkspaceCodeBrowser(tmp_path)
+    llm = ScriptedLLM([
+        json.dumps({
+            "action": "call_tool",
+            "phase": "critique",
+            "rationale": "check upstream auth guard before concluding",
+            "hypothesis_delta": "confirmed missing guard",
+            "counter_evidence": "no upstream requireAuth in router",
+            "confidence": 0.82,
+            "tool_calls": [{
+                "tool": "code.read_lines",
+                "args": {"relpath": "app.py", "start_line": 1, "end_line": 20},
+            }],
+        }),
+        json.dumps({
+            "action": "finish",
+            "phase": "synthesize",
+            "rationale": "done",
+            "answer": {"findings": []},
+        }),
+    ])
+    loop = InteractiveAgentLoop(
+        llm,
+        browser.as_async_tools(),
+        config=InteractiveLoopConfig(max_turns=3),
+    )
+    result = await loop.run(objective="inspect app")
+    public = result.to_public_dict()
+    first = public["trace"][0]
+    assert first["phase"] == "critique"
+    assert first["hypothesis_delta"] == "confirmed missing guard"
+    assert first["counter_evidence"] == "no upstream requireAuth in router"
+    assert first["confidence"] == 0.82
+    assert first["tool_calls"][0]["args_preview"] == "read_lines(app.py:1-20)"

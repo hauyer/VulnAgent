@@ -6982,7 +6982,10 @@ async def interactive_localize_with_code_browser(
             "inspect matching files immediately.\n"
             "3. Record verified file:line evidence in 'facts' each turn; stop reading a file once eof=true.\n"
             "4. When finishing, return 8-14 ranked, distinct (entry_point, critical_operation) pairs covering "
-            "cross-file (caller_entry -> sink), enclosing handler definitions, and sibling CRUD/RPC handlers."
+            "cross-file (caller_entry -> sink), enclosing handler definitions, and sibling CRUD/RPC handlers.\n"
+            "5. Before emitting 'finish', perform an explicit 'critique' check: record in "
+            "'counter_evidence' whether any upstream middleware/caller already enforces auth or bounds, "
+            "and write a concise 'source -> missing_guard/branch -> sink' chain in each finding rationale."
         ),
         initial_context="\n".join(hint_summary_lines),
         fact_graph=graph,

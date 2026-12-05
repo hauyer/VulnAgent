@@ -520,6 +520,8 @@ async def run_whitebox_source_analysis(
         "code.search_text / code.list_files / code.read_lines. Inspect length arithmetic, "
         "index bounds, buffer writes, recursion/nesting, error cleanup, and state transitions.\n"
         "3. Record verified file:line findings in 'facts' on each turn.\n"
+        "3b. Before emitting 'finish', run a 'critique' check verifying no earlier length/NULL/depth "
+        "guard blocks reachability from LLVMFuzzerTestOneInput and note any guard checked in 'counter_evidence'.\n"
         "4. On 'finish', return concrete file:line hypotheses AND seeds specifically crafted to hit "
         "those branches. ALWAYS use encoding='base64' for binary, XML, quotes, backslashes, or "
         "multi-line inputs; avoid deliberate infinite loops or catastrophic regex hangs."

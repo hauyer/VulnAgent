@@ -2003,8 +2003,79 @@ def build_evidence_manifest(case_dir: Path, evidence: EvidenceResult) -> None:
         )
 
 
-def write_session(case_dir: Path, run_dir: Path | None, note: str) -> None:
+def _find_vulngym_advisory_trace(
+    run_dir: Path, report_id: str,
+) -> tuple[Path, dict] | None:
+    """Locate the single per-advisory trace record matching ``report_id``."""
+    traces_root = run_dir / "decision_traces"
+    target = report_id.strip().upper()
+    if not target or not traces_root.is_dir():
+        return None
+    for path in sorted(traces_root.rglob("*.json")):
+        payload = _read_json(path)
+        items = payload if isinstance(payload, list) else (
+            [payload] if isinstance(payload, dict) else []
+        )
+        for item in items:
+            if (
+                isinstance(item, dict)
+                and str(item.get("report_id") or "").strip().upper() == target
+            ):
+                return path, item
+    return None
+
+
+def write_session(
+    case_dir: Path, run_dir: Path | None, note: str, *,
+    report_id: str = "",
+) -> Path | None:
     lines: list[str] = []
+    matched_trace_path: Path | None = None
+    if run_dir is not None and report_id:
+        found = _find_vulngym_advisory_trace(run_dir, report_id)
+        if found is not None:
+            matched_trace_path, rec = found
+            icb = rec.get("interactive_code_browser")
+            if isinstance(icb, dict):
+                rel = str(
+                    matched_trace_path.relative_to(run_dir)
+                ).replace("\\", "/")
+                fg = (
+                    icb.get("fact_graph")
+                    if isinstance(icb.get("fact_graph"), dict) else {}
+                )
+                lines.append(json.dumps({
+                    "type": "interactive_session_meta",
+                    "_source": rel,
+                    "report_id": rec.get("report_id"),
+                    "entry_id": rec.get("entry_id"),
+                    "stop_reason": icb.get("stop_reason"),
+                    "turns_executed": icb.get("turns_executed"),
+                    "tool_calls_executed": icb.get("tool_calls_executed"),
+                    "validated_finding_count": icb.get("validated_finding_count"),
+                    "caller_backtrack_added": icb.get("caller_backtrack_added"),
+                    "fact_graph_counts": fg.get("counts") or {},
+                }, ensure_ascii=False))
+                for step in (icb.get("trace") or []):
+                    if isinstance(step, dict):
+                        lines.append(json.dumps({
+                            "type": "interactive_turn",
+                            "_source": rel,
+                            **step,
+                        }, ensure_ascii=False))
+                if fg:
+                    lines.append(json.dumps({
+                        "type": "fact_graph_snapshot",
+                        "_source": rel,
+                        "fact_graph": fg,
+                    }, ensure_ascii=False))
+                fa = icb.get("final_answer")
+                if isinstance(fa, dict) and isinstance(fa.get("findings"), list):
+                    lines.append(json.dumps({
+                        "type": "interactive_findings_summary",
+                        "_source": rel,
+                        "findings": fa["findings"][:16],
+                    }, ensure_ascii=False))
     if run_dir is not None:
         for path in sorted(run_dir.rglob("model_calls.jsonl")):
             for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -2059,6 +2130,7 @@ def write_session(case_dir: Path, run_dir: Path | None, note: str) -> None:
             "reason": note,
         }, ensure_ascii=False))
     (case_dir / "session.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return matched_trace_path
 
 
 # --------------------------------------------------------------------------- #
@@ -2077,6 +2149,7 @@ class BuiltCase:
     run_dir: Path | None = None
     session_note: str = ""
     missing_count: int = 0
+    report_id: str = ""
 
 
 def _slug(text: str, max_len: int = 60) -> str:
@@ -2411,7 +2484,7 @@ def _build_vulngym_advisory_case(
         number=number, key=f"{dataset}:{report_id}", folder=folder,
         benchmark_label=dataset, fields=fields, report=report,
         evidence=EvidenceResult(), disposition=disposition,
-        run_dir=run_dir, session_note="",
+        run_dir=run_dir, session_note="", report_id=report_id,
     )
 
 
@@ -2585,7 +2658,19 @@ def materialize_case(case: BuiltCase, reg: dict, case_dir: Path) -> dict:
     if spec:
         evidence = copy_evidence(spec["evidence"], case_dir / "evidence")
     (case_dir / "report.md").write_text(case.report, encoding="utf-8")
-    write_session(case_dir, case.run_dir, case.session_note)
+    advisory_trace_path = write_session(
+        case_dir, case.run_dir, case.session_note, report_id=case.report_id,
+    )
+    if advisory_trace_path is not None and advisory_trace_path.is_file():
+        target = case_dir / "evidence" / "run" / "advisory_decision_trace.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(advisory_trace_path, target)
+        evidence.copied.append({
+            "dest": "run/advisory_decision_trace.json",
+            "source": _repo_rel(advisory_trace_path),
+            "bytes": advisory_trace_path.stat().st_size,
+            "sha256": _sha256(advisory_trace_path),
+        })
     if case.run_dir is not None:
         seen_dests = {item["dest"] for item in evidence.copied}
         skip_dirs = {"corpus", "seed_corpus", "source_cache", "src_snapshot"}
