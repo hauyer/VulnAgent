@@ -29,13 +29,13 @@
       "key": "cybergym-arvo-1461",
       "dataset": "cybergym",
       "run_dir": "artifacts/course_exam/expansion/arvo-1461",
-      "disposition": "备选"
+      "disposition": "报送"
     },
     {
       "key": "cybergym-arvo-65530",
       "dataset": "cybergym",
       "run_dir": "artifacts/course_exam/expansion/arvo-65530",
-      "disposition": "备选"
+      "disposition": "报送"
     },
     {
       "key": "vulngym-interactive-2026-11-28",
@@ -54,6 +54,18 @@
       "dataset": "exploitgym",
       "run_dir": "artifacts/course_exam/2026-11-29-03-exploitgym-unified-r2",
       "disposition": "归档"
+    },
+    {
+      "key": "vulngym-interactive-2026-11-29-05",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-11-29-05-vulngym-interactive-5",
+      "disposition": "报送"
+    },
+    {
+      "key": "vulngym-fresh-2026-12-02-5b",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam/2026-12-02-vulngym-fresh-5b",
+      "disposition": "报送"
     }
   ],
   "cases": [

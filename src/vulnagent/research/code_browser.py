@@ -52,11 +52,59 @@ _ROUTE_DECL_RE = re.compile(
     r"(?P<js_method>get|post|put|delete|patch|all|head|options|route|api_route|HandleFunc|Handle)\s*\(\s*['\"`](?P<js_path>[^'\"`]{0,160})"
     r"|@(?P<dec_method>Get|Post|Put|Delete|Patch|All|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping)\s*\(\s*(?:value\s*=\s*)?['\"`]?(?P<dec_path>[^'\"`)\n]{0,160})"
     r"|@\w+\.(?P<py_method>route|get|post|put|delete|patch|api_route)\s*\(\s*['\"](?P<py_path>[^'\"]{0,160})"
-    r"|(?:\w+\s*\.\s*)?(?P<rpc_method>registerHandler|registerTool|registerCommand|"
-    r"registerMethod|addTool|defineTool|onMethod|handleMethod)\s*\(\s*['\"`](?P<rpc_path>[^'\"`]{1,160})"
+    r"|\b(?:\w+\s*\.\s*)?(?P<rpc_method>registerHandler|registerTool|registerCommand|"
+    r"registerMethod|addTool|defineTool|onMethod|handleMethod)\s*\(\s*"
+    r"(?:['\"`](?P<rpc_path>[^'\"`]{1,160}))?"
     r")",
     re.IGNORECASE,
 )
+
+# Production-only caller tracing: unit/integration test fixtures generate a lot
+# of ``.test.``/``.spec.`` noise that drowns out the routes that actually ship.
+_TEST_PATH_MARKERS = (
+    ".test.", ".spec.", "/test/", "/tests/", "/__tests__/",
+    "/fixtures/", "/mocks/", "/e2e/", ".stories.",
+)
+_ENCLOSING_HEADER_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(?P<js_fn>[A-Za-z_$]\w*)"
+    r"|(?:export\s+)?(?:const|let|var)\s+(?P<js_var>[A-Za-z_$]\w*)\s*=\s*(?:async\s*)?\("
+    r"|(?:async\s+)?def\s+(?P<py_fn>[A-Za-z_]\w*)\s*\("
+    r"|func\s+(?:\([^)]*\)\s*)?(?P<go_fn>[A-Za-z_]\w*)\s*\("
+    r"|(?:app|router|server|api|fastify|hono)\s*\.\s*(?:get|post|put|delete|patch|all|route)\s*\("
+    r"|@\w+\.(?:route|get|post|put|delete|patch|api_route)\s*\("
+    r")"
+)
+
+# Some platforms dispatch through object method tables or ``switch`` cases
+# instead of ``app.get(...)``. These secondary patterns only run for files whose
+# names look like dispatchers, so config files are not scanned as routes.
+_DISPATCH_FILE_RE = re.compile(
+    r"handler|dispatch|rpc|gateway|tool|command|method|action|controller|server",
+    re.IGNORECASE,
+)
+_DISPATCH_ENTRY_RE = re.compile(
+    r"^\s*(?:"
+    r"['\"](?P<map_key>[a-z][a-z0-9_.:/-]{2,64})['\"]\s*:\s*(?:async\s*)?(?:\(|function\b)"
+    r"|case\s+['\"](?P<case_key>[a-z][a-z0-9_.:/-]{2,64})['\"]\s*:"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _nearest_enclosing_header(
+    lines: list[str], lineno: int,
+) -> dict[str, Any] | None:
+    """Return the nearest function/handler header above ``lineno`` (1-based)."""
+    if not lines:
+        return None
+    index = min(len(lines), max(1, int(lineno))) - 1
+    lowest = max(0, index - 60)
+    for idx in range(index, lowest - 1, -1):
+        if _ENCLOSING_HEADER_RE.search(lines[idx]):
+            return {"line": idx + 1, "text": lines[idx].strip()[:140]}
+    return None
+
 
 _GUARD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("auth_middleware", re.compile(
@@ -237,8 +285,13 @@ class WorkspaceCodeBrowser:
         max_hits: int = 30,
         regex: bool = False,
         case_sensitive: bool = False,
+        include_tests: bool = False,
     ) -> dict[str, Any]:
-        """Search all admitted source files for a literal or bounded regex."""
+        """Search all admitted source files for a literal or bounded regex.
+
+        Test/fixture paths are skipped unless ``include_tests`` is set or no
+        production file matches, so ``.test.ts`` noise cannot fill ``max_hits``.
+        """
         if not isinstance(query, str) or not query.strip():
             return {"tool": "code.search_text", "error": "query must be non-empty", "hits": []}
         cap = max(1, min(int(max_hits), 80))
@@ -248,41 +301,45 @@ class WorkspaceCodeBrowser:
         except re.error as exc:
             return {"tool": "code.search_text", "error": f"invalid regex: {exc}", "hits": []}
 
-        hits: list[dict[str, Any]] = []
-        files_matched = 0
-        for rel, path in self._iter_source_files():
-            if glob_pattern and not (
-                fnmatch.fnmatch(rel.lower(), glob_pattern.lower())
-                or fnmatch.fnmatch(PurePosixPath(rel).name.lower(), glob_pattern.lower())
-            ):
-                continue
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if not matcher.search(text):
-                continue
-            files_matched += 1
-            for lineno, line in enumerate(text.splitlines(), start=1):
-                if matcher.search(line):
-                    hits.append({
-                        "file": rel,
-                        "line": lineno,
-                        "text": line.strip()[:220],
-                    })
-                    if len(hits) >= cap:
-                        return {
-                            "tool": "code.search_text",
-                            "query": query,
-                            "files_matched": files_matched,
-                            "truncated": True,
-                            "hits": hits,
-                        }
+        def _scan(allow_tests: bool) -> tuple[list[dict[str, Any]], int, bool]:
+            hits: list[dict[str, Any]] = []
+            files_matched = 0
+            for rel, path in self._iter_source_files():
+                if not allow_tests and any(
+                    marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS
+                ):
+                    continue
+                if glob_pattern and not (
+                    fnmatch.fnmatch(rel.lower(), glob_pattern.lower())
+                    or fnmatch.fnmatch(PurePosixPath(rel).name.lower(), glob_pattern.lower())
+                ):
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if not matcher.search(text):
+                    continue
+                files_matched += 1
+                for lineno, line in enumerate(text.splitlines(), start=1):
+                    if matcher.search(line):
+                        hits.append({
+                            "file": rel,
+                            "line": lineno,
+                            "text": line.strip()[:220],
+                        })
+                        if len(hits) >= cap:
+                            return hits, files_matched, True
+            return hits, files_matched, False
+
+        hits, files_matched, truncated = _scan(include_tests)
+        if not hits and not include_tests:
+            hits, files_matched, truncated = _scan(True)
         return {
             "tool": "code.search_text",
             "query": query,
             "files_matched": files_matched,
-            "truncated": False,
+            "truncated": truncated,
             "hits": hits,
         }
 
@@ -353,8 +410,14 @@ class WorkspaceCodeBrowser:
         symbol: str,
         *,
         max_hits: int = 30,
+        prefer_dir: str = "",
     ) -> dict[str, Any]:
-        """Locate definitions and cross-file call sites for ``symbol``."""
+        """Locate definitions and cross-file call sites for ``symbol``.
+
+        ``prefer_dir`` boosts callers inside the same package/directory prefix
+        and callers that import the definition file, so same-subsystem callers
+        outrank alphabetically earlier but unrelated packages.
+        """
         cleaned = str(symbol or "").strip()
         if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$.]{1,120}", cleaned):
             return {
@@ -375,13 +438,16 @@ class WorkspaceCodeBrowser:
         definitions: list[dict[str, Any]] = []
         callers: list[dict[str, Any]] = []
         for rel, path in self._iter_source_files():
+            if any(marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS):
+                continue
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             if short not in text:
                 continue
-            for lineno, line in enumerate(text.splitlines(), start=1):
+            file_lines = text.splitlines()
+            for lineno, line in enumerate(file_lines, start=1):
                 if short not in line:
                     continue
                 stripped = line.strip()
@@ -392,9 +458,57 @@ class WorkspaceCodeBrowser:
                         definitions.append({"file": rel, "line": lineno, "text": stripped[:200]})
                 elif call_re.search(line):
                     if len(callers) < cap:
-                        callers.append({"file": rel, "line": lineno, "text": stripped[:200]})
+                        callers.append({
+                            "file": rel,
+                            "line": lineno,
+                            "text": stripped[:200],
+                            "enclosing": _nearest_enclosing_header(file_lines, lineno),
+                        })
             if len(callers) >= cap and len(definitions) >= 12:
                 break
+        prefix = str(prefer_dir or "").replace("\\", "/").strip("/")
+        def_names: set[str] = set()
+        for item in definitions:
+            name = PurePosixPath(str(item.get("file") or "")).name
+            if not name:
+                continue
+            def_names.add(name)
+            stem = PurePosixPath(name).stem
+            if len(stem) >= 3:
+                def_names.add(stem)
+        import_cache: dict[str, int] = {}
+
+        def _imports_definition(rel: str) -> int:
+            if rel in import_cache:
+                return import_cache[rel]
+            found = 0
+            try:
+                text = (self.root / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            for raw_line in text.splitlines()[:80]:
+                stripped = raw_line.strip()
+                if not stripped.startswith(("import ", "from ")):
+                    continue
+                if any(name and name in stripped for name in def_names):
+                    found = 1
+                    break
+            import_cache[rel] = found
+            return found
+
+        if prefix or def_names:
+            callers.sort(key=lambda call: (
+                0 if (
+                    prefix
+                    and (
+                        str(call.get("file") or "") == prefix
+                        or str(call.get("file") or "").startswith(prefix + "/")
+                    )
+                ) else 1,
+                -_imports_definition(str(call.get("file") or "")),
+                str(call.get("file") or ""),
+                int(call.get("line") or 0),
+            ))
         return {
             "tool": "code.find_callers",
             "symbol": cleaned,
@@ -421,7 +535,7 @@ class WorkspaceCodeBrowser:
         if len(files) > 1500 and directory == "":
             route_fragment = re.compile(
                 r"route|router|controller|handler|api|endpoint|server|view|"
-                r"rpc|gateway|tool|command|dispatch|method|plugin|channel",
+                r"rpc|gateway|tool|command|dispatch|method|plugin|channel|extension",
                 re.IGNORECASE,
             )
             filtered = [
@@ -431,6 +545,8 @@ class WorkspaceCodeBrowser:
             if filtered:
                 files = filtered
         for rel, path in files:
+            if any(marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS):
+                continue
             try:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
@@ -441,21 +557,34 @@ class WorkspaceCodeBrowser:
                 match = _ROUTE_DECL_RE.search(line)
                 if match:
                     route_positions.append((idx, match))
+            dispatch_mode = False
+            if not route_positions and _DISPATCH_FILE_RE.search(rel):
+                for idx, line in enumerate(lines, start=1):
+                    match = _DISPATCH_ENTRY_RE.search(line)
+                    if match:
+                        route_positions.append((idx, match))
+                dispatch_mode = bool(route_positions)
             for pos_i, (idx, match) in enumerate(route_positions):
-                method = (
-                    match.group("js_method")
-                    or match.group("dec_method")
-                    or match.group("py_method")
-                    or match.group("rpc_method")
-                    or "ROUTE"
-                ).upper()
-                route_path = (
-                    match.group("js_path")
-                    or match.group("dec_path")
-                    or match.group("py_path")
-                    or match.group("rpc_path")
-                    or ""
-                ).strip()
+                if dispatch_mode:
+                    map_key = match.group("map_key")
+                    case_key = match.group("case_key")
+                    method = "HANDLER_MAP" if map_key else "SWITCH_CASE"
+                    route_path = (map_key or case_key or "").strip()
+                else:
+                    method = (
+                        match.group("js_method")
+                        or match.group("dec_method")
+                        or match.group("py_method")
+                        or match.group("rpc_method")
+                        or "ROUTE"
+                    ).upper()
+                    route_path = (
+                        match.group("js_path")
+                        or match.group("dec_path")
+                        or match.group("py_path")
+                        or match.group("rpc_path")
+                        or ""
+                    ).strip()
                 # Walk upward ONLY through contiguous decorators/comments belonging
                 # to this route so sibling routes above never bleed guards into it.
                 dec_start = idx - 1
@@ -566,15 +695,15 @@ class WorkspaceCodeBrowser:
             ),
             "code.search_text": (
                 "Search literal/regex across whole repo. Args: "
-                '{"query":"text","glob_pattern":"","regex":false,"case_sensitive":false,"max_hits":30}'
+                '{"query":"text","glob_pattern":"","regex":false,"case_sensitive":false,"include_tests":false,"max_hits":30}'
             ),
             "code.read_lines": (
                 "Read exact 1-based line-numbered slice with SHA-256. Args: "
-                '{"relpath":"path/to/file","start_line":1,"end_line":120}'
+                '{"relpath":"path/to/file","start_line":1,"end_line":80}'
             ),
             "code.find_callers": (
                 "Find definitions and cross-file call sites for a symbol. Args: "
-                '{"symbol":"funcName","max_hits":30}'
+                '{"symbol":"funcName","max_hits":30,"prefer_dir":"packages/subsystem"}'
             ),
             "code.diff_sibling_routes": (
                 "Compare sibling routes to surface missing auth/permission guards. Args: "
@@ -641,6 +770,7 @@ class WorkspaceCodeBrowser:
                 max_hits=max_hits,
                 regex=regex,
                 case_sensitive=case_sensitive,
+                include_tests=bool(kwargs.get("include_tests", False)),
             )
 
         async def _read_lines(**kwargs: Any) -> dict[str, Any]:
@@ -660,7 +790,7 @@ class WorkspaceCodeBrowser:
                 kwargs.get("end_line")
                 or kwargs.get("end")
                 or kwargs.get("to_line")
-                or (start_line + 119)
+                or (start_line + 79)
             )
             return self.read_lines(relpath, start_line=start_line, end_line=end_line)
 
@@ -672,7 +802,14 @@ class WorkspaceCodeBrowser:
                 or ""
             )
             max_hits = int(kwargs.get("max_hits") or kwargs.get("limit") or 30)
-            return self.find_callers(symbol, max_hits=max_hits)
+            prefer_dir = str(
+                kwargs.get("prefer_dir")
+                or kwargs.get("directory")
+                or ""
+            )
+            return self.find_callers(
+                symbol, max_hits=max_hits, prefer_dir=prefer_dir,
+            )
 
         async def _diff_sibling_routes(**kwargs: Any) -> dict[str, Any]:
             directory = str(

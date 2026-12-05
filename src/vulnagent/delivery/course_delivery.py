@@ -17,6 +17,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -56,10 +57,13 @@ CWE_NAMES: dict[str, str] = {
     "CWE-125": "越界读",
     "CWE-190": "整数溢出或回绕",
     "CWE-200": "敏感信息暴露",
+    "CWE-269": "权限管理不当",
+    "CWE-276": "不安全的默认权限",
     "CWE-284": "访问控制不当",
     "CWE-285": "授权不当",
     "CWE-287": "身份认证不当",
     "CWE-306": "关键功能缺少身份认证",
+    "CWE-345": "数据真实性验证不足",
     "CWE-362": "竞态条件",
     "CWE-400": "资源消耗不受控",
     "CWE-415": "双重释放",
@@ -72,8 +76,29 @@ CWE_NAMES: dict[str, str] = {
     "CWE-787": "越界写",
     "CWE-862": "缺失授权",
     "CWE-863": "授权不正确",
+    "CWE-915": "动态确定对象属性控制不当",
     "CWE-918": "服务端请求伪造",
+    "CWE-1188": "资源初始化使用不安全默认值",
 }
+
+# VulnGym advisory categories (public fields) -> standard MITRE CWE ids.
+_VULNGYM_CATEGORY_TO_CWE: tuple[tuple[str, str], ...] = (
+    ("BL-AUTHZ-MISSING", "CWE-862"),
+    ("BL-AUTHZ-BROKEN", "CWE-863"),
+    ("BL-AUTH-BYPASS", "CWE-287"),
+    ("BL-PRIV-ESC", "CWE-269"),
+    ("BL-MASS-ASSIGNMENT", "CWE-915"),
+    ("BL-INSECURE-DEFAULT", "CWE-1188"),
+    ("BL-ORIGIN-INTEGRITY", "CWE-345"),
+    ("BL-AGENT-CAPABILITY", "CWE-863"),
+    ("命令注入", "CWE-78"),
+    ("路径遍历", "CWE-22"),
+    ("反序列化", "CWE-502"),
+    ("SSRF", "CWE-918"),
+    ("XSS", "CWE-79"),
+    ("SQL", "CWE-89"),
+    ("模板注入", "CWE-94"),
+)
 
 LANG_BY_SUFFIX: dict[str, str] = {
     ".py": "python",
@@ -1745,7 +1770,7 @@ def _benchmark_sections(dataset: str, info: dict) -> dict[str, str]:
 
     env_lines = [f"- Benchmark：`{dataset}`"]
     if info["task_dir"]:
-        env_lines.append(f"- 任务目录：`{info['task_dir']}`")
+        env_lines.append(f"- 任务目录：`{Path(str(info['task_dir'])).name}`")
     if info["run_dir"]:
         env_lines.append(f"- 运行目录：`{_repo_rel(Path(info['run_dir']))}`")
     run_id = manifest.get("run_id") or (info.get("run_result") or {}).get("run_id")
@@ -2240,6 +2265,22 @@ def _build_vulngym_advisory_case(
     fields["标题"] = f"{project}-{report_id}" if project else report_id
     fields["来源"] = "课程测试集（自主扩展运行）"
 
+    # VulnGym batch artifacts frequently lack an explicit CWE even though the
+    # public advisory title/category maps cleanly to a standard MITRE id.
+    if MISSING in str(fields.get("CWE") or ""):
+        cwe_id = ""
+        title_cwe = CWE_RE.search(vuln_title)
+        if title_cwe:
+            cwe_id = title_cwe.group(0).upper()
+        else:
+            category_text = f"{cat_l2} {cat_l1}".upper()
+            for token, mapped in _VULNGYM_CATEGORY_TO_CWE:
+                if token.upper() in category_text:
+                    cwe_id = mapped
+                    break
+        if cwe_id in CWE_NAMES:
+            fields["CWE"] = f"{cwe_id} : {CWE_NAMES[cwe_id]}"
+
     images: list[str] = []
     for key in ("image_vul", "image_fix"):
         if manifest.get(key):
@@ -2308,7 +2349,9 @@ def _build_vulngym_advisory_case(
     if fields["模型"] != MISSING:
         env_lines.append(f"- 模型：{fields['模型']}")
     if manifest.get("source_cache_root"):
-        env_lines.append(f"- 源码缓存：`{manifest['source_cache_root']}`")
+        env_lines.append(
+            f"- 源码缓存：`{_repo_rel(Path(str(manifest['source_cache_root'])))}`"
+        )
 
     result_lines: list[str] = ["- 原始评测输出：`evidence/run/evaluate/eval_stdout.txt`"]
     for line in eval_text.splitlines():
@@ -2540,35 +2583,35 @@ def materialize_case(case: BuiltCase, reg: dict, case_dir: Path) -> dict:
     write_session(case_dir, case.run_dir, case.session_note)
     if case.run_dir is not None:
         seen_dests = {item["dest"] for item in evidence.copied}
-        for path in sorted(case.run_dir.rglob("*")):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(case.run_dir)
-            if "corpus" in rel.parts or "seed_corpus" in rel.parts:
-                continue
-            if path.name not in BENCHMARK_EVIDENCE_NAMES:
-                continue
-            size = path.stat().st_size
-            dest_str = str(Path("run") / rel).replace("\\", "/")
-            if dest_str in seen_dests:
-                continue
-            if size > MAX_EVIDENCE_BYTES:
-                evidence.skipped.append({
+        skip_dirs = {"corpus", "seed_corpus", "source_cache"}
+        for root, dirnames, filenames in os.walk(case.run_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+            for filename in sorted(filenames):
+                if filename not in BENCHMARK_EVIDENCE_NAMES:
+                    continue
+                path = Path(root) / filename
+                rel = path.relative_to(case.run_dir)
+                size = path.stat().st_size
+                dest_str = str(Path("run") / rel).replace("\\", "/")
+                if dest_str in seen_dests:
+                    continue
+                if size > MAX_EVIDENCE_BYTES:
+                    evidence.skipped.append({
+                        "source": _repo_rel(path),
+                        "reason": f"larger than {MAX_EVIDENCE_BYTES} bytes",
+                        "bytes": size,
+                    })
+                    continue
+                target = case_dir / "evidence" / "run" / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+                seen_dests.add(dest_str)
+                evidence.copied.append({
+                    "dest": dest_str,
                     "source": _repo_rel(path),
-                    "reason": f"larger than {MAX_EVIDENCE_BYTES} bytes",
                     "bytes": size,
+                    "sha256": _sha256(path),
                 })
-                continue
-            target = case_dir / "evidence" / "run" / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-            seen_dests.add(dest_str)
-            evidence.copied.append({
-                "dest": dest_str,
-                "source": _repo_rel(path),
-                "bytes": size,
-                "sha256": _sha256(path),
-            })
 
         # Copy primary PoC / Exploit payloads at run_dir root.
         poc_candidates = [case.run_dir / "poc.bin", case.run_dir / "poc.pdf"]

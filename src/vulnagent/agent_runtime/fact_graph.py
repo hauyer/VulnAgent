@@ -156,6 +156,8 @@ class LayeredFactGraph:
     def __init__(self) -> None:
         self._nodes: dict[str, FactNode] = {}
         self._edges: dict[tuple[str, str, str], FactEdge] = {}
+        self._revision = 0
+        self._touched: dict[str, int] = {}
 
     @property
     def node_count(self) -> int:
@@ -184,6 +186,8 @@ class LayeredFactGraph:
                 metadata=merged_meta,
             )
         self._nodes[node.fact_id] = node
+        self._revision += 1
+        self._touched[node.fact_id] = self._revision
         return node
 
     def add_edge(self, source_id: str, target_id: str, relation: str) -> None:
@@ -218,8 +222,13 @@ class LayeredFactGraph:
             selected = [self._nodes[fid] for fid in fact_ids if fid in self._nodes]
         else:
             selected = list(self._nodes.values())
+        return self._summaries_for_nodes(selected[: max(1, limit)])
+
+    def _summaries_for_nodes(
+        self, nodes: Sequence[FactNode],
+    ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for node in selected[: max(1, limit)]:
+        for node in nodes:
             entry = node.to_layer2()
             entry["edges"] = [
                 edge.to_dict()
@@ -228,6 +237,39 @@ class LayeredFactGraph:
             ][:16]
             out.append(entry)
         return out
+
+    def _brief_order(self) -> list[FactNode]:
+        """Order nodes for prompts: target, model facts, other facts, control gaps."""
+        nodes = list(self._nodes.values())
+        target = [n for n in nodes if n.kind == FactKind.TARGET.value]
+        model_facts = [
+            n for n in nodes
+            if n.kind in {
+                FactKind.CODE_LOCATION.value,
+                FactKind.HYPOTHESIS.value,
+                FactKind.OBSERVATION.value,
+            }
+        ]
+        other = [
+            n for n in nodes
+            if n.kind not in {
+                FactKind.TARGET.value,
+                FactKind.CODE_LOCATION.value,
+                FactKind.HYPOTHESIS.value,
+                FactKind.OBSERVATION.value,
+                FactKind.CONTROL_GAP.value,
+            }
+        ]
+        gaps = [n for n in nodes if n.kind == FactKind.CONTROL_GAP.value]
+
+        def _recent(items: list[FactNode]) -> list[FactNode]:
+            return sorted(
+                items,
+                key=lambda item: self._touched.get(item.fact_id, 0),
+                reverse=True,
+            )
+
+        return _recent(target) + _recent(model_facts) + other + _recent(gaps)
 
     def layer3_evidence_ids(self, fact_id: str) -> tuple[str, ...]:
         """Layer 3: exact evidence pointers for on-demand raw evidence retrieval."""
@@ -242,12 +284,27 @@ class LayeredFactGraph:
     ) -> str:
         """Render a bounded Layer-1 + Layer-2 brief suitable for agent prompts."""
         lines: list[str] = ["[LAYER-1 FACT INDEX]"]
-        for item in self.layer1_index(limit=40):
+        for node in self._brief_order()[:40]:
+            item = node.to_layer1()
             lines.append(
                 f"- {item['fact_id']} ({item['kind']}, status={item['status']}, "
                 f"ev={item['evidence_count']}): {item['title']}"
             )
-        summaries = self.layer2_summaries(focus_fact_ids, limit=12)
+        if focus_fact_ids is not None:
+            summaries = self.layer2_summaries(focus_fact_ids, limit=14)
+        else:
+            ordered = self._brief_order()
+            targets = [
+                node for node in ordered
+                if node.kind == FactKind.TARGET.value
+            ][:1]
+            rest = [
+                node for node in ordered
+                if node.kind != FactKind.TARGET.value
+            ]
+            summaries = self._summaries_for_nodes(
+                targets + rest[: max(0, 14 - len(targets))]
+            )
         if summaries:
             lines.append("[LAYER-2 FACT SUMMARIES]")
             for item in summaries:

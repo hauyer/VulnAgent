@@ -21,7 +21,7 @@ import hashlib
 import inspect
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -148,6 +148,7 @@ class InteractiveAgentLoop:
         usage_records: list[LLMUsage] = []
         recent_observations: list[dict[str, Any]] = []
         seen_signatures: set[str] = set()
+        executed_ledger: list[str] = []
         consecutive_stalls = 0
         total_tool_calls = 0
         final_answer: dict[str, Any] = {}
@@ -162,6 +163,7 @@ class InteractiveAgentLoop:
                 initial_context=initial_context,
                 graph=graph,
                 recent_observations=recent_observations[-4:],
+                executed_ledger=executed_ledger,
             )
             parsed, err = await self._request_action(
                 prompt, sys_prompt, usage_records=usage_records,
@@ -272,6 +274,7 @@ class InteractiveAgentLoop:
                 novel_calls += 1
                 total_tool_calls += 1
                 status, output_text = await self._invoke_tool(tool_name, args_dict)
+                executed_ledger.append(_compact_call_label(tool_name, args_dict))
                 recent_observations.append({
                     "tool": tool_name,
                     "args": args_dict,
@@ -354,12 +357,14 @@ class InteractiveAgentLoop:
         ]
         if initial_context:
             parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
-        parts.append(graph.render_compact_brief(max_chars=2200))
+        parts.append(graph.render_compact_brief(max_chars=3200))
         if recent_observations:
-            obs_json = json.dumps(recent_observations, ensure_ascii=False)
             parts.append(
                 "RECENT TOOL OBSERVATIONS:\n"
-                f"{obs_json[: self.config.max_tool_output_chars * 2]}"
+                + _format_recent_observations(
+                    recent_observations[-6:],
+                    max(self.config.max_tool_output_chars * 3, 9600),
+                )
             )
         parsed, err = await self._request_action(
             "\n\n".join(parts), sys_prompt, usage_records=usage_records,
@@ -415,6 +420,7 @@ class InteractiveAgentLoop:
         initial_context: str,
         graph: LayeredFactGraph,
         recent_observations: list[dict[str, Any]],
+        executed_ledger: Sequence[str] = (),
     ) -> str:
         parts = [
             f"TURN {turn}/{self.config.max_turns}",
@@ -423,11 +429,24 @@ class InteractiveAgentLoop:
         if initial_context:
             parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
         if graph.node_count:
-            parts.append(graph.render_compact_brief(max_chars=2200))
-        if recent_observations:
-            obs_json = json.dumps(recent_observations, ensure_ascii=False)
+            parts.append(graph.render_compact_brief(max_chars=3200))
+        if executed_ledger:
+            # Keep the most recent executed queries within 700 chars so late turns
+            # do not repeat slices/symbols that rolled out of recent_observations.
+            ledger_text = ", ".join(executed_ledger)
+            if len(ledger_text) > 700:
+                ledger_text = "... " + ledger_text[-696:]
             parts.append(
-                f"RECENT TOOL OBSERVATIONS:\n{obs_json[: self.config.max_tool_output_chars * 2]}"
+                "ALREADY EXECUTED (do NOT repeat identical queries):\n"
+                + ledger_text
+            )
+        if recent_observations:
+            parts.append(
+                "RECENT TOOL OBSERVATIONS:\n"
+                + _format_recent_observations(
+                    recent_observations,
+                    max(self.config.max_tool_output_chars * 3, 9600),
+                )
             )
         if turn == self.config.max_turns:
             parts.append("FINAL TURN: emit action='finish' with your best evidence-backed answer.")
@@ -491,10 +510,61 @@ class InteractiveAgentLoop:
             result = fn(**args)
             if inspect.isawaitable(result):
                 result = await result
+            if isinstance(result, Mapping):
+                # Put compact metadata keys first so truncation can never strip
+                # eof/end_line/total_lines and break pagination.
+                priority = (
+                    "tool", "file", "start_line", "end_line", "total_lines",
+                    "eof", "remaining_lines", "truncated", "error", "query",
+                    "symbol", "files_matched",
+                )
+                ordered: dict[str, Any] = {
+                    key: result[key] for key in priority if key in result
+                }
+                for key, value in result.items():
+                    if key not in ordered:
+                        ordered[key] = value
+                serialized = json.dumps(ordered, ensure_ascii=False)
+                if len(serialized) > self.config.max_tool_output_chars:
+                    ordered["truncated"] = True
+                    if isinstance(ordered.get("content"), str):
+                        # Shrink only 'content', keeping valid JSON + pagination.
+                        suffix = (
+                            "\n... [content truncated; call read_lines with "
+                            "next start_line]"
+                        )
+                        content = ordered["content"]
+                        keep = max(200, len(content))
+                        while keep > 200:
+                            probe = dict(ordered)
+                            probe["content"] = content[:keep] + suffix
+                            if (len(json.dumps(probe, ensure_ascii=False))
+                                    <= self.config.max_tool_output_chars):
+                                break
+                            keep = max(200, int(keep * 0.8))
+                        ordered["content"] = content[:keep] + suffix
+                    else:
+                        for key in ("hits", "callers", "anomalies", "definitions"):
+                            values = ordered.get(key)
+                            if not isinstance(values, list) or not values:
+                                continue
+                            while (values and len(json.dumps(ordered, ensure_ascii=False))
+                                   > self.config.max_tool_output_chars):
+                                values.pop()
+                            if (len(json.dumps(ordered, ensure_ascii=False))
+                                    <= self.config.max_tool_output_chars):
+                                break
+                    serialized = json.dumps(ordered, ensure_ascii=False)
+                    if len(serialized) > self.config.max_tool_output_chars:
+                        serialized = (
+                            serialized[: self.config.max_tool_output_chars]
+                            + "... [truncated]"
+                        )
+                return "ok", serialized
             serialized = (
                 result
                 if isinstance(result, str)
-                else json.dumps(result, ensure_ascii=False, sort_keys=True)
+                else json.dumps(result, ensure_ascii=False)
             )
             if len(serialized) > self.config.max_tool_output_chars:
                 serialized = (
@@ -539,6 +609,70 @@ class InteractiveAgentLoop:
             graph.upsert_node(node)
             added.append(node.fact_id)
         return tuple(added)
+
+
+def _format_recent_observations(
+    observations: list[dict[str, Any]],
+    max_chars: int,
+) -> str:
+    """Render observations newest-first within a hard character budget.
+
+    The newest observation always keeps its full payload (or as much of it as
+    the whole budget allows); older observations degrade to a compact stub so
+    Turn N never loses the tool result produced on Turn N-1.
+    """
+    if not observations:
+        return ""
+    budget = max(256, int(max_chars))
+    rendered: list[str] = []
+    used = 0
+    for index, obs in enumerate(reversed(observations)):
+        serialized = json.dumps(obs, ensure_ascii=False, default=str)
+        remaining = budget - used
+        if remaining <= 0:
+            break
+        if len(serialized) > remaining:
+            if index == 0:
+                compact = {key: value for key, value in obs.items() if key != "output"}
+                output = obs.get("output")
+                if isinstance(output, str):
+                    overhead = len(json.dumps(compact, ensure_ascii=False, default=str)) + 40
+                    keep = max(200, remaining - overhead)
+                    compact["output"] = (
+                        output[:keep] + "\n... [older output trimmed]"
+                    )
+                serialized = json.dumps(compact, ensure_ascii=False, default=str)
+            else:
+                serialized = json.dumps({
+                    "tool": obs.get("tool", ""),
+                    "args": obs.get("args", {}),
+                    "status": obs.get("status", ""),
+                    "note": "(older output omitted; see FactGraph)",
+                }, ensure_ascii=False, default=str)
+        if len(serialized) > remaining:
+            break
+        rendered.append(serialized)
+        used += len(serialized) + 1
+    rendered.reverse()
+    return "\n".join(rendered)
+
+
+def _compact_call_label(tool_name: str, args: Mapping[str, Any]) -> str:
+    """Format one executed tool call as a short deduplication reminder."""
+    short_tool = tool_name.rsplit(".", 1)[-1] or tool_name
+    if tool_name == "code.read_lines":
+        rel = str(args.get("relpath") or args.get("file") or args.get("path") or "?")
+        start = args.get("start_line") or args.get("start") or 1
+        end = args.get("end_line") or args.get("end") or ""
+        return f"read_lines({rel}:{start}-{end})"
+    if tool_name == "code.find_callers":
+        sym = str(args.get("symbol") or args.get("name") or "?")
+        return f"find_callers({sym})"
+    if tool_name == "code.search_text":
+        q = str(args.get("query") or args.get("pattern") or args.get("text") or "?")[:28]
+        return f"search_text({q!r})"
+    preview = ",".join(f"{k}={str(v)[:20]}" for k, v in list(args.items())[:2])
+    return f"{short_tool}({preview})"
 
 
 def _call_signature(tool_name: str, args: Mapping[str, Any]) -> str:

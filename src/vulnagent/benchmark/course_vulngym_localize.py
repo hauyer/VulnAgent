@@ -6873,7 +6873,47 @@ async def interactive_localize_with_code_browser(
             source_agent="vulngym_localizer",
         )
     )
-    for idx, anomaly in enumerate((sibling_diff.get("anomalies") or [])[:10]):
+    hints = {
+        token.lower()
+        for token in scan_hints_for_public(public)
+        if len(token) >= 3
+    }
+    auth_control_issue = any(
+        marker in cat_l2.upper()
+        for marker in ("AUTHZ", "AUTH", "ACCESS", "PERM", "MISSING", "SCOPE", "PRIV")
+    )
+    top_dirs = {
+        PurePosixPath(hit.relpath).parent.as_posix().lower()
+        for hit in (seed_hits or [])[:12]
+    }
+
+    def _anomaly_relevance(anomaly: dict[str, Any]) -> int:
+        haystack = " ".join([
+            str(anomaly.get("file") or ""),
+            str(anomaly.get("route_path") or ""),
+            str(anomaly.get("snippet") or ""),
+        ]).lower()
+        score = 2 if any(token in haystack for token in hints) else 0
+        parent = PurePosixPath(str(anomaly.get("file") or "")).parent.as_posix().lower()
+        if parent in top_dirs:
+            score += 1
+        return score
+
+    ranked_anomalies = sorted(
+        (sibling_diff.get("anomalies") or []),
+        key=lambda item: (
+            -_anomaly_relevance(item),
+            str(item.get("file") or ""),
+            int(item.get("line") or 0),
+        ),
+    )
+    injectable_anomalies: list[dict[str, Any]] = []
+    for anomaly in ranked_anomalies:
+        if len(injectable_anomalies) >= 3:
+            break
+        if auth_control_issue or _anomaly_relevance(anomaly) > 0:
+            injectable_anomalies.append(anomaly)
+    for idx, anomaly in enumerate(injectable_anomalies):
         graph.upsert_node(
             FactNode(
                 fact_id=f"control_gap:{idx}",
@@ -6920,7 +6960,7 @@ async def interactive_localize_with_code_browser(
             max_tool_calls_per_turn=4,
             max_tool_output_chars=3600,
             max_stalled_turns=2,
-            max_output_tokens=2048,
+            max_output_tokens=2560,
         ),
         worker_name="vulngym_code_browser",
     )
@@ -6928,20 +6968,21 @@ async def interactive_localize_with_code_browser(
         objective=(
             "Locate the exact reachable entry_point (repo-relative file + exact 1-based line) "
             "and critical_operation (repo-relative file + exact 1-based line) for this public advisory.\n"
-            "Strategy:\n"
-            "1. Use code.search_text / code.list_files / code.diff_sibling_routes to find candidate routes, "
-            "handlers, middleware, or sinks matching the advisory title and vulnerability class.\n"
-            "2. ALWAYS call code.read_lines on candidate files to verify exact 1-based line numbers "
-            "(NEVER guess line 1 unless the route/sink truly is on line 1).\n"
-            "3. Trace from the HTTP/API route or handler declaration (entry_point) via code.find_callers "
-            "or code.read_lines to the exact missing-guard / dangerous sink line (critical_operation).\n"
-            "4. If the public advisory title mentions a filename (e.g. 'client.go', '__init__.py', 'index.ts'), "
-            "locate and read matching files via code.list_files + code.read_lines.\n"
-            "5. When finishing, return 6-12 ranked, distinct (entry_point, critical_operation) pairs covering "
-            "BOTH the enclosing route/handler function definitions AND the exact sink/missing-guard lines, "
-            "plus sibling CRUD handlers (Create/Update/Get/Delete) sharing the same vulnerable sink.\n"
-            "6. Record verified file:line evidence in the 'facts' array on each turn; once read_lines returns "
-            "eof=true, do not re-read the same file range."
+            "Mandatory two-phase strategy:\n"
+            "Phase A (Find critical_operation first): Use code.list_files / code.search_text / "
+            "code.diff_sibling_routes to find the exact dangerous sink, missing-auth/permission check, "
+            "or insecure default mentioned by the advisory, then call code.read_lines to verify exact 1-based lines.\n"
+            "Phase B (Trace UP to entry_point via code.find_callers): Once you locate the vulnerable helper/service "
+            "function, ALWAYS call code.find_callers on its function/method name to trace callers up to the "
+            "externally reachable route, RPC/WebSocket/CLI handler, or config entrypoint, and call code.read_lines "
+            "on that caller file to confirm the exact entry_point line.\n"
+            "Rules:\n"
+            "1. NEVER guess line numbers; only emit file:line pairs verified via code.read_lines.\n"
+            "2. If the advisory title names a specific file (e.g. 'client.go', 'index.ts', '__init__.py'), "
+            "inspect matching files immediately.\n"
+            "3. Record verified file:line evidence in 'facts' each turn; stop reading a file once eof=true.\n"
+            "4. When finishing, return 8-14 ranked, distinct (entry_point, critical_operation) pairs covering "
+            "cross-file (caller_entry -> sink), enclosing handler definitions, and sibling CRUD/RPC handlers."
         ),
         initial_context="\n".join(hint_summary_lines),
         fact_graph=graph,
@@ -7075,6 +7116,72 @@ async def interactive_localize_with_code_browser(
                 })
                 enclosing_added += 1
 
+    # Caller backtrack enrichment: when an interactive finding points inside a
+    # helper/service function (same-file ep & co), look up up to 2 production
+    # cross-file callers of the enclosing function so cross-file entry->sink
+    # advisories are not missed solely because the model stopped at the helper.
+    caller_backtrack_added = 0
+    if validated and len(validated) < max_findings:
+        def _enclosing_symbol_name(relpath: str, lineno: int) -> str | None:
+            for sym in symbols_cache.get(relpath, []):
+                if sym.get("kind") not in {"function", "method"}:
+                    continue
+                s_line = int(sym.get("start_line") or 0)
+                e_line = int(sym.get("end_line") or 0)
+                if s_line >= 1 and s_line <= lineno <= max(s_line, e_line):
+                    name = str(sym.get("name") or "").strip()
+                    if len(name) >= 4 and name not in {
+                        "constructor", "index", "main", "init", "handle",
+                    }:
+                        return name
+            return None
+
+        seed_items = [
+            item for item in list(validated)
+            if item.get("origin") == "interactive_code_browser"
+        ][:6]
+        for base in seed_items:
+            if len(validated) >= max_findings:
+                break
+            ep_f = base["entry_point"]["file"]
+            ep_l = int(base["entry_point"]["line"])
+            co_f = base["critical_operation"]["file"]
+            co_l = int(base["critical_operation"]["line"])
+            fn_name = _enclosing_symbol_name(ep_f, ep_l)
+            if not fn_name:
+                continue
+            caller_info = browser.find_callers(
+                fn_name,
+                max_hits=12,
+                prefer_dir=PurePosixPath(ep_f).parent.as_posix(),
+            )
+            added_for_fn = 0
+            for call in (caller_info.get("callers") or []):
+                if len(validated) >= max_findings or added_for_fn >= 2:
+                    break
+                c_file = normalize_course_path(str(call.get("file") or ""))
+                if not c_file or c_file == ep_f:
+                    continue
+                enc = call.get("enclosing")
+                c_line = (
+                    int(enc["line"])
+                    if isinstance(enc, dict) and enc.get("line")
+                    else int(call.get("line") or 0)
+                )
+                if c_line < 1 or _near_existing(c_file, c_line, co_f, co_l):
+                    continue
+                seen.add((c_file, c_line, co_f, co_l))
+                validated.append({
+                    "repo_url": public.get("repo_url", ""),
+                    "commit": public.get("commit", ""),
+                    "origin": "interactive_code_browser:caller_backtrack",
+                    "note": f"caller of {fn_name} -> {base.get('note', '')}"[:160],
+                    "entry_point": {"file": c_file, "line": c_line},
+                    "critical_operation": {"file": co_f, "line": co_l},
+                })
+                caller_backtrack_added += 1
+                added_for_fn += 1
+
     fused_added = 0
     if fuse_deterministic and len(validated) < max_findings and seed_hits:
         det_candidates = synthesize_findings(
@@ -7104,6 +7211,7 @@ async def interactive_localize_with_code_browser(
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "validated_finding_count": len(validated),
         "enclosing_anchor_added": enclosing_added,
+        "caller_backtrack_added": caller_backtrack_added,
         "fused_deterministic_count": fused_added,
         "llm_usage_records": [
             {

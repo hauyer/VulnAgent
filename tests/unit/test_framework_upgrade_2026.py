@@ -39,6 +39,7 @@ from vulnagent.agent_runtime import (
 from vulnagent.agent_runtime.state import initial_runtime_state
 from vulnagent.automation.watchdog import ProcessWatchdog, WatchdogConfig
 from vulnagent.benchmark.course_arvo_campaign import ArvoCaseRunner
+from vulnagent.benchmark.course_vulngym_batch import load_redacted_candidates
 from vulnagent.benchmark.course_vulngym_localize import (
     interactive_localize_with_code_browser,
 )
@@ -674,6 +675,26 @@ def test_code_browser_read_lines_eof_and_rpc_sibling_diff(tmp_path: Path) -> Non
     assert "authz_permission" in anomaly["missing_guards"]
 
 
+def test_code_browser_matches_bare_and_object_rpc_registration(tmp_path: Path) -> None:
+    plugin = tmp_path / "plugin" / "index.ts"
+    plugin.parent.mkdir(parents=True)
+    plugin.write_text(
+        "\n".join([
+            "api.registerTool(",
+            "  { name: 'alpha', guard: requireScope('read') },",
+            ");",
+            "api.registerTool({",
+            "  name: 'beta', guard: requireScope('write'),",
+            "});",
+            "const registerTool = vi.fn();",
+            "expect(registerTool).toHaveBeenCalled();",
+        ]),
+        encoding="utf-8",
+    )
+    diff = WorkspaceCodeBrowser(tmp_path).diff_sibling_routes()
+    assert diff["routes_scanned"] == 2
+
+
 @pytest.mark.asyncio
 async def test_vulngym_interactive_trace_exposes_usage_records(tmp_path: Path) -> None:
     (tmp_path / "api" / "handlers.py").parent.mkdir(parents=True)
@@ -714,3 +735,293 @@ async def test_vulngym_interactive_trace_exposes_usage_records(tmp_path: Path) -
     assert trace["llm_usage_records"]
     assert len(trace["llm_usage_records"]) == len(llm.prompts) == 1
     assert trace["llm_calls"] == 1
+
+
+def test_code_browser_find_callers_skips_tests_and_returns_enclosing_header(
+    tmp_path: Path,
+) -> None:
+    handlers = tmp_path / "api" / "handlers.ts"
+    handlers.parent.mkdir(parents=True)
+    handlers.write_text(
+        "export async function deleteItem(req: Request) {\n"
+        "  return repo.delete(req.id);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    router = tmp_path / "api" / "router.ts"
+    router.write_text(
+        "import { deleteItem } from './handlers';\n"
+        "export function registerRoutes(app) {\n"
+        "  app.post('/items/:id', async (req, res) => {\n"
+        "    return deleteItem(req);\n"
+        "  });\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    test_file = tmp_path / "api" / "handlers.test.ts"
+    test_file.write_text(
+        "import { deleteItem } from './handlers';\n"
+        "test('deletes', () => {\n"
+        "  deleteItem({ id: 1 });\n"
+        "});\n",
+        encoding="utf-8",
+    )
+
+    result = WorkspaceCodeBrowser(tmp_path).find_callers("deleteItem")
+
+    caller_files = [call["file"] for call in result["callers"]]
+    assert "api/handlers.test.ts" not in caller_files
+    router_caller = next(
+        call for call in result["callers"] if call["file"] == "api/router.ts"
+    )
+    assert router_caller["enclosing"]["line"] == 3
+    assert "app.post" in router_caller["enclosing"]["text"]
+
+
+def test_code_browser_diff_sibling_routes_supports_handler_map(
+    tmp_path: Path,
+) -> None:
+    dispatcher = tmp_path / "rpc_handlers.ts"
+    dispatcher.write_text(
+        "\n".join([
+            'const handlers = {',
+            '  "cmd.alpha": async (params) => { requireScope("read"); return alpha(params); },',
+            '  "cmd.beta": async (params) => { requireScope("read"); return beta(params); },',
+            '  "cmd.gamma": async (params) => { requireScope("read"); return gamma(params); },',
+            '  "cmd.delta": async (params) => { return delta(params); },',
+            '};',
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    diff = WorkspaceCodeBrowser(tmp_path).diff_sibling_routes()
+
+    assert diff["anomaly_count"] == 1
+    anomaly = diff["anomalies"][0]
+    assert anomaly["line"] == 5
+    assert anomaly["route_path"] == "cmd.delta"
+    assert "authz_permission" in anomaly["missing_guards"]
+
+
+def test_load_redacted_candidates_balance_projects_and_one_per_report(
+    tmp_path: Path,
+) -> None:
+    spec = [
+        ("e1", "R-1", "alpha"), ("e2", "R-1", "alpha"),
+        ("e3", "R-2", "alpha"), ("e4", "R-3", "alpha"),
+        ("e5", "R-4", "beta"), ("e6", "R-5", "beta"),
+        ("e7", "R-6", "beta"), ("e8", "R-7", "gamma"),
+    ]
+    entries = tmp_path / "entries.jsonl"
+    entries.write_text(
+        "\n".join(json.dumps({
+            "entry_id": entry_id,
+            "report_id": report_id,
+            "project": project,
+            "repo_url": f"https://github.com/example/{project}",
+            "commit": "a" * 40,
+            "vuln_title": f"{project} issue",
+        }) for entry_id, report_id, project in spec),
+        encoding="utf-8",
+    )
+
+    selected = load_redacted_candidates(
+        entries,
+        selection_mode="blind_public",
+        selection_seed="balance-test",
+        one_entry_per_report=True,
+        balance_projects=True,
+    )
+
+    report_ids = [item["report_id"] for item in selected]
+    assert len(report_ids) == len(set(report_ids)) == 7
+    # Round-robin must cover every project before repeating any of them.
+    assert {item["project"] for item in selected[:3]} == {
+        "alpha", "beta", "gamma",
+    }
+
+
+@pytest.mark.asyncio
+async def test_interactive_loop_keeps_latest_observation_and_read_lines_metadata(
+    tmp_path: Path,
+) -> None:
+    markers = {1: "MARKER_T1", 81: "MARKER_T2", 161: "MARKER_T3", 241: "MARKER_T4"}
+    lines = []
+    for index in range(1, 401):
+        prefix = markers.get(index, f"line_{index:04d}")
+        lines.append(f"{prefix} " + "x" * 120)
+    (tmp_path / "big.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    browser = WorkspaceCodeBrowser(tmp_path)
+
+    def _call(start: int) -> str:
+        return json.dumps({
+            "action": "call_tool",
+            "rationale": "read a bounded slice",
+            "tool_calls": [{
+                "tool": "code.read_lines",
+                "args": {"relpath": "big.py", "start_line": start},
+            }],
+        })
+
+    finish = json.dumps({"action": "finish", "rationale": "done", "answer": {}})
+    llm = ScriptedLLM([_call(1), _call(81), _call(161), _call(241), finish])
+    loop = InteractiveAgentLoop(
+        llm,
+        browser.as_async_tools(),
+        config=InteractiveLoopConfig(
+            max_turns=5,
+            max_tool_calls_per_turn=1,
+            max_tool_output_chars=3600,
+            max_stalled_turns=5,
+        ),
+    )
+    outputs: dict[int, str] = {}
+    for start in (1, 81, 161, 241):
+        _, serialized = await loop._invoke_tool(
+            "code.read_lines", {"relpath": "big.py", "start_line": start},
+        )
+        parsed = json.loads(serialized)
+        assert parsed["eof"] is False
+        assert parsed["end_line"] == start + 79
+        assert parsed["total_lines"] == 400
+        assert parsed["truncated"] is True
+        outputs[start] = serialized
+    third = outputs[161]
+
+    await loop.run(objective="read the large file")
+
+    turn4_prompt = llm.prompts[3]
+    escaped_third = json.dumps(third, ensure_ascii=False)[1:-1]
+    assert "MARKER_T3" in turn4_prompt
+    assert escaped_third in turn4_prompt
+
+
+def test_fact_graph_compact_brief_prioritizes_recent_model_facts_over_control_gaps() -> None:
+    graph = LayeredFactGraph()
+    for index in range(10):
+        graph.upsert_node(FactNode(
+            fact_id=f"control_gap:{index}",
+            kind="control_gap",
+            title=f"gap title {index}",
+            summary=f"gap summary {index}",
+        ))
+    for index in range(5):
+        graph.upsert_node(FactNode(
+            fact_id=f"loc:{index}",
+            kind="code_location",
+            title=f"loc title {index}",
+            summary=f"loc summary {index}",
+        ))
+
+    brief = graph.render_compact_brief(max_chars=8000)
+
+    layer2 = brief.split("[LAYER-2 FACT SUMMARIES]", 1)[1]
+    for index in range(5):
+        assert f"loc summary {index}" in layer2
+
+
+def test_code_browser_skips_test_files_in_search_and_sibling_diff(
+    tmp_path: Path,
+) -> None:
+    records = [
+        'const handlers = {',
+        '  "cmd.alpha": async (p) => { requireScope("read"); return alpha(p); },  // needle',
+        '  "cmd.beta": async (p) => { requireScope("read"); return beta(p); },',
+        '  "cmd.gamma": async (p) => { requireScope("read"); return gamma(p); },',
+        '  "cmd.delta": async (p) => { return delta(p); },',
+        '};',
+    ]
+    source_dir = tmp_path / "src"
+    source_dir.mkdir(parents=True)
+    (source_dir / "rpc_handlers.ts").write_text(
+        "\n".join(records) + "\n", encoding="utf-8",
+    )
+    test_records = list(records)
+    test_records[1] = (
+        '  "cmd.alpha": async (p) => { requireScope("read"); return alpha(p); },'
+        '  // needle'
+    )
+    (source_dir / "rpc_handlers.test.ts").write_text(
+        "\n".join(test_records) + "\n", encoding="utf-8",
+    )
+    (source_dir / "fallback_only.test.ts").write_text(
+        "const UNIQUE_FALLBACK_TOKEN = 1;\n", encoding="utf-8",
+    )
+
+    browser = WorkspaceCodeBrowser(tmp_path)
+
+    search = browser.search_text("needle", max_hits=30)
+    assert search["hits"]
+    assert all(".test." not in hit["file"] for hit in search["hits"])
+
+    fallback = browser.search_text("UNIQUE_FALLBACK_TOKEN")
+    assert [hit["file"] for hit in fallback["hits"]] == [
+        "src/fallback_only.test.ts",
+    ]
+
+    diff = browser.diff_sibling_routes()
+    assert diff["anomaly_count"] == 1
+    assert all(
+        anomaly["file"] == "src/rpc_handlers.ts"
+        for anomaly in diff["anomalies"]
+    )
+
+
+def test_code_browser_find_callers_prefers_same_package(tmp_path: Path) -> None:
+    core = tmp_path / "pkg" / "core"
+    core.mkdir(parents=True)
+    (core / "service.ts").write_text(
+        "export function loadThing() {\n  return 1;\n}\n", encoding="utf-8",
+    )
+    (core / "handler.ts").write_text(
+        "import { loadThing } from './service';\n"
+        "export function handle() {\n  return loadThing();\n}\n",
+        encoding="utf-8",
+    )
+    other = tmp_path / "aaa"
+    other.mkdir()
+    (other / "other.ts").write_text(
+        "import { loadThing } from '../pkg/core/service';\n"
+        "export function other() {\n  return loadThing();\n}\n",
+        encoding="utf-8",
+    )
+
+    browser = WorkspaceCodeBrowser(tmp_path)
+
+    default = browser.find_callers("loadThing")
+    assert default["callers"][0]["file"] == "aaa/other.ts"
+
+    preferred = browser.find_callers("loadThing", prefer_dir="pkg/core")
+    assert preferred["callers"][0]["file"] == "pkg/core/handler.ts"
+
+
+@pytest.mark.asyncio
+async def test_interactive_loop_injects_executed_query_ledger(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("def handle():\n    return 1\n", encoding="utf-8")
+    browser = WorkspaceCodeBrowser(tmp_path)
+    llm = ScriptedLLM([
+        json.dumps({
+            "action": "call_tool",
+            "rationale": "read app.py",
+            "tool_calls": [{
+                "tool": "code.read_lines",
+                "args": {"relpath": "app.py", "start_line": 1, "end_line": 20},
+            }],
+        }),
+        json.dumps({
+            "action": "finish",
+            "rationale": "done",
+            "answer": {"findings": []},
+        }),
+    ])
+    loop = InteractiveAgentLoop(
+        llm,
+        browser.as_async_tools(),
+        config=InteractiveLoopConfig(max_turns=3),
+    )
+    result = await loop.run(objective="inspect app")
+    assert result.stop_reason == "finished"
+    assert len(llm.prompts) == 2
+    assert "ALREADY EXECUTED" in llm.prompts[1]
+    assert "read_lines(app.py:1-20)" in llm.prompts[1]

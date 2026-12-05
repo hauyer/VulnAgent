@@ -754,6 +754,8 @@ def load_redacted_candidates(
     exclude_report_ids: set[str] | None = None,
     exclude_entry_ids: set[str] | None = None,
     max_entries: int | None = None,
+    balance_projects: bool = False,
+    one_entry_per_report: bool = False,
 ) -> list[dict[str, Any]]:
     """Read entries.jsonl and return public specs for selected candidates.
 
@@ -815,6 +817,52 @@ def load_redacted_candidates(
             ).hexdigest(),
             str(item.get("entry_id", "")),
         ))
+        if one_entry_per_report:
+            seen_reports: set[str] = set()
+            deduped: list[dict[str, Any]] = []
+            for item in selected:
+                report_key = str(item.get("report_id", "")).strip().upper()
+                if report_key in seen_reports:
+                    continue
+                seen_reports.add(report_key)
+                deduped.append(item)
+            selected = deduped
+        if balance_projects and len(selected) > 1:
+            # Public-only round-robin across normalized repositories so a
+            # single repository cannot monopolize a capped batch. Bucket by
+            # repo_url (owner/repo) first; project labels split one repo into
+            # many aliases (e.g. openclaw vs openclaw/openclaw).
+            buckets: dict[str, list[dict[str, Any]]] = {}
+            for item in selected:
+                repo_key = re.sub(
+                    r"^https?://(?:www\.)?github\.com/",
+                    "",
+                    str(item.get("repo_url") or "").strip().lower(),
+                )
+                repo_key = re.sub(r"\.git$", "", repo_key).strip("/")
+                if not repo_key:
+                    repo_key = (
+                        re.sub(
+                            r"[^a-z0-9]+", "",
+                            str(item.get("project") or "unknown").lower(),
+                        ) or "unknown"
+                    )
+                buckets.setdefault(repo_key, []).append(item)
+            ordered_keys = sorted(
+                buckets,
+                key=lambda key: hashlib.sha256(
+                    f"{selection_seed}:proj:{key}".encode("utf-8")
+                ).hexdigest(),
+            )
+            interleaved: list[dict[str, Any]] = []
+            while ordered_keys:
+                next_keys: list[str] = []
+                for key in ordered_keys:
+                    interleaved.append(buckets[key].pop(0))
+                    if buckets[key]:
+                        next_keys.append(key)
+                ordered_keys = next_keys
+            selected = interleaved
         if max_entries is not None:
             selected = selected[:max_entries]
     return selected
@@ -880,6 +928,29 @@ class SourceCache:
             raise ValueError("unsafe repository or commit cache identity")
         name = f"{owner}__{repo}__{commit[:12]}"
         return self.root / name
+
+    def has_cached_snapshot(self, repo_url: str, commit: str) -> bool:
+        """Return True if a usable local snapshot already exists in any cache root.
+
+        This performs no network I/O and never mutates the cache; callers use it
+        to drop offline candidates that would otherwise become cache misses.
+        """
+        try:
+            owner, repo = self._split_repo(repo_url)
+        except ValueError:
+            return False
+        short = normalize_commit(commit)[:12]
+        if not short:
+            return False
+        dir_name = f"{owner}__{repo}__{short}"
+        for base in (self.root, *self.extra_roots):
+            target = base / dir_name
+            try:
+                if (target / ".extracted.json").is_file():
+                    return True
+            except OSError:
+                continue
+        return False
 
     async def get(self, repo_url: str, commit: str) -> SnapshotRecord:
         owner, repo = self._split_repo(repo_url)
@@ -1851,7 +1922,7 @@ class CourseVulnGymBatchRunner:
                         src_root,
                         self.llm,
                         max_turns=self.interactive_max_turns,
-                        max_findings=min(24, self.max_findings_per_entry),
+                        max_findings=min(48, self.max_findings_per_entry),
                         seed_hits=ranked,
                         fuse_deterministic=False,
                     )
@@ -2842,6 +2913,25 @@ class CourseVulnGymBatchRunner:
                 candidate for candidate in validated_candidates
                 if str(candidate["entry_id"]) not in excluded_entry_ids
             ]
+            if not self.allow_downloads and self.cache.extra_roots:
+                cached_only = [
+                    candidate for candidate in candidates
+                    if self.cache.has_cached_snapshot(
+                        str(candidate.get("repo_url", "")),
+                        str(candidate.get("commit", "")),
+                    )
+                ]
+                if not cached_only:
+                    raise ValueError(
+                        "no unconsumed VulnGym candidates exist in the configured "
+                        "offline cache roots; pass --allow-downloads or add "
+                        "--offline-cache"
+                    )
+                LOGGER.info(
+                    "offline cache pre-filter kept %d/%d unconsumed candidates",
+                    len(cached_only), len(candidates),
+                )
+                candidates = cached_only
             if self.max_entries is not None:
                 candidates = candidates[:self.max_entries]
             if not candidates:
@@ -3401,6 +3491,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="public-only blind sampling by default; reference-assisted is diagnostic only")
     p.add_argument("--selection-seed", default="vulnagent-public-v1",
                    help="stable seed used for public-only sample ordering")
+    p.add_argument("--balance-projects", action="store_true",
+                   help="round-robin across public project names in blind_public mode")
+    p.add_argument("--one-entry-per-report", action="store_true",
+                   help="select at most one entry per report_id so a batch covers more advisories")
     p.add_argument("--only-reports", default="",
                    help="comma-separated public report_ids; any manual subset is marked non-blind")
     p.add_argument("--no-model", action="store_true")
@@ -3440,6 +3534,8 @@ def main(argv: list[str] | None = None) -> int:
         # applies the cap under the inter-process case-history lock so a
         # concurrent run cannot make this preselected slice underfill.
         max_entries=None,
+        balance_projects=args.balance_projects,
+        one_entry_per_report=args.one_entry_per_report,
     )
     LOGGER.info("selected %d candidate advisories", len(candidates))
     if not candidates:
