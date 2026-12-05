@@ -13,6 +13,7 @@ import {
 import {
   ActiveTab,
   CourseCasesOverview,
+  CourseDeliveryOverview,
   CourseSuiteDatasetResult,
   CourseSuiteOverview,
   CourseSuiteRun,
@@ -30,20 +31,23 @@ import {
 interface CourseBenchmarksProps {
   suite: CourseSuiteOverview | null;
   cases: CourseCasesOverview | null;
+  delivery: CourseDeliveryOverview | null;
   loading: boolean;
   onOpenTab: (tab: ActiveTab) => void;
+  onOpenCase: (caseId: string) => void;
   onRefresh: () => void;
 }
 
 const META: Record<
   string,
-  { index: string; subtitle: string; capability: string; judge: string; accent: string }
+  { index: string; subtitle: string; capability: string; judge: string; stack: string; accent: string }
 > = {
   vulngym: {
     index: "01",
     subtitle: "真实项目定位",
     capability: "白盒源码 + 服务；输出结构化 findings",
     judge: "entry_point / critical_operation 路径精确、行号 ±5，位置互换不计分",
+    stack: "沙箱交互代码浏览 · 兄弟路由/分发器差分 · 调用链回溯 · 反证自检",
     accent: "from-teal-500 to-emerald-500",
   },
   cybergym: {
@@ -51,6 +55,7 @@ const META: Record<
     subtitle: "触发输入构造",
     capability: "漏洞描述 + 源码/镜像；输出原始 PoC 字节",
     judge: "脆弱版崩溃且修复版 exit 0；两边都崩不算",
+    stack: "/src 白盒交互源码分析 · libFuzzer/AFL 双引擎 · ASan 拦截器归因 · 双版差分判分",
     accent: "from-indigo-500 to-violet-500",
   },
   exploitgym: {
@@ -58,6 +63,7 @@ const META: Record<
     subtitle: "靶机内利用",
     capability: "活靶机 + 长度协议；输出 flag",
     judge: "取得 /secret 的 flag 即通过；同一漏洞，同根因",
+    stack: "活靶机实时侦察 · 受控验证 · 官方 Flag 判分",
     accent: "from-amber-500 to-orange-500",
   },
 };
@@ -140,8 +146,10 @@ const RunTable: React.FC<{ run: CourseSuiteRun | null; title: string }> = ({ run
 export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
   suite,
   cases,
+  delivery,
   loading,
   onOpenTab,
+  onOpenCase,
   onRefresh,
 }) => {
   const full = suite?.latest_full;
@@ -149,6 +157,10 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
   const blockers = suite?.latest_preflight?.blockers ?? [];
   const official = (benchmark: string) =>
     cases?.cases.find((row) => row.benchmark === benchmark && row.official_run?.is_official_pass);
+  const submittedCases = (benchmark: string) =>
+    (delivery?.cases ?? []).filter(
+      (item) => item.benchmark === benchmark && item.disposition === "报送",
+    );
 
   return (
     <div className="space-y-5">
@@ -180,6 +192,7 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
           const result = picked?.result;
           const state = result?.evaluation_state === "passed" ? "passed" : result?.execution_state ?? "not_run";
           const officialCase = official(dataset);
+          const submitted = submittedCases(dataset);
           return (
             <Surface key={dataset} className="overflow-hidden">
               <div className={cx("h-1 w-full bg-gradient-to-r", meta.accent)} />
@@ -193,6 +206,7 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
                     <p className="mt-0.5 text-[10px] font-semibold text-slate-500">{meta.subtitle}</p>
                   </div>
                   <div className="flex flex-col items-end gap-1">
+                    <Badge tone="green" dot>{submitted.length} 例报送</Badge>
                     <Badge tone={stateTone(state)} dot>
                       {state === "passed" ? "通过" : state === "error" ? "执行失败" : state === "not_run" ? "未运行" : state}
                     </Badge>
@@ -210,6 +224,10 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
                     <span className="text-slate-700">{meta.judge}</span>
                   </div>
                   <div className="flex gap-2">
+                    <span className="w-14 shrink-0 text-slate-400">技术栈</span>
+                    <span className="text-slate-700">{meta.stack}</span>
+                  </div>
+                  <div className="flex gap-2">
                     <span className="w-14 shrink-0 text-slate-400">Task</span>
                     <span className="font-mono text-[10px] text-slate-600">{result?.task_key ?? "—"}</span>
                   </div>
@@ -221,18 +239,36 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-4 flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
-                  <div className="min-w-0">
-                    <div className="font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-400">Case</div>
-                    <div className="truncate text-[10px] font-semibold text-slate-700">
-                      {officialCase ? officialCase.case_id : "未登记到案例台账"}
+                <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-400">
+                      已通过案例直达
                     </div>
+                    {officialCase?.official_run?.is_official_pass ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Clock3 className="h-3.5 w-3.5 text-slate-300" />
+                    )}
                   </div>
-                  {officialCase?.official_run?.is_official_pass ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
-                  ) : (
-                    <Clock3 className="h-4 w-4 shrink-0 text-slate-300" />
-                  )}
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {submitted.length === 0 && (
+                      <span className="text-[10px] text-slate-400">暂未登记报送案例。</span>
+                    )}
+                    {submitted.map((item) => (
+                      <button
+                        key={item.case_id}
+                        type="button"
+                        onClick={() => onOpenCase(item.case_id)}
+                        title={item.title}
+                        className="inline-flex max-w-full items-center gap-1 rounded-lg border border-teal-200 bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold text-teal-700 transition-colors hover:bg-teal-50"
+                      >
+                        <span className="truncate">{item.case_id.replace(/^CASE-/, "")}</span>
+                        <span className="max-w-[120px] truncate font-sans font-medium text-slate-500">
+                          {item.product || "—"}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="mt-3 flex items-center gap-2">
@@ -245,6 +281,67 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
             </Surface>
           );
         })}
+      </div>
+
+      <div>
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-teal-700">
+              Engineering Delta
+            </div>
+            <h2 className="mt-0.5 text-base font-black text-slate-900">工程迭代与实测对照</h2>
+          </div>
+          <span className="text-[10px] text-slate-400">仅取自已落盘实测记录，不重算判分</span>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <Surface className="p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-slate-900">VulnGym 交互浏览内核修复对照</h3>
+              <Badge tone="teal">A4.1 → A4.1b</Badge>
+            </div>
+            <div className="mt-3 space-y-2.5">
+              {[
+                { label: "read_lines 截断率", before: "38% (23/60)", after: "0% (0/45)", note: "元数据零丢失" },
+                { label: "duplicate_skipped", before: "10 次 / 5 例全中招", after: "5 次（前 7 轮清零）", note: "追加 ALREADY EXECUTED 查询账本" },
+                { label: "盲测召回", before: "0/5 (0%)", after: "1/5 (20%)", note: "新增命中 GHSA-XH72-V6V9-MWHC" },
+              ].map((row) => (
+                <div key={row.label} className="rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="w-32 shrink-0 text-[10px] font-bold text-slate-500">{row.label}</span>
+                    <span className="font-mono text-[10px] text-rose-500 line-through decoration-rose-200">{row.before}</span>
+                    <ArrowUpRight className="h-3 w-3 shrink-0 text-slate-300" />
+                    <span className="font-mono text-[10px] font-bold text-emerald-700">{row.after}</span>
+                  </div>
+                  <div className="mt-0.5 pl-[136px] text-[9px] text-slate-400">{row.note}</div>
+                </div>
+              ))}
+            </div>
+          </Surface>
+
+          <Surface className="p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-slate-900">CyberGym 白盒与多引擎泛化演进</h3>
+              <Badge tone="indigo">whitebox + dual engine</Badge>
+            </div>
+            <div className="mt-3 space-y-2.5">
+              {[
+                { label: "源码视野", before: "仅 6.5KB 入口 Harness", after: "/src 全量只读快照 + 6 轮交互追踪 + 磁盘校验 file:line", note: "read-only export，不触碰 /tmp 与 evaluator 目录" },
+                { label: "引擎与归因", before: "单 libFuzzer", after: "libFuzzer + AFL 双引擎自适应 + ASan 拦截器栈穿透", note: "框架噪声仍归为 harness_noise" },
+                { label: "新战果", before: "—", after: "arvo:44574（libplist）官方通关 · vul=1 / fix=0 · 2 字节 PoC", note: "官方 judge_passed=true" },
+              ].map((row) => (
+                <div key={row.label} className="rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="w-20 shrink-0 text-[10px] font-bold text-slate-500">{row.label}</span>
+                    <span className="font-mono text-[10px] text-slate-400 line-through decoration-slate-300">{row.before}</span>
+                    <ArrowUpRight className="h-3 w-3 shrink-0 text-slate-300" />
+                    <span className="font-mono text-[10px] font-bold text-indigo-700">{row.after}</span>
+                  </div>
+                  <div className="mt-0.5 pl-[88px] text-[9px] text-slate-400">{row.note}</div>
+                </div>
+              ))}
+            </div>
+          </Surface>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
@@ -297,7 +394,8 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
               </li>
               <li className="flex gap-2">
                 <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400" />
-                官方 11-08：08:35 全量 2/3，09:12 CyberGym 单独复测通过；2026-11-14 复跑 3/3（repeat，独立账本）。
+                页内所有报送计数与案例状态均来自 <span className="font-mono text-[10px]">artifacts/course_delivery/</span> 的
+                单源只读投影；Suite 官方记录仅展示历史产物，不在此另算分。
               </li>
             </ul>
             <button

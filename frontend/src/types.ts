@@ -865,3 +865,142 @@ export interface ControlledPocBundle {
   };
   checks: string[];
 }
+
+// ---- Canonical course delivery & unified reasoning studio ----
+
+export interface CourseDeliveryRequirement {
+  required: number;
+  actual: number;
+  satisfied: boolean;
+}
+
+export interface CourseDeliveryCaseSummary {
+  case_id: string;
+  folder: string;
+  benchmark: string;
+  disposition: string;
+  title: string;
+  product: string;
+  cwe: string;
+  vuln_type: string;
+  model: string;
+  evidence_count: number;
+  missing_fields: number;
+  reasoning_steps: number;
+  has_fact_graph: boolean;
+  has_whitebox_hypotheses: boolean;
+}
+
+export interface CourseDeliveryOverview {
+  counts: {
+    total_cases: number;
+    submitted_total: number;
+    submitted_benchmark: number;
+    submitted_0day: number;
+    by_benchmark: Record<string, number>;
+    by_disposition: Record<string, number>;
+    with_reasoning_trace: number;
+  };
+  requirements: {
+    total_benchmark: CourseDeliveryRequirement;
+    vulngym: CourseDeliveryRequirement;
+    cybergym: CourseDeliveryRequirement;
+    exploitgym: CourseDeliveryRequirement;
+  };
+  distributions: {
+    by_cwe: Record<string, number>;
+    by_project: Record<string, number>;
+  };
+  cases: CourseDeliveryCaseSummary[];
+}
+
+export interface ReasoningToolCall {
+  tool: string;
+  args_digest?: string;
+  args_preview?: string;
+  status?: string;
+  output_chars?: number | null;
+}
+
+export interface ReasoningTimelineStep {
+  index: number;
+  phase: string;
+  title: string;
+  rationale: string;
+  hypothesis_delta?: string;
+  counter_evidence?: string;
+  confidence?: number | null;
+  tool_calls: ReasoningToolCall[];
+  added_fact_ids: string[];
+  observation: string | Record<string, unknown>;
+  status: string;
+  evidence?: Record<string, unknown>;
+  next_decision_reason?: string;
+}
+
+export interface FactGraphNode {
+  fact_id: string;
+  kind: string;
+  title: string;
+  status: string;
+  summary?: string;
+  source_agent?: string;
+  evidence_count?: number;
+  evidence_ids?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface FactGraphSnapshot {
+  schema?: string;
+  counts?: {
+    nodes?: number;
+    edges?: number;
+    by_kind?: Record<string, number>;
+  };
+  layer1_titles?: FactGraphNode[];
+  layer2_nodes?: FactGraphNode[];
+  edges?: Array<{ from: string; to: string; relation: string }>;
+}
+
+export interface DeliveryVerification {
+  judge_passed?: boolean | null;
+  vul_exit?: number | null;
+  fix_exit?: number | null;
+  root_cause_key?: string | null;
+  poc_bytes?: number | null;
+  poc_sha256?: string | null;
+  sanitizer?: string | null;
+  acceptance?: string | null;
+  reproduce_log?: string;
+  judge_stdout?: string;
+  benchmark?: string;
+}
+
+export interface DeliveryEvidenceFile {
+  dest: string;
+  source?: string;
+  bytes?: number;
+  sha256?: string;
+}
+
+export interface CourseDeliveryCaseDetail {
+  meta: {
+    case_id: string;
+    folder: string;
+    benchmark: string;
+    disposition: string;
+    title: string;
+    product: string;
+    cwe: string;
+    vuln_type: string;
+    model: string;
+    report_url: string;
+    affected_version: string;
+  };
+  report_markdown: string;
+  reasoning_timeline: ReasoningTimelineStep[];
+  fact_graph: FactGraphSnapshot;
+  hypotheses: Array<Record<string, unknown>>;
+  verification: DeliveryVerification;
+  evidence_files: DeliveryEvidenceFile[];
+}

@@ -28,6 +28,7 @@ import { useTranslation } from "./i18n.js";
 import {
   ActiveTab,
   CourseCasesOverview,
+  CourseDeliveryOverview,
   CourseSuiteOverview,
   DomainEvent,
   Evidence,
@@ -38,11 +39,11 @@ import {
 } from "./types.js";
 
 const PAGE_META: Record<ActiveTab, { title: string; subtitle: string }> = {
-  overview: { title: "课程总览", subtitle: "10 例进度、三基准与 Agent 闭环" },
-  benchmarks: { title: "三基准", subtitle: "VulnGym · CyberGym · ExploitGym 官方判分" },
-  cases: { title: "案例台账", subtitle: "逐例资格、根因去重与证据" },
+  overview: { title: "总览驾驶舱", subtitle: "达标进度、推理覆盖与深度案例" },
+  benchmarks: { title: "三基准实验台", subtitle: "VulnGym · CyberGym · ExploitGym 官方判分" },
+  cases: { title: "案例与推理剧场", subtitle: "推理时间轴、事实图与差分验证" },
   examples: { title: "样例库", subtitle: "三库扩展样例与运行状态" },
-  runs: { title: "Agent 运行", subtitle: "任务、事件与产出" },
+  runs: { title: "实时任务控制台", subtitle: "任务、事件与产出" },
   legacy: { title: "旧版实验台", subtitle: "上一版课程页面（对照保留）" },
   testlab: { title: "漏洞测试实验室", subtitle: "旧版：源码 / 二进制 / 加壳" },
   acceptance: { title: "验收矩阵", subtitle: "旧版：A/B/C 组验收" },
@@ -108,6 +109,8 @@ export default function App() {
 
   const [suite, setSuite] = useState<CourseSuiteOverview | null>(null);
   const [cases, setCases] = useState<CourseCasesOverview | null>(null);
+  const [delivery, setDelivery] = useState<CourseDeliveryOverview | null>(null);
+  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const [stageReport, setStageReport] = useState<StageReport | null>(null);
   const [courseLoading, setCourseLoading] = useState(true);
 
@@ -148,13 +151,15 @@ export default function App() {
 
   const loadCourseData = useCallback(async () => {
     try {
-      const [suiteRes, casesRes, stageRes] = await Promise.all([
+      const [suiteRes, casesRes, deliveryRes, stageRes] = await Promise.all([
         fetch("/api/course-suite/overview"),
         fetch("/api/course-cases/overview"),
+        fetch("/api/course-delivery/overview"),
         fetch("/api/stage-report/latest"),
       ]);
       if (suiteRes.ok) setSuite(await suiteRes.json());
       if (casesRes.ok) setCases(await casesRes.json());
+      if (deliveryRes.ok) setDelivery(await deliveryRes.json());
       if (stageRes.ok) setStageReport(await stageRes.json());
     } catch (err) {
       console.error("Failed to load course data:", err);
@@ -401,6 +406,11 @@ export default function App() {
     void fetchActiveTaskData(taskId, selected?.status === "completed");
   };
 
+  const handleOpenCase = (caseId: string) => {
+    setSelectedCaseId(caseId);
+    selectTab("cases");
+  };
+
   const isLegacyTab = !COURSE_TABS.includes(activeTab);
   const meta = PAGE_META[activeTab];
 
@@ -499,30 +509,30 @@ export default function App() {
     <>
       {activeTab === "overview" && (
         <CourseOverview
-          suite={suite}
-          cases={cases}
-          stageReport={stageReport}
-          tasks={visibleTasks}
+          delivery={delivery}
           loading={courseLoading}
-          onOpenTab={selectTab}
-          onRefresh={handleRefresh}
+          onOpenCases={() => selectTab("cases")}
+          onOpenCase={handleOpenCase}
+          onOpenBenchmarks={() => selectTab("benchmarks")}
         />
       )}
       {activeTab === "benchmarks" && (
         <CourseBenchmarks
           suite={suite}
           cases={cases}
+          delivery={delivery}
           loading={courseLoading}
           onOpenTab={selectTab}
+          onOpenCase={handleOpenCase}
           onRefresh={handleRefresh}
         />
       )}
       {activeTab === "cases" && (
         <CourseCases
-          cases={cases}
+          delivery={delivery}
           loading={courseLoading}
           onRefresh={handleRefresh}
-          initialCaseId={initialCaseId}
+          initialCaseId={selectedCaseId ?? initialCaseId}
         />
       )}
       {activeTab === "examples" && <CourseExamples />}
@@ -552,9 +562,13 @@ export default function App() {
       <CourseSidebar
         activeTab={activeTab}
         onSelect={selectTab}
-        eligible={cases?.requirements.independent_high_risk.actual ?? cases?.counts.eligible ?? 0}
-        required={cases?.requirements.independent_high_risk.required ?? 10}
-        official={cases?.counts.official ?? 0}
+        submittedBenchmark={delivery?.counts.submitted_benchmark ?? 0}
+        required={delivery?.requirements.total_benchmark.required ?? 10}
+        official={[
+          delivery?.requirements.vulngym,
+          delivery?.requirements.cybergym,
+          delivery?.requirements.exploitgym,
+        ].filter((item) => item?.satisfied).length}
         taskCount={visibleTasks.length}
       />
 
