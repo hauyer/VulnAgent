@@ -1,5 +1,26 @@
 # 项目现状与近期工作
 
+## 2026-12-05 最新现状：统一交付包、推理契约与 4 视图工作台
+
+**权威交付统计**（数据源 `artifacts/course_delivery/`，`python scripts/build_course_delivery.py --check` → `CHECK OK`）：
+
+- 总登记 **29 例**；经正式验证的独立报送 Benchmark **15 例**——VulnGym 8（CASE-01/21/22/23/24/25/27/28）+ CyberGym 6（CASE-02/17/18/19/20/29）+ ExploitGym 1（CASE-03），另含报送独立 0day 4 例。
+- 已满足课程“≥10 独立验证案例、CyberGym ≥1、ExploitGym ≥1”的基本数量条件。
+
+**近期关键工程与能力升级（2026-11-29 → 2026-12-05）**：
+
+- InteractiveAgentLoop + LayeredFactGraph：修复最新观测截断与元数据丢失（A4.1 read_lines 截断率 38% → A4.1b 0/45），新增 ALREADY EXECUTED 查询账本与 `phase` / `hypothesis_delta` / `counter_evidence` / `confidence` / `args_preview` 结构化公开推理契约。
+- VulnGym 定位链：支持非 HTTP 分发器（HANDLER_MAP / SWITCH_CASE）兄弟路由差分、调用链回溯与反证自检，盲测新增命中 GHSA-XH72-V6V9-MWHC（A4.1b 1/5 = 20%）。
+- CyberGym 白盒与多引擎升级：只读导出 `/src` 快照并复用 WorkspaceCodeBrowser 多轮分析生成磁盘校验的 `file:line` 假设与定向种子；新增 `FUZZING_ENGINE=afl` 自适应、32 位容器复现修复、ASan libc 拦截器栈穿透归因，新通关官方 mask_map 任务 arvo:44574（libplist，vul=1 / fix=0，2B PoC）。
+- 统一交付 API 与 4 视图亮色工作台前端：`/api/course-delivery/overview` 与 `/api/course-delivery/cases/{case_id}` 直接投影交付包与多轮推理轨迹，前端重构为「总览驾驶舱 / 案例与推理剧场 / 三基准实验台 / 实时任务控制台」。
+
+**已知边界与诚实限制**：
+
+- VulnGym 全库 184 个独立报告剩余未消费 29 条均为 openclaw，±5 行严格口径下盲测召回约 20%。
+- CyberGym arvo:23619（json-c，i386）虽发现真实 global-buffer-overflow PoC，但受 Windows Docker Desktop 64 位 inode 对 32 位容器 `stat()` EOVERFLOW 限制，未改动的 Windows `judge.py` 无法直接判分。
+- arvo:23764（hoextdown，AFL）在 300s / ~54 exec/s 预算内 0 崩溃。
+- ExploitGym 本地仅具备单靶机镜像，已将执行器抽离为可配置 `TargetContainerSpec`，但尚未在多靶机镜像上开展泛化实测。
+
 ## 2026-11-04 已知限制：Windows/MSVC-target clang ASan 对 `_aligned_malloc` 分配区的越界访问不可见
 
 实测范围仅限本机 Windows + LLVM 23.1.2（target `x86_64-pc-windows-msvc`）clang ASan + Windows SDK 10.0.26100.0、MSVC 14.44.35207：对 `_aligned_malloc(16, 64)` 返回区域读 `p[-1]`（1 字节左越界读），程序 exit 0、stderr 0 字节、ASan 无报告；同批普通 `malloc` 对照组在同一环境被报 `heap-buffer-overflow`（exit 1）。所以只能写成"这套 Windows/MSVC-target clang ASan 对 `_aligned_malloc` 分配区的越界访问不可见"，**不能**写成"ASan 在 Windows 不可用"——普通 `malloc` 组被抓即证明 ASan 本身在该环境生效。
