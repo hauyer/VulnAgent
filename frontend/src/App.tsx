@@ -32,6 +32,7 @@ import {
   DomainEvent,
   Evidence,
   ReportResult,
+  StageReport,
   Task,
   VulnerabilityCandidate,
 } from "./types.js";
@@ -107,6 +108,7 @@ export default function App() {
 
   const [suite, setSuite] = useState<CourseSuiteOverview | null>(null);
   const [cases, setCases] = useState<CourseCasesOverview | null>(null);
+  const [stageReport, setStageReport] = useState<StageReport | null>(null);
   const [courseLoading, setCourseLoading] = useState(true);
 
   const [isLoading, setIsLoading] = useState(true);
@@ -146,12 +148,14 @@ export default function App() {
 
   const loadCourseData = useCallback(async () => {
     try {
-      const [suiteRes, casesRes] = await Promise.all([
+      const [suiteRes, casesRes, stageRes] = await Promise.all([
         fetch("/api/course-suite/overview"),
         fetch("/api/course-cases/overview"),
+        fetch("/api/stage-report/latest"),
       ]);
       if (suiteRes.ok) setSuite(await suiteRes.json());
       if (casesRes.ok) setCases(await casesRes.json());
+      if (stageRes.ok) setStageReport(await stageRes.json());
     } catch (err) {
       console.error("Failed to load course data:", err);
     } finally {
@@ -497,6 +501,7 @@ export default function App() {
         <CourseOverview
           suite={suite}
           cases={cases}
+          stageReport={stageReport}
           tasks={visibleTasks}
           loading={courseLoading}
           onOpenTab={selectTab}

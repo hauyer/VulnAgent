@@ -475,6 +475,29 @@ export interface CourseSuitePreflight {
   blockers: string[];
 }
 
+export interface StageReportMetric {
+  label: string;
+  value: string;
+  detail: string;
+}
+
+export interface StageReportUpgrade {
+  key: string;
+  title: string;
+  detail: string;
+}
+
+export interface StageReport {
+  available: boolean;
+  report_id?: string;
+  title?: string;
+  period?: string;
+  summary?: string;
+  metrics?: StageReportMetric[];
+  upgrades?: StageReportUpgrade[];
+  boundaries?: string[];
+}
+
 export interface CourseSuiteOverview {
   available: boolean;
   artifact_root: string;

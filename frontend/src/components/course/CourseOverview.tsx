@@ -12,6 +12,7 @@ import {
   Layers,
   ListChecks,
   ShieldCheck,
+  Sparkles,
   Target,
   XCircle,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import {
   CourseSuiteDatasetResult,
   CourseSuiteOverview,
   CourseSuiteRun,
+  StageReport,
   Task,
 } from "../../types.js";
 import {
@@ -40,6 +42,7 @@ import {
 interface CourseOverviewProps {
   suite: CourseSuiteOverview | null;
   cases: CourseCasesOverview | null;
+  stageReport: StageReport | null;
   tasks: Task[];
   loading: boolean;
   onOpenTab: (tab: ActiveTab) => void;
@@ -88,6 +91,7 @@ function pickResult(
 export const CourseOverview: React.FC<CourseOverviewProps> = ({
   suite,
   cases,
+  stageReport,
   tasks,
   loading,
   onOpenTab,
@@ -280,6 +284,48 @@ export const CourseOverview: React.FC<CourseOverviewProps> = ({
           </button>
         </Surface>
       </div>
+
+      {stageReport?.available && (
+        <Surface className="overflow-hidden">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 bg-gradient-to-r from-teal-50/80 via-white to-indigo-50/60 px-5 py-4">
+            <div>
+              <div className="flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-teal-700">
+                <Sparkles className="h-3.5 w-3.5" />
+                2026-11-30 Stage Report
+              </div>
+              <h2 className="mt-1 text-sm font-bold text-slate-900">
+                {stageReport.summary ?? "阶段升级摘要"}
+              </h2>
+              <p className="mt-1 text-[10px] text-slate-500">{stageReport.period} · {stageReport.title}</p>
+            </div>
+            <Badge tone="teal">五大框架升级</Badge>
+          </div>
+          <div className="grid grid-cols-1 gap-px bg-slate-100 sm:grid-cols-2 xl:grid-cols-5">
+            {(stageReport.upgrades ?? []).map((item) => (
+              <div key={item.key} className="bg-white p-4">
+                <div className="font-mono text-[10px] font-bold text-teal-700">{item.title}</div>
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-600">{item.detail}</p>
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2 border-t border-slate-100 px-5 py-3 sm:grid-cols-5">
+            {(stageReport.metrics ?? []).map((item) => (
+              <div key={item.label} className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
+                <div className="truncate text-[9px] font-bold uppercase tracking-wide text-slate-500">{item.label}</div>
+                <div className="mt-0.5 font-mono text-lg font-black text-slate-900">{item.value}</div>
+                <div className="mt-0.5 text-[9px] leading-snug text-slate-500">{item.detail}</div>
+              </div>
+            ))}
+          </div>
+          {(stageReport.boundaries ?? []).length > 0 && (
+            <div className="border-t border-amber-100 bg-amber-50/50 px-5 py-3">
+              {(stageReport.boundaries ?? []).map((line) => (
+                <p key={line} className="text-[10px] leading-relaxed text-amber-800">· {line}</p>
+              ))}
+            </div>
+          )}
+        </Surface>
+      )}
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
         <Surface className="xl:col-span-2">

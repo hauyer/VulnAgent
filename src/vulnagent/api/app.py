@@ -12,6 +12,7 @@ from vulnagent.api.routes import (
     acceptance,
     course_cases,
     course_examples,
+    stage_report,
     course_suite,
     evidence,
     findings,
@@ -200,6 +201,7 @@ def create_app(
     application.include_router(course_suite.router)
     application.include_router(course_cases.router)
     application.include_router(course_examples.router)
+    application.include_router(stage_report.router)
     application.include_router(health.router, prefix="/api")
     application.include_router(tasks.router, prefix="/api")
     application.include_router(testlab.router, prefix="/api")
@@ -217,6 +219,7 @@ def create_app(
     application.include_router(course_suite.router, prefix="/api")
     application.include_router(course_cases.router, prefix="/api")
     application.include_router(course_examples.router, prefix="/api")
+    application.include_router(stage_report.router, prefix="/api")
     application.state.frontend_mounted = _mount_built_frontend(
         application,
         repository_root,
