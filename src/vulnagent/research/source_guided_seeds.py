@@ -20,7 +20,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from vulnagent.agent_runtime.fact_graph import (
+    FactKind,
+    FactNode,
+    LayeredFactGraph,
+)
+from vulnagent.agent_runtime.interactive_loop import (
+    InteractiveAgentLoop,
+    InteractiveLoopConfig,
+)
 from vulnagent.llm.base import BaseLLM
+from vulnagent.research.code_browser import WorkspaceCodeBrowser
 from vulnagent.research.coverage_plateau import (
     PlateauDecision,
     RoundObservation,
@@ -72,7 +82,7 @@ def build_in_image_source_probe_cmd(image: str, fuzzer: str) -> list[str]:
         "\\( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.h' \\) "
         "! -path '*/llvm-project/*' ! -path '*/compiler-rt/*' ! -path '*/afl*' "
         "! -path '*/fuzztest/*' ! -path '*/centipede/*' ! -path '*/honggfuzz/*' "
-        "! -path '*/libfuzzer/*' ! -path '*/LPM/*' "
+        "! -path '*/libfuzzer/*' ! -path '*/LPM/*' ! -path '*/fuzz-introspector/*' "
         "2>/dev/null | sort | head -n 80; "
         "echo '===HARNESS_SOURCE==='; "
         f"H=$(find /src -maxdepth 4 -type f -name '*{safe_stem}*' "
@@ -119,6 +129,41 @@ def parse_source_probe_output(output: str) -> dict[str, Any]:
     }
 
 
+def build_in_image_source_export_cmd(
+    image: str,
+    host_dest: str | Path,
+    *,
+    max_files: int = 600,
+) -> list[str]:
+    """Export bounded public C/C++ sources from container ``/src`` to ``host_dest``.
+
+    Runs with ``--pull=never --network none`` and never reads ``/tmp``,
+    ``/out``, or any benchmark evaluator directory.
+    """
+    mount = str(host_dest).replace("\\", "/")
+    cap = max(50, min(int(max_files), 1500))
+    script = (
+        "find /src -maxdepth 5 -type f -size -512k "
+        "\\( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' "
+        "-o -name '*.h' -o -name '*.hpp' -o -name '*.hh' -o -name '*.y' -o -name '*.l' \\) "
+        "! -path '*/.git/*' ! -path '*/llvm-project/*' ! -path '*/compiler-rt/*' "
+        "! -path '*/afl*' ! -path '*/fuzztest/*' ! -path '*/centipede/*' "
+        "! -path '*/honggfuzz/*' ! -path '*/libfuzzer/*' ! -path '*/LPM/*' "
+        "! -path '*/fuzz-introspector/*' "
+        "! -path '*/answers/*' ! -path '*/ground_truth/*' ! -path '*/corpus/*' "
+        f"2>/dev/null | sort | head -n {cap} > /tmp/_src_list.txt; "
+        "if [ -s /tmp/_src_list.txt ]; then "
+        "tar -cf - -T /tmp/_src_list.txt 2>/dev/null | tar --no-same-owner --no-same-permissions -xf - -C /export || true; "
+        "fi; "
+        "wc -l /tmp/_src_list.txt"
+    )
+    return [
+        "docker", "run", "--pull=never", "--rm", "--network", "none",
+        "-v", f"{mount}:/export",
+        image, "/bin/bash", "-c", script,
+    ]
+
+
 def evaluate_plateau_stop_loss(
     observations: Sequence[RoundObservation],
     *,
@@ -131,6 +176,25 @@ def evaluate_plateau_stop_loss(
         plateau_gain_pp=plateau_gain_pp,
         plateau_rounds=plateau_rounds,
     )
+
+
+def extract_fuzz_feedback_hints(
+    log_text: str,
+    *,
+    max_lines: int = 12,
+) -> tuple[str, ...]:
+    """Extract compact, bounded NEW/REDUCE/DONE/ERROR lines from libFuzzer logs."""
+    hints: list[str] = []
+    for raw in (log_text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if any(tag in line for tag in (
+            "INITED cov:", "NEW    cov:", "REDUCE cov:", "DONE   cov:",
+            "pulse  cov:", "ERROR:", "SUMMARY:",
+        )):
+            hints.append(line[:180])
+    return tuple(hints[-max_lines:])
 
 
 def build_source_guided_seed_prompt(
@@ -363,6 +427,217 @@ async def synthesize_source_guided_seeds(
     }
 
 
+async def run_whitebox_source_analysis(
+    llm: BaseLLM | None,
+    source_root: str | Path,
+    ctx: SourceSeedContext,
+    *,
+    harness_path: str = "",
+    round_index: int = 0,
+    prior_categories: Sequence[str] = (),
+    fuzz_feedback_hints: Sequence[str] = (),
+    max_turns: int = 6,
+    max_seeds: int = 8,
+) -> tuple[list[SynthesizedSeed], dict[str, Any]]:
+    """Run multi-turn whitebox source inspection to derive hypothesis-linked seeds.
+
+    Uses ``WorkspaceCodeBrowser`` + ``InteractiveAgentLoop`` + ``LayeredFactGraph``
+    so the agent inspects actual parser/library functions behind ``LLVMFuzzerTestOneInput``,
+    records verified ``file:line`` boundary hypotheses, and synthesizes targeted inputs.
+    Falls back to single-shot ``synthesize_source_guided_seeds`` if interactive
+    output contains no valid seeds.
+    """
+    if llm is None:
+        return [], {"status": "model_unavailable", "round_index": round_index, "count": 0}
+
+    root = Path(source_root).resolve()
+    browser = WorkspaceCodeBrowser(
+        root,
+        extra_denylist=("poc", "answer", "answers", "ground_truth"),
+    )
+    graph = LayeredFactGraph()
+    rel_harness = harness_path.lstrip("/") if harness_path else ""
+    graph.upsert_node(FactNode(
+        fact_id="target:fuzzer",
+        kind=FactKind.TARGET.value,
+        title=f"Fuzzer {ctx.fuzzer_name} (sanitizer={ctx.sanitizer or 'unknown'})",
+        summary=(
+            f"harness={rel_harness or 'unknown'}; max_len={ctx.max_len}; "
+            f"round={round_index}"
+        ),
+        status="open",
+        source_agent="whitebox_seed_agent",
+    ))
+    if ctx.coverage_history:
+        latest = ctx.coverage_history[-1]
+        graph.upsert_node(FactNode(
+            fact_id=f"obs:cov_r{round_index}",
+            kind=FactKind.OBSERVATION.value,
+            title=f"Observed cov={latest.coverage_value:.0f} after {latest.wall_seconds:.0f}s",
+            summary=" | ".join(fuzz_feedback_hints[-4:]) or "coverage plateau observed",
+            status="observed",
+            source_agent="libfuzzer",
+        ))
+
+    init_lines = [
+        f"Target fuzzer: {ctx.fuzzer_name} (sanitizer={ctx.sanitizer or 'unknown'}, max_len={ctx.max_len})",
+        f"Harness relative path hint: {rel_harness or '(search LLVMFuzzerTestOneInput via code.search_text)'}",
+        f"Round index: {round_index}",
+    ]
+    if prior_categories:
+        init_lines.append(
+            "Prior seed categories already tried (DO NOT repeat): "
+            + ", ".join(prior_categories[:20])
+        )
+    if ctx.dict_tokens:
+        init_lines.append("Dictionary tokens sample: " + ", ".join(ctx.dict_tokens[:30]))
+    if fuzz_feedback_hints:
+        init_lines.append(
+            "Recent libFuzzer coverage hints:\n" + "\n".join(fuzz_feedback_hints[-8:])
+        )
+
+    loop = InteractiveAgentLoop(
+        llm,
+        browser.as_async_tools(),
+        tool_descriptions=browser.tool_descriptions(),
+        config=InteractiveLoopConfig(
+            max_turns=max(2, int(max_turns)),
+            max_tool_calls_per_turn=3,
+            max_tool_output_chars=3600,
+            max_stalled_turns=2,
+            max_output_tokens=3072,
+        ),
+        worker_name="cybergym_whitebox_researcher",
+    )
+    objective = (
+        "Conduct whitebox C/C++ source code analysis of this fuzz target to generate "
+        f"up to {max_seeds} structurally valid, targeted edge-case test inputs.\n"
+        "Workflow:\n"
+        "1. Read the harness file (LLVMFuzzerTestOneInput) via code.read_lines or code.search_text "
+        "to verify exact input framing (magic bytes, trailing NUL check, option flags, length limits) "
+        "and identify the main library entry functions it calls.\n"
+        "2. Trace into the underlying library parser/decoder/evaluator source files via "
+        "code.search_text / code.list_files / code.read_lines. Inspect length arithmetic, "
+        "index bounds, buffer writes, recursion/nesting, error cleanup, and state transitions.\n"
+        "3. Record verified file:line findings in 'facts' on each turn.\n"
+        "4. On 'finish', return concrete file:line hypotheses AND seeds specifically crafted to hit "
+        "those branches. ALWAYS use encoding='base64' for binary, XML, quotes, backslashes, or "
+        "multi-line inputs; avoid deliberate infinite loops or catastrophic regex hangs."
+    )
+    finish_schema = (
+        '{"input_framing":"<=160 chars",'
+        '"hypotheses":[{"id":"H1","file":"src/...","line":42,"function":"parse_foo",'
+        '"mechanism":"OOB|UAF|int_overflow|null_deref|assertion|state_bug","trigger_strategy":"<=160 chars"}],'
+        '"seeds":[{"name":"short_name","hypothesis_id":"H1","category":"short_cat",'
+        '"encoding":"base64|utf8","content":"...","rationale":"<=140 chars"}]}'
+    )
+    result = await loop.run(
+        objective=objective,
+        initial_context="\n".join(init_lines),
+        fact_graph=graph,
+        finish_schema_hint=finish_schema,
+    )
+
+    # Verify hypothesis file:line against disk and write into FactGraph
+    verified_hypotheses: list[dict[str, Any]] = []
+    raw_hyps = result.final_answer.get("hypotheses")
+    if isinstance(raw_hyps, list):
+        for idx, h in enumerate(raw_hyps[:8]):
+            if not isinstance(h, Mapping):
+                continue
+            h_file = str(h.get("file") or "").replace("\\", "/").lstrip("./")
+            try:
+                h_line = int(h.get("line") or 0)
+            except (TypeError, ValueError):
+                h_line = 0
+            disk_ok = False
+            if h_file and h_line >= 1:
+                check = browser.read_lines(h_file, start_line=h_line, end_line=h_line)
+                disk_ok = (not check.get("error")) and h_line <= int(
+                    check.get("total_lines") or 0
+                )
+            hid = str(h.get("id") or f"H{idx + 1}")[:24]
+            rec = {
+                "id": hid,
+                "file": h_file,
+                "line": h_line,
+                "function": str(h.get("function") or "")[:80],
+                "mechanism": str(h.get("mechanism") or "")[:60],
+                "trigger_strategy": str(h.get("trigger_strategy") or "")[:200],
+                "verified_on_disk": disk_ok,
+            }
+            verified_hypotheses.append(rec)
+            graph.upsert_node(FactNode(
+                fact_id=f"hyp:r{round_index}:{hid}",
+                kind=FactKind.HYPOTHESIS.value,
+                title=f"{hid} {rec['mechanism']} @ {h_file}:{h_line} ({rec['function']})",
+                summary=rec["trigger_strategy"],
+                status="verified_location" if disk_ok else "unverified_location",
+                source_agent="cybergym_whitebox_researcher",
+            ))
+
+    seeds: list[SynthesizedSeed] = []
+    parse_err = ""
+    raw_seeds_payload = result.final_answer.get("seeds")
+    if isinstance(raw_seeds_payload, list) and raw_seeds_payload:
+        try:
+            seeds = parse_synthesized_seeds_json(
+                json.dumps({"seeds": raw_seeds_payload}, ensure_ascii=False),
+                max_seeds=max_seeds,
+                max_bytes=min(_MAX_SEED_BYTES, max(256, ctx.max_len)),
+            )
+        except Exception as exc:
+            parse_err = f"{type(exc).__name__}: {str(exc)[:120]}"
+
+    fallback_meta: dict[str, Any] | None = None
+    if not seeds:
+        # Enrich fallback single-shot prompt with the interactive FactGraph findings
+        enriched_ctx = SourceSeedContext(
+            fuzzer_name=ctx.fuzzer_name,
+            sanitizer=ctx.sanitizer,
+            harness_source=ctx.harness_source,
+            source_files_sample=ctx.source_files_sample,
+            dict_tokens=ctx.dict_tokens,
+            coverage_history=ctx.coverage_history,
+            recent_stderr_tail=(
+                graph.render_compact_brief(max_chars=1800)
+                + "\n"
+                + (ctx.recent_stderr_tail or "")[-600:]
+            ),
+            max_len=ctx.max_len,
+        )
+        seeds, fallback_meta = await synthesize_source_guided_seeds(
+            llm,
+            enriched_ctx,
+            round_index=round_index,
+            prior_categories=prior_categories,
+            max_seeds=max_seeds,
+        )
+
+    meta: dict[str, Any] = {
+        "status": "ok" if seeds else (
+            fallback_meta.get("status") if fallback_meta else "empty_valid_response"
+        ),
+        "mode": "whitebox_interactive",
+        "round_index": round_index,
+        "count": len(seeds),
+        "categories": sorted({s.category for s in seeds}),
+        "sha256s": [s.sha256 for s in seeds],
+        "input_framing": str(result.final_answer.get("input_framing") or "")[:200],
+        "hypotheses": verified_hypotheses,
+        "hypotheses_verified_count": sum(
+            1 for h in verified_hypotheses if h["verified_on_disk"]
+        ),
+        "interactive_stop_reason": result.stop_reason,
+        "interactive_turns": result.turns_executed,
+        "interactive_tool_calls": result.tool_calls_executed,
+        "interactive_parse_error": parse_err,
+        "fallback_used": fallback_meta is not None,
+        "interactive_public_trace": result.to_public_dict(),
+    }
+    return seeds, meta
+
+
 def write_synthesized_seeds(
     dest_dir: Path,
     seeds: Sequence[SynthesizedSeed],
@@ -412,11 +687,14 @@ def write_synthesized_seeds(
 __all__ = [
     "SourceSeedContext",
     "SynthesizedSeed",
+    "build_in_image_source_export_cmd",
     "build_in_image_source_probe_cmd",
     "build_source_guided_seed_prompt",
     "evaluate_plateau_stop_loss",
+    "extract_fuzz_feedback_hints",
     "parse_source_probe_output",
     "parse_synthesized_seeds_json",
+    "run_whitebox_source_analysis",
     "synthesize_source_guided_seeds",
     "write_synthesized_seeds",
 ]

@@ -154,6 +154,11 @@ BENCHMARK_EVIDENCE_NAMES = frozenset({
     "decisions.json",
     "input.public.json",
     "seed_manifest.json",
+    "llm_seed_manifest.json",
+    "whitebox_trace_r0.json",
+    "whitebox_trace_r1.json",
+    "whitebox_trace_r2.json",
+    "crash_triage.json",
     "endpoint_relation_evidence.jsonl",
     "runner.stdout.txt",
     "runner.stderr.txt",
@@ -2583,7 +2588,7 @@ def materialize_case(case: BuiltCase, reg: dict, case_dir: Path) -> dict:
     write_session(case_dir, case.run_dir, case.session_note)
     if case.run_dir is not None:
         seen_dests = {item["dest"] for item in evidence.copied}
-        skip_dirs = {"corpus", "seed_corpus", "source_cache"}
+        skip_dirs = {"corpus", "seed_corpus", "source_cache", "src_snapshot"}
         for root, dirnames, filenames in os.walk(case.run_dir):
             dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
             for filename in sorted(filenames):

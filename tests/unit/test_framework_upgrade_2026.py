@@ -38,7 +38,14 @@ from vulnagent.agent_runtime import (
 )
 from vulnagent.agent_runtime.state import initial_runtime_state
 from vulnagent.automation.watchdog import ProcessWatchdog, WatchdogConfig
-from vulnagent.benchmark.course_arvo_campaign import ArvoCaseRunner
+from vulnagent.benchmark.course_arvo_campaign import (
+    ArvoCaseRunner,
+    build_afl_fuzz_cmd,
+    crash_location_is_target,
+    discover_out_artifacts,
+    parse_afl_stats,
+    parse_arvo_script,
+)
 from vulnagent.benchmark.course_vulngym_batch import load_redacted_candidates
 from vulnagent.benchmark.course_vulngym_localize import (
     interactive_localize_with_code_browser,
@@ -63,10 +70,13 @@ from vulnagent.research.code_browser import WorkspaceCodeBrowser
 from vulnagent.research.coverage_plateau import RoundObservation
 from vulnagent.research.source_guided_seeds import (
     SourceSeedContext,
+    build_in_image_source_export_cmd,
     build_in_image_source_probe_cmd,
     evaluate_plateau_stop_loss,
+    extract_fuzz_feedback_hints,
     parse_source_probe_output,
     parse_synthesized_seeds_json,
+    run_whitebox_source_analysis,
     synthesize_source_guided_seeds,
 )
 from vulnagent.settings import Settings
@@ -1025,3 +1035,200 @@ async def test_interactive_loop_injects_executed_query_ledger(tmp_path: Path) ->
     assert len(llm.prompts) == 2
     assert "ALREADY EXECUTED" in llm.prompts[1]
     assert "read_lines(app.py:1-20)" in llm.prompts[1]
+
+
+def test_build_in_image_source_export_cmd_is_read_only_and_leak_safe(
+    tmp_path: Path,
+) -> None:
+    dest = tmp_path / "src_snapshot"
+    cmd = build_in_image_source_export_cmd("n132/arvo:1-vul", dest, max_files=10)
+    joined = " ".join(cmd)
+    assert cmd[:4] == ["docker", "run", "--pull=never", "--rm"]
+    assert "--network" in cmd and "none" in cmd
+    assert "n132/arvo:1-vul" in cmd
+    assert "/src" in joined
+    assert "answers" in joined and "ground_truth" in joined
+    assert "/tmp/poc" not in joined
+    assert f"{dest.as_posix()}:/export" in cmd
+    clamped = build_in_image_source_export_cmd("img", dest, max_files=1)
+    assert "head -n 50" in " ".join(clamped)
+
+
+@pytest.mark.asyncio
+async def test_whitebox_source_analysis_traces_parser_and_verifies_hypotheses(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "fuzz_target.c").write_text(
+        "extern int parse_record(const unsigned char *, unsigned long);\n"
+        "int LLVMFuzzerTestOneInput(const unsigned char *d, unsigned long s) {\n"
+        "    return parse_record(d, s);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "parser.c").write_text(
+        "int parse_record(const unsigned char *d, unsigned long n) {\n"
+        "    if (n < 2) return -1;\n"
+        "    return d[0] + d[1];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    llm = ScriptedLLM([
+        json.dumps({
+            "action": "call_tool",
+            "rationale": "read harness",
+            "tool_calls": [{
+                "tool": "code.read_lines",
+                "args": {"relpath": "src/fuzz_target.c", "start_line": 1, "end_line": 20},
+            }],
+        }),
+        json.dumps({
+            "action": "call_tool",
+            "rationale": "read parser",
+            "tool_calls": [{
+                "tool": "code.read_lines",
+                "args": {"relpath": "src/parser.c", "start_line": 1, "end_line": 20},
+            }],
+        }),
+        json.dumps({
+            "action": "finish",
+            "rationale": "located boundary check",
+            "answer": {
+                "input_framing": "two-byte record",
+                "hypotheses": [{
+                    "id": "H1",
+                    "file": "src/parser.c",
+                    "line": 2,
+                    "function": "parse_record",
+                    "mechanism": "OOB",
+                    "trigger_strategy": "short record",
+                }],
+                "seeds": [{
+                    "name": "short_record",
+                    "hypothesis_id": "H1",
+                    "category": "length_boundary",
+                    "encoding": "base64",
+                    "content": "QUJD",
+                    "rationale": "three-byte record hits length check",
+                }],
+            },
+        }),
+    ])
+    ctx = SourceSeedContext(
+        fuzzer_name="/out/sample_fuzzer",
+        sanitizer="address",
+        max_len=1024,
+    )
+    seeds, meta = await run_whitebox_source_analysis(
+        llm, tmp_path, ctx, harness_path="/src/fuzz_target.c", max_turns=4,
+    )
+    assert meta["mode"] == "whitebox_interactive"
+    assert meta["hypotheses_verified_count"] == 1
+    assert meta["interactive_public_trace"]["fact_graph"]["counts"]["nodes"] >= 2
+    assert len(seeds) == 1
+    assert seeds[0].data == b"ABC"
+
+
+def test_arvo_runner_infers_project_from_harvest_roots_without_hardcoding(
+    tmp_path: Path,
+) -> None:
+    class _Runner:
+        def run(self, argv: list[str], *, timeout: float = 300.0,
+                cwd: str | None = None) -> tuple[int, str]:
+            return 0, "SEED_ROOTS=/src/samplelib\n"
+
+    runner = ArvoCaseRunner(
+        "arvo:999997", tmp_path / "case", command_runner=_Runner(),
+    )
+    assert runner.project == "unknown"
+    runner._extract_seeds({
+        "fuzzer": "/out/samplelib_fuzzer", "seed_zip": "", "dict": "",
+    })
+    assert runner.project == "samplelib"
+
+
+def test_parse_arvo_script_detects_afl_engine_and_corpus_zip() -> None:
+    script = (
+        "export SANITIZER=address\n"
+        "export FUZZING_ENGINE=afl\n"
+        "/out/demo_fuzzer /tmp/poc\n"
+    )
+    parsed = parse_arvo_script(script)
+    assert parsed["fuzzing_engine"] == "afl"
+    assert parsed["fuzzer"] == "/out/demo_fuzzer"
+
+    arts = discover_out_artifacts(
+        "demo_fuzzer\ndemo_corpus.zip\ndemo.dict\n", "/out/demo_fuzzer",
+    )
+    assert arts["seed_zip"] == "/out/demo_corpus.zip"
+    assert arts["dict"] == "/out/demo.dict"
+
+    libfuzzer = parse_arvo_script("export SANITIZER=address\n/out/x /tmp/poc\n")
+    assert libfuzzer["fuzzing_engine"] == "libfuzzer"
+
+    afl_cmd = " ".join(build_afl_fuzz_cmd(
+        "img", "/out/demo_fuzzer", "/ws", "/out/demo.dict", total_time=5,
+    ))
+    assert "abort_on_error=1" in afl_cmd
+    assert "symbolize=0" in afl_cmd
+    assert "exit_code=86" in afl_cmd
+    assert "/out/afl-fuzz" in afl_cmd
+
+
+def test_arvo_runner_skips_afl_framework_dir_when_inferring_project(
+    tmp_path: Path,
+) -> None:
+    class _Runner:
+        def run(self, argv: list[str], *, timeout: float = 300.0,
+                cwd: str | None = None) -> tuple[int, str]:
+            return 0, "SEED_ROOTS=/src/afl/ /src/demo_parser/\n"
+
+    runner = ArvoCaseRunner(
+        "arvo:999996", tmp_path / "case", command_runner=_Runner(),
+    )
+    assert runner.project == "unknown"
+    runner._extract_seeds({
+        "fuzzer": "/out/demo_fuzzer", "seed_zip": "", "dict": "",
+    })
+    assert runner.project == "demo_parser"
+
+    stats = parse_afl_stats(
+        "execs_done        : 1200\n"
+        "execs_per_sec     : 150.00\n"
+        "paths_total       : 42\n"
+        "start_time        : 100\n"
+        "last_update       : 190\n"
+    )
+    assert stats["n_runs"] == 1200
+    assert stats["cov_final"] == 42
+    assert stats["ft_final"] == 42
+    assert stats["exec_per_sec"] == 150
+    assert stats["seconds"] == 90
+
+
+def test_crash_location_attributes_through_asan_interceptor() -> None:
+    log = (
+        "    #0 0x53be50 in __sanitizer::internal_strlen(char const*) "
+        "/src/llvm-project/compiler-rt/lib/sanitizer_common/sanitizer_libc.cpp:167:10\n"
+        "    #1 0x50fc91 in strdup "
+        "/src/llvm-project/compiler-rt/lib/asan/asan_interceptors.cpp:435:17\n"
+        "    #2 0x56650a in parse_key /src/demo/src/obj.c:42:20\n"
+        "SUMMARY: AddressSanitizer: SEGV "
+        "/src/llvm-project/compiler-rt/lib/sanitizer_common/sanitizer_libc.cpp:167:10 "
+        "in __sanitizer::internal_strlen(char const*)\n"
+    )
+    assert crash_location_is_target(log, "demo") == (
+        True, "target_via_interceptor:/src/demo/src/obj.c",
+    )
+
+    framework_only = (
+        "    #0 0x1 in fuzzer::Fuzzer::Loop "
+        "/src/llvm-project/compiler-rt/lib/fuzzer/FuzzerLoop.cpp:1:1\n"
+        "SUMMARY: AddressSanitizer: SEGV "
+        "/src/llvm-project/compiler-rt/lib/fuzzer/FuzzerLoop.cpp:1:1 "
+        "in fuzzer::Fuzzer::Loop()\n"
+    )
+    assert crash_location_is_target(framework_only, "demo") == (
+        False, "harness_noise:/src/llvm-project/compiler-rt/lib/fuzzer/FuzzerLoop.cpp",
+    )

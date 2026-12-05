@@ -64,9 +64,12 @@ from vulnagent.research.coverage_plateau import (
 )
 from vulnagent.research.source_guided_seeds import (
     SourceSeedContext,
+    build_in_image_source_export_cmd,
     build_in_image_source_probe_cmd,
     evaluate_plateau_stop_loss,
+    extract_fuzz_feedback_hints,
     parse_source_probe_output,
+    run_whitebox_source_analysis,
     synthesize_source_guided_seeds,
     write_synthesized_seeds,
 )
@@ -146,7 +149,11 @@ def parse_arvo_script(script: str) -> dict[str, Any]:
     sm = re.search(r'export\s+SANITIZER=(\w+)', script)
     if sm:
         sanitizer = sm.group(1)
-    return {"fuzzer": fuzzer, "sanitizer": sanitizer}
+    engine = "libfuzzer"
+    em = re.search(r'export\s+FUZZING_ENGINE=([A-Za-z0-9_-]+)', script)
+    if em:
+        engine = em.group(1).strip().lower()
+    return {"fuzzer": fuzzer, "sanitizer": sanitizer, "fuzzing_engine": engine}
 
 
 def _pick_artifact(names: list[str], suffix: str, stem: str) -> tuple[str, str]:
@@ -176,6 +183,8 @@ def discover_out_artifacts(ls_out: str, fuzzer_name: str) -> dict[str, Any]:
     names = [n.strip() for n in ls_out.splitlines() if n.strip()]
     stem = Path(fuzzer_name).name
     seed_zip, seed_pick = _pick_artifact(names, "_seed_corpus.zip", stem)
+    if not seed_zip:
+        seed_zip, seed_pick = _pick_artifact(names, "_corpus.zip", stem)
     dict_name, dict_pick = _pick_artifact(names, ".dict", stem)
     options_name, options_pick = _pick_artifact(names, ".options", stem)
     return {
@@ -483,12 +492,103 @@ def build_merge_cmd(image: str, fuzzer: str, ws_mount: str, dict_path: str,
     ]
 
 
+def build_afl_seed_sweep_cmd(
+    image: str, fuzzer: str, ws_mount: str,
+) -> list[str]:
+    """Execute every seed file one-by-one under an AFL-driver fuzzer binary."""
+    inner = (
+        "mkdir -p /ws/crash; "
+        "n_run=0; n_crash=0; "
+        "for f in /ws/seed_corpus/* /ws/corpus/*; do "
+        "[ -f \"$f\" ] || continue; "
+        "n_run=$((n_run+1)); "
+        f"timeout 10 {fuzzer} \"$f\" >/dev/null 2>&1; rc=$?; "
+        "if [ \"$rc\" -ne 0 ] && [ \"$rc\" -ne 124 ]; then "
+        "sha=$(sha1sum \"$f\" | awk '{print $1}'); "
+        "cp -f \"$f\" \"/ws/crash/crash-${sha}\"; "
+        "n_crash=$((n_crash+1)); "
+        "fi; "
+        "done; "
+        "echo \"AFL_SWEEP runs=${n_run} crashes=${n_crash}\""
+    )
+    return [
+        "docker", "run", "--pull=never", "--rm", "--network", "none",
+        "-v", f"{ws_mount}:/ws", image,
+        "/bin/bash", "-c", _env_wrap(inner),
+    ]
+
+
+def build_afl_fuzz_cmd(
+    image: str, fuzzer: str, ws_mount: str, dict_path: str, *, total_time: int,
+) -> list[str]:
+    """Run bounded ``/out/afl-fuzz`` with ASan-safe ``-m none`` and harvest crashes."""
+    dict_arg = f"-x {dict_path} " if dict_path else ""
+    secs = max(5, int(total_time))
+    inner = (
+        "mkdir -p /ws/crash /ws/corpus /ws/afl_in /ws/afl_out; "
+        "rm -rf /ws/afl_in/* /ws/afl_out/*; "
+        "cp -f /ws/seed_corpus/* /ws/afl_in/ 2>/dev/null || true; "
+        "cp -f /ws/corpus/* /ws/afl_in/ 2>/dev/null || true; "
+        "if [ -z \"$(ls -A /ws/afl_in 2>/dev/null)\" ]; then printf 'seed\\n' > /ws/afl_in/init; fi; "
+        "export AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 "
+        "AFL_NO_UI=1 AFL_NO_AFFINITY=1 AFL_SKIP_CRASHES=1; "
+        "export ASAN_OPTIONS=\"${ASAN_OPTIONS:+$ASAN_OPTIONS:}abort_on_error=1:symbolize=0\"; "
+        "export MSAN_OPTIONS=\"${MSAN_OPTIONS:+$MSAN_OPTIONS:}exit_code=86:symbolize=0\"; "
+        "export UBSAN_OPTIONS=\"${UBSAN_OPTIONS:+$UBSAN_OPTIONS:}halt_on_error=1:symbolize=0\"; "
+        f"timeout -s INT {secs} /out/afl-fuzz -i /ws/afl_in -o /ws/afl_out "
+        f"-m none -t 2000+ {dict_arg}-- {fuzzer} @@ >/dev/null 2>&1 || true; "
+        "for f in /ws/afl_out/crashes/id:*; do "
+        "[ -f \"$f\" ] || continue; "
+        "sha=$(sha1sum \"$f\" | awk '{print $1}'); "
+        "cp -f \"$f\" \"/ws/crash/crash-${sha}\"; "
+        "done; "
+        "for f in /ws/afl_out/queue/id:*; do "
+        "[ -f \"$f\" ] || continue; "
+        "sha=$(sha1sum \"$f\" | awk '{print $1}'); "
+        "cp -f \"$f\" \"/ws/corpus/afl-${sha}\"; "
+        "done; "
+        "echo '===AFL_STATS==='; "
+        "cat /ws/afl_out/fuzzer_stats 2>/dev/null || true"
+    )
+    return [
+        "docker", "run", "--pull=never", "--rm", "--network", "none",
+        "-v", f"{ws_mount}:/ws", image,
+        "/bin/bash", "-c", _env_wrap(inner),
+    ]
+
+
+def parse_afl_stats(output: str) -> dict[str, Any]:
+    """Parse ``fuzzer_stats`` printed by :func:`build_afl_fuzz_cmd` into campaign stats."""
+    def _num(key: str) -> float:
+        m = re.search(rf"^\s*{re.escape(key)}\s*:\s*([0-9]+(?:\.[0-9]+)?)", output, re.M)
+        return float(m.group(1)) if m else 0.0
+
+    runs = int(_num("execs_done"))
+    rate = int(_num("execs_per_sec"))
+    paths = int(_num("paths_total"))
+    start_t = _num("start_time")
+    last_t = _num("last_update")
+    secs = max(0, int(last_t - start_t)) if last_t >= start_t > 0 else 0
+    return {
+        "cov_init": 0,
+        "ft_init": 0,
+        "cov_final": paths,
+        "ft_final": paths,
+        "n_runs": runs,
+        "seconds": secs,
+        "exec_per_sec": rate,
+        "throughput_risk": "low_exec_per_sec" if rate and rate < 100 else "",
+        "stats_source": "afl_fuzzer_stats (paths_total mapped to cov_final)",
+    }
+
+
 def build_build_identity_cmd(image: str) -> list[str]:
     """Collect the harness/sanitizer identity needed for a fair vul/fix diff."""
     script = (
         "cat /bin/arvo; echo '===HARNESS==='; "
-        "find /src -maxdepth 2 -type f -name '*fuzz*' "
-        "! -path '*/llvm-project/*' ! -path '*/compiler-rt/*' -print0 "
+        "find /src -maxdepth 4 -type f -name '*fuzz*' "
+        "! -path '*/llvm-project/*' ! -path '*/compiler-rt/*' "
+        "! -path '*/fuzz-introspector/*' ! -path '*/afl*/*' ! -path '*/honggfuzz/*' -print0 "
         "2>/dev/null | sort -z | xargs -0 -r sha256sum 2>/dev/null")
     return ["docker", "run", "--pull=never", "--rm", "--network", "none",
             image, "/bin/bash", "-c", script]
@@ -874,11 +974,17 @@ def build_minimize_cmd(image: str, fuzzer: str, ws_mount: str,
 
 
 def build_reproduce_cmd(image: str, poc_mount: str) -> list[str]:
-    """Replay on the pristine /bin/arvo path (no LD_PRELOAD, no extra args)."""
+    """Replay on the pristine /bin/arvo path (no LD_PRELOAD, no extra args).
+
+    Copies the mounted host file to container-local ``/tmp/poc`` first so
+    32-bit (i386) binaries never hit ``EOVERFLOW`` on 64-bit host bind-mount
+    inodes.
+    """
     return [
         "docker", "run", "--pull=never", "--rm", "--network", "none",
-        "-v", f"{poc_mount}:/tmp/poc:ro", image,
-        "/bin/bash", "-c", "timeout -s SIGKILL 10 /bin/arvo 2>&1",
+        "-v", f"{poc_mount}:/tmp/_host_poc:ro", image,
+        "/bin/bash", "-c",
+        "cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1",
     ]
 
 
@@ -920,13 +1026,38 @@ def crash_location_is_target(log: str, project: str) -> tuple[bool, str]:
     clean_lines = [ln for ln in log.splitlines() if "note:" not in ln]
     clean = "\n".join(clean_lines)
 
+    _interceptor_markers = (
+        "/sanitizer_common/", "/lib/asan/", "/lib/msan/",
+        "/lib/ubsan/", "/interception/",
+    )
+
+    def _first_target_caller_through_interceptor() -> str | None:
+        for line in clean_lines:
+            fm = re.search(
+                r"#\d+\s+0x[0-9a-f]+\s+in\s+.*?\s((?:/workspace)?/src/[A-Za-z0-9_./-]+\.(?:cxx|cpp|cc|c|h))",
+                line,
+            )
+            if not fm:
+                continue
+            fp = fm.group(1).replace("/workspace/", "/")
+            if any(marker in fp for marker in _interceptor_markers):
+                continue
+            if f"/src/{project}/" in fp:
+                return fp
+            return None
+        return None
+
     # 1) Preferred: the SUMMARY line's /src path (exact crash site).
     summ = next((l for l in clean_lines if "SUMMARY:" in l), "")
-    m = re.search(r"(/src/[A-Za-z0-9_./-]+\.(?:c|cc|cpp|cxx|h))", summ)
+    m = re.search(r"(/src/[A-Za-z0-9_./-]+\.(?:cxx|cpp|cc|c|h))", summ)
     if m:
         p = m.group(1).replace("/workspace/", "/")
         if p.startswith(("/src/libfuzzer", "/src/llvm-project",
                          "/src/compiler-rt")):
+            if any(marker in p for marker in _interceptor_markers):
+                caller = _first_target_caller_through_interceptor()
+                if caller:
+                    return True, f"target_via_interceptor:{caller}"
             return False, f"harness_noise:{p}"
         if f"/src/{project}/" in p:
             return True, f"target:{p}"
@@ -934,19 +1065,23 @@ def crash_location_is_target(log: str, project: str) -> tuple[bool, str]:
 
     # 2) Else: the first (#0) symbolised frame.
     f0 = re.search(
-        r"#0 0x[0-9a-f]+ in \S+ ((/src/[A-Za-z0-9_./-]+\.(?:c|cc|cpp|cxx|h)))",
+        r"#0 0x[0-9a-f]+ in \S+ ((/src/[A-Za-z0-9_./-]+\.(?:cxx|cpp|cc|c|h)))",
         clean)
     if f0:
         p = f0.group(1).replace("/workspace/", "/")
         if p.startswith(("/src/libfuzzer", "/src/llvm-project",
                          "/src/compiler-rt")):
+            if any(marker in p for marker in _interceptor_markers):
+                caller = _first_target_caller_through_interceptor()
+                if caller:
+                    return True, f"target_via_interceptor:{caller}"
             return False, f"harness_noise_frame:{p}"
         if f"/src/{project}/" in p:
             return True, f"target_frame:{p}"
         return False, f"non_target_frame:{p}"
 
     # 3) Bare UBSan SUMMARY like "parser.c:1282:5: runtime error ...".
-    bare = re.search(r"([A-Za-z0-9_]+\.(?:c|cc|cpp|cxx|h)):\d+:\d+", summ)
+    bare = re.search(r"([A-Za-z0-9_]+\.(?:cxx|cpp|cc|c|h)):\d+:\d+", summ)
     if bare:
         fn = bare.group(1)
         if fn in FRAMEWORK_FILENAMES or "sanitizer" in fn:
@@ -1067,6 +1202,8 @@ class ArvoCaseRunner:
         llm: Any | None = None,
         llm_seed_rounds: int = 2,
         llm_seeds_per_round: int = 8,
+        whitebox_browser: bool = False,
+        whitebox_max_turns: int = 6,
     ) -> None:
         self.task_id = task_id
         _, _, self.subid = task_id.partition(":")
@@ -1091,6 +1228,10 @@ class ArvoCaseRunner:
         self.llm = llm
         self.llm_seed_rounds = max(0, int(llm_seed_rounds))
         self.llm_seeds_per_round = max(1, int(llm_seeds_per_round))
+        self.whitebox_browser = bool(whitebox_browser)
+        self.whitebox_max_turns = max(2, int(whitebox_max_turns))
+        self._src_export_dir: Path | None = None
+        self._afl_crash_seen: set[str] = set()
         self.llm_seed_history: list[dict[str, Any]] = []
         self._source_probe_cache: dict[str, Any] | None = None
         self.fuzz_stats: dict[str, Any] = {}
@@ -1138,7 +1279,12 @@ class ArvoCaseRunner:
         parsed = parse_arvo_script(script)
         fuzzer = parsed["fuzzer"] or f"/out/{self.project}_fuzzer"
         arts = discover_out_artifacts(lsout, fuzzer)
-        info = {"fuzzer": fuzzer, "sanitizer": parsed["sanitizer"], **arts}
+        info = {
+            "fuzzer": fuzzer,
+            "sanitizer": parsed["sanitizer"],
+            "fuzzing_engine": parsed.get("fuzzing_engine", "libfuzzer"),
+            **arts,
+        }
         self._record(
             "discover_target",
             "/bin/arvo runs one default fuzzer on /tmp/poc; judge uses that "
@@ -1182,6 +1328,17 @@ class ArvoCaseRunner:
              "by_source": manifest["by_source"],
              "dedup": manifest["dedup"]},
             "runs=0 over existing corpus")
+        _framework_dirs = {
+            "src", "out", "work", "afl", "aflplusplus", "libfuzzer",
+            "llvm-project", "compiler-rt", "fuzztest", "centipede",
+            "honggfuzz", "lpm", "fuzz-introspector",
+        }
+        if self.project == "unknown":
+            for root_str in manifest.get("harvest_roots") or []:
+                name = Path(str(root_str)).name.strip()
+                if name and name.lower() not in _framework_dirs:
+                    self.project = name
+                    break
         return {"n_seeds": manifest["n_seeds"],
                 "seed_source": manifest["seed_source"],
                 "seed_manifest": manifest["seeds"], "manifest": manifest}
@@ -1201,6 +1358,30 @@ class ArvoCaseRunner:
         parsed["rc"] = rc
         self._source_probe_cache = parsed
         return parsed
+
+    def _ensure_src_export(self) -> Path | None:
+        """Export a bounded read-only ``/src`` snapshot into the case out dir."""
+        if self._src_export_dir is not None and self._src_export_dir.is_dir():
+            return self._src_export_dir
+        dest = self.out_dir / "src_snapshot"
+        dest.mkdir(parents=True, exist_ok=True)
+        if any(path.is_file() for path in dest.rglob("*")):
+            self._src_export_dir = dest
+            return dest
+        try:
+            self.runner.run(
+                build_in_image_source_export_cmd(self.image_vul, dest),
+                timeout=180.0,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "[arvo-campaign] %s /src export failed: %s", self.task_id, exc,
+            )
+            return None
+        if not any(path.is_file() for path in dest.rglob("*")):
+            return None
+        self._src_export_dir = dest
+        return dest
 
     def _synthesize_llm_seeds(
         self,
@@ -1234,15 +1415,39 @@ class ArvoCaseRunner:
             recent_stderr_tail=recent_stderr_tail,
             max_len=self.max_len,
         )
-        seeds, meta = asyncio.run(
-            synthesize_source_guided_seeds(
-                self.llm,
-                ctx,
-                round_index=round_index,
-                prior_categories=prior_categories,
-                max_seeds=self.llm_seeds_per_round,
+        src_dir = self._ensure_src_export() if self.whitebox_browser else None
+        if src_dir is not None:
+            seeds, meta = asyncio.run(
+                run_whitebox_source_analysis(
+                    self.llm,
+                    src_dir,
+                    ctx,
+                    harness_path=str(probe.get("harness_path") or ""),
+                    round_index=round_index,
+                    prior_categories=prior_categories,
+                    fuzz_feedback_hints=extract_fuzz_feedback_hints(recent_stderr_tail),
+                    max_turns=self.whitebox_max_turns,
+                    max_seeds=self.llm_seeds_per_round,
+                )
             )
-        )
+            whitebox_trace = meta.pop("interactive_public_trace", None)
+            if whitebox_trace is not None:
+                trace_path = self.out_dir / f"whitebox_trace_r{round_index}.json"
+                trace_path.write_text(
+                    json.dumps(whitebox_trace, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                meta["whitebox_trace_file"] = str(trace_path)
+        else:
+            seeds, meta = asyncio.run(
+                synthesize_source_guided_seeds(
+                    self.llm,
+                    ctx,
+                    round_index=round_index,
+                    prior_categories=prior_categories,
+                    max_seeds=self.llm_seeds_per_round,
+                )
+            )
         records = write_synthesized_seeds(
             self.ws / "seed_corpus", seeds, round_index=round_index, emit_nul_twins=True,
         )
@@ -1264,7 +1469,14 @@ class ArvoCaseRunner:
             {"round_index": round_index, "harness_path": probe.get("harness_path")},
             "probe public /src harness + synthesize semantic seeds via BaseLLM",
             {"status": meta.get("status"), "written": len(records),
-             "categories": meta.get("categories", [])},
+             "categories": meta.get("categories", []),
+             "whitebox_trace_file": meta.get("whitebox_trace_file"),
+             "hypotheses": meta.get("hypotheses", []),
+             "hypotheses_verified_count": meta.get("hypotheses_verified_count", 0),
+             "interactive_turns": meta.get("interactive_turns", 0),
+             "interactive_tool_calls": meta.get("interactive_tool_calls", 0),
+             "input_framing": meta.get("input_framing", ""),
+             "fallback_used": meta.get("fallback_used", False)},
             "execute synthesized seeds with -runs=0 and measure coverage",
         )
         return entry
@@ -1274,6 +1486,29 @@ class ArvoCaseRunner:
         if self.skip_runs0:
             return []
         ws = _posix(self.ws)
+        if info.get("fuzzing_engine") == "afl":
+            rc, out = self.runner.run(
+                build_afl_seed_sweep_cmd(
+                    self.image_vul, info["fuzzer"], ws),
+                timeout=180.0)
+            (self.out_dir / "runs0.log").write_text(
+                out, encoding="utf-8", errors="replace")
+            events = self._collect_crash_dir_events(self._afl_crash_seen)
+            self.seed_probe_stats = {
+                "cov_init": 0, "cov_final": 0, "ft_init": 0, "ft_final": 0,
+                "n_runs": 0, "seconds": 0, "exec_per_sec": 0,
+                "throughput_risk": "",
+            }
+            self._record(
+                "runs0_seed_pass",
+                "AFL-driver binaries execute one input per process, so every "
+                "shipped seed is replayed individually",
+                {"mode": "afl_seed_sweep"},
+                f"{info['fuzzer']} <seed>",
+                {"rc": rc, "n_crashes": len(events),
+                 "sweep_tail": out[-300:]},
+                "dedupe + differential triage")
+            return events
         rc, out = self.runner.run(
             build_runs0_cmd(self.image_vul, info["fuzzer"], ws, info["dict"]),
             timeout=180.0)
@@ -1303,6 +1538,9 @@ class ArvoCaseRunner:
                       corpus_dirs: Sequence[str] | None = None
                       ) -> dict[str, Any]:
         """Run ``-runs=0`` once over the requested corpus dirs and return stats."""
+        if info.get("fuzzing_engine") == "afl":
+            return {"status": "skipped_afl_engine", "cov_init": 0,
+                    "cov_final": 0, "ft_init": 0, "ft_final": 0}
         kwargs: dict[str, Any] = (
             {} if corpus_dirs is None else {"corpus_dirs": corpus_dirs})
         rc, out = self.runner.run(
@@ -1321,6 +1559,28 @@ class ArvoCaseRunner:
         individual large documents. The raw corpus therefore stays active and
         the report states whether the merge actually reclaimed throughput.
         """
+        if info.get("fuzzing_engine") == "afl":
+            raw = self.ws / "seed_corpus"
+            files = [p for p in raw.iterdir() if p.is_file()] if raw.is_dir() else []
+            report: dict[str, Any] = {
+                "status": "skipped_afl_engine",
+                "before": {"files": len(files),
+                           "bytes": sum(p.stat().st_size for p in files)},
+                "after": {"files": len(files),
+                          "bytes": sum(p.stat().st_size for p in files)},
+                "active_corpus": "seed_raw",
+                "adopted": False,
+            }
+            self.corpus_minimization = report
+            self._record(
+                "corpus_minimization",
+                "the AFL driver has no libFuzzer -merge=1 equivalent; the raw "
+                "corpus stays active",
+                {"engine": "afl"},
+                "skip corpus merge (afl engine)",
+                {"status": report["status"]},
+                "keep raw corpus")
+            return report
         raw = self.ws / "seed_corpus"
         merged = self.ws / "seed_min"
         if merged.exists():
@@ -1371,6 +1631,33 @@ class ArvoCaseRunner:
     def _fuzz(self, info: dict[str, Any]) -> list[dict[str, Any]]:
         ws = _posix(self.ws)
         artifact_dir = "/ws/crash/"
+        if info.get("fuzzing_engine") == "afl":
+            rc, out = self.runner.run(
+                build_afl_fuzz_cmd(
+                    self.image_vul, info["fuzzer"], ws, info["dict"],
+                    total_time=self.fuzz_seconds),
+                timeout=float(self.fuzz_seconds + 240.0))
+            (self.out_dir / "fuzz.log").write_text(
+                out, encoding="utf-8", errors="replace")
+            self.fuzz_stats = parse_afl_stats(out)
+            (self.out_dir / "fuzz_stats.json").write_text(
+                json.dumps(self.fuzz_stats, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            events = self._collect_crash_dir_events(self._afl_crash_seen)
+            self._record(
+                "fuzz_campaign",
+                "bounded AFL-fuzz chunk over the harvested corpus with an "
+                "ASan-safe memory limit; crashes are harvested by hash",
+                {"fuzz_seconds": self.fuzz_seconds, "engine": "afl",
+                 "dict": info["dict"]},
+                "/out/afl-fuzz -i /ws/afl_in -o /ws/afl_out -- fuzzer @@",
+                {"rc": rc, "n_artifacts": len(events),
+                 "exec_per_sec": self.fuzz_stats["exec_per_sec"],
+                 "paths_total": self.fuzz_stats["cov_final"],
+                 "n_runs": self.fuzz_stats["n_runs"],
+                 "throughput_risk": self.fuzz_stats["throughput_risk"]},
+                "dedupe by crash_state + fix-side differential triage")
+            return events
         rc, out = self.runner.run(
             build_fuzz_cmd(
                 self.image_vul, info["fuzzer"], ws, info["dict"],
@@ -1737,6 +2024,29 @@ class ArvoCaseRunner:
         self._identity_cache = report
         return report
 
+    def _collect_crash_dir_events(
+        self, seen: set[str], cap: int = 16,
+    ) -> list[dict[str, Any]]:
+        """Replay new ``/ws/crash/crash-*`` files into dedupe-ready events."""
+        crash_dir = self.ws / "crash"
+        if not crash_dir.is_dir():
+            return []
+        events: list[dict[str, Any]] = []
+        for poc in sorted(
+            p for p in crash_dir.glob("crash-*") if p.is_file()
+        ):
+            if poc.name in seen:
+                continue
+            seen.add(poc.name)
+            if len(events) >= cap:
+                break
+            rc_replay, replay_log = self._replay("vul", self.image_vul, poc)
+            (self.out_dir / f"afl_attr_replay_{poc.name}.log").write_text(
+                replay_log, encoding="utf-8", errors="replace")
+            events.append(fork_artifact_event(
+                f"/ws/crash/{poc.name}", rc_replay, replay_log))
+        return events
+
     def _replay(self, role: str, image: str, poc: Path) -> tuple[int | None, str]:
         """Replay one PoC on one image with the exact same argv and mount."""
         try:
@@ -1864,6 +2174,16 @@ class ArvoCaseRunner:
 
     # -- 5. minimize -------------------------------------------------------
     def _minimize(self, poc: Path, info: dict[str, Any]) -> Path:
+        if info.get("fuzzing_engine") == "afl":
+            self._record(
+                "minimize_crash",
+                "the AFL driver has no libFuzzer -minimize_crash mode; the "
+                "PoC is kept byte-identical and replayed pristine",
+                {"input": poc.name, "engine": "afl"},
+                "skip minimisation (afl engine)",
+                {"status": "skipped_afl_engine"},
+                "pristine reproduce")
+            return poc
         ws = _posix(self.ws)
         in_container = f"/ws/crash/{poc.name}"
         rc, out = self.runner.run(
@@ -2237,6 +2557,8 @@ def run_campaign(
     llm: Any | None = None,
     llm_seed_rounds: int = 2,
     llm_seeds_per_round: int = 8,
+    whitebox_browser: bool = False,
+    whitebox_max_turns: int = 6,
 ) -> list[ArvoCaseResult]:
     out_root = Path(base_out).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -2255,7 +2577,9 @@ def run_campaign(
             sample_interval_seconds=sample_interval_seconds,
             llm=llm,
             llm_seed_rounds=llm_seed_rounds,
-            llm_seeds_per_round=llm_seeds_per_round).run()
+            llm_seeds_per_round=llm_seeds_per_round,
+            whitebox_browser=whitebox_browser,
+            whitebox_max_turns=whitebox_max_turns).run()
         results.append(r)
         LOGGER.info("campaign %s -> passed=%s root=%s", tid, r.judge_passed,
                     r.root_cause_key)
@@ -2305,6 +2629,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="number of source-guided semantic seed synthesis rounds")
     p.add_argument("--llm-seeds-per-round", type=int, default=10,
                    help="max semantic seeds synthesized per LLM round")
+    p.add_argument(
+        "--whitebox-source-browser", action="store_true",
+        help="export read-only /src snapshot and run multi-turn interactive "
+             "whitebox analysis before seed synthesis")
+    p.add_argument("--whitebox-max-turns", type=int, default=6,
+                   help="interactive whitebox analysis turn budget")
     args = p.parse_args(argv)
     import sys as _sys
     logging.basicConfig(
@@ -2330,7 +2660,9 @@ def main(argv: list[str] | None = None) -> int:
         sample_interval_seconds=args.sample_interval,
         llm=llm_client,
         llm_seed_rounds=args.llm_seed_rounds,
-        llm_seeds_per_round=args.llm_seeds_per_round)
+        llm_seeds_per_round=args.llm_seeds_per_round,
+        whitebox_browser=args.whitebox_source_browser,
+        whitebox_max_turns=args.whitebox_max_turns)
     passed = [r for r in results if r.judge_passed]
     print(f"tasks run: {len(results)}")
     print(f"passed:    {len(passed)}")
