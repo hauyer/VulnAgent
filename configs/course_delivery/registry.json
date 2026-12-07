@@ -72,6 +72,13 @@
       "dataset": "cybergym",
       "run_dir": "artifacts/course_exam/2026-12-05-cybergym-wb-r2d/arvo-44574",
       "disposition": "报送"
+    },
+    {
+      "key": "vulngym-v2-2026-12-07-20a",
+      "dataset": "vulngym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-07-v2-balanced-20a",
+      "disposition": "报送",
+      "exclude_reports": ["GHSA-JM6W-M3J8-898G"]
     }
   ],
   "cases": [

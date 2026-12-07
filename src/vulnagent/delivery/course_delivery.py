@@ -158,6 +158,8 @@ BENCHMARK_EVIDENCE_NAMES = frozenset({
     "whitebox_trace_r0.json",
     "whitebox_trace_r1.json",
     "whitebox_trace_r2.json",
+    "cov_funcs_r1.log",
+    "cov_funcs_r2.log",
     "crash_triage.json",
     "endpoint_relation_evidence.jsonl",
     "runner.stdout.txt",
@@ -2497,6 +2499,7 @@ def build_campaign_cases(
 ) -> list[BuiltCase]:
     cases: list[BuiltCase] = []
     number = start_number
+    seen_vulngym_reports: set[str] = set()
     for item in reg.get("campaign_runs", []):
         dataset = item["dataset"]
         run_dir = REPO_ROOT / item["run_dir"]
@@ -2523,8 +2526,16 @@ def build_campaign_cases(
             )
             scoped_index = _load_scoped_advisory_entries(run_dir, manifest)
             eval_text = _read_eval_stdout(run_dir)
+            excluded = {
+                str(rid).strip().upper()
+                for rid in (item.get("exclude_reports") or [])
+                if str(rid).strip()
+            }
             for report_id in covered:
                 report_key = report_id.upper()
+                if report_key in seen_vulngym_reports or report_key in excluded:
+                    continue
+                seen_vulngym_reports.add(report_key)
                 per_entry = per_report.get(report_key) or per_report.get(report_id) or {}
                 scoped_entry = scoped_index.get(report_key) or {}
                 cases.append(_build_vulngym_advisory_case(
@@ -2938,7 +2949,7 @@ def check_registry_values(reg: dict) -> list[str]:
     if extra_bench:
         errors.append(f"benchmarks: unexpected keys {sorted(extra_bench)}")
 
-    allowed_campaign = {"key", "dataset", "run_dir", "disposition"}
+    allowed_campaign = {"key", "dataset", "run_dir", "disposition", "exclude_reports"}
     for item in reg.get("campaign_runs", []):
         extra_c = set(item) - allowed_campaign
         if extra_c:
