@@ -6936,6 +6936,7 @@ async def interactive_localize_with_code_browser(
                 },
             )
         )
+        graph.add_edge(f"control_gap:{idx}", "advisory:public", "derived_from")
 
     hint_summary_lines = [
         f"Public advisory: {title}",
@@ -7036,6 +7037,31 @@ async def interactive_localize_with_code_browser(
                 "entry_point": {"file": ep_file, "line": ep_line},
                 "critical_operation": {"file": co_file, "line": co_line},
             })
+            cand_id = f"cand:interactive:{len(validated)}"
+            graph.upsert_node(FactNode(
+                fact_id=cand_id,
+                kind=FactKind.CANDIDATE.value,
+                title=f"{ep_file}:{ep_line} -> {co_file}:{co_line}",
+                summary=str(item.get("rationale") or "")[:240],
+                status="verified_location",
+                source_agent="vulngym_code_browser",
+                metadata={
+                    "entry_file": ep_file,
+                    "entry_line": ep_line,
+                    "sink_file": co_file,
+                    "sink_line": co_line,
+                },
+            ))
+            graph.add_edge(cand_id, "advisory:public", "targets")
+            for loc in graph.layer2_summaries(limit=24):
+                if loc.get("kind") in {
+                    FactKind.CODE_LOCATION.value,
+                    FactKind.CONTROL_GAP.value,
+                }:
+                    loc_file = str((loc.get("metadata") or {}).get("file") or "")
+                    if loc_file and loc_file in {ep_file, co_file}:
+                        graph.add_edge(cand_id, str(loc["fact_id"]), "supported_by")
+                        break
 
     # Enclosing-symbol anchoring: VulnGym evaluates exact (entry, sink) within
     # ±5 lines and often annotates either the enclosing route/function signature
@@ -7211,6 +7237,7 @@ async def interactive_localize_with_code_browser(
 
     trace_payload = {
         **result.to_public_dict(),
+        "fact_graph": graph.to_dict(),
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "validated_finding_count": len(validated),
         "enclosing_anchor_added": enclosing_added,

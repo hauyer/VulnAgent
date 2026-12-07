@@ -70,10 +70,12 @@ from vulnagent.research.code_browser import WorkspaceCodeBrowser
 from vulnagent.research.coverage_plateau import RoundObservation
 from vulnagent.research.source_guided_seeds import (
     SourceSeedContext,
+    build_function_coverage_hints,
     build_in_image_source_export_cmd,
     build_in_image_source_probe_cmd,
     evaluate_plateau_stop_loss,
     extract_fuzz_feedback_hints,
+    parse_libfuzzer_covered_functions,
     parse_source_probe_output,
     parse_synthesized_seeds_json,
     run_whitebox_source_analysis,
@@ -1272,3 +1274,147 @@ async def test_interactive_loop_records_structured_phase_critique_and_args_previ
     assert first["counter_evidence"] == "no upstream requireAuth in router"
     assert first["confidence"] == 0.82
     assert first["tool_calls"][0]["args_preview"] == "read_lines(app.py:1-20)"
+
+
+# ---------------------------------------------------------------------------
+# Batch A: FactGraph causal edges, cross-round memory, function coverage hints
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_interactive_loop_writes_fact_graph_causal_edges() -> None:
+    async def _probe(**_kwargs: Any) -> str:
+        return "ok"
+
+    graph = LayeredFactGraph()
+    graph.upsert_node(FactNode(
+        fact_id="target:t",
+        kind=FactKind.TARGET.value,
+        title="demo target",
+    ))
+    llm = ScriptedLLM([
+        json.dumps({
+            "action": "call_tool",
+            "phase": "trace",
+            "rationale": "record verified location",
+            "tool_calls": [{"tool": "probe", "args": {"x": 1}}],
+            "facts": [{
+                "fact_id": "loc1",
+                "kind": "code_location",
+                "title": "parser.c:10 boundary read",
+                "summary": "record length check",
+            }],
+        }),
+        json.dumps({
+            "action": "finish",
+            "phase": "hypothesize",
+            "rationale": "derive hypothesis from located read",
+            "facts": [{
+                "fact_id": "hyp1",
+                "kind": "hypothesis",
+                "title": "short record triggers OOB",
+                "summary": "len<2 bypasses copy",
+            }],
+            "answer": {},
+        }),
+    ])
+    loop = InteractiveAgentLoop(
+        llm, {"probe": _probe}, config=InteractiveLoopConfig(max_turns=3),
+    )
+    result = await loop.run(objective="trace parser", fact_graph=graph)
+    assert result.fact_graph.get("loc1") is not None
+    assert result.fact_graph.get("hyp1") is not None
+    assert result.fact_graph.edge_count >= 2
+
+
+@pytest.mark.asyncio
+async def test_whitebox_source_analysis_prior_fact_graph_downgrades_old_hypotheses(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "fuzz_target.c").write_text(
+        "extern int parse_record(const unsigned char *, unsigned long);\n"
+        "int LLVMFuzzerTestOneInput(const unsigned char *d, unsigned long s) {\n"
+        "    return parse_record(d, s);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "parser.c").write_text(
+        "int parse_record(const unsigned char *d, unsigned long n) {\n"
+        "    if (n < 2) return -1;\n"
+        "    return d[0] + d[1];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    prior = LayeredFactGraph()
+    prior.upsert_node(FactNode(
+        fact_id="loc:prior",
+        kind=FactKind.CODE_LOCATION.value,
+        title="parser.c:2 prior length check",
+        status="verified_location",
+    ))
+    prior.upsert_node(FactNode(
+        fact_id="hyp:r0:H1",
+        kind=FactKind.HYPOTHESIS.value,
+        title="H1 OOB @ parser.c:2",
+        status="verified_location",
+    ))
+    prior.add_edge("hyp:r0:H1", "loc:prior", "supported_by")
+    llm = ScriptedLLM([
+        json.dumps({
+            "action": "finish",
+            "phase": "synthesize",
+            "rationale": "reuse prior graph and emit a seed",
+            "answer": {
+                "seeds": [{
+                    "name": "carry_over",
+                    "category": "length_boundary",
+                    "encoding": "base64",
+                    "content": "QUJD",
+                    "rationale": "reuse cross-round hypothesis",
+                }],
+            },
+        }),
+    ])
+    ctx = SourceSeedContext(
+        fuzzer_name="/out/sample_fuzzer",
+        sanitizer="address",
+        max_len=1024,
+    )
+    _, meta = await run_whitebox_source_analysis(
+        llm,
+        tmp_path,
+        ctx,
+        harness_path="/src/fuzz_target.c",
+        round_index=1,
+        prior_fact_graph=prior,
+        max_turns=3,
+    )
+    nodes = {
+        row["fact_id"]: row
+        for row in meta["interactive_public_trace"]["fact_graph"]["layer2_nodes"]
+    }
+    assert "loc:prior" in nodes
+    assert nodes["hyp:r0:H1"]["status"] == "untriggered_in_fuzz"
+
+
+def test_parse_libfuzzer_covered_functions_and_coverage_hints() -> None:
+    output = (
+        "COVERED_FUNC: hits=3 edges=5/5 parse_record (src/parser.c:2)\n"
+        "COVERED_FUNC: hits=1 edges=2/2 __sanitizer_cov_probe (compiler-rt)\n"
+        "UNCOVERED_FUNC: hits=0 edges=0/4 decode_record (src/parser.c:40)\n"
+    )
+    parsed = parse_libfuzzer_covered_functions(output)
+    assert any(item.startswith("parse_record") for item in parsed["covered"])
+    assert all("__sanitizer" not in item for item in parsed["covered"])
+    assert any(item.startswith("decode_record") for item in parsed["uncovered"])
+    hints = build_function_coverage_hints(
+        parsed,
+        [{"function": "parse_record"}, {"function": "decode_record"}],
+    )
+    joined = "\n".join(hints)
+    assert "HYPOTHESIS_FUNCS_REACHED_NO_CRASH" in joined
+    assert "parse_record" in joined
+    assert "HYPOTHESIS_FUNCS_STILL_UNREACHED" in joined
+    assert "decode_record" in joined

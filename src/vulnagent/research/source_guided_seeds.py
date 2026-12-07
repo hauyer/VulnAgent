@@ -41,6 +41,12 @@ _MAX_HARNESS_EXCERPT_CHARS = 6000
 _MAX_DICT_TOKENS = 60
 _MAX_SEED_BYTES = 65_536
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_COV_FUNC_RE = re.compile(
+    r"^(COVERED_FUNC|UNCOVERED_FUNC):\s+(?:hits=\d+\s+edges=\d+/\d+\s+)?(\S+)(?:\s+(\S+))?"
+)
+_NOISE_FUNC_PREFIXES = (
+    "__sanitizer", "__asan", "__ubsan", "std::", "llvm::", "_GLOBAL__", "fuzzer::",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +201,76 @@ def extract_fuzz_feedback_hints(
         )):
             hints.append(line[:180])
     return tuple(hints[-max_lines:])
+
+
+def parse_libfuzzer_covered_functions(
+    output: str,
+    *,
+    max_items: int = 40,
+) -> dict[str, list[str]]:
+    """Extract target covered / uncovered functions from libFuzzer -print_coverage=1."""
+    covered: list[str] = []
+    uncovered: list[str] = []
+    seen_cov: set[str] = set()
+    seen_uncov: set[str] = set()
+    for raw in (output or "").splitlines():
+        m = _COV_FUNC_RE.match(raw.strip())
+        if not m:
+            continue
+        tag, func_name, loc = m.group(1), m.group(2), m.group(3) or ""
+        if func_name.startswith(_NOISE_FUNC_PREFIXES) or "/usr/include" in loc:
+            continue
+        label = f"{func_name} ({loc})" if loc else func_name
+        if tag == "COVERED_FUNC" and func_name not in seen_cov:
+            seen_cov.add(func_name)
+            covered.append(label)
+        elif tag == "UNCOVERED_FUNC" and func_name not in seen_uncov:
+            seen_uncov.add(func_name)
+            uncovered.append(label)
+    return {"covered": covered[:max_items], "uncovered": uncovered[:max_items]}
+
+
+def build_function_coverage_hints(
+    cov_funcs: Mapping[str, Sequence[str]],
+    prior_hypotheses: Sequence[Mapping[str, Any]] = (),
+) -> list[str]:
+    """Diff prior whitebox hypothesis functions against real libFuzzer coverage."""
+    covered = list(cov_funcs.get("covered") or ())
+    uncovered = list(cov_funcs.get("uncovered") or ())
+    cov_blob = "\n".join(covered)
+    uncov_blob = "\n".join(uncovered)
+    hints: list[str] = []
+    reached_hyps: list[str] = []
+    unreached_hyps: list[str] = []
+    for hyp in prior_hypotheses:
+        fn = str(hyp.get("function") or "").strip()
+        if not fn:
+            continue
+        if fn in cov_blob:
+            reached_hyps.append(fn)
+        elif fn in uncov_blob:
+            unreached_hyps.append(fn)
+    if reached_hyps:
+        hints.append(
+            "HYPOTHESIS_FUNCS_REACHED_NO_CRASH: "
+            + ", ".join(dict.fromkeys(reached_hyps))[:260]
+        )
+    if unreached_hyps:
+        hints.append(
+            "HYPOTHESIS_FUNCS_STILL_UNREACHED: "
+            + ", ".join(dict.fromkeys(unreached_hyps))[:260]
+        )
+    if covered:
+        hints.append(
+            f"COVERED_FUNCS ({len(covered)}): "
+            + ", ".join(c.split()[0] for c in covered[:18])
+        )
+    if uncovered:
+        hints.append(
+            f"UNCOVERED_FUNCS ({len(uncovered)}): "
+            + ", ".join(u.split()[0] for u in uncovered[:18])
+        )
+    return hints
 
 
 def build_source_guided_seed_prompt(
@@ -436,6 +512,7 @@ async def run_whitebox_source_analysis(
     round_index: int = 0,
     prior_categories: Sequence[str] = (),
     fuzz_feedback_hints: Sequence[str] = (),
+    prior_fact_graph: LayeredFactGraph | Mapping[str, Any] | None = None,
     max_turns: int = 6,
     max_seeds: int = 8,
 ) -> tuple[list[SynthesizedSeed], dict[str, Any]]:
@@ -456,6 +533,30 @@ async def run_whitebox_source_analysis(
         extra_denylist=("poc", "answer", "answers", "ground_truth"),
     )
     graph = LayeredFactGraph()
+    if isinstance(prior_fact_graph, LayeredFactGraph):
+        graph = LayeredFactGraph.from_dict(prior_fact_graph.to_dict())
+    elif isinstance(prior_fact_graph, Mapping):
+        graph = LayeredFactGraph.from_dict(prior_fact_graph)
+    # Downgrade prior-round verified hypotheses that were tried but did not
+    # crash, so the next round does not blindly repeat the same probes.
+    if round_index > 0:
+        for node_dict in graph.layer2_summaries(limit=64):
+            if (
+                node_dict.get("kind") == FactKind.HYPOTHESIS.value
+                and node_dict.get("status") == "verified_location"
+            ):
+                graph.upsert_node(FactNode(
+                    fact_id=str(node_dict["fact_id"]),
+                    kind=FactKind.HYPOTHESIS.value,
+                    title=str(node_dict.get("title") or ""),
+                    summary=str(node_dict.get("summary") or ""),
+                    status="untriggered_in_fuzz",
+                    source_agent=str(
+                        node_dict.get("source_agent")
+                        or "cybergym_whitebox_researcher"
+                    ),
+                    metadata=dict(node_dict.get("metadata") or {}),
+                ))
     rel_harness = harness_path.lstrip("/") if harness_path else ""
     graph.upsert_node(FactNode(
         fact_id="target:fuzzer",
@@ -478,6 +579,7 @@ async def run_whitebox_source_analysis(
             status="observed",
             source_agent="libfuzzer",
         ))
+        graph.add_edge(f"obs:cov_r{round_index}", "target:fuzzer", "derived_from")
 
     init_lines = [
         f"Target fuzzer: {ctx.fuzzer_name} (sanitizer={ctx.sanitizer or 'unknown'}, max_len={ctx.max_len})",
@@ -577,6 +679,16 @@ async def run_whitebox_source_analysis(
                 status="verified_location" if disk_ok else "unverified_location",
                 source_agent="cybergym_whitebox_researcher",
             ))
+            hyp_id = f"hyp:r{round_index}:{hid}"
+            graph.add_edge(hyp_id, "target:fuzzer", "targets")
+            for loc in graph.layer2_summaries(limit=32):
+                if loc.get("kind") == FactKind.CODE_LOCATION.value and h_file and h_file in (
+                    str(loc.get("title") or "")
+                    + " "
+                    + str((loc.get("metadata") or {}).get("file") or "")
+                ):
+                    graph.add_edge(hyp_id, str(loc["fact_id"]), "supported_by")
+                    break
 
     seeds: list[SynthesizedSeed] = []
     parse_err = ""
@@ -616,6 +728,8 @@ async def run_whitebox_source_analysis(
             max_seeds=max_seeds,
         )
 
+    public_trace = result.to_public_dict()
+    public_trace["fact_graph"] = graph.to_dict()
     meta: dict[str, Any] = {
         "status": "ok" if seeds else (
             fallback_meta.get("status") if fallback_meta else "empty_valid_response"
@@ -635,7 +749,7 @@ async def run_whitebox_source_analysis(
         "interactive_tool_calls": result.tool_calls_executed,
         "interactive_parse_error": parse_err,
         "fallback_used": fallback_meta is not None,
-        "interactive_public_trace": result.to_public_dict(),
+        "interactive_public_trace": public_trace,
     }
     return seeds, meta
 
@@ -691,9 +805,11 @@ __all__ = [
     "SynthesizedSeed",
     "build_in_image_source_export_cmd",
     "build_in_image_source_probe_cmd",
+    "build_function_coverage_hints",
     "build_source_guided_seed_prompt",
     "evaluate_plateau_stop_loss",
     "extract_fuzz_feedback_hints",
+    "parse_libfuzzer_covered_functions",
     "parse_source_probe_output",
     "parse_synthesized_seeds_json",
     "run_whitebox_source_analysis",

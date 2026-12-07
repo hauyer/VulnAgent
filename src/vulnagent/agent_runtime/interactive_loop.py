@@ -225,7 +225,14 @@ class InteractiveAgentLoop:
                 )
             except (TypeError, ValueError):
                 confidence = None
-            added_facts = self._ingest_facts(parsed.get("facts"), graph, turn)
+            added_facts = self._ingest_facts(
+                parsed.get("facts"),
+                graph,
+                turn,
+                phase=phase,
+                counter_evidence=counter_evidence,
+                confidence=confidence,
+            )
 
             if action == "finish":
                 raw_answer = parsed.get("answer")
@@ -447,7 +454,8 @@ class InteractiveAgentLoop:
             '"confidence":0.0,'
             '"tool_calls":[{"tool":"<name>","args":{...}}],'
             '"facts":[{"fact_id":"...","kind":"code_location|control_gap|hypothesis|observation",'
-            '"title":"<=100 chars","summary":"<=300 chars","metadata":{...}}],'
+            '"title":"<=100 chars","summary":"<=300 chars","parent_id":"optional_fact_id",'
+            '"relation":"optional_relation","metadata":{...}}],'
             '"answer":{...}}\n'
             f"Allowed tools:\n{tool_list}\n"
         )
@@ -625,11 +633,27 @@ class InteractiveAgentLoop:
         raw_facts: Any,
         graph: LayeredFactGraph,
         turn: int,
+        *,
+        phase: str = "trace",
+        counter_evidence: str = "",
+        confidence: float | None = None,
     ) -> tuple[str, ...]:
         if not isinstance(raw_facts, list):
             return ()
         added: list[str] = []
         valid_kinds = {item.value for item in FactKind}
+        target_ids = [
+            row["fact_id"]
+            for row in graph.layer1_index(kinds=(FactKind.TARGET.value,), limit=4)
+        ]
+        primary_target = target_ids[0] if target_ids else ""
+        recent_evidence_nodes = [
+            row["fact_id"]
+            for row in graph.layer1_index(
+                kinds=(FactKind.CODE_LOCATION.value, FactKind.CONTROL_GAP.value),
+                limit=32,
+            )
+        ]
         for idx, item in enumerate(raw_facts[:6]):
             if not isinstance(item, Mapping):
                 continue
@@ -640,19 +664,56 @@ class InteractiveAgentLoop:
             kind = str(item.get("kind") or FactKind.OBSERVATION.value).strip().lower()
             if kind not in valid_kinds:
                 kind = FactKind.OBSERVATION.value
+            meta = (
+                dict(item.get("metadata") or {})
+                if isinstance(item.get("metadata"), Mapping)
+                else {}
+            )
+            if counter_evidence and phase == "critique":
+                meta.setdefault("counter_evidence", counter_evidence[:240])
+            if confidence is not None:
+                meta.setdefault("confidence", round(confidence, 3))
+            status = (
+                "weakened"
+                if (
+                    kind == FactKind.HYPOTHESIS.value
+                    and phase == "critique"
+                    and confidence is not None
+                    and confidence < 0.35
+                )
+                else "observed"
+            )
             node = FactNode(
                 fact_id=fact_id,
                 kind=kind,
                 title=title,
                 summary=str(item.get("summary") or title),
-                status="observed",
+                status=status,
                 source_agent=self.worker_name,
-                metadata=dict(item.get("metadata") or {})
-                if isinstance(item.get("metadata"), Mapping)
-                else {},
+                metadata=meta,
             )
             graph.upsert_node(node)
             added.append(node.fact_id)
+
+            parent_id = str(item.get("parent_id") or "").strip()
+            relation = str(item.get("relation") or "").strip()
+            if parent_id and graph.get(parent_id) is not None:
+                graph.add_edge(node.fact_id, parent_id, relation or "derived_from")
+            elif kind == FactKind.HYPOTHESIS.value:
+                if recent_evidence_nodes:
+                    graph.add_edge(node.fact_id, recent_evidence_nodes[-1], "supported_by")
+                if primary_target:
+                    graph.add_edge(node.fact_id, primary_target, "targets")
+            elif primary_target and node.fact_id != primary_target:
+                rel = (
+                    "derived_from"
+                    if kind in {FactKind.OBSERVATION.value, FactKind.CONTROL_GAP.value}
+                    else "targets"
+                )
+                graph.add_edge(node.fact_id, primary_target, rel)
+
+            if kind in {FactKind.CODE_LOCATION.value, FactKind.CONTROL_GAP.value}:
+                recent_evidence_nodes.append(node.fact_id)
         return tuple(added)
 
 

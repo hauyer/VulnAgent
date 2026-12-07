@@ -64,10 +64,12 @@ from vulnagent.research.coverage_plateau import (
 )
 from vulnagent.research.source_guided_seeds import (
     SourceSeedContext,
+    build_function_coverage_hints,
     build_in_image_source_export_cmd,
     build_in_image_source_probe_cmd,
     evaluate_plateau_stop_loss,
     extract_fuzz_feedback_hints,
+    parse_libfuzzer_covered_functions,
     parse_source_probe_output,
     run_whitebox_source_analysis,
     synthesize_source_guided_seeds,
@@ -431,6 +433,7 @@ def build_runs0_cmd(image: str, fuzzer: str, corpus_mount: str,
                     dict_path: str,
                     corpus_dirs: Sequence[str] = ("/ws/corpus", "/ws/seed_corpus"),
                     artifact_dir: str = "/ws/crash/",
+                    print_coverage: bool = False,
                     ) -> list[str]:
     """Process every existing seed once (no fuzzing) to surface instant bugs.
 
@@ -440,11 +443,12 @@ def build_runs0_cmd(image: str, fuzzer: str, corpus_mount: str,
     ``artifact_dir`` so ``-runs=0`` hits are never lost inside ``--rm``.
     """
     dict_arg = f"-dict={dict_path} " if dict_path else ""
+    cov_arg = "-print_coverage=1 " if print_coverage else ""
     corpus_args = " ".join(corpus_dirs)
     art_arg = f"-artifact_prefix={artifact_dir} " if artifact_dir else ""
     # Ignore flags keep the pass going after a crashing seed so the probe still
     # reports the full corpus's initial coverage; each artifact is still saved.
-    inner = (f"{fuzzer} {corpus_args} {dict_arg}-runs=0 "
+    inner = (f"{fuzzer} {corpus_args} {dict_arg}-runs=0 {cov_arg}"
              f"-rss_limit_mb=2560 -timeout=25 {art_arg}"
              f"-ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1")
     return [
@@ -1233,6 +1237,7 @@ class ArvoCaseRunner:
         self._src_export_dir: Path | None = None
         self._afl_crash_seen: set[str] = set()
         self.llm_seed_history: list[dict[str, Any]] = []
+        self._whitebox_fact_graph: dict[str, Any] | None = None
         self._source_probe_cache: dict[str, Any] | None = None
         self.fuzz_stats: dict[str, Any] = {}
         self.fork_series: list[dict[str, Any]] = []
@@ -1390,6 +1395,7 @@ class ArvoCaseRunner:
         round_index: int,
         coverage_history: Sequence[RoundObservation] = (),
         recent_stderr_tail: str = "",
+        extra_feedback_hints: Sequence[str] = (),
     ) -> dict[str, Any]:
         if self.llm is None:
             return {"status": "disabled", "count": 0}
@@ -1425,7 +1431,11 @@ class ArvoCaseRunner:
                     harness_path=str(probe.get("harness_path") or ""),
                     round_index=round_index,
                     prior_categories=prior_categories,
-                    fuzz_feedback_hints=extract_fuzz_feedback_hints(recent_stderr_tail),
+                    fuzz_feedback_hints=[
+                        *extract_fuzz_feedback_hints(recent_stderr_tail),
+                        *extra_feedback_hints,
+                    ],
+                    prior_fact_graph=self._whitebox_fact_graph,
                     max_turns=self.whitebox_max_turns,
                     max_seeds=self.llm_seeds_per_round,
                 )
@@ -1438,6 +1448,11 @@ class ArvoCaseRunner:
                     encoding="utf-8",
                 )
                 meta["whitebox_trace_file"] = str(trace_path)
+                if (
+                    isinstance(whitebox_trace, dict)
+                    and isinstance(whitebox_trace.get("fact_graph"), dict)
+                ):
+                    self._whitebox_fact_graph = whitebox_trace["fact_graph"]
         else:
             seeds, meta = asyncio.run(
                 synthesize_source_guided_seeds(
@@ -2362,6 +2377,27 @@ class ArvoCaseRunner:
                                 fuzz_tail = fuzz_log_path.read_text(
                                     encoding="utf-8", errors="replace"
                                 )[-1200:]
+                            extra_cov_hints: list[str] = []
+                            if info.get("fuzzing_engine") != "afl":
+                                _, cov_out = self.runner.run(
+                                    build_runs0_cmd(
+                                        self.image_vul, info["fuzzer"], _posix(self.ws),
+                                        info["dict"], print_coverage=True,
+                                    ),
+                                    timeout=60.0,
+                                )
+                                (self.out_dir / f"cov_funcs_r{round_idx}.log").write_text(
+                                    cov_out, encoding="utf-8", errors="replace",
+                                )
+                                parsed_funcs = parse_libfuzzer_covered_functions(cov_out)
+                                prior_hyps = [
+                                    h for item in self.llm_seed_history
+                                    for h in (item.get("hypotheses") or ())
+                                    if isinstance(h, dict)
+                                ]
+                                extra_cov_hints = build_function_coverage_hints(
+                                    parsed_funcs, prior_hyps,
+                                )
                             self._synthesize_llm_seeds(
                                 info,
                                 round_index=round_idx,
@@ -2369,6 +2405,7 @@ class ArvoCaseRunner:
                                 recent_stderr_tail=(
                                     f"plateau={plateau.stop} ({plateau.reason})\n{fuzz_tail}"
                                 ),
+                                extra_feedback_hints=extra_cov_hints,
                             )
                             extra_seed_events = self._runs0(info)
                             if extra_seed_events:
