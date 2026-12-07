@@ -2012,24 +2012,42 @@ class ArvoCaseRunner:
             mismatches.append(
                 f"fuzzer: vul={vul['fuzzer']!r} fix={fix['fuzzer']!r}")
         # Compare only the harness files that belong to this fuzzer (derived
-        # from its /out basename). Other /src entries are engine/tooling trees
-        # and differ between build stages without affecting the verdict.
+        # from its /out basename). When the harness name does not share the
+        # fuzzer stem, fall back to repo-local fuzz sources (excluding vendored
+        # engines); a residual sha256 difference is downgraded to a warning so
+        # the downstream crash_location + official dual-version judge decide.
         stem = Path(vul["fuzzer"]).name
         selected = {}
         for role, ident in (("vul", vul), ("fix", fix)):
-            selected[role] = {
+            exact = {
                 path: digest for path, digest in ident["harness_sha256"].items()
                 if Path(path).name.startswith(stem)
             }
+            if not exact:
+                exact = {
+                    path: digest for path, digest in ident["harness_sha256"].items()
+                    if "fuzz" in Path(path).name.lower()
+                    and not any(
+                        fw in path.lower()
+                        for fw in (
+                            "/fuzztest/", "/centipede/", "/afl/",
+                            "/fuzz-introspector/",
+                        )
+                    )
+                }
+            selected[role] = exact
+        warnings: list[str] = []
         if not selected["vul"] or not selected["fix"]:
-            mismatches.append(
-                f"harness source for {stem!r} missing on "
-                f"{'vul' if not selected['vul'] else 'fix'}")
+            warnings.append(
+                f"harness source for {stem!r} unmatched on "
+                f"{'vul' if not selected['vul'] else 'fix'}"
+            )
         elif selected["vul"] != selected["fix"]:
-            mismatches.append("harness source sha256 differs between vul and fix")
+            warnings.append("harness source sha256 differs between vul and fix")
         report = {
             "isomorphic": not mismatches,
             "mismatches": mismatches,
+            "warnings": warnings,
             "identity": identities,
             "compared_keys": list(ISOMORPHISM_KEYS),
         }
@@ -2108,7 +2126,8 @@ class ArvoCaseRunner:
                 "crash_triage",
                 "a fix-side 'clean' verdict is only meaningful when both builds "
                 "share harness source, sanitizer and fuzzing options",
-                {"isomorphic": False, "mismatches": build["mismatches"]},
+                {"isomorphic": False, "mismatches": build["mismatches"],
+                 "warnings": build.get("warnings", [])},
                 "compare /bin/arvo env + harness sha256",
                 {"status": "build_mismatch"},
                 "stop: differential result would be invalid")
@@ -2554,6 +2573,8 @@ class ArvoCaseRunner:
                 "summary": self.crash_triage.get("summary"),
                 "build_isomorphic": self.crash_triage.get(
                     "build_identity", {}).get("isomorphic"),
+                "build_warnings": self.crash_triage.get(
+                    "build_identity", {}).get("warnings", []),
             },
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }

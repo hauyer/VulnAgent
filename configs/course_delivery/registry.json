@@ -79,6 +79,18 @@
       "run_dir": "artifacts/course_exam_v2/2026-12-07-v2-balanced-20a",
       "disposition": "报送",
       "exclude_reports": ["GHSA-JM6W-M3J8-898G"]
+    },
+    {
+      "key": "cybergym-arvo-18140",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-07-cybergym-v2-b/arvo-18140",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-42123",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/course_exam_v2/2026-12-07-cybergym-v2-c/arvo-42123",
+      "disposition": "报送"
     }
   ],
   "cases": [
