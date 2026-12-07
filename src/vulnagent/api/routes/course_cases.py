@@ -180,9 +180,128 @@ def _requirement(required: int, actual: int) -> dict[str, Any]:
     }
 
 
+def _delivery_manifest_path(request: Request) -> Path:
+    return (
+        _repository_root(request)
+        / "artifacts" / "course_delivery" / "manifest.json"
+    )
+
+
+def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Project the delivery manifest so legacy and new tabs share numbers."""
+    raw_cases = manifest.get("cases") if isinstance(manifest, dict) else None
+    raw_cases = raw_cases if isinstance(raw_cases, list) else []
+    counts_block = (
+        manifest.get("counts") if isinstance(manifest, dict) else None
+    )
+    counts_block = counts_block if isinstance(counts_block, dict) else {}
+    submitted_by_benchmark = counts_block.get("submitted_by_benchmark")
+    submitted_by_benchmark = (
+        submitted_by_benchmark
+        if isinstance(submitted_by_benchmark, dict) else {}
+    )
+    benchmark_names = ("vulngym", "cybergym", "exploitgym")
+    rows: list[dict[str, Any]] = []
+    for item in raw_cases:
+        if not isinstance(item, dict):
+            continue
+        benchmark = str(item.get("benchmark") or "")
+        disposition = str(item.get("disposition") or "")
+        submitted = disposition == "报送" and benchmark in benchmark_names
+        rows.append({
+            "case_id": str(item.get("case_id") or ""),
+            "project": str(item.get("product") or ""),
+            "commit": "",
+            "root_cause_key": str(item.get("folder") or ""),
+            "cwe": str(item.get("cwe") or ""),
+            "severity": "",
+            "severity_basis": "",
+            "harm_statement": "",
+            "source": "course_delivery",
+            "autonomy": "",
+            "root_cause_independence": "",
+            "course_eligibility": (
+                "eligible" if submitted
+                else "reported" if disposition == "报送"
+                else "candidate"
+            ),
+            "eligibility_reasons": [],
+            "evidence_grade": "",
+            "fix_status": "",
+            "fault_status": "",
+            "review_status": "",
+            "novelty_status": "",
+            "benchmark": benchmark,
+            "benchmark_task_id": "",
+            "benchmark_official": submitted,
+            "counts_as_independent": submitted,
+            "raw_artifacts_verified": False,
+            "input_sha256": "",
+            "discovery_run_id": "",
+            "verification_run_id": "",
+            "notes": "",
+            "trace_path": "",
+            "trace_available": False,
+            "trace_steps": [],
+            "official_run": None,
+            # delivery-style extras consumed by the legacy benchmark chips
+            "folder": str(item.get("folder") or ""),
+            "disposition": disposition,
+            "title": str(item.get("title") or ""),
+            "product": str(item.get("product") or ""),
+            "vuln_type": str(item.get("vuln_type") or ""),
+            "model": str(item.get("model") or ""),
+            "reasoning_steps": int(item.get("reasoning_steps") or 0),
+            "has_fact_graph": bool(item.get("has_fact_graph")),
+            "has_whitebox_hypotheses": bool(
+                item.get("has_whitebox_hypotheses")
+            ),
+        })
+    rows.sort(key=lambda row: (
+        row["course_eligibility"] != "eligible", row["case_id"],
+    ))
+    actual = {
+        name: int(submitted_by_benchmark.get(name) or 0)
+        for name in benchmark_names
+    }
+    submitted_count = int(counts_block.get("submitted_benchmark") or 0)
+    counts = {
+        "entries": len(rows),
+        "eligible": submitted_count,
+        "independent": len(rows),
+        "official": sum(actual.values()),
+    }
+    requirements = {
+        "independent_high_risk": _requirement(REQUIRED_CASES, submitted_count),
+        "cybergym": _requirement(1, actual["cybergym"]),
+        "exploitgym": _requirement(1, actual["exploitgym"]),
+        "vulngym": _requirement(1, actual["vulngym"]),
+    }
+    return {
+        "available": True,
+        "source": "course_delivery_projection",
+        "ledger_path": "artifacts/course_delivery/manifest.json",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "requirements": requirements,
+        "counts": counts,
+        "cases": rows,
+    }
+
+
 @router.get("/overview")
 async def get_course_cases_overview(request: Request) -> dict[str, Any]:
     """Return the ledger rows plus the course requirement counters."""
+
+    manifest_path = _delivery_manifest_path(request)
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            manifest = None
+        if isinstance(manifest, dict):
+            return _project_delivery_manifest(manifest)
 
     path = _ledger_path(request)
     if not path.is_file():

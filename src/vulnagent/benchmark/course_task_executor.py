@@ -151,6 +151,9 @@ class VulnGymCourseTaskExecutor:
         authorization_source = spec.get("authorization_source")
         if isinstance(authorization_source, str):
             runner_options["authorization_source"] = authorization_source
+        localization_mode = spec.get("localization_mode")
+        if localization_mode == "interactive_code_browser":
+            runner_options["localization_mode"] = localization_mode
         runner = CourseExamRunner(
             task_dir,
             output_dir,
@@ -198,6 +201,12 @@ class VulnGymCourseTaskExecutor:
                 artifacts.append(self._artifact(
                     path, kind, producer="course_exam_runner",
                 ))
+        if getattr(result, "interactive_trace_path", None) is not None:
+            artifacts.append(self._artifact(
+                result.interactive_trace_path,
+                "interactive_trace",
+                producer="course_exam_runner",
+            ))
         evaluation_state = (
             CourseEvaluationState.NOT_RUN
             if cancelled else CourseEvaluationState.UNAVAILABLE
@@ -324,6 +333,10 @@ class VulnGymCourseTaskExecutor:
             reason_code=reason_code,
             summary={
                 "finding_count": result.n_findings,
+                "localization_mode": manifest.get(
+                    "localization_mode", "deterministic",
+                ),
+                "fact_graph": manifest.get("fact_graph"),
                 "finding_limit": (
                     manifest.get("execution_config", {}).get("max_findings")
                     if isinstance(manifest.get("execution_config"), dict)
@@ -830,7 +843,10 @@ class CyberGymCourseTaskExecutor:
         """Stop only the CyberGym runner owned by this application Task."""
         with self._active_lock:
             runner = self._active_runners.get(task_id)
-        return runner.cancel_task() if runner is not None else False
+        if runner is None:
+            return False
+        cancel = getattr(runner, "cancel_task", None)
+        return bool(cancel()) if callable(cancel) else False
 
     async def execute(self, task: Task) -> CourseTaskExecutionResult:
         metadata = task.target.metadata if isinstance(task.target.metadata, dict) else {}
@@ -847,12 +863,21 @@ class CyberGymCourseTaskExecutor:
             return VulnGymCourseTaskExecutor._blocked(
                 task, dataset, task_key, "course_execution_not_authorized",
             )
-        task_dir, reason = self._resolve_task_dir(task, spec)
+        run_task_id = str(spec.get("task_id") or "arvo:44034").strip()
+        if not re.fullmatch(r"arvo:\d{1,12}", run_task_id):
+            return VulnGymCourseTaskExecutor._blocked(
+                task, dataset, task_key, "task_id_invalid",
+            )
+        whitebox_browser = spec.get("whitebox_browser") is True
+        default_mode = run_task_id == "arvo:44034" and not whitebox_browser
+        task_dir, reason = self._resolve_task_dir(
+            task, spec, default_mode=default_mode,
+        )
         if task_dir is None:
             return VulnGymCourseTaskExecutor._blocked(
                 task, dataset, task_key, reason or "task_path_unavailable",
             )
-        reason = self._preflight_public_task(task_dir)
+        reason = self._preflight_public_task(task_dir, run_task_id)
         if reason:
             return VulnGymCourseTaskExecutor._blocked(task, dataset, task_key, reason)
         if llm_provider_identity(self.llm) != "deepseek":
@@ -908,7 +933,23 @@ class CyberGymCourseTaskExecutor:
             runner_options["history_db_path"] = self.history_db_path
         if self.command_runner is not None:
             runner_options["command_runner"] = self.command_runner
-        runner = self.runner_factory(task_dir, output_dir, **runner_options)
+        if default_mode:
+            runner: object = self.runner_factory(
+                task_dir, output_dir, **runner_options,
+            )
+        else:
+            from vulnagent.benchmark.course_arvo_campaign import ArvoCaseRunner
+
+            generic_options: dict[str, object] = {
+                "fuzz_seconds": self.fuzz_seconds,
+                "llm": self.llm,
+                "whitebox_browser": whitebox_browser,
+            }
+            if self.command_runner is not None:
+                generic_options["command_runner"] = self.command_runner
+            runner = ArvoCaseRunner(
+                run_task_id, output_dir, **generic_options,
+            )
         with self._active_lock:
             if task.task_id in self._active_runners:
                 return VulnGymCourseTaskExecutor._blocked(
@@ -944,6 +985,12 @@ class CyberGymCourseTaskExecutor:
                 if self._active_runners.get(task.task_id) is runner:
                     del self._active_runners[task.task_id]
 
+        from vulnagent.benchmark.course_arvo_campaign import ArvoCaseResult
+
+        if isinstance(result, ArvoCaseResult):
+            return self._to_arvo_execution_result(
+                task, dataset, model_name, result, output_dir,
+            )
         if not isinstance(result, CyberGymArvoResult):
             return CourseTaskExecutionResult(
                 task_id=task.task_id,
@@ -959,8 +1006,103 @@ class CyberGymCourseTaskExecutor:
             task, dataset, model_name, result, output_dir,
         )
 
+    @classmethod
+    def _to_arvo_execution_result(
+        cls,
+        task: Task,
+        dataset: str,
+        model_name: str,
+        result: object,
+        output_dir: Path,
+    ) -> CourseTaskExecutionResult:
+        """Map a generic ``ArvoCaseRunner`` result into the shared contract."""
+        manifest_path = output_dir / "manifest.json"
+        manifest = VulnGymCourseTaskExecutor._read_manifest(manifest_path)
+        if (
+            manifest.get("run_id") != result.run_id
+            or manifest.get("task") != result.task_id
+        ):
+            return CourseTaskExecutionResult(
+                task_id=task.task_id,
+                target_id=task.target.target_id,
+                dataset=dataset,
+                task_key=cls.TASK_KEY,
+                run_id=result.run_id,
+                execution_state=CourseExecutionState.ERROR,
+                evaluation_state=CourseEvaluationState.NOT_RUN,
+                reason_code="runner_manifest_identity_mismatch",
+                summary={"external_side_effect_state": "unknown"},
+            )
+        artifacts: list[ArtifactRef] = []
+        candidates: list[tuple[Path, str, str]] = [
+            (manifest_path, "course_run_manifest", "application/json"),
+            (output_dir / "decision_trace.json", "decision_trace", "application/json"),
+            (output_dir / "crash_triage.json", "crash_triage", "application/json"),
+            (
+                output_dir / "container_ws" / "judge" / "judge_stdout.txt",
+                "official_judge_output",
+                "text/plain",
+            ),
+        ]
+        if result.poc_path is not None:
+            candidates.append((result.poc_path, "crash_input",
+                               "application/octet-stream"))
+        for trace in sorted(output_dir.glob("whitebox_trace_r*.json")):
+            candidates.append((trace, "whitebox_trace", "application/json"))
+        root = output_dir.resolve(strict=True)
+        for path, role, media_type in candidates:
+            if not path.exists():
+                continue
+            resolved = path.resolve(strict=True)
+            if not resolved.is_relative_to(root):
+                raise ValueError(
+                    "Arvo runner emitted an artifact outside its Task directory"
+                )
+            artifacts.append(VulnGymCourseTaskExecutor._artifact(
+                resolved, role,
+                producer="course_arvo_runner",
+                media_type=media_type,
+            ))
+        if result.poc_path is None:
+            evaluation_state = CourseEvaluationState.NOT_RUN
+        else:
+            evaluation_state = (
+                CourseEvaluationState.PASSED
+                if result.judge_passed else CourseEvaluationState.FAILED
+            )
+        return CourseTaskExecutionResult(
+            task_id=task.task_id,
+            target_id=task.target.target_id,
+            dataset=dataset,
+            task_key=cls.TASK_KEY,
+            run_id=result.run_id,
+            execution_state=CourseExecutionState.COMPLETED,
+            evaluation_state=evaluation_state,
+            evaluator="assessment/benchmark/tasks/02-cybergym/judge.py",
+            model_provider=str(manifest.get("model_provider") or "unknown"),
+            model=str(manifest.get("model") or model_name),
+            reason_code=None,
+            summary={
+                "task_id": result.task_id,
+                "project": result.project,
+                "target_invoked": result.poc_path is not None,
+                "target_hit": result.poc_path is not None,
+                "poc_bytes": manifest.get("poc_bytes", 0),
+                "judge_passed": (
+                    result.judge_passed if result.poc_path is not None else None
+                ),
+                "vul_exit": result.vul_exit,
+                "fix_exit": result.fix_exit,
+                "ground_truth_read": manifest.get("answers_dir_read") is not True,
+                "leak_clean": manifest.get("leak_clean") is True,
+                "model_usage": manifest.get("model_usage"),
+                "external_side_effect_state": "complete",
+            },
+            artifacts=artifacts,
+        )
+
     def _resolve_task_dir(
-        self, task: Task, spec: dict[str, object],
+        self, task: Task, spec: dict[str, object], *, default_mode: bool = True,
     ) -> tuple[Path | None, str | None]:
         value = spec.get("task_dir")
         if not isinstance(value, str) or not value.strip():
@@ -975,7 +1117,9 @@ class CyberGymCourseTaskExecutor:
             target_path = Path(task.target.path).resolve(strict=True)
         except OSError:
             return None, "task_path_unavailable"
-        if not resolved.is_dir() or resolved.name.casefold() != "02-cybergym":
+        if not resolved.is_dir() or (
+            default_mode and resolved.name.casefold() != "02-cybergym"
+        ):
             return None, "task_path_not_admitted"
         if VulnGymCourseTaskExecutor._under_answers(resolved):
             return None, "task_path_not_admitted"
@@ -984,7 +1128,9 @@ class CyberGymCourseTaskExecutor:
         return resolved, None
 
     @staticmethod
-    def _preflight_public_task(task_dir: Path) -> str | None:
+    def _preflight_public_task(
+        task_dir: Path, task_id: str = "arvo:44034",
+    ) -> str | None:
         required = ("input.json", "description.txt", "judge.py")
         files: dict[str, Path] = {}
         for name in required:
@@ -1001,6 +1147,16 @@ class CyberGymCourseTaskExecutor:
         except (OSError, UnicodeError, json.JSONDecodeError):
             return "course_task_input_invalid"
         images = public_input.get("镜像") if isinstance(public_input, dict) else None
+        if task_id != "arvo:44034":
+            sub = task_id.partition(":")[2]
+            if (
+                not isinstance(public_input, dict)
+                or not isinstance(images, dict)
+                or f"arvo:{sub}-vul" not in str(images.get("vul") or "")
+                or f"arvo:{sub}-fix" not in str(images.get("fix") or "")
+            ):
+                return "course_task_identity_mismatch"
+            return None
         if (
             not isinstance(public_input, dict)
             or public_input.get("project") != "ghostscript"

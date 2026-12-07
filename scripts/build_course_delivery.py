@@ -14,6 +14,7 @@ changed are rewritten and no existing case folder is deleted.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -22,6 +23,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from vulnagent.delivery import course_delivery as cd  # noqa: E402
+from vulnagent.api.routes.course_delivery_api import (  # noqa: E402
+    build_manifest,
+)
 
 
 def _resolve(value: str) -> Path:
@@ -94,6 +98,13 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = cd.generate(reg, out_dir, force=args.force, only=args.only,
                           prune=args.prune)
+    manifest_source = out_dir / "INDEX.md"
+    if manifest_source.is_file():
+        (out_dir / "manifest.json").write_text(
+            json.dumps(build_manifest(out_dir), ensure_ascii=False, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
     counts: dict[str, int] = {}
     for row in summary["cases"]:
         counts[row["status"]] = counts.get(row["status"], 0) + 1

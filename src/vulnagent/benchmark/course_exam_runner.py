@@ -131,6 +131,8 @@ class ExamRunResult:
     pre_relation_findings_path: Path | None = None
     endpoint_exploration_path: Path | None = None
     endpoint_relation_evidence_path: Path | None = None
+    interactive_trace_path: Path | None = None
+    fact_graph: dict[str, Any] | None = None
 
 
 class CourseExamRunner:
@@ -152,9 +154,16 @@ class CourseExamRunner:
         retest_authorization: str | None = None,
         authorization_source: str | None = None,
         authorization_reason: str | None = None,
+        localization_mode: str = "deterministic",
     ) -> None:
         self.task_dir = Path(task_dir).resolve()
         self.out_dir = Path(out_dir).resolve()
+        if localization_mode not in {"deterministic", "interactive_code_browser"}:
+            raise ValueError(
+                "localization_mode must be deterministic or "
+                "interactive_code_browser"
+            )
+        self.localization_mode = localization_mode
         self.model = model
         self.llm = llm
         if (
@@ -1447,8 +1456,34 @@ class CourseExamRunner:
             self._map_attack_surface, src_root,
         )
         public = self._build_public_advisory(inp)
-        generated_findings, ranked, knowledge = await self._localize(
-            public, src_root, entry_surfaces)
+        interactive_trace: dict[str, Any] | None = None
+        if self.localization_mode == "interactive_code_browser":
+            if self.llm is None:
+                raise ValueError(
+                    "interactive_code_browser localization requires an "
+                    "injected BaseLLM"
+                )
+            from vulnagent.benchmark.course_vulngym_localize import (
+                classify_category as _classify_category,
+                interactive_localize_with_code_browser,
+            )
+
+            generated_findings, interactive_trace = (
+                await interactive_localize_with_code_browser(
+                    public,
+                    src_root,
+                    self.llm,
+                    max_turns=6,
+                    max_findings=self.max_findings,
+                )
+            )
+            knowledge = _classify_category(
+                f"{public['vuln_category_l1']} {public['vuln_category_l2']}"
+            )
+            ranked = []
+        else:
+            generated_findings, ranked, knowledge = await self._localize(
+                public, src_root, entry_surfaces)
         generated_finding_count = len(generated_findings)
         findings = await self._apply_endpoint_relations(
             generated_findings, src_root, inp, knowledge,
@@ -1507,6 +1542,16 @@ class CourseExamRunner:
             )
 
         trace_path = self._save_trace()
+        interactive_trace_path: Path | None = None
+        fact_graph: dict[str, Any] | None = None
+        if interactive_trace is not None:
+            interactive_trace_path = self.out_dir / "interactive_trace.json"
+            interactive_trace_path.write_text(
+                json.dumps(interactive_trace, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            graph_value = interactive_trace.get("fact_graph")
+            fact_graph = graph_value if isinstance(graph_value, dict) else None
         manifest = {
             "run_id": self.run_id,
             "task_dir": str(self.task_dir),
@@ -1560,6 +1605,12 @@ class CourseExamRunner:
                 ),
             },
             "top_ranked_files": [h.relpath for h in ranked[:8]],
+            "localization_mode": self.localization_mode,
+            "interactive_trace_file": (
+                str(interactive_trace_path)
+                if interactive_trace_path is not None else None
+            ),
+            "fact_graph": fact_graph,
             "autonomy": "autonomous_whitebox_localization",
             "ground_truth_read": False,
             "execution_state": (
@@ -1599,6 +1650,8 @@ class CourseExamRunner:
             endpoint_relation_evidence_path=(
                 self.endpoint_relation_evidence_path
             ),
+            interactive_trace_path=interactive_trace_path,
+            fact_graph=fact_graph,
         )
 
     def run(self) -> ExamRunResult:

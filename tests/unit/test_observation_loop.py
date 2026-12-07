@@ -7,6 +7,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from vulnagent.agent_runtime.evidence_gap import EvidenceGapKind, PlannedAction
+from vulnagent.agent_runtime.fact_graph import (
+    FactKind,
+    FactNode,
+    LayeredFactGraph,
+)
 from vulnagent.agent_runtime.observation import (
     ObservationState,
     collect_observations,
@@ -443,3 +448,43 @@ def test_new_termination_codes_are_explanatory(
     assert plan.termination_detail.strip()
     assert "observation_" not in plan.termination_detail
     assert plan.to_public_dict()["termination_detail"] == plan.termination_detail
+
+
+# ---------------------------------------------------------------------------
+# FactGraph-driven replanning
+# ---------------------------------------------------------------------------
+
+
+def _fact_graph_context(status: str) -> AnalysisContext:
+    graph = LayeredFactGraph()
+    graph.upsert_node(FactNode(
+        fact_id="hyp:r0:H1",
+        kind=FactKind.HYPOTHESIS.value,
+        title="H1 OOB @ parser.c:10",
+        status=status,
+        metadata={"function": "parse_record"},
+    ))
+    return _context(metadata={"fact_graph": graph.to_dict()})
+
+
+def test_active_fact_graph_hypothesis_requests_targeted_fuzz_round() -> None:
+    plan = _plan(_healthy(), _fact_graph_context("verified_location"))
+
+    top = plan.targets[0]
+    assert top.gap_kind is EvidenceGapKind.CRASH_ABSENT
+    assert top.action is PlannedAction.CHANGE_INPUT_STRATEGY
+    assert top.parameters["target_functions"] == ["parse_record"]
+    assert top.parameters["targeted_hypotheses"] == ["hyp:r0:H1"]
+    assert plan.route is AgentRoute.FUZZ
+    assert plan.termination is None
+
+
+def test_all_weakened_fact_graph_hypotheses_stop_extra_fuzz() -> None:
+    plan = _plan(_healthy(), _fact_graph_context("weakened"))
+
+    top = plan.targets[0]
+    assert top.gap_kind is EvidenceGapKind.NO_GAP
+    assert top.action is PlannedAction.STOP_UNCERTAIN
+    assert top.parameters["weakened_hypothesis_ids"] == ["hyp:r0:H1"]
+    assert plan.route is AgentRoute.VERIFICATION
+    assert plan.termination == "observation_no_progress"

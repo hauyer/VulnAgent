@@ -16,6 +16,7 @@ from typing import Any
 from vulnagent.contracts import AnalysisContext, Task
 
 from .evidence_gap import EvidenceGapKind, PlannedAction
+from .fact_graph import FactKind, LayeredFactGraph
 from .observation import (
     REQUIRED_OBSERVATION_KEYS,
     Observation,
@@ -247,12 +248,15 @@ class ObservationLoopPlanner:
             None if (coverage_unmeasured is not None or coverage_plateau is not None)
             else self._crash_absent(ledger, payload, known_evidence)
         )
+        hypothesis_gap = self._fact_graph_hypothesis_gap(
+            context, ledger, payload, known_evidence,
+        )
         budget = self._budget(ledger, known_evidence)
 
         for candidate in (
             blocked, required_failure, harness_blocked, reach_unproven,
-            evidence_gap, coverage_unmeasured, coverage_plateau, crash_absent,
-            budget,
+            evidence_gap, coverage_unmeasured, coverage_plateau, hypothesis_gap,
+            crash_absent, budget,
         ):
             if candidate is not None:
                 targets.append(candidate)
@@ -709,6 +713,97 @@ class ObservationLoopPlanner:
             reason=reason,
         )
 
+    def _fact_graph_hypothesis_gap(
+        self,
+        context: AnalysisContext,
+        ledger: ObservationLedger,
+        payload: dict[str, object] | None,
+        known_evidence: set[str],
+    ) -> ObservationTarget | None:
+        """Turn recorded whitebox hypotheses into the next observation goal."""
+        raw_graph = (
+            context.metadata.get("fact_graph")
+            if isinstance(context.metadata, dict)
+            else None
+        )
+        if not isinstance(raw_graph, dict):
+            return None
+        graph = LayeredFactGraph.from_dict(raw_graph)
+        hyp_nodes = [
+            node for node in graph.layer2_summaries(limit=64)
+            if node.get("kind") == FactKind.HYPOTHESIS.value
+        ]
+        if not hyp_nodes:
+            return None
+        clusters = _value(ledger, "crash.clusters")
+        if isinstance(clusters, (int, float)) and clusters > 0:
+            return None
+        active_hyps = [
+            node for node in hyp_nodes
+            if node.get("status") in {"verified_location", "observed", "open"}
+        ]
+        weakened_hyps = [
+            node for node in hyp_nodes
+            if node.get("status") == "weakened"
+        ]
+        # All hypotheses were counter-evidenced: stop blind fuzz growth and
+        # hand the bounded run to verification/report for convergence.
+        if not active_hyps and weakened_hyps:
+            return self._make_target(
+                priority=5,
+                gap_kind=EvidenceGapKind.NO_GAP,
+                action=PlannedAction.STOP_UNCERTAIN,
+                rationale=(
+                    "all recorded hypotheses were weakened by counter-evidence; "
+                    "stop extra fuzz rounds"
+                ),
+                parameters={
+                    "weakened_hypothesis_ids": [
+                        str(node["fact_id"]) for node in weakened_hyps[:8]
+                    ],
+                },
+                expected={"kind": "converge_early"},
+                observations=[ledger.get("crash.clusters")],
+                known_evidence=known_evidence,
+            )
+        # Verified, disk-checked hypotheses remain untriggered: let the
+        # Supervisor append a targeted dynamic strategy round.
+        if active_hyps:
+            target_funcs = [
+                str(
+                    (node.get("metadata") or {}).get("function")
+                    or node.get("title")
+                    or ""
+                )[:80]
+                for node in active_hyps[:6]
+            ]
+            delta = {
+                "targeted_hypotheses": [
+                    str(node["fact_id"]) for node in active_hyps[:6]
+                ],
+            }
+            return self._make_target(
+                priority=6,
+                gap_kind=EvidenceGapKind.CRASH_ABSENT,
+                action=PlannedAction.CHANGE_INPUT_STRATEGY,
+                rationale=(
+                    "verified whitebox hypotheses remain untriggered; "
+                    "pivot dynamic input strategy"
+                ),
+                parameters={
+                    "target_functions": target_funcs,
+                    "config_signature": _config_signature(payload, delta),
+                    **delta,
+                },
+                expected={"kind": "reach_hypothesis_or_crash"},
+                observations=[
+                    ledger.get("coverage.delta"),
+                    ledger.get("crash.clusters"),
+                ],
+                known_evidence=known_evidence,
+            )
+        return None
+
     def _route(
         self,
         top: ObservationTarget,
@@ -748,6 +843,8 @@ class ObservationLoopPlanner:
             return AgentRoute.VERIFICATION, "observation_evidence_gap"
         if top.gap_kind is EvidenceGapKind.COVERAGE_UNMEASURED:
             return AgentRoute.VERIFICATION, "observation_coverage_unmeasured"
+        if top.action is PlannedAction.STOP_UNCERTAIN:
+            return AgentRoute.VERIFICATION, "observation_no_progress"
         return AgentRoute.VERIFICATION, None
 
     # ------------------------------------------------------------------

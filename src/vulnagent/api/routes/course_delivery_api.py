@@ -214,6 +214,46 @@ def _load_cases(delivery_root: Path) -> list[tuple[Path, dict[str, Any]]]:
     return cases
 
 
+def build_manifest(delivery_root: Path) -> dict[str, Any]:
+    """Project the delivery bundle into a deterministic JSON manifest.
+
+    Both the delivery API and the legacy course-case tab read this manifest,
+    so their headline counts cannot drift apart.
+    """
+    loaded = _load_cases(delivery_root)
+    summaries = [_case_summary(case_dir, row) for case_dir, row in loaded]
+    by_benchmark: Counter[str] = Counter()
+    submitted_by_benchmark: Counter[str] = Counter()
+    submitted_benchmark = 0
+    submitted_0day = 0
+    cases: list[dict[str, Any]] = []
+    for (_, row), summary in zip(loaded, summaries):
+        benchmark = str(summary["benchmark"] or "other")
+        by_benchmark[benchmark] += 1
+        if summary["disposition"] == "报送":
+            if benchmark in _BENCHMARKS:
+                submitted_benchmark += 1
+                submitted_by_benchmark[benchmark] += 1
+            else:
+                submitted_0day += 1
+        cases.append({"number": int(row["number"]), **summary})
+    cases.sort(key=lambda item: item["number"])
+    return {
+        "schema_version": "course-delivery-manifest/1",
+        "source": "artifacts/course_delivery/INDEX.md",
+        "cases": cases,
+        "counts": {
+            "cases": len(cases),
+            "submitted_benchmark": submitted_benchmark,
+            "submitted_0day": submitted_0day,
+            "by_benchmark": dict(sorted(by_benchmark.items())),
+            "submitted_by_benchmark": dict(
+                sorted(submitted_by_benchmark.items())
+            ),
+        },
+    }
+
+
 @router.get("/overview")
 def course_delivery_overview(request: Request) -> dict[str, Any]:
     delivery_root = _delivery_root(request)
