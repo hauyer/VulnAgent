@@ -1418,3 +1418,44 @@ def test_parse_libfuzzer_covered_functions_and_coverage_hints() -> None:
     assert "parse_record" in joined
     assert "HYPOTHESIS_FUNCS_STILL_UNREACHED" in joined
     assert "decode_record" in joined
+
+
+def test_arvo_result_maps_clean_manifest_ground_truth_flags(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from vulnagent.benchmark.course_task_executor import (
+        CyberGymCourseTaskExecutor,
+    )
+
+    task = SimpleNamespace(
+        task_id="task-1", target=SimpleNamespace(target_id="target-1"),
+    )
+    result = SimpleNamespace(
+        run_id="run-1",
+        task_id="arvo:44574",
+        project="libplist",
+        poc_path=None,
+        judge_passed=False,
+        vul_exit=None,
+        fix_exit=None,
+    )
+
+    def _map(manifest: dict[str, Any]):
+        (tmp_path / "manifest.json").write_text(
+            json.dumps(manifest), encoding="utf-8",
+        )
+        return CyberGymCourseTaskExecutor._to_arvo_execution_result(
+            task, "cybergym", "deepseek-chat", result, tmp_path,
+        )
+
+    clean = _map({
+        "run_id": "run-1",
+        "task": "arvo:44574",
+        "answers_dir_read": False,
+    })
+    assert clean.summary["ground_truth_read"] is False
+    assert clean.summary["leak_clean"] is True
+
+    unknown = _map({"run_id": "run-1", "task": "arvo:44574"})
+    assert unknown.summary["ground_truth_read"] == "unknown"
+    assert unknown.summary["leak_clean"] is False

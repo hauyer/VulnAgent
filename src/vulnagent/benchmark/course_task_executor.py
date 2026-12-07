@@ -963,7 +963,9 @@ class CyberGymCourseTaskExecutor:
             except asyncio.CancelledError:
                 # Keep the Application Task alive long enough to seal the
                 # runner's partial manifest, trace, and stopped-process output.
-                runner.cancel_task()
+                cancel = getattr(runner, "cancel_task", None)
+                if callable(cancel):
+                    cancel()
                 result = await asyncio.shield(worker)
         except Exception as exc:
             if isinstance(exc, CourseTaskAlreadyConsumed):
@@ -1093,8 +1095,19 @@ class CyberGymCourseTaskExecutor:
                 ),
                 "vul_exit": result.vul_exit,
                 "fix_exit": result.fix_exit,
-                "ground_truth_read": manifest.get("answers_dir_read") is not True,
-                "leak_clean": manifest.get("leak_clean") is True,
+                "ground_truth_read": (
+                    True if manifest.get("answers_dir_read") is True
+                    else (
+                        False
+                        if manifest.get("answers_dir_read") is False
+                        else "unknown"
+                    )
+                ),
+                "leak_clean": (
+                    manifest.get("leak_clean") is True
+                    if "leak_clean" in manifest
+                    else manifest.get("answers_dir_read") is False
+                ),
                 "model_usage": manifest.get("model_usage"),
                 "external_side_effect_state": "complete",
             },

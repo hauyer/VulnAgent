@@ -268,7 +268,9 @@ def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     counts = {
         "entries": len(rows),
         "eligible": submitted_count,
-        "independent": len(rows),
+        "independent": submitted_count + int(
+            counts_block.get("submitted_0day") or 0
+        ),
         "official": sum(actual.values()),
     }
     requirements = {
