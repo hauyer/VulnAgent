@@ -132,7 +132,7 @@ export default function App() {
 
   const fetchTasks = useCallback(async (): Promise<Task[]> => {
     try {
-      const res = await fetch("/api/tasks");
+      const res = await fetch("/api/tasks?limit=100&exclude_noise=true");
       if (res.ok) {
         const data: Task[] = await res.json();
         setTasks(data);

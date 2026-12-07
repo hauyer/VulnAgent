@@ -46,8 +46,9 @@ npm run build
 python -m vulnagent.main
 # 访问 http://127.0.0.1:8010：总览驾驶舱 / 案例与推理剧场 / 三基准实验台 / 实时任务控制台
 
-# 3. Docker 可复现构建参考（需联网环境按需构建）
+# 3. Docker 可复现构建与运行参考（需联网环境按需构建；运行时按需挂载交付包）
 docker build -t vulnagent:0.4.0 .
+docker run --rm -p 8010:8010 -v ./artifacts/course_delivery:/app/artifacts/course_delivery:ro vulnagent:0.4.0
 ```
 
 ### 执行 profile

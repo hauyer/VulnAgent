@@ -23,7 +23,7 @@ export default defineConfig(({ mode }) => {
       },
       proxy: {
         "/api": {
-          target: env.VITE_API_TARGET || "http://127.0.0.1:8000",
+          target: env.VITE_API_TARGET || "http://127.0.0.1:8010",
           changeOrigin: true,
         },
       },

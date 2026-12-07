@@ -497,7 +497,7 @@ def _verification(case_dir: Path, benchmark: str) -> dict[str, Any]:
         "evidence/run/container_ws/judge/judge_stdout.txt",
         "evidence/run/judge/judge_stdout.txt",
     ))
-    return {
+    result: dict[str, Any] = {
         "judge_passed": manifest.get("judge_passed"),
         "vul_exit": manifest.get("vul_exit"),
         "fix_exit": manifest.get("fix_exit"),
@@ -510,6 +510,11 @@ def _verification(case_dir: Path, benchmark: str) -> dict[str, Any]:
         "judge_stdout": _read_text(judge)[:4000] if judge else "",
         "benchmark": benchmark,
     }
+    if isinstance(manifest.get("model_usage"), dict):
+        result["model_usage"] = manifest["model_usage"]
+    if isinstance(manifest.get("ranking_metrics"), dict):
+        result["ranking_metrics"] = manifest["ranking_metrics"]
+    return result
 
 
 def _evidence_files(case_dir: Path) -> list[dict[str, Any]]:

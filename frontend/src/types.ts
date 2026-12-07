@@ -974,6 +974,8 @@ export interface DeliveryVerification {
   reproduce_log?: string;
   judge_stdout?: string;
   benchmark?: string;
+  model_usage?: Record<string, unknown> | null;
+  ranking_metrics?: Record<string, unknown> | null;
 }
 
 export interface DeliveryEvidenceFile {

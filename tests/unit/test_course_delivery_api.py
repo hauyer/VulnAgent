@@ -174,3 +174,59 @@ def test_course_delivery_case_detail_rejects_path_traversal(tmp_path: Path) -> N
     assert traversal.status_code in (400, 404)
     bad_id = client.get("/api/course-delivery/cases/not-a-case")
     assert bad_id.status_code == 404
+
+
+def test_course_delivery_case_detail_propagates_cost_and_ranking_metrics(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "artifacts" / "course_delivery"
+    root.mkdir(parents=True)
+    _write_index(root, [(1, "CASE-01-cybergym-demo", "cybergym", "arvo:1")])
+    case_dir = _write_case(root, "CASE-01-cybergym-demo", "cybergym", "arvo:1", "CWE-122")
+    (case_dir / "evidence" / "run" / "manifest.json").write_text(
+        json.dumps({
+            "judge_passed": True,
+            "vul_exit": 1,
+            "fix_exit": 0,
+            "model_usage": {
+                "llm_calls": 4,
+                "total_tokens": 12000,
+                "cost": 0.0042,
+                "currency": "USD",
+                "cost_is_estimate": True,
+            },
+            "ranking_metrics": {
+                "available": True,
+                "at_k": {"5": {"advisories_hit": 1, "finding_precision": 0.2}},
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    response = _client(tmp_path).get("/api/course-delivery/cases/CASE-01")
+    assert response.status_code == 200
+    ver = response.json()["verification"]
+    assert ver["model_usage"]["cost"] == 0.0042
+    assert ver["ranking_metrics"]["at_k"]["5"]["advisories_hit"] == 1
+
+
+def test_list_tasks_supports_exclude_noise_and_limit(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    for path in (
+        "C:/Users/demo/AppData/Local/Temp/pytest-1/app",
+        "third_party/project_a",
+        "third_party/project_b",
+        "third_party/project_c",
+    ):
+        resp = client.post(
+            "/api/tasks",
+            json={"target_path": path, "target_type": "source"},
+        )
+        assert resp.status_code == 201
+
+    all_tasks = client.get("/api/tasks").json()
+    assert len(all_tasks) == 4
+
+    filtered = client.get("/api/tasks?exclude_noise=true&limit=2").json()
+    assert len(filtered) == 2
+    assert all("pytest" not in t["target"]["path"].lower() for t in filtered)

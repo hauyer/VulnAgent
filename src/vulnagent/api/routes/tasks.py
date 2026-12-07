@@ -1,6 +1,6 @@
 """Task lifecycle endpoints."""
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -94,9 +94,40 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Task:
     return request.app.state.task_manager.create_task(target, metadata=task_metadata)
 
 
+_NOISE_TASK_MARKERS = (
+    "pytest",
+    ".pytest-tmp",
+    "appdata/local/temp",
+    "/temp/",
+    "tmp_analysis",
+    "fixture",
+    "safe-mock",
+    "source_demo",
+    "samples/",
+)
+
+
+def _is_noise_task(task: Task) -> bool:
+    normalized = (task.target.path or "").replace("\\", "/").lower()
+    return any(marker in normalized for marker in _NOISE_TASK_MARKERS)
+
+
 @router.get("", response_model=list[Task])
-async def list_tasks(request: Request) -> list[Task]:
-    return request.app.state.task_manager.list_tasks()
+async def list_tasks(
+    request: Request,
+    limit: int | None = Query(default=None, ge=1, le=5000),
+    exclude_noise: bool = Query(default=False),
+) -> list[Task]:
+    tasks = request.app.state.task_manager.list_tasks()
+    if exclude_noise:
+        tasks = [task for task in tasks if not _is_noise_task(task)]
+    if limit is not None:
+        tasks.sort(
+            key=lambda task: (task.updated_at, task.created_at),
+            reverse=True,
+        )
+        tasks = tasks[:limit]
+    return tasks
 
 
 @router.get("/{task_id}", response_model=Task)
