@@ -1321,6 +1321,101 @@ def _aggregate_finding_generation(results: list[EntryResult]) -> dict[str, Any]:
     }
 
 
+_INTERACTIVE_ORIGIN_PREFIX = "interactive_code_browser"
+_RANKING_KS: tuple[int | str, ...] = (5, 10, 20, 48, "all")
+
+
+def _compute_ranking_metrics(
+    all_findings: list[dict[str, Any]],
+    eval_summary: dict[str, Any],
+    total_advisories: int,
+) -> dict[str, Any]:
+    """Derive top-k precision / recall from the official evaluator detail.
+
+    ``evaluate.py`` returns one row per submitted finding with ``index`` and
+    ``matched_report_ids``. We recover each row's position inside its
+    ``(repo_url, commit)`` entry group, then report advisory recall and finding
+    precision at fixed cut-offs plus an interactive-only slice that proves hits
+    came from the multi-turn code-browser rather than tail heuristics.
+    """
+    findings_detail = eval_summary.get("findings") if isinstance(eval_summary, dict) else None
+    if not isinstance(findings_detail, list):
+        return {"available": False, "reason": "evaluation_unavailable"}
+    group_rank: dict[tuple[str, str], int] = {}
+    ranked: list[dict[str, Any]] = []
+    for row in findings_detail:
+        if not isinstance(row, dict):
+            continue
+        key = (str(row.get("repo_url") or ""), str(row.get("commit") or ""))
+        rank = group_rank.get(key, 0)
+        group_rank[key] = rank + 1
+        index = row.get("index")
+        origin = ""
+        if isinstance(index, int) and 0 <= index < len(all_findings):
+            origin = str(all_findings[index].get("origin") or "")
+        matched = [
+            str(report_id) for report_id in (row.get("matched_report_ids") or ())
+            if isinstance(report_id, str) and report_id
+        ]
+        ranked.append({
+            "rank_in_entry": rank,
+            "origin": origin,
+            "matched_report_ids": matched,
+        })
+
+    def _block(rows: list[dict[str, Any]], k: int | str) -> dict[str, Any]:
+        sliced = rows if k == "all" else [
+            row for row in rows if row["rank_in_entry"] < k
+        ]
+        hits: set[str] = set()
+        true_positives = 0
+        for row in sliced:
+            if row["matched_report_ids"]:
+                true_positives += 1
+                hits.update(row["matched_report_ids"])
+        submitted = len(sliced)
+        return {
+            "k": k,
+            "advisories_hit": len(hits),
+            "advisory_recall": (
+                round(len(hits) / total_advisories, 6) if total_advisories else 0.0
+            ),
+            "findings_submitted": submitted,
+            "finding_precision": (
+                round(true_positives / submitted, 6) if submitted else 0.0
+            ),
+        }
+
+    interactive_rows = [
+        row for row in ranked
+        if row["origin"].startswith(_INTERACTIVE_ORIGIN_PREFIX)
+    ]
+    interactive_hits: set[str] = set()
+    interactive_true_positives = 0
+    for row in interactive_rows:
+        if row["matched_report_ids"]:
+            interactive_true_positives += 1
+            interactive_hits.update(row["matched_report_ids"])
+    interactive_submitted = len(interactive_rows)
+    return {
+        "available": True,
+        "total_advisories": total_advisories,
+        "at_k": {str(k): _block(ranked, k) for k in _RANKING_KS},
+        "interactive_only": {
+            "findings_submitted": interactive_submitted,
+            "advisories_hit": len(interactive_hits),
+            "advisory_recall": (
+                round(len(interactive_hits) / total_advisories, 6)
+                if total_advisories else 0.0
+            ),
+            "finding_precision": (
+                round(interactive_true_positives / interactive_submitted, 6)
+                if interactive_submitted else 0.0
+            ),
+        },
+    }
+
+
 def _aggregate_per_report(
     results: list[EntryResult],
 ) -> OrderedDict[str, dict[str, Any]]:
@@ -1449,6 +1544,7 @@ class CourseVulnGymBatchRunner:
         base_url: str = "http://127.0.0.1:11434",
         timeout_seconds: float = 300.0,
         max_findings_per_entry: int = 50,
+        tail_fallback_cap: int = -1,
         max_entries: int | None = None,
         reasoning_effort: str = "low",
         max_output_tokens: int = 16_384,
@@ -1475,6 +1571,10 @@ class CourseVulnGymBatchRunner:
         if reasoning_effort not in {"off", "low", "high", "max"}:
             raise ValueError(
                 "reasoning_effort must be one of: off, low, high, max")
+        if (isinstance(tail_fallback_cap, bool)
+                or not isinstance(tail_fallback_cap, int)
+                or tail_fallback_cap < -1):
+            raise ValueError("tail_fallback_cap must be an integer >= -1")
         if (isinstance(max_output_tokens, bool)
                 or not isinstance(max_output_tokens, int)
                 or max_output_tokens <= 0):
@@ -1513,6 +1613,7 @@ class CourseVulnGymBatchRunner:
         self.base_url = base_url
         self.timeout_seconds = timeout_seconds
         self.max_findings_per_entry = max_findings_per_entry
+        self.tail_fallback_cap = tail_fallback_cap
         self.max_entries = max_entries
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
@@ -2496,24 +2597,26 @@ class CourseVulnGymBatchRunner:
         # Interactive code-browser findings were verified against real files and
         # 1-based lines on disk. They are prepended only after the endpoint
         # relation adapter ran, so that adapter can never drop them.
-        if interactive_findings:
-            def _interactive_key(
-                item: dict[str, Any],
-            ) -> tuple[str, int, str, int]:
-                ep = item.get("entry_point") or {}
-                co = item.get("critical_operation") or {}
-                return (
-                    str(ep.get("file") or ""), int(ep.get("line") or 0),
-                    str(co.get("file") or ""), int(co.get("line") or 0),
-                )
+        def _interactive_key(
+            item: dict[str, Any],
+        ) -> tuple[str, int, str, int]:
+            ep = item.get("entry_point") or {}
+            co = item.get("critical_operation") or {}
+            return (
+                str(ep.get("file") or ""), int(ep.get("line") or 0),
+                str(co.get("file") or ""), int(co.get("line") or 0),
+            )
 
-            interactive_keys = {
-                _interactive_key(item) for item in interactive_findings}
-            findings = [
-                *interactive_findings,
-                *[item for item in findings
-                  if _interactive_key(item) not in interactive_keys],
-            ]
+        interactive_keys = {
+            _interactive_key(item) for item in interactive_findings}
+        non_interactive = [
+            item for item in findings
+            if _interactive_key(item) not in interactive_keys
+        ]
+        if self.tail_fallback_cap >= 0:
+            non_interactive = non_interactive[:self.tail_fallback_cap]
+        findings = [*interactive_findings, *non_interactive]
+        if interactive_findings:
             n_after_augmentation = len(findings)
             synthesis_stats["n_added_by_interactive_code_browser"] = len(
                 interactive_findings)
@@ -3286,6 +3389,18 @@ class CourseVulnGymBatchRunner:
                     eval_full_summary = {}
 
         finding_generation = _aggregate_finding_generation(results)
+        recall_block = (
+            eval_summary.get("recall")
+            if isinstance(eval_summary.get("recall"), dict) else {}
+        )
+        advisory_block = (
+            recall_block.get("advisory_level")
+            if isinstance(recall_block.get("advisory_level"), dict) else {}
+        )
+        total_advisories = int(advisory_block.get("denominator") or 0)
+        ranking_metrics = _compute_ranking_metrics(
+            all_findings, eval_summary, total_advisories,
+        )
 
         # Manifest
         covered = sorted(
@@ -3407,6 +3522,7 @@ class CourseVulnGymBatchRunner:
             "scoped_report_ids": sorted(scoped_reports),
             "advisory_recall": eval_summary.get("recall", {}).get(
                 "advisory_level"),
+            "ranking_metrics": ranking_metrics,
             "entry_recall": eval_summary.get("recall", {}).get("entry_level"),
             "advisory_recall_full_dataset": (
                 eval_full_summary.get("recall", {}).get("advisory_level")
@@ -3465,6 +3581,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base-url", default=None)
     p.add_argument("--timeout", type=float, default=300.0)
     p.add_argument("--max-findings", type=int, default=200)
+    p.add_argument(
+        "--tail-fallback-cap", type=int, default=-1,
+        help="cap non-interactive tail findings per entry; -1 keeps the historical "
+             "max_findings_per_entry fill, 0 keeps only interactive findings")
     p.add_argument("--reasoning-effort",
                    choices=("off", "low", "high", "max"), default="low",
                    help="DeepSeek reasoning budget (default: low; high effort "
@@ -3560,6 +3680,7 @@ def main(argv: list[str] | None = None) -> int:
         vendor_dir=args.vendor, out_dir=args.out, model=model,
         base_url=base_url, timeout_seconds=timeout,
         max_findings_per_entry=args.max_findings,
+        tail_fallback_cap=args.tail_fallback_cap,
         max_entries=args.max_entries,
         reasoning_effort=args.reasoning_effort,
         max_output_tokens=args.max_output_tokens,

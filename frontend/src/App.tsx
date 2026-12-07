@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ChevronDown,
@@ -14,16 +14,16 @@ import { CourseExamples } from "./components/course/CourseExamples.js";
 import { CourseRuns } from "./components/course/CourseRuns.js";
 import { CourseLegacy } from "./components/course/CourseLegacy.js";
 import { cx } from "./components/course/ui.js";
-import { DashboardView } from "./components/DashboardView.js";
-import { AgentTopologyView } from "./components/AgentTopologyView.js";
-import { EvidenceChainView } from "./components/EvidenceChainView.js";
-import { VulnerabilitiesView } from "./components/VulnerabilitiesView.js";
-import { ReportView } from "./components/ReportView.js";
-import { EventTraceView } from "./components/EventTraceView.js";
-import { ApiConsoleView } from "./components/ApiConsoleView.js";
-import { TestLabView } from "./components/TestLabView.js";
-import { AcceptanceView } from "./components/AcceptanceView.js";
-import { ControlledPocView } from "./components/ControlledPocView.js";
+const DashboardView = lazy(() => import("./components/DashboardView.js").then((m) => ({ default: m.DashboardView })));
+const AgentTopologyView = lazy(() => import("./components/AgentTopologyView.js").then((m) => ({ default: m.AgentTopologyView })));
+const EvidenceChainView = lazy(() => import("./components/EvidenceChainView.js").then((m) => ({ default: m.EvidenceChainView })));
+const VulnerabilitiesView = lazy(() => import("./components/VulnerabilitiesView.js").then((m) => ({ default: m.VulnerabilitiesView })));
+const ReportView = lazy(() => import("./components/ReportView.js").then((m) => ({ default: m.ReportView })));
+const EventTraceView = lazy(() => import("./components/EventTraceView.js").then((m) => ({ default: m.EventTraceView })));
+const ApiConsoleView = lazy(() => import("./components/ApiConsoleView.js").then((m) => ({ default: m.ApiConsoleView })));
+const TestLabView = lazy(() => import("./components/TestLabView.js").then((m) => ({ default: m.TestLabView })));
+const AcceptanceView = lazy(() => import("./components/AcceptanceView.js").then((m) => ({ default: m.AcceptanceView })));
+const ControlledPocView = lazy(() => import("./components/ControlledPocView.js").then((m) => ({ default: m.ControlledPocView })));
 import { useTranslation } from "./i18n.js";
 import {
   ActiveTab,
@@ -684,7 +684,17 @@ export default function App() {
               <span className="text-[10px] text-amber-700/80">数字仅作历史投影，不改变课程台账与官方判定。</span>
             </div>
           )}
-          {isLegacyTab ? legacyContent : courseContent}
+          {isLegacyTab ? (
+            <Suspense
+              fallback={
+                <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-xs font-semibold text-slate-500">
+                  正在按需加载旧版模块...
+                </div>
+              }
+            >
+              {legacyContent}
+            </Suspense>
+          ) : courseContent}
         </main>
 
         <footer className="border-t border-slate-200/70 bg-white px-4 py-2 sm:px-6">

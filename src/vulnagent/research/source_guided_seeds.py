@@ -730,6 +730,18 @@ async def run_whitebox_source_analysis(
 
     public_trace = result.to_public_dict()
     public_trace["fact_graph"] = graph.to_dict()
+    public_trace["llm_usage_records"] = [
+        {
+            "prompt_tokens": u.prompt_tokens,
+            "completion_tokens": u.completion_tokens,
+            "total_tokens": u.total_tokens,
+            "cached_prompt_tokens": u.cached_prompt_tokens,
+            "cost": u.cost,
+            "currency": u.currency,
+            "cost_is_estimate": u.cost_is_estimate,
+        }
+        for u in result.usage_records
+    ]
     meta: dict[str, Any] = {
         "status": "ok" if seeds else (
             fallback_meta.get("status") if fallback_meta else "empty_valid_response"

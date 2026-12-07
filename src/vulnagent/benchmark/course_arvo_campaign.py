@@ -2541,6 +2541,7 @@ class ArvoCaseRunner:
             "seed_shaping": seed_meta.get("shaping"),
             "seed_dedup": seed_meta.get("dedup"),
             "llm_seed_synthesis": self.llm_seed_history,
+            "model_usage": _aggregate_model_usage(self.out_dir),
             "harvest_roots": seed_meta.get("harvest_roots"),
             "harvest_by_category": seed_meta.get("harvest_by_category"),
             "corpus_minimization": {
@@ -2566,6 +2567,47 @@ class ArvoCaseRunner:
             judge_stdout=judge_out, root_cause_key=root_key,
             sanitizer=info["sanitizer"], default_fuzzer=info["fuzzer"],
             seed_sources=[], notes=notes)
+
+
+def _aggregate_model_usage(out_dir: Path) -> dict[str, Any]:
+    """Aggregate LLM token/cost usage recorded in per-round whitebox traces."""
+    totals: dict[str, Any] = {
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_prompt_tokens": 0,
+        "cost": 0.0,
+        "currency": "USD",
+        "cost_is_estimate": False,
+        "rounds": 0,
+    }
+    for trace_path in sorted(out_dir.glob("whitebox_trace_r*.json")):
+        try:
+            payload = json.loads(trace_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        records = payload.get("llm_usage_records")
+        if not isinstance(records, list):
+            continue
+        totals["rounds"] += 1
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            totals["llm_calls"] += 1
+            totals["prompt_tokens"] += int(rec.get("prompt_tokens") or 0)
+            totals["completion_tokens"] += int(rec.get("completion_tokens") or 0)
+            totals["total_tokens"] += int(rec.get("total_tokens") or 0)
+            totals["cached_prompt_tokens"] += int(
+                rec.get("cached_prompt_tokens") or 0
+            )
+            totals["cost"] += float(rec.get("cost") or 0.0)
+            if rec.get("currency"):
+                totals["currency"] = str(rec["currency"])
+            if rec.get("cost_is_estimate"):
+                totals["cost_is_estimate"] = True
+    totals["cost"] = round(totals["cost"], 6)
+    return totals
 
 
 def _venv_python() -> str:

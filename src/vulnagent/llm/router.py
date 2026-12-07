@@ -250,7 +250,7 @@ def _pricing(
 def _deepseek_pricing(
     settings: Settings, *, now: datetime | None = None
 ) -> LLMPricing | None:
-    """Resolve Flash pricing, including DeepSeek's UTC peak schedule."""
+    """Resolve DeepSeek pricing for the configured model family."""
 
     explicit = (
         settings.deepseek_input_cost_per_million,
@@ -270,7 +270,28 @@ def _deepseek_pricing(
             source_url="https://api-docs.deepseek.com/quick_start/pricing",
             rate_label="custom",
         )
-    if settings.deepseek_model.casefold() not in {
+    model_key = settings.deepseek_model.casefold().strip()
+    if model_key in {"deepseek-chat", "deepseek-v3", "deepseek-v3.2"}:
+        return LLMPricing(
+            input_per_million=0.28,
+            cached_input_per_million=0.028,
+            output_per_million=0.42,
+            currency="USD",
+            source_url="https://api-docs.deepseek.com/quick_start/pricing",
+            effective_date="2026-09-11",
+            rate_label="deepseek_chat_standard",
+        )
+    if model_key in {"deepseek-reasoner", "deepseek-r1"}:
+        return LLMPricing(
+            input_per_million=0.55,
+            cached_input_per_million=0.14,
+            output_per_million=2.19,
+            currency="USD",
+            source_url="https://api-docs.deepseek.com/quick_start/pricing",
+            effective_date="2026-09-11",
+            rate_label="deepseek_reasoner_standard",
+        )
+    if model_key not in {
         "deepseek-flash",
         "deepseek-v4-flash",
         "deepseek-v4-flash-vision-exp",
