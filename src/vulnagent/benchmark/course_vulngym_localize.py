@@ -6372,7 +6372,7 @@ def _build_title_file_prebrief(
     Strictly consumes only the public advisory title (via ``title_file_hints``)
     and admitted production files; test fixtures and denylisted paths are excluded.
     """
-    from vulnagent.research.code_browser import _TEST_PATH_MARKERS
+    from vulnagent.research.code_browser import is_example_path, is_test_path
 
     hints = title_file_hints(title)
     if not hints:
@@ -6395,7 +6395,7 @@ def _build_title_file_prebrief(
             rel_norm = normalize_course_path(str(rel))
             if not rel_norm or rel_norm in seen_files:
                 continue
-            if any(marker in f"/{rel_norm.lower()}" for marker in _TEST_PATH_MARKERS):
+            if is_test_path(rel_norm) or is_example_path(rel_norm):
                 continue
             if has_dir_qualifier and not rel_norm.endswith(norm_hint):
                 continue
@@ -6582,7 +6582,11 @@ async def interactive_localize_with_code_browser(
         InteractiveLoopConfig,
     )
     from vulnagent.agent_runtime.working_memory import ReadCoverageMemory
-    from vulnagent.research.code_browser import WorkspaceCodeBrowser
+    from vulnagent.research.code_browser import (
+        WorkspaceCodeBrowser,
+        is_example_path,
+        is_test_path,
+    )
     from vulnagent.research.localization_critic import (
         is_boundary_location,
         verify_and_rerank_candidates,
@@ -6983,12 +6987,16 @@ async def interactive_localize_with_code_browser(
                 def_file=ep_f,
             )
             added_for_fn = 0
+            seen_caller_dirs: set[str] = set()
             hop1_non_boundary: list[tuple[str, int]] = []
             for call in (caller_info.get("callers") or []):
                 if len(validated) >= max_findings or added_for_fn >= 2:
                     break
                 c_file = normalize_course_path(str(call.get("file") or ""))
-                if not c_file or c_file == ep_f:
+                if not c_file or c_file == ep_f or is_test_path(c_file) or is_example_path(c_file):
+                    continue
+                c_dir = PurePosixPath(c_file).parent.as_posix()
+                if c_dir in seen_caller_dirs:
                     continue
                 enc = call.get("enclosing")
                 c_line = (
@@ -6998,6 +7006,7 @@ async def interactive_localize_with_code_browser(
                 )
                 if c_line < 1 or _near_existing(c_file, c_line, co_f, co_l):
                     continue
+                seen_caller_dirs.add(c_dir)
                 seen.add((c_file, c_line, co_f, co_l))
                 validated.append({
                     "repo_url": public.get("repo_url", ""),
@@ -7033,7 +7042,12 @@ async def interactive_localize_with_code_browser(
                     if len(validated) >= max_findings or hop2_added_for_base >= 1:
                         break
                     h2_file = normalize_course_path(str(h2_call.get("file") or ""))
-                    if not h2_file or h2_file in {ep_f, h1_file}:
+                    if (
+                        not h2_file
+                        or h2_file in {ep_f, h1_file}
+                        or is_test_path(h2_file)
+                        or is_example_path(h2_file)
+                    ):
                         continue
                     h2_enc = h2_call.get("enclosing")
                     h2_line = (

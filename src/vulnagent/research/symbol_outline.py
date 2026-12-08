@@ -561,43 +561,122 @@ def _decorator_block_start(
     return earliest
 
 
+_YAML_STEP_RE = re.compile(
+    r"^(?P<indent>[ ]*)-\s+(?P<field>name|uses|run|id)\s*:\s*(?P<val>.*)$"
+)
+
+
+def _yaml_block_end(lines: list[str], start_index: int, base_indent: int) -> int:
+    """Return inclusive 1-based end line of a YAML block at ``base_indent``."""
+    last = start_index + 1
+    for idx in range(start_index + 1, len(lines)):
+        stripped = lines[idx].strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(lines[idx]) - len(lines[idx].lstrip(" "))
+        if indent <= base_indent:
+            break
+        last = idx + 1
+    return last
+
+
+def _yaml_slug(raw_val: str, fallback: str) -> str:
+    cleaned = raw_val.strip().strip("'\"")
+    slug = re.sub(r"[^A-Za-z0-9_@.-]+", "_", cleaned).strip("_")[:48]
+    return slug or fallback
+
+
 def _extract_yaml_outline(
     lines: list[str], comment_lines: set[int],
 ) -> list[SymbolSpan]:
-    """Extract top-level workflow sections and job blocks from YAML files."""
+    """Extract workflow triggers, jobs, composite runs, and steps from YAML files."""
     spans: list[SymbolSpan] = []
     in_jobs = False
     jobs_indent = 0
+    jobs_child_indent: int | None = None
+    current_job = ""
+    current_job_end = 0
+    in_steps = False
+    steps_indent = -1
+    step_counter = 0
+
     for idx, raw in enumerate(lines):
         number = idx + 1
         if number in comment_lines or not raw.strip():
             continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if in_steps and indent <= steps_indent and not raw.lstrip(" ").startswith("-"):
+            in_steps = False
+        if current_job and number > current_job_end:
+            current_job = ""
+            current_job_end = 0
+
+        step_match = _YAML_STEP_RE.match(raw)
+        if step_match and in_steps and indent >= steps_indent:
+            step_counter += 1
+            field = step_match.group("field")
+            val = step_match.group("val")
+            end = _yaml_block_end(lines, idx, indent)
+            # For `- name:` lines, also check next line for `uses:` to aid reading.
+            label = _yaml_slug(val, f"step_{step_counter}")
+            prefix = "uses" if field == "uses" else "step"
+            spans.append(SymbolSpan(
+                name=f"{prefix}:{label}",
+                kind="method",
+                start_line=number,
+                end_line=end,
+                exported=True,
+                parent_name=current_job or "steps",
+            ))
+            continue
+
         match = _YAML_KEY_RE.match(raw)
         if not match:
             continue
-        indent = len(match.group("indent"))
         name = match.group("name")
         if indent == 0:
-            end = _python_block_end(lines, idx)
+            end = _yaml_block_end(lines, idx, 0)
+            if name == "on":
+                kind = "route"
+            elif name in {"jobs", "runs", "services"}:
+                kind = "class"
+            else:
+                kind = "binding"
             spans.append(SymbolSpan(
                 name=name,
-                kind="binding" if name != "jobs" else "class",
+                kind=kind,
                 start_line=number,
                 end_line=end,
                 exported=True,
             ))
             in_jobs = name == "jobs"
-            jobs_indent = indent
-        elif in_jobs and indent == jobs_indent + 2:
-            end = _python_block_end(lines, idx)
+            jobs_indent = 0
+            jobs_child_indent = None
+            in_steps = name == "steps"
+            steps_indent = 0 if in_steps else -1
+            if name == "runs":
+                current_job = "runs"
+                current_job_end = end
+        elif in_jobs and (
+            (jobs_child_indent is None and indent > jobs_indent)
+            or (jobs_child_indent is not None and indent == jobs_child_indent)
+        ):
+            jobs_child_indent = indent
+            end = _yaml_block_end(lines, idx, indent)
+            current_job = f"job:{name}"
+            current_job_end = end
+            in_steps = False
             spans.append(SymbolSpan(
-                name=f"job:{name}",
+                name=current_job,
                 kind="function",
                 start_line=number,
                 end_line=end,
                 exported=True,
                 parent_name="jobs",
             ))
+        elif name == "steps":
+            in_steps = True
+            steps_indent = indent
     return spans
 
 

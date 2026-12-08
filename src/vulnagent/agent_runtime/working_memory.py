@@ -364,10 +364,16 @@ def canonicalize_tool_args(
 def format_prioritized_observations_with_visible(
     observations: Sequence[Mapping[str, Any]],
     *,
-    max_items: int = 8,
-    max_chars: int = 12_000,
+    max_items: int = 24,
+    max_chars: int = 24_000,
+    prefix_stable: bool = False,
 ) -> tuple[str, ReadCoverageMemory, set[str]]:
     """Render observations within ``max_chars`` and report what remains visible.
+
+    When ``prefix_stable=True`` and all observations fit within ``max_items``
+    and ``max_chars``, every observation is rendered verbatim in chronological
+    append-only order without retroactively collapsing earlier entries,
+    preserving byte-for-byte KV-cache prefix hits across consecutive turns.
 
     Returns ``(rendered_text, visible_read_memory, visible_read_tool_keys)`` so
     the caller only blocks overlapping/duplicate reads whose code payload is
@@ -378,8 +384,44 @@ def format_prioritized_observations_with_visible(
     visible_symbol_keys: set[str] = set()
     if not observations:
         return "", visible_mem, visible_symbol_keys
-    window = list(observations[-max(max_items * 2, max_items) :])
     budget = max(512, int(max_chars))
+
+    # Fast append-only path for KV-cache prefix stability: as long as all
+    # observations fit within the item/char budget, emit them verbatim in
+    # chronological order so Turn T's observation block is a strict byte
+    # extension of Turn T-1's observation block.
+    if prefix_stable and len(observations) <= max_items:
+        serialized_all = [
+            json.dumps(obs, ensure_ascii=False, default=str)
+            for obs in observations
+        ]
+        total_len = sum(len(s) for s in serialized_all) + max(0, len(serialized_all) - 1)
+        if total_len <= budget:
+            for obs in observations:
+                if str(obs.get("status") or "") != "ok":
+                    continue
+                tool = str(obs.get("tool") or "")
+                if tool not in {"code.read_lines", "code.read_symbol"}:
+                    continue
+                output = obs.get("output")
+                if not isinstance(output, str):
+                    continue
+                try:
+                    parsed = json.loads(output)
+                except (TypeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, Mapping):
+                    delivered = extract_delivered_read_range(parsed)
+                    if delivered is not None:
+                        visible_mem.record_read(*delivered)
+                    if tool == "code.read_symbol" and not parsed.get("error"):
+                        cargs = canonicalize_tool_args(tool, obs.get("args") or {})
+                        visible_symbol_keys.add(
+                            f"{cargs['relpath']}::{cargs['symbol']}::{cargs['occurrence']}"
+                        )
+            return "\n".join(serialized_all), visible_mem, visible_symbol_keys
+
+    window = list(observations[-max(max_items * 2, max_items) :])
     newest_idx = len(window) - 1
 
     full_indices: set[int] = {newest_idx}
@@ -473,8 +515,8 @@ def format_prioritized_observations_with_visible(
 def format_prioritized_observations(
     observations: Sequence[Mapping[str, Any]],
     *,
-    max_items: int = 8,
-    max_chars: int = 12_000,
+    max_items: int = 24,
+    max_chars: int = 24_000,
 ) -> str:
     """Backward-compatible wrapper returning only the formatted observations text."""
     text, _, _ = format_prioritized_observations_with_visible(

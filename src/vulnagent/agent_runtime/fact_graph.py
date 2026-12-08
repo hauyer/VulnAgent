@@ -276,15 +276,28 @@ class LayeredFactGraph:
         node = self._nodes.get(fact_id)
         return node.evidence_ids if node is not None else ()
 
+    def _insertion_order(self) -> list[FactNode]:
+        """Stable insertion order (TARGET first, then remaining nodes as added).
+
+        Preserves existing line positions as new facts arrive so prompt-prefix
+        caching is not invalidated by recency re-sorting.
+        """
+        nodes = list(self._nodes.values())
+        targets = [n for n in nodes if n.kind == FactKind.TARGET.value]
+        rest = [n for n in nodes if n.kind != FactKind.TARGET.value]
+        return targets + rest
+
     def render_compact_brief(
         self,
         *,
         focus_fact_ids: Sequence[str] | None = None,
         max_chars: int = 2400,
+        append_only: bool = False,
     ) -> str:
         """Render a bounded Layer-1 + Layer-2 brief suitable for agent prompts."""
+        ordered_nodes = self._insertion_order() if append_only else self._brief_order()
         lines: list[str] = ["[LAYER-1 FACT INDEX]"]
-        for node in self._brief_order()[:40]:
+        for node in ordered_nodes[:40]:
             item = node.to_layer1()
             lines.append(
                 f"- {item['fact_id']} ({item['kind']}, status={item['status']}, "
@@ -293,13 +306,12 @@ class LayeredFactGraph:
         if focus_fact_ids is not None:
             summaries = self.layer2_summaries(focus_fact_ids, limit=14)
         else:
-            ordered = self._brief_order()
             targets = [
-                node for node in ordered
+                node for node in ordered_nodes
                 if node.kind == FactKind.TARGET.value
             ][:1]
             rest = [
-                node for node in ordered
+                node for node in ordered_nodes
                 if node.kind != FactKind.TARGET.value
             ]
             summaries = self._summaries_for_nodes(

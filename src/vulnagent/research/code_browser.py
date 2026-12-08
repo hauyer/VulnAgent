@@ -22,10 +22,12 @@ Security & integrity:
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import hashlib
 import os
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -67,6 +69,43 @@ _TEST_PATH_MARKERS = (
     ".test.", ".spec.", "/test/", "/tests/", "/__tests__/",
     "/fixtures/", "/mocks/", "/mock/", "mock_", "/scripts/", "/e2e/", ".stories.",
 )
+_TEST_DIR_SEGMENTS = frozenset({
+    "test", "tests", "__tests__", "testing", "fixtures", "mocks", "mock",
+    "scripts", "e2e", "cypress", "storybook",
+})
+_EXAMPLE_DIR_SEGMENTS = frozenset({
+    "examples", "example", "demos", "demo", "samples", "sample",
+    "benchmarks", "benchmark", "docs", "doc", "tutorials", "tutorial",
+})
+_TEST_FILENAME_RE = re.compile(
+    r"(?:^test_.*|^mock_.*|^conftest\.py$|"
+    r".*(?:\.test|\.spec|_test|_spec|\.stories)\.[^./]+$)",
+    re.IGNORECASE,
+)
+
+
+def is_test_path(relpath: str) -> bool:
+    """Return True if ``relpath`` is a test, fixture, mock, or helper script path."""
+    norm = _strip_leading_dot_slash(relpath).lower()
+    if not norm:
+        return False
+    parts = PurePosixPath(norm).parts
+    if any(seg in _TEST_DIR_SEGMENTS for seg in parts[:-1]):
+        return True
+    name = parts[-1] if parts else ""
+    if _TEST_FILENAME_RE.match(name):
+        return True
+    low = f"/{norm}"
+    return any(marker in low for marker in _TEST_PATH_MARKERS)
+
+
+def is_example_path(relpath: str) -> bool:
+    """Return True if ``relpath`` lives under an examples/demos/docs tree."""
+    norm = _strip_leading_dot_slash(relpath).lower()
+    if not norm:
+        return False
+    parts = PurePosixPath(norm).parts
+    return any(seg in _EXAMPLE_DIR_SEGMENTS for seg in parts[:-1])
 _ENCLOSING_HEADER_RE = re.compile(
     r"^\s*(?:"
     r"(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(?P<js_fn>[A-Za-z_$]\w*)"
@@ -227,7 +266,16 @@ class WorkspaceCodeBrowser:
         self._denylist = _DENYLIST_SEGMENTS | frozenset(
             item.strip().lower() for item in extra_denylist if item.strip()
         )
-        self._all_files_cache: list[tuple[str, Path]] | None = None
+        self._all_files_cache: tuple[tuple[str, Path], ...] | None = None
+        self._index_lock = threading.Lock()
+
+    def warm_file_index(self) -> tuple[tuple[str, Path], ...]:
+        """Populate and freeze the repository file index for concurrent readers."""
+        if self._all_files_cache is None:
+            with self._index_lock:
+                if self._all_files_cache is None:
+                    self._all_files_cache = tuple(self._walk_files(self.root))
+        return self._all_files_cache
 
     def _is_denied_relpath(self, relpath: str) -> bool:
         parts = [part.lower() for part in PurePosixPath(relpath).parts]
@@ -289,9 +337,7 @@ class WorkspaceCodeBrowser:
     def _iter_source_files(self, directory: str = "") -> list[tuple[str, Path]]:
         norm = str(directory or "").replace("\\", "/").strip("/")
         if norm in {"", "."}:
-            if self._all_files_cache is None:
-                self._all_files_cache = self._walk_files(self.root)
-            return list(self._all_files_cache)
+            return list(self.warm_file_index())
         rel = PurePosixPath(norm)
         if rel.is_absolute() or any(part in {"", ".", ".."} for part in rel.parts):
             raise ValueError(f"unsafe directory: {directory!r}")
@@ -360,9 +406,7 @@ class WorkspaceCodeBrowser:
             hits: list[dict[str, Any]] = []
             files_matched = 0
             for rel, path in self._iter_source_files():
-                if not allow_tests and any(
-                    marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS
-                ):
+                if not allow_tests and is_test_path(rel):
                     continue
                 if glob_pattern and not _matches_glob_or_prefix(rel, glob_pattern):
                     continue
@@ -696,7 +740,7 @@ class WorkspaceCodeBrowser:
         candidate_files = [
             (rel, path)
             for rel, path in self._iter_source_files()
-            if not any(marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS)
+            if not is_test_path(rel)
         ]
         if prefix or def_rel:
             candidate_files.sort(key=lambda pair: _dir_bucket(pair[0]))
@@ -799,6 +843,7 @@ class WorkspaceCodeBrowser:
             return 1 if _ROUTE_DECL_RE.search(txt) else 0
 
         callers.sort(key=lambda call: (
+            1 if is_example_path(str(call.get("file") or "")) else 0,
             -_imports_definition(str(call.get("file") or "")),
             0 if (
                 prefix
@@ -1066,7 +1111,12 @@ class WorkspaceCodeBrowser:
                 or ""
             )
             limit = int(kwargs.get("limit") or kwargs.get("max_results") or 60)
-            return self.list_files(glob_pattern=glob_pattern, directory=directory, limit=limit)
+            return await asyncio.to_thread(
+                self.list_files,
+                glob_pattern=glob_pattern,
+                directory=directory,
+                limit=limit,
+            )
 
         async def _search_text(**kwargs: Any) -> dict[str, Any]:
             query = str(
@@ -1100,7 +1150,8 @@ class WorkspaceCodeBrowser:
                 case_sensitive = not bool(kwargs["case_insensitive"])
             else:
                 case_sensitive = False
-            return self.search_text(
+            return await asyncio.to_thread(
+                self.search_text,
                 query,
                 glob_pattern=glob_pattern,
                 max_hits=max_hits,
@@ -1128,7 +1179,12 @@ class WorkspaceCodeBrowser:
                 or kwargs.get("to_line")
                 or (start_line + 79)
             )
-            return self.read_lines(relpath, start_line=start_line, end_line=end_line)
+            return await asyncio.to_thread(
+                self.read_lines,
+                relpath,
+                start_line=start_line,
+                end_line=end_line,
+            )
 
         async def _find_callers(**kwargs: Any) -> dict[str, Any]:
             symbol = str(
@@ -1150,8 +1206,12 @@ class WorkspaceCodeBrowser:
                 or kwargs.get("relpath")
                 or ""
             )
-            return self.find_callers(
-                symbol, max_hits=max_hits, prefer_dir=prefer_dir, def_file=def_file,
+            return await asyncio.to_thread(
+                self.find_callers,
+                symbol,
+                max_hits=max_hits,
+                prefer_dir=prefer_dir,
+                def_file=def_file,
             )
 
         async def _get_outline(**kwargs: Any) -> dict[str, Any]:
@@ -1165,7 +1225,8 @@ class WorkspaceCodeBrowser:
             kind_filter = str(kwargs.get("kind_filter") or kwargs.get("kind") or "")
             name_filter = str(kwargs.get("name_filter") or kwargs.get("filter") or "")
             start_line = int(kwargs.get("start_line") or kwargs.get("from_line") or 1)
-            full = self.get_outline(
+            full = await asyncio.to_thread(
+                self.get_outline,
                 relpath,
                 max_symbols=max_symbols,
                 kind_filter=kind_filter,
@@ -1191,8 +1252,12 @@ class WorkspaceCodeBrowser:
             )
             occurrence = int(kwargs.get("occurrence") or 1)
             max_lines = int(kwargs.get("max_lines") or kwargs.get("limit") or 160)
-            return self.read_symbol(
-                relpath, symbol, occurrence=occurrence, max_lines=max_lines,
+            return await asyncio.to_thread(
+                self.read_symbol,
+                relpath,
+                symbol,
+                occurrence=occurrence,
+                max_lines=max_lines,
             )
 
         async def _diff_sibling_routes(**kwargs: Any) -> dict[str, Any]:
@@ -1203,7 +1268,11 @@ class WorkspaceCodeBrowser:
                 or ""
             )
             max_anomalies = int(kwargs.get("max_anomalies") or kwargs.get("limit") or 20)
-            return self.diff_sibling_routes(directory=directory, max_anomalies=max_anomalies)
+            return await asyncio.to_thread(
+                self.diff_sibling_routes,
+                directory=directory,
+                max_anomalies=max_anomalies,
+            )
 
         tools: dict[str, Any] = {
             "code.list_files": _list_files,
@@ -1249,4 +1318,6 @@ def _detect_router_level_guards(lines: list[str]) -> set[str]:
 __all__ = [
     "RouteGuardRecord",
     "WorkspaceCodeBrowser",
+    "is_example_path",
+    "is_test_path",
 ]

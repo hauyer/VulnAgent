@@ -36,7 +36,12 @@ from vulnagent.agent_runtime.working_memory import (
 )
 from vulnagent.llm.base import BaseLLM, LLMUsage
 
-from .code_browser import WorkspaceCodeBrowser, _ROUTE_DECL_RE, _TEST_PATH_MARKERS
+from .code_browser import (
+    WorkspaceCodeBrowser,
+    _ROUTE_DECL_RE,
+    is_example_path,
+    is_test_path,
+)
 from .symbol_outline import extract_symbol_outline, find_enclosing_symbol
 
 _VERIFIER_ALLOWED_TOOLS = frozenset({
@@ -251,8 +256,7 @@ def audit_candidates_grounding(
     for rel, info in sorted(read_snapshot.items()):
         if rel in emitted_files:
             continue
-        low = f"/{rel.lower()}"
-        if any(m in low for m in _TEST_PATH_MARKERS) or "/examples/" in low:
+        if is_test_path(rel) or is_example_path(rel):
             continue
         lines_read = sum(
             max(0, int(e) - int(s) + 1)

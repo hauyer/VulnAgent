@@ -21,11 +21,13 @@ import hashlib
 import inspect
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from vulnagent.llm.base import BaseLLM, LLMUsage
+from vulnagent.llm.budget import BudgetExhaustedError
 
 from .fact_graph import FactKind, FactNode, LayeredFactGraph
 from .working_memory import (
@@ -50,10 +52,14 @@ class InteractiveLoopConfig:
     max_json_retries: int = 1
     max_output_tokens: int = 1200
     temperature: float = 0.0
-    max_recent_observations: int = 8
-    observation_budget_chars: int = 12_000
+    max_recent_observations: int = 24
+    observation_budget_chars: int = 24_000
     overlap_skip_threshold: float = 0.75
     enable_read_coverage_memory: bool = True
+    prefix_stable_prompt: bool = True
+    max_tokens_budget: int | None = None
+    max_cost_budget: float | None = None
+    max_wall_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.max_turns < 1:
@@ -70,6 +76,12 @@ class InteractiveLoopConfig:
             raise ValueError("observation_budget_chars must be >= 512")
         if not (0.0 < self.overlap_skip_threshold <= 1.0):
             raise ValueError("overlap_skip_threshold must be in (0.0, 1.0]")
+        if self.max_tokens_budget is not None and self.max_tokens_budget < 1:
+            raise ValueError("max_tokens_budget must be positive")
+        if self.max_cost_budget is not None and self.max_cost_budget <= 0:
+            raise ValueError("max_cost_budget must be positive")
+        if self.max_wall_seconds is not None and self.max_wall_seconds <= 0:
+            raise ValueError("max_wall_seconds must be positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,10 +208,53 @@ class InteractiveAgentLoop:
         symbol_tool_calls = 0
         final_answer: dict[str, Any] = {}
         stop_reason = "max_turns"
+        started_monotonic = time.monotonic()
 
         sys_prompt = self._build_system_prompt(system_prompt, finish_schema_hint)
 
+        def _usage_totals() -> tuple[int, int, int, int, float]:
+            p_tok = sum(u.prompt_tokens or 0 for u in usage_records)
+            c_tok = sum(u.cached_prompt_tokens or 0 for u in usage_records)
+            o_tok = sum(u.completion_tokens or 0 for u in usage_records)
+            t_tok = sum(
+                u.total_tokens
+                if u.total_tokens is not None
+                else ((u.prompt_tokens or 0) + (u.completion_tokens or 0))
+                for u in usage_records
+            )
+            cost = sum(float(u.cost or 0.0) for u in usage_records)
+            return p_tok, c_tok, o_tok, t_tok, cost
+
         for turn in range(1, self.config.max_turns + 1):
+            if turn > 1:
+                elapsed_now = time.monotonic() - started_monotonic
+                _, _, _, cum_tokens, cum_cost = _usage_totals()
+                deadline_hit = (
+                    self.config.max_wall_seconds is not None
+                    and elapsed_now >= self.config.max_wall_seconds
+                )
+                budget_hit = (
+                    (self.config.max_tokens_budget is not None and cum_tokens >= self.config.max_tokens_budget)
+                    or (self.config.max_cost_budget is not None and cum_cost >= self.config.max_cost_budget)
+                )
+                if deadline_hit or budget_hit:
+                    stop_reason = "deadline_stop_loss" if deadline_hit else "budget_stop_loss"
+                    if graph.node_count > 1 or total_tool_calls > 0:
+                        final_answer = await self._force_final_turn(
+                            turn=len(trace) + 1,
+                            sys_prompt=sys_prompt,
+                            objective=objective,
+                            initial_context=initial_context,
+                            graph=graph,
+                            recent_observations=recent_observations,
+                            trace=trace,
+                            usage_records=usage_records,
+                            read_memory=(
+                                memory if self.config.enable_read_coverage_memory else None
+                            ),
+                        )
+                    break
+
             prompt, visible_memory, visible_symbol_keys = self._build_turn_prompt_with_visibility(
                 turn=turn,
                 objective=objective,
@@ -213,9 +268,22 @@ class InteractiveAgentLoop:
                 executed_ledger=executed_ledger,
                 read_memory=memory if self.config.enable_read_coverage_memory else None,
             )
-            parsed, err = await self._request_action(
+            parsed, err, hard_budget_exhausted = await self._request_action_checked(
                 prompt, sys_prompt, usage_records=usage_records,
             )
+            if hard_budget_exhausted:
+                model_errors.append(err)
+                trace.append(
+                    InteractiveTurnRecord(
+                        turn=turn,
+                        action="error",
+                        rationale="hard LLM budget exhausted; stopping loop gracefully",
+                        stalled=True,
+                        error=err,
+                    )
+                )
+                stop_reason = "budget_stop_loss"
+                break
             if parsed is None:
                 model_errors.append(err)
                 trace.append(
@@ -508,6 +576,10 @@ class InteractiveAgentLoop:
                 ),
             )
 
+        p_tok, c_tok, o_tok, t_tok, total_cost = _usage_totals()
+        cache_hit_ratio = round(c_tok / p_tok, 4) if p_tok > 0 else 0.0
+        elapsed_seconds = round(time.monotonic() - started_monotonic, 3)
+
         reread_waste_ratio = (
             round((overlap_skips + duplicate_skips) / read_calls_total, 4)
             if read_calls_total > 0
@@ -515,6 +587,7 @@ class InteractiveAgentLoop:
         )
         telemetry = {
             "enable_read_coverage_memory": self.config.enable_read_coverage_memory,
+            "prefix_stable_prompt": self.config.prefix_stable_prompt,
             "unique_files_read": memory.unique_files_read(),
             "unique_lines_read": memory.unique_lines_read(),
             "read_calls_total": read_calls_total,
@@ -524,6 +597,13 @@ class InteractiveAgentLoop:
             "reread_waste_ratio": reread_waste_ratio,
             "outline_tool_calls": outline_tool_calls,
             "symbol_tool_calls": symbol_tool_calls,
+            "prompt_tokens": p_tok,
+            "cached_prompt_tokens": c_tok,
+            "completion_tokens": o_tok,
+            "total_tokens": t_tok,
+            "cache_hit_ratio": cache_hit_ratio,
+            "total_cost": round(total_cost, 6),
+            "elapsed_seconds": elapsed_seconds,
         }
         return InteractiveLoopResult(
             stop_reason=stop_reason,
@@ -552,33 +632,61 @@ class InteractiveAgentLoop:
         read_memory: ReadCoverageMemory | None = None,
     ) -> dict[str, Any]:
         """Give a stalled run one bounded chance to converge from the graph."""
-        parts = [
-            "FINAL TURN: emit action='finish' based on the Fact Graph",
-            f"OBJECTIVE:\n{objective}",
-        ]
-        if initial_context:
-            parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
-        parts.append(graph.render_compact_brief(max_chars=3200))
-        if read_memory is not None:
-            coverage_text = read_memory.render_ledger(max_chars=800)
-            if coverage_text:
-                parts.append("READ CODE COVERAGE:\n" + coverage_text)
-        if recent_observations:
+        if self.config.prefix_stable_prompt:
+            parts = [f"OBJECTIVE:\n{objective}"]
+            if initial_context:
+                parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
+            if recent_observations:
+                if read_memory is not None:
+                    obs_text, _, _ = format_prioritized_observations_with_visible(
+                        recent_observations,
+                        max_items=self.config.max_recent_observations,
+                        max_chars=max(
+                            self.config.observation_budget_chars,
+                            self.config.max_tool_output_chars * 3,
+                        ),
+                        prefix_stable=True,
+                    )
+                else:
+                    obs_text = _format_recent_observations(
+                        recent_observations[-6:],
+                        max(self.config.max_tool_output_chars * 3, 9600),
+                    )
+                parts.append("RECENT TOOL OBSERVATIONS:\n" + obs_text)
+            parts.append(graph.render_compact_brief(max_chars=3200, append_only=True))
             if read_memory is not None:
-                obs_text = format_prioritized_observations(
-                    recent_observations,
-                    max_items=self.config.max_recent_observations,
-                    max_chars=max(
-                        self.config.observation_budget_chars,
-                        self.config.max_tool_output_chars * 3,
-                    ),
-                )
-            else:
-                obs_text = _format_recent_observations(
-                    recent_observations[-6:],
-                    max(self.config.max_tool_output_chars * 3, 9600),
-                )
-            parts.append("RECENT TOOL OBSERVATIONS:\n" + obs_text)
+                coverage_text = read_memory.render_ledger(max_chars=800)
+                if coverage_text:
+                    parts.append("READ CODE COVERAGE:\n" + coverage_text)
+            parts.append("FINAL TURN: emit action='finish' based on the Fact Graph and observations above.")
+        else:
+            parts = [
+                "FINAL TURN: emit action='finish' based on the Fact Graph",
+                f"OBJECTIVE:\n{objective}",
+            ]
+            if initial_context:
+                parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
+            parts.append(graph.render_compact_brief(max_chars=3200))
+            if read_memory is not None:
+                coverage_text = read_memory.render_ledger(max_chars=800)
+                if coverage_text:
+                    parts.append("READ CODE COVERAGE:\n" + coverage_text)
+            if recent_observations:
+                if read_memory is not None:
+                    obs_text = format_prioritized_observations(
+                        recent_observations,
+                        max_items=self.config.max_recent_observations,
+                        max_chars=max(
+                            self.config.observation_budget_chars,
+                            self.config.max_tool_output_chars * 3,
+                        ),
+                    )
+                else:
+                    obs_text = _format_recent_observations(
+                        recent_observations[-6:],
+                        max(self.config.max_tool_output_chars * 3, 9600),
+                    )
+                parts.append("RECENT TOOL OBSERVATIONS:\n" + obs_text)
         parsed, err = await self._request_action(
             "\n\n".join(parts), sys_prompt, usage_records=usage_records,
         )
@@ -641,31 +749,9 @@ class InteractiveAgentLoop:
         executed_ledger: Sequence[str] = (),
         read_memory: ReadCoverageMemory | None = None,
     ) -> tuple[str, ReadCoverageMemory, set[str]]:
-        parts = [
-            f"TURN {turn}/{self.config.max_turns}",
-            f"OBJECTIVE:\n{objective}",
-        ]
-        if initial_context:
-            parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
-        if graph.node_count:
-            parts.append(graph.render_compact_brief(max_chars=3200))
-        if read_memory is not None:
-            coverage_text = read_memory.render_ledger(max_chars=800)
-            if coverage_text:
-                parts.append(
-                    "READ CODE COVERAGE (already inspected; avoid re-reading slices still shown below):\n"
-                    + coverage_text
-                )
-        if executed_ledger:
-            ledger_text = ", ".join(executed_ledger)
-            if len(ledger_text) > 700:
-                ledger_text = "... " + ledger_text[-696:]
-            parts.append(
-                "ALREADY EXECUTED (do NOT repeat identical queries):\n"
-                + ledger_text
-            )
         visible_memory = ReadCoverageMemory()
         visible_symbol_keys: set[str] = set()
+        obs_block = ""
         if recent_observations:
             if read_memory is not None:
                 obs_text, visible_memory, visible_symbol_keys = (
@@ -673,6 +759,7 @@ class InteractiveAgentLoop:
                         recent_observations,
                         max_items=self.config.max_recent_observations,
                         max_chars=self.config.observation_budget_chars,
+                        prefix_stable=self.config.prefix_stable_prompt,
                     )
                 )
             else:
@@ -680,7 +767,63 @@ class InteractiveAgentLoop:
                     recent_observations,
                     max(self.config.max_tool_output_chars * 3, 9600),
                 )
-            parts.append("RECENT TOOL OBSERVATIONS:\n" + obs_text)
+            obs_block = "RECENT TOOL OBSERVATIONS:\n" + obs_text
+
+        if self.config.prefix_stable_prompt:
+            # 3-Zone Prefix-Stable Layout for KV-cache reuse across turns:
+            # Zone 1 (Immutable): OBJECTIVE + INITIAL CONTEXT
+            # Zone 2 (Append-Only): RECENT TOOL OBSERVATIONS
+            # Zone 3 (Mutable Tail): FactGraph + READ CODE COVERAGE + ALREADY EXECUTED + TURN
+            parts: list[str] = [f"OBJECTIVE:\n{objective}"]
+            if initial_context:
+                parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
+            if obs_block:
+                parts.append(obs_block)
+            if graph.node_count:
+                parts.append(graph.render_compact_brief(max_chars=3200, append_only=True))
+            if read_memory is not None:
+                coverage_text = read_memory.render_ledger(max_chars=800)
+                if coverage_text:
+                    parts.append(
+                        "READ CODE COVERAGE (already inspected; avoid re-reading slices still shown above):\n"
+                        + coverage_text
+                    )
+            if executed_ledger:
+                ledger_text = ", ".join(executed_ledger)
+                if len(ledger_text) > 700:
+                    ledger_text = "... " + ledger_text[-696:]
+                parts.append(
+                    "ALREADY EXECUTED (do NOT repeat identical queries):\n"
+                    + ledger_text
+                )
+            parts.append(f"TURN {turn}/{self.config.max_turns}")
+        else:
+            parts = [
+                f"TURN {turn}/{self.config.max_turns}",
+                f"OBJECTIVE:\n{objective}",
+            ]
+            if initial_context:
+                parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
+            if graph.node_count:
+                parts.append(graph.render_compact_brief(max_chars=3200))
+            if read_memory is not None:
+                coverage_text = read_memory.render_ledger(max_chars=800)
+                if coverage_text:
+                    parts.append(
+                        "READ CODE COVERAGE (already inspected; avoid re-reading slices still shown below):\n"
+                        + coverage_text
+                    )
+            if executed_ledger:
+                ledger_text = ", ".join(executed_ledger)
+                if len(ledger_text) > 700:
+                    ledger_text = "... " + ledger_text[-696:]
+                parts.append(
+                    "ALREADY EXECUTED (do NOT repeat identical queries):\n"
+                    + ledger_text
+                )
+            if obs_block:
+                parts.append(obs_block)
+
         if turn == self.config.max_turns:
             parts.append("FINAL TURN: emit action='finish' with your best evidence-backed answer.")
         elif self.config.max_turns >= 4 and turn == self.config.max_turns - 1:
@@ -712,13 +855,14 @@ class InteractiveAgentLoop:
         )
         return prompt
 
-    async def _request_action(
+    async def _request_action_checked(
         self,
         prompt: str,
         system_prompt: str,
         *,
         usage_records: list[LLMUsage] | None = None,
-    ) -> tuple[dict[str, Any] | None, str]:
+    ) -> tuple[dict[str, Any] | None, str, bool]:
+        """Request one structured action, distinguishing hard budget exhaustion."""
         assert self.llm is not None
         last_err = ""
         current_prompt = prompt
@@ -741,7 +885,9 @@ class InteractiveAgentLoop:
                 action = str(parsed.get("action") or "").strip().lower()
                 if action not in {"call_tool", "finish", "record_fact"}:
                     raise ValueError(f"unsupported action: {action!r}")
-                return parsed, ""
+                return parsed, "", False
+            except BudgetExhaustedError as exc:
+                return None, f"BudgetExhaustedError: {str(exc)[:160]}", True
             except Exception as exc:
                 err_usage = getattr(exc, "usage", None)
                 if usage_records is not None:
@@ -756,7 +902,19 @@ class InteractiveAgentLoop:
                         + last_err
                         + "). Return exactly one valid JSON object with action='call_tool' or 'finish'."
                     )
-        return None, last_err
+        return None, last_err, False
+
+    async def _request_action(
+        self,
+        prompt: str,
+        system_prompt: str,
+        *,
+        usage_records: list[LLMUsage] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        parsed, err, _budget_hit = await self._request_action_checked(
+            prompt, system_prompt, usage_records=usage_records,
+        )
+        return parsed, err
 
     async def _invoke_tool(
         self,
