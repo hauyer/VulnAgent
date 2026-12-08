@@ -253,6 +253,90 @@ class ReadCoverageMemory:
         }
 
 
+@dataclass(slots=True)
+class DeadEndLedger:
+    """Session-scoped negative memory tracking zero-hit queries and guarded branches.
+
+    Distinct from cross-run fuzz-harness ``NegativeMemory``: this ledger only
+    lives inside an interactive code-investigation session, reminding the agent
+    (in Zone 3 tail) not to repeat zero-hit searches or re-submit paths already
+    refuted by verified upstream guards. Never stores private reasoning.
+    """
+
+    zero_hit_queries: list[tuple[str, str]] = field(default_factory=list)
+    guarded_locations: list[dict[str, Any]] = field(default_factory=list)
+    _seen_zero: set[tuple[str, str]] = field(default_factory=set)
+    _seen_guarded: set[str] = field(default_factory=set)
+
+    def record_zero_hit(self, tool: str, query_label: str) -> bool:
+        t = str(tool or "").strip()
+        q = " ".join(str(query_label or "").split())[:80]
+        if not t or not q:
+            return False
+        key = (t, q.lower())
+        if key in self._seen_zero or len(self.zero_hit_queries) >= 24:
+            return False
+        self._seen_zero.add(key)
+        self.zero_hit_queries.append((t, q))
+        return True
+
+    def record_guarded(self, location: str, reason: str, *, turn: int = 0) -> bool:
+        loc = " ".join(str(location or "").split())[:100]
+        rsn = " ".join(str(reason or "").split())[:160]
+        if not loc or not rsn:
+            return False
+        sig = f"{loc.lower()}::{rsn[:60].lower()}"
+        if sig in self._seen_guarded or len(self.guarded_locations) >= 16:
+            return False
+        self._seen_guarded.add(sig)
+        self.guarded_locations.append({
+            "location": loc,
+            "reason": rsn,
+            "turn": int(turn),
+        })
+        return True
+
+    def merge_from(self, other: "DeadEndLedger") -> None:
+        for t, q in other.zero_hit_queries:
+            self.record_zero_hit(t, q)
+        for item in other.guarded_locations:
+            self.record_guarded(
+                str(item.get("location") or ""),
+                str(item.get("reason") or ""),
+                turn=int(item.get("turn") or 0),
+            )
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.zero_hit_queries and not self.guarded_locations
+
+    def render_ledger(self, *, max_chars: int = 500) -> str:
+        if self.is_empty:
+            return ""
+        lines: list[str] = []
+        if self.zero_hit_queries:
+            items = [f"{t.rsplit('.', 1)[-1]}({q})" for t, q in self.zero_hit_queries[-10:]]
+            lines.append("Zero-hit queries: " + "; ".join(items))
+        if self.guarded_locations:
+            g_items = [
+                f"{g['location']} [{g['reason'][:80]}]"
+                for g in self.guarded_locations[-6:]
+            ]
+            lines.append("Guarded/refuted paths: " + "; ".join(g_items))
+        text = "\n".join(lines)
+        return text[:max_chars]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "zero_hit_count": len(self.zero_hit_queries),
+            "guarded_count": len(self.guarded_locations),
+            "zero_hit_queries": [
+                {"tool": t, "query": q} for t, q in self.zero_hit_queries
+            ],
+            "guarded_locations": list(self.guarded_locations),
+        }
+
+
 def _is_low_value_observation(obs: Mapping[str, Any]) -> bool:
     status = str(obs.get("status") or "")
     if status in {"duplicate_skipped", "overlap_skipped", "error", "denied"}:
@@ -555,6 +639,7 @@ def format_prioritized_observations(
 
 
 __all__ = [
+    "DeadEndLedger",
     "ReadCoverageMemory",
     "canonicalize_tool_args",
     "extract_delivered_read_range",

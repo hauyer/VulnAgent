@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import re
 from typing import Any, Mapping, Sequence
 
 from vulnagent.contracts import AnalysisContext
@@ -30,6 +31,29 @@ from vulnagent.contracts import AnalysisContext
 FACT_GRAPH_SCHEMA = "layered-fact-graph/1"
 _MAX_TITLE_CHARS = 140
 _MAX_SUMMARY_CHARS = 480
+
+
+def _norm_entity_path(relpath: str) -> str:
+    cleaned = str(relpath or "").strip().replace("\\", "/")
+    cleaned = re.sub(r"^(?:\./)+", "", cleaned).lstrip("/")
+    return cleaned
+
+
+def canonical_file_id(relpath: str) -> str:
+    """Return canonical FactGraph node ID for a source file."""
+    return f"file:{_norm_entity_path(relpath)}"
+
+
+def canonical_symbol_id(relpath: str, symbol: str) -> str:
+    """Return canonical FactGraph node ID for a file-scoped symbol."""
+    norm = _norm_entity_path(relpath)
+    sym = str(symbol or "").strip()
+    return f"sym:{norm}:{sym}" if sym else canonical_file_id(norm)
+
+
+def canonical_entry_id(relpath: str, line: int) -> str:
+    """Return canonical FactGraph node ID for an external entrypoint line."""
+    return f"entry:{_norm_entity_path(relpath)}:{max(1, int(line))}"
 
 
 class FactKind(str, Enum):
@@ -175,6 +199,21 @@ class LayeredFactGraph:
         if existing is not None:
             merged_evidence = tuple(dict.fromkeys((*existing.evidence_ids, *node.evidence_ids)))
             merged_meta = {**existing.metadata, **node.metadata}
+            # Preserve all distinct observing agents across turns or parallel branches.
+            obs: list[str] = []
+            for src in (
+                existing.metadata.get("observed_by"),
+                [existing.source_agent],
+                node.metadata.get("observed_by"),
+                [node.source_agent],
+            ):
+                if isinstance(src, (list, tuple)):
+                    for item in src:
+                        s = str(item or "").strip()
+                        if s and s not in obs:
+                            obs.append(s)
+            if obs:
+                merged_meta["observed_by"] = obs[:12]
             node = FactNode(
                 fact_id=node.fact_id,
                 kind=node.kind or existing.kind,
@@ -185,10 +224,92 @@ class LayeredFactGraph:
                 source_agent=node.source_agent or existing.source_agent,
                 metadata=merged_meta,
             )
+        else:
+            if node.source_agent and "observed_by" not in node.metadata:
+                meta_with_obs = dict(node.metadata)
+                meta_with_obs["observed_by"] = [node.source_agent]
+                node = FactNode(
+                    fact_id=node.fact_id,
+                    kind=node.kind,
+                    title=node.title,
+                    summary=node.summary,
+                    status=node.status,
+                    evidence_ids=node.evidence_ids,
+                    source_agent=node.source_agent,
+                    metadata=meta_with_obs,
+                )
         self._nodes[node.fact_id] = node
         self._revision += 1
         self._touched[node.fact_id] = self._revision
         return node
+
+    def merge_from(self, other: "LayeredFactGraph") -> dict[str, int]:
+        """Merge another FactGraph by canonical node IDs, combining provenance and edges."""
+        shared_nodes = 0
+        added_nodes = 0
+        for fid, node in other._nodes.items():
+            if fid in self._nodes:
+                shared_nodes += 1
+            else:
+                added_nodes += 1
+            self.upsert_node(node)
+        added_edges = 0
+        for edge in other._edges.values():
+            key = (edge.source_id, edge.target_id, edge.relation)
+            if key not in self._edges:
+                added_edges += 1
+            self.add_edge(edge.source_id, edge.target_id, edge.relation)
+        return {
+            "added_nodes": added_nodes,
+            "shared_nodes": shared_nodes,
+            "added_edges": added_edges,
+        }
+
+    def find_call_paths(
+        self,
+        *,
+        max_hops: int = 3,
+        limit: int = 12,
+    ) -> list[list[str]]:
+        """Return bounded multi-hop ``calls`` chains recorded in this graph."""
+        adj: dict[str, list[str]] = {}
+        incoming: set[str] = set()
+        for edge in self._edges.values():
+            if edge.relation != "calls":
+                continue
+            adj.setdefault(edge.source_id, []).append(edge.target_id)
+            incoming.add(edge.target_id)
+        if not adj:
+            return []
+        roots = [src for src in adj if src not in incoming] or list(adj.keys())
+        paths: list[list[str]] = []
+        hops = max(1, min(int(max_hops), 5))
+        cap = max(1, int(limit))
+
+        def _dfs(curr: str, trail: list[str]) -> None:
+            if len(paths) >= cap:
+                return
+            nxts = adj.get(curr, [])
+            if not nxts or len(trail) - 1 >= hops:
+                if len(trail) >= 2:
+                    paths.append(list(trail))
+                return
+            progressed = False
+            for nxt in nxts:
+                if nxt in trail:
+                    continue
+                progressed = True
+                trail.append(nxt)
+                _dfs(nxt, trail)
+                trail.pop()
+            if not progressed and len(trail) >= 2:
+                paths.append(list(trail))
+
+        for root in roots:
+            if len(paths) >= cap:
+                break
+            _dfs(root, [root])
+        return paths
 
     def add_edge(self, source_id: str, target_id: str, relation: str) -> None:
         if not source_id or not target_id or not relation:
@@ -495,4 +616,7 @@ __all__ = [
     "FactKind",
     "FactNode",
     "LayeredFactGraph",
+    "canonical_entry_id",
+    "canonical_file_id",
+    "canonical_symbol_id",
 ]

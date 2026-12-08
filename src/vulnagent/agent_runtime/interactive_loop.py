@@ -29,13 +29,22 @@ from typing import Any
 from vulnagent.llm.base import BaseLLM, LLMUsage
 from vulnagent.llm.budget import BudgetExhaustedError
 
-from .fact_graph import FactKind, FactNode, LayeredFactGraph
+from .fact_graph import (
+    FactKind,
+    FactNode,
+    LayeredFactGraph,
+    canonical_entry_id,
+    canonical_file_id,
+    canonical_symbol_id,
+)
 from .working_memory import (
+    DeadEndLedger,
     ReadCoverageMemory,
     canonicalize_tool_args,
     extract_delivered_read_range,
     format_prioritized_observations,
     format_prioritized_observations_with_visible,
+    normalize_file_key,
 )
 
 AsyncToolFn = Callable[..., Awaitable[Any] | Any]
@@ -56,6 +65,8 @@ class InteractiveLoopConfig:
     observation_budget_chars: int = 24_000
     overlap_skip_threshold: float = 0.75
     enable_read_coverage_memory: bool = True
+    enable_auto_fact_grounding: bool = True
+    enable_dead_end_memory: bool = True
     prefix_stable_prompt: bool = True
     max_tokens_budget: int | None = None
     max_cost_budget: float | None = None
@@ -131,6 +142,7 @@ class InteractiveLoopResult:
     model_errors: list[str] = field(default_factory=list)
     usage_records: list[LLMUsage] = field(default_factory=list)
     read_coverage: dict[str, Any] = field(default_factory=dict)
+    dead_ends: dict[str, Any] = field(default_factory=dict)
     telemetry: dict[str, Any] = field(default_factory=dict)
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -147,6 +159,8 @@ class InteractiveLoopResult:
         }
         if self.read_coverage:
             payload["read_coverage"] = self.read_coverage
+        if self.dead_ends:
+            payload["dead_ends"] = self.dead_ends
         if self.telemetry:
             payload["telemetry"] = self.telemetry
         return payload
@@ -177,12 +191,14 @@ class InteractiveAgentLoop:
         initial_context: str = "",
         fact_graph: LayeredFactGraph | None = None,
         read_memory: ReadCoverageMemory | None = None,
+        dead_end_memory: DeadEndLedger | None = None,
         system_prompt: str = "",
         finish_schema_hint: str = "",
     ) -> InteractiveLoopResult:
         """Execute up to ``config.max_turns`` bounded observe-act turns."""
         graph = fact_graph if fact_graph is not None else LayeredFactGraph()
         memory = read_memory if read_memory is not None else ReadCoverageMemory()
+        dead_ends = dead_end_memory if dead_end_memory is not None else DeadEndLedger()
         if self.llm is None:
             return InteractiveLoopResult(
                 stop_reason="model_unavailable",
@@ -206,6 +222,8 @@ class InteractiveAgentLoop:
         re_reads_after_eviction = 0
         outline_tool_calls = 0
         symbol_tool_calls = 0
+        auto_grounded_nodes = 0
+        auto_grounded_edges = 0
         final_answer: dict[str, Any] = {}
         stop_reason = "max_turns"
         started_monotonic = time.monotonic()
@@ -267,6 +285,7 @@ class InteractiveAgentLoop:
                 ),
                 executed_ledger=executed_ledger,
                 read_memory=memory if self.config.enable_read_coverage_memory else None,
+                dead_ends=dead_ends if self.config.enable_dead_end_memory else None,
             )
             parsed, err, hard_budget_exhausted = await self._request_action_checked(
                 prompt, sys_prompt, usage_records=usage_records,
@@ -342,6 +361,15 @@ class InteractiveAgentLoop:
                 counter_evidence=counter_evidence,
                 confidence=confidence,
             )
+            if (
+                self.config.enable_dead_end_memory
+                and phase == "critique"
+                and counter_evidence
+                and confidence is not None
+                and confidence < 0.35
+            ):
+                loc_hint = hypothesis_delta or rationale or f"turn_{turn}"
+                dead_ends.record_guarded(loc_hint, counter_evidence, turn=turn)
 
             if action == "finish":
                 raw_answer = parsed.get("answer")
@@ -503,18 +531,26 @@ class InteractiveAgentLoop:
                 elif tool_name == "code.read_symbol":
                     symbol_tool_calls += 1
                 status, output_text = await self._invoke_tool(tool_name, args_dict)
-                if (
-                    status == "ok"
-                    and tool_name in {"code.read_lines", "code.read_symbol"}
-                ):
+                if status == "ok":
                     try:
                         parsed_out = json.loads(output_text)
                     except (TypeError, ValueError):
                         parsed_out = None
                     if isinstance(parsed_out, Mapping):
-                        delivered = extract_delivered_read_range(parsed_out)
-                        if delivered is not None:
-                            memory.record_read(*delivered)
+                        if tool_name in {"code.read_lines", "code.read_symbol"}:
+                            delivered = extract_delivered_read_range(parsed_out)
+                            if delivered is not None:
+                                memory.record_read(*delivered)
+                        if self.config.enable_auto_fact_grounding:
+                            n_nodes, n_edges = self._auto_ground_tool_result(
+                                tool_name,
+                                canonical_args,
+                                parsed_out,
+                                graph,
+                                dead_ends if self.config.enable_dead_end_memory else None,
+                            )
+                            auto_grounded_nodes += n_nodes
+                            auto_grounded_edges += n_edges
                 executed_ledger.append(_compact_call_label(tool_name, args_dict))
                 recent_observations.append({
                     "tool": tool_name,
@@ -587,6 +623,8 @@ class InteractiveAgentLoop:
         )
         telemetry = {
             "enable_read_coverage_memory": self.config.enable_read_coverage_memory,
+            "enable_auto_fact_grounding": self.config.enable_auto_fact_grounding,
+            "enable_dead_end_memory": self.config.enable_dead_end_memory,
             "prefix_stable_prompt": self.config.prefix_stable_prompt,
             "unique_files_read": memory.unique_files_read(),
             "unique_lines_read": memory.unique_lines_read(),
@@ -597,6 +635,10 @@ class InteractiveAgentLoop:
             "reread_waste_ratio": reread_waste_ratio,
             "outline_tool_calls": outline_tool_calls,
             "symbol_tool_calls": symbol_tool_calls,
+            "auto_grounded_nodes": auto_grounded_nodes,
+            "auto_grounded_edges": auto_grounded_edges,
+            "dead_end_zero_hits": len(dead_ends.zero_hit_queries),
+            "dead_end_guarded": len(dead_ends.guarded_locations),
             "prompt_tokens": p_tok,
             "cached_prompt_tokens": c_tok,
             "completion_tokens": o_tok,
@@ -615,6 +657,7 @@ class InteractiveAgentLoop:
             model_errors=model_errors,
             usage_records=usage_records,
             read_coverage=memory.to_dict(),
+            dead_ends=(dead_ends.to_dict() if not dead_ends.is_empty else {}),
             telemetry=telemetry,
         )
 
@@ -748,6 +791,7 @@ class InteractiveAgentLoop:
         recent_observations: list[dict[str, Any]],
         executed_ledger: Sequence[str] = (),
         read_memory: ReadCoverageMemory | None = None,
+        dead_ends: DeadEndLedger | None = None,
     ) -> tuple[str, ReadCoverageMemory, set[str]]:
         visible_memory = ReadCoverageMemory()
         visible_symbol_keys: set[str] = set()
@@ -796,6 +840,13 @@ class InteractiveAgentLoop:
                     "ALREADY EXECUTED (do NOT repeat identical queries):\n"
                     + ledger_text
                 )
+            if dead_ends is not None and not dead_ends.is_empty:
+                de_text = dead_ends.render_ledger(max_chars=500)
+                if de_text:
+                    parts.append(
+                        "DEAD-ENDS & VERIFIED GUARDS (do NOT repeat zero-hit searches or resubmit guarded paths):\n"
+                        + de_text
+                    )
             parts.append(f"TURN {turn}/{self.config.max_turns}")
         else:
             parts = [
@@ -1031,6 +1082,225 @@ class InteractiveAgentLoop:
             return "ok", serialized
         except Exception as exc:
             return "error", f"{type(exc).__name__}: {str(exc)[:200]}"
+
+    def _auto_ground_tool_result(
+        self,
+        tool_name: str,
+        canonical_args: Mapping[str, Any],
+        payload: Mapping[str, Any],
+        graph: LayeredFactGraph,
+        dead_ends: DeadEndLedger | None,
+    ) -> tuple[int, int]:
+        """Deterministically ground verified tool facts into canonical FactGraph entities.
+
+        Prevents explored symbols, entrypoints, and call-graph edges from
+        evaporating if raw observations are later compacted, while recording
+        zero-hit queries in ``dead_ends``. Returns ``(nodes_upserted, edges_added)``.
+        """
+        if payload.get("error"):
+            return 0, 0
+        nodes_added = 0
+        edges_added = 0
+        agent = self.worker_name
+
+        if tool_name == "code.search_text":
+            hits = payload.get("hits")
+            if dead_ends is not None and isinstance(hits, list) and not hits:
+                q = str(canonical_args.get("query") or payload.get("query") or "")
+                dead_ends.record_zero_hit(tool_name, q)
+            return 0, 0
+
+        if tool_name == "code.read_symbol":
+            rel = normalize_file_key(str(payload.get("file") or ""))
+            sym = str(payload.get("symbol") or "").strip()
+            s_line = int(payload.get("start_line") or 0)
+            e_line = int(payload.get("end_line") or 0)
+            if rel and sym and s_line >= 1:
+                fid = canonical_symbol_id(rel, sym)
+                graph.upsert_node(FactNode(
+                    fact_id=fid,
+                    kind=FactKind.CODE_LOCATION.value,
+                    title=f"{rel}:{s_line}-{e_line} {sym}",
+                    summary=f"Verified symbol {sym} in {rel} lines {s_line}-{e_line}.",
+                    status="grounded",
+                    source_agent=agent,
+                    metadata={
+                        "file": rel,
+                        "symbol": sym,
+                        "start_line": s_line,
+                        "end_line": e_line,
+                        "grounded": True,
+                    },
+                ))
+                nodes_added += 1
+            return nodes_added, edges_added
+
+        if tool_name == "code.inspect_function_ops":
+            rel = normalize_file_key(str(payload.get("file") or ""))
+            sym = str(payload.get("symbol") or "").strip()
+            s_line = int(payload.get("start_line") or 0)
+            e_line = int(payload.get("end_line") or 0)
+            ops_text = str(payload.get("ops_text") or "")
+            if rel and sym and s_line >= 1:
+                fid = canonical_symbol_id(rel, sym)
+                op_preview = "; ".join(ops_text.splitlines()[:6])[:260]
+                has_guard = "[auth_guard]" in ops_text
+                graph.upsert_node(FactNode(
+                    fact_id=fid,
+                    kind=FactKind.CODE_LOCATION.value,
+                    title=f"{rel}:{s_line}-{e_line} {sym}",
+                    summary=(
+                        f"Ops in {sym} ({rel}:{s_line}-{e_line}): {op_preview}"
+                        if op_preview
+                        else f"Inspected {sym} ({rel}:{s_line}-{e_line}), no security ops."
+                    ),
+                    status="grounded",
+                    source_agent=agent,
+                    metadata={
+                        "file": rel,
+                        "symbol": sym,
+                        "start_line": s_line,
+                        "end_line": e_line,
+                        "has_auth_guard": has_guard,
+                        "ops_count": int(payload.get("ops_count") or 0),
+                    },
+                ))
+                nodes_added += 1
+            return nodes_added, edges_added
+
+        if tool_name == "code.find_callers":
+            sym = str(payload.get("symbol") or canonical_args.get("symbol") or "").strip()
+            defs = payload.get("definitions") or []
+            callers = payload.get("callers") or []
+            if dead_ends is not None and not defs and not callers and sym:
+                dead_ends.record_zero_hit(tool_name, sym)
+                return 0, 0
+            def_rel = normalize_file_key(
+                str((defs[0].get("file") if defs and isinstance(defs[0], Mapping) else "")
+                    or canonical_args.get("def_file") or "")
+            )
+            def_line = int(defs[0].get("line") or 1) if defs and isinstance(defs[0], Mapping) else 1
+            if not (def_rel and sym):
+                return 0, 0
+            callee_id = canonical_symbol_id(def_rel, sym)
+            graph.upsert_node(FactNode(
+                fact_id=callee_id,
+                kind=FactKind.CODE_LOCATION.value,
+                title=f"{def_rel}:{def_line} {sym}",
+                summary=f"Callee symbol {sym} defined at {def_rel}:{def_line}.",
+                status="observed",
+                source_agent=agent,
+                metadata={"file": def_rel, "symbol": sym, "start_line": def_line},
+            ))
+            nodes_added += 1
+            for call in callers[:6]:
+                if not isinstance(call, Mapping):
+                    continue
+                c_rel = normalize_file_key(str(call.get("file") or ""))
+                c_line = int(call.get("line") or 0)
+                if not c_rel or c_line < 1:
+                    continue
+                enc = call.get("enclosing")
+                enc_name = str(enc.get("name") or "").strip() if isinstance(enc, Mapping) else ""
+                enc_line = int(enc.get("line") or c_line) if isinstance(enc, Mapping) else c_line
+                caller_id = (
+                    canonical_symbol_id(c_rel, enc_name)
+                    if enc_name
+                    else canonical_entry_id(c_rel, enc_line)
+                )
+                graph.upsert_node(FactNode(
+                    fact_id=caller_id,
+                    kind=FactKind.CODE_LOCATION.value,
+                    title=f"{c_rel}:{enc_line} {enc_name or 'callsite'}",
+                    summary=f"Calls {sym} at {c_rel}:{c_line}.",
+                    status="observed",
+                    source_agent=agent,
+                    metadata={"file": c_rel, "symbol": enc_name, "start_line": enc_line, "call_line": c_line},
+                ))
+                graph.add_edge(caller_id, callee_id, "calls")
+                nodes_added += 1
+                edges_added += 1
+            return nodes_added, edges_added
+
+        if tool_name == "code.resolve_callee":
+            caller_rel = normalize_file_key(str(payload.get("caller_file") or canonical_args.get("relpath") or ""))
+            sym = str(payload.get("symbol") or canonical_args.get("symbol") or "").strip()
+            defs = payload.get("definitions") or []
+            if dead_ends is not None and not defs and sym:
+                dead_ends.record_zero_hit(tool_name, f"{caller_rel}->{sym}")
+                return 0, 0
+            if not caller_rel:
+                return 0, 0
+            caller_node = canonical_file_id(caller_rel)
+            graph.upsert_node(FactNode(
+                fact_id=caller_node,
+                kind=FactKind.CODE_LOCATION.value,
+                title=caller_rel,
+                summary=f"Caller module {caller_rel} referencing {sym}.",
+                status="observed",
+                source_agent=agent,
+                metadata={"file": caller_rel},
+            ))
+            nodes_added += 1
+            for item in defs[:4]:
+                if not isinstance(item, Mapping):
+                    continue
+                d_rel = normalize_file_key(str(item.get("file") or ""))
+                d_sym = str(item.get("symbol") or sym).strip()
+                d_start = int(item.get("start_line") or 0)
+                d_end = int(item.get("end_line") or d_start)
+                if not d_rel or not d_sym or d_start < 1:
+                    continue
+                target_id = canonical_symbol_id(d_rel, d_sym)
+                graph.upsert_node(FactNode(
+                    fact_id=target_id,
+                    kind=FactKind.CODE_LOCATION.value,
+                    title=f"{d_rel}:{d_start}-{d_end} {d_sym}",
+                    summary=f"Resolved callee {d_sym} via {item.get('via', 'scan')} at {d_rel}:{d_start}-{d_end}.",
+                    status="observed",
+                    source_agent=agent,
+                    metadata={
+                        "file": d_rel,
+                        "symbol": d_sym,
+                        "start_line": d_start,
+                        "end_line": d_end,
+                        "via": str(item.get("via") or ""),
+                    },
+                ))
+                graph.add_edge(caller_node, target_id, "calls")
+                nodes_added += 1
+                edges_added += 1
+            return nodes_added, edges_added
+
+        if tool_name == "code.list_entrypoints":
+            total_m = int(payload.get("total_matched") or 0)
+            if dead_ends is not None and total_m == 0:
+                q_lbl = str(canonical_args.get("query") or canonical_args.get("directory") or "all")
+                dead_ends.record_zero_hit(tool_name, q_lbl)
+                return 0, 0
+            raw_text = str(payload.get("entries_text") or "")
+            for line in raw_text.splitlines()[:6]:
+                m = re.match(r"^([^:\s]+):(\d+)\s+\[(\w+)\]\s+([^|]+)", line.strip())
+                if not m:
+                    continue
+                e_rel = normalize_file_key(m.group(1))
+                e_line = int(m.group(2))
+                e_kind = m.group(3)
+                e_name = m.group(4).strip()
+                eid = canonical_entry_id(e_rel, e_line)
+                graph.upsert_node(FactNode(
+                    fact_id=eid,
+                    kind=FactKind.CODE_LOCATION.value,
+                    title=f"{e_rel}:{e_line} [{e_kind}] {e_name}",
+                    summary=f"External entrypoint ({e_kind}) {e_name} at {e_rel}:{e_line}.",
+                    status="observed",
+                    source_agent=agent,
+                    metadata={"file": e_rel, "start_line": e_line, "entry_kind": e_kind},
+                ))
+                nodes_added += 1
+            return nodes_added, edges_added
+
+        return 0, 0
 
     def _ingest_facts(
         self,
