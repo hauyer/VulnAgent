@@ -976,6 +976,30 @@ class InteractiveAgentLoop:
                                 break
                             keep = max(40, int(keep * 0.75))
                         ordered["outline_text"] = outline_text[:keep] + suffix
+                    elif isinstance(ordered.get("entries_text"), str):
+                        suffix = "\n... [entries truncated; pass directory or query to narrow]"
+                        entries_text = ordered["entries_text"]
+                        keep = max(40, len(entries_text))
+                        while keep > 40:
+                            probe = dict(ordered)
+                            probe["entries_text"] = entries_text[:keep] + suffix
+                            if (len(json.dumps(probe, ensure_ascii=False))
+                                    <= self.config.max_tool_output_chars):
+                                break
+                            keep = max(40, int(keep * 0.75))
+                        ordered["entries_text"] = entries_text[:keep] + suffix
+                    elif isinstance(ordered.get("ops_text"), str):
+                        suffix = "\n... [ops truncated; lower max_ops or read_symbol directly]"
+                        ops_text = ordered["ops_text"]
+                        keep = max(40, len(ops_text))
+                        while keep > 40:
+                            probe = dict(ordered)
+                            probe["ops_text"] = ops_text[:keep] + suffix
+                            if (len(json.dumps(probe, ensure_ascii=False))
+                                    <= self.config.max_tool_output_chars):
+                                break
+                            keep = max(40, int(keep * 0.75))
+                        ordered["ops_text"] = ops_text[:keep] + suffix
                     else:
                         for key in ("hits", "callers", "anomalies", "definitions", "symbols"):
                             values = ordered.get(key)
@@ -1164,6 +1188,17 @@ def _compact_call_label(tool_name: str, args: Mapping[str, Any]) -> str:
     if tool_name == "code.search_text":
         q = str(args.get("query") or args.get("pattern") or args.get("text") or "?")[:28]
         return f"search_text({q!r})"
+    if tool_name == "code.list_entrypoints":
+        q = str(args.get("query") or args.get("directory") or args.get("kind") or "all")[:28]
+        return f"list_entrypoints({q})"
+    if tool_name == "code.resolve_callee":
+        rel = str(args.get("relpath") or args.get("file") or "?")
+        sym = str(args.get("symbol") or args.get("callee") or "?")
+        return f"resolve_callee({rel}->{sym})"
+    if tool_name == "code.inspect_function_ops":
+        rel = str(args.get("relpath") or args.get("file") or "?")
+        sym = str(args.get("symbol") or "?")
+        return f"inspect_function_ops({rel}:{sym})"
     preview = ",".join(f"{k}={str(v)[:20]}" for k, v in list(args.items())[:2])
     return f"{short_tool}({preview})"
 

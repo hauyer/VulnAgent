@@ -32,7 +32,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .symbol_outline import _language_for, extract_symbol_spans, find_enclosing_symbol
+from .symbol_outline import (
+    _language_for,
+    _mask_source_lines,
+    extract_symbol_spans,
+    find_enclosing_symbol,
+)
 
 _SOURCE_EXTENSIONS = frozenset({
     ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".svelte", ".vue",
@@ -49,6 +54,111 @@ _DENYLIST_SEGMENTS = frozenset({
 })
 _MAX_FILE_BYTES = 1_024 * 1_024
 _MAX_READ_SPAN = 220
+
+_CLI_ENTRY_RE = re.compile(
+    r"(?:@(?:click|typer|cli|app)\.(?:command|group)\b"
+    r"|\.add_parser\s*\(\s*['\"](?P<py_cmd>[^'\"]{1,60})['\"]"
+    r"|cobra\.Command\s*\{[^}]*Use\s*:\s*['\"](?P<go_cmd>[^'\"]{1,60})['\"]"
+    r"|\.command\s*\(\s*['\"](?P<js_cmd>[^'\"]{1,60})['\"])",
+    re.IGNORECASE,
+)
+_PUBLIC_ENTRY_STEMS = frozenset({
+    "__init__", "api", "index", "main", "cli", "client", "server", "app", "mod",
+    "entry", "entrypoint", "public", "facade",
+})
+_IMPORT_SPEC_PY_FROM_RE = re.compile(
+    r"^\s*from\s+(?P<mod>[A-Za-z0-9_.]+)\s+import\s+(?P<names>.+)$"
+)
+_IMPORT_SPEC_PY_IMP_RE = re.compile(
+    r"^\s*import\s+(?P<mods>[A-Za-z0-9_.,\s]+?)(?:\s+as\s+\w+)?$"
+)
+_IMPORT_SPEC_JS_RE = re.compile(
+    r"""(?:from\s+['"](?P<es>[^'"]+)['"]|require\s*\(\s*['"](?P<cjs>[^'"]+)['"]\s*\))"""
+)
+_IMPORT_SPEC_GO_RE = re.compile(r'^\s*(?:\w+\s+)?"(?P<pkg>[^"]+)"')
+_IMPORT_SPEC_C_RE = re.compile(r'^\s*#\s*include\s*"(?P<hdr>[^"]+)"')
+
+_OP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("exec_cmd", re.compile(
+        r"\b(?:subprocess\.[A-Za-z_]\w*|os\.system|os\.popen|exec\.Command(?:Context)?|"
+        r"child_process|execSync|execFile|spawn(?:Sync)?|StartProcess|syscall\.Exec|"
+        r"eval|exec)\s*\(",
+        re.IGNORECASE,
+    )),
+    ("dynamic_load", re.compile(
+        r"\b(?:importlib\.[A-Za-z_]\w*|import_module|__import__|load_module|"
+        r"pickle\.loads?|yaml\.(?:unsafe_)?load|marshal\.loads?|new\s+Function|require)\s*\(",
+        re.IGNORECASE,
+    )),
+    ("io_fs", re.compile(
+        r"(?:\bopen\s*\(|\bos\.path\.join\s*\(|\bshutil\.(?:move|copy|copyfile|unpack_archive|rmtree)\s*\(|"
+        r"\btarfile\.|\bzipfile\.|\bZipFile\s*\(|\bos\.(?:remove|rename|unlink|chmod|symlink|link)\s*\(|"
+        r"\b(?:writeFile|writeFileSync|createWriteStream|os\.WriteFile|os\.OpenFile)\b|"
+        r"\.(?:write|write_bytes|write_text|extract|extractall|unlink)\s*\()",
+        re.IGNORECASE,
+    )),
+    ("db_store", re.compile(
+        r"(?:\bsession\.(?:scalar|execute|query|add|commit|delete|merge|flush)\s*\(|"
+        r"\b(?:run_in_threadpool|to_thread)\s*\(|"
+        r"\.(?:save|insert|upsert|update|delete|remove|execute|query)\s*\(|"
+        r"\b(?:save|write|update|delete|insert|upsert|store|persist|overwrite)_[a-z0-9_]+\s*\()",
+        re.IGNORECASE,
+    )),
+    ("network", re.compile(
+        r"(?:\brequests\.(?:get|post|put|delete|patch|head|request)\s*\(|"
+        r"\b(?:httpx|urllib|urlopen|aiohttp)\b|\bfetch\s*\(|\bhttp\.NewRequest\b|"
+        r"\bclient\.Do\s*\(|\b(?:Navigate|page\.goto|Page\.goto)\s*\()",
+        re.IGNORECASE,
+    )),
+)
+_OP_NON_EXEC_RE = re.compile(
+    r"^\s*(?:(?:log|logger|logging|console|structlog)\.[A-Za-z_]+\s*\(|"
+    r"print\s*\(|(?:import|from|export\s+type|type|interface|def|async\s+def|class|func)\b)",
+    re.IGNORECASE,
+)
+_OP_GENERIC_CALL_RE = re.compile(
+    r"\b(?:await\s+)?(?:[A-Za-z_$][\w$]*\.)?[A-Za-z_$][\w$]{2,}\s*\("
+)
+_OP_CALL_CONTROL_STOP = frozenset({
+    "if", "for", "while", "switch", "catch", "return", "isinstance", "len",
+    "str", "int", "float", "bool", "dict", "list", "set", "tuple", "range",
+    "enumerate", "zip", "super", "type", "hasattr", "ValueError", "TypeError",
+    "RuntimeError", "KeyError", "HTTPException",
+})
+
+_TOOL_PROFILES: dict[str, frozenset[str]] = {
+    "all": frozenset({
+        "code.list_files",
+        "code.search_text",
+        "code.read_lines",
+        "code.find_callers",
+        "code.diff_sibling_routes",
+        "code.get_outline",
+        "code.read_symbol",
+        "code.list_entrypoints",
+        "code.resolve_callee",
+        "code.inspect_function_ops",
+    }),
+    "bottom_up": frozenset({
+        "code.list_files",
+        "code.search_text",
+        "code.read_lines",
+        "code.get_outline",
+        "code.read_symbol",
+        "code.find_callers",
+        "code.inspect_function_ops",
+    }),
+    "top_down": frozenset({
+        "code.list_files",
+        "code.search_text",
+        "code.read_lines",
+        "code.get_outline",
+        "code.read_symbol",
+        "code.list_entrypoints",
+        "code.diff_sibling_routes",
+        "code.resolve_callee",
+    }),
+}
 
 _ROUTE_DECL_RE = re.compile(
     r"(?:"
@@ -1054,9 +1164,552 @@ class WorkspaceCodeBrowser:
             "anomalies": anomalies[:cap],
         }
 
+    def list_entrypoints(
+        self,
+        *,
+        directory: str = "",
+        kind: str = "all",
+        query: str = "",
+        limit: int = 40,
+    ) -> dict[str, Any]:
+        """Enumerate external attack-surface entrypoints (routes, CLI, exports, workflows).
+
+        Excludes test and example trees by default. Returns both structured
+        ``entries`` and a compact ``entries_text`` rendering for prompt economy.
+        """
+        norm_kind = str(kind or "all").strip().lower()
+        if norm_kind not in {"all", "route", "cli", "export", "workflow"}:
+            norm_kind = "all"
+        q_low = str(query or "").strip().lower()
+        cap = max(1, min(int(limit), 80))
+
+        entries: list[dict[str, Any]] = []
+        seen: set[tuple[str, int, str]] = set()
+        files_scanned = 0
+
+        def _add_entry(
+            rel: str, lineno: int, entry_kind: str, name: str, snippet: str,
+        ) -> None:
+            if q_low and q_low not in f"{rel} {name} {snippet}".lower():
+                return
+            key = (rel, int(lineno), entry_kind)
+            if key in seen:
+                return
+            seen.add(key)
+            entries.append({
+                "file": rel,
+                "line": int(lineno),
+                "kind": entry_kind,
+                "name": name[:80],
+                "snippet": snippet.strip()[:140],
+            })
+
+        try:
+            iter_files = self._iter_source_files(directory=directory)
+        except ValueError as exc:
+            return {"tool": "code.list_entrypoints", "error": str(exc), "entries": []}
+
+        for rel, path in iter_files:
+            if is_test_path(rel) or is_example_path(rel):
+                continue
+            files_scanned += 1
+            rel_low = rel.lower()
+            is_workflow_file = (
+                rel_low.startswith(".github/")
+                and rel_low.endswith((".yml", ".yaml"))
+            )
+            if is_workflow_file:
+                if norm_kind not in {"all", "workflow"}:
+                    continue
+                try:
+                    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                for span in extract_symbol_spans(rel, lines, max_symbols=60):
+                    if span.name in {"on", "runs"} or span.kind == "route":
+                        snip = lines[span.start_line - 1] if 1 <= span.start_line <= len(lines) else span.name
+                        _add_entry(rel, span.start_line, "workflow", span.name, snip)
+                continue
+
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            lines = text.splitlines()
+
+            if norm_kind in {"all", "route"}:
+                is_dispatcher = bool(_DISPATCH_FILE_RE.search(rel))
+                for lineno, line in enumerate(lines, start=1):
+                    m = _ROUTE_DECL_RE.search(line)
+                    if m:
+                        method = (
+                            m.group("js_method")
+                            or m.group("dec_method")
+                            or m.group("py_method")
+                            or m.group("rpc_method")
+                            or "route"
+                        ).upper()
+                        rpath = (
+                            m.group("js_path")
+                            or m.group("dec_path")
+                            or m.group("py_path")
+                            or m.group("rpc_path")
+                            or "/"
+                        ).strip()
+                        _add_entry(rel, lineno, "route", f"{method} {rpath}", line)
+                    elif is_dispatcher:
+                        dm = _DISPATCH_ENTRY_RE.match(line)
+                        if dm:
+                            rkey = (dm.group("map_key") or dm.group("case_key") or "").strip()
+                            if rkey:
+                                _add_entry(rel, lineno, "route", f"RPC {rkey}", line)
+
+            if norm_kind in {"all", "cli"} and _CLI_ENTRY_RE.search(text):
+                for lineno, line in enumerate(lines, start=1):
+                    cm = _CLI_ENTRY_RE.search(line)
+                    if cm:
+                        cname = (
+                            cm.group("py_cmd")
+                            or cm.group("go_cmd")
+                            or cm.group("js_cmd")
+                            or "command"
+                        )
+                        _add_entry(rel, lineno, "cli", str(cname), line)
+
+            if norm_kind in {"all", "export"}:
+                p = PurePosixPath(rel)
+                if p.stem.lower() in _PUBLIC_ENTRY_STEMS and len(p.parts) <= 4:
+                    exported_added = 0
+                    for span in extract_symbol_spans(rel, lines, max_symbols=80):
+                        if exported_added >= 8:
+                            break
+                        if span.kind not in {"function", "class"} or not span.exported:
+                            continue
+                        if span.name.startswith("_"):
+                            continue
+                        snip = lines[span.start_line - 1] if 1 <= span.start_line <= len(lines) else span.name
+                        _add_entry(rel, span.start_line, "export", span.name, snip)
+                        exported_added += 1
+
+        kind_priority = {"route": 0, "workflow": 1, "cli": 2, "export": 3}
+        entries.sort(
+            key=lambda e: (
+                kind_priority.get(e["kind"], 9),
+                e["file"].count("/"),
+                e["file"],
+                e["line"],
+            )
+        )
+        kept = entries[:cap]
+        entries_text = "\n".join(
+            f"{e['file']}:{e['line']} [{e['kind']}] {e['name']} | {e['snippet'][:90]}"
+            for e in kept
+        )
+        return {
+            "tool": "code.list_entrypoints",
+            "directory": directory or ".",
+            "kind": norm_kind,
+            "query": query,
+            "files_scanned": files_scanned,
+            "total_matched": len(entries),
+            "truncated": len(entries) > cap,
+            "entries": kept,
+            "entries_text": entries_text,
+        }
+
+    def _extract_import_targets(
+        self,
+        caller_rel: str,
+        lines: list[str],
+        indexed_rels: set[str],
+    ) -> list[tuple[str, set[str]]]:
+        """Resolve local imported files and explicitly imported symbol names."""
+        lang = _language_for(caller_rel)
+        caller_dir = PurePosixPath(caller_rel).parent
+        targets: dict[str, set[str]] = {}
+
+        def _register_candidate_mod(mod_path: str, names: set[str]) -> None:
+            clean = mod_path.strip().replace("\\", "/")
+            if not clean:
+                return
+            suffixes = (
+                ".py", "/__init__.py", ".ts", ".tsx", ".js", ".jsx",
+                "/index.ts", "/index.tsx", "/index.js", ".go", ".c", ".h", ".hpp",
+                ".java", ".rs", ".rb", ".php",
+            )
+            candidates: list[str] = []
+            if clean.startswith("."):
+                # Relative path resolution (JS/TS ./foo, ../bar or Python .foo)
+                base_dir = caller_dir
+                if lang == "python" and "/" not in clean:
+                    dots = len(clean) - len(clean.lstrip("."))
+                    rem = clean[dots:].replace(".", "/")
+                    for _ in range(max(0, dots - 1)):
+                        base_dir = base_dir.parent
+                    joined = (base_dir / rem).as_posix() if rem else base_dir.as_posix()
+                else:
+                    parts = list(base_dir.parts)
+                    for seg in clean.split("/"):
+                        if seg in {"", "."}:
+                            continue
+                        if seg == "..":
+                            if parts:
+                                parts.pop()
+                        else:
+                            parts.append(seg)
+                    joined = "/".join(parts)
+                candidates.append(joined)
+            else:
+                slash_mod = clean.replace(".", "/") if lang == "python" else clean
+                candidates.append(slash_mod)
+                if lang == "c" and caller_dir.as_posix() not in {"", "."}:
+                    candidates.append((caller_dir / clean).as_posix())
+                # Also match under common source roots (src/, backend/, packages/*/)
+                for rel in indexed_rels:
+                    if rel == slash_mod or rel.endswith(f"/{slash_mod}") or any(
+                        rel == f"{slash_mod}{suf}" or rel.endswith(f"/{slash_mod}{suf}")
+                        for suf in (".py", "/__init__.py", ".ts", ".js", "/index.ts", ".h", ".hpp", ".go")
+                    ):
+                        targets.setdefault(rel, set()).update(names)
+
+            for base in candidates:
+                norm = _strip_leading_dot_slash(base)
+                if not norm:
+                    continue
+                if norm in indexed_rels:
+                    targets.setdefault(norm, set()).update(names)
+                    continue
+                for suf in suffixes:
+                    probe = f"{norm}{suf}"
+                    if probe in indexed_rels:
+                        targets.setdefault(probe, set()).update(names)
+                        break
+
+        in_go_block = False
+        for raw in lines[:160]:
+            stripped = raw.strip()
+            if not stripped or stripped.startswith(("#", "//", "/*")):
+                if lang == "c":
+                    cm = _IMPORT_SPEC_C_RE.match(raw)
+                    if cm:
+                        _register_candidate_mod(cm.group("hdr"), set())
+                continue
+            if lang == "python":
+                fm = _IMPORT_SPEC_PY_FROM_RE.match(raw)
+                if fm:
+                    mod = fm.group("mod")
+                    raw_names = fm.group("names").strip("() ")
+                    names = {
+                        part.split(" as ")[0].strip()
+                        for part in raw_names.split(",")
+                        if part.strip()
+                    }
+                    _register_candidate_mod(mod, names)
+                    continue
+                im = _IMPORT_SPEC_PY_IMP_RE.match(raw)
+                if im:
+                    for mod in im.group("mods").split(","):
+                        m_clean = mod.strip()
+                        if m_clean:
+                            _register_candidate_mod(m_clean, set())
+                    continue
+            elif lang == "ts":
+                for jm in _IMPORT_SPEC_JS_RE.finditer(raw):
+                    spec = jm.group("es") or jm.group("cjs") or ""
+                    if spec.startswith("."):
+                        _register_candidate_mod(spec, set())
+            elif lang == "go":
+                if stripped.startswith("import ("):
+                    in_go_block = True
+                    continue
+                if in_go_block and stripped.startswith(")"):
+                    in_go_block = False
+                    continue
+                if in_go_block or stripped.startswith("import "):
+                    gm = _IMPORT_SPEC_GO_RE.match(stripped.removeprefix("import "))
+                    if gm:
+                        pkg = gm.group("pkg")
+                        tail = pkg.rsplit("/", 1)[-1]
+                        for rel in indexed_rels:
+                            if rel.endswith(".go") and PurePosixPath(rel).parent.name == tail:
+                                targets.setdefault(rel, set())
+
+        return list(targets.items())
+
+    def resolve_callee(
+        self,
+        relpath: str,
+        symbol: str,
+        *,
+        max_hits: int = 6,
+    ) -> dict[str, Any]:
+        """Resolve where callee ``symbol`` called from ``relpath`` is defined.
+
+        Resolution priority (fast, import-accurate):
+        1. Same file (``relpath``)
+        2. Directly imported modules resolved from ``relpath``'s import header
+        3. Same directory / same top-level package
+        4. Repository-wide production fallback (tests excluded, examples demoted)
+        """
+        raw_sym = str(symbol or "").strip()
+        if not raw_sym or not re.fullmatch(r"[A-Za-z_$.][\w$.:-]{0,120}", raw_sym):
+            return {
+                "tool": "code.resolve_callee",
+                "caller_file": relpath,
+                "symbol": raw_sym,
+                "error": "symbol must be a valid identifier or Class.method",
+                "definitions": [],
+            }
+        try:
+            caller_path = self._resolve_safe_file(relpath)
+        except ValueError as exc:
+            return {
+                "tool": "code.resolve_callee",
+                "caller_file": relpath,
+                "symbol": raw_sym,
+                "error": str(exc),
+                "definitions": [],
+            }
+
+        caller_rel = caller_path.relative_to(self.root).as_posix()
+        cap = max(1, min(int(max_hits), 15))
+        if "." in raw_sym:
+            qualifier, short = raw_sym.rsplit(".", 1)
+            qualifier = qualifier.rsplit(".", 1)[-1]
+        elif "::" in raw_sym:
+            qualifier, short = raw_sym.rsplit("::", 1)
+        else:
+            qualifier, short = "", raw_sym
+
+        defs: list[dict[str, Any]] = []
+        seen: set[tuple[str, int, str]] = set()
+
+        def _scan_file(rel: str, path: Path, via: str) -> None:
+            if len(defs) >= cap:
+                return
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return
+            if short not in text:
+                return
+            lines = text.splitlines()
+            for span in extract_symbol_spans(rel, lines, max_symbols=400):
+                if len(defs) >= cap:
+                    break
+                if span.kind == "binding" or span.name != short:
+                    continue
+                if qualifier and span.parent_name and span.parent_name.lower() != qualifier.lower():
+                    # Keep qualifier match prioritized; skip mismatched class methods.
+                    continue
+                key = (rel, span.start_line, span.name)
+                if key in seen:
+                    continue
+                seen.add(key)
+                sig = lines[span.start_line - 1].strip()[:140] if 1 <= span.start_line <= len(lines) else ""
+                defs.append({
+                    "file": rel,
+                    "symbol": f"{span.parent_name}.{span.name}" if span.parent_name else span.name,
+                    "kind": span.kind,
+                    "start_line": span.start_line,
+                    "end_line": span.end_line,
+                    "via": via,
+                    "signature": sig,
+                })
+
+        # Tier 0: same file
+        _scan_file(caller_rel, caller_path, "same_file")
+
+        indexed = self.warm_file_index()
+        path_by_rel = {rel: p for rel, p in indexed}
+        indexed_rels = set(path_by_rel.keys())
+
+        # Tier 1: direct imports from caller_rel
+        if len(defs) < cap:
+            try:
+                caller_lines = caller_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                caller_lines = []
+            imported_targets = self._extract_import_targets(caller_rel, caller_lines, indexed_rels)
+            # Prioritize modules that explicitly imported ``short`` or ``qualifier``.
+            imported_targets.sort(
+                key=lambda pair: (
+                    0 if (short in pair[1] or (qualifier and qualifier in pair[1])) else 1,
+                    pair[0],
+                )
+            )
+            for target_rel, _names in imported_targets:
+                if len(defs) >= cap:
+                    break
+                if target_rel != caller_rel and target_rel in path_by_rel:
+                    _scan_file(target_rel, path_by_rel[target_rel], "import")
+
+        # Tier 2: same directory / same top-level package
+        if len(defs) < cap:
+            caller_dir = PurePosixPath(caller_rel).parent.as_posix()
+            top_pkg = caller_rel.split("/", 1)[0] if "/" in caller_rel else ""
+            nearby = [
+                (rel, p) for rel, p in indexed
+                if rel != caller_rel
+                and not is_test_path(rel)
+                and (
+                    (caller_dir not in {"", "."} and rel.startswith(caller_dir + "/"))
+                    or (top_pkg and rel.startswith(top_pkg + "/"))
+                )
+            ]
+            nearby.sort(key=lambda pair: (
+                1 if is_example_path(pair[0]) else 0,
+                0 if (caller_dir not in {"", "."} and pair[0].startswith(caller_dir + "/")) else 1,
+                pair[0],
+            ))
+            for rel, p in nearby[:250]:
+                if len(defs) >= cap:
+                    break
+                _scan_file(rel, p, "same_package")
+
+        # Tier 3: repo-wide fallback (only when Tiers 0-2 found nothing)
+        if not defs:
+            others = [
+                (rel, p) for rel, p in indexed
+                if rel != caller_rel and not is_test_path(rel)
+            ]
+            others.sort(key=lambda pair: (1 if is_example_path(pair[0]) else 0, pair[0]))
+            for rel, p in others[:300]:
+                if len(defs) >= cap:
+                    break
+                _scan_file(rel, p, "repo_scan")
+
+        source_tier = defs[0]["via"] if defs else "not_found"
+        return {
+            "tool": "code.resolve_callee",
+            "caller_file": caller_rel,
+            "symbol": raw_sym,
+            "resolution_source": source_tier,
+            "definitions": defs,
+        }
+
+    def inspect_function_ops(
+        self,
+        relpath: str,
+        symbol: str,
+        *,
+        occurrence: int = 1,
+        max_ops: int = 25,
+    ) -> dict[str, Any]:
+        """List security-relevant operations, guards, and calls inside one symbol.
+
+        Returns exact 1-based line numbers classified by operation kind
+        (``exec_cmd``, ``dynamic_load``, ``io_fs``, ``db_store``, ``network``,
+        ``auth_guard``, ``call``) while skipping comments, docstrings, and logs.
+        """
+        sym_query = str(symbol or "").strip()
+        if not sym_query:
+            return {"tool": "code.inspect_function_ops", "error": "symbol must be non-empty", "ops": []}
+        try:
+            target = self._resolve_safe_file(relpath)
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (ValueError, OSError) as exc:
+            return {"tool": "code.inspect_function_ops", "error": str(exc), "ops": []}
+
+        norm_rel = target.relative_to(self.root).as_posix()
+        spans = extract_symbol_spans(norm_rel, lines, max_symbols=400)
+        q_low = sym_query.lower()
+        matches = [
+            s for s in spans
+            if s.name.lower() == q_low
+            or (s.parent_name and f"{s.parent_name}.{s.name}".lower() == q_low)
+        ]
+        if not matches:
+            matches = [
+                s for s in spans
+                if q_low in s.name.lower()
+                or (s.parent_name and q_low in f"{s.parent_name}.{s.name}".lower())
+            ]
+        if not matches:
+            return {
+                "tool": "code.inspect_function_ops",
+                "file": norm_rel,
+                "symbol": sym_query,
+                "error": f"symbol {sym_query!r} not found in {norm_rel}",
+                "ops": [],
+            }
+        idx = max(0, min(int(occurrence) - 1, len(matches) - 1))
+        chosen = matches[idx]
+        s_line = chosen.start_line
+        e_line = min(chosen.end_line, len(lines), s_line + 250)
+        lang = _language_for(norm_rel)
+        _masked, comments = _mask_source_lines(lines, lang)
+
+        cap = max(1, min(int(max_ops), 40))
+        high_ops: list[dict[str, Any]] = []
+        generic_calls: list[dict[str, Any]] = []
+
+        for lineno in range(s_line + 1, e_line + 1):
+            if lineno in comments:
+                continue
+            raw_line = lines[lineno - 1]
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith(("#", "//", "/*", "*", '"""', "'''")):
+                continue
+            if _OP_NON_EXEC_RE.match(raw_line):
+                continue
+
+            matched_kind = ""
+            for op_kind, pat in _OP_PATTERNS:
+                if pat.search(raw_line):
+                    matched_kind = op_kind
+                    break
+            if not matched_kind and _detect_guards(raw_line):
+                matched_kind = "auth_guard"
+
+            if matched_kind:
+                high_ops.append({
+                    "line": lineno,
+                    "op_kind": matched_kind,
+                    "code": stripped[:140],
+                })
+                continue
+
+            cm = _OP_GENERIC_CALL_RE.search(raw_line)
+            if cm:
+                callee_tok = cm.group(0).rstrip("(").strip().split(".")[-1].split()[-1]
+                if callee_tok not in _OP_CALL_CONTROL_STOP:
+                    generic_calls.append({
+                        "line": lineno,
+                        "op_kind": "call",
+                        "code": stripped[:140],
+                    })
+
+        # Keep all security-relevant ops first, then fill remaining slots with calls,
+        # finally sorting chronologically by line number for readability.
+        chosen_ops = high_ops[:cap]
+        if len(chosen_ops) < cap:
+            chosen_ops.extend(generic_calls[: cap - len(chosen_ops)])
+        chosen_ops.sort(key=lambda item: item["line"])
+
+        full_name = f"{chosen.parent_name}.{chosen.name}" if chosen.parent_name else chosen.name
+        ops_text = "\n".join(
+            f"L{op['line']} [{op['op_kind']}] {op['code']}" for op in chosen_ops
+        )
+        return {
+            "tool": "code.inspect_function_ops",
+            "file": norm_rel,
+            "symbol": full_name,
+            "start_line": s_line,
+            "end_line": chosen.end_line,
+            "ops_count": len(chosen_ops),
+            "ops": chosen_ops,
+            "ops_text": ops_text,
+        }
+
     @staticmethod
-    def tool_descriptions(*, include_symbol_tools: bool = True) -> dict[str, str]:
+    def tool_descriptions(
+        *,
+        include_symbol_tools: bool = True,
+        profile: str = "all",
+    ) -> dict[str, str]:
         """Exact argument-schema descriptions for InteractiveAgentLoop prompts."""
+        allowed = _TOOL_PROFILES.get(profile, _TOOL_PROFILES["all"])
         descriptions = {
             "code.list_files": (
                 "List admitted source files. Args: "
@@ -1078,6 +1731,10 @@ class WorkspaceCodeBrowser:
                 "Compare sibling routes to surface missing auth/permission guards. Args: "
                 '{"directory":"","max_anomalies":20}'
             ),
+            "code.list_entrypoints": (
+                "Enumerate external entrypoints (routes, CLI, public exports, workflow triggers). Args: "
+                '{"directory":"","kind":"all|route|cli|export|workflow","query":"","limit":40}'
+            ),
         }
         if include_symbol_tools:
             descriptions["code.get_outline"] = (
@@ -1088,14 +1745,29 @@ class WorkspaceCodeBrowser:
                 "Read a named function/method/class (with preceding decorators) by name or Class.method. Args: "
                 '{"relpath":"path/to/file","symbol":"funcName","occurrence":1,"max_lines":160}'
             )
-        return descriptions
+            descriptions["code.resolve_callee"] = (
+                "Resolve where a callee symbol called inside relpath is defined (import-aware downward jump). Args: "
+                '{"relpath":"path/to/caller","symbol":"calleeName","max_hits":6}'
+            )
+            descriptions["code.inspect_function_ops"] = (
+                "List security-relevant operations, I/O/DB/exec sinks, and guards inside one function with exact 1-based lines. Args: "
+                '{"relpath":"path/to/file","symbol":"funcName","occurrence":1,"max_ops":25}'
+            )
+        return {k: v for k, v in descriptions.items() if k in allowed}
 
-    def as_async_tools(self, *, include_symbol_tools: bool = True) -> dict[str, Any]:
+    def as_async_tools(
+        self,
+        *,
+        include_symbol_tools: bool = True,
+        profile: str = "all",
+    ) -> dict[str, Any]:
         """Expose bounded async tool adapters ready for ``InteractiveAgentLoop``.
 
         Accepts common LLM argument aliases (e.g. ``glob``/``pattern``,
         ``file``/``path``, ``start``/``end``) while keeping strict path containment.
+        ``profile`` supports ``"all"``, ``"bottom_up"``, and ``"top_down"``.
         """
+        allowed = _TOOL_PROFILES.get(profile, _TOOL_PROFILES["all"])
 
         async def _list_files(**kwargs: Any) -> dict[str, Any]:
             glob_pattern = str(
@@ -1274,17 +1946,85 @@ class WorkspaceCodeBrowser:
                 max_anomalies=max_anomalies,
             )
 
+        async def _list_entrypoints(**kwargs: Any) -> dict[str, Any]:
+            directory = str(
+                kwargs.get("directory")
+                or kwargs.get("dir")
+                or kwargs.get("path")
+                or ""
+            )
+            kind = str(kwargs.get("kind") or "all")
+            query = str(kwargs.get("query") or kwargs.get("filter") or "")
+            limit = int(kwargs.get("limit") or kwargs.get("max_results") or 40)
+            full = await asyncio.to_thread(
+                self.list_entrypoints,
+                directory=directory,
+                kind=kind,
+                query=query,
+                limit=limit,
+            )
+            # Deliver compact entries_text to agent prompts (avoids JSON bloat).
+            return {k: v for k, v in full.items() if k != "entries"}
+
+        async def _resolve_callee(**kwargs: Any) -> dict[str, Any]:
+            relpath = str(
+                kwargs.get("relpath")
+                or kwargs.get("file")
+                or kwargs.get("path")
+                or kwargs.get("caller_file")
+                or ""
+            )
+            symbol = str(
+                kwargs.get("symbol")
+                or kwargs.get("callee")
+                or kwargs.get("name")
+                or ""
+            )
+            max_hits = int(kwargs.get("max_hits") or kwargs.get("limit") or 6)
+            return await asyncio.to_thread(
+                self.resolve_callee,
+                relpath,
+                symbol,
+                max_hits=max_hits,
+            )
+
+        async def _inspect_function_ops(**kwargs: Any) -> dict[str, Any]:
+            relpath = str(
+                kwargs.get("relpath")
+                or kwargs.get("file")
+                or kwargs.get("path")
+                or ""
+            )
+            symbol = str(
+                kwargs.get("symbol")
+                or kwargs.get("name")
+                or ""
+            )
+            occurrence = int(kwargs.get("occurrence") or 1)
+            max_ops = int(kwargs.get("max_ops") or kwargs.get("limit") or 25)
+            full = await asyncio.to_thread(
+                self.inspect_function_ops,
+                relpath,
+                symbol,
+                occurrence=occurrence,
+                max_ops=max_ops,
+            )
+            return {k: v for k, v in full.items() if k != "ops"}
+
         tools: dict[str, Any] = {
             "code.list_files": _list_files,
             "code.search_text": _search_text,
             "code.read_lines": _read_lines,
             "code.find_callers": _find_callers,
             "code.diff_sibling_routes": _diff_sibling_routes,
+            "code.list_entrypoints": _list_entrypoints,
         }
         if include_symbol_tools:
             tools["code.get_outline"] = _get_outline
             tools["code.read_symbol"] = _read_symbol
-        return tools
+            tools["code.resolve_callee"] = _resolve_callee
+            tools["code.inspect_function_ops"] = _inspect_function_ops
+        return {k: v for k, v in tools.items() if k in allowed}
 
 
 def _detect_guards(text: str) -> set[str]:

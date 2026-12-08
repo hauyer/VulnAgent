@@ -28,6 +28,9 @@ _HIGH_VALUE_TOOLS = frozenset({
     "code.get_outline",
     "code.find_callers",
     "code.diff_sibling_routes",
+    "code.list_entrypoints",
+    "code.resolve_callee",
+    "code.inspect_function_ops",
 })
 
 
@@ -357,6 +360,32 @@ def canonicalize_tool_args(
             str(args.get("directory") or args.get("dir") or args.get("path") or "")
         )
         return {"glob_pattern": glob_pat, "directory": directory}
+
+    if tool_name == "code.list_entrypoints":
+        directory = normalize_file_key(
+            str(args.get("directory") or args.get("dir") or args.get("path") or "")
+        )
+        kind = str(args.get("kind") or "all").strip().lower()
+        query = str(args.get("query") or args.get("filter") or "").strip().lower()
+        return {"directory": directory, "kind": kind, "query": query}
+
+    if tool_name == "code.resolve_callee":
+        rel = normalize_file_key(
+            str(args.get("relpath") or args.get("file") or args.get("path") or args.get("caller_file") or "")
+        )
+        sym = str(args.get("symbol") or args.get("callee") or args.get("name") or "").strip()
+        return {"relpath": rel, "symbol": sym}
+
+    if tool_name == "code.inspect_function_ops":
+        rel = normalize_file_key(
+            str(args.get("relpath") or args.get("file") or args.get("path") or "")
+        )
+        sym = str(args.get("symbol") or args.get("name") or "").strip()
+        try:
+            occ = int(args.get("occurrence") or 1)
+        except (TypeError, ValueError):
+            occ = 1
+        return {"relpath": rel, "symbol": sym, "occurrence": occ}
 
     return dict(args)
 

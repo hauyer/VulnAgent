@@ -12,6 +12,7 @@ themselves, so they stay unit-testable without a live fuzz run.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from pathlib import Path
 from typing import Any
@@ -334,8 +335,56 @@ async def _code_read_symbol(
 async def _code_diff_sibling_routes(
     source_root: str, directory: str = "", max_anomalies: int = 20,
 ) -> dict:
-    return WorkspaceCodeBrowser(source_root).diff_sibling_routes(
-        directory=directory, max_anomalies=max_anomalies,
+    return await asyncio.to_thread(
+        WorkspaceCodeBrowser(source_root).diff_sibling_routes,
+        directory=directory,
+        max_anomalies=max_anomalies,
+    )
+
+
+async def _code_list_entrypoints(
+    source_root: str,
+    directory: str = "",
+    kind: str = "all",
+    query: str = "",
+    limit: int = 40,
+) -> dict:
+    return await asyncio.to_thread(
+        WorkspaceCodeBrowser(source_root).list_entrypoints,
+        directory=directory,
+        kind=kind,
+        query=query,
+        limit=limit,
+    )
+
+
+async def _code_resolve_callee(
+    source_root: str,
+    relpath: str,
+    symbol: str,
+    max_hits: int = 6,
+) -> dict:
+    return await asyncio.to_thread(
+        WorkspaceCodeBrowser(source_root).resolve_callee,
+        relpath,
+        symbol,
+        max_hits=max_hits,
+    )
+
+
+async def _code_inspect_function_ops(
+    source_root: str,
+    relpath: str,
+    symbol: str,
+    occurrence: int = 1,
+    max_ops: int = 25,
+) -> dict:
+    return await asyncio.to_thread(
+        WorkspaceCodeBrowser(source_root).inspect_function_ops,
+        relpath,
+        symbol,
+        occurrence=occurrence,
+        max_ops=max_ops,
     )
 
 
@@ -524,6 +573,27 @@ def register_research_tools(registry: ToolRegistry) -> list[str]:
             name="research.code_diff_sibling_routes",
             description="Compare sibling routes in the same file/dir to expose missing auth/guard controls.",
             adapter=_code_diff_sibling_routes,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_list_entrypoints",
+            description="Enumerate external attack-surface entrypoints (routes, CLI, public exports, workflow triggers).",
+            adapter=_code_list_entrypoints,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_resolve_callee",
+            description="Resolve where a callee symbol referenced in caller relpath is defined via imports and symbol spans.",
+            adapter=_code_resolve_callee,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_inspect_function_ops",
+            description="List security-relevant operations, I/O/DB/exec sinks, and guards inside one symbol with exact lines.",
+            adapter=_code_inspect_function_ops,
             owner="research",
             capability_type="analysis",
         ),
