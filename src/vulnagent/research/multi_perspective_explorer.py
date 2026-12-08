@@ -1,0 +1,757 @@
+"""Task-agnostic multi-perspective parallel code investigation engine (M4).
+
+Orchestrates orthogonal read-only code-browsing perspectives over a shared
+:class:`WorkspaceCodeBrowser` file index using:
+
+- **M1**: 3-zone KV-cache-friendly prompts, soft/hard token/cost/wall-clock
+  budgets, and non-blocking async file I/O;
+- **M2**: Directional tool profiles (``bottom_up`` vs ``top_down``) so parallel
+  specialists naturally explore complementary search directions;
+- **M3**: Canonical code-entity :class:`LayeredFactGraph` auto-grounding,
+  ``merge_from`` provenance alignment, Meet-in-the-Middle ``find_call_paths``,
+  and session-scoped :class:`DeadEndLedger`.
+
+Architectural boundary guarantees:
+- Purely task-agnostic: never imports ``benchmark``, ``verification``,
+  ``agents``, ``core``, ``report``, or provider SDKs.
+- Never assigns final vulnerability statuses and never stores private reasoning.
+- Reusable across formal ``CodeAuditAgent``, CyberGym, ExploitGym, and VulnGym.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+import re
+import time
+from typing import Any
+
+from vulnagent.agent_runtime.fact_graph import (
+    FactKind,
+    FactNode,
+    LayeredFactGraph,
+)
+from vulnagent.agent_runtime.fanout import FanoutManager, FanoutPolicy
+from vulnagent.agent_runtime.interactive_loop import (
+    InteractiveAgentLoop,
+    InteractiveLoopConfig,
+    InteractiveLoopResult,
+)
+from vulnagent.agent_runtime.working_memory import (
+    DeadEndLedger,
+    ReadCoverageMemory,
+    normalize_file_key,
+)
+from vulnagent.llm.base import BaseLLM, LLMUsage
+from vulnagent.research.code_browser import (
+    WorkspaceCodeBrowser,
+    is_example_path,
+    is_test_path,
+)
+
+MULTI_PERSPECTIVE_SCHEMA = "multi-perspective-explorer/1"
+
+_SERVICE_PATH_RE = re.compile(
+    r"(?:^|/)(?:route|routes|router|routers|controller|controllers|"
+    r"handler|handlers|endpoint|endpoints|api|views|server|gateway|rpc|"
+    r"middleware|auth)(?:/|[._-])",
+    re.IGNORECASE,
+)
+_WORKFLOW_HINT_RE = re.compile(
+    r"(?:\.github/workflows/|github\s+actions|workflow|\.ya?ml\b)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MultiPerspectiveConfig:
+    """Bounded runtime configuration for multi-perspective code investigation."""
+
+    strategy: str = "dual_parallel"  # "dual_parallel" | "single"
+    max_turns_per_agent: int = 7
+    max_tool_calls_per_turn: int = 4
+    max_tool_output_chars: int = 3600
+    max_stalled_turns: int = 2
+    max_output_tokens: int = 2560
+    temperature: float = 0.0
+    max_tokens_budget: int | None = None
+    max_cost_budget: float | None = None
+    max_wall_seconds: float | None = 180.0
+    branch_timeout_seconds: float = 210.0
+    enable_symbol_tools: bool = True
+    enable_read_memory: bool = True
+    enable_auto_fact_grounding: bool = True
+    enable_dead_end_memory: bool = True
+    prefix_stable_prompt: bool = True
+
+
+@dataclass(slots=True)
+class ExplorationRequest:
+    """Task-agnostic investigation brief consumed by specialist branches."""
+
+    source_root: Path
+    objective_summary: str
+    category_clues: str = ""
+    subsystem_tokens: tuple[str, ...] = ()
+    sink_clues: tuple[str, ...] = ()
+    sink_seed_files: tuple[str, ...] = ()
+    entry_seed_files: tuple[str, ...] = ()
+    title_prebrief: str = ""
+    control_anomalies: tuple[dict[str, Any], ...] = ()
+    finish_schema_hint: str = ""
+    extra_rules: str = ""
+    base_fact_graph: LayeredFactGraph | None = None
+
+
+@dataclass(slots=True)
+class BranchExplorationOutcome:
+    """Structured public outcome from a single specialist exploration branch."""
+
+    agent_id: str
+    tool_profile: str
+    status: str  # "ok" | "timeout" | "error"
+    stop_reason: str
+    turns_executed: int
+    tool_calls_executed: int
+    final_answer: dict[str, Any]
+    fact_graph: LayeredFactGraph
+    read_memory: ReadCoverageMemory
+    dead_ends: DeadEndLedger
+    usage_records: list[LLMUsage] = field(default_factory=list)
+    tools_used: dict[str, int] = field(default_factory=dict)
+    telemetry: dict[str, Any] = field(default_factory=dict)
+    trace: list[dict[str, Any]] = field(default_factory=list)
+    elapsed_seconds: float = 0.0
+    error: str = ""
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "agent_id": self.agent_id,
+            "tool_profile": self.tool_profile,
+            "status": self.status,
+            "stop_reason": self.stop_reason,
+            "turns_executed": self.turns_executed,
+            "tool_calls_executed": self.tool_calls_executed,
+            "tools_used": dict(self.tools_used),
+            "telemetry": dict(self.telemetry),
+            "read_coverage": self.read_memory.to_dict(),
+            "dead_ends": self.dead_ends.to_dict() if not self.dead_ends.is_empty else {},
+            "elapsed_seconds": round(self.elapsed_seconds, 3),
+            "error": self.error,
+            "final_answer": self.final_answer,
+            "trace": self.trace,
+        }
+
+
+@dataclass(slots=True)
+class MultiPerspectiveOutcome:
+    """Merged multi-perspective result with canonical FactGraph and telemetry."""
+
+    strategy_used: str  # "dual_parallel" | "single" | "degraded_single"
+    repo_shape: str  # "service" | "library" | "workflow"
+    branches: tuple[BranchExplorationOutcome, ...]
+    merged_graph: LayeredFactGraph
+    meet_in_the_middle_paths: tuple[tuple[str, ...], ...]
+    merged_read_memory: ReadCoverageMemory
+    merged_dead_ends: DeadEndLedger
+    usage_records: list[LLMUsage] = field(default_factory=list)
+    telemetry: dict[str, Any] = field(default_factory=dict)
+
+    def branch_by_id(self, agent_id: str) -> BranchExplorationOutcome | None:
+        for branch in self.branches:
+            if branch.agent_id == agent_id:
+                return branch
+        return None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "schema": MULTI_PERSPECTIVE_SCHEMA,
+            "strategy_used": self.strategy_used,
+            "repo_shape": self.repo_shape,
+            "branches": [branch.to_public_dict() for branch in self.branches],
+            "meet_in_the_middle_paths": [list(path) for path in self.meet_in_the_middle_paths],
+            "fact_graph": self.merged_graph.to_dict(),
+            "read_coverage": self.merged_read_memory.to_dict(),
+            "dead_ends": (
+                self.merged_dead_ends.to_dict()
+                if not self.merged_dead_ends.is_empty
+                else {}
+            ),
+            "telemetry": dict(self.telemetry),
+        }
+
+
+def _clone_graph(base: LayeredFactGraph | None) -> LayeredFactGraph:
+    cloned = LayeredFactGraph()
+    if base is not None:
+        cloned.merge_from(base)
+    return cloned
+
+
+def _seed_control_anomalies(
+    graph: LayeredFactGraph,
+    anomalies: Sequence[Mapping[str, Any]],
+) -> None:
+    """Inject bounded control-gap nodes into a branch's FactGraph."""
+    target_ids = [
+        row["fact_id"]
+        for row in graph.layer1_index(kinds=(FactKind.TARGET.value,), limit=2)
+    ]
+    primary_target = target_ids[0] if target_ids else ""
+    for idx, anomaly in enumerate(anomalies[:4]):
+        fid = f"control_gap:{idx}"
+        if graph.get(fid) is not None:
+            continue
+        rel = str(anomaly.get("file") or "")
+        line = int(anomaly.get("line") or 0)
+        missing = list(anomaly.get("missing_guards") or [])
+        method = str(anomaly.get("method") or "ROUTE")
+        route_path = str(anomaly.get("route_path") or "")
+        peers = int(anomaly.get("peer_count") or 0)
+        examples = list(anomaly.get("protected_sibling_examples") or [])[:2]
+        graph.upsert_node(
+            FactNode(
+                fact_id=fid,
+                kind=FactKind.CONTROL_GAP.value,
+                title=f"{rel}:{line} missing {','.join(missing)}",
+                summary=(
+                    f"{method} {route_path} lacks {missing} seen on "
+                    f"{peers} siblings ({examples})"
+                ),
+                status="observed",
+                source_agent="code_browser",
+                metadata={
+                    "file": rel,
+                    "line": line,
+                    "missing_guards": missing,
+                },
+            )
+        )
+        if primary_target:
+            graph.add_edge(fid, primary_target, "derived_from")
+
+
+def detect_repo_shape(
+    browser: WorkspaceCodeBrowser,
+    request: ExplorationRequest,
+) -> str:
+    """Classify the repository attack surface shape without project hardcoding."""
+    seed_paths = [
+        item.split(" (", 1)[0].strip()
+        for item in (*request.sink_seed_files, *request.entry_seed_files)
+        if item
+    ]
+    workflow_seeds = sum(
+        1 for p in seed_paths
+        if p.lower().startswith(".github/workflows/") or p.lower().endswith((".yml", ".yaml"))
+    )
+    if _WORKFLOW_HINT_RE.search(request.objective_summary) and workflow_seeds > 0:
+        return "workflow"
+    if seed_paths and workflow_seeds * 2 > len(seed_paths):
+        return "workflow"
+
+    if request.control_anomalies or request.entry_seed_files:
+        return "service"
+
+    indexed = browser.warm_file_index()
+    service_hits = 0
+    workflow_hits = 0
+    prod_files = 0
+    for rel, _ in indexed:
+        if is_test_path(rel) or is_example_path(rel):
+            continue
+        prod_files += 1
+        low = rel.lower()
+        if low.startswith(".github/workflows/"):
+            workflow_hits += 1
+        elif _SERVICE_PATH_RE.search(low):
+            service_hits += 1
+            if service_hits >= 3:
+                return "service"
+    if prod_files > 0 and workflow_hits >= prod_files:
+        return "workflow"
+    if service_hits >= 1:
+        route_probe = browser.list_entrypoints(kind="route", limit=1)
+        if int(route_probe.get("total_matched") or 0) > 0:
+            return "service"
+    return "library"
+
+
+def _discover_entry_preview(
+    browser: WorkspaceCodeBrowser,
+    repo_shape: str,
+    request: ExplorationRequest,
+) -> tuple[list[str], str]:
+    """Collect a compact, read-only top-down entry surface preview for Branch B."""
+    kind = {
+        "service": "route",
+        "workflow": "workflow",
+        "library": "export",
+    }.get(repo_shape, "all")
+    tokens = [t.lower() for t in request.subsystem_tokens if len(t) >= 3]
+    listed = browser.list_entrypoints(kind=kind, limit=30)
+    entries = list(listed.get("entries") or [])
+    if not entries and kind != "all":
+        listed = browser.list_entrypoints(kind="all", limit=30)
+        entries = list(listed.get("entries") or [])
+
+    def _entry_rank(entry: Mapping[str, Any]) -> tuple[int, int, str, int]:
+        hay = f"{entry.get('file', '')} {entry.get('name', '')} {entry.get('snippet', '')}".lower()
+        tok_hits = sum(1 for tok in tokens if tok in hay)
+        depth = str(entry.get("file") or "").count("/")
+        return (-tok_hits, depth, str(entry.get("file") or ""), int(entry.get("line") or 0))
+
+    entries.sort(key=_entry_rank)
+    files: list[str] = []
+    preview_lines: list[str] = []
+    for entry in entries[:12]:
+        rel = normalize_file_key(str(entry.get("file") or ""))
+        if not rel or is_test_path(rel) or is_example_path(rel):
+            continue
+        if rel not in files:
+            files.append(rel)
+        preview_lines.append(
+            f"- {rel}:{entry.get('line', 1)} [{entry.get('kind', 'entry')}] "
+            f"{str(entry.get('name') or '')[:60]}"
+        )
+    return files, "\n".join(preview_lines[:10])
+
+
+def _count_tools_used(trace: Sequence[Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for item in trace:
+        calls = getattr(item, "tool_calls", None) or ()
+        for call in calls:
+            tool = str(call.get("tool") or "") if isinstance(call, Mapping) else ""
+            if tool:
+                counts[tool] = counts.get(tool, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _build_branch_brief(
+    *,
+    role: str,
+    repo_shape: str,
+    request: ExplorationRequest,
+    entry_preview_files: Sequence[str],
+    entry_preview_text: str,
+    enable_symbol_tools: bool,
+) -> tuple[str, str]:
+    """Build directional (objective, initial_context) for one specialist branch."""
+    symbol_hint = (
+        "For files >150 lines, use code.get_outline and code.read_symbol instead of paging linearly. "
+        if enable_symbol_tools
+        else ""
+    )
+    extra = f"\n{request.extra_rules.strip()}" if request.extra_rules.strip() else ""
+
+    ctx_lines = [
+        f"Target / Investigation Brief: {request.objective_summary}",
+    ]
+    if request.category_clues:
+        ctx_lines.append(f"Defect / Category Clues: {request.category_clues}")
+    if request.subsystem_tokens:
+        ctx_lines.append("Subsystem Tokens: " + ", ".join(request.subsystem_tokens[:12]))
+    ctx_lines.append(f"Detected Repository Shape: {repo_shape}")
+
+    if role == "bottom_up_sink":
+        if request.sink_clues:
+            ctx_lines.append("Sink Clues: " + ", ".join(request.sink_clues[:8]))
+        if request.sink_seed_files:
+            ctx_lines.append(
+                "Sink-Ranked Candidate Files: " + "; ".join(request.sink_seed_files[:12])
+            )
+        if request.title_prebrief:
+            ctx_lines.append(request.title_prebrief)
+        objective = (
+            "PERSPECTIVE A (BOTTOM-UP SINK-FIRST SPECIALIST):\n"
+            "Your dedicated role is to pinpoint the concrete dangerous operation / security defect "
+            "and trace UPWARD to its externally reachable callers.\n"
+            "Strategy:\n"
+            "1. Locate the exact sink, missing check, or flawed logic using code.search_text / "
+            "code.list_files / code.get_outline / code.read_symbol.\n"
+            "2. Whenever a candidate function is >40 lines or has multiple steps, call "
+            "code.inspect_function_ops(relpath, symbol) to inspect ALL security-relevant operations "
+            "(exec_cmd, dynamic_load, io_fs, db_store, network, auth_guard) with exact line numbers "
+            "so you never miss late operations.\n"
+            "3. Once the vulnerable function/method is verified, ALWAYS call code.find_callers on it "
+            "(passing def_file and prefer_dir) to trace callers upward to external handlers, routes, "
+            "CLI commands, or public API boundaries, and read the caller to verify exact lines.\n"
+            f"4. {symbol_hint}Never guess line numbers; ignore test/ and examples/ unless the target is explicitly there.\n"
+            "5. Before finishing, verify in 'critique' whether an upstream caller already enforces a guard."
+            f"{extra}"
+        )
+        return objective, "\n".join(ctx_lines)
+
+    if role == "top_down_entry":
+        merged_entry_files = list(dict.fromkeys([
+            *request.entry_seed_files[:10],
+            *entry_preview_files[:10],
+        ]))[:12]
+        if merged_entry_files:
+            ctx_lines.append("Entry-Surface Candidate Files: " + "; ".join(merged_entry_files))
+        if entry_preview_text:
+            ctx_lines.append("Pre-Indexed External Entrypoints:\n" + entry_preview_text)
+        if request.control_anomalies:
+            ctx_lines.append(
+                f"Sibling-Route Control Anomalies: {len(request.control_anomalies)} "
+                "(indexed as control_gap:* in Fact Graph)"
+            )
+        if request.title_prebrief:
+            ctx_lines.append(request.title_prebrief)
+        shape_tip = {
+            "service": (
+                "Start by calling code.list_entrypoints(kind='route', query=...) and/or "
+                "code.diff_sibling_routes to find externally exposed routes, handlers, RPC methods, "
+                "or missing auth/permission guards."
+            ),
+            "workflow": (
+                "Start by calling code.list_entrypoints(kind='workflow') and code.get_outline on "
+                "matching .github/workflows/*.yml files to inspect trigger events (on:) and steps."
+            ),
+            "library": (
+                "Start by calling code.list_entrypoints(kind='export', query=...) or inspecting "
+                "public CLI/API entrypoints matching the subsystem tokens."
+            ),
+        }.get(repo_shape, "Start by calling code.list_entrypoints to map the external attack surface.")
+        objective = (
+            "PERSPECTIVE B (TOP-DOWN ENTRY-FIRST SPECIALIST):\n"
+            "Your dedicated role is to start from the external attack surface (routes, handlers, "
+            "CLI, public exports, or workflow triggers) and trace DOWNWARD into dangerous operations.\n"
+            "Strategy:\n"
+            f"1. {shape_tip}\n"
+            "2. Read the candidate external handler/entrypoint via code.read_symbol or code.read_lines "
+            "to confirm exact input-receiving lines and check whether auth/validation guards are missing.\n"
+            "3. Follow helper/service callees DOWNWARD using code.resolve_callee(relpath, symbol) "
+            "and code.read_symbol to pinpoint the exact downstream critical operation line.\n"
+            "4. Check sibling routes/methods in the same router or controller for inconsistent guards "
+            "or parallel vulnerable handlers.\n"
+            f"5. {symbol_hint}Never guess line numbers; prefer production entrypoints over tests/examples.\n"
+            "6. Before finishing, verify in 'critique' whether middleware/decorators already protect the entry."
+            f"{extra}"
+        )
+        return objective, "\n".join(ctx_lines)
+
+    # Single-perspective fallback (mounts all tools).
+    if request.sink_seed_files:
+        ctx_lines.append("Top Static File Hints: " + "; ".join(request.sink_seed_files[:12]))
+    if request.control_anomalies:
+        ctx_lines.append(
+            f"Sibling-Route Control Anomalies: {len(request.control_anomalies)} "
+            "(indexed as control_gap:* in Fact Graph)"
+        )
+    if request.title_prebrief:
+        ctx_lines.append(request.title_prebrief)
+    objective = (
+        "Locate the exact reachable entry points and critical security operations.\n"
+        "Use code.search_text / code.list_entrypoints / code.diff_sibling_routes / "
+        "code.get_outline / code.read_symbol / code.inspect_function_ops to verify exact sinks, "
+        "and trace callers UP via code.find_callers or callees DOWN via code.resolve_callee.\n"
+        f"{symbol_hint}Never guess line numbers; record verified file:line evidence in facts."
+        f"{extra}"
+    )
+    return objective, "\n".join(ctx_lines)
+
+
+def _rank_meet_in_the_middle_paths(
+    graph: LayeredFactGraph,
+    *,
+    max_hops: int = 3,
+    limit: int = 16,
+) -> tuple[tuple[str, ...], int]:
+    """Return canonical call paths prioritizing paths spanning both perspectives."""
+    raw_paths = graph.find_call_paths(max_hops=max_hops, limit=max(limit * 2, 24))
+    if not raw_paths:
+        return (), 0
+
+    scored: list[tuple[int, int, int, tuple[str, ...]]] = []
+    cross_branch_count = 0
+    for path in raw_paths:
+        agents: set[str] = set()
+        has_entry_like = False
+        for fid in path:
+            node = graph.get(fid)
+            if node is None:
+                continue
+            obs = node.metadata.get("observed_by")
+            if isinstance(obs, list):
+                agents.update(str(a) for a in obs if a)
+            elif node.source_agent:
+                agents.add(node.source_agent)
+            if fid.startswith("entry:") or fid.startswith("file:"):
+                has_entry_like = True
+        is_cross = ("bottom_up_sink" in agents and "top_down_entry" in agents)
+        if is_cross:
+            cross_branch_count += 1
+        scored.append((
+            0 if is_cross else 1,
+            0 if has_entry_like else 1,
+            -len(path),
+            tuple(path),
+        ))
+    scored.sort()
+    return tuple(item[3] for item in scored[:limit]), cross_branch_count
+
+
+async def run_multi_perspective_exploration(
+    request: ExplorationRequest,
+    llm: BaseLLM,
+    *,
+    config: MultiPerspectiveConfig | None = None,
+    browser: WorkspaceCodeBrowser | None = None,
+) -> MultiPerspectiveOutcome:
+    """Execute bounded single or dual-parallel orthogonal code investigation.
+
+    Shares one thread-safe :class:`WorkspaceCodeBrowser` file index across
+    concurrent branches, splits token/cost budgets cleanly, isolates per-branch
+    timeouts/errors for lossless degradation, and merges canonical entities via
+    :meth:`LayeredFactGraph.merge_from`.
+    """
+    cfg = config or MultiPerspectiveConfig()
+    started = time.monotonic()
+    source_root = Path(request.source_root).resolve()
+    code_browser = browser or WorkspaceCodeBrowser(source_root)
+    # Warm immutable file index once before fanning out parallel workers.
+    await asyncio.to_thread(code_browser.warm_file_index)
+
+    repo_shape = detect_repo_shape(code_browser, request)
+    entry_preview_files, entry_preview_text = await asyncio.to_thread(
+        _discover_entry_preview, code_browser, repo_shape, request,
+    )
+
+    # Budget-aware strategy selection: auto-downgrade to single when budget is tight.
+    budget_downgraded = False
+    if cfg.strategy != "dual_parallel":
+        strategy_used = "single"
+    elif (
+        cfg.max_turns_per_agent < 2
+        or (cfg.max_cost_budget is not None and cfg.max_cost_budget < 0.01)
+        or (cfg.max_tokens_budget is not None and cfg.max_tokens_budget < 8000)
+    ):
+        strategy_used = "degraded_single"
+        budget_downgraded = True
+    else:
+        strategy_used = "dual_parallel"
+
+    if strategy_used == "dual_parallel":
+        branch_specs = [
+            ("bottom_up_sink", "bottom_up"),
+            ("top_down_entry", "top_down"),
+        ]
+        per_branch_tokens = (
+            max(2000, cfg.max_tokens_budget // 2)
+            if cfg.max_tokens_budget is not None
+            else None
+        )
+        per_branch_cost = (
+            round(cfg.max_cost_budget / 2.0, 6)
+            if cfg.max_cost_budget is not None
+            else None
+        )
+    else:
+        branch_specs = [("single_explorer", "all")]
+        per_branch_tokens = cfg.max_tokens_budget
+        per_branch_cost = cfg.max_cost_budget
+
+    async def _run_branch(spec: tuple[str, str]) -> BranchExplorationOutcome:
+        agent_id, profile = spec
+        b_start = time.monotonic()
+        b_graph = _clone_graph(request.base_fact_graph)
+        if agent_id in {"top_down_entry", "single_explorer"} and request.control_anomalies:
+            _seed_control_anomalies(b_graph, request.control_anomalies)
+        b_read_memory = ReadCoverageMemory()
+        b_dead_ends = DeadEndLedger()
+
+        tools = code_browser.as_async_tools(
+            include_symbol_tools=cfg.enable_symbol_tools,
+            profile=profile,
+        )
+        descs = code_browser.tool_descriptions(
+            include_symbol_tools=cfg.enable_symbol_tools,
+            profile=profile,
+        )
+        loop_cfg = InteractiveLoopConfig(
+            max_turns=max(1, int(cfg.max_turns_per_agent)),
+            max_tool_calls_per_turn=cfg.max_tool_calls_per_turn,
+            max_tool_output_chars=cfg.max_tool_output_chars,
+            max_stalled_turns=cfg.max_stalled_turns,
+            max_output_tokens=cfg.max_output_tokens,
+            temperature=cfg.temperature,
+            enable_read_coverage_memory=cfg.enable_read_memory,
+            prefix_stable_prompt=cfg.prefix_stable_prompt,
+            enable_auto_fact_grounding=cfg.enable_auto_fact_grounding,
+            enable_dead_end_memory=cfg.enable_dead_end_memory,
+            max_tokens_budget=per_branch_tokens,
+            max_cost_budget=per_branch_cost,
+            max_wall_seconds=cfg.max_wall_seconds,
+        )
+        loop = InteractiveAgentLoop(
+            llm,
+            tools,
+            tool_descriptions=descs,
+            config=loop_cfg,
+            worker_name=agent_id,
+        )
+        objective, initial_context = _build_branch_brief(
+            role=agent_id,
+            repo_shape=repo_shape,
+            request=request,
+            entry_preview_files=entry_preview_files,
+            entry_preview_text=entry_preview_text,
+            enable_symbol_tools=cfg.enable_symbol_tools,
+        )
+        try:
+            res: InteractiveLoopResult = await asyncio.wait_for(
+                loop.run(
+                    objective=objective,
+                    initial_context=initial_context,
+                    fact_graph=b_graph,
+                    read_memory=b_read_memory,
+                    dead_end_memory=b_dead_ends,
+                    finish_schema_hint=request.finish_schema_hint,
+                ),
+                timeout=max(1.0, float(cfg.branch_timeout_seconds)),
+            )
+            return BranchExplorationOutcome(
+                agent_id=agent_id,
+                tool_profile=profile,
+                status="ok",
+                stop_reason=res.stop_reason,
+                turns_executed=res.turns_executed,
+                tool_calls_executed=res.tool_calls_executed,
+                final_answer=dict(res.final_answer or {}),
+                fact_graph=res.fact_graph,
+                read_memory=b_read_memory,
+                dead_ends=b_dead_ends,
+                usage_records=list(res.usage_records),
+                tools_used=_count_tools_used(res.trace),
+                telemetry=dict(res.telemetry),
+                trace=[item.to_dict() for item in res.trace],
+                elapsed_seconds=time.monotonic() - b_start,
+            )
+        except asyncio.TimeoutError:
+            return BranchExplorationOutcome(
+                agent_id=agent_id,
+                tool_profile=profile,
+                status="timeout",
+                stop_reason="branch_timeout",
+                turns_executed=0,
+                tool_calls_executed=0,
+                final_answer={},
+                fact_graph=b_graph,
+                read_memory=b_read_memory,
+                dead_ends=b_dead_ends,
+                elapsed_seconds=time.monotonic() - b_start,
+                error=f"branch timed out after {cfg.branch_timeout_seconds}s",
+            )
+        except Exception as exc:
+            return BranchExplorationOutcome(
+                agent_id=agent_id,
+                tool_profile=profile,
+                status="error",
+                stop_reason="branch_error",
+                turns_executed=0,
+                tool_calls_executed=0,
+                final_answer={},
+                fact_graph=b_graph,
+                read_memory=b_read_memory,
+                dead_ends=b_dead_ends,
+                elapsed_seconds=time.monotonic() - b_start,
+                error=f"{type(exc).__name__}: {str(exc)[:180]}",
+            )
+
+    fanout = FanoutManager(FanoutPolicy(max_concurrency=2, max_depth=2, max_items=2))
+    branch_results = tuple(await fanout.run_bounded(branch_specs, _run_branch))
+
+    # Merge canonical FactGraphs, ReadCoverageMemory, DeadEndLedger, and usage.
+    merged_graph = _clone_graph(request.base_fact_graph)
+    merged_read = ReadCoverageMemory()
+    merged_dead = DeadEndLedger()
+    all_usage: list[LLMUsage] = []
+    degraded_branches: list[str] = []
+
+    for branch in branch_results:
+        merged_graph.merge_from(branch.fact_graph)
+        merged_read.merge_from(branch.read_memory)
+        merged_dead.merge_from(branch.dead_ends)
+        all_usage.extend(branch.usage_records)
+        if branch.status != "ok":
+            degraded_branches.append(branch.agent_id)
+
+    mitm_paths, cross_branch_mitm = _rank_meet_in_the_middle_paths(
+        merged_graph, max_hops=3, limit=16,
+    )
+
+    # Orthogonality & efficiency telemetry across perspectives.
+    branch_a = next((b for b in branch_results if b.agent_id == "bottom_up_sink"), None)
+    branch_b = next((b for b in branch_results if b.agent_id == "top_down_entry"), None)
+    files_a = set((branch_a.read_memory.to_dict().get("files") or {}).keys()) if branch_a else set()
+    files_b = set((branch_b.read_memory.to_dict().get("files") or {}).keys()) if branch_b else set()
+    union_ab = files_a | files_b
+    file_jaccard_ab = round(len(files_a & files_b) / len(union_ab), 4) if union_ab else 0.0
+
+    shared_canonical_nodes = 0
+    for row in merged_graph.layer2_summaries(limit=128):
+        fid = str(row.get("fact_id") or "")
+        if not fid.startswith(("sym:", "entry:", "file:")):
+            continue
+        obs = (row.get("metadata") or {}).get("observed_by")
+        if isinstance(obs, list) and "bottom_up_sink" in obs and "top_down_entry" in obs:
+            shared_canonical_nodes += 1
+
+    total_prompt = sum(int(u.prompt_tokens or 0) for u in all_usage)
+    total_cached = sum(int(u.cached_prompt_tokens or 0) for u in all_usage)
+    total_cost = round(sum(float(u.cost or 0.0) for u in all_usage), 6)
+    elapsed = round(time.monotonic() - started, 3)
+
+    telemetry = {
+        "strategy_used": strategy_used,
+        "repo_shape": repo_shape,
+        "budget_downgraded": budget_downgraded,
+        "degraded_branches": degraded_branches,
+        "files_read_a": len(files_a),
+        "files_read_b": len(files_b),
+        "file_jaccard_ab": file_jaccard_ab,
+        "shared_canonical_nodes": shared_canonical_nodes,
+        "meet_in_the_middle_count": len(mitm_paths),
+        "cross_branch_mitm_count": cross_branch_mitm,
+        "tools_used_a": dict(branch_a.tools_used) if branch_a else {},
+        "tools_used_b": dict(branch_b.tools_used) if branch_b else {},
+        "cache_hit_ratio_a": (
+            branch_a.telemetry.get("cache_hit_ratio", 0.0) if branch_a else 0.0
+        ),
+        "cache_hit_ratio_b": (
+            branch_b.telemetry.get("cache_hit_ratio", 0.0) if branch_b else 0.0
+        ),
+        "total_calls": len(all_usage),
+        "total_prompt_tokens": total_prompt,
+        "total_cached_prompt_tokens": total_cached,
+        "cache_hit_ratio": round(total_cached / total_prompt, 4) if total_prompt > 0 else 0.0,
+        "total_cost": total_cost,
+        "elapsed_seconds": elapsed,
+    }
+
+    return MultiPerspectiveOutcome(
+        strategy_used=strategy_used,
+        repo_shape=repo_shape,
+        branches=branch_results,
+        merged_graph=merged_graph,
+        meet_in_the_middle_paths=mitm_paths,
+        merged_read_memory=merged_read,
+        merged_dead_ends=merged_dead,
+        usage_records=all_usage,
+        telemetry=telemetry,
+    )
+
+
+__all__ = [
+    "BranchExplorationOutcome",
+    "ExplorationRequest",
+    "MULTI_PERSPECTIVE_SCHEMA",
+    "MultiPerspectiveConfig",
+    "MultiPerspectiveOutcome",
+    "detect_repo_shape",
+    "run_multi_perspective_exploration",
+]

@@ -6548,6 +6548,625 @@ def _rank_interactive_findings_for_top_k(
     return [validated[idx] for idx in selected]
 
 
+async def _run_dual_parallel_localization(
+    public: dict[str, Any],
+    source_root: Path,
+    browser: Any,
+    llm: Any,
+    *,
+    graph: Any,
+    sibling_diff: dict[str, Any],
+    injectable_anomalies: list[dict[str, Any]],
+    prebrief_text: str,
+    prebrief_files: list[str],
+    seed_hits: list[FileHit] | None,
+    max_findings: int,
+    dual_max_turns: int,
+    enable_symbol_tools: bool,
+    enable_read_memory: bool,
+    fuse_deterministic: bool,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
+    from vulnagent.research.code_browser import is_example_path, is_test_path
+    from vulnagent.research.localization_critic import is_boundary_location
+    from vulnagent.research.multi_perspective_explorer import (
+        ExplorationRequest,
+        MultiPerspectiveConfig,
+        run_multi_perspective_exploration,
+    )
+
+    title = str(public.get("vuln_title") or "")
+    cat_l1 = str(public.get("vuln_category_l1") or "")
+    cat_l2 = str(public.get("vuln_category_l2") or "")
+    knowledge = select_category_knowledge(public)
+    sink_seed = tuple(f"{h.relpath} (score={h.score})" for h in (seed_hits or [])[:12])
+    entry_seed = tuple(h.relpath for h in (seed_hits or []) if h.entry_surface)[:10]
+
+    request = ExplorationRequest(
+        source_root=source_root,
+        objective_summary=title or "public vulnerability advisory",
+        category_clues=f"{cat_l1} / {cat_l2}".strip(" /"),
+        subsystem_tokens=tuple(scan_hints_for_public(public)[:12]),
+        sink_clues=tuple(knowledge.file_hint[:8]),
+        sink_seed_files=sink_seed,
+        entry_seed_files=entry_seed,
+        title_prebrief=prebrief_text,
+        control_anomalies=tuple(injectable_anomalies),
+        finish_schema_hint=(
+            '{"findings":[{"entry_point":{"file":"repo/rel/path","line":42},'
+            '"critical_operation":{"file":"repo/rel/path","line":87},'
+            '"rationale":"<=160 chars"}]}'
+        ),
+        extra_rules=(
+            "When finishing, return 6-10 ranked, distinct (entry_point, critical_operation) "
+            "pairs covering cross-file (caller_entry -> sink), enclosing handler definitions, "
+            "and sibling routes/handlers. Include a concise 'source -> missing_guard/branch -> sink' "
+            "rationale for every finding."
+        ),
+        base_fact_graph=graph,
+    )
+    outcome = await run_multi_perspective_exploration(
+        request,
+        llm,
+        config=MultiPerspectiveConfig(
+            strategy="dual_parallel",
+            max_turns_per_agent=max(2, int(dual_max_turns)),
+            max_tool_calls_per_turn=4,
+            max_tool_output_chars=3600,
+            max_stalled_turns=2,
+            max_output_tokens=2560,
+            enable_symbol_tools=enable_symbol_tools,
+            enable_read_memory=enable_read_memory,
+        ),
+        browser=browser,
+    )
+
+    symbols_cache: dict[str, list[dict[str, Any]]] = {}
+
+    def _symbols_for(relpath: str) -> list[dict[str, Any]]:
+        if relpath not in symbols_cache:
+            try:
+                raw_lines = (source_root / relpath).read_text(
+                    encoding="utf-8", errors="replace",
+                ).splitlines()
+                symbols_cache[relpath] = extract_symbol_outline(
+                    relpath, raw_lines, max_symbols=400,
+                )
+            except OSError:
+                symbols_cache[relpath] = []
+        return symbols_cache[relpath]
+
+    def _validate_pair_on_disk(
+        ep_f: str, ep_l: int, co_f: str, co_l: int,
+    ) -> bool:
+        if not ep_f or not co_f or ep_l < 1 or co_l < 1:
+            return False
+        if is_test_path(ep_f) or is_test_path(co_f):
+            return False
+        ep_read = browser.read_lines(ep_f, start_line=ep_l, end_line=ep_l)
+        co_read = browser.read_lines(co_f, start_line=co_l, end_line=co_l)
+        if ep_read.get("error") or co_read.get("error"):
+            return False
+        if ep_l > int(ep_read.get("total_lines") or 0):
+            return False
+        if co_l > int(co_read.get("total_lines") or 0):
+            return False
+        return True
+
+    # 1. Validate raw pairs emitted by each specialist branch.
+    candidates: dict[tuple[str, int, str, int], dict[str, Any]] = {}
+    branch_tag_map = {
+        "bottom_up_sink": "A",
+        "top_down_entry": "B",
+        "single_explorer": "S",
+    }
+    branch_pairs: dict[str, list[tuple[str, int, str, int]]] = {"A": [], "B": [], "S": []}
+
+    for branch in outcome.branches:
+        tag = branch_tag_map.get(branch.agent_id, branch.agent_id)
+        raw_findings = branch.final_answer.get("findings")
+        if not isinstance(raw_findings, list):
+            continue
+        rank = 0
+        for item in raw_findings:
+            if rank >= 14 or not isinstance(item, dict):
+                continue
+            ep = item.get("entry_point")
+            co = item.get("critical_operation")
+            if not isinstance(ep, dict) or not isinstance(co, dict):
+                continue
+            ep_f = normalize_course_path(str(ep.get("file") or ""))
+            co_f = normalize_course_path(str(co.get("file") or ""))
+            try:
+                ep_l = int(ep.get("line", 0))
+                co_l = int(co.get("line", 0))
+            except (TypeError, ValueError):
+                continue
+            if not _validate_pair_on_disk(ep_f, ep_l, co_f, co_l):
+                continue
+            rank += 1
+            key = (ep_f, ep_l, co_f, co_l)
+            branch_pairs.setdefault(tag, []).append(key)
+            rec = candidates.get(key)
+            if rec is None:
+                candidates[key] = {
+                    "key": key,
+                    "origin": f"interactive_code_browser:{branch.agent_id}",
+                    "note": str(item.get("rationale") or "")[:160],
+                    "sources": {tag},
+                    "ranks": {tag: rank},
+                    "graph_supported": False,
+                    "is_primary": True,
+                }
+            else:
+                rec["sources"].add(tag)
+                rec["ranks"].setdefault(tag, rank)
+                if not rec["note"] and item.get("rationale"):
+                    rec["note"] = str(item.get("rationale") or "")[:160]
+
+    # 2. Graph-backed Meet-in-the-Middle pair synthesis (canonical calls edges only).
+    mitm_file_pairs: set[tuple[str, str]] = set()
+    graph_mitm_added = 0
+
+    def _node_file_line(fid: str) -> tuple[str, int, int]:
+        node = outcome.merged_graph.get(fid)
+        if node is None:
+            return "", 0, 0
+        meta = node.metadata or {}
+        rel = normalize_course_path(str(meta.get("file") or ""))
+        s_line = int(meta.get("start_line") or meta.get("line") or 0)
+        e_line = int(meta.get("end_line") or s_line)
+        if not rel and fid.startswith("file:"):
+            rel = normalize_course_path(fid[5:])
+        return rel, s_line, e_line
+
+    def _near_any(ep_f: str, ep_l: int, co_f: str, co_l: int) -> bool:
+        for k in candidates:
+            if k[0] == ep_f and k[2] == co_f and abs(k[1] - ep_l) <= 5 and abs(k[3] - co_l) <= 5:
+                return True
+        return False
+
+    for path in outcome.meet_in_the_middle_paths:
+        if len(path) < 2:
+            continue
+        src_f, src_l, _ = _node_file_line(path[0])
+        dst_f, dst_s, dst_e = _node_file_line(path[-1])
+        if not src_f or not dst_f:
+            continue
+        mitm_file_pairs.add((src_f, dst_f))
+        if graph_mitm_added >= 4 or src_f == dst_f:
+            continue
+        if is_example_path(src_f) or is_example_path(dst_f):
+            continue
+        # Resolve src_line when path starts at a file:<rel> node from resolve_callee.
+        if src_l < 1:
+            for k in branch_pairs.get("B", []):
+                if k[0] == src_f:
+                    src_l = k[1]
+                    break
+        if src_l < 1:
+            for row in outcome.merged_graph.layer2_summaries(limit=64):
+                fid = str(row.get("fact_id") or "")
+                if fid.startswith(f"entry:{src_f}:"):
+                    src_l = int((row.get("metadata") or {}).get("start_line") or 0)
+                    break
+        # Align dst_line with any validated sink inside the target symbol range.
+        best_co_l = dst_s
+        for k in (*branch_pairs.get("A", []), *branch_pairs.get("B", [])):
+            if k[2] == dst_f and (
+                (dst_s >= 1 and dst_s <= k[3] <= max(dst_s, dst_e))
+                or (dst_s >= 1 and abs(k[3] - dst_s) <= 15)
+            ):
+                best_co_l = k[3]
+                break
+        if src_l >= 1 and best_co_l >= 1 and not _near_any(src_f, src_l, dst_f, best_co_l):
+            if _validate_pair_on_disk(src_f, src_l, dst_f, best_co_l):
+                key = (src_f, src_l, dst_f, best_co_l)
+                candidates[key] = {
+                    "key": key,
+                    "origin": "interactive_code_browser:graph_mitm",
+                    "note": f"graph call chain {' -> '.join(path[:4])}"[:160],
+                    "sources": {"A", "B"},
+                    "ranks": {},
+                    "graph_supported": True,
+                    "is_primary": True,
+                }
+                graph_mitm_added += 1
+
+    # 3. Transparent 5-component evidence scoring.
+    guarded_files: set[str] = set()
+    for g in outcome.merged_dead_ends.guarded_locations:
+        loc = str(g.get("location") or "")
+        if loc:
+            guarded_files.add(normalize_course_path(loc.split(":", 1)[0]))
+
+    pairs_a = branch_pairs.get("A", [])
+    pairs_b = branch_pairs.get("B", [])
+
+    def _score_record(rec: dict[str, Any]) -> float:
+        ep_f, ep_l, co_f, co_l = rec["key"]
+        sources: set[str] = rec["sources"]
+        is_bound = is_boundary_location(ep_f, ep_l, symbols=_symbols_for(ep_f))
+
+        # (1) Dual-agent consensus (explicit A+B agreement > graph bridge > partial agreement)
+        consensus = 0.0
+        if rec["origin"].endswith("graph_mitm"):
+            consensus = 3.5
+        elif "A" in sources and "B" in sources:
+            consensus = 5.0
+            if rec["origin"].startswith("interactive_code_browser:"):
+                rec["origin"] = "interactive_code_browser:dual_consensus"
+        elif pairs_a and pairs_b:
+            peer_pool = pairs_b if "A" in sources else pairs_a
+            full_match = any(
+                p[0] == ep_f and p[2] == co_f
+                and abs(p[1] - ep_l) <= 5 and abs(p[3] - co_l) <= 5
+                for p in peer_pool
+            )
+            if full_match:
+                consensus = 5.0
+                rec["origin"] = "interactive_code_browser:dual_consensus"
+            elif any(p[2] == co_f and abs(p[3] - co_l) <= 5 for p in peer_pool):
+                consensus = 3.0 if is_bound else 2.0
+            elif any(p[0] == ep_f and abs(p[1] - ep_l) <= 5 for p in peer_pool):
+                consensus = 2.5
+            elif any(p[0] == ep_f and p[2] == co_f for p in peer_pool):
+                consensus = 1.5
+
+        # (2) Canonical graph connectivity
+        graph_bonus = 1.5 if (rec["graph_supported"] or (ep_f, co_f) in mitm_file_pairs) else 0.0
+
+        # (3) Read-memory grounding
+        ep_cov = outcome.merged_read_memory.is_line_covered(ep_f, ep_l, margin=5)
+        co_cov = outcome.merged_read_memory.is_line_covered(co_f, co_l, margin=5)
+        if ep_cov and co_cov:
+            grounding = 2.0
+        elif ep_cov or co_cov:
+            grounding = 0.5
+        else:
+            grounding = -2.0
+        rec["grounded"] = ep_cov or co_cov
+
+        # (4) Structure & hygiene
+        struct = 0.0
+        if is_bound:
+            struct += 1.2 if ep_f != co_f else 0.8
+        if is_example_path(ep_f) or is_example_path(co_f):
+            struct -= 4.0
+        if ep_f in guarded_files or co_f in guarded_files:
+            struct -= 1.5
+
+        # (5) Reciprocal Rank Fusion
+        rrf = sum(1.5 / (3.0 + float(r)) for r in rec["ranks"].values())
+        if not rec["ranks"] and rec["graph_supported"]:
+            rrf = 0.4
+
+        return round(consensus + graph_bonus + grounding + struct + rrf, 4)
+
+    scored_primary: list[dict[str, Any]] = []
+    for rec in candidates.values():
+        rec["score"] = _score_record(rec)
+        scored_primary.append(rec)
+    scored_primary.sort(key=lambda r: (-r["score"], r["key"]))
+
+    # 4. Tightened enclosing anchors (Top-5 primary only, max 4) + hygienic 2-hop backtrack (max 6).
+    derived: list[dict[str, Any]] = []
+    enclosing_added = 0
+    caller_backtrack_hop1_added = 0
+    caller_backtrack_hop2_added = 0
+
+    def _enclosing_start(relpath: str, lineno: int) -> int | None:
+        best: tuple[int, int] | None = None
+        for sym in _symbols_for(relpath):
+            if sym.get("kind") not in {"function", "method", "route"}:
+                continue
+            s_line = int(sym.get("start_line") or 0)
+            e_line = int(sym.get("end_line") or 0)
+            if s_line >= 1 and s_line <= lineno <= max(s_line, e_line):
+                span = max(0, e_line - s_line)
+                if best is None or span < best[0]:
+                    best = (span, s_line)
+        return best[1] if best is not None else None
+
+    def _enclosing_symbol_name(relpath: str, lineno: int) -> str | None:
+        matched = find_enclosing_symbol(
+            _symbols_for(relpath),
+            lineno,
+            kinds=("function", "method"),
+            decorator_lookahead=5,
+            skip_generic_names=True,
+        )
+        return str(matched.get("name") or "").strip() or None if matched else None
+
+    top_prod_primary = [
+        r for r in scored_primary
+        if not (is_example_path(r["key"][0]) or is_example_path(r["key"][2]))
+    ][:5]
+
+    for base in top_prod_primary:
+        if enclosing_added >= 4:
+            break
+        ep_f, ep_l, co_f, co_l = base["key"]
+        ep_def = _enclosing_start(ep_f, ep_l)
+        co_def = _enclosing_start(co_f, co_l)
+        companions: list[tuple[str, int, str, int, str]] = []
+        if ep_def is not None and abs(ep_def - ep_l) > 5:
+            companions.append((ep_f, ep_def, co_f, co_l, "enclosing_entry_anchor"))
+        if co_def is not None and abs(co_def - co_l) > 5:
+            companions.append((ep_f, ep_l, co_f, co_def, "enclosing_sink_anchor"))
+        for c_ep_f, c_ep_l, c_co_f, c_co_l, tag in companions:
+            if enclosing_added >= 4:
+                break
+            if _near_any(c_ep_f, c_ep_l, c_co_f, c_co_l):
+                continue
+            key = (c_ep_f, c_ep_l, c_co_f, c_co_l)
+            rec = {
+                "key": key,
+                "origin": f"interactive_code_browser:{tag}",
+                "note": base["note"],
+                "sources": set(base["sources"]),
+                "ranks": {},
+                "graph_supported": base["graph_supported"],
+                "is_primary": False,
+                "grounded": base.get("grounded", False),
+                "score": round(base["score"] - 1.2, 4),
+            }
+            candidates[key] = rec
+            derived.append(rec)
+            enclosing_added += 1
+
+    for base in top_prod_primary:
+        if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6:
+            break
+        ep_f, ep_l, co_f, co_l = base["key"]
+        fn_name = _enclosing_symbol_name(ep_f, ep_l)
+        if not fn_name:
+            continue
+        caller_info = browser.find_callers(
+            fn_name,
+            max_hits=10,
+            prefer_dir=PurePosixPath(ep_f).parent.as_posix(),
+            def_file=ep_f,
+        )
+        added_for_fn = 0
+        seen_caller_dirs: set[str] = set()
+        hop1_non_boundary: list[tuple[str, int]] = []
+        for call in (caller_info.get("callers") or []):
+            if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6 or added_for_fn >= 2:
+                break
+            c_file = normalize_course_path(str(call.get("file") or ""))
+            if not c_file or c_file == ep_f or is_test_path(c_file) or is_example_path(c_file):
+                continue
+            c_dir = PurePosixPath(c_file).parent.as_posix()
+            if c_dir in seen_caller_dirs:
+                continue
+            enc = call.get("enclosing")
+            c_line = (
+                int(enc["line"])
+                if isinstance(enc, dict) and enc.get("line")
+                else int(call.get("line") or 0)
+            )
+            if c_line < 1 or _near_any(c_file, c_line, co_f, co_l):
+                continue
+            seen_caller_dirs.add(c_dir)
+            key = (c_file, c_line, co_f, co_l)
+            rec = {
+                "key": key,
+                "origin": "interactive_code_browser:caller_backtrack_hop1",
+                "note": f"hop1 caller of {fn_name} -> {base['note']}"[:160],
+                "sources": set(base["sources"]),
+                "ranks": {},
+                "graph_supported": True,
+                "is_primary": False,
+                "grounded": base.get("grounded", False),
+                "score": round(base["score"] - 0.9, 4),
+            }
+            candidates[key] = rec
+            derived.append(rec)
+            caller_backtrack_hop1_added += 1
+            added_for_fn += 1
+            enc_text = str(enc.get("text") or "") if isinstance(enc, dict) else ""
+            if not is_boundary_location(c_file, c_line, symbols=_symbols_for(c_file), line_text=enc_text):
+                hop1_non_boundary.append((c_file, c_line))
+
+        for h1_file, h1_line in hop1_non_boundary:
+            if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6:
+                break
+            h1_fn = _enclosing_symbol_name(h1_file, h1_line)
+            if not h1_fn or h1_fn == fn_name:
+                continue
+            hop2_info = browser.find_callers(
+                h1_fn,
+                max_hits=8,
+                prefer_dir=PurePosixPath(h1_file).parent.as_posix(),
+                def_file=h1_file,
+            )
+            for h2_call in (hop2_info.get("callers") or []):
+                if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6:
+                    break
+                h2_file = normalize_course_path(str(h2_call.get("file") or ""))
+                if (
+                    not h2_file
+                    or h2_file in {ep_f, h1_file}
+                    or is_test_path(h2_file)
+                    or is_example_path(h2_file)
+                ):
+                    continue
+                h2_enc = h2_call.get("enclosing")
+                h2_line = (
+                    int(h2_enc["line"])
+                    if isinstance(h2_enc, dict) and h2_enc.get("line")
+                    else int(h2_call.get("line") or 0)
+                )
+                h2_enc_text = str(h2_enc.get("text") or "") if isinstance(h2_enc, dict) else ""
+                if h2_line < 1 or _near_any(h2_file, h2_line, co_f, co_l):
+                    continue
+                if not is_boundary_location(
+                    h2_file, h2_line, symbols=_symbols_for(h2_file), line_text=h2_enc_text,
+                ):
+                    continue
+                key = (h2_file, h2_line, co_f, co_l)
+                rec = {
+                    "key": key,
+                    "origin": "interactive_code_browser:caller_backtrack_hop2",
+                    "note": f"hop2 boundary caller of {h1_fn} -> {fn_name} -> {base['note']}"[:160],
+                    "sources": set(base["sources"]),
+                    "ranks": {},
+                    "graph_supported": True,
+                    "is_primary": False,
+                    "grounded": base.get("grounded", False),
+                    "score": round(base["score"] - 0.6, 4),
+                }
+                candidates[key] = rec
+                derived.append(rec)
+                caller_backtrack_hop2_added += 1
+                break
+
+    # 5. Clean greedy diversity ranking (hard cap <= 32, production strictly ahead of examples).
+    cap = min(32, max(1, int(max_findings)))
+    all_recs = sorted(
+        [*scored_primary, *derived],
+        key=lambda r: (-r["score"], 0 if r["is_primary"] else 1, r["key"]),
+    )
+    prod_recs = [
+        r for r in all_recs
+        if not (is_example_path(r["key"][0]) or is_example_path(r["key"][2]))
+    ]
+    example_recs = [
+        r for r in all_recs
+        if is_example_path(r["key"][0]) or is_example_path(r["key"][2])
+    ]
+
+    selected_recs: list[dict[str, Any]] = []
+    selected_keys: set[tuple[str, int, str, int]] = set()
+    bucket_counts: dict[tuple[str, int], int] = {}
+
+    def _sink_bucket(rec: dict[str, Any]) -> tuple[str, int]:
+        return (rec["key"][2], rec["key"][3] // 10)
+
+    def _try_add(rec: dict[str, Any], max_per_bucket: int) -> bool:
+        if len(selected_recs) >= cap or rec["key"] in selected_keys:
+            return False
+        b = _sink_bucket(rec)
+        if bucket_counts.get(b, 0) >= max_per_bucket:
+            return False
+        selected_recs.append(rec)
+        selected_keys.add(rec["key"])
+        bucket_counts[b] = bucket_counts.get(b, 0) + 1
+        return True
+
+    # Ensure Top-5 includes at least one grounded production pair from both A and B when available.
+    top_a = next((r for r in prod_recs if "A" in r["sources"] and r.get("grounded")), None)
+    top_b = next((r for r in prod_recs if "B" in r["sources"] and r.get("grounded")), None)
+    for rec in prod_recs:
+        if len(selected_recs) >= min(5, cap):
+            break
+        # Reserve slot 5 if one perspective hasn't appeared yet.
+        if len(selected_recs) == 4 and cap >= 5:
+            has_a = any("A" in r["sources"] for r in selected_recs)
+            has_b = any("B" in r["sources"] for r in selected_recs)
+            if not has_a and top_a is not None and _try_add(top_a, max_per_bucket=2):
+                break
+            if not has_b and top_b is not None and _try_add(top_b, max_per_bucket=2):
+                break
+        _try_add(rec, max_per_bucket=2)
+
+    for rec in prod_recs:
+        if len(selected_recs) >= cap:
+            break
+        _try_add(rec, max_per_bucket=4)
+
+    for rec in (*prod_recs, *example_recs):
+        if len(selected_recs) >= cap:
+            break
+        _try_add(rec, max_per_bucket=cap)
+
+    validated: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str, int]] = set()
+    for rec in selected_recs:
+        ep_f, ep_l, co_f, co_l = rec["key"]
+        seen.add(rec["key"])
+        validated.append({
+            "repo_url": public.get("repo_url", ""),
+            "commit": public.get("commit", ""),
+            "origin": rec["origin"],
+            "note": rec["note"],
+            "entry_point": {"file": ep_f, "line": ep_l},
+            "critical_operation": {"file": co_f, "line": co_l},
+        })
+
+    fused_added = 0
+    if fuse_deterministic and len(validated) < cap and seed_hits:
+        det_candidates = synthesize_findings(
+            public, seed_hits, [], source_root, max_findings=cap,
+        )
+        for item in det_candidates:
+            if len(validated) >= cap:
+                break
+            ep = item.get("entry_point") or {}
+            co = item.get("critical_operation") or {}
+            ep_f = normalize_course_path(str(ep.get("file") or ""))
+            co_f = normalize_course_path(str(co.get("file") or ""))
+            ep_l = int(ep.get("line") or 0)
+            co_l = int(co.get("line") or 0)
+            key = (ep_f, ep_l, co_f, co_l)
+            if not ep_f or not co_f or ep_l < 1 or co_l < 1 or key in seen:
+                continue
+            seen.add(key)
+            validated.append({
+                **item,
+                "origin": item.get("origin") or "deterministic_fused",
+            })
+            fused_added += 1
+
+    caller_backtrack_added = caller_backtrack_hop1_added + caller_backtrack_hop2_added
+    ok_branches = [b for b in outcome.branches if b.status == "ok"]
+    stop_reason = (
+        "finished"
+        if any(b.stop_reason == "finished" for b in ok_branches)
+        else (ok_branches[0].stop_reason if ok_branches else "degraded")
+    )
+    trace_payload = {
+        "schema": "interactive-agent-loop/1",
+        "localization_strategy": "dual_parallel",
+        "stop_reason": stop_reason,
+        "turns_executed": sum(b.turns_executed for b in outcome.branches),
+        "tool_calls_executed": sum(b.tool_calls_executed for b in outcome.branches),
+        "telemetry": outcome.telemetry,
+        "multi_perspective": outcome.to_public_dict(),
+        "fact_graph": outcome.merged_graph.to_dict(),
+        "read_coverage": outcome.merged_read_memory.to_dict(),
+        "dead_ends": (
+            outcome.merged_dead_ends.to_dict()
+            if not outcome.merged_dead_ends.is_empty
+            else {}
+        ),
+        "prebrief_files": prebrief_files,
+        "endpoint_verifier": {"status": "disabled_in_dual_parallel"},
+        "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
+        "validated_finding_count": len(validated),
+        "graph_mitm_added": graph_mitm_added,
+        "enclosing_anchor_added": enclosing_added,
+        "caller_backtrack_added": caller_backtrack_added,
+        "caller_backtrack_hop1_added": caller_backtrack_hop1_added,
+        "caller_backtrack_hop2_added": caller_backtrack_hop2_added,
+        "fused_deterministic_count": fused_added,
+        "llm_usage_records": [
+            {
+                "prompt_tokens": u.prompt_tokens,
+                "completion_tokens": u.completion_tokens,
+                "total_tokens": u.total_tokens,
+                "cached_prompt_tokens": u.cached_prompt_tokens,
+                "cost": u.cost,
+                "currency": u.currency,
+                "cost_is_estimate": u.cost_is_estimate,
+            }
+            for u in outcome.usage_records
+        ],
+    }
+    return validated, trace_payload
+
+
 async def interactive_localize_with_code_browser(
     public: dict[str, Any],
     root: str | Path,
@@ -6562,6 +7181,8 @@ async def interactive_localize_with_code_browser(
     enable_title_prebrief: bool = True,
     enable_verifier: bool = False,
     verifier_max_turns: int = 3,
+    localization_strategy: str = "single_explorer",
+    dual_max_turns: int = 7,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
 
@@ -6650,30 +7271,31 @@ async def interactive_localize_with_code_browser(
         # pollute Turn 1 FactGraph.
         if _anomaly_relevance(anomaly) > 0:
             injectable_anomalies.append(anomaly)
-    for idx, anomaly in enumerate(injectable_anomalies):
-        graph.upsert_node(
-            FactNode(
-                fact_id=f"control_gap:{idx}",
-                kind=FactKind.CONTROL_GAP.value,
-                title=(
-                    f"{anomaly['file']}:{anomaly['line']} "
-                    f"missing {','.join(anomaly['missing_guards'])}"
-                ),
-                summary=(
-                    f"{anomaly['method']} {anomaly['route_path']} lacks "
-                    f"{anomaly['missing_guards']} seen on {anomaly['peer_count']} "
-                    f"siblings ({anomaly['protected_sibling_examples'][:2]})"
-                ),
-                status="observed",
-                source_agent="code_browser",
-                metadata={
-                    "file": anomaly["file"],
-                    "line": anomaly["line"],
-                    "missing_guards": anomaly["missing_guards"],
-                },
+    if localization_strategy != "dual_parallel":
+        for idx, anomaly in enumerate(injectable_anomalies):
+            graph.upsert_node(
+                FactNode(
+                    fact_id=f"control_gap:{idx}",
+                    kind=FactKind.CONTROL_GAP.value,
+                    title=(
+                        f"{anomaly['file']}:{anomaly['line']} "
+                        f"missing {','.join(anomaly['missing_guards'])}"
+                    ),
+                    summary=(
+                        f"{anomaly['method']} {anomaly['route_path']} lacks "
+                        f"{anomaly['missing_guards']} seen on {anomaly['peer_count']} "
+                        f"siblings ({anomaly['protected_sibling_examples'][:2]})"
+                    ),
+                    status="observed",
+                    source_agent="code_browser",
+                    metadata={
+                        "file": anomaly["file"],
+                        "line": anomaly["line"],
+                        "missing_guards": anomaly["missing_guards"],
+                    },
+                )
             )
-        )
-        graph.add_edge(f"control_gap:{idx}", "advisory:public", "derived_from")
+            graph.add_edge(f"control_gap:{idx}", "advisory:public", "derived_from")
 
     hint_summary_lines = [
         f"Public advisory: {title}",
@@ -6688,6 +7310,7 @@ async def interactive_localize_with_code_browser(
             f"Sibling-route control anomalies detected: {sibling_diff['anomaly_count']} "
             "(already indexed in Layer-1 Fact Graph as control_gap:*)"
         )
+    prebrief_text = ""
     prebrief_files: list[str] = []
     if enable_title_prebrief and title:
         prebrief_text, prebrief_files = _build_title_file_prebrief(
@@ -6695,6 +7318,25 @@ async def interactive_localize_with_code_browser(
         )
         if prebrief_text:
             hint_summary_lines.append(prebrief_text)
+
+    if localization_strategy == "dual_parallel":
+        return await _run_dual_parallel_localization(
+            public=public,
+            source_root=source_root,
+            browser=browser,
+            llm=llm,
+            graph=graph,
+            sibling_diff=sibling_diff,
+            injectable_anomalies=injectable_anomalies,
+            prebrief_text=prebrief_text,
+            prebrief_files=prebrief_files,
+            seed_hits=seed_hits,
+            max_findings=max_findings,
+            dual_max_turns=dual_max_turns,
+            enable_symbol_tools=enable_symbol_tools,
+            enable_read_memory=enable_read_memory,
+            fuse_deterministic=fuse_deterministic,
+        )
 
     loop = InteractiveAgentLoop(
         llm,

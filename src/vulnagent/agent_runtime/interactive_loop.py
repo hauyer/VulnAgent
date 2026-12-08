@@ -1302,6 +1302,50 @@ class InteractiveAgentLoop:
 
         return 0, 0
 
+    def _resolve_canonical_fact_id(
+        self,
+        kind: str,
+        raw_fact_id: str,
+        meta: Mapping[str, Any],
+        graph: LayeredFactGraph,
+    ) -> str:
+        """Merge manual ``code_location`` facts into matching canonical nodes to prevent bloat."""
+        if kind != FactKind.CODE_LOCATION.value:
+            return raw_fact_id
+        if raw_fact_id.startswith(("sym:", "entry:", "file:")):
+            return raw_fact_id
+        raw_file = str(meta.get("file") or meta.get("relpath") or meta.get("path") or "").strip()
+        if not raw_file:
+            return raw_fact_id
+        norm_file = normalize_file_key(raw_file)
+        if not norm_file:
+            return raw_fact_id
+        sym = str(meta.get("symbol") or meta.get("function") or "").strip()
+        if sym:
+            cid = canonical_symbol_id(norm_file, sym)
+            if graph.get(cid) is not None:
+                return cid
+        raw_line = meta.get("start_line") or meta.get("line")
+        try:
+            line = int(raw_line) if raw_line is not None else 0
+        except (TypeError, ValueError):
+            line = 0
+        if line >= 1:
+            eid = canonical_entry_id(norm_file, line)
+            if graph.get(eid) is not None:
+                return eid
+            prefix = f"sym:{norm_file}:"
+            for row in graph.layer2_summaries(kinds=(FactKind.CODE_LOCATION.value,), limit=64):
+                fid = str(row.get("fact_id") or "")
+                if not fid.startswith(prefix):
+                    continue
+                rmeta = row.get("metadata") or {}
+                s_line = int(rmeta.get("start_line") or 0)
+                e_line = int(rmeta.get("end_line") or s_line)
+                if s_line >= 1 and (s_line <= line <= max(s_line, e_line) or abs(s_line - line) <= 2):
+                    return fid
+        return raw_fact_id
+
     def _ingest_facts(
         self,
         raw_facts: Any,
@@ -1315,6 +1359,7 @@ class InteractiveAgentLoop:
         if not isinstance(raw_facts, list):
             return ()
         added: list[str] = []
+        remapped_ids: dict[str, str] = {}
         valid_kinds = {item.value for item in FactKind}
         target_ids = [
             row["fact_id"]
@@ -1334,7 +1379,7 @@ class InteractiveAgentLoop:
             title = str(item.get("title") or "").strip()
             if not title:
                 continue
-            fact_id = str(item.get("fact_id") or f"{self.worker_name}:t{turn}:f{idx}").strip()
+            raw_fact_id = str(item.get("fact_id") or f"{self.worker_name}:t{turn}:f{idx}").strip()
             kind = str(item.get("kind") or FactKind.OBSERVATION.value).strip().lower()
             if kind not in valid_kinds:
                 kind = FactKind.OBSERVATION.value
@@ -1343,6 +1388,9 @@ class InteractiveAgentLoop:
                 if isinstance(item.get("metadata"), Mapping)
                 else {}
             )
+            fact_id = self._resolve_canonical_fact_id(kind, raw_fact_id, meta, graph)
+            if fact_id != raw_fact_id:
+                remapped_ids[raw_fact_id] = fact_id
             if counter_evidence and phase == "critique":
                 meta.setdefault("counter_evidence", counter_evidence[:240])
             if confidence is not None:
@@ -1369,9 +1417,10 @@ class InteractiveAgentLoop:
             graph.upsert_node(node)
             added.append(node.fact_id)
 
-            parent_id = str(item.get("parent_id") or "").strip()
+            raw_parent = str(item.get("parent_id") or "").strip()
+            parent_id = remapped_ids.get(raw_parent, raw_parent)
             relation = str(item.get("relation") or "").strip()
-            if parent_id and graph.get(parent_id) is not None:
+            if parent_id and parent_id != node.fact_id and graph.get(parent_id) is not None:
                 graph.add_edge(node.fact_id, parent_id, relation or "derived_from")
             elif kind == FactKind.HYPOTHESIS.value:
                 if recent_evidence_nodes:

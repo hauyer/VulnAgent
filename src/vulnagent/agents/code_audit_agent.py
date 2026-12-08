@@ -223,7 +223,12 @@ class CodeAuditAgent(BaseAgent):
         context: AnalysisContext,
         candidates: list[VulnerabilityCandidate],
     ) -> dict[str, Any] | None:
-        """Optional bounded multi-turn code browsing over admitted workspace."""
+        """Optional bounded multi-turn code browsing over admitted workspace.
+
+        Supports ``metadata.interactive_strategy="single"`` (default single
+        loop) and ``"dual_parallel"`` (M4 orthogonal bottom-up || top-down
+        :func:`run_multi_perspective_exploration`).
+        """
         if (
             self.llm is None
             or self.code_browser_factory is None
@@ -236,6 +241,95 @@ class CodeAuditAgent(BaseAgent):
         browser = self.code_browser_factory(project_root)
         graph = LayeredFactGraph.project_from_context(context)
         max_turns = max(1, min(int(task.target.metadata.get("interactive_max_turns", 4)), 8))
+        strategy = str(
+            task.target.metadata.get("interactive_strategy") or "single"
+        ).strip().lower()
+        candidate_titles = [
+            f"{item.vulnerability_id}: {item.title} ({item.cwe_id or item.vulnerability_type})"
+            for item in candidates[:8]
+        ]
+        schema_hint = (
+            '{"verified_locations":[{"file":"...","line":1,"role":"entry|guard|sink"}],'
+            '"summary":"..."}'
+        )
+
+        if strategy == "dual_parallel":
+            from vulnagent.research.multi_perspective_explorer import (
+                ExplorationRequest,
+                MultiPerspectiveConfig,
+                run_multi_perspective_exploration,
+            )
+
+            seed_files = tuple(dict.fromkeys(
+                str(getattr(item.location, "file_path", "") or "")
+                for item in candidates[:12]
+                if item.location is not None and getattr(item.location, "file_path", None)
+            ))
+            sink_clues = tuple(dict.fromkeys(
+                str(item.metadata.get("sink") or "")
+                for item in candidates[:8]
+                if item.metadata.get("sink")
+            ))
+            raw_wall = task.target.metadata.get("interactive_max_wall_seconds")
+            max_wall = float(raw_wall) if isinstance(raw_wall, (int, float)) and raw_wall > 0 else 120.0
+            raw_cost = task.target.metadata.get("interactive_max_cost_budget")
+            max_cost = float(raw_cost) if isinstance(raw_cost, (int, float)) and raw_cost > 0 else None
+            outcome = await run_multi_perspective_exploration(
+                ExplorationRequest(
+                    source_root=project_root,
+                    objective_summary=(
+                        "Inspect callers, guards, entrypoints, and sibling route controls for "
+                        "the listed software-code candidates: " + "; ".join(candidate_titles[:4])
+                    ),
+                    category_clues=", ".join(dict.fromkeys(
+                        str(item.cwe_id or item.vulnerability_type or "")
+                        for item in candidates[:6]
+                        if (item.cwe_id or item.vulnerability_type)
+                    )),
+                    sink_clues=sink_clues,
+                    sink_seed_files=seed_files,
+                    finish_schema_hint=schema_hint,
+                    base_fact_graph=graph,
+                ),
+                self.llm,
+                config=MultiPerspectiveConfig(
+                    strategy="dual_parallel",
+                    max_turns_per_agent=max_turns,
+                    max_tool_calls_per_turn=3,
+                    max_wall_seconds=max_wall,
+                    max_cost_budget=max_cost,
+                ),
+                browser=browser,
+            )
+            context.metadata["fact_graph"] = outcome.merged_graph.to_dict()
+            merged_locations: list[dict[str, Any]] = []
+            for branch in outcome.branches:
+                raw_locs = branch.final_answer.get("verified_locations")
+                if isinstance(raw_locs, list):
+                    for loc in raw_locs:
+                        if isinstance(loc, Mapping):
+                            merged_locations.append({
+                                **dict(loc),
+                                "source_branch": branch.agent_id,
+                            })
+            return {
+                "strategy": outcome.strategy_used,
+                "repo_shape": outcome.repo_shape,
+                "stop_reason": (
+                    "finished"
+                    if any(b.status == "ok" for b in outcome.branches)
+                    else "degraded"
+                ),
+                "turns_executed": sum(b.turns_executed for b in outcome.branches),
+                "tool_calls_executed": sum(b.tool_calls_executed for b in outcome.branches),
+                "final_answer": {"verified_locations": merged_locations},
+                "meet_in_the_middle_paths": [
+                    list(path) for path in outcome.meet_in_the_middle_paths
+                ],
+                "telemetry": outcome.telemetry,
+                "branches": [branch.to_public_dict() for branch in outcome.branches],
+            }
+
         loop = InteractiveAgentLoop(
             self.llm,
             browser.as_async_tools(),
@@ -243,10 +337,6 @@ class CodeAuditAgent(BaseAgent):
             config=InteractiveLoopConfig(max_turns=max_turns, max_tool_calls_per_turn=2),
             worker_name="code_audit_browser",
         )
-        candidate_titles = [
-            f"{item.vulnerability_id}: {item.title} ({item.cwe_id or item.vulnerability_type})"
-            for item in candidates[:8]
-        ]
         result = await loop.run(
             objective=(
                 "Inspect callers, guards, and sibling route controls for the listed "
@@ -255,10 +345,11 @@ class CodeAuditAgent(BaseAgent):
             ),
             initial_context="\n".join(candidate_titles),
             fact_graph=graph,
-            finish_schema_hint='{"verified_locations":[{"file":"...","line":1,"role":"entry|guard|sink"}],"summary":"..."}',
+            finish_schema_hint=schema_hint,
         )
         context.metadata["fact_graph"] = result.fact_graph.to_dict()
         return {
+            "strategy": "single",
             "stop_reason": result.stop_reason,
             "turns_executed": result.turns_executed,
             "tool_calls_executed": result.tool_calls_executed,

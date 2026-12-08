@@ -1555,6 +1555,8 @@ class CourseVulnGymBatchRunner:
         use_model: bool = True,
         localization_mode: str = "window",
         interactive_max_turns: int = 10,
+        localization_strategy: str = "single_with_verifier",
+        dual_max_turns: int = 7,
         enable_symbol_tools: bool = True,
         enable_read_memory: bool = True,
         enable_title_prebrief: bool = True,
@@ -1602,6 +1604,14 @@ class CourseVulnGymBatchRunner:
                                      "interactive_code_browser"}:
             raise ValueError(
                 f"unsupported localization_mode: {localization_mode}")
+        if localization_strategy not in {
+            "dual_parallel",
+            "single_explorer",
+            "single_with_verifier",
+        }:
+            raise ValueError(
+                f"unsupported localization_strategy: {localization_strategy}"
+            )
         if strict_blind is True and selection_mode != "blind_public":
             raise ValueError(
                 "reference-assisted selection cannot be marked strict blind")
@@ -1629,6 +1639,8 @@ class CourseVulnGymBatchRunner:
         self.use_model = use_model
         self.localization_mode = localization_mode
         self.interactive_max_turns = interactive_max_turns
+        self.localization_strategy = localization_strategy
+        self.dual_max_turns = max(2, min(int(dual_max_turns), 12))
         self.enable_symbol_tools = bool(enable_symbol_tools)
         self.enable_read_memory = bool(enable_read_memory)
         self.enable_title_prebrief = bool(enable_title_prebrief)
@@ -2031,6 +2043,11 @@ class CourseVulnGymBatchRunner:
         if (self.localization_mode == "interactive_code_browser"
                 and self.use_model and self.llm is not None):
             try:
+                effective_verifier = (
+                    self.enable_verifier
+                    if self.localization_strategy == "single_with_verifier"
+                    else False
+                )
                 interactive_findings, interactive_trace = (
                     await interactive_localize_with_code_browser(
                         public,
@@ -2043,8 +2060,10 @@ class CourseVulnGymBatchRunner:
                         enable_symbol_tools=self.enable_symbol_tools,
                         enable_read_memory=self.enable_read_memory,
                         enable_title_prebrief=self.enable_title_prebrief,
-                        enable_verifier=self.enable_verifier,
+                        enable_verifier=effective_verifier,
                         verifier_max_turns=self.verifier_max_turns,
+                        localization_strategy=self.localization_strategy,
+                        dual_max_turns=self.dual_max_turns,
                     )
                 )
             except Exception as exc:
@@ -2978,9 +2997,11 @@ class CourseVulnGymBatchRunner:
             repo_root / "src" / "vulnagent" / "research" / "code_browser.py",
             repo_root / "src" / "vulnagent" / "research" / "symbol_outline.py",
             repo_root / "src" / "vulnagent" / "research" / "localization_critic.py",
+            repo_root / "src" / "vulnagent" / "research" / "multi_perspective_explorer.py",
             repo_root / "src" / "vulnagent" / "agent_runtime" / "interactive_loop.py",
             repo_root / "src" / "vulnagent" / "agent_runtime" / "working_memory.py",
             repo_root / "src" / "vulnagent" / "agent_runtime" / "fact_graph.py",
+            repo_root / "src" / "vulnagent" / "agent_runtime" / "fanout.py",
             repo_root / "src" / "vulnagent" / "analyzers" / "source" / "parser"
             / "source_project_parser.py",
             repo_root / "src" / "vulnagent" / "analyzers" / "source" / "parser"
@@ -3513,11 +3534,17 @@ class CourseVulnGymBatchRunner:
             "max_model_output_tokens": self.max_output_tokens,
             "localization_mode": self.localization_mode,
             "interactive_config": {
+                "localization_strategy": self.localization_strategy,
                 "interactive_max_turns": self.interactive_max_turns,
+                "dual_max_turns": self.dual_max_turns,
                 "enable_symbol_tools": self.enable_symbol_tools,
                 "enable_read_memory": self.enable_read_memory,
                 "enable_title_prebrief": self.enable_title_prebrief,
-                "enable_verifier": self.enable_verifier,
+                "enable_verifier": (
+                    self.enable_verifier
+                    if self.localization_strategy == "single_with_verifier"
+                    else False
+                ),
                 "verifier_max_turns": self.verifier_max_turns,
                 "tail_fallback_cap": self.tail_fallback_cap,
             },
@@ -3666,6 +3693,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--interactive-max-turns", type=int, default=10,
                    help="maximum interactive code-browser turns per entry (default: 10)")
     p.add_argument(
+        "--localization-strategy",
+        choices=("dual_parallel", "single_explorer", "single_with_verifier"),
+        default="dual_parallel",
+        help="interactive localization strategy: dual_parallel (M4 bottom-up || top-down), "
+             "single_explorer (single loop, no verifier), or single_with_verifier (legacy)",
+    )
+    p.add_argument(
+        "--dual-max-turns",
+        type=int,
+        default=7,
+        help="maximum turns per specialist branch in dual_parallel mode (default: 7)",
+    )
+    p.add_argument(
         "--enable-symbol-tools", dest="enable_symbol_tools",
         action="store_true", default=True,
         help="expose code.get_outline and code.read_symbol in interactive mode (default: enabled)",
@@ -3793,6 +3833,8 @@ def main(argv: list[str] | None = None) -> int:
         use_model=not args.no_model,
         localization_mode=args.localization_mode,
         interactive_max_turns=args.interactive_max_turns,
+        localization_strategy=args.localization_strategy,
+        dual_max_turns=args.dual_max_turns,
         enable_symbol_tools=args.enable_symbol_tools,
         enable_read_memory=args.enable_read_memory,
         enable_title_prebrief=args.enable_title_prebrief,
