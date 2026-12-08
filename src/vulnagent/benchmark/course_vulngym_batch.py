@@ -1554,7 +1554,7 @@ class CourseVulnGymBatchRunner:
         max_output_tokens: int = 16_384,
         use_model: bool = True,
         localization_mode: str = "window",
-        interactive_max_turns: int = 12,
+        interactive_max_turns: int = 10,
         enable_symbol_tools: bool = True,
         enable_read_memory: bool = True,
         enable_title_prebrief: bool = True,
@@ -2404,209 +2404,237 @@ class CourseVulnGymBatchRunner:
         synthesis_budget = base_candidate_budget - base_candidate_budget // 2
         augmentation_budget = base_candidate_budget // 2
         synthesis_stats: dict[str, Any] = {}
-        findings = synthesize_findings(
-            public, ranked, model_picks, src_root,
-            max_findings=synthesis_budget,
-            stats=synthesis_stats,
+        skip_static_tail = (
+            self.localization_mode == "interactive_code_browser"
+            and self.tail_fallback_cap == 0
+            and bool(interactive_findings)
         )
-        n_before_augmentation = len(findings)
-        # Static augmentation: the model can mis-rank files. Always anchor
-        # findings on the top-5 static-ranked files' real sink/source lines,
-        # pairing each sink with nearby entry/handler lines in the same file.
-        augmentation_stats: dict[str, Any] = {}
-        findings = self._static_augment(
-            public, ranked, findings, src_root, top_k=10,
-            max_added=augmentation_budget,
-            stats=augmentation_stats,
-        )
-        n_after_static_augmentation = len(findings)
-        pre_relation_findings = [dict(item) for item in findings]
-        n_before_relation_filter = len(findings)
-        endpoint_exploration: list[dict[str, Any]] = []
-        try:
-            program_map = await self._program_map_for(public, snap)
-            empty_pool_candidate_template = None
-            if not findings and route_recovery_budget:
-                entry_id = public.get("entry_id")
-                if isinstance(entry_id, str) and entry_id.strip():
-                    empty_pool_candidate_template = {
-                        "finding_id": f"{entry_id.strip()}-route-fallback",
-                        "repo_url": public["repo_url"],
-                        "commit": public["commit"],
-                        "origin": "typescript_route_sink_empty_pool_fallback",
-                        "vulnerability_category": str(
-                            public.get("vuln_category_l1", "")
-                        )[:120],
-                    }
-            relation_result = link_findings_to_route_callgraph(
-                findings,
-                program_map,
-                source_root=src_root,
-                sink_patterns=tuple(knowledge.sink),
-                max_generated_candidates=route_recovery_budget,
-                empty_pool_candidate_template=empty_pool_candidate_template,
-            )
-            findings = list(relation_result.findings)
-            pre_relation_findings = [
-                dict(item) for item in relation_result.input_findings
-            ]
-            n_before_relation_filter = len(pre_relation_findings)
-            endpoint_exploration = [
-                dict(item) for item in relation_result.exploration
-            ]
-            relation_summary = dict(relation_result.summary)
-            relation_evidence = [dict(item) for item in relation_result.evidence]
-        except Exception as exc:
-            # Parser failures never promote guessed endpoint pairs. Keep the
-            # candidates in an explicit exploration artifact for later review.
-            unresolved_candidates = findings
+        if skip_static_tail:
             findings = []
-            endpoint_exploration = [{
-                "candidate": {
-                    "finding_id": str(item.get("finding_id", "")),
-                    "entry_point": item.get("entry_point"),
-                    "critical_operation": item.get("critical_operation"),
-                    "origin": str(item.get("origin", "unknown")),
-                },
-                "relation_status": "unknown",
-                "reason": "program_map_unavailable",
-            } for item in unresolved_candidates]
+            n_before_augmentation = 0
+            n_after_static_augmentation = 0
+            n_before_relation_filter = 0
+            n_after_augmentation = 0
+            augmentation_stats = {
+                "candidate_limit": augmentation_budget,
+                "n_added": 0,
+                "limit_reached": False,
+            }
+            pre_relation_findings = []
+            endpoint_exploration = []
+            relation_evidence = []
             relation_summary = {
                 "schema_version": 1,
-                "status": "unavailable_parser_error",
-                "error_kind": type(exc).__name__,
-                "input_candidate_count": n_before_relation_filter,
+                "status": "skipped_interactive_only",
+                "input_candidate_count": 0,
                 "resolved_candidate_count": 0,
-                "exploration_candidate_count": n_before_relation_filter,
+                "exploration_candidate_count": 0,
             }
-            relation_evidence = []
-        n_after_augmentation = len(findings)
-        # The endpoint-relation adapter is strongest on Python/TS.  For Go
-        # and other unresolved languages it can legitimately return zero
-        # findings; VulnGym is recall-only, so keep a bounded static fallback
-        # instead of turning a parser gap into a guaranteed miss.
-        if not findings and pre_relation_findings:
-            kept = pre_relation_findings[:min(
-                route_recovery_budget, len(pre_relation_findings))]
-            findings = [dict(item) for item in kept]
-            n_after_augmentation = len(findings)
-            relation_summary["unresolved_relation_fallback_kept"] = len(findings)
-        # Category-vocabulary fallback: production files such as
-        # invoke-system-run.ts may be dropped by the route AST adapter even
-        # when their source and sink lines are real.  Keep a bounded
-        # deterministic set after relation filtering.
-        try:
-            hint_findings = expand_category_hint_findings(
-                public, ranked, src_root,
-                knowledge.file_hint or ("command", "exec", "run", "invoke", "process"),
-                limit=route_recovery_budget,
-                sink_patterns=tuple(knowledge.sink),
+            synthesis_stats["static_tail_skipped_interactive_only"] = True
+        else:
+            findings = synthesize_findings(
+                public, ranked, model_picks, src_root,
+                max_findings=synthesis_budget,
+                stats=synthesis_stats,
             )
-        except Exception as exc:
-            LOGGER.warning(
-                "category-hint fallback skipped: %s", type(exc).__name__)
-            hint_findings = []
-        if hint_findings:
-            findings = hint_findings + findings
-            n_after_augmentation = len(findings)
-        synthesis_stats["n_added_by_category_hint_fallback"] = len(hint_findings)
-        # Title-token cross-file fallback: helper/authorization defects whose
-        # entry and sink files are named by the public title but are not route
-        # registrations.  Injected before the route fallback so it survives
-        # the final per-entry cap.
-        try:
-            token_findings = expand_title_token_findings(
-                public, ranked, src_root, limit=route_recovery_budget,
+            n_before_augmentation = len(findings)
+            # Static augmentation: the model can mis-rank files. Always anchor
+            # findings on the top-5 static-ranked files' real sink/source lines,
+            # pairing each sink with nearby entry/handler lines in the same file.
+            augmentation_stats: dict[str, Any] = {}
+            findings = self._static_augment(
+                public, ranked, findings, src_root, top_k=10,
+                max_added=augmentation_budget,
+                stats=augmentation_stats,
             )
-        except Exception as exc:
-            LOGGER.warning(
-                "title-token fallback skipped: %s", type(exc).__name__)
-            token_findings = []
-        if token_findings:
-            findings = token_findings + findings
-            n_after_augmentation = len(findings)
-        synthesis_stats["n_added_by_title_token_fallback"] = len(token_findings)
-        # Route -> controller -> service fallback: the AST adapter already
-        # covers direct handlers, but Express object handlers such as
-        # ``router.post('/', controller.create)`` can leave the controller
-        # outside the candidate pool entirely.  These findings are derived
-        # from relative imports and real source lines, not from ground truth.
-        try:
-            ts_route_controller = expand_typescript_route_controller_findings(
-                public, ranked, src_root, limit=route_recovery_budget,
-            )
-        except Exception as exc:  # never fail the campaign on a fallback
-            LOGGER.warning(
-                "typescript route/controller fallback skipped: %s",
-                type(exc).__name__,
-            )
-            ts_route_controller = []
-        if ts_route_controller:
-            findings = ts_route_controller + findings
-            n_after_augmentation = len(findings)
-        synthesis_stats["n_added_by_ts_route_controller"] = len(
-            ts_route_controller)
-        # Final safety net: if a category-hinted production file still did
-        # not survive the ranked/relation/selection pipeline, scan it directly.
-        try:
-            forced_findings = force_hint_file_findings(
-                public, src_root,
-                knowledge.file_hint or ("command", "exec", "run", "invoke", "process"),
-                tuple(knowledge.sink),
-                limit=120,
-            )
-        except Exception as exc:
-            LOGGER.warning(
-                "force hint fallback skipped: %s", type(exc).__name__)
-            forced_findings = []
-        if forced_findings:
-            findings = forced_findings + findings
-            n_after_augmentation = len(findings)
-        synthesis_stats["n_added_by_force_hint_fallback"] = len(forced_findings)
-        # Structural pairing over the spans stage B actually fetched. The
-        # pairer is truth-blind by construction: it receives only the public
-        # advisory, source root, fetched ranges and the category sink table.
-        structural_pair_stats: dict[str, Any] = {}
-        span_fetch = (context_manifest or {}).get("span_fetch") or {}
-        fetched_ranges = span_fetch.get("included_line_ranges") or {}
-        if fetched_ranges:
+            n_after_static_augmentation = len(findings)
+            pre_relation_findings = [dict(item) for item in findings]
+            n_before_relation_filter = len(findings)
+            endpoint_exploration: list[dict[str, Any]] = []
             try:
-                structural_pairs, structural_pair_stats = (
-                    structural_span_findings(
-                        public, src_root, fetched_ranges,
-                        knowledge=knowledge,
-                        max_findings=max(60, self.max_findings_per_entry),
-                    )
+                program_map = await self._program_map_for(public, snap)
+                empty_pool_candidate_template = None
+                if not findings and route_recovery_budget:
+                    entry_id = public.get("entry_id")
+                    if isinstance(entry_id, str) and entry_id.strip():
+                        empty_pool_candidate_template = {
+                            "finding_id": f"{entry_id.strip()}-route-fallback",
+                            "repo_url": public["repo_url"],
+                            "commit": public["commit"],
+                            "origin": "typescript_route_sink_empty_pool_fallback",
+                            "vulnerability_category": str(
+                                public.get("vuln_category_l1", "")
+                            )[:120],
+                        }
+                relation_result = link_findings_to_route_callgraph(
+                    findings,
+                    program_map,
+                    source_root=src_root,
+                    sink_patterns=tuple(knowledge.sink),
+                    max_generated_candidates=route_recovery_budget,
+                    empty_pool_candidate_template=empty_pool_candidate_template,
                 )
-            except Exception as exc:  # never fail the entry on a fallback
-                LOGGER.warning(
-                    "structural span pairing skipped for %s: %s",
-                    entry_id, type(exc).__name__,
-                )
-                structural_pairs = []
-            if structural_pairs:
-                findings = structural_pairs + findings
+                findings = list(relation_result.findings)
+                pre_relation_findings = [
+                    dict(item) for item in relation_result.input_findings
+                ]
+                n_before_relation_filter = len(pre_relation_findings)
+                endpoint_exploration = [
+                    dict(item) for item in relation_result.exploration
+                ]
+                relation_summary = dict(relation_result.summary)
+                relation_evidence = [dict(item) for item in relation_result.evidence]
+            except Exception as exc:
+                # Parser failures never promote guessed endpoint pairs. Keep the
+                # candidates in an explicit exploration artifact for later review.
+                unresolved_candidates = findings
+                findings = []
+                endpoint_exploration = [{
+                    "candidate": {
+                        "finding_id": str(item.get("finding_id", "")),
+                        "entry_point": item.get("entry_point"),
+                        "critical_operation": item.get("critical_operation"),
+                        "origin": str(item.get("origin", "unknown")),
+                    },
+                    "relation_status": "unknown",
+                    "reason": "program_map_unavailable",
+                } for item in unresolved_candidates]
+                relation_summary = {
+                    "schema_version": 1,
+                    "status": "unavailable_parser_error",
+                    "error_kind": type(exc).__name__,
+                    "input_candidate_count": n_before_relation_filter,
+                    "resolved_candidate_count": 0,
+                    "exploration_candidate_count": n_before_relation_filter,
+                }
+                relation_evidence = []
+            n_after_augmentation = len(findings)
+            # The endpoint-relation adapter is strongest on Python/TS.  For Go
+            # and other unresolved languages it can legitimately return zero
+            # findings; VulnGym is recall-only, so keep a bounded static fallback
+            # instead of turning a parser gap into a guaranteed miss.
+            if not findings and pre_relation_findings:
+                kept = pre_relation_findings[:min(
+                    route_recovery_budget, len(pre_relation_findings))]
+                findings = [dict(item) for item in kept]
                 n_after_augmentation = len(findings)
-            synthesis_stats["n_added_by_structural_pair"] = len(
-                structural_pairs)
-        step["structural_pair"] = structural_pair_stats
-        synthesis_stats["structural_pair"] = structural_pair_stats
-        if two_stage_trace:
-            pair_details = two_stage_trace.get("pair_details") or []
-            if pair_details:
-                adopted_pairs = model_pair_findings(
-                    pair_details, entry_id, public)
-                if adopted_pairs:
-                    findings = adopted_pairs + findings
+                relation_summary["unresolved_relation_fallback_kept"] = len(findings)
+            # Category-vocabulary fallback: production files such as
+            # invoke-system-run.ts may be dropped by the route AST adapter even
+            # when their source and sink lines are real.  Keep a bounded
+            # deterministic set after relation filtering.
+            try:
+                hint_findings = expand_category_hint_findings(
+                    public, ranked, src_root,
+                    knowledge.file_hint or ("command", "exec", "run", "invoke", "process"),
+                    limit=route_recovery_budget,
+                    sink_patterns=tuple(knowledge.sink),
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "category-hint fallback skipped: %s", type(exc).__name__)
+                hint_findings = []
+            if hint_findings:
+                findings = hint_findings + findings
+                n_after_augmentation = len(findings)
+            synthesis_stats["n_added_by_category_hint_fallback"] = len(hint_findings)
+            # Title-token cross-file fallback: helper/authorization defects whose
+            # entry and sink files are named by the public title but are not route
+            # registrations.  Injected before the route fallback so it survives
+            # the final per-entry cap.
+            try:
+                token_findings = expand_title_token_findings(
+                    public, ranked, src_root, limit=route_recovery_budget,
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "title-token fallback skipped: %s", type(exc).__name__)
+                token_findings = []
+            if token_findings:
+                findings = token_findings + findings
+                n_after_augmentation = len(findings)
+            synthesis_stats["n_added_by_title_token_fallback"] = len(token_findings)
+            # Route -> controller -> service fallback: the AST adapter already
+            # covers direct handlers, but Express object handlers such as
+            # ``router.post('/', controller.create)`` can leave the controller
+            # outside the candidate pool entirely.  These findings are derived
+            # from relative imports and real source lines, not from ground truth.
+            try:
+                ts_route_controller = expand_typescript_route_controller_findings(
+                    public, ranked, src_root, limit=route_recovery_budget,
+                )
+            except Exception as exc:  # never fail the campaign on a fallback
+                LOGGER.warning(
+                    "typescript route/controller fallback skipped: %s",
+                    type(exc).__name__,
+                )
+                ts_route_controller = []
+            if ts_route_controller:
+                findings = ts_route_controller + findings
+                n_after_augmentation = len(findings)
+            synthesis_stats["n_added_by_ts_route_controller"] = len(
+                ts_route_controller)
+            # Final safety net: if a category-hinted production file still did
+            # not survive the ranked/relation/selection pipeline, scan it directly.
+            try:
+                forced_findings = force_hint_file_findings(
+                    public, src_root,
+                    knowledge.file_hint or ("command", "exec", "run", "invoke", "process"),
+                    tuple(knowledge.sink),
+                    limit=120,
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "force hint fallback skipped: %s", type(exc).__name__)
+                forced_findings = []
+            if forced_findings:
+                findings = forced_findings + findings
+                n_after_augmentation = len(findings)
+            synthesis_stats["n_added_by_force_hint_fallback"] = len(forced_findings)
+            # Structural pairing over the spans stage B actually fetched. The
+            # pairer is truth-blind by construction: it receives only the public
+            # advisory, source root, fetched ranges and the category sink table.
+            structural_pair_stats: dict[str, Any] = {}
+            span_fetch = (context_manifest or {}).get("span_fetch") or {}
+            fetched_ranges = span_fetch.get("included_line_ranges") or {}
+            if fetched_ranges:
+                try:
+                    structural_pairs, structural_pair_stats = (
+                        structural_span_findings(
+                            public, src_root, fetched_ranges,
+                            knowledge=knowledge,
+                            max_findings=max(60, self.max_findings_per_entry),
+                        )
+                    )
+                except Exception as exc:  # never fail the entry on a fallback
+                    LOGGER.warning(
+                        "structural span pairing skipped for %s: %s",
+                        entry_id, type(exc).__name__,
+                    )
+                    structural_pairs = []
+                if structural_pairs:
+                    findings = structural_pairs + findings
                     n_after_augmentation = len(findings)
-                synthesis_stats["n_added_by_model_pair"] = len(adopted_pairs)
-                lifecycle = pair_adoption(pair_details, findings)
-                candidate_total, candidate_missing = pairs_not_proposed(
-                    structural_pairs, pair_details)
-                lifecycle["structural_candidate_pairs"] = candidate_total
-                lifecycle["structural_candidate_not_proposed"] = (
-                    candidate_missing)
-                two_stage_trace["pair_lifecycle"] = lifecycle
+                synthesis_stats["n_added_by_structural_pair"] = len(
+                    structural_pairs)
+            step["structural_pair"] = structural_pair_stats
+            synthesis_stats["structural_pair"] = structural_pair_stats
+            if two_stage_trace:
+                pair_details = two_stage_trace.get("pair_details") or []
+                if pair_details:
+                    adopted_pairs = model_pair_findings(
+                        pair_details, entry_id, public)
+                    if adopted_pairs:
+                        findings = adopted_pairs + findings
+                        n_after_augmentation = len(findings)
+                    synthesis_stats["n_added_by_model_pair"] = len(adopted_pairs)
+                    lifecycle = pair_adoption(pair_details, findings)
+                    candidate_total, candidate_missing = pairs_not_proposed(
+                        structural_pairs, pair_details)
+                    lifecycle["structural_candidate_pairs"] = candidate_total
+                    lifecycle["structural_candidate_not_proposed"] = (
+                        candidate_missing)
+                    two_stage_trace["pair_lifecycle"] = lifecycle
         synthesis_stats["n_before_endpoint_relation"] = n_before_relation_filter
         synthesis_stats["n_after_endpoint_relation"] = min(
             n_after_augmentation, self.max_findings_per_entry,
@@ -3635,8 +3663,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "structural candidate pairs; "
                         "interactive_code_browser = multi-turn code-browser "
                         "agent reads/verifies the repository on disk")
-    p.add_argument("--interactive-max-turns", type=int, default=12,
-                   help="maximum interactive code-browser turns per entry (default: 12)")
+    p.add_argument("--interactive-max-turns", type=int, default=10,
+                   help="maximum interactive code-browser turns per entry (default: 10)")
     p.add_argument(
         "--enable-symbol-tools", dest="enable_symbol_tools",
         action="store_true", default=True,

@@ -30,8 +30,10 @@ from vulnagent.llm.base import BaseLLM, LLMUsage
 from .fact_graph import FactKind, FactNode, LayeredFactGraph
 from .working_memory import (
     ReadCoverageMemory,
+    canonicalize_tool_args,
     extract_delivered_read_range,
     format_prioritized_observations,
+    format_prioritized_observations_with_visible,
 )
 
 AsyncToolFn = Callable[..., Awaitable[Any] | Any]
@@ -189,6 +191,7 @@ class InteractiveAgentLoop:
         read_calls_total = 0
         overlap_skips = 0
         duplicate_skips = 0
+        re_reads_after_eviction = 0
         outline_tool_calls = 0
         symbol_tool_calls = 0
         final_answer: dict[str, Any] = {}
@@ -197,7 +200,7 @@ class InteractiveAgentLoop:
         sys_prompt = self._build_system_prompt(system_prompt, finish_schema_hint)
 
         for turn in range(1, self.config.max_turns + 1):
-            prompt = self._build_turn_prompt(
+            prompt, visible_memory, visible_symbol_keys = self._build_turn_prompt_with_visibility(
                 turn=turn,
                 objective=objective,
                 initial_context=initial_context,
@@ -337,10 +340,75 @@ class InteractiveAgentLoop:
                 tool_name = str(call_spec.get("tool") or "").strip()
                 args = call_spec.get("args")
                 args_dict = dict(args) if isinstance(args, Mapping) else {}
-                sig = _call_signature(tool_name, args_dict)
-                if sig in seen_signatures:
+                canonical_args = canonicalize_tool_args(tool_name, args_dict)
+                sig = _call_signature(tool_name, canonical_args)
+                is_code_read = tool_name in {"code.read_lines", "code.read_symbol"}
+
+                if self.config.enable_read_coverage_memory and is_code_read:
+                    if tool_name == "code.read_lines":
+                        req_file = str(canonical_args.get("relpath") or "")
+                        req_start = int(canonical_args.get("start_line") or 1)
+                        req_end = int(canonical_args.get("end_line") or (req_start + 79))
+                        if req_file and req_start >= 1 and req_end >= req_start:
+                            # Visibility-aware overlap check: ONLY block when the
+                            # requested lines are STILL visible in this turn's prompt.
+                            vis_ratio = visible_memory.overlap_ratio(req_file, req_start, req_end)
+                            if vis_ratio >= self.config.overlap_skip_threshold:
+                                overlap_skips += 1
+                                read_calls_total += 1
+                                obs = {
+                                    "tool": tool_name,
+                                    "args": args_dict,
+                                    "status": "overlap_skipped",
+                                    "overlap_ratio": round(vis_ratio, 3),
+                                    "already_read_ranges": [
+                                        [s, e] for s, e in memory.intervals_for(req_file)
+                                    ],
+                                    "total_lines": memory.total_lines_for(req_file),
+                                    "note": (
+                                        "These lines are already visible in RECENT TOOL OBSERVATIONS above. "
+                                        + memory.unread_hint(req_file)
+                                    ),
+                                }
+                                recent_observations.append(obs)
+                                turn_calls_summary.append({
+                                    "tool": tool_name,
+                                    "args_digest": sig[:12],
+                                    "status": "overlap_skipped",
+                                    "overlap_ratio": round(vis_ratio, 3),
+                                    "args_preview": _compact_call_label(tool_name, args_dict),
+                                })
+                                continue
+                            if memory.overlap_ratio(req_file, req_start, req_end) >= self.config.overlap_skip_threshold:
+                                re_reads_after_eviction += 1
+                    elif tool_name == "code.read_symbol":
+                        sym_key = (
+                            f"{canonical_args.get('relpath', '')}::"
+                            f"{canonical_args.get('symbol', '')}::"
+                            f"{canonical_args.get('occurrence', 1)}"
+                        )
+                        if sym_key in visible_symbol_keys:
+                            duplicate_skips += 1
+                            read_calls_total += 1
+                            obs = {
+                                "tool": tool_name,
+                                "args": args_dict,
+                                "status": "duplicate_skipped",
+                                "note": "This symbol is already visible in RECENT TOOL OBSERVATIONS above; inspect another target or finish.",
+                            }
+                            recent_observations.append(obs)
+                            turn_calls_summary.append({
+                                "tool": tool_name,
+                                "args_digest": sig[:12],
+                                "status": "duplicate_skipped",
+                                "args_preview": _compact_call_label(tool_name, args_dict),
+                            })
+                            continue
+                        if sig in seen_signatures:
+                            re_reads_after_eviction += 1
+                elif sig in seen_signatures:
                     duplicate_skips += 1
-                    if tool_name in {"code.read_lines", "code.read_symbol"}:
+                    if is_code_read:
                         read_calls_total += 1
                     obs = {
                         "tool": tool_name,
@@ -356,57 +424,6 @@ class InteractiveAgentLoop:
                         "args_preview": _compact_call_label(tool_name, args_dict),
                     })
                     continue
-
-                if (
-                    self.config.enable_read_coverage_memory
-                    and tool_name == "code.read_lines"
-                ):
-                    req_file = str(
-                        args_dict.get("relpath")
-                        or args_dict.get("file")
-                        or args_dict.get("path")
-                        or ""
-                    )
-                    try:
-                        req_start = int(
-                            args_dict.get("start_line")
-                            or args_dict.get("start")
-                            or args_dict.get("from_line")
-                            or 1
-                        )
-                        req_end = int(
-                            args_dict.get("end_line")
-                            or args_dict.get("end")
-                            or args_dict.get("to_line")
-                            or (req_start + 79)
-                        )
-                    except (TypeError, ValueError):
-                        req_start, req_end = 1, 80
-                    if req_file and req_start >= 1 and req_end >= req_start:
-                        ratio = memory.overlap_ratio(req_file, req_start, req_end)
-                        if ratio >= self.config.overlap_skip_threshold:
-                            overlap_skips += 1
-                            read_calls_total += 1
-                            obs = {
-                                "tool": tool_name,
-                                "args": args_dict,
-                                "status": "overlap_skipped",
-                                "overlap_ratio": round(ratio, 3),
-                                "already_read_ranges": [
-                                    [s, e] for s, e in memory.intervals_for(req_file)
-                                ],
-                                "total_lines": memory.total_lines_for(req_file),
-                                "note": memory.unread_hint(req_file),
-                            }
-                            recent_observations.append(obs)
-                            turn_calls_summary.append({
-                                "tool": tool_name,
-                                "args_digest": sig[:12],
-                                "status": "overlap_skipped",
-                                "overlap_ratio": round(ratio, 3),
-                                "args_preview": _compact_call_label(tool_name, args_dict),
-                            })
-                            continue
 
                 seen_signatures.add(sig)
                 novel_calls += 1
@@ -503,6 +520,7 @@ class InteractiveAgentLoop:
             "read_calls_total": read_calls_total,
             "overlap_skips": overlap_skips,
             "duplicate_skips": duplicate_skips,
+            "re_reads_after_eviction": re_reads_after_eviction,
             "reread_waste_ratio": reread_waste_ratio,
             "outline_tool_calls": outline_tool_calls,
             "symbol_tool_calls": symbol_tool_calls,
@@ -612,7 +630,7 @@ class InteractiveAgentLoop:
             base += f"\n{extra_prompt.strip()}\n"
         return base
 
-    def _build_turn_prompt(
+    def _build_turn_prompt_with_visibility(
         self,
         *,
         turn: int,
@@ -622,7 +640,7 @@ class InteractiveAgentLoop:
         recent_observations: list[dict[str, Any]],
         executed_ledger: Sequence[str] = (),
         read_memory: ReadCoverageMemory | None = None,
-    ) -> str:
+    ) -> tuple[str, ReadCoverageMemory, set[str]]:
         parts = [
             f"TURN {turn}/{self.config.max_turns}",
             f"OBJECTIVE:\n{objective}",
@@ -635,12 +653,10 @@ class InteractiveAgentLoop:
             coverage_text = read_memory.render_ledger(max_chars=800)
             if coverage_text:
                 parts.append(
-                    "READ CODE COVERAGE (already inspected; do NOT re-read overlapping slices):\n"
+                    "READ CODE COVERAGE (already inspected; avoid re-reading slices still shown below):\n"
                     + coverage_text
                 )
         if executed_ledger:
-            # Keep the most recent executed queries within 700 chars so late turns
-            # do not repeat slices/symbols that rolled out of recent_observations.
             ledger_text = ", ".join(executed_ledger)
             if len(ledger_text) > 700:
                 ledger_text = "... " + ledger_text[-696:]
@@ -648,15 +664,16 @@ class InteractiveAgentLoop:
                 "ALREADY EXECUTED (do NOT repeat identical queries):\n"
                 + ledger_text
             )
+        visible_memory = ReadCoverageMemory()
+        visible_symbol_keys: set[str] = set()
         if recent_observations:
             if read_memory is not None:
-                obs_text = format_prioritized_observations(
-                    recent_observations,
-                    max_items=self.config.max_recent_observations,
-                    max_chars=max(
-                        self.config.observation_budget_chars,
-                        self.config.max_tool_output_chars * 3,
-                    ),
+                obs_text, visible_memory, visible_symbol_keys = (
+                    format_prioritized_observations_with_visible(
+                        recent_observations,
+                        max_items=self.config.max_recent_observations,
+                        max_chars=self.config.observation_budget_chars,
+                    )
                 )
             else:
                 obs_text = _format_recent_observations(
@@ -671,7 +688,29 @@ class InteractiveAgentLoop:
                 "PENULTIMATE TURN (1 turn remaining after this): finish any remaining "
                 "caller tracing or counter-evidence checks now; the next turn must emit action='finish'."
             )
-        return "\n\n".join(parts)
+        return "\n\n".join(parts), visible_memory, visible_symbol_keys
+
+    def _build_turn_prompt(
+        self,
+        *,
+        turn: int,
+        objective: str,
+        initial_context: str,
+        graph: LayeredFactGraph,
+        recent_observations: list[dict[str, Any]],
+        executed_ledger: Sequence[str] = (),
+        read_memory: ReadCoverageMemory | None = None,
+    ) -> str:
+        prompt, _, _ = self._build_turn_prompt_with_visibility(
+            turn=turn,
+            objective=objective,
+            initial_context=initial_context,
+            graph=graph,
+            recent_observations=recent_observations,
+            executed_ledger=executed_ledger,
+            read_memory=read_memory,
+        )
+        return prompt
 
     async def _request_action(
         self,
@@ -755,17 +794,32 @@ class InteractiveAgentLoop:
                             "next start_line]"
                         )
                         content = ordered["content"]
-                        keep = max(200, len(content))
-                        while keep > 200:
+                        keep = max(40, len(content))
+                        while keep > 40:
                             probe = dict(ordered)
                             probe["content"] = content[:keep] + suffix
                             if (len(json.dumps(probe, ensure_ascii=False))
                                     <= self.config.max_tool_output_chars):
                                 break
-                            keep = max(200, int(keep * 0.8))
+                            keep = max(40, int(keep * 0.75))
                         ordered["content"] = content[:keep] + suffix
+                    elif isinstance(ordered.get("outline_text"), str):
+                        suffix = (
+                            "\n... [outline truncated; pass name_filter or "
+                            "start_line to view later symbols]"
+                        )
+                        outline_text = ordered["outline_text"]
+                        keep = max(40, len(outline_text))
+                        while keep > 40:
+                            probe = dict(ordered)
+                            probe["outline_text"] = outline_text[:keep] + suffix
+                            if (len(json.dumps(probe, ensure_ascii=False))
+                                    <= self.config.max_tool_output_chars):
+                                break
+                            keep = max(40, int(keep * 0.75))
+                        ordered["outline_text"] = outline_text[:keep] + suffix
                     else:
-                        for key in ("hits", "callers", "anomalies", "definitions"):
+                        for key in ("hits", "callers", "anomalies", "definitions", "symbols"):
                             values = ordered.get(key)
                             if not isinstance(values, list) or not values:
                                 continue

@@ -332,10 +332,42 @@ def _indent_width(line: str) -> int:
     return len(expanded) - len(expanded.lstrip())
 
 
-def _python_block_end(lines: list[str], start_index: int) -> int:
+def _python_block_end(
+    lines: list[str],
+    start_index: int,
+    masked: list[str] | None = None,
+) -> int:
+    """Return 1-based end line of a Python/YAML block, handling multi-line signatures.
+
+    Multi-line ``def foo(\\n    a: int,\\n) -> Ret:`` signatures have their closing
+    ``):`` at the same indentation as ``def``; we finish the signature header
+    (balanced ``()[]{}`` through the trailing ``:``) before testing body dedent.
+    """
     base = _indent_width(lines[start_index])
-    end = start_index + 1
-    for index in range(start_index + 1, len(lines)):
+    header_end = start_index
+    paren_depth = 0
+    header_scan_limit = min(len(lines), start_index + 60)
+    for idx in range(start_index, header_scan_limit):
+        src = masked[idx] if masked is not None else lines[idx].split("#", 1)[0]
+        stripped = src.strip()
+        if idx > start_index and paren_depth <= 0:
+            if not stripped:
+                continue
+            if _indent_width(lines[idx]) <= base and not stripped.startswith((")", "]", "}", "->")):
+                break
+        paren_depth += (
+            src.count("(") + src.count("[") + src.count("{")
+            - src.count(")") - src.count("]") - src.count("}")
+        )
+        header_end = idx
+        if paren_depth <= 0:
+            if stripped.endswith(":"):
+                break
+            if idx == start_index and ":" in stripped and not stripped.endswith("\\"):
+                break
+
+    end = header_end + 1
+    for index in range(header_end + 1, len(lines)):
         line = lines[index]
         if not line.strip():
             continue
@@ -346,24 +378,58 @@ def _python_block_end(lines: list[str], start_index: int) -> int:
 
 
 def _brace_block_end(masked: list[str], start_index: int) -> int:
-    depth = 0
+    """Return 1-based end line of a brace-delimited block.
+
+    Ignores braces inside parameter lists ``(...)`` (e.g., TypeScript object
+    type annotations or destructured params) and TypeScript object return types
+    ``): { ... } {`` before tracking the body's opening ``{``.
+    """
+    brace_depth = 0
+    paren_depth = 0
+    type_brace_depth = 0
+    seen_paren = False
     opened = False
+    prev_nonspace = ""
+    prev_pair = ""
+
     for index in range(start_index, len(masked)):
         line = masked[index]
-        if not opened:
-            if "{" in line:
-                opened = True
-            elif ";" in line:
-                return start_index + 1
-            elif index - start_index > 10:
-                return start_index + 1
         for char in line:
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-        if opened and depth <= 0:
-            return index + 1
+            if not opened:
+                if type_brace_depth > 0:
+                    if char == "{":
+                        type_brace_depth += 1
+                    elif char == "}":
+                        type_brace_depth -= 1
+                elif char == "{" and prev_pair == "=>":
+                    # Arrow callback body (e.g. ``app.post('/x', async (req) => {``).
+                    opened = True
+                    brace_depth = 1
+                elif char == "(":
+                    paren_depth += 1
+                    seen_paren = True
+                elif char == ")":
+                    paren_depth = max(0, paren_depth - 1)
+                elif char == "{" and paren_depth == 0:
+                    if seen_paren and prev_nonspace == ":":
+                        type_brace_depth = 1
+                    else:
+                        opened = True
+                        brace_depth = 1
+                elif char == ";" and paren_depth == 0:
+                    return start_index + 1
+            else:
+                if char == "{":
+                    brace_depth += 1
+                elif char == "}":
+                    brace_depth -= 1
+                    if brace_depth <= 0:
+                        return index + 1
+            if not char.isspace():
+                prev_pair = (prev_nonspace + char)[-2:]
+                prev_nonspace = char
+        if not opened and index - start_index > 25:
+            return start_index + 1
     return len(masked) if opened else start_index + 1
 
 
@@ -617,7 +683,7 @@ def extract_symbol_spans(
             if match is not None:
                 indent = _indent_width(raw)
                 dec_start = _decorator_block_start(lines, masked, comment_lines, index, language)
-                block_end = _python_block_end(lines, index)
+                block_end = _python_block_end(lines, index, masked)
                 if match.group("name"):
                     cls_name = match.group("name")
                     add(cls_name, "class", number, block_end, raw, decorator_start=dec_start)

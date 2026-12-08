@@ -18,6 +18,7 @@ architecture while strictly respecting repository authority boundaries:
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +36,7 @@ from vulnagent.agent_runtime.working_memory import (
 )
 from vulnagent.llm.base import BaseLLM, LLMUsage
 
-from .code_browser import WorkspaceCodeBrowser, _ROUTE_DECL_RE
+from .code_browser import WorkspaceCodeBrowser, _ROUTE_DECL_RE, _TEST_PATH_MARKERS
 from .symbol_outline import extract_symbol_outline, find_enclosing_symbol
 
 _VERIFIER_ALLOWED_TOOLS = frozenset({
@@ -43,6 +44,7 @@ _VERIFIER_ALLOWED_TOOLS = frozenset({
     "code.read_symbol",
     "code.find_callers",
     "code.get_outline",
+    "code.search_text",
 })
 
 _BOUNDARY_PATH_RE = re.compile(
@@ -120,6 +122,8 @@ class VerifierPreAudit:
     should_invoke: bool
     trigger_reasons: tuple[str, ...]
     audits: tuple[CandidateGroundingAudit, ...] = ()
+    top_sink_concentration: float = 0.0
+    orphan_read_files: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -127,6 +131,8 @@ class VerifierPreAudit:
             "ungrounded_count": self.ungrounded_count,
             "top5_ungrounded_count": self.top5_ungrounded_count,
             "top5_boundary_count": self.top5_boundary_count,
+            "top_sink_concentration": round(self.top_sink_concentration, 3),
+            "orphan_read_files": list(self.orphan_read_files),
             "explorer_had_counter_evidence": self.explorer_had_counter_evidence,
             "explorer_hit_turn_wall": self.explorer_hit_turn_wall,
             "should_invoke": self.should_invoke,
@@ -228,6 +234,33 @@ def audit_candidates_grounding(
     )
     hit_wall = explorer_stop_reason != "finished"
 
+    # Anti-tunnel-vision check 1: single-sink concentration across Top-8.
+    top_window = audits[:8]
+    sink_buckets = Counter((a.co_file, a.co_line // 10) for a in top_window)
+    top_sink_conc = (
+        max(sink_buckets.values()) / len(top_window)
+        if top_window
+        else 0.0
+    )
+
+    # Anti-tunnel-vision check 2: production files heavily read by Explorer
+    # (>= 20 lines) that never appeared in any emitted candidate.
+    emitted_files = {a.ep_file for a in audits} | {a.co_file for a in audits}
+    read_snapshot = read_memory.to_dict().get("files") or {}
+    orphan_files: list[str] = []
+    for rel, info in sorted(read_snapshot.items()):
+        if rel in emitted_files:
+            continue
+        low = f"/{rel.lower()}"
+        if any(m in low for m in _TEST_PATH_MARKERS) or "/examples/" in low:
+            continue
+        lines_read = sum(
+            max(0, int(e) - int(s) + 1)
+            for s, e in (info.get("ranges") or [])
+        )
+        if lines_read >= 20:
+            orphan_files.append(rel)
+
     reasons: list[str] = []
     if not candidates:
         reasons.append("empty_explorer_candidates")
@@ -239,6 +272,10 @@ def audit_candidates_grounding(
         reasons.append(f"explorer_stop:{explorer_stop_reason}")
     if candidates and not had_counter_evidence:
         reasons.append("missing_counter_evidence")
+    if len(top_window) >= 4 and top_sink_conc >= 0.70:
+        reasons.append(f"high_sink_concentration:{top_sink_conc:.2f}")
+    if len(candidates) >= 2 and orphan_files:
+        reasons.append(f"orphan_read_files:{len(orphan_files)}")
 
     return VerifierPreAudit(
         total_candidates=len(candidates),
@@ -250,6 +287,8 @@ def audit_candidates_grounding(
         should_invoke=bool(reasons),
         trigger_reasons=tuple(reasons),
         audits=tuple(audits),
+        top_sink_concentration=top_sink_conc,
+        orphan_read_files=tuple(orphan_files[:6]),
     )
 
 
@@ -349,15 +388,27 @@ async def verify_and_rerank_candidates(
     cat_l1 = str(public.get("vuln_category_l1") or "")
     cat_l2 = str(public.get("vuln_category_l2") or "")
     audit_table = _format_audit_table(candidates, pre_audit.audits, limit=12)
-    initial_context = "\n".join([
+    context_lines = [
         f"Public advisory: {title}",
         f"Category: {cat_l1} / {cat_l2}",
         f"Verifier trigger reasons: {', '.join(pre_audit.trigger_reasons)}",
+    ]
+    if pre_audit.orphan_read_files:
+        context_lines.append(
+            "Orphan production files inspected by Explorer but missing from candidates: "
+            + ", ".join(pre_audit.orphan_read_files)
+        )
+    context_lines.extend([
         "Explorer candidate audit table:",
         audit_table or "(none — inspect FactGraph code_location nodes directly)",
     ])
+    initial_context = "\n".join(context_lines)
 
     critic_turns = max(1, min(int(max_turns), 4))
+    # CRITICAL: Stage-2 Verifier starts with its OWN fresh ReadCoverageMemory so
+    # it is NEVER blocked by overlap_skipped when independently reading files
+    # that Explorer previously inspected.
+    critic_read_memory = ReadCoverageMemory()
     loop = InteractiveAgentLoop(
         llm,
         critic_tools,
@@ -377,24 +428,27 @@ async def verify_and_rerank_candidates(
     try:
         result = await loop.run(
             objective=(
-                "You are the Stage-2 Endpoint Grounding Verifier & Critic. "
-                "Audit Explorer's candidate (entry_point, critical_operation) pairs using ONLY "
-                "read-only code inspection tools:\n"
+                "You are the Stage-2 Endpoint Grounding Verifier & Anti-Tunnel-Vision Critic. "
+                "You start with an empty code view—independently read files as needed using the "
+                "read-only tools:\n"
                 "1. GROUNDING REPAIR: For any candidate tagged ungrounded_ep or ungrounded_co, "
-                "call code.read_symbol or code.read_lines to inspect the exact lines on disk. "
-                "Fix shifted line numbers or drop hallucinated locations.\n"
+                "call code.read_symbol or code.read_lines to verify exact lines on disk and fix "
+                "shifted line numbers or drop hallucinated locations.\n"
                 "2. BOUNDARY LIFTING: For any candidate tagged internal_helper_entry, call "
                 "code.find_callers (with def_file and prefer_dir) to trace UP to the externally "
                 "reachable route, RPC/WebSocket/CLI handler, or exported API entrypoint, and read "
                 "that caller file to confirm its exact 1-based line.\n"
-                "3. COUNTER-EVIDENCE & RE-RANKING: Check whether upstream middleware/callers enforce "
-                "auth/permission/bounds checks. Demote guarded false positives (record weakened facts "
-                "in 'facts' and 'counter_evidence') and emit the final ranked 8-14 distinct pairs "
-                "with the strongest verified source -> missing_guard -> sink chains at the top."
+                "3. ANTI-TUNNEL-VISION EXPANSION: If triggered by high_sink_concentration or "
+                "orphan_read_files, DO NOT merely parrot Explorer's identical pairs. Actively "
+                "inspect sibling implementations, alternative entry paths, or upstream "
+                "missing-guard / data-loading lines on the chain and include complementary pairs "
+                "(cap any single critical_operation line to at most 3-4 slots in your Top-10).\n"
+                "4. COUNTER-EVIDENCE & RE-RANKING: Check upstream auth/permission/bounds guards, "
+                "demote guarded false positives, and emit the final ranked 8-14 distinct pairs."
             ),
             initial_context=initial_context,
             fact_graph=graph,
-            read_memory=read_memory,
+            read_memory=critic_read_memory,
             finish_schema_hint=(
                 '{"findings":[{"entry_point":{"file":"repo/rel/path","line":42},'
                 '"critical_operation":{"file":"repo/rel/path","line":87},'
@@ -413,6 +467,9 @@ async def verify_and_rerank_candidates(
                 "pre_audit": pre_audit.to_dict(),
             },
         )
+
+    # Merge Verifier's independent reads back into the session coverage ledger.
+    read_memory.merge_from(critic_read_memory)
 
     raw_critic = result.final_answer.get("findings")
     dropped_raw = result.final_answer.get("dropped_indices")

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .symbol_outline import _language_for, extract_symbol_spans
+from .symbol_outline import _language_for, extract_symbol_spans, find_enclosing_symbol
 
 _SOURCE_EXTENSIONS = frozenset({
     ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".svelte", ".vue",
@@ -65,12 +65,13 @@ _ROUTE_DECL_RE = re.compile(
 # of ``.test.``/``.spec.`` noise that drowns out the routes that actually ship.
 _TEST_PATH_MARKERS = (
     ".test.", ".spec.", "/test/", "/tests/", "/__tests__/",
-    "/fixtures/", "/mocks/", "/e2e/", ".stories.",
+    "/fixtures/", "/mocks/", "/mock/", "mock_", "/scripts/", "/e2e/", ".stories.",
 )
 _ENCLOSING_HEADER_RE = re.compile(
     r"^\s*(?:"
     r"(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(?P<js_fn>[A-Za-z_$]\w*)"
     r"|(?:export\s+)?(?:const|let|var)\s+(?P<js_var>[A-Za-z_$]\w*)\s*=\s*(?:async\s*)?\("
+    r"|(?:public|private|protected|static|async|override|readonly)\s+(?:async\s+)?(?P<cls_m>[A-Za-z_$]\w*)\s*\("
     r"|(?:async\s+)?def\s+(?P<py_fn>[A-Za-z_]\w*)\s*\("
     r"|func\s+(?:\([^)]*\)\s*)?(?P<go_fn>[A-Za-z_]\w*)\s*\("
     r"|(?:app|router|server|api|fastify|hono)\s*\.\s*(?:get|post|put|delete|patch|all|route)\s*\("
@@ -95,13 +96,37 @@ _DISPATCH_ENTRY_RE = re.compile(
 
 
 def _nearest_enclosing_header(
-    lines: list[str], lineno: int,
+    lines: list[str],
+    lineno: int,
+    *,
+    symbols: list[Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Return the nearest function/handler header above ``lineno`` (1-based)."""
+    """Return the nearest enclosing function/method/route header for ``lineno`` (1-based).
+
+    Prefers structured ``symbol_outline`` span lookup (accurate even >160 lines
+    into a long handler and across TS/Java class methods), falling back to a
+    160-line regex scan when symbols are unavailable.
+    """
     if not lines:
         return None
+    if symbols:
+        matched = find_enclosing_symbol(
+            symbols,
+            lineno,
+            kinds=("function", "method", "route"),
+            decorator_lookahead=5,
+        )
+        if matched is not None:
+            hdr_line = int(matched.get("start_line") or 0)
+            if 1 <= hdr_line <= len(lines):
+                return {
+                    "line": hdr_line,
+                    "name": str(matched.get("name") or ""),
+                    "kind": str(matched.get("kind") or ""),
+                    "text": lines[hdr_line - 1].strip()[:140],
+                }
     index = min(len(lines), max(1, int(lineno))) - 1
-    lowest = max(0, index - 60)
+    lowest = max(0, index - 160)
     for idx in range(index, lowest - 1, -1):
         if _ENCLOSING_HEADER_RE.search(lines[idx]):
             return {"line": idx + 1, "text": lines[idx].strip()[:140]}
@@ -436,13 +461,16 @@ class WorkspaceCodeBrowser:
         self,
         relpath: str,
         *,
-        max_symbols: int = 80,
+        max_symbols: int = 120,
         kind_filter: str = "",
+        name_filter: str = "",
+        start_line: int = 1,
     ) -> dict[str, Any]:
         """Return a bounded symbol table (classes, functions, methods, routes).
 
-        Lets agents navigate 500-2500 line files in one call instead of paging
-        blindly with ``read_lines``.
+        Includes both structured ``symbols`` (for Python callers) and a 4x
+        denser ``outline_text`` representation (used by ``as_async_tools`` so
+        large 1,500-2,800 line files fit completely within prompt budgets).
         """
         try:
             path = self._resolve_safe_file(relpath)
@@ -453,6 +481,7 @@ class WorkspaceCodeBrowser:
                 "file": relpath,
                 "error": str(exc),
                 "symbols": [],
+                "outline_text": "",
             }
         if len(raw_bytes) > _MAX_FILE_BYTES:
             return {
@@ -460,17 +489,35 @@ class WorkspaceCodeBrowser:
                 "file": relpath,
                 "error": "file exceeds size cap",
                 "symbols": [],
+                "outline_text": "",
             }
         rel = path.relative_to(self.root).as_posix()
         sha256 = hashlib.sha256(raw_bytes).hexdigest()
         lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
         total = len(lines)
         language = _language_for(rel)
-        cap = max(1, min(int(max_symbols), 160))
-        spans = extract_symbol_spans(rel, lines, max_symbols=max(cap + 20, 160))
+        cap = max(1, min(int(max_symbols), 200))
+        spans = extract_symbol_spans(rel, lines, max_symbols=max(cap + 40, 300))
         kind_clean = str(kind_filter or "").strip().lower()
         if kind_clean:
             spans = [item for item in spans if item.kind == kind_clean]
+        name_clean = str(name_filter or "").strip().lower()
+        if name_clean:
+            spans = [
+                item for item in spans
+                if name_clean in item.name.lower() or name_clean in item.parent_name.lower()
+            ]
+        min_line = max(1, int(start_line or 1))
+        if min_line > 1:
+            spans = [item for item in spans if item.end_line >= min_line]
+        kept = spans[:cap]
+        compact_rows: list[str] = []
+        for item in kept:
+            qname = f"{item.parent_name}.{item.name}" if item.parent_name else item.name
+            dec_tag = f" dec=L{item.decorator_start_line}" if item.decorator_start_line else ""
+            compact_rows.append(
+                f"L{item.start_line}-{item.end_line} {item.kind[:3]} {qname}{dec_tag}"
+            )
         return {
             "tool": "code.get_outline",
             "file": rel,
@@ -479,7 +526,8 @@ class WorkspaceCodeBrowser:
             "total_lines": total,
             "symbol_count": len(spans),
             "truncated": len(spans) > cap,
-            "symbols": [item.to_dict() for item in spans[:cap]],
+            "outline_text": "\n".join(compact_rows),
+            "symbols": [item.to_dict() for item in kept],
         }
 
     def read_symbol(
@@ -664,6 +712,7 @@ class WorkspaceCodeBrowser:
             if short not in text:
                 continue
             file_lines = text.splitlines()
+            file_spans: list[Any] | None = None
             for lineno, line in enumerate(file_lines, start=1):
                 if short not in line:
                     continue
@@ -675,11 +724,15 @@ class WorkspaceCodeBrowser:
                         definitions.append({"file": rel, "line": lineno, "text": stripped[:200]})
                 elif call_re.search(line):
                     if len(callers) < scan_cap:
+                        if file_spans is None:
+                            file_spans = extract_symbol_spans(rel, file_lines, max_symbols=400)
                         callers.append({
                             "file": rel,
                             "line": lineno,
                             "text": stripped[:200],
-                            "enclosing": _nearest_enclosing_header(file_lines, lineno),
+                            "enclosing": _nearest_enclosing_header(
+                                file_lines, lineno, symbols=file_spans,
+                            ),
                         })
                     else:
                         scan_truncated = True
@@ -983,8 +1036,8 @@ class WorkspaceCodeBrowser:
         }
         if include_symbol_tools:
             descriptions["code.get_outline"] = (
-                "List functions/classes/methods/routes with exact line ranges in one file (use before paging large files). Args: "
-                '{"relpath":"path/to/file","max_symbols":80,"kind_filter":""}'
+                "List compact symbol ranges in one file (use before paging large files; optional name_filter/start_line). Args: "
+                '{"relpath":"path/to/file","max_symbols":120,"kind_filter":"","name_filter":"","start_line":1}'
             )
             descriptions["code.read_symbol"] = (
                 "Read a named function/method/class (with preceding decorators) by name or Class.method. Args: "
@@ -1108,11 +1161,21 @@ class WorkspaceCodeBrowser:
                 or kwargs.get("path")
                 or ""
             )
-            max_symbols = int(kwargs.get("max_symbols") or kwargs.get("limit") or 80)
+            max_symbols = int(kwargs.get("max_symbols") or kwargs.get("limit") or 120)
             kind_filter = str(kwargs.get("kind_filter") or kwargs.get("kind") or "")
-            return self.get_outline(
-                relpath, max_symbols=max_symbols, kind_filter=kind_filter,
+            name_filter = str(kwargs.get("name_filter") or kwargs.get("filter") or "")
+            start_line = int(kwargs.get("start_line") or kwargs.get("from_line") or 1)
+            full = self.get_outline(
+                relpath,
+                max_symbols=max_symbols,
+                kind_filter=kind_filter,
+                name_filter=name_filter,
+                start_line=start_line,
             )
+            # Deliver compact text representation to the agent loop (4x denser
+            # than JSON dicts so 1,500-2,800 line files fit without truncation).
+            compact = {k: v for k, v in full.items() if k != "symbols"}
+            return compact
 
         async def _read_symbol(**kwargs: Any) -> dict[str, Any]:
             relpath = str(

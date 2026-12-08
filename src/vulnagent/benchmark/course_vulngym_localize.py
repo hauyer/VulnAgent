@@ -62,7 +62,7 @@ _MAX_FILE_BYTES = 700_000
 _CONTEXT_CANDIDATE_PREVIEW_LIMIT = 128
 
 _FILENAME_RE = re.compile(
-    r"([A-Za-z0-9_.\-/]+\.(?:py|go|ts|tsx|js|jsx|svelte|c|cc|cpp|h|hpp|java|rs|php|rb))"
+    r"([A-Za-z0-9_.\-/]+\.(?:py|go|ts|tsx|js|jsx|svelte|c|cc|cpp|h|hpp|java|rs|php|rb|yml|yaml))"
 )
 
 # Network-facing handlers and route declarations are stronger entry evidence
@@ -470,8 +470,14 @@ def iter_source_files(root: Path):
             path = current_path / name
             if path.is_symlink() or not path.is_file():
                 continue
-            if path.suffix.lower() not in _SOURCE_EXTENSIONS:
-                continue
+            suffix = path.suffix.lower()
+            if suffix not in _SOURCE_EXTENSIONS:
+                if suffix not in {".yml", ".yaml"}:
+                    continue
+                if ".github" not in {
+                    part.lower() for part in path.relative_to(root).parts
+                }:
+                    continue
             yield path
 
 
@@ -6382,13 +6388,26 @@ def _build_title_file_prebrief(
         basename = PurePosixPath(norm_hint).name
         if not basename:
             continue
-        listing = browser.list_files(glob_pattern=f"**/{basename}", limit=25)
+        has_dir_qualifier = "/" in norm_hint
+        listing = browser.list_files(glob_pattern=f"**/{basename}", limit=30)
+        prod_matches: list[str] = []
         for rel in (listing.get("files") or []):
             rel_norm = normalize_course_path(str(rel))
             if not rel_norm or rel_norm in seen_files:
                 continue
             if any(marker in f"/{rel_norm.lower()}" for marker in _TEST_PATH_MARKERS):
                 continue
+            if has_dir_qualifier and not rel_norm.endswith(norm_hint):
+                continue
+            prod_matches.append(rel_norm)
+        # Ambiguity guard: bare generic basenames (e.g. index.ts, routes.py,
+        # __init__.py) that match >5 production files would inject arbitrary
+        # distractor outlines into Turn 1; skip them.
+        if not has_dir_qualifier and (
+            len(prod_matches) > 5 or bool(listing.get("truncated"))
+        ):
+            continue
+        for rel_norm in prod_matches:
             seen_files.add(rel_norm)
             exact_suffix = 0 if (norm_hint and rel_norm.endswith(norm_hint)) else 1
             matched_ranked.append((
@@ -6433,6 +6452,100 @@ def _build_title_file_prebrief(
     if not prebrief_files:
         return "", []
     return "\n".join(lines_out), prebrief_files
+
+
+def _rank_interactive_findings_for_top_k(
+    validated: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Promote diverse sinks and cross-file boundary lifts into Top-10 losslessly.
+
+    Preserves every item in ``validated`` (zero loss to Recall@20/Recall@48)
+    while preventing one over-represented sink line from monopolizing Top-5 /
+    Top-10 and elevating ``verifier_lifted``, ``caller_backtrack_hop1/hop2``,
+    and non-redundant enclosing anchors into the Top-10 window.
+    """
+    if len(validated) <= 5:
+        return list(validated)
+
+    def _sink_bucket(item: dict[str, Any]) -> tuple[str, int]:
+        co = item.get("critical_operation") or {}
+        return (str(co.get("file") or ""), int(co.get("line") or 0) // 10)
+
+    primary_origins = {
+        "interactive_code_browser",
+        "interactive_code_browser:verifier",
+        "interactive_code_browser:verifier_lifted",
+    }
+    backtrack_origins = {
+        "interactive_code_browser:caller_backtrack_hop2",
+        "interactive_code_browser:caller_backtrack_hop1",
+        "interactive_code_browser:caller_backtrack",
+    }
+    anchor_origins = {
+        "interactive_code_browser:enclosing_entry_anchor",
+        "interactive_code_browser:enclosing_sink_anchor",
+        "interactive_code_browser:enclosing_both_anchor",
+        "interactive_code_browser:same_file_sink_entry",
+    }
+
+    primary: list[int] = []
+    backtrack: list[int] = []
+    anchors: list[int] = []
+    other: list[int] = []
+    for idx, item in enumerate(validated):
+        org = str(item.get("origin") or "")
+        if org in primary_origins:
+            primary.append(idx)
+        elif org in backtrack_origins:
+            backtrack.append(idx)
+        elif org in anchor_origins:
+            anchors.append(idx)
+        else:
+            other.append(idx)
+
+    # Prefer hop2 boundary callers ahead of hop1 within backtrack pool.
+    backtrack.sort(key=lambda idx: (
+        0 if str(validated[idx].get("origin") or "").endswith("_hop2") else 1,
+        idx,
+    ))
+
+    selected: list[int] = []
+    used: set[int] = set()
+    bucket_counts: dict[tuple[str, int], int] = {}
+
+    def _try_pick(pool: list[int], *, max_take: int, max_per_bucket: int) -> int:
+        taken = 0
+        for idx in pool:
+            if taken >= max_take or len(selected) >= 10:
+                break
+            if idx in used:
+                continue
+            b = _sink_bucket(validated[idx])
+            if bucket_counts.get(b, 0) >= max_per_bucket:
+                continue
+            selected.append(idx)
+            used.add(idx)
+            bucket_counts[b] = bucket_counts.get(b, 0) + 1
+            taken += 1
+        return taken
+
+    # Slots 1-4: Top diverse primary Explorer/Verifier pairs (<=2 per sink bucket).
+    _try_pick(primary, max_take=4, max_per_bucket=2)
+    # Slots 5-6: Promote up to 2 cross-file boundary backtrack callers into Top-10.
+    _try_pick(backtrack, max_take=2, max_per_bucket=3)
+    # Slots 7-8: Promote up to 2 enclosing-signature anchors into Top-10.
+    _try_pick(anchors, max_take=2, max_per_bucket=3)
+    # Slots 9-10: Fill remaining Top-10 slots with diverse primary pairs (<=3 per bucket).
+    _try_pick(primary, max_take=10 - len(selected), max_per_bucket=3)
+
+    # Append all remaining candidates losslessly in original priority order.
+    for pool in (primary, backtrack, anchors, other):
+        for idx in pool:
+            if idx not in used:
+                selected.append(idx)
+                used.add(idx)
+
+    return [validated[idx] for idx in selected]
 
 
 async def interactive_localize_with_code_browser(
@@ -6499,10 +6612,6 @@ async def interactive_localize_with_code_browser(
         for token in scan_hints_for_public(public)
         if len(token) >= 3
     }
-    auth_control_issue = any(
-        marker in cat_l2.upper()
-        for marker in ("AUTHZ", "AUTH", "ACCESS", "PERM", "MISSING", "SCOPE", "PRIV")
-    )
     top_dirs = {
         PurePosixPath(hit.relpath).parent.as_posix().lower()
         for hit in (seed_hits or [])[:12]
@@ -6532,7 +6641,10 @@ async def interactive_localize_with_code_browser(
     for anomaly in ranked_anomalies:
         if len(injectable_anomalies) >= 3:
             break
-        if auth_control_issue or _anomaly_relevance(anomaly) > 0:
+        # Require positive relevance even for auth advisories so zero-relevance
+        # unrelated routes (e.g. mock servers or sibling subsystems) never
+        # pollute Turn 1 FactGraph.
+        if _anomaly_relevance(anomaly) > 0:
             injectable_anomalies.append(anomaly)
     for idx, anomaly in enumerate(injectable_anomalies):
         graph.upsert_node(
@@ -6744,7 +6856,9 @@ async def interactive_localize_with_code_browser(
                     raw_lines = (source_root / relpath).read_text(
                         encoding="utf-8", errors="replace",
                     ).splitlines()
-                    symbols_cache[relpath] = extract_symbol_outline(relpath, raw_lines)
+                    symbols_cache[relpath] = extract_symbol_outline(
+                        relpath, raw_lines, max_symbols=400,
+                    )
                 except OSError:
                     symbols_cache[relpath] = []
             best: tuple[int, int] | None = None
@@ -6824,7 +6938,9 @@ async def interactive_localize_with_code_browser(
                     raw_lines = (source_root / relpath).read_text(
                         encoding="utf-8", errors="replace",
                     ).splitlines()
-                    symbols_cache[relpath] = extract_symbol_outline(relpath, raw_lines)
+                    symbols_cache[relpath] = extract_symbol_outline(
+                        relpath, raw_lines, max_symbols=400,
+                    )
                 except OSError:
                     symbols_cache[relpath] = []
             return symbols_cache[relpath]
@@ -6955,6 +7071,8 @@ async def interactive_localize_with_code_browser(
                     hop2_added_for_base += 1
 
     caller_backtrack_added = caller_backtrack_hop1_added + caller_backtrack_hop2_added
+    if len(validated) > 5:
+        validated = _rank_interactive_findings_for_top_k(validated)
 
     fused_added = 0
     if fuse_deterministic and len(validated) < max_findings and seed_hits:

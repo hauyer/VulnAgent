@@ -115,6 +115,13 @@ class ReadCoverageMemory:
                 merged.append((s, e))
         self._intervals[key] = merged
 
+    def merge_from(self, other: "ReadCoverageMemory") -> None:
+        """Merge all intervals and known file lengths from another ledger."""
+        for key, ranges in other._intervals.items():
+            total = other._total_lines.get(key, 0)
+            for start, end in ranges:
+                self.record_read(key, start, end, total_lines=total)
+
     def intervals_for(self, file_path: str) -> list[tuple[int, int]]:
         key = normalize_file_key(file_path)
         return list(self._intervals.get(key, []))
@@ -259,27 +266,122 @@ def _is_low_value_observation(obs: Mapping[str, Any]) -> bool:
     return False
 
 
-def format_prioritized_observations(
+def canonicalize_tool_args(
+    tool_name: str,
+    args: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Normalize common LLM argument aliases and strip defaults for dedup.
+
+    Prevents trivial alias swaps (``file`` vs ``relpath``, extra ``max_lines=160``)
+    from bypassing duplicate detection on ``read_symbol`` or ``search_text``.
+    """
+    if tool_name == "code.read_lines":
+        rel = normalize_file_key(
+            str(args.get("relpath") or args.get("file") or args.get("path") or "")
+        )
+        try:
+            start = int(args.get("start_line") or args.get("start") or args.get("from_line") or 1)
+            end = int(args.get("end_line") or args.get("end") or args.get("to_line") or (start + 79))
+        except (TypeError, ValueError):
+            start, end = 1, 80
+        return {"relpath": rel, "start_line": start, "end_line": end}
+
+    if tool_name == "code.read_symbol":
+        rel = normalize_file_key(
+            str(args.get("relpath") or args.get("file") or args.get("path") or "")
+        )
+        sym = str(args.get("symbol") or args.get("name") or "").strip()
+        try:
+            occ = int(args.get("occurrence") or 1)
+        except (TypeError, ValueError):
+            occ = 1
+        return {"relpath": rel, "symbol": sym, "occurrence": occ}
+
+    if tool_name == "code.get_outline":
+        rel = normalize_file_key(
+            str(args.get("relpath") or args.get("file") or args.get("path") or "")
+        )
+        kind = str(args.get("kind_filter") or args.get("kind") or "").strip().lower()
+        nf = str(args.get("name_filter") or args.get("filter") or "").strip().lower()
+        try:
+            sl = int(args.get("start_line") or args.get("from_line") or 1)
+        except (TypeError, ValueError):
+            sl = 1
+        return {"relpath": rel, "kind_filter": kind, "name_filter": nf, "start_line": sl}
+
+    if tool_name == "code.search_text":
+        query = str(
+            args.get("query") or args.get("pattern") or args.get("text") or args.get("term") or ""
+        )
+        glob_pat = str(
+            args.get("glob_pattern")
+            or args.get("glob")
+            or args.get("file_glob")
+            or args.get("directory")
+            or args.get("dir")
+            or args.get("path")
+            or ""
+        ).strip()
+        regex = bool(args.get("regex", False))
+        if "case_sensitive" in args:
+            cs = bool(args["case_sensitive"])
+        elif "ignore_case" in args:
+            cs = not bool(args["ignore_case"])
+        elif "case_insensitive" in args:
+            cs = not bool(args["case_insensitive"])
+        else:
+            cs = False
+        return {
+            "query": query,
+            "glob_pattern": glob_pat,
+            "regex": regex,
+            "case_sensitive": cs,
+            "include_tests": bool(args.get("include_tests", False)),
+        }
+
+    if tool_name == "code.find_callers":
+        sym = str(args.get("symbol") or args.get("name") or args.get("query") or "").strip()
+        pdir = normalize_file_key(
+            str(args.get("prefer_dir") or args.get("directory") or args.get("dir") or "")
+        )
+        dfile = normalize_file_key(
+            str(args.get("def_file") or args.get("file") or args.get("relpath") or "")
+        )
+        return {"symbol": sym, "prefer_dir": pdir, "def_file": dfile}
+
+    if tool_name == "code.list_files":
+        glob_pat = str(
+            args.get("glob_pattern") or args.get("glob") or args.get("pattern") or "*"
+        ).strip()
+        directory = normalize_file_key(
+            str(args.get("directory") or args.get("dir") or args.get("path") or "")
+        )
+        return {"glob_pattern": glob_pat, "directory": directory}
+
+    return dict(args)
+
+
+def format_prioritized_observations_with_visible(
     observations: Sequence[Mapping[str, Any]],
     *,
     max_items: int = 8,
     max_chars: int = 12_000,
-) -> str:
-    """Format observations within ``max_chars``, favoring recent code/graph reads.
+) -> tuple[str, ReadCoverageMemory, set[str]]:
+    """Render observations within ``max_chars`` and report what remains visible.
 
-    - The newest observation always gets full payload priority (trimmed only if
-      it alone exceeds the entire budget).
-    - High-value code/caller/outline observations keep their payloads ahead of
-      older ``list_files``, empty searches, or skipped duplicates, which decay
-      into compact one-line stubs.
+    Returns ``(rendered_text, visible_read_memory, visible_read_tool_keys)`` so
+    the caller only blocks overlapping/duplicate reads whose code payload is
+    **currently visible** in this turn's prompt (eliminating deadlocks on
+    evicted history).
     """
+    visible_mem = ReadCoverageMemory()
+    visible_symbol_keys: set[str] = set()
     if not observations:
-        return ""
+        return "", visible_mem, visible_symbol_keys
     window = list(observations[-max(max_items * 2, max_items) :])
     budget = max(512, int(max_chars))
     newest_idx = len(window) - 1
 
-    # Choose up to ``max_items`` indices eligible for full payload rendering.
     full_indices: set[int] = {newest_idx}
     for idx in range(newest_idx - 1, -1, -1):
         if len(full_indices) >= max_items:
@@ -288,6 +390,7 @@ def format_prioritized_observations(
             full_indices.add(idx)
 
     rendered_by_idx: dict[int, str] = {}
+    full_rendered_indices: set[int] = set()
     used = 0
 
     def _compact_stub(obs: Mapping[str, Any]) -> str:
@@ -302,13 +405,13 @@ def format_prioritized_observations(
             stub["note"] = "(compact stub; see FactGraph / READ CODE COVERAGE)"
         return json.dumps(stub, ensure_ascii=False, default=str)
 
-    # First pass: newest-first allocation for selected full-payload items.
     for idx in sorted(full_indices, reverse=True):
         obs = window[idx]
         serialized = json.dumps(obs, ensure_ascii=False, default=str)
         remaining = budget - used
         if remaining <= 0:
             break
+        is_full_payload = True
         if len(serialized) > remaining:
             if idx == newest_idx:
                 compact = {k: v for k, v in obs.items() if k != "output"}
@@ -320,12 +423,13 @@ def format_prioritized_observations(
                 serialized = json.dumps(compact, ensure_ascii=False, default=str)
             else:
                 serialized = _compact_stub(obs)
+                is_full_payload = False
         if len(serialized) <= remaining:
             rendered_by_idx[idx] = serialized
             used += len(serialized) + 1
+            if is_full_payload:
+                full_rendered_indices.add(idx)
 
-    # Second pass: include recent compact stubs (e.g., overlap_skipped reminders)
-    # if budget permits so the model sees why a recent call was skipped.
     for idx in range(newest_idx, -1, -1):
         if idx in rendered_by_idx:
             continue
@@ -337,12 +441,53 @@ def format_prioritized_observations(
             rendered_by_idx[idx] = stub
             used += len(stub) + 1
 
-    return "\n".join(rendered_by_idx[idx] for idx in sorted(rendered_by_idx))
+    # Record ONLY observations whose full read payload is genuinely visible now.
+    for idx in full_rendered_indices:
+        obs = window[idx]
+        if str(obs.get("status") or "") != "ok":
+            continue
+        tool = str(obs.get("tool") or "")
+        if tool not in {"code.read_lines", "code.read_symbol"}:
+            continue
+        output = obs.get("output")
+        if not isinstance(output, str):
+            continue
+        try:
+            parsed = json.loads(output)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, Mapping):
+            delivered = extract_delivered_read_range(parsed)
+            if delivered is not None:
+                visible_mem.record_read(*delivered)
+            if tool == "code.read_symbol" and not parsed.get("error"):
+                cargs = canonicalize_tool_args(tool, obs.get("args") or {})
+                visible_symbol_keys.add(
+                    f"{cargs['relpath']}::{cargs['symbol']}::{cargs['occurrence']}"
+                )
+
+    text = "\n".join(rendered_by_idx[idx] for idx in sorted(rendered_by_idx))
+    return text, visible_mem, visible_symbol_keys
+
+
+def format_prioritized_observations(
+    observations: Sequence[Mapping[str, Any]],
+    *,
+    max_items: int = 8,
+    max_chars: int = 12_000,
+) -> str:
+    """Backward-compatible wrapper returning only the formatted observations text."""
+    text, _, _ = format_prioritized_observations_with_visible(
+        observations, max_items=max_items, max_chars=max_chars,
+    )
+    return text
 
 
 __all__ = [
     "ReadCoverageMemory",
+    "canonicalize_tool_args",
     "extract_delivered_read_range",
     "format_prioritized_observations",
+    "format_prioritized_observations_with_visible",
     "normalize_file_key",
 ]
