@@ -1338,12 +1338,27 @@ class ArvoCaseRunner:
             "llvm-project", "compiler-rt", "fuzztest", "centipede",
             "honggfuzz", "lpm", "fuzz-introspector",
         }
+        _aux_dir_markers = (
+            "-samples", "_samples", "samples", "testdata",
+            "test-data", "corpus", "seeds", "fixtures",
+        )
         if self.project == "unknown":
-            for root_str in manifest.get("harvest_roots") or []:
-                name = Path(str(root_str)).name.strip()
-                if name and name.lower() not in _framework_dirs:
-                    self.project = name
-                    break
+            candidates = [
+                Path(str(root_str)).name.strip()
+                for root_str in (manifest.get("harvest_roots") or [])
+            ]
+            non_fw = [
+                name for name in candidates
+                if name and name.lower() not in _framework_dirs
+            ]
+            primary = [
+                name for name in non_fw
+                if not any(m in name.lower() for m in _aux_dir_markers)
+            ]
+            if primary:
+                self.project = primary[0]
+            elif non_fw:
+                self.project = non_fw[0]
         return {"n_seeds": manifest["n_seeds"],
                 "seed_source": manifest["seed_source"],
                 "seed_manifest": manifest["seeds"], "manifest": manifest}

@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .symbol_outline import _language_for, extract_symbol_spans
+
 _SOURCE_EXTENSIONS = frozenset({
     ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".svelte", ".vue",
     ".go", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".java", ".rs", ".php",
@@ -151,6 +153,38 @@ class RouteGuardRecord:
     snippet: str
 
 
+def _strip_leading_dot_slash(value: str) -> str:
+    """Normalize slashes and strip leading ``./`` prefixes without eating dotfiles."""
+    text = str(value or "").replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text.lstrip("/")
+
+
+def _matches_glob_or_prefix(rel: str, pattern: str) -> bool:
+    """Match ``rel`` against a glob, ``**/`` pattern, exact path, or directory prefix."""
+    pat = _strip_leading_dot_slash(pattern).lower()
+    if not pat or pat == "*":
+        return True
+    rel_low = rel.lower()
+    name_low = PurePosixPath(rel_low).name
+    has_wildcard = any(ch in pat for ch in ("*", "?", "["))
+    if not has_wildcard:
+        trimmed = pat.rstrip("/")
+        return (
+            rel_low == trimmed
+            or rel_low.startswith(trimmed + "/")
+            or name_low == trimmed
+        )
+    candidates = [pat]
+    if pat.startswith("**/"):
+        candidates.append(pat[3:])
+    return any(
+        fnmatch.fnmatch(rel_low, cand) or fnmatch.fnmatch(name_low, cand)
+        for cand in candidates
+    )
+
+
 class WorkspaceCodeBrowser:
     """Bounded, read-only code browser pinned to one admitted source root."""
 
@@ -178,7 +212,7 @@ class WorkspaceCodeBrowser:
         return False
 
     def _resolve_safe_file(self, relpath: str) -> Path:
-        normalized = str(relpath or "").replace("\\", "/").lstrip("./")
+        normalized = _strip_leading_dot_slash(relpath)
         rel = PurePosixPath(normalized)
         if (
             not normalized
@@ -261,11 +295,7 @@ class WorkspaceCodeBrowser:
         total_seen = 0
         for rel, _path in self._iter_source_files(directory=directory):
             total_seen += 1
-            if (
-                pattern == "*"
-                or fnmatch.fnmatch(rel.lower(), pattern.lower())
-                or fnmatch.fnmatch(PurePosixPath(rel).name.lower(), pattern.lower())
-            ):
+            if _matches_glob_or_prefix(rel, pattern):
                 matched.append(rel)
         return {
             "tool": "code.list_files",
@@ -309,10 +339,7 @@ class WorkspaceCodeBrowser:
                     marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS
                 ):
                     continue
-                if glob_pattern and not (
-                    fnmatch.fnmatch(rel.lower(), glob_pattern.lower())
-                    or fnmatch.fnmatch(PurePosixPath(rel).name.lower(), glob_pattern.lower())
-                ):
+                if glob_pattern and not _matches_glob_or_prefix(rel, glob_pattern):
                     continue
                 try:
                     text = path.read_text(encoding="utf-8", errors="replace")
@@ -405,18 +432,182 @@ class WorkspaceCodeBrowser:
             "content": numbered,
         }
 
+    def get_outline(
+        self,
+        relpath: str,
+        *,
+        max_symbols: int = 80,
+        kind_filter: str = "",
+    ) -> dict[str, Any]:
+        """Return a bounded symbol table (classes, functions, methods, routes).
+
+        Lets agents navigate 500-2500 line files in one call instead of paging
+        blindly with ``read_lines``.
+        """
+        try:
+            path = self._resolve_safe_file(relpath)
+            raw_bytes = path.read_bytes()
+        except (OSError, ValueError) as exc:
+            return {
+                "tool": "code.get_outline",
+                "file": relpath,
+                "error": str(exc),
+                "symbols": [],
+            }
+        if len(raw_bytes) > _MAX_FILE_BYTES:
+            return {
+                "tool": "code.get_outline",
+                "file": relpath,
+                "error": "file exceeds size cap",
+                "symbols": [],
+            }
+        rel = path.relative_to(self.root).as_posix()
+        sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+        total = len(lines)
+        language = _language_for(rel)
+        cap = max(1, min(int(max_symbols), 160))
+        spans = extract_symbol_spans(rel, lines, max_symbols=max(cap + 20, 160))
+        kind_clean = str(kind_filter or "").strip().lower()
+        if kind_clean:
+            spans = [item for item in spans if item.kind == kind_clean]
+        return {
+            "tool": "code.get_outline",
+            "file": rel,
+            "sha256": sha256,
+            "language": language,
+            "total_lines": total,
+            "symbol_count": len(spans),
+            "truncated": len(spans) > cap,
+            "symbols": [item.to_dict() for item in spans[:cap]],
+        }
+
+    def read_symbol(
+        self,
+        relpath: str,
+        symbol: str,
+        *,
+        occurrence: int = 1,
+        max_lines: int = 160,
+    ) -> dict[str, Any]:
+        """Read one named symbol (including preceding decorators) with line numbers.
+
+        Supports ``funcName`` or ``ClassName.methodName``. When multiple symbols
+        share the same name in one file, returns the requested ``occurrence``
+        (1-based) plus a compact ``other_matches`` index for disambiguation.
+        """
+        cleaned = str(symbol or "").strip()
+        if not cleaned:
+            return {
+                "tool": "code.read_symbol",
+                "file": relpath,
+                "symbol": cleaned,
+                "error": "symbol must be non-empty",
+            }
+        try:
+            path = self._resolve_safe_file(relpath)
+            raw_bytes = path.read_bytes()
+        except (OSError, ValueError) as exc:
+            return {
+                "tool": "code.read_symbol",
+                "file": relpath,
+                "symbol": cleaned,
+                "error": str(exc),
+            }
+        if len(raw_bytes) > _MAX_FILE_BYTES:
+            return {
+                "tool": "code.read_symbol",
+                "file": relpath,
+                "symbol": cleaned,
+                "error": "file exceeds size cap",
+            }
+        rel = path.relative_to(self.root).as_posix()
+        lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+        total = len(lines)
+        spans = extract_symbol_spans(rel, lines, max_symbols=400)
+        if not spans:
+            return {
+                "tool": "code.read_symbol",
+                "file": rel,
+                "symbol": cleaned,
+                "total_lines": total,
+                "error": (
+                    f"no symbols extracted for {rel} "
+                    f"(language={_language_for(rel)}); use code.read_lines instead"
+                ),
+            }
+
+        def _qual(span: Any) -> str:
+            return f"{span.parent_name}.{span.name}" if span.parent_name else span.name
+
+        if "." in cleaned:
+            matches = [s for s in spans if _qual(s) == cleaned]
+            if not matches:
+                lowered = cleaned.lower()
+                matches = [s for s in spans if _qual(s).lower() == lowered]
+        else:
+            matches = [s for s in spans if s.name == cleaned and s.kind != "binding"]
+            if not matches:
+                matches = [s for s in spans if s.name == cleaned]
+            if not matches:
+                lowered = cleaned.lower()
+                matches = [s for s in spans if s.name.lower() == lowered]
+
+        if not matches:
+            available = [
+                _qual(s) for s in spans if s.kind != "binding"
+            ][:20]
+            return {
+                "tool": "code.read_symbol",
+                "file": rel,
+                "symbol": cleaned,
+                "total_lines": total,
+                "error": f"symbol {cleaned!r} not found in {rel}",
+                "available_symbols": available,
+            }
+
+        occ_idx = max(0, min(int(occurrence) - 1, len(matches) - 1))
+        chosen = matches[occ_idx]
+        start = chosen.effective_start_line
+        span_cap = max(1, min(int(max_lines), _MAX_READ_SPAN))
+        end = min(total, chosen.end_line, start + span_cap - 1)
+        payload = self.read_lines(rel, start_line=start, end_line=end)
+        payload["tool"] = "code.read_symbol"
+        payload["symbol"] = chosen.name
+        payload["symbol_kind"] = chosen.kind
+        payload["symbol_start_line"] = chosen.start_line
+        payload["symbol_end_line"] = chosen.end_line
+        if chosen.parent_name:
+            payload["parent_name"] = chosen.parent_name
+        if chosen.decorator_start_line is not None:
+            payload["decorator_start_line"] = chosen.decorator_start_line
+        payload["match_count"] = len(matches)
+        if len(matches) > 1:
+            payload["other_matches"] = [
+                {
+                    "occurrence": idx + 1,
+                    "name": _qual(item),
+                    "kind": item.kind,
+                    "start_line": item.start_line,
+                    "end_line": item.end_line,
+                }
+                for idx, item in enumerate(matches[:8])
+            ]
+        return payload
+
     def find_callers(
         self,
         symbol: str,
         *,
         max_hits: int = 30,
         prefer_dir: str = "",
+        def_file: str = "",
     ) -> dict[str, Any]:
         """Locate definitions and cross-file call sites for ``symbol``.
 
-        ``prefer_dir`` boosts callers inside the same package/directory prefix
-        and callers that import the definition file, so same-subsystem callers
-        outrank alphabetically earlier but unrelated packages.
+        Uses two-phase directory-bucketed collection so ``prefer_dir`` and
+        ``def_file`` import-matching callers are never crowded out by
+        alphabetically earlier unrelated packages before ranking.
         """
         cleaned = str(symbol or "").strip()
         if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$.]{1,120}", cleaned):
@@ -435,11 +626,37 @@ class WorkspaceCodeBrowser:
             rf"|^\s*(?:public|private|protected|static|async|\s)*{re.escape(short)}\s*\("
         )
         cap = max(1, min(int(max_hits), 60))
+        scan_cap = max(cap * 10, 240)
+        def_cap = 24
+
+        def_rel = _strip_leading_dot_slash(str(def_file or "").replace("\\", "/"))
+        prefix = _strip_leading_dot_slash(str(prefer_dir or "").replace("\\", "/")).rstrip("/")
+        if not prefix and def_rel:
+            parent_pos = PurePosixPath(def_rel).parent.as_posix()
+            prefix = "" if parent_pos in {"", "."} else parent_pos
+        top_pkg = prefix.split("/", 1)[0] if prefix else ""
+
+        def _dir_bucket(rel: str) -> tuple[int, str]:
+            if def_rel and rel == def_rel:
+                return (0, rel)
+            if prefix and (rel == prefix or rel.startswith(prefix + "/")):
+                return (1, rel)
+            if top_pkg and (rel == top_pkg or rel.startswith(top_pkg + "/")):
+                return (2, rel)
+            return (3, rel)
+
+        candidate_files = [
+            (rel, path)
+            for rel, path in self._iter_source_files()
+            if not any(marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS)
+        ]
+        if prefix or def_rel:
+            candidate_files.sort(key=lambda pair: _dir_bucket(pair[0]))
+
         definitions: list[dict[str, Any]] = []
         callers: list[dict[str, Any]] = []
-        for rel, path in self._iter_source_files():
-            if any(marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS):
-                continue
+        scan_truncated = False
+        for rel, path in candidate_files:
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -454,31 +671,40 @@ class WorkspaceCodeBrowser:
                 if stripped.startswith(("import ", "from ", "//", "#", "*")):
                     continue
                 if def_re.search(line):
-                    if len(definitions) < 12:
+                    if len(definitions) < def_cap:
                         definitions.append({"file": rel, "line": lineno, "text": stripped[:200]})
                 elif call_re.search(line):
-                    if len(callers) < cap:
+                    if len(callers) < scan_cap:
                         callers.append({
                             "file": rel,
                             "line": lineno,
                             "text": stripped[:200],
                             "enclosing": _nearest_enclosing_header(file_lines, lineno),
                         })
-            if len(callers) >= cap and len(definitions) >= 12:
+                    else:
+                        scan_truncated = True
+            if len(callers) >= scan_cap and len(definitions) >= def_cap:
+                scan_truncated = True
                 break
-        prefix = str(prefer_dir or "").replace("\\", "/").strip("/")
+
         def_names: set[str] = set()
-        for item in definitions:
-            name = PurePosixPath(str(item.get("file") or "")).name
-            if not name:
-                continue
-            def_names.add(name)
-            stem = PurePosixPath(name).stem
-            if len(stem) >= 3:
-                def_names.add(stem)
+        def_sources = [str(item.get("file") or "") for item in definitions]
+        if def_rel:
+            def_sources.insert(0, def_rel)
+        for src_rel in def_sources:
+            p = PurePosixPath(src_rel)
+            if p.name:
+                def_names.add(p.name)
+            if len(p.stem) >= 3 and p.stem not in {"__init__", "index", "mod", "main"}:
+                def_names.add(p.stem)
+            elif len(p.parent.name) >= 3:
+                def_names.add(p.parent.name)
+
         import_cache: dict[str, int] = {}
 
         def _imports_definition(rel: str) -> int:
+            if not def_names:
+                return 0
             if rel in import_cache:
                 return import_cache[rel]
             found = 0
@@ -486,9 +712,25 @@ class WorkspaceCodeBrowser:
                 text = (self.root / rel).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 text = ""
-            for raw_line in text.splitlines()[:80]:
+            in_go_import = False
+            for raw_line in text.splitlines()[:100]:
                 stripped = raw_line.strip()
-                if not stripped.startswith(("import ", "from ")):
+                if stripped.startswith("import ("):
+                    in_go_import = True
+                    continue
+                if in_go_import:
+                    if stripped.startswith(")"):
+                        in_go_import = False
+                        continue
+                    if any(name in stripped for name in def_names):
+                        found = 1
+                        break
+                    continue
+                if not (
+                    stripped.startswith(("import ", "from ", "export "))
+                    or "require(" in stripped
+                    or " from " in stripped
+                ):
                     continue
                 if any(name and name in stripped for name in def_names):
                     found = 1
@@ -496,25 +738,54 @@ class WorkspaceCodeBrowser:
             import_cache[rel] = found
             return found
 
-        if prefix or def_names:
-            callers.sort(key=lambda call: (
-                0 if (
-                    prefix
-                    and (
-                        str(call.get("file") or "") == prefix
-                        or str(call.get("file") or "").startswith(prefix + "/")
-                    )
-                ) else 1,
-                -_imports_definition(str(call.get("file") or "")),
-                str(call.get("file") or ""),
-                int(call.get("line") or 0),
+        def _is_route_enclosing(call: dict[str, Any]) -> int:
+            enc = call.get("enclosing")
+            if not isinstance(enc, dict):
+                return 0
+            txt = str(enc.get("text") or "")
+            return 1 if _ROUTE_DECL_RE.search(txt) else 0
+
+        callers.sort(key=lambda call: (
+            -_imports_definition(str(call.get("file") or "")),
+            0 if (
+                prefix
+                and (
+                    str(call.get("file") or "") == prefix
+                    or str(call.get("file") or "").startswith(prefix + "/")
+                )
+            ) else 1,
+            0 if (
+                top_pkg
+                and (
+                    str(call.get("file") or "") == top_pkg
+                    or str(call.get("file") or "").startswith(top_pkg + "/")
+                )
+            ) else 1,
+            -_is_route_enclosing(call),
+            str(call.get("file") or ""),
+            int(call.get("line") or 0),
+        ))
+        if def_rel:
+            definitions.sort(key=lambda item: (
+                0 if str(item.get("file") or "") == def_rel else 1,
+                str(item.get("file") or ""),
+                int(item.get("line") or 0),
             ))
-        return {
+
+        result: dict[str, Any] = {
             "tool": "code.find_callers",
             "symbol": cleaned,
-            "definitions": definitions,
-            "callers": callers,
+            "definitions": definitions[:12],
+            "callers": callers[:cap],
+            "total_callers_scanned": len(callers),
         }
+        if scan_truncated and not prefix and not def_rel:
+            result["truncated_by_broad_symbol"] = True
+            result["hint"] = (
+                "Scan cap reached on a broad symbol name; pass prefer_dir or "
+                "def_file to prioritize callers in the target subsystem."
+            )
+        return result
 
     def diff_sibling_routes(
         self,
@@ -686,9 +957,9 @@ class WorkspaceCodeBrowser:
         }
 
     @staticmethod
-    def tool_descriptions() -> dict[str, str]:
+    def tool_descriptions(*, include_symbol_tools: bool = True) -> dict[str, str]:
         """Exact argument-schema descriptions for InteractiveAgentLoop prompts."""
-        return {
+        descriptions = {
             "code.list_files": (
                 "List admitted source files. Args: "
                 '{"glob_pattern":"*","directory":"","limit":60}'
@@ -702,16 +973,26 @@ class WorkspaceCodeBrowser:
                 '{"relpath":"path/to/file","start_line":1,"end_line":80}'
             ),
             "code.find_callers": (
-                "Find definitions and cross-file call sites for a symbol. Args: "
-                '{"symbol":"funcName","max_hits":30,"prefer_dir":"packages/subsystem"}'
+                "Find definitions and cross-file call sites for a symbol. Pass prefer_dir or def_file for common method names. Args: "
+                '{"symbol":"funcName","max_hits":30,"prefer_dir":"packages/subsystem","def_file":"path/to/def.py"}'
             ),
             "code.diff_sibling_routes": (
                 "Compare sibling routes to surface missing auth/permission guards. Args: "
                 '{"directory":"","max_anomalies":20}'
             ),
         }
+        if include_symbol_tools:
+            descriptions["code.get_outline"] = (
+                "List functions/classes/methods/routes with exact line ranges in one file (use before paging large files). Args: "
+                '{"relpath":"path/to/file","max_symbols":80,"kind_filter":""}'
+            )
+            descriptions["code.read_symbol"] = (
+                "Read a named function/method/class (with preceding decorators) by name or Class.method. Args: "
+                '{"relpath":"path/to/file","symbol":"funcName","occurrence":1,"max_lines":160}'
+            )
+        return descriptions
 
-    def as_async_tools(self) -> dict[str, Any]:
+    def as_async_tools(self, *, include_symbol_tools: bool = True) -> dict[str, Any]:
         """Expose bounded async tool adapters ready for ``InteractiveAgentLoop``.
 
         Accepts common LLM argument aliases (e.g. ``glob``/``pattern``,
@@ -746,6 +1027,8 @@ class WorkspaceCodeBrowser:
                 kwargs.get("glob_pattern")
                 or kwargs.get("glob")
                 or kwargs.get("file_glob")
+                or kwargs.get("directory")
+                or kwargs.get("dir")
                 or kwargs.get("path")
                 or ""
             )
@@ -805,10 +1088,48 @@ class WorkspaceCodeBrowser:
             prefer_dir = str(
                 kwargs.get("prefer_dir")
                 or kwargs.get("directory")
+                or kwargs.get("dir")
+                or ""
+            )
+            def_file = str(
+                kwargs.get("def_file")
+                or kwargs.get("file")
+                or kwargs.get("relpath")
                 or ""
             )
             return self.find_callers(
-                symbol, max_hits=max_hits, prefer_dir=prefer_dir,
+                symbol, max_hits=max_hits, prefer_dir=prefer_dir, def_file=def_file,
+            )
+
+        async def _get_outline(**kwargs: Any) -> dict[str, Any]:
+            relpath = str(
+                kwargs.get("relpath")
+                or kwargs.get("file")
+                or kwargs.get("path")
+                or ""
+            )
+            max_symbols = int(kwargs.get("max_symbols") or kwargs.get("limit") or 80)
+            kind_filter = str(kwargs.get("kind_filter") or kwargs.get("kind") or "")
+            return self.get_outline(
+                relpath, max_symbols=max_symbols, kind_filter=kind_filter,
+            )
+
+        async def _read_symbol(**kwargs: Any) -> dict[str, Any]:
+            relpath = str(
+                kwargs.get("relpath")
+                or kwargs.get("file")
+                or kwargs.get("path")
+                or ""
+            )
+            symbol = str(
+                kwargs.get("symbol")
+                or kwargs.get("name")
+                or ""
+            )
+            occurrence = int(kwargs.get("occurrence") or 1)
+            max_lines = int(kwargs.get("max_lines") or kwargs.get("limit") or 160)
+            return self.read_symbol(
+                relpath, symbol, occurrence=occurrence, max_lines=max_lines,
             )
 
         async def _diff_sibling_routes(**kwargs: Any) -> dict[str, Any]:
@@ -821,13 +1142,17 @@ class WorkspaceCodeBrowser:
             max_anomalies = int(kwargs.get("max_anomalies") or kwargs.get("limit") or 20)
             return self.diff_sibling_routes(directory=directory, max_anomalies=max_anomalies)
 
-        return {
+        tools: dict[str, Any] = {
             "code.list_files": _list_files,
             "code.search_text": _search_text,
             "code.read_lines": _read_lines,
             "code.find_callers": _find_callers,
             "code.diff_sibling_routes": _diff_sibling_routes,
         }
+        if include_symbol_tools:
+            tools["code.get_outline"] = _get_outline
+            tools["code.read_symbol"] = _read_symbol
+        return tools
 
 
 def _detect_guards(text: str) -> set[str]:

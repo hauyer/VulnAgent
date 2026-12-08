@@ -46,6 +46,7 @@ from .tool_registry import (
     ToolRegistry,
     ToolSpec,
 )
+from .working_memory import ReadCoverageMemory
 
 
 __all__ = [
@@ -82,6 +83,7 @@ __all__ = [
     "OutputGuard",
     "PlanDecision",
     "PlannedAction",
+    "ReadCoverageMemory",
     "pointer_message",
     "RouteDecision",
     "RuntimePolicy",

@@ -29,7 +29,9 @@ class TestResearchTools:
     def test_registers_all_research_tools(self) -> None:
         reg = ToolRegistry()
         names = register_research_tools(reg)
-        assert len(names) == 17
+        assert len(names) == 24
+        assert "research.code_get_outline" in names
+        assert "research.code_read_symbol" in names
         for n in names:
             assert reg.contains(n)
 

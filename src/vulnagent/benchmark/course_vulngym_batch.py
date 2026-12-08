@@ -1063,6 +1063,8 @@ class SourceCache:
             with tarfile.open(tarball, "r:gz") as tf:
                 members = []
                 for member in tf.getmembers():
+                    if member.issym() or member.islnk():
+                        continue
                     safe_name = _safe_tar_member_name(member.name)
                     if not safe_name:
                         continue
@@ -1111,6 +1113,8 @@ class SourceCache:
             with tarfile.open(tarball, "r:*") as tf:
                 members = []
                 for member in tf.getmembers():
+                    if member.issym() or member.islnk():
+                        continue
                     safe_name = _safe_tar_member_name(member.name)
                     if not safe_name:
                         continue
@@ -1124,7 +1128,7 @@ class SourceCache:
                             member.pax_headers["linkpath"])
                     members.append(member)
                 tf.extractall(resolved_dir, members=members, filter="data")
-        except (OSError, tarfile.TarError):
+        except (OSError, tarfile.TarError, RecursionError):
             return None
         src = find_source_root(resolved_dir)
         return src if src.is_dir() else None
@@ -1550,7 +1554,12 @@ class CourseVulnGymBatchRunner:
         max_output_tokens: int = 16_384,
         use_model: bool = True,
         localization_mode: str = "window",
-        interactive_max_turns: int = 8,
+        interactive_max_turns: int = 12,
+        enable_symbol_tools: bool = True,
+        enable_read_memory: bool = True,
+        enable_title_prebrief: bool = True,
+        enable_verifier: bool = True,
+        verifier_max_turns: int = 3,
         answers_dir: Path | None = None,
         cache_dir: str | Path | list[str | Path] | None = None,
         allow_downloads: bool = False,
@@ -1620,6 +1629,11 @@ class CourseVulnGymBatchRunner:
         self.use_model = use_model
         self.localization_mode = localization_mode
         self.interactive_max_turns = interactive_max_turns
+        self.enable_symbol_tools = bool(enable_symbol_tools)
+        self.enable_read_memory = bool(enable_read_memory)
+        self.enable_title_prebrief = bool(enable_title_prebrief)
+        self.enable_verifier = bool(enable_verifier)
+        self.verifier_max_turns = max(1, min(int(verifier_max_turns), 4))
         self.provider_name = provider_name
         self.llm = llm
         self.model_call_recorder = model_call_recorder or ModelCallRecorder()
@@ -2026,6 +2040,11 @@ class CourseVulnGymBatchRunner:
                         max_findings=min(48, self.max_findings_per_entry),
                         seed_hits=ranked,
                         fuse_deterministic=False,
+                        enable_symbol_tools=self.enable_symbol_tools,
+                        enable_read_memory=self.enable_read_memory,
+                        enable_title_prebrief=self.enable_title_prebrief,
+                        enable_verifier=self.enable_verifier,
+                        verifier_max_turns=self.verifier_max_turns,
                     )
                 )
             except Exception as exc:
@@ -2928,6 +2947,12 @@ class CourseVulnGymBatchRunner:
             Path(__file__).with_name("typescript_endpoint_relations.py").resolve(),
             Path(__file__).with_name("typescript_endpoint_relations.cjs").resolve(),
             repo_root / "src" / "vulnagent" / "research" / "program_model.py",
+            repo_root / "src" / "vulnagent" / "research" / "code_browser.py",
+            repo_root / "src" / "vulnagent" / "research" / "symbol_outline.py",
+            repo_root / "src" / "vulnagent" / "research" / "localization_critic.py",
+            repo_root / "src" / "vulnagent" / "agent_runtime" / "interactive_loop.py",
+            repo_root / "src" / "vulnagent" / "agent_runtime" / "working_memory.py",
+            repo_root / "src" / "vulnagent" / "agent_runtime" / "fact_graph.py",
             repo_root / "src" / "vulnagent" / "analyzers" / "source" / "parser"
             / "source_project_parser.py",
             repo_root / "src" / "vulnagent" / "analyzers" / "source" / "parser"
@@ -3459,6 +3484,15 @@ class CourseVulnGymBatchRunner:
             ),
             "max_model_output_tokens": self.max_output_tokens,
             "localization_mode": self.localization_mode,
+            "interactive_config": {
+                "interactive_max_turns": self.interactive_max_turns,
+                "enable_symbol_tools": self.enable_symbol_tools,
+                "enable_read_memory": self.enable_read_memory,
+                "enable_title_prebrief": self.enable_title_prebrief,
+                "enable_verifier": self.enable_verifier,
+                "verifier_max_turns": self.verifier_max_turns,
+                "tail_fallback_cap": self.tail_fallback_cap,
+            },
             "selection_mode": self.selection_mode,
             "selection_seed": self.selection_seed,
             "manual_report_filter": list(self.selection_report_ids),
@@ -3601,8 +3635,52 @@ def _build_parser() -> argparse.ArgumentParser:
                         "structural candidate pairs; "
                         "interactive_code_browser = multi-turn code-browser "
                         "agent reads/verifies the repository on disk")
-    p.add_argument("--interactive-max-turns", type=int, default=8,
-                   help="maximum interactive code-browser turns per entry")
+    p.add_argument("--interactive-max-turns", type=int, default=12,
+                   help="maximum interactive code-browser turns per entry (default: 12)")
+    p.add_argument(
+        "--enable-symbol-tools", dest="enable_symbol_tools",
+        action="store_true", default=True,
+        help="expose code.get_outline and code.read_symbol in interactive mode (default: enabled)",
+    )
+    p.add_argument(
+        "--no-symbol-tools", dest="enable_symbol_tools",
+        action="store_false",
+        help="ablation switch: disable code.get_outline and code.read_symbol",
+    )
+    p.add_argument(
+        "--enable-read-memory", dest="enable_read_memory",
+        action="store_true", default=True,
+        help="enable ReadCoverageMemory overlap skipping and prioritized observation retention (default: enabled)",
+    )
+    p.add_argument(
+        "--no-read-memory", dest="enable_read_memory",
+        action="store_false",
+        help="ablation switch: disable ReadCoverageMemory and revert to legacy 4-observation window",
+    )
+    p.add_argument(
+        "--enable-title-prebrief", dest="enable_title_prebrief",
+        action="store_true", default=True,
+        help="pre-inject compact outlines for production files named in vuln_title (default: enabled)",
+    )
+    p.add_argument(
+        "--no-title-prebrief", dest="enable_title_prebrief",
+        action="store_false",
+        help="ablation switch: disable title-referenced file outline pre-briefing",
+    )
+    p.add_argument(
+        "--enable-verifier", dest="enable_verifier",
+        action="store_true", default=True,
+        help="enable Stage-2 FactGraph-grounded EndpointGroundingVerifier (default: enabled)",
+    )
+    p.add_argument(
+        "--no-verifier", dest="enable_verifier",
+        action="store_false",
+        help="ablation switch: disable Stage-2 EndpointGroundingVerifier",
+    )
+    p.add_argument(
+        "--verifier-max-turns", type=int, default=3,
+        help="maximum turns for Stage-2 EndpointGroundingVerifier (default: 3)",
+    )
     p.add_argument("--max-entries", type=int, default=None,
                    help="cap fresh entries after deterministic ordering and history reservation")
     p.add_argument("--selection-mode",
@@ -3687,6 +3765,11 @@ def main(argv: list[str] | None = None) -> int:
         use_model=not args.no_model,
         localization_mode=args.localization_mode,
         interactive_max_turns=args.interactive_max_turns,
+        enable_symbol_tools=args.enable_symbol_tools,
+        enable_read_memory=args.enable_read_memory,
+        enable_title_prebrief=args.enable_title_prebrief,
+        enable_verifier=args.enable_verifier,
+        verifier_max_turns=args.verifier_max_turns,
         cache_dir=args.offline_cache,
         allow_downloads=args.allow_downloads,
         case_history_root=args.case_history_root,

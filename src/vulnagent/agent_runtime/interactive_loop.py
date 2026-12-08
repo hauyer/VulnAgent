@@ -28,6 +28,11 @@ from typing import Any
 from vulnagent.llm.base import BaseLLM, LLMUsage
 
 from .fact_graph import FactKind, FactNode, LayeredFactGraph
+from .working_memory import (
+    ReadCoverageMemory,
+    extract_delivered_read_range,
+    format_prioritized_observations,
+)
 
 AsyncToolFn = Callable[..., Awaitable[Any] | Any]
 
@@ -43,6 +48,10 @@ class InteractiveLoopConfig:
     max_json_retries: int = 1
     max_output_tokens: int = 1200
     temperature: float = 0.0
+    max_recent_observations: int = 8
+    observation_budget_chars: int = 12_000
+    overlap_skip_threshold: float = 0.75
+    enable_read_coverage_memory: bool = True
 
     def __post_init__(self) -> None:
         if self.max_turns < 1:
@@ -53,6 +62,12 @@ class InteractiveLoopConfig:
             raise ValueError("max_tool_output_chars must be >= 256")
         if self.max_stalled_turns < 1:
             raise ValueError("max_stalled_turns must be positive")
+        if self.max_recent_observations < 1:
+            raise ValueError("max_recent_observations must be positive")
+        if self.observation_budget_chars < 512:
+            raise ValueError("observation_budget_chars must be >= 512")
+        if not (0.0 < self.overlap_skip_threshold <= 1.0):
+            raise ValueError("overlap_skip_threshold must be in (0.0, 1.0]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,9 +116,11 @@ class InteractiveLoopResult:
     trace: list[InteractiveTurnRecord] = field(default_factory=list)
     model_errors: list[str] = field(default_factory=list)
     usage_records: list[LLMUsage] = field(default_factory=list)
+    read_coverage: dict[str, Any] = field(default_factory=dict)
+    telemetry: dict[str, Any] = field(default_factory=dict)
 
     def to_public_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "schema": "interactive-agent-loop/1",
             "stop_reason": self.stop_reason,
             "turns_executed": self.turns_executed,
@@ -114,6 +131,11 @@ class InteractiveLoopResult:
             "model_errors": list(self.model_errors),
             "llm_calls": len(self.usage_records),
         }
+        if self.read_coverage:
+            payload["read_coverage"] = self.read_coverage
+        if self.telemetry:
+            payload["telemetry"] = self.telemetry
+        return payload
 
 
 class InteractiveAgentLoop:
@@ -140,17 +162,20 @@ class InteractiveAgentLoop:
         objective: str,
         initial_context: str = "",
         fact_graph: LayeredFactGraph | None = None,
+        read_memory: ReadCoverageMemory | None = None,
         system_prompt: str = "",
         finish_schema_hint: str = "",
     ) -> InteractiveLoopResult:
         """Execute up to ``config.max_turns`` bounded observe-act turns."""
         graph = fact_graph if fact_graph is not None else LayeredFactGraph()
+        memory = read_memory if read_memory is not None else ReadCoverageMemory()
         if self.llm is None:
             return InteractiveLoopResult(
                 stop_reason="model_unavailable",
                 turns_executed=0,
                 tool_calls_executed=0,
                 fact_graph=graph,
+                read_coverage=memory.to_dict(),
             )
 
         trace: list[InteractiveTurnRecord] = []
@@ -161,6 +186,11 @@ class InteractiveAgentLoop:
         executed_ledger: list[str] = []
         consecutive_stalls = 0
         total_tool_calls = 0
+        read_calls_total = 0
+        overlap_skips = 0
+        duplicate_skips = 0
+        outline_tool_calls = 0
+        symbol_tool_calls = 0
         final_answer: dict[str, Any] = {}
         stop_reason = "max_turns"
 
@@ -172,8 +202,13 @@ class InteractiveAgentLoop:
                 objective=objective,
                 initial_context=initial_context,
                 graph=graph,
-                recent_observations=recent_observations[-4:],
+                recent_observations=(
+                    recent_observations
+                    if self.config.enable_read_coverage_memory
+                    else recent_observations[-4:]
+                ),
                 executed_ledger=executed_ledger,
+                read_memory=memory if self.config.enable_read_coverage_memory else None,
             )
             parsed, err = await self._request_action(
                 prompt, sys_prompt, usage_records=usage_records,
@@ -202,6 +237,9 @@ class InteractiveAgentLoop:
                             recent_observations=recent_observations,
                             trace=trace,
                             usage_records=usage_records,
+                            read_memory=(
+                                memory if self.config.enable_read_coverage_memory else None
+                            ),
                         )
                     break
                 continue
@@ -284,6 +322,9 @@ class InteractiveAgentLoop:
                             recent_observations=recent_observations,
                             trace=trace,
                             usage_records=usage_records,
+                            read_memory=(
+                                memory if self.config.enable_read_coverage_memory else None
+                            ),
                         )
                     break
                 continue
@@ -298,6 +339,9 @@ class InteractiveAgentLoop:
                 args_dict = dict(args) if isinstance(args, Mapping) else {}
                 sig = _call_signature(tool_name, args_dict)
                 if sig in seen_signatures:
+                    duplicate_skips += 1
+                    if tool_name in {"code.read_lines", "code.read_symbol"}:
+                        read_calls_total += 1
                     obs = {
                         "tool": tool_name,
                         "args": args_dict,
@@ -313,10 +357,79 @@ class InteractiveAgentLoop:
                     })
                     continue
 
+                if (
+                    self.config.enable_read_coverage_memory
+                    and tool_name == "code.read_lines"
+                ):
+                    req_file = str(
+                        args_dict.get("relpath")
+                        or args_dict.get("file")
+                        or args_dict.get("path")
+                        or ""
+                    )
+                    try:
+                        req_start = int(
+                            args_dict.get("start_line")
+                            or args_dict.get("start")
+                            or args_dict.get("from_line")
+                            or 1
+                        )
+                        req_end = int(
+                            args_dict.get("end_line")
+                            or args_dict.get("end")
+                            or args_dict.get("to_line")
+                            or (req_start + 79)
+                        )
+                    except (TypeError, ValueError):
+                        req_start, req_end = 1, 80
+                    if req_file and req_start >= 1 and req_end >= req_start:
+                        ratio = memory.overlap_ratio(req_file, req_start, req_end)
+                        if ratio >= self.config.overlap_skip_threshold:
+                            overlap_skips += 1
+                            read_calls_total += 1
+                            obs = {
+                                "tool": tool_name,
+                                "args": args_dict,
+                                "status": "overlap_skipped",
+                                "overlap_ratio": round(ratio, 3),
+                                "already_read_ranges": [
+                                    [s, e] for s, e in memory.intervals_for(req_file)
+                                ],
+                                "total_lines": memory.total_lines_for(req_file),
+                                "note": memory.unread_hint(req_file),
+                            }
+                            recent_observations.append(obs)
+                            turn_calls_summary.append({
+                                "tool": tool_name,
+                                "args_digest": sig[:12],
+                                "status": "overlap_skipped",
+                                "overlap_ratio": round(ratio, 3),
+                                "args_preview": _compact_call_label(tool_name, args_dict),
+                            })
+                            continue
+
                 seen_signatures.add(sig)
                 novel_calls += 1
                 total_tool_calls += 1
+                if tool_name in {"code.read_lines", "code.read_symbol"}:
+                    read_calls_total += 1
+                if tool_name == "code.get_outline":
+                    outline_tool_calls += 1
+                elif tool_name == "code.read_symbol":
+                    symbol_tool_calls += 1
                 status, output_text = await self._invoke_tool(tool_name, args_dict)
+                if (
+                    status == "ok"
+                    and tool_name in {"code.read_lines", "code.read_symbol"}
+                ):
+                    try:
+                        parsed_out = json.loads(output_text)
+                    except (TypeError, ValueError):
+                        parsed_out = None
+                    if isinstance(parsed_out, Mapping):
+                        delivered = extract_delivered_read_range(parsed_out)
+                        if delivered is not None:
+                            memory.record_read(*delivered)
                 executed_ledger.append(_compact_call_label(tool_name, args_dict))
                 recent_observations.append({
                     "tool": tool_name,
@@ -373,8 +486,27 @@ class InteractiveAgentLoop:
                 recent_observations=recent_observations,
                 trace=trace,
                 usage_records=usage_records,
+                read_memory=(
+                    memory if self.config.enable_read_coverage_memory else None
+                ),
             )
 
+        reread_waste_ratio = (
+            round((overlap_skips + duplicate_skips) / read_calls_total, 4)
+            if read_calls_total > 0
+            else 0.0
+        )
+        telemetry = {
+            "enable_read_coverage_memory": self.config.enable_read_coverage_memory,
+            "unique_files_read": memory.unique_files_read(),
+            "unique_lines_read": memory.unique_lines_read(),
+            "read_calls_total": read_calls_total,
+            "overlap_skips": overlap_skips,
+            "duplicate_skips": duplicate_skips,
+            "reread_waste_ratio": reread_waste_ratio,
+            "outline_tool_calls": outline_tool_calls,
+            "symbol_tool_calls": symbol_tool_calls,
+        }
         return InteractiveLoopResult(
             stop_reason=stop_reason,
             turns_executed=len(trace),
@@ -384,6 +516,8 @@ class InteractiveAgentLoop:
             trace=trace,
             model_errors=model_errors,
             usage_records=usage_records,
+            read_coverage=memory.to_dict(),
+            telemetry=telemetry,
         )
 
     async def _force_final_turn(
@@ -397,6 +531,7 @@ class InteractiveAgentLoop:
         recent_observations: list[dict[str, Any]],
         trace: list[InteractiveTurnRecord],
         usage_records: list[LLMUsage] | None = None,
+        read_memory: ReadCoverageMemory | None = None,
     ) -> dict[str, Any]:
         """Give a stalled run one bounded chance to converge from the graph."""
         parts = [
@@ -406,14 +541,26 @@ class InteractiveAgentLoop:
         if initial_context:
             parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
         parts.append(graph.render_compact_brief(max_chars=3200))
+        if read_memory is not None:
+            coverage_text = read_memory.render_ledger(max_chars=800)
+            if coverage_text:
+                parts.append("READ CODE COVERAGE:\n" + coverage_text)
         if recent_observations:
-            parts.append(
-                "RECENT TOOL OBSERVATIONS:\n"
-                + _format_recent_observations(
+            if read_memory is not None:
+                obs_text = format_prioritized_observations(
+                    recent_observations,
+                    max_items=self.config.max_recent_observations,
+                    max_chars=max(
+                        self.config.observation_budget_chars,
+                        self.config.max_tool_output_chars * 3,
+                    ),
+                )
+            else:
+                obs_text = _format_recent_observations(
                     recent_observations[-6:],
                     max(self.config.max_tool_output_chars * 3, 9600),
                 )
-            )
+            parts.append("RECENT TOOL OBSERVATIONS:\n" + obs_text)
         parsed, err = await self._request_action(
             "\n\n".join(parts), sys_prompt, usage_records=usage_records,
         )
@@ -474,6 +621,7 @@ class InteractiveAgentLoop:
         graph: LayeredFactGraph,
         recent_observations: list[dict[str, Any]],
         executed_ledger: Sequence[str] = (),
+        read_memory: ReadCoverageMemory | None = None,
     ) -> str:
         parts = [
             f"TURN {turn}/{self.config.max_turns}",
@@ -483,6 +631,13 @@ class InteractiveAgentLoop:
             parts.append(f"INITIAL CONTEXT:\n{initial_context[:2600]}")
         if graph.node_count:
             parts.append(graph.render_compact_brief(max_chars=3200))
+        if read_memory is not None:
+            coverage_text = read_memory.render_ledger(max_chars=800)
+            if coverage_text:
+                parts.append(
+                    "READ CODE COVERAGE (already inspected; do NOT re-read overlapping slices):\n"
+                    + coverage_text
+                )
         if executed_ledger:
             # Keep the most recent executed queries within 700 chars so late turns
             # do not repeat slices/symbols that rolled out of recent_observations.
@@ -494,15 +649,28 @@ class InteractiveAgentLoop:
                 + ledger_text
             )
         if recent_observations:
-            parts.append(
-                "RECENT TOOL OBSERVATIONS:\n"
-                + _format_recent_observations(
+            if read_memory is not None:
+                obs_text = format_prioritized_observations(
+                    recent_observations,
+                    max_items=self.config.max_recent_observations,
+                    max_chars=max(
+                        self.config.observation_budget_chars,
+                        self.config.max_tool_output_chars * 3,
+                    ),
+                )
+            else:
+                obs_text = _format_recent_observations(
                     recent_observations,
                     max(self.config.max_tool_output_chars * 3, 9600),
                 )
-            )
+            parts.append("RECENT TOOL OBSERVATIONS:\n" + obs_text)
         if turn == self.config.max_turns:
             parts.append("FINAL TURN: emit action='finish' with your best evidence-backed answer.")
+        elif self.config.max_turns >= 4 and turn == self.config.max_turns - 1:
+            parts.append(
+                "PENULTIMATE TURN (1 turn remaining after this): finish any remaining "
+                "caller tracing or counter-evidence checks now; the next turn must emit action='finish'."
+            )
         return "\n\n".join(parts)
 
     async def _request_action(
@@ -771,6 +939,13 @@ def _compact_call_label(tool_name: str, args: Mapping[str, Any]) -> str:
         start = args.get("start_line") or args.get("start") or 1
         end = args.get("end_line") or args.get("end") or ""
         return f"read_lines({rel}:{start}-{end})"
+    if tool_name == "code.get_outline":
+        rel = str(args.get("relpath") or args.get("file") or args.get("path") or "?")
+        return f"get_outline({rel})"
+    if tool_name == "code.read_symbol":
+        rel = str(args.get("relpath") or args.get("file") or args.get("path") or "?")
+        sym = str(args.get("symbol") or args.get("name") or "?")
+        return f"read_symbol({rel}:{sym})"
     if tool_name == "code.find_callers":
         sym = str(args.get("symbol") or args.get("name") or "?")
         return f"find_callers({sym})"

@@ -297,9 +297,38 @@ async def _code_read_lines(
 
 
 async def _code_find_callers(
-    source_root: str, symbol: str, max_hits: int = 30,
+    source_root: str,
+    symbol: str,
+    max_hits: int = 30,
+    prefer_dir: str = "",
+    def_file: str = "",
 ) -> dict:
-    return WorkspaceCodeBrowser(source_root).find_callers(symbol, max_hits=max_hits)
+    return WorkspaceCodeBrowser(source_root).find_callers(
+        symbol, max_hits=max_hits, prefer_dir=prefer_dir, def_file=def_file,
+    )
+
+
+async def _code_get_outline(
+    source_root: str,
+    relpath: str,
+    max_symbols: int = 80,
+    kind_filter: str = "",
+) -> dict:
+    return WorkspaceCodeBrowser(source_root).get_outline(
+        relpath, max_symbols=max_symbols, kind_filter=kind_filter,
+    )
+
+
+async def _code_read_symbol(
+    source_root: str,
+    relpath: str,
+    symbol: str,
+    occurrence: int = 1,
+    max_lines: int = 160,
+) -> dict:
+    return WorkspaceCodeBrowser(source_root).read_symbol(
+        relpath, symbol, occurrence=occurrence, max_lines=max_lines,
+    )
 
 
 async def _code_diff_sibling_routes(
@@ -467,6 +496,20 @@ def register_research_tools(registry: ToolRegistry) -> list[str]:
             name="research.code_read_lines",
             description="Read a bounded, line-numbered, SHA-256-tagged slice from an admitted source file.",
             adapter=_code_read_lines,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_get_outline",
+            description="Extract bounded symbol spans (classes, functions, methods, routes) for an admitted source file.",
+            adapter=_code_get_outline,
+            owner="research",
+            capability_type="analysis",
+        ),
+        ToolSpec(
+            name="research.code_read_symbol",
+            description="Read a named function/method/class (including preceding decorators) from an admitted source file.",
+            adapter=_code_read_symbol,
             owner="research",
             capability_type="analysis",
         ),

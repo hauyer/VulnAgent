@@ -1459,3 +1459,55 @@ def test_arvo_result_maps_clean_manifest_ground_truth_flags(tmp_path: Path) -> N
     unknown = _map({"run_id": "run-1", "task": "arvo:44574"})
     assert unknown.summary["ground_truth_read"] == "unknown"
     assert unknown.summary["leak_clean"] is False
+
+
+def test_code_browser_preserves_dot_dirs_and_matches_directory_prefix(
+    tmp_path: Path,
+) -> None:
+    wf = tmp_path / ".github" / "workflows" / "release.yaml"
+    wf.parent.mkdir(parents=True)
+    wf.write_text("name: release\njobs:\n  build:\n    runs-on: ubuntu-latest\n", encoding="utf-8")
+    (tmp_path / "action.yml").write_text("name: root-action\n", encoding="utf-8")
+    cli = tmp_path / "src" / "pkg" / "cli" / "server.py"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("class AgentLoader:\n    pass\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+
+    browser = WorkspaceCodeBrowser(tmp_path)
+    # Leading dot in .github/ must be preserved while .env remains denied.
+    read_wf = browser.read_lines(".github/workflows/release.yaml", start_line=1, end_line=10)
+    assert "error" not in read_wf
+    assert "release" in read_wf["content"]
+    assert "error" in browser.read_lines(".env")
+
+    # **/*.yml must also match root-level action.yml.
+    listed = browser.list_files(glob_pattern="**/*.yml")
+    assert "action.yml" in listed["files"]
+
+    # Directory-prefix glob_pattern (no wildcard) must match files under that dir.
+    search_pref = browser.search_text("AgentLoader", glob_pattern="src/pkg/cli")
+    assert search_pref["files_matched"] == 1
+    assert search_pref["hits"][0]["file"] == "src/pkg/cli/server.py"
+
+
+def test_source_cache_extract_skips_cyclic_symlinks(tmp_path: Path) -> None:
+    import io
+    import tarfile
+
+    from vulnagent.benchmark.course_vulngym_batch import SourceCache
+
+    tar_path = tmp_path / "cyclic.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        file_bytes = b"print('ok')\n"
+        info = tarfile.TarInfo("repo-abc/app.py")
+        info.size = len(file_bytes)
+        tf.addfile(info, io.BytesIO(file_bytes))
+        sym = tarfile.TarInfo("repo-abc/loop")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = "../repo-abc/loop"
+        tf.addfile(sym)
+
+    out_root = SourceCache._extract_cached_tarball(tar_path, tmp_path / "out")
+    assert out_root is not None
+    assert (out_root / "app.py").is_file()
+    assert not (out_root / "loop").exists()

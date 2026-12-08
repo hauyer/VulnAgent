@@ -697,500 +697,27 @@ def _advisory_anchor_lines(
     return found
 
 
-_LANGUAGE_BY_SUFFIX = {
-    ".py": "python", ".rb": "ruby", ".php": "php",
-    ".go": "go", ".java": "java",
-    ".ts": "ts", ".tsx": "ts", ".js": "ts", ".jsx": "ts", ".svelte": "ts",
-    ".c": "c", ".cc": "c", ".cpp": "c", ".h": "c", ".hpp": "c",
-    ".rs": "rust",
-}
-
-_JS_RESERVED = frozenset({
-    "if", "for", "while", "switch", "catch", "return", "function", "class",
-    "constructor", "do", "else", "try", "finally", "with", "typeof", "await",
-    "yield", "new", "delete", "void", "throw", "case", "default", "import",
-    "export", "const", "let", "var", "async", "static", "public", "private",
-    "protected", "readonly", "override", "get", "set", "of", "in",
-})
-
-
-def _language_for(relpath: str) -> str:
-    return _LANGUAGE_BY_SUFFIX.get(PurePosixPath(relpath).suffix.lower(), "other")
-
-
-def _mask_source_lines(
-    lines: list[str], language: str,
-) -> tuple[list[str], set[int]]:
-    """Return brace-safe masked lines plus the set of comment-only lines.
-
-    String/template/comment contents are removed so brace counting cannot be
-    confused by ``${`` or a brace inside a string. Lines whose entire content
-    is a comment are reported so the outline never treats them as structure.
-    """
-
-    hash_comments = language in {"python", "ruby", "php"}
-    masked_lines: list[str] = []
-    comment_lines: set[int] = set()
-    block = False
-    template = False
-    triple: str | None = None
-    for number, line in enumerate(lines, start=1):
-        out: list[str] = []
-        i = 0
-        size = len(line)
-        while i < size:
-            if triple is not None:
-                end = line.find(triple, i)
-                if end == -1:
-                    i = size
-                else:
-                    i = end + 3
-                    triple = None
-                continue
-            if block:
-                end = line.find("*/", i)
-                if end == -1:
-                    i = size
-                else:
-                    i = end + 2
-                    block = False
-                continue
-            if template:
-                if line[i] == "\\":
-                    i += 2
-                    continue
-                if line[i] == "`":
-                    template = False
-                i += 1
-                continue
-            char = line[i]
-            nxt = line[i + 1] if i + 1 < size else ""
-            if char == "/" and nxt == "/":
-                break
-            if char == "/" and nxt == "*":
-                block = True
-                i += 2
-                continue
-            if char == "#" and hash_comments:
-                break
-            if language == "python" and line.startswith(('"""', "'''"), i):
-                triple = line[i:i + 3]
-                i += 3
-                continue
-            if char in {'"', "'"} and language != "python":
-                quote = char
-                i += 1
-                while i < size:
-                    if line[i] == "\\":
-                        i += 2
-                        continue
-                    if line[i] == quote:
-                        i += 1
-                        break
-                    i += 1
-                out.append('""')
-                continue
-            if char == "`" and language in {"ts", "go"}:
-                template = True
-                i += 1
-                continue
-            out.append(char)
-            i += 1
-        masked = "".join(out)
-        masked_lines.append(masked)
-        if line.strip() and not masked.strip():
-            comment_lines.add(number)
-    return masked_lines, comment_lines
-
-
-def _import_line_numbers(
-    lines: list[str], masked: list[str], comment_lines: set[int],
-    language: str,
-) -> set[int]:
-    """Line numbers belonging to import/include blocks."""
-
-    numbers: set[int] = set()
-    index = 0
-    while index < len(lines):
-        number = index + 1
-        if number in comment_lines:
-            index += 1
-            continue
-        stripped = masked[index].strip()
-        starts = False
-        block_until_paren = False
-        paren_import_block = False
-        if language == "python":
-            starts = bool(re.match(r"^(?:from\s+[\w.]+\s+import\b|import\s+[\w.])", stripped))
-            block_until_paren = True
-        elif language == "go":
-            if re.match(r"^import\s*\(", stripped):
-                starts = True
-                paren_import_block = True
-            elif re.match(r"^import\s+", stripped):
-                numbers.add(number)
-        elif language == "ts":
-            starts = bool(
-                re.match(r"^import\b", stripped)
-                or re.match(r"^export\s+(?:\*|\{[^}]*\})\s+from\b", stripped)
-                or re.match(r"^(?:const|let|var)\s+\w+\s*=\s*require\s*\(", stripped)
-            )
-            block_until_paren = True
-        elif language in {"java", "c"}:
-            starts = bool(re.match(r"^#?\s*import\b|^#\s*include\b", stripped))
-        if not starts:
-            index += 1
-            continue
-        numbers.add(number)
-        if block_until_paren:
-            depth = (stripped.count("(") + stripped.count("{") + stripped.count("[")
-                     - stripped.count(")") - stripped.count("}") - stripped.count("]"))
-            while depth > 0 and index + 1 < len(lines):
-                index += 1
-                numbers.add(index + 1)
-                current = masked[index]
-                depth += (current.count("(") + current.count("{") + current.count("[")
-                          - current.count(")") - current.count("}") - current.count("]"))
-        elif language == "go" and paren_import_block:
-            # Multi-line `import (` block: consume until the closing paren.
-            while index + 1 < len(lines) and ")" not in lines[index]:
-                index += 1
-                numbers.add(index + 1)
-        index += 1
-    return numbers
-
-
-def _indent_width(line: str) -> int:
-    expanded = line.expandtabs(4)
-    return len(expanded) - len(expanded.lstrip())
-
-
-def _python_block_end(lines: list[str], start_index: int) -> int:
-    base = _indent_width(lines[start_index])
-    end = start_index + 1
-    for index in range(start_index + 1, len(lines)):
-        line = lines[index]
-        if not line.strip():
-            continue
-        if _indent_width(line) <= base:
-            break
-        end = index + 1
-    return end
-
-
-def _brace_block_end(masked: list[str], start_index: int) -> int:
-    depth = 0
-    opened = False
-    for index in range(start_index, len(masked)):
-        line = masked[index]
-        if not opened:
-            if "{" in line:
-                opened = True
-            elif ";" in line:
-                return start_index + 1
-            elif index - start_index > 10:
-                return start_index + 1
-        for char in line:
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-        if opened and depth <= 0:
-            return index + 1
-    return len(masked) if opened else start_index + 1
-
-
-_TS_DEFINITION_RE = re.compile(
-    r"^(?P<indent>\s*)(?:export\s+)?(?:default\s+)?(?:async\s+)?"
-    r"(?P<kind>function|class)\s+(?P<name>[A-Za-z_$][\w$]*)"
-)
-_TS_ARROW_RE = re.compile(
-    r"^(?P<indent>\s*)(?:export\s+)?(?:const|let|var)\s+"
-    r"(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?"
-    r"(?:function\b|\()"
-)
-_TS_METHOD_RE = re.compile(
-    r"^(?P<indent>\s+)(?:(?:public|private|protected|static|async|readonly|"
-    r"override|get|set|abstract)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\("
-)
-_TS_CLASS_PROPERTY_RE = re.compile(
-    r"^(?P<indent>\s+)(?:(?:public|private|protected|static|readonly)\s+)+"
-    r"(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?\("
-)
-_PY_DEFINITION_RE = re.compile(
-    r"^(?P<indent>[ \t]*)(?P<kind>class)\s+(?P<name>\w+)"
-    r"|^(?P<indent2>[ \t]*)(?:async\s+)?def\s+(?P<name2>\w+)\s*\("
-)
-_GO_DEFINITION_RE = re.compile(
-    r"^(?P<indent>\s*)func\s+(?:\([^)]*\)\s*)?(?P<name>\w+)\s*\("
-)
-_GO_TYPE_RE = re.compile(
-    r"^(?P<indent>\s*)type\s+(?P<name>\w+)\s+(?:struct|interface)\b"
-)
-_JAVA_CLASS_RE = re.compile(
-    r"^(?P<indent>\s*)(?:(?:public|protected|private|static|final|abstract)\s+)*"
-    r"(?:class|interface|enum)\s+(?P<name>\w+)"
-)
-_JAVA_METHOD_RE = re.compile(
-    r"^(?P<indent>\s*)(?:public|protected|private|static|final|abstract|"
-    r"synchronized|native)\s+[\w<>\[\], .]+\s+(?P<name>\w+)\s*\("
+from vulnagent.research.symbol_outline import (  # noqa: E402
+    _GO_BINDING_RE,
+    _JS_RESERVED,
+    _LANGUAGE_BY_SUFFIX,
+    _PY_BINDING_RE,
+    _TS_BINDING_RE,
+    SymbolSpan,
+    _brace_block_end,
+    _exported_for,
+    _expression_end,
+    _import_line_numbers,
+    _indent_width,
+    _language_for,
+    _mask_source_lines,
+    _python_block_end,
+    _route_symbol,
+    extract_symbol_outline,
+    extract_symbol_spans,
+    find_enclosing_symbol,
 )
 
-_PY_ROUTE_RE = re.compile(
-    r"^\s*@(\w+)\.(route|get|post|put|delete|patch|api_route)\s*\(\s*['\"]([^'\"]*)"
-)
-_TS_ROUTE_RE = re.compile(
-    r"^\s*(?:(?:\w+)\.)*(?:app|router|server|route|api|fastify|hono)"
-    r"\.(get|post|put|delete|patch|all|use|route)\s*\(\s*['\"`]([^'\"`]*?)/?['\"`]"
-)
-_TS_ROUTE_DECORATOR_RE = re.compile(
-    r"^\s*@(Get|Post|Put|Delete|Patch|All|Options|Head)\s*\(\s*['\"`]?([^'\"`)]*)"
-)
-_GO_ROUTE_RE = re.compile(
-    r"^\s*(?:\w+\.)?(?:HandleFunc|Handle|Get|Post|Put|Delete|Patch|Any)"
-    r"\s*\(\s*\"([^\"]+)\""
-)
-_JAVA_ROUTE_RE = re.compile(
-    r"^\s*@(GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|"
-    r"RequestMapping)\s*\(\s*(?:value\s*=\s*)?\"([^\"]*)\""
-)
-
-# Module-level bindings are legitimate entry-point anchors too (a top-level
-# context object can be the point where attacker input is installed). Only
-# indentation-zero declarations qualify; function-valued bindings are already
-# captured as functions.
-_TS_BINDING_RE = re.compile(
-    r"^(?:export\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\b"
-)
-_PY_BINDING_RE = re.compile(
-    r"^(?P<name>[A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)"
-)
-_GO_BINDING_RE = re.compile(
-    r"^(?:var|const)\s+(?P<name>\w+)\b"
-)
-
-
-def _expression_end(masked: list[str], start_index: int) -> int:
-    """End line of a multi-line initializer, or the declaration line."""
-
-    depth = 0
-    opened = False
-    for index in range(start_index, min(len(masked), start_index + 60)):
-        for char in masked[index]:
-            if char in "([{":
-                depth += 1
-                opened = True
-            elif char in ")]}":
-                depth -= 1
-        if not opened:
-            return start_index + 1
-        if depth <= 0:
-            return index + 1
-    return min(len(masked), start_index + 1)
-
-
-def _exported_for(language: str, name: str, raw_line: str, kind: str) -> bool:
-    if kind == "route":
-        return True
-    if language == "python":
-        return not name.startswith("_")
-    if language == "go":
-        return bool(name) and name[0].isupper()
-    if language == "java":
-        return "public" in raw_line
-    if language == "ruby":
-        return True
-    return "export " in raw_line or raw_line.lstrip().startswith("export")
-
-
-def _route_symbol(language: str, raw: str) -> dict[str, Any] | None:
-    if language == "python":
-        match = _PY_ROUTE_RE.match(raw)
-        if match:
-            verb = match.group(2).upper()
-            path = match.group(3)
-            return {
-                "name": f"{verb} {path}".strip(),
-                "kind": "route",
-                "start_line": 0,
-                "end_line": 0,
-                "exported": True,
-            }
-    elif language == "ts":
-        match = _TS_ROUTE_RE.match(raw)
-        if match:
-            return {
-                "name": f"{match.group(1).upper()} {match.group(2)}",
-                "kind": "route",
-                "start_line": 0,
-                "end_line": 0,
-                "exported": True,
-            }
-        match = _TS_ROUTE_DECORATOR_RE.match(raw)
-        if match:
-            return {
-                "name": f"{match.group(1).upper()} {match.group(2)}".strip(),
-                "kind": "route",
-                "start_line": 0,
-                "end_line": 0,
-                "exported": True,
-            }
-    elif language == "go":
-        match = _GO_ROUTE_RE.match(raw)
-        if match:
-            return {
-                "name": f"ROUTE {match.group(1)}",
-                "kind": "route",
-                "start_line": 0,
-                "end_line": 0,
-                "exported": True,
-            }
-    elif language == "java":
-        match = _JAVA_ROUTE_RE.match(raw)
-        if match:
-            return {
-                "name": f"{match.group(1)} {match.group(2)}".strip(),
-                "kind": "route",
-                "start_line": 0,
-                "end_line": 0,
-                "exported": True,
-            }
-    return None
-
-
-def extract_symbol_outline(
-    relpath: str, lines: list[str], *, max_symbols: int = 160,
-) -> list[dict[str, Any]]:
-    """Extract function/class/method/route symbols with inclusive line ranges.
-
-    Imports and comment blocks are excluded. The result is deterministic and
-    language-generic (Python, TS/JS, Go, Java/C-like); no advisory or
-    repository-specific knowledge is used.
-    """
-
-    language = _language_for(relpath)
-    if language == "other":
-        return []
-    masked, comment_lines = _mask_source_lines(lines, language)
-    imports = _import_line_numbers(lines, masked, comment_lines, language)
-    symbols: list[dict[str, Any]] = []
-    seen: set[tuple[str, int, int]] = set()
-
-    def add(name: str, kind: str, start: int, end: int, raw: str) -> None:
-        if not name or kind != "route" and name.lower() in _JS_RESERVED:
-            return
-        key = (name, start, end)
-        if key in seen:
-            return
-        seen.add(key)
-        symbols.append({
-            "name": name,
-            "kind": kind,
-            "start_line": start,
-            "end_line": max(start, end),
-            "exported": _exported_for(language, name, raw, kind),
-        })
-
-    for index, raw in enumerate(lines):
-        number = index + 1
-        if number in comment_lines or number in imports:
-            continue
-        try:
-            route = _route_symbol(language, raw)
-        except (IndexError, re.error):
-            route = None
-        if route is not None:
-            route["start_line"] = number
-            route["end_line"] = number
-            add(route["name"], "route", number, number, raw)
-            continue
-        if language == "python":
-            match = _PY_DEFINITION_RE.match(raw)
-            if match is not None:
-                if match.group("name"):
-                    name, kind = match.group("name"), "class"
-                else:
-                    name, kind = match.group("name2"), "function"
-                add(name, kind, number, _python_block_end(lines, index), raw)
-                continue
-            match = _PY_BINDING_RE.match(raw)
-            if match and _indent_width(raw) == 0:
-                name = match.group("name")
-                end = _expression_end(masked, index)
-                if name.isupper() or end > number:
-                    add(name, "binding", number, end, raw)
-            continue
-        if language == "go":
-            match = _GO_TYPE_RE.match(raw)
-            if match:
-                add(match.group("name"), "class", number,
-                    _brace_block_end(masked, index), raw)
-                continue
-            match = _GO_DEFINITION_RE.match(raw)
-            if match:
-                add(match.group("name"), "function", number,
-                    _brace_block_end(masked, index), raw)
-                continue
-            match = _GO_BINDING_RE.match(raw)
-            if match:
-                name = match.group("name")
-                end = _expression_end(masked, index)
-                if name[:1].isupper() or end > number:
-                    add(name, "binding", number, end, raw)
-            continue
-        if language == "java":
-            match = _JAVA_CLASS_RE.match(raw)
-            if match:
-                add(match.group("name"), "class", number,
-                    _brace_block_end(masked, index), raw)
-                continue
-            match = _JAVA_METHOD_RE.match(raw)
-            if match:
-                add(match.group("name"), "method", number,
-                    _brace_block_end(masked, index), raw)
-            continue
-        if language == "ts":
-            match = _TS_DEFINITION_RE.match(raw)
-            if match:
-                add(match.group("name"), match.group("kind"), number,
-                    _brace_block_end(masked, index), raw)
-                continue
-            match = _TS_ARROW_RE.match(raw) or _TS_CLASS_PROPERTY_RE.match(raw)
-            if match:
-                add(match.group("name"), "function", number,
-                    _brace_block_end(masked, index), raw)
-                continue
-            match = _TS_METHOD_RE.match(raw)
-            if match:
-                name = match.group("name")
-                if name.lower() in _JS_RESERVED:
-                    continue
-                end = _brace_block_end(masked, index)
-                if end > number:
-                    add(name, "method", number, end, raw)
-                    continue
-            match = _TS_BINDING_RE.match(raw)
-            if match and not raw[:1].isspace():
-                name = match.group("name")
-                end = _expression_end(masked, index)
-                # Plain single-line data bindings are noise; keep exported,
-                # SCREAMING_CASE or multi-line module constants (they can be
-                # the entry point, e.g. a shared sanitiser context).
-                if (raw.lstrip().startswith("export ")
-                        or name.isupper() or end > number):
-                    add(name, "binding", number, end, raw)
-
-    symbols.sort(key=lambda item: (item["start_line"], item["end_line"]))
-    if len(symbols) > max_symbols:
-        # Keep definitions first; module bindings are supplementary anchors.
-        primary = [item for item in symbols if item["kind"] != "binding"]
-        secondary = [item for item in symbols if item["kind"] == "binding"]
-        kept = primary[:max_symbols]
-        if len(kept) < max_symbols:
-            kept.extend(secondary[:max_symbols - len(kept)])
-        symbols = kept
-    symbols.sort(key=lambda item: (item["start_line"], item["end_line"]))
-    return symbols
 
 
 def _outline_visibility_ranges(
@@ -6825,6 +6352,89 @@ def expand_control_gap_findings(
     return findings
 
 
+def _build_title_file_prebrief(
+    title: str,
+    browser: Any,
+    seed_hits: list[FileHit] | None = None,
+    *,
+    max_files: int = 3,
+    max_symbols_per_file: int = 25,
+    max_chars: int = 1200,
+) -> tuple[str, list[str]]:
+    """Pre-load compact symbol outlines for production files explicitly named in ``title``.
+
+    Strictly consumes only the public advisory title (via ``title_file_hints``)
+    and admitted production files; test fixtures and denylisted paths are excluded.
+    """
+    from vulnagent.research.code_browser import _TEST_PATH_MARKERS
+
+    hints = title_file_hints(title)
+    if not hints:
+        return "", []
+    score_by_file = {
+        normalize_course_path(hit.relpath): int(hit.score)
+        for hit in (seed_hits or [])
+    }
+    matched_ranked: list[tuple[int, int, int, str]] = []
+    seen_files: set[str] = set()
+    for raw_hint in hints[:6]:
+        norm_hint = normalize_course_path(raw_hint)
+        basename = PurePosixPath(norm_hint).name
+        if not basename:
+            continue
+        listing = browser.list_files(glob_pattern=f"**/{basename}", limit=25)
+        for rel in (listing.get("files") or []):
+            rel_norm = normalize_course_path(str(rel))
+            if not rel_norm or rel_norm in seen_files:
+                continue
+            if any(marker in f"/{rel_norm.lower()}" for marker in _TEST_PATH_MARKERS):
+                continue
+            seen_files.add(rel_norm)
+            exact_suffix = 0 if (norm_hint and rel_norm.endswith(norm_hint)) else 1
+            matched_ranked.append((
+                exact_suffix,
+                -score_by_file.get(rel_norm, 0),
+                rel_norm.count("/"),
+                rel_norm,
+            ))
+
+    matched_ranked.sort()
+    chosen_files = [item[3] for item in matched_ranked[:max_files]]
+    if not chosen_files:
+        return "", []
+
+    lines_out: list[str] = ["TITLE-REFERENCED FILE OUTLINES:"]
+    used_chars = len(lines_out[0])
+    prebrief_files: list[str] = []
+    for rel in chosen_files:
+        outline = browser.get_outline(rel, max_symbols=max_symbols_per_file)
+        if outline.get("error"):
+            continue
+        syms = outline.get("symbols") or []
+        primary = [s for s in syms if s.get("kind") != "binding"] or syms
+        sym_tokens: list[str] = []
+        for s in primary[:max_symbols_per_file]:
+            parent = str(s.get("parent_name") or "")
+            name = f"{parent}.{s['name']}" if parent else str(s.get("name") or "")
+            sym_tokens.append(f"{name}[{s['start_line']}-{s['end_line']}]")
+        summary = (
+            f"- {rel} ({outline.get('total_lines', 0)}L): "
+            + (", ".join(sym_tokens) if sym_tokens else "(no extracted symbols)")
+        )
+        if used_chars + len(summary) + 1 > max_chars:
+            remaining = max_chars - used_chars - 5
+            if remaining <= 40:
+                break
+            summary = summary[:remaining] + "..."
+        lines_out.append(summary)
+        used_chars += len(summary) + 1
+        prebrief_files.append(rel)
+
+    if not prebrief_files:
+        return "", []
+    return "\n".join(lines_out), prebrief_files
+
+
 async def interactive_localize_with_code_browser(
     public: dict[str, Any],
     root: str | Path,
@@ -6834,6 +6444,11 @@ async def interactive_localize_with_code_browser(
     max_findings: int = 12,
     seed_hits: list[FileHit] | None = None,
     fuse_deterministic: bool = False,
+    enable_symbol_tools: bool = True,
+    enable_read_memory: bool = True,
+    enable_title_prebrief: bool = True,
+    enable_verifier: bool = False,
+    verifier_max_turns: int = 3,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
 
@@ -6853,10 +6468,16 @@ async def interactive_localize_with_code_browser(
         InteractiveAgentLoop,
         InteractiveLoopConfig,
     )
+    from vulnagent.agent_runtime.working_memory import ReadCoverageMemory
     from vulnagent.research.code_browser import WorkspaceCodeBrowser
+    from vulnagent.research.localization_critic import (
+        is_boundary_location,
+        verify_and_rerank_candidates,
+    )
 
     source_root = Path(root).resolve()
     browser = WorkspaceCodeBrowser(source_root)
+    read_memory = ReadCoverageMemory()
     sibling_diff = browser.diff_sibling_routes(max_anomalies=15)
 
     graph = LayeredFactGraph()
@@ -6951,19 +6572,33 @@ async def interactive_localize_with_code_browser(
             f"Sibling-route control anomalies detected: {sibling_diff['anomaly_count']} "
             "(already indexed in Layer-1 Fact Graph as control_gap:*)"
         )
+    prebrief_files: list[str] = []
+    if enable_title_prebrief and title:
+        prebrief_text, prebrief_files = _build_title_file_prebrief(
+            title, browser, seed_hits=seed_hits,
+        )
+        if prebrief_text:
+            hint_summary_lines.append(prebrief_text)
 
     loop = InteractiveAgentLoop(
         llm,
-        browser.as_async_tools(),
-        tool_descriptions=browser.tool_descriptions(),
+        browser.as_async_tools(include_symbol_tools=enable_symbol_tools),
+        tool_descriptions=browser.tool_descriptions(include_symbol_tools=enable_symbol_tools),
         config=InteractiveLoopConfig(
             max_turns=max(1, int(max_turns)),
             max_tool_calls_per_turn=4,
             max_tool_output_chars=3600,
             max_stalled_turns=2,
             max_output_tokens=2560,
+            enable_read_coverage_memory=enable_read_memory,
         ),
         worker_name="vulngym_code_browser",
+    )
+    symbol_hint = (
+        "For files >150 lines, call code.get_outline first and then code.read_symbol on target functions "
+        "instead of paging linearly with code.read_lines. "
+        if enable_symbol_tools
+        else ""
     )
     result = await loop.run(
         objective=(
@@ -6972,16 +6607,17 @@ async def interactive_localize_with_code_browser(
             "Mandatory two-phase strategy:\n"
             "Phase A (Find critical_operation first): Use code.list_files / code.search_text / "
             "code.diff_sibling_routes to find the exact dangerous sink, missing-auth/permission check, "
-            "or insecure default mentioned by the advisory, then call code.read_lines to verify exact 1-based lines.\n"
+            f"or insecure default mentioned by the advisory. {symbol_hint}"
+            "Verify exact 1-based lines via code.read_symbol or code.read_lines.\n"
             "Phase B (Trace UP to entry_point via code.find_callers): Once you locate the vulnerable helper/service "
-            "function, ALWAYS call code.find_callers on its function/method name to trace callers up to the "
-            "externally reachable route, RPC/WebSocket/CLI handler, or config entrypoint, and call code.read_lines "
-            "on that caller file to confirm the exact entry_point line.\n"
+            "function, ALWAYS call code.find_callers on its function/method name (passing def_file and prefer_dir "
+            "when the method name is common) to trace callers up to the externally reachable route, "
+            "RPC/WebSocket/CLI handler, or config entrypoint, and read that caller file to confirm the exact entry_point line.\n"
             "Rules:\n"
-            "1. NEVER guess line numbers; only emit file:line pairs verified via code.read_lines.\n"
+            "1. NEVER guess line numbers; only emit file:line pairs verified via code.read_symbol or code.read_lines.\n"
             "2. If the advisory title names a specific file (e.g. 'client.go', 'index.ts', '__init__.py'), "
             "inspect matching files immediately.\n"
-            "3. Record verified file:line evidence in 'facts' each turn; stop reading a file once eof=true.\n"
+            "3. Record verified file:line evidence in 'facts' each turn; check READ CODE COVERAGE and NEVER re-read overlapping slices.\n"
             "4. When finishing, return 8-14 ranked, distinct (entry_point, critical_operation) pairs covering "
             "cross-file (caller_entry -> sink), enclosing handler definitions, and sibling CRUD/RPC handlers.\n"
             "5. Before emitting 'finish', perform an explicit 'critique' check: record in "
@@ -6990,6 +6626,7 @@ async def interactive_localize_with_code_browser(
         ),
         initial_context="\n".join(hint_summary_lines),
         fact_graph=graph,
+        read_memory=read_memory,
         finish_schema_hint=(
             '{"findings":[{"entry_point":{"file":"repo/rel/path","line":42},'
             '"critical_operation":{"file":"repo/rel/path","line":87},'
@@ -7062,6 +6699,36 @@ async def interactive_localize_with_code_browser(
                     if loc_file and loc_file in {ep_file, co_file}:
                         graph.add_edge(cand_id, str(loc["fact_id"]), "supported_by")
                         break
+
+    # Stage-2 FactGraph-grounded EndpointGroundingVerifier (adaptive trigger).
+    verifier_trace: dict[str, Any] = {"status": "disabled"}
+    all_usage_records = list(result.usage_records)
+    if enable_verifier:
+        verifier_outcome = await verify_and_rerank_candidates(
+            public=public,
+            candidates=validated,
+            browser=browser,
+            graph=graph,
+            read_memory=read_memory,
+            llm=llm,
+            explorer_stop_reason=result.stop_reason,
+            explorer_trace=result.trace,
+            max_turns=verifier_max_turns,
+            max_findings=max_findings,
+            enable_symbol_tools=enable_symbol_tools,
+        )
+        validated = verifier_outcome.candidates
+        verifier_trace = verifier_outcome.trace_payload
+        all_usage_records.extend(verifier_outcome.usage_records)
+        seen = {
+            (
+                str(item["entry_point"]["file"]),
+                int(item["entry_point"]["line"]),
+                str(item["critical_operation"]["file"]),
+                int(item["critical_operation"]["line"]),
+            )
+            for item in validated
+        }
 
     # Enclosing-symbol anchoring: VulnGym evaluates exact (entry, sink) within
     # ±5 lines and often annotates either the enclosing route/function signature
@@ -7145,29 +6812,43 @@ async def interactive_localize_with_code_browser(
                 })
                 enclosing_added += 1
 
-    # Caller backtrack enrichment: when an interactive finding points inside a
-    # helper/service function (same-file ep & co), look up up to 2 production
-    # cross-file callers of the enclosing function so cross-file entry->sink
-    # advisories are not missed solely because the model stopped at the helper.
-    caller_backtrack_added = 0
+    # 2-Hop Caller backtrack enrichment: when an interactive/verifier finding
+    # stops inside a helper or intermediate service function, trace up to 2
+    # cross-file caller hops toward externally reachable route/RPC/API entries.
+    caller_backtrack_hop1_added = 0
+    caller_backtrack_hop2_added = 0
     if validated and len(validated) < max_findings:
-        def _enclosing_symbol_name(relpath: str, lineno: int) -> str | None:
-            for sym in symbols_cache.get(relpath, []):
-                if sym.get("kind") not in {"function", "method"}:
-                    continue
-                s_line = int(sym.get("start_line") or 0)
-                e_line = int(sym.get("end_line") or 0)
-                if s_line >= 1 and s_line <= lineno <= max(s_line, e_line):
-                    name = str(sym.get("name") or "").strip()
-                    if len(name) >= 4 and name not in {
-                        "constructor", "index", "main", "init", "handle",
-                    }:
-                        return name
-            return None
+        def _symbols_for(relpath: str) -> list[dict[str, Any]]:
+            if relpath not in symbols_cache:
+                try:
+                    raw_lines = (source_root / relpath).read_text(
+                        encoding="utf-8", errors="replace",
+                    ).splitlines()
+                    symbols_cache[relpath] = extract_symbol_outline(relpath, raw_lines)
+                except OSError:
+                    symbols_cache[relpath] = []
+            return symbols_cache[relpath]
 
+        def _enclosing_symbol_name(relpath: str, lineno: int) -> str | None:
+            matched = find_enclosing_symbol(
+                _symbols_for(relpath),
+                lineno,
+                kinds=("function", "method"),
+                decorator_lookahead=5,
+                skip_generic_names=True,
+            )
+            if not matched:
+                return None
+            return str(matched.get("name") or "").strip() or None
+
+        seed_origins = {
+            "interactive_code_browser",
+            "interactive_code_browser:verifier",
+            "interactive_code_browser:verifier_lifted",
+        }
         seed_items = [
             item for item in list(validated)
-            if item.get("origin") == "interactive_code_browser"
+            if item.get("origin") in seed_origins
         ][:6]
         for base in seed_items:
             if len(validated) >= max_findings:
@@ -7183,8 +6864,10 @@ async def interactive_localize_with_code_browser(
                 fn_name,
                 max_hits=12,
                 prefer_dir=PurePosixPath(ep_f).parent.as_posix(),
+                def_file=ep_f,
             )
             added_for_fn = 0
+            hop1_non_boundary: list[tuple[str, int]] = []
             for call in (caller_info.get("callers") or []):
                 if len(validated) >= max_findings or added_for_fn >= 2:
                     break
@@ -7203,13 +6886,75 @@ async def interactive_localize_with_code_browser(
                 validated.append({
                     "repo_url": public.get("repo_url", ""),
                     "commit": public.get("commit", ""),
-                    "origin": "interactive_code_browser:caller_backtrack",
-                    "note": f"caller of {fn_name} -> {base.get('note', '')}"[:160],
+                    "origin": "interactive_code_browser:caller_backtrack_hop1",
+                    "note": f"hop1 caller of {fn_name} -> {base.get('note', '')}"[:160],
                     "entry_point": {"file": c_file, "line": c_line},
                     "critical_operation": {"file": co_f, "line": co_l},
                 })
-                caller_backtrack_added += 1
+                caller_backtrack_hop1_added += 1
                 added_for_fn += 1
+                enc_text = str(enc.get("text") or "") if isinstance(enc, dict) else ""
+                if not is_boundary_location(
+                    c_file, c_line, symbols=_symbols_for(c_file), line_text=enc_text,
+                ):
+                    hop1_non_boundary.append((c_file, c_line))
+
+            # Hop 2: lift non-boundary Hop-1 callers to an external entry boundary.
+            hop2_added_for_base = 0
+            for h1_file, h1_line in hop1_non_boundary:
+                if len(validated) >= max_findings or hop2_added_for_base >= 1:
+                    break
+                h1_fn = _enclosing_symbol_name(h1_file, h1_line)
+                if not h1_fn or h1_fn == fn_name:
+                    continue
+                hop2_info = browser.find_callers(
+                    h1_fn,
+                    max_hits=10,
+                    prefer_dir=PurePosixPath(h1_file).parent.as_posix(),
+                    def_file=h1_file,
+                )
+                for h2_call in (hop2_info.get("callers") or []):
+                    if len(validated) >= max_findings or hop2_added_for_base >= 1:
+                        break
+                    h2_file = normalize_course_path(str(h2_call.get("file") or ""))
+                    if not h2_file or h2_file in {ep_f, h1_file}:
+                        continue
+                    h2_enc = h2_call.get("enclosing")
+                    h2_line = (
+                        int(h2_enc["line"])
+                        if isinstance(h2_enc, dict) and h2_enc.get("line")
+                        else int(h2_call.get("line") or 0)
+                    )
+                    h2_enc_text = (
+                        str(h2_enc.get("text") or "")
+                        if isinstance(h2_enc, dict)
+                        else ""
+                    )
+                    if h2_line < 1 or _near_existing(h2_file, h2_line, co_f, co_l):
+                        continue
+                    if not is_boundary_location(
+                        h2_file,
+                        h2_line,
+                        symbols=_symbols_for(h2_file),
+                        line_text=h2_enc_text,
+                    ):
+                        continue
+                    seen.add((h2_file, h2_line, co_f, co_l))
+                    validated.append({
+                        "repo_url": public.get("repo_url", ""),
+                        "commit": public.get("commit", ""),
+                        "origin": "interactive_code_browser:caller_backtrack_hop2",
+                        "note": (
+                            f"hop2 boundary caller of {h1_fn} -> {fn_name} -> "
+                            f"{base.get('note', '')}"
+                        )[:160],
+                        "entry_point": {"file": h2_file, "line": h2_line},
+                        "critical_operation": {"file": co_f, "line": co_l},
+                    })
+                    caller_backtrack_hop2_added += 1
+                    hop2_added_for_base += 1
+
+    caller_backtrack_added = caller_backtrack_hop1_added + caller_backtrack_hop2_added
 
     fused_added = 0
     if fuse_deterministic and len(validated) < max_findings and seed_hits:
@@ -7238,10 +6983,15 @@ async def interactive_localize_with_code_browser(
     trace_payload = {
         **result.to_public_dict(),
         "fact_graph": graph.to_dict(),
+        "read_coverage": read_memory.to_dict(),
+        "prebrief_files": prebrief_files,
+        "endpoint_verifier": verifier_trace,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "validated_finding_count": len(validated),
         "enclosing_anchor_added": enclosing_added,
         "caller_backtrack_added": caller_backtrack_added,
+        "caller_backtrack_hop1_added": caller_backtrack_hop1_added,
+        "caller_backtrack_hop2_added": caller_backtrack_hop2_added,
         "fused_deterministic_count": fused_added,
         "llm_usage_records": [
             {
@@ -7253,7 +7003,7 @@ async def interactive_localize_with_code_browser(
                 "currency": u.currency,
                 "cost_is_estimate": u.cost_is_estimate,
             }
-            for u in result.usage_records
+            for u in all_usage_records
         ],
     }
     return validated, trace_payload

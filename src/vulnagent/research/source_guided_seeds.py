@@ -649,7 +649,9 @@ async def run_whitebox_source_analysis(
         for idx, h in enumerate(raw_hyps[:8]):
             if not isinstance(h, Mapping):
                 continue
-            h_file = str(h.get("file") or "").replace("\\", "/").lstrip("./")
+            h_file = re.sub(
+                r"^(?:\./)+", "", str(h.get("file") or "").replace("\\", "/"),
+            ).lstrip("/")
             try:
                 h_line = int(h.get("line") or 0)
             except (TypeError, ValueError):
