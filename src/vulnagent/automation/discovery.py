@@ -925,6 +925,7 @@ from vulnagent.automation.harness_repair import (
     MAX_REPAIR_ATTEMPTS, extract_harness_candidate, repair_harness_once,
 )
 from vulnagent.automation.target_ingest import TargetIngestor
+from vulnagent.automation.stages.ingest import prepare_ingest
 from vulnagent.automation.seed_harvester import (
     assemble_seed_corpus,
     bundled_samples,
@@ -5482,50 +5483,20 @@ class AutomationDiscoveryEngine:
                 }
                 record("workspace_admission", stages["workspace_admission"])
                 return finish(reason=reason, failed=True)
-            ingest = TargetIngestor(workspace_root=workspace).ingest(request.target_path)
-            spec = ingest.spec
-            src_dir = workspace / "src"
-            source_tree_sha256 = longhaul_directory_sha256(src_dir)
-            source_snapshot = collect_vuln_source_snapshot(src_dir)
-            source_tree_identity = {
-                "schema": "source-tree-identity/2",
-                "status": "available" if source_tree_sha256 else "unavailable",
-                "source_snapshot_id": str(spec.source_snapshot_id or ""),
-                "source_tree_sha256": source_tree_sha256 or None,
-                # Build-phase vuln-source anchor: per-file sha256, fail-closed.
-                "files_status": str(source_snapshot["status"]),
-                "files_reason": str(source_snapshot["reason"]),
-                "file_count": int(source_snapshot["file_count"]),
-                "files_sha256": dict(source_snapshot["files"]),
-            }
-            source_tree_identity_path = workspace / "source_tree_identity.json"
-            source_tree_identity_tmp = source_tree_identity_path.with_name(
-                ".source_tree_identity.json.tmp",
+            ingest_outcome = prepare_ingest(
+                request=request,
+                workspace=workspace,
+                metadata=metadata,
+                stages=stages,
+                record=record,
             )
-            source_tree_identity_tmp.write_text(
-                json.dumps(
-                    source_tree_identity,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ) + "\n",
-                encoding="utf-8",
-                newline="\n",
-            )
-            source_tree_identity_tmp.replace(source_tree_identity_path)
-            record(
-                "source_tree_identity",
-                source_tree_identity,
-                source_tree_identity_path,
-            )
-            target_identity = collect_target_identity(
-                request.target_path,
-                source_archive=metadata.get("source_archive"),
-            )
-            stages["ingest"] = {"ok": True, "status": "prepared", "name": spec.name,
-                                "registry_entries": len(ingest.registry),
-                                "source_snapshot_id": spec.source_snapshot_id}
-            record("ingest", stages["ingest"])
+            ingest = ingest_outcome.ingest
+            spec = ingest_outcome.spec
+            src_dir = ingest_outcome.src_dir
+            source_tree_sha256 = ingest_outcome.source_tree_sha256
+            source_snapshot = ingest_outcome.source_snapshot
+            source_tree_identity = ingest_outcome.source_tree_identity
+            target_identity = ingest_outcome.target_identity
 
             # --- W3: one ProgramIndex for the immutable source snapshot and one
             # production CampaignSession. ProgramIndex folds declared public
