@@ -925,7 +925,14 @@ from vulnagent.automation.harness_repair import (
     MAX_REPAIR_ATTEMPTS, extract_harness_candidate, repair_harness_once,
 )
 from vulnagent.automation.target_ingest import TargetIngestor
+from vulnagent.automation.stages.context import DiscoveryContext
 from vulnagent.automation.stages.ingest import prepare_ingest
+from vulnagent.automation.stages.static_prep import (
+    build_program_index_stage,
+    establish_pre_execution_hypotheses,
+    record_reachability_stage,
+    record_taint_stage,
+)
 from vulnagent.automation.seed_harvester import (
     assemble_seed_corpus,
     bundled_samples,
@@ -1023,12 +1030,11 @@ from vulnagent.automation.longhaul_campaign import (
 )
 from vulnagent.research.run_campaign import CampaignSession, RunBudget
 from vulnagent.research.research_memory import ResearchMemoryRepository
-from vulnagent.research.program_facts import build_sync_program_index, mask_source_code
-from vulnagent.research.program_index import ensure_reachability, ensure_taint
+from vulnagent.research.program_facts import mask_source_code
+from vulnagent.research.program_index import ensure_taint
 from vulnagent.research.reachability import ReachabilitySummary
 from vulnagent.research.sink_catalog import SINK_TIER_ORDER
-from vulnagent.research.taint import TaintSummary, build_taint_path_sample
-from vulnagent.research.taint_triage import triage_taint_paths
+from vulnagent.research.taint import TaintSummary
 from vulnagent.research.input_recipe import (
     materialize_experiment_inputs,
     resolve_binary_length_recipe,
@@ -1060,7 +1066,6 @@ from vulnagent.research.turn_loop import (
 from vulnagent.research.decision_trace import DecisionTrace
 from vulnagent.research.hypothesis import Hypothesis
 from vulnagent.research.hypothesis_generator import (
-    build_pre_execution_hypothesis_set,
     scope_hypotheses_to_instrumented_universe,
 )
 from vulnagent.research.hypothesis_state import HypothesisLedger
@@ -1319,139 +1324,6 @@ def _sha256_file(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()
 
-
-def _record_reachability_stage(
-    summary: ReachabilitySummary,
-    *,
-    workspace: Path,
-    record: Callable[..., Evidence],
-) -> tuple[dict[str, object], Evidence]:
-    """Persist the frozen reachability projection as one tool-result evidence.
-
-    The JSON file is the artifact of record: ``record`` hashes its bytes into
-    ``artifact_sha256``, and the same ``index_digest`` is echoed in the stage
-    payload so a consumer can join the projection to the exact index snapshot.
-    """
-    data = {
-        "index_digest": summary.index_digest,
-        "status": summary.status,
-        "reachable_sinks": list(summary.reachable_sinks),
-        "unknown_sinks": list(summary.unknown_sinks),
-        "truncated": summary.truncated,
-        "reason": summary.reason,
-        "entry_count": summary.entry_count,
-        "sink_count": summary.sink_count,
-        "unattributed_callsites": summary.unattributed_callsites,
-        "scope": summary.scope,
-    }
-    path = workspace / "reachability_summary.json"
-    path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
-        encoding="utf-8", newline="\n",
-    )
-    stage = {
-        "status": summary.status,
-        "reachable_count": len(summary.reachable_sinks),
-        "unknown_count": len(summary.unknown_sinks),
-        "truncated": summary.truncated,
-        "unattributed_callsites": summary.unattributed_callsites,
-        "index_digest": summary.index_digest,
-    }
-    return stage, record("reachability", data, path)
-
-
-def _record_taint_stage(
-    summary: TaintSummary,
-    *,
-    workspace: Path,
-    record: Callable[..., Evidence],
-    source_dir: Path | None = None,
-) -> tuple[dict[str, object], Evidence]:
-    """Persist the frozen taint projection as one tool-result evidence.
-
-    ``status`` and ``reason`` are copied verbatim (a ``budget_exhausted`` hit is
-    never folded into ``no_path`` here); the same ``index_digest`` /
-    ``taint_digest`` are echoed in the stage so a consumer can join this
-    projection to the exact index snapshot and the same summary bytes.
-    """
-    tier_counts: dict[str, int] = {}
-    for taint_path in summary.paths:
-        tier_counts[taint_path.sink.tier] = (
-            tier_counts.get(taint_path.sink.tier, 0) + 1
-        )
-    data = {
-        "index_digest": summary.index_digest,
-        "taint_digest": summary.taint_digest,
-        "status": summary.status,
-        "reason": summary.reason,
-        "truncated": summary.truncated,
-        "scope": summary.scope,
-        "path_count": len(summary.paths),
-        "tier_counts": dict(sorted(tier_counts.items())),
-        "counters": dict(summary.counters),
-        "caps": dict(summary.caps),
-        "paths_by_callsite": dict(summary.paths_by_callsite),
-    }
-    path = workspace / "taint_summary.json"
-    path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
-        encoding="utf-8", newline="\n",
-    )
-    stage = {
-        "status": summary.status,
-        "reason": summary.reason,
-        "truncated": summary.truncated,
-        "path_count": len(summary.paths),
-        "tier_counts": dict(sorted(tier_counts.items())),
-        "index_digest": summary.index_digest,
-        "taint_digest": summary.taint_digest,
-    }
-    # AUD-18 evidence sample: bounded (per-tier cap), never the full export.
-    # A sample failure is fail-closed in the stage only -- the run itself and
-    # the authoritative ``taint_summary.json`` must survive it.
-    try:
-        sample = build_taint_path_sample(summary)
-        (workspace / "taint_paths_sample.json").write_text(
-            json.dumps(sample, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8", newline="\n",
-        )
-    except (OSError, TypeError, ValueError, KeyError) as exc:
-        stage["sample_status"] = "failed"
-        stage["sample_reason"] = f"{type(exc).__name__}: {exc}"[:200]
-    # AUD-21 read-only lead view: the tier ``read`` fan-out is folded to sink
-    # locations. It never edits ``summary.paths``; a triage failure is isolated
-    # here exactly like the sample failure above.
-    # AUD-23 read-only capacity annotation: source-text facts only. The index is
-    # optional; without it the lead view stays unannotated and says so.
-    capacity_index = None
-    if source_dir is not None and summary.paths:
-        try:
-            from vulnagent.research.capacity_facts import build_capacity_facts
-
-            capacity_index = build_capacity_facts(
-                source_dir, {item.sink.file for item in summary.paths},
-            )
-        except (OSError, TypeError, ValueError, KeyError):
-            capacity_index = None
-    try:
-        triage = triage_taint_paths(summary, capacity_index=capacity_index)
-        (workspace / "taint_leads.json").write_text(
-            json.dumps(triage.to_dict(), ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8", newline="\n",
-        )
-        stage["lead_view"] = {
-            "status": triage.status,
-            "total_paths": triage.total_paths,
-            "lead_path_count": triage.lead_path_count,
-            "lead_location_count": triage.lead_location_count,
-            "demoted_location_count": triage.demoted_location_count,
-            "by_reason": dict(triage.by_reason or {}),
-            "capacity": dict(triage.capacity or {}),
-        }
-    except (OSError, TypeError, ValueError, KeyError) as exc:
-        stage["lead_status"] = "failed"
-        stage["lead_reason"] = f"{type(exc).__name__}: {exc}"[:200]
-    return stage, record("taint", data, path)
 
 
 def _normalized_source_path(value: str) -> str:
@@ -5498,6 +5370,21 @@ class AutomationDiscoveryEngine:
             source_tree_identity = ingest_outcome.source_tree_identity
             target_identity = ingest_outcome.target_identity
 
+            # Station 4.1 (Batch A): the static preparation stages read their
+            # stable inputs from one context instead of twelve closure locals.
+            discovery_ctx = DiscoveryContext(
+                request=request,
+                workspace=workspace,
+                metadata=metadata,
+                run_id=run_id,
+                record=record,
+                stages=stages,
+                task_budget=task_budget,
+                spec=spec,
+                ingest=ingest,
+                src_dir=src_dir,
+            )
+
             # --- W3: one ProgramIndex for the immutable source snapshot and one
             # production CampaignSession. ProgramIndex folds declared public
             # entries with concrete scanned call sites (NOT header-only). The
@@ -5505,49 +5392,13 @@ class AutomationDiscoveryEngine:
             # corpus, the whole-Task budget and the identity-scoped negative
             # memory. Neither is a second orchestrator; the episode loop below
             # still owns the run.
-            program_index = build_sync_program_index(
-                source_dir=src_dir, ingest_result=ingest,
-                source_snapshot_id=str(spec.source_snapshot_id or "snap-unknown"),
-                # AUD-18 (c) single producer: the entry population is target /
-                # format knowledge carried by the request (intake ->
-                # ``Target.metadata["taint_entry_names"]``). Discovery only
-                # passes it through; no second source is consulted here. Absent
-                # / empty keeps the historical conservative fallback.
-                taint_entry_names=metadata.get("taint_entry_names"),
-                # AUD-18 scope (same producer, same intake): the format source
-                # files the entry population is defined in. Absent keeps the
-                # historical whole-program projection; a requested scope is
-                # fail-closed by ``build_taint_summary`` when it cannot resolve.
-                taint_scope_files=metadata.get("taint_scope_files"),
+            index_outcome = build_program_index_stage(
+                src_dir=src_dir, ingest=ingest, spec=spec, metadata=metadata,
+                ctx=discovery_ctx,
             )
-            # Q3: use only the frozen projection. A digest mismatch without a
-            # usable graph stays explicitly ``unknown`` -- never reuse an older
-            # classification from a different snapshot.
-            program_index = ensure_reachability(program_index)
-            index_payload = {
-                "source_snapshot_id": program_index.source_snapshot_id,
-                "declared_entries": len(program_index.declared_entries),
-                "call_sites": len(program_index.call_sites),
-                "entry_api_names": list(program_index.entry_api_names),
-                # AUD-18: the frozen entry basis is the taint digest's identity
-                # input; record the names here (and only here) so a reviewer can
-                # recompute it without trusting a model summary.
-                "taint_entry_basis": list(program_index.taint_entry_basis),
-                # AUD-18 scope: part of the taint digest identity; recorded
-                # here so a narrow projection can be audited against the
-                # requested format files.
-                "taint_scope_files": list(program_index.taint_scope_files),
-                "parser": program_index.parser,
-                "limitations": list(program_index.limitations),
-            }
-            (workspace / "program_index.json").write_text(
-                json.dumps(index_payload, ensure_ascii=False, indent=2, sort_keys=True),
-                encoding="utf-8", newline="\n")
-            stages["program_index"] = index_payload
-            program_index_evidence = record(
-                "program_index", index_payload,
-                workspace / "program_index.json",
-            )
+            program_index = index_outcome.program_index
+            index_payload = index_outcome.stage
+            program_index_evidence = index_outcome.evidence
 
             # AUD-18 D2: preparation (admission + index build + taint) ends
             # here. It has its own hard bound and is NOT charged to the fuzz
@@ -5587,25 +5438,23 @@ class AutomationDiscoveryEngine:
             # Q6: reachability is one independent projection over the same
             # snapshot. It is recorded BEFORE any hypothesis so every lead can
             # cite the status, and it never filters a candidate.
-            reachability_stage, _reachability_evidence = _record_reachability_stage(
+            reachability_outcome = record_reachability_stage(
                 program_index.reachability,
-                workspace=workspace,
-                record=record,
+                ctx=discovery_ctx,
             )
-            stages["reachability"] = reachability_stage
+            reachability_stage = reachability_outcome.stage
 
             # AUD-15 T7: taint is the second independent projection over the
             # same snapshot. It is recorded BEFORE any hypothesis so every lead
             # can cite it, and a budget hit keeps its raw status/reason instead
             # of becoming a verdict or a "no path" filter.
             program_index = ensure_taint(program_index)
-            taint_stage, _taint_evidence = _record_taint_stage(
+            taint_outcome = record_taint_stage(
                 program_index.taint,
-                workspace=workspace,
-                record=record,
+                ctx=discovery_ctx,
                 source_dir=src_dir,
             )
-            stages["taint"] = taint_stage
+            taint_stage = taint_outcome.stage
 
             # --- Stage C1: the bounded pre-execution candidate hypothesis set.
             # Built from ProgramIndex facts ONLY, BEFORE any harness generation,
@@ -5613,16 +5462,11 @@ class AutomationDiscoveryEngine:
             # trace record. Each lead carries sink / input-control path /
             # preconditions / expected observation / falsification / evidence
             # refs / kept_unknown. It is a lead set, never a verdict.
-            pre_hyp_set = build_pre_execution_hypothesis_set(
+            pre_hyp_outcome = establish_pre_execution_hypotheses(
                 program_index, run_id=run_id, max_hypotheses=8,
-                reachability=program_index.reachability)
-            (workspace / "pre_execution_hypotheses.json").write_text(
-                json.dumps(pre_hyp_set.to_dict(), ensure_ascii=False, indent=2,
-                           sort_keys=True),
-                encoding="utf-8", newline="\n")
-            stages["pre_execution_hypotheses"] = pre_hyp_set.to_dict()
-            record("pre_execution_hypotheses", pre_hyp_set.to_dict(),
-                   workspace / "pre_execution_hypotheses.json")
+                ctx=discovery_ctx,
+            )
+            pre_hyp_set = pre_hyp_outcome.hypotheses
             # Stage F (3.F.2): the evidence ledger folds EVERY post-action
             # observation (crash OR coverage growth OR unknown) into each lead's
             # support / oppose / unknown balance. It starts from the same

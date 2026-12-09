@@ -6,9 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from vulnagent.automation.discovery import (
-    _reachable_unobserved_sinks,
-    _record_reachability_stage,
+from vulnagent.automation.discovery import _reachable_unobserved_sinks
+from vulnagent.automation.stages.static_prep import (
+    record_reachability_stage as _record_reachability_stage,
 )
 from vulnagent.contracts import Evidence, EvidenceType
 from vulnagent.research.hypothesis_generator import build_pre_execution_hypothesis_set
@@ -124,9 +124,12 @@ def test_reachability_stage_uses_one_file_and_hashes_it(tmp_path: Path) -> None:
     assert summary is not None
     recorder = _Recorder()
 
-    stage, evidence = _record_reachability_stage(
+    outcome = _record_reachability_stage(
         summary, workspace=tmp_path, record=recorder,
     )
+    stage, evidence = outcome.stage, outcome.evidence
+    assert outcome.artifact.stage_name == "reachability"
+    assert outcome.artifact.status == "executed"
 
     assert set(stage) == {
         "status", "reachable_count", "unknown_count", "truncated",

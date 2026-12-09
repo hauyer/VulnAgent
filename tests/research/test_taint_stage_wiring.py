@@ -19,9 +19,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from vulnagent.automation import discovery as discovery_module
-from vulnagent.automation.discovery import (
-    _record_taint_stage,
-    _taint_context_for_location,
+from vulnagent.automation.discovery import _taint_context_for_location
+from vulnagent.automation.stages.static_prep import (
+    record_taint_stage as _record_taint_stage,
 )
 from vulnagent.contracts import Evidence, EvidenceType
 from vulnagent.research.program_index import index_digest, index_from_ingest_and_map
@@ -98,9 +98,12 @@ async def test_taint_stage_keys_and_bidirectional_digests(tmp_path: Path) -> Non
     workspace.mkdir(exist_ok=True)
     recorder = _Recorder()
 
-    stage, evidence = _record_taint_stage(
+    outcome = _record_taint_stage(
         summary, workspace=workspace, record=recorder,
     )
+    stage, evidence = outcome.stage, outcome.evidence
+    assert outcome.artifact.stage_name == "taint"
+    assert outcome.artifact.status == "executed"
 
     # AUD-21 extends the stage with one bounded, read-only lead view; the
     # authoritative keys above and their meanings stay unchanged.
@@ -152,9 +155,10 @@ async def test_budget_reason_is_preserved_and_not_folded_into_no_path(
     workspace = tmp_path / "budget"
     workspace.mkdir(exist_ok=True)
 
-    stage, evidence = _record_taint_stage(
+    outcome = _record_taint_stage(
         summary, workspace=workspace, record=_Recorder(),
     )
+    stage, evidence = outcome.stage, outcome.evidence
 
     on_disk = json.loads(
         (workspace / "taint_summary.json").read_text(encoding="utf-8")
@@ -176,9 +180,9 @@ async def test_no_path_keeps_empty_reason_and_stays_distinct(tmp_path: Path) -> 
     workspace = tmp_path / "nopath"
     workspace.mkdir(exist_ok=True)
 
-    stage, _ = _record_taint_stage(
+    stage = _record_taint_stage(
         summary, workspace=workspace, record=_Recorder(),
-    )
+    ).stage
 
     on_disk = json.loads(
         (workspace / "taint_summary.json").read_text(encoding="utf-8")
@@ -191,13 +195,11 @@ async def test_no_path_keeps_empty_reason_and_stays_distinct(tmp_path: Path) -> 
 def test_taint_stage_is_recorded_before_hypotheses() -> None:
     """Source-order guard: taint must be frozen before any lead is built."""
     source = Path(discovery_module.__file__).read_text(encoding="utf-8")
-    ensure_reach = source.index("program_index = ensure_reachability(program_index)")
+    record_reach = source.index("record_reachability_stage(")
     ensure_taint = source.index("program_index = ensure_taint(program_index)")
-    record_taint = source.index('stages["taint"] = taint_stage')
-    build_hypotheses = source.index(
-        "pre_hyp_set = build_pre_execution_hypothesis_set(",
-    )
-    assert ensure_reach < ensure_taint < record_taint < build_hypotheses
+    record_taint = source.index("record_taint_stage(")
+    build_hypotheses = source.index("establish_pre_execution_hypotheses(")
+    assert record_reach < ensure_taint < record_taint < build_hypotheses
 
 
 async def test_candidate_context_only_when_a_sink_path_is_linked(

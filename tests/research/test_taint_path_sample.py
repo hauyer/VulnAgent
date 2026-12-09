@@ -13,7 +13,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from vulnagent.automation import discovery as discovery_module
+from vulnagent.automation.stages import static_prep as static_prep_module
+from vulnagent.automation.stages.static_prep import record_taint_stage
 from vulnagent.research.taint import (
     MAX_TAINT_PATH_SAMPLE_PER_TIER,
     SinkRef,
@@ -103,7 +104,7 @@ def test_sample_failure_marks_stage_without_failing_run(
     def _boom(*args, **kwargs):
         raise OSError("disk is full")
 
-    monkeypatch.setattr(discovery_module, "build_taint_path_sample", _boom)
+    monkeypatch.setattr(static_prep_module, "build_taint_path_sample", _boom)
     workspace = tmp_path / "sample"
     workspace.mkdir()
     recorded: list[tuple[str, dict, Path | None]] = []
@@ -112,9 +113,9 @@ def test_sample_failure_marks_stage_without_failing_run(
         recorded.append((stage, data, artifact))
         return object()
 
-    stage, _ = discovery_module._record_taint_stage(
+    stage = record_taint_stage(
         _summary(), workspace=workspace, record=_record,
-    )
+    ).stage
 
     assert stage["sample_status"] == "failed"
     assert stage["sample_reason"].startswith("OSError:")
@@ -130,9 +131,9 @@ def test_sample_written_next_to_summary(tmp_path: Path) -> None:
     def _record(stage: str, data: dict, artifact: Path | None = None):
         return object()
 
-    stage, _ = discovery_module._record_taint_stage(
+    stage = record_taint_stage(
         _summary(), workspace=workspace, record=_record,
-    )
+    ).stage
     on_disk = json.loads(
         (workspace / "taint_paths_sample.json").read_text(encoding="utf-8")
     )
@@ -151,9 +152,9 @@ def test_lead_view_written_next_to_summary(tmp_path: Path) -> None:
     def _record(stage: str, data: dict, artifact: Path | None = None):
         return object()
 
-    stage, _ = discovery_module._record_taint_stage(
+    stage = record_taint_stage(
         _summary(), workspace=workspace, record=_record,
-    )
+    ).stage
     on_disk = json.loads(
         (workspace / "taint_leads.json").read_text(encoding="utf-8")
     )
@@ -171,16 +172,16 @@ def test_lead_view_failure_marks_stage_without_failing_run(
     def _boom(summary, **kwargs):
         raise ValueError("triage cannot be recomputed")
 
-    monkeypatch.setattr(discovery_module, "triage_taint_paths", _boom)
+    monkeypatch.setattr(static_prep_module, "triage_taint_paths", _boom)
     workspace = tmp_path / "leads-failed"
     workspace.mkdir()
 
     def _record(stage: str, data: dict, artifact: Path | None = None):
         return object()
 
-    stage, _ = discovery_module._record_taint_stage(
+    stage = record_taint_stage(
         _summary(), workspace=workspace, record=_record,
-    )
+    ).stage
 
     assert stage["lead_status"] == "failed"
     assert stage["lead_reason"].startswith("ValueError:")
