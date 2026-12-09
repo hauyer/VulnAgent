@@ -95,6 +95,133 @@ def _snap_line_to_code(
     return None if best is None else best[1]
 
 
+#: Security-op kinds that make a line the "real" sink (see code_browser).
+_SINK_OP_KINDS = frozenset({"exec_cmd", "dynamic_load", "io_fs", "db_store", "network"})
+
+
+def _enclosing_definition(
+    symbols: list[dict[str, Any]], lineno: int,
+) -> dict[str, Any] | None:
+    """Innermost ``function``/``method``/``route`` symbol containing ``lineno``."""
+    best: tuple[int, dict[str, Any]] | None = None
+    for sym in symbols:
+        if sym.get("kind") not in {"function", "method", "route"}:
+            continue
+        start = int(sym.get("start_line") or 0)
+        end = max(start, int(sym.get("end_line") or 0))
+        if start < 1 or not (start <= lineno <= end):
+            continue
+        span = end - start
+        if best is None or span < best[0]:
+            best = (span, sym)
+    return best[1] if best is not None else None
+
+
+def ast_anchor_companions(
+    browser: Any,
+    entry_symbols: list[dict[str, Any]],
+    ep_f: str,
+    ep_l: int,
+    co_f: str,
+    co_l: int,
+    *,
+    ops_cache: dict[tuple[str, str], list[dict[str, Any]]] | None = None,
+    entry_gap: int = 5,
+    max_companions: int = 2,
+    sink_symbols: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Precise, bounded AST-aligned companions for one model pair.
+
+    Two near-miss shapes account for most "right file, wrong line" misses:
+
+    * ``entry_point`` lands mid-body of a handler instead of its declaration or
+      route-registration line, and
+    * ``critical_operation`` lands on a wrapper/logging/lookup line instead of
+      the actual executing sink.
+
+    The fix is not a blanket rewrite of the model's answer (that would destroy a
+    pair that is already exact). Instead a *companion* is offered next to it:
+    the same file pair re-anchored on the symbol's ``start_line`` for the entry,
+    or on the nearest real security-op line inside the enclosing symbol for the
+    sink. Companions are capped and only emitted when the offset is real, so the
+    candidate count stays bounded.
+    """
+    companions: list[dict[str, Any]] = []
+    if max_companions <= 0 or not ep_f or not co_f or ep_l < 1 or co_l < 1:
+        return companions
+
+    entry_sym = _enclosing_definition(entry_symbols, ep_l)
+    if entry_sym is not None:
+        start = int(entry_sym.get("start_line") or 0)
+        name = str(entry_sym.get("name") or "")
+        # A handler declared under a route decorator is anchored at the
+        # registration line, which is what a route-level advisory points at.
+        for sym in entry_symbols:
+            if sym.get("kind") != "route":
+                continue
+            r_start = int(sym.get("start_line") or 0)
+            r_end = max(r_start, int(sym.get("end_line") or 0))
+            if r_start >= 1 and r_start <= ep_l <= r_end and 0 <= start - r_start <= 3:
+                start = r_start
+                name = f"{sym.get('name') or ''} -> {name}".strip(" ->")
+                break
+        if start >= 1 and abs(start - ep_l) > max(1, int(entry_gap)):
+            companions.append({
+                "tag": "ast_entry_anchor",
+                "entry_file": ep_f,
+                "entry_line": start,
+                "sink_file": co_f,
+                "sink_line": co_l,
+                "symbol": name,
+                "reason": f"entry {ep_l} is inside {name} body; "
+                          f"declaration is {start}",
+            })
+
+    sink_sym = _enclosing_definition(
+        sink_symbols if sink_symbols is not None else entry_symbols, co_l,
+    )
+    sink_name = str((sink_sym or {}).get("name") or "").strip()
+    if sink_name and len(companions) < max_companions:
+        cache = ops_cache if ops_cache is not None else {}
+        cache_key = (co_f, sink_name)
+        if cache_key not in cache:
+            ops: list[dict[str, Any]] = []
+            try:
+                payload = browser.inspect_function_ops(co_f, sink_name)
+            except Exception:  # a missing browser capability is never fatal
+                payload = {}
+            for op in payload.get("ops") or []:
+                if not isinstance(op, dict):
+                    continue
+                if str(op.get("op_kind") or "") not in _SINK_OP_KINDS:
+                    continue
+                try:
+                    op_line = int(op.get("line") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if op_line >= 1:
+                    ops.append({"line": op_line, "op_kind": str(op.get("op_kind"))})
+            cache[cache_key] = ops
+        sink_ops = cache.get(cache_key) or []
+        if sink_ops and all(op["line"] != co_l for op in sink_ops):
+            # Nearest real sink; ties prefer the later line, because a sink is
+            # normally the last thing a function does.
+            best_op = min(sink_ops, key=lambda op: (abs(op["line"] - co_l), -op["line"]))
+            companions.append({
+                "tag": "ast_sink_anchor",
+                "entry_file": ep_f,
+                "entry_line": ep_l,
+                "sink_file": co_f,
+                "sink_line": best_op["line"],
+                "symbol": sink_name,
+                "reason": (
+                    f"sink {co_l} is not a {best_op['op_kind']} op; "
+                    f"real op is {best_op['line']}"
+                ),
+            })
+    return companions[:max_companions]
+
+
 def validate_pair_on_disk(
     browser: Any, ep_f: str, ep_l: int, co_f: str, co_l: int,
 ) -> tuple[int, int] | None:
@@ -267,6 +394,36 @@ def _route_slice_clues(
 
     clues = render_route_slice_clues(result)
     telemetry["clues_injected_chars"] = len(clues)
+    # Bounded, machine-readable view of the same ``sliced`` rows the clues
+    # narrate. Fusion scores a candidate that lands on one of these pairs; the
+    # prompt never claims anything this list does not contain.
+    sliced_pairs: list[dict[str, Any]] = []
+    for row in result.get("routes") or []:
+        if len(sliced_pairs) >= 24:
+            break
+        if not isinstance(row, dict) or row.get("relation_status") != "sliced":
+            continue
+        for path in row.get("paths") or []:
+            if len(sliced_pairs) >= 24:
+                break
+            if not isinstance(path, dict):
+                continue
+            sink_file = str(path.get("sink_file") or row.get("entry_file") or "")
+            try:
+                entry_line = int(row.get("entry_line") or 0)
+                sink_line = int(path.get("sink_line") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not sink_file or entry_line < 1 or sink_line < 1:
+                continue
+            sliced_pairs.append({
+                "entry_file": str(row.get("entry_file") or ""),
+                "entry_line": entry_line,
+                "sink_file": sink_file,
+                "sink_line": sink_line,
+                "callee": str(path.get("callee") or ""),
+            })
+    telemetry["sliced_pairs"] = sliced_pairs
     return clues, telemetry
 
 
@@ -418,6 +575,7 @@ def _rank_interactive_findings_for_top_k(
         "interactive_code_browser:bottom_up_sink",
         "interactive_code_browser:top_down_entry",
         "interactive_code_browser:single_explorer",
+        "interactive_code_browser:ensemble_consensus",
     }
     backtrack_origins = {
         "interactive_code_browser:caller_backtrack_hop2",
@@ -429,6 +587,10 @@ def _rank_interactive_findings_for_top_k(
         "interactive_code_browser:enclosing_sink_anchor",
         "interactive_code_browser:enclosing_both_anchor",
         "interactive_code_browser:same_file_sink_entry",
+        # AST-aligned anchors: same file pair with the off-by-a-few-lines
+        # coordinate corrected, so they are as trustworthy as the enclosing set.
+        "interactive_code_browser:ast_entry_anchor",
+        "interactive_code_browser:ast_sink_anchor",
     }
 
     primary: list[int] = []
@@ -512,6 +674,8 @@ async def _run_dual_parallel_localization(
     enable_frontier_exchange: bool = True,
     route_slice_clues: str = "",
     route_slice_telemetry: dict[str, Any] | None = None,
+    llm_secondary: Any | None = None,
+    ensemble_passes: int = 1,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     from vulnagent.benchmark.course_vulngym_localize import (
@@ -571,8 +735,10 @@ async def _run_dual_parallel_localization(
             enable_symbol_tools=enable_symbol_tools,
             enable_read_memory=enable_read_memory,
             enable_frontier_exchange=enable_frontier_exchange,
+            ensemble_passes=max(1, int(ensemble_passes)),
         ),
         browser=browser,
+        secondary_llm=llm_secondary,
     )
 
     symbols_cache: dict[str, list[dict[str, Any]]] = {}
@@ -603,8 +769,13 @@ async def _run_dual_parallel_localization(
         "bottom_up_sink": "A",
         "top_down_entry": "B",
         "single_explorer": "S",
+        "bottom_up_sink#p2": "A2",
+        "top_down_entry#p2": "B2",
+        "single_explorer#p2": "S2",
     }
-    branch_pairs: dict[str, list[tuple[str, int, str, int]]] = {"A": [], "B": [], "S": []}
+    branch_pairs: dict[str, list[tuple[str, int, str, int]]] = {
+        "A": [], "B": [], "S": [], "A2": [], "B2": [], "S2": [],
+    }
     #: Pairs kept only because the model's line was within ``LINE_SNAP_WINDOW``
     #: of real code. Reported so a silent shift can be audited, not guessed.
     line_snap_count = 0
@@ -653,7 +824,9 @@ async def _run_dual_parallel_localization(
             if rec is None:
                 candidates[key] = {
                     "key": key,
-                    "origin": f"interactive_code_browser:{branch.agent_id}",
+                    "origin": (
+                        f"interactive_code_browser:"
+                        f"{branch.agent_id.split('#', 1)[0]}"),
                     "note": str(item.get("rationale") or "")[:160],
                     "sources": {tag},
                     "ranks": {tag: rank},
@@ -742,8 +915,90 @@ async def _run_dual_parallel_localization(
         if loc:
             guarded_files.add(normalize_course_path(loc.split(":", 1)[0]))
 
-    pairs_a = branch_pairs.get("A", [])
-    pairs_b = branch_pairs.get("B", [])
+    pairs_a = [*branch_pairs.get("A", []), *branch_pairs.get("A2", [])]
+    pairs_b = [*branch_pairs.get("B", []), *branch_pairs.get("B2", [])]
+
+    # Cross-route fusion: only when a second wave ran, so a single-pass run keeps
+    # byte-identical scoring. Clusters are keyed by physical location, and the
+    # per-candidate info is folded into ``_score_record`` below.
+    fusion_index: dict[tuple[str, int, str, int], dict[str, Any]] = {}
+    fusion_public: dict[str, Any] = {}
+    if max(1, int(ensemble_passes)) >= 2:
+        from vulnagent.research.ensemble_fusion import (
+            RouteCandidate,
+            RouteRanking,
+            fuse_rankings,
+            fusion_telemetry,
+        )
+
+        sliced_pairs = list(
+            (route_slice_telemetry or {}).get("sliced_pairs") or [])
+        pass_by_tag = {"A": 1, "B": 1, "S": 1, "A2": 2, "B2": 2, "S2": 2}
+        model_by_tag = {
+            "A": outcome.branch_by_id("bottom_up_sink"),
+            "B": outcome.branch_by_id("top_down_entry"),
+            "S": outcome.branch_by_id("single_explorer"),
+            "A2": outcome.branch_by_id("bottom_up_sink#p2"),
+            "B2": outcome.branch_by_id("top_down_entry#p2"),
+            "S2": outcome.branch_by_id("single_explorer#p2"),
+        }
+        rankings = []
+        for tag in ("A", "B", "S", "A2", "B2", "S2"):
+            pairs = branch_pairs.get(tag) or []
+            if not pairs:
+                continue
+            branch_obj = model_by_tag.get(tag)
+            rankings.append(RouteRanking(
+                route=tag,
+                pass_index=pass_by_tag[tag],
+                model=str(getattr(branch_obj, "model", "") or ""),
+                candidates=tuple(
+                    RouteCandidate(
+                        entry_file=k[0], entry_line=k[1],
+                        sink_file=k[2], sink_line=k[3],
+                        pass_index=pass_by_tag[tag],
+                        model=str(getattr(branch_obj, "model", "") or ""),
+                        relation_status=(
+                            "sliced" if any(
+                                p.get("entry_file") == k[0]
+                                and p.get("sink_file") == k[2]
+                                and abs(int(p.get("entry_line") or 0) - k[1]) <= 5
+                                and abs(int(p.get("sink_line") or 0) - k[3]) <= 5
+                                for p in sliced_pairs
+                            ) else ""
+                        ),
+                    )
+                    for k in pairs
+                ),
+            ))
+        fused = fuse_rankings(rankings, max_findings=None)
+        for item in fused:
+            info = {
+                "routes": item.routes,
+                "passes": item.passes,
+                "score": item.score,
+                "components": item.components,
+                "cross_pass": item.cross_pass,
+                "sliced": item.relation_status == "sliced",
+            }
+            fusion_index[item.coordinates] = info
+        # Also index each member's own coordinates so a candidate that lost the
+        # "representative" vote still gets its cluster's provenance.
+        for ranking in rankings:
+            for candidate in ranking.candidates:
+                key_c = candidate.coordinates()
+                if key_c in fusion_index:
+                    continue
+                for item in fused:
+                    if (
+                        item.entry_file == candidate.entry_file
+                        and item.sink_file == candidate.sink_file
+                        and abs(item.entry_line - candidate.entry_line) <= 5
+                        and abs(item.sink_line - candidate.sink_line) <= 5
+                    ):
+                        fusion_index[key_c] = fusion_index[item.coordinates]
+                        break
+        fusion_public = fusion_telemetry(rankings, fused)
 
     def _score_record(rec: dict[str, Any]) -> float:
         ep_f, ep_l, co_f, co_l = rec["key"]
@@ -803,7 +1058,33 @@ async def _run_dual_parallel_localization(
         if not rec["ranks"] and rec["graph_supported"]:
             rrf = 0.4
 
-        return round(consensus + graph_bonus + grounding + struct + rrf, 4)
+        # (6) Cross-route / cross-model fusion (only when a second wave ran).
+        # Agreement between two different sampling regimes is stronger evidence
+        # than two perspectives of one regime, so it is scored above the A+B
+        # consensus above; a ``sliced`` static path adds deterministic weight.
+        fusion_bonus = 0.0
+        if fusion_index:
+            info = fusion_index.get(rec["key"])
+            if info is not None:
+                rec["fusion"] = {
+                    "routes": list(info["routes"]),
+                    "passes": list(info["passes"]),
+                    "score": info["score"],
+                    "sliced": info["sliced"],
+                }
+                if info["cross_pass"]:
+                    fusion_bonus += 2.0
+                    rec["origin"] = "interactive_code_browser:ensemble_consensus"
+                elif len(info["routes"]) > 1 and tuple(info["passes"]) == (2,):
+                    fusion_bonus += 0.8
+                if info["sliced"]:
+                    fusion_bonus += 0.6
+                fusion_bonus += min(
+                    0.6, 50.0 * float(info["components"].get("rrf") or 0.0))
+
+        return round(
+            consensus + graph_bonus + grounding + struct + rrf + fusion_bonus, 4,
+        )
 
     guard_falsifier_summary: dict[str, Any] = {
         "enabled": bool(enable_guard_falsifier),
@@ -916,6 +1197,58 @@ async def _run_dual_parallel_localization(
             candidates[key] = rec
             derived.append(rec)
             enclosing_added += 1
+
+    # 4b. AST-aligned companions: entry mid-body -> declaration, sink on a
+    # wrapper line -> real security op. Bounded (<=2 per base, <=4 total) and
+    # only emitted for a real offset, so a pair that is already exact is left
+    # untouched and the candidate count stays controlled.
+    ast_entry_anchor_added = 0
+    ast_sink_anchor_added = 0
+    _ast_ops_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for base in top_prod_primary[:3]:
+        if ast_entry_anchor_added + ast_sink_anchor_added >= 4:
+            break
+        ep_f, ep_l, co_f, co_l = base["key"]
+        try:
+            ast_companions = ast_anchor_companions(
+                browser,
+                _symbols_for(ep_f),
+                ep_f,
+                ep_l,
+                co_f,
+                co_l,
+                ops_cache=_ast_ops_cache,
+                sink_symbols=_symbols_for(co_f),
+                max_companions=2,
+            )
+        except Exception:  # anchoring is an enhancement, never a hard failure
+            ast_companions = []
+        for comp in ast_companions:
+            if ast_entry_anchor_added + ast_sink_anchor_added >= 4:
+                break
+            tag = comp["tag"]
+            key = (comp["entry_file"], comp["entry_line"], comp["sink_file"], comp["sink_line"])
+            if key in candidates or _near_any(*key):
+                continue
+            rec = {
+                "key": key,
+                "origin": f"interactive_code_browser:{tag}",
+                "note": base["note"],
+                "sources": set(base["sources"]),
+                "ranks": {},
+                "graph_supported": base["graph_supported"],
+                "is_primary": False,
+                "grounded": base.get("grounded", False),
+                "score": round(
+                    base["score"] - (0.35 if tag == "ast_entry_anchor" else 0.25), 4,
+                ),
+            }
+            candidates[key] = rec
+            derived.append(rec)
+            if tag == "ast_entry_anchor":
+                ast_entry_anchor_added += 1
+            else:
+                ast_sink_anchor_added += 1
 
     for base in top_prod_primary:
         if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6:
@@ -1167,6 +1500,8 @@ async def _run_dual_parallel_localization(
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,
         "enclosing_anchor_added": enclosing_added,
+        "ast_entry_anchor_added": ast_entry_anchor_added,
+        "ast_sink_anchor_added": ast_sink_anchor_added,
         "caller_backtrack_added": caller_backtrack_added,
         "caller_backtrack_hop1_added": caller_backtrack_hop1_added,
         "caller_backtrack_hop2_added": caller_backtrack_hop2_added,
@@ -1184,6 +1519,21 @@ async def _run_dual_parallel_localization(
             for u in outcome.usage_records
         ],
     }
+    if max(1, int(ensemble_passes)) >= 2:
+        # Only a two-wave run has per-route provenance to disclose; a single-pass
+        # trace stays exactly as it was before ensembles existed.
+        trace_payload["ensemble"] = {
+            "passes": 2,
+            "secondary_model": str(
+                getattr(llm_secondary, "model", "") or "") if llm_secondary else "",
+            "fusion": fusion_public,
+            "route_usage": (
+                (outcome.telemetry.get("ensemble") or {}).get("routes") or []
+            ),
+            "pass_usage": (
+                (outcome.telemetry.get("ensemble") or {}).get("pass_usage") or []
+            ),
+        }
     return validated, trace_payload
 
 
@@ -1205,6 +1555,8 @@ async def interactive_localize_with_code_browser(
     dual_max_turns: int = 7,
     enable_guard_falsifier: bool = True,
     enable_frontier_exchange: bool = True,
+    llm_secondary: Any | None = None,
+    ensemble_passes: int = 1,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
 
@@ -1371,6 +1723,8 @@ async def interactive_localize_with_code_browser(
             fuse_deterministic=fuse_deterministic,
             enable_guard_falsifier=enable_guard_falsifier,
             enable_frontier_exchange=enable_frontier_exchange,
+            llm_secondary=llm_secondary,
+            ensemble_passes=ensemble_passes,
         )
 
     loop = InteractiveAgentLoop(

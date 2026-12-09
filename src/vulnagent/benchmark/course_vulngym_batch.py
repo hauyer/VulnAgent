@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -1715,6 +1716,10 @@ class CourseVulnGymBatchRunner:
         interactive_max_turns: int = 10,
         localization_strategy: str = "single_with_verifier",
         dual_max_turns: int = 7,
+        ensemble_passes: int = 1,
+        secondary_model: str | None = None,
+        secondary_base_url: str | None = None,
+        llm_secondary: BaseLLM | None = None,
         enable_symbol_tools: bool = True,
         enable_read_memory: bool = True,
         enable_title_prebrief: bool = True,
@@ -1799,6 +1804,16 @@ class CourseVulnGymBatchRunner:
         self.interactive_max_turns = interactive_max_turns
         self.localization_strategy = localization_strategy
         self.dual_max_turns = max(2, min(int(dual_max_turns), 12))
+        if (isinstance(ensemble_passes, bool)
+                or not isinstance(ensemble_passes, int)
+                or ensemble_passes < 1 or ensemble_passes > 2):
+            raise ValueError("ensemble_passes must be 1 or 2")
+        self.ensemble_passes = ensemble_passes
+        self.secondary_model = (str(secondary_model).strip() or None
+                                if secondary_model else None)
+        self.secondary_base_url = (str(secondary_base_url).strip() or None
+                                   if secondary_base_url else None)
+        self.llm_secondary = llm_secondary
         self.enable_symbol_tools = bool(enable_symbol_tools)
         self.enable_read_memory = bool(enable_read_memory)
         self.enable_title_prebrief = bool(enable_title_prebrief)
@@ -1829,6 +1844,7 @@ class CourseVulnGymBatchRunner:
         self.started_at = time.strftime("%Y-%m-%dT%H:%M:%S")
         self._run_started = False
         self._program_map_cache: OrderedDict[str, ProgramMap] = OrderedDict()
+        self._secondary_llm_cache: BaseLLM | None = None
 
         self.entries_path = self.vendor_dir / "data" / "entries.jsonl"
         self.evaluate_py = self.vendor_dir / "examples" / "evaluate.py"
@@ -2222,6 +2238,8 @@ class CourseVulnGymBatchRunner:
                         verifier_max_turns=self.verifier_max_turns,
                         localization_strategy=self.localization_strategy,
                         dual_max_turns=self.dual_max_turns,
+                        ensemble_passes=self.ensemble_passes,
+                        llm_secondary=self._resolve_secondary_llm(),
                     )
                 )
             except Exception as exc:
@@ -2974,6 +2992,135 @@ class CourseVulnGymBatchRunner:
                 totals["currency"] = usage.currency
             totals["priced_calls"] += 1
 
+    def _resolve_secondary_llm(self) -> BaseLLM | None:
+        """Return the heterogeneous second-pass model, or ``None``.
+
+        Resolution is lazy and cached so a single-pass run never pays for it.
+        When ``--secondary-model`` is absent the second pass reuses the primary
+        model with a different exploration focus, which needs no separate client.
+        """
+        if self.ensemble_passes < 2:
+            return None
+        if self.llm_secondary is not None:
+            return self.llm_secondary
+        if not self.secondary_model:
+            return None
+        if self._secondary_llm_cache is not None:
+            return self._secondary_llm_cache
+        primary = self.llm
+        if primary is None:
+            return None
+        try:
+            clone = copy.copy(primary)
+            clone.model = self.secondary_model
+            if self.secondary_base_url:
+                clone.base_url = self.secondary_base_url.rstrip("/")
+            if hasattr(clone, "last_response_model"):
+                clone.last_response_model = None
+        except Exception as exc:  # pragma: no cover - defensive
+            LOGGER.warning(
+                "secondary model %s unavailable (%s); the second pass will "
+                "reuse the primary model", self.secondary_model, exc)
+            return None
+        self._secondary_llm_cache = clone
+        return clone
+
+    @staticmethod
+    def _ensemble_usage_summary(
+        results: list[EntryResult],
+    ) -> dict[str, Any]:
+        """Aggregate per-route / per-pass model usage from entry traces.
+
+        Every branch records its own model name and token/cost counters, so the
+        run-level manifest can show which pass and which model actually paid for
+        each call instead of one blended total.
+        """
+        routes: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+        passes: dict[int, dict[str, Any]] = {}
+
+        def _add(bucket: dict[str, Any], rec: dict[str, Any]) -> None:
+            for field_name in ("calls", "prompt_tokens", "cached_prompt_tokens",
+                               "completion_tokens", "total_tokens"):
+                value = rec.get(field_name)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    bucket[field_name] = bucket.get(field_name, 0) + value
+            cost = rec.get("cost")
+            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                bucket["cost"] = round(float(bucket.get("cost") or 0.0) + float(cost), 6)
+            if rec.get("cost_is_estimate"):
+                bucket["cost_is_estimate"] = True
+
+        for result in results:
+            for step in result.decision_trace or []:
+                trace = step.get("interactive_code_browser")
+                if not isinstance(trace, dict):
+                    continue
+                ensemble = trace.get("ensemble")
+                if not isinstance(ensemble, dict):
+                    continue
+                for rec in ensemble.get("route_usage") or []:
+                    if not isinstance(rec, dict):
+                        continue
+                    key = (
+                        str(rec.get("agent_id") or ""),
+                        str(rec.get("route") or ""),
+                        str(rec.get("model") or ""),
+                        int(rec.get("pass") or 1),
+                    )
+                    bucket = routes.setdefault(key, {
+                        "agent_id": key[0],
+                        "route": key[1],
+                        "model": key[2],
+                        "pass": key[3],
+                        "turns_executed": 0,
+                        "status": "unknown",
+                    })
+                    _add(bucket, rec)
+                    turns = rec.get("turns_executed")
+                    if isinstance(turns, int) and not isinstance(turns, bool):
+                        bucket["turns_executed"] += turns
+                    if rec.get("status"):
+                        bucket["status"] = str(rec["status"])
+                for rec in ensemble.get("pass_usage") or []:
+                    if not isinstance(rec, dict):
+                        continue
+                    pass_no = int(rec.get("pass") or 1)
+                    bucket = passes.setdefault(pass_no, {
+                        "pass": pass_no,
+                        "models": [],
+                        "calls": 0,
+                        "prompt_tokens": 0,
+                        "cached_prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "cost": 0.0,
+                        "degraded_routes": 0,
+                    })
+                    _add(bucket, rec)
+                    for model_name in rec.get("models") or []:
+                        name = str(model_name)
+                        if name and name not in bucket["models"]:
+                            bucket["models"].append(name)
+                    degraded = rec.get("degraded_routes")
+                    if isinstance(degraded, (list, tuple)):
+                        bucket["degraded_routes"] += len(degraded)
+                        degraded_names = bucket.setdefault("degraded_agents", [])
+                        degraded_names.extend(str(name) for name in degraded)
+                    elif isinstance(degraded, int) and not isinstance(degraded, bool):
+                        bucket["degraded_routes"] += degraded
+
+        models = sorted({
+            str(rec.get("model") or "") for rec in routes.values()
+            if rec.get("model")
+        })
+        return {
+            "passes": max(passes) if passes else 1,
+            "models": models,
+            "routes": sorted(
+                routes.values(),
+                key=lambda r: (r["pass"], r["route"], r["agent_id"])),
+            "pass_usage": [passes[k] for k in sorted(passes)],
+        }
+
     # Route-registration decorators / calls (FastAPI, Starlette, Flask).
     _ROUTE_RE = re.compile(
         r"^\s*@\s*("
@@ -3169,6 +3316,7 @@ class CourseVulnGymBatchRunner:
             repo_root / "src" / "vulnagent" / "research" / "symbol_outline.py",
             repo_root / "src" / "vulnagent" / "research" / "localization_critic.py",
             repo_root / "src" / "vulnagent" / "research" / "multi_perspective_explorer.py",
+            repo_root / "src" / "vulnagent" / "research" / "ensemble_fusion.py",
             repo_root / "src" / "vulnagent" / "research" / "threat_surface.py",
             repo_root / "src" / "vulnagent" / "research" / "guard_falsifier.py",
             repo_root / "src" / "vulnagent" / "research" / "tiered_escalation.py",
@@ -3771,6 +3919,8 @@ class CourseVulnGymBatchRunner:
                 "localization_strategy": self.localization_strategy,
                 "interactive_max_turns": self.interactive_max_turns,
                 "dual_max_turns": self.dual_max_turns,
+                "ensemble_passes": self.ensemble_passes,
+                "secondary_model": self.secondary_model,
                 "enable_symbol_tools": self.enable_symbol_tools,
                 "enable_read_memory": self.enable_read_memory,
                 "enable_title_prebrief": self.enable_title_prebrief,
@@ -3817,6 +3967,12 @@ class CourseVulnGymBatchRunner:
                 "unpriced_calls": max(
                     0, self._usage_totals["calls"]
                     - self._usage_totals["priced_calls"]),
+                # Per-route / per-pass disclosure only exists when a second pass
+                # ran, so a single-pass manifest is unchanged.
+                **(
+                    {"ensemble": self._ensemble_usage_summary(results)}
+                    if self.ensemble_passes >= 2 else {}
+                ),
             },
             "max_findings_per_entry": self.max_findings_per_entry,
             "finding_generation": finding_generation,
@@ -3950,6 +4106,26 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=7,
         help="maximum turns per specialist branch in dual_parallel mode (default: 7)",
+    )
+    p.add_argument(
+        "--ensemble-passes",
+        type=int,
+        default=1,
+        choices=(1, 2),
+        help=(
+            "bounded ensemble exploration passes (default: 1). 2 adds a "
+            "complementary second pass whose candidates are fused with the "
+            "first via reciprocal-rank fusion"
+        ),
+    )
+    p.add_argument(
+        "--secondary-model",
+        default=None,
+        help=(
+            "optional heterogeneous model for the second pass (same provider "
+            "and endpoint). Omit to reuse the primary model with a different "
+            "exploration focus"
+        ),
     )
     p.add_argument(
         "--enable-symbol-tools", dest="enable_symbol_tools",
@@ -4088,6 +4264,8 @@ def main(argv: list[str] | None = None) -> int:
         interactive_max_turns=args.interactive_max_turns,
         localization_strategy=args.localization_strategy,
         dual_max_turns=args.dual_max_turns,
+        ensemble_passes=args.ensemble_passes,
+        secondary_model=args.secondary_model,
         enable_symbol_tools=args.enable_symbol_tools,
         enable_read_memory=args.enable_read_memory,
         enable_title_prebrief=args.enable_title_prebrief,

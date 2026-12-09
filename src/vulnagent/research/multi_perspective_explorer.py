@@ -97,6 +97,11 @@ class MultiPerspectiveConfig:
     threat_surface_cache_dir: str | Path | None = None
     enable_frontier_exchange: bool = True
     enable_tiered_escalation: bool = False
+    #: Bounded ensemble: ``1`` keeps the historical single wave (identical code
+    #: path and prompts). ``2`` adds one complementary second wave over the same
+    #: shared browser/threat surface -- optionally driven by ``secondary_llm`` --
+    #: whose output the caller fuses with :mod:`vulnagent.research.ensemble_fusion`.
+    ensemble_passes: int = 1
 
 
 @dataclass(slots=True)
@@ -141,11 +146,17 @@ class BranchExplorationOutcome:
     trace: list[dict[str, Any]] = field(default_factory=list)
     elapsed_seconds: float = 0.0
     error: str = ""
+    #: Label of the model that served this branch (never a secret, never a hash).
+    model: str = ""
+    #: 1-based ensemble pass this branch belongs to.
+    pass_index: int = 1
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
             "agent_id": self.agent_id,
             "tool_profile": self.tool_profile,
+            "model": self.model,
+            "pass": self.pass_index,
             "status": self.status,
             "stop_reason": self.stop_reason,
             "turns_executed": self.turns_executed,
@@ -416,6 +427,29 @@ def _count_tools_used(trace: Sequence[Any]) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
+def _model_label(llm: BaseLLM | None) -> str:
+    """Public model label for telemetry (provider name, never a key)."""
+    if llm is None:
+        return ""
+    model = str(getattr(llm, "model", "") or "").strip()
+    if model:
+        return model
+    provider = str(getattr(llm, "provider", "") or "").strip()
+    return provider or type(llm).__name__
+
+
+#: Second-pass focus: a deliberate, complementary hypothesis space instead of a
+#: repeat of the same search. Kept short so it cannot crowd the cached prefix.
+_SECOND_PASS_FOCUS = (
+    " SECOND PASS (INDEPENDENT RESAMPLING): your peer already returned the most "
+    "obvious pair. Deliberately test the complementary hypotheses: (a) the entry "
+    "line must be the handler/registration declaration, not a line mid-body; "
+    "(b) the critical operation must be the real executing sink, not a wrapper or "
+    "a lookup; (c) prefer sibling handlers or call chains whose guards differ; "
+    "(d) include same-file service -> sink pairs that other passes usually miss."
+)
+
+
 def _build_branch_brief(
     *,
     role: str,
@@ -425,6 +459,7 @@ def _build_branch_brief(
     entry_preview_text: str,
     enable_symbol_tools: bool,
     threat_surface_brief: str = "",
+    focus_suffix: str = "",
 ) -> tuple[str, str]:
     """Build directional (objective, initial_context) for one specialist branch."""
     symbol_hint = (
@@ -475,7 +510,7 @@ def _build_branch_brief(
             "(caller_entry -> sink) AND same-file (service_func_def -> sink) findings when distinct."
             f"{extra}"
         )
-        return objective, "\n".join(ctx_lines)
+        return objective + focus_suffix, "\n".join(ctx_lines)
 
     if role == "top_down_entry":
         merged_entry_files = list(dict.fromkeys([
@@ -530,7 +565,7 @@ def _build_branch_brief(
             "6. Before finishing, verify in 'critique' whether middleware/decorators already protect the entry."
             f"{extra}"
         )
-        return objective, "\n".join(ctx_lines)
+        return objective + focus_suffix, "\n".join(ctx_lines)
 
     # Single-perspective fallback (mounts all tools).
     if request.sink_seed_files:
@@ -554,7 +589,7 @@ def _build_branch_brief(
         f"{symbol_hint}Never guess line numbers; record verified file:line evidence in facts."
         f"{extra}"
     )
-    return objective, "\n".join(ctx_lines)
+    return objective + focus_suffix, "\n".join(ctx_lines)
 
 
 def _rank_meet_in_the_middle_paths(
@@ -608,6 +643,7 @@ async def run_multi_perspective_exploration(
     model_call_recorder: Any | None = None,
     observability_workspace: str | Path | None = None,
     observability_task_id: str | None = None,
+    secondary_llm: BaseLLM | None = None,
 ) -> MultiPerspectiveOutcome:
     """Execute bounded single or dual-parallel orthogonal code investigation.
 
@@ -615,6 +651,11 @@ async def run_multi_perspective_exploration(
     concurrent branches, splits token/cost budgets cleanly, isolates per-branch
     timeouts/errors for lossless degradation, and merges canonical entities via
     :meth:`LayeredFactGraph.merge_from`.
+
+    ``secondary_llm`` (with ``config.ensemble_passes >= 2``) drives a complementary
+    second wave over the same browser, threat surface and entry preview, so the
+    extra sampling costs model calls only -- never a second parse. Every wave is
+    reported in ``telemetry["ensemble"]["routes"]`` with its own usage.
     """
     cfg = config or MultiPerspectiveConfig()
     started = time.monotonic()
@@ -671,17 +712,37 @@ async def run_multi_perspective_exploration(
         per_branch_tokens = cfg.max_tokens_budget
         per_branch_cost = cfg.max_cost_budget
 
+    # Bounded ensemble: one complementary wave on top of the primary one. The
+    # second wave reuses the already-warmed browser/threat surface/entry preview
+    # and the same budget split, so it only adds model calls.
+    pass_count = 2 if int(cfg.ensemble_passes) >= 2 else 1
+    if pass_count == 2:
+        wave = list(branch_specs)
+        branch_specs = [(*spec, 1) for spec in wave]
+        branch_specs += [(*spec, 2) for spec in wave]
+        # The declared budget is for the whole exploration, not per wave, so a
+        # doubled route count must halve each branch's share instead of silently
+        # spending twice.
+        if per_branch_tokens is not None:
+            per_branch_tokens = max(2000, per_branch_tokens // 2)
+        if per_branch_cost is not None:
+            per_branch_cost = round(per_branch_cost / 2.0, 6)
+    else:
+        branch_specs = [(*spec, 1) for spec in branch_specs]
+
     frontier_exchange = (
         SharedFrontierExchange(sync_turn=max(2, cfg.max_turns_per_agent // 2))
         if (strategy_used == "dual_parallel" and cfg.enable_frontier_exchange)
         else None
     )
 
-    async def _run_branch(spec: tuple[str, str]) -> BranchExplorationOutcome:
-        agent_id, profile = spec
+    async def _run_branch(spec: tuple[str, str, int]) -> BranchExplorationOutcome:
+        base_agent_id, profile, pass_index = spec
+        agent_id = base_agent_id if pass_index == 1 else f"{base_agent_id}#p{pass_index}"
+        branch_llm = llm if pass_index == 1 else (secondary_llm or llm)
         b_start = time.monotonic()
         b_graph = _clone_graph(request.base_fact_graph)
-        if agent_id in {"top_down_entry", "single_explorer"} and request.control_anomalies:
+        if base_agent_id in {"top_down_entry", "single_explorer"} and request.control_anomalies:
             _seed_control_anomalies(b_graph, request.control_anomalies)
         b_read_memory = ReadCoverageMemory()
         b_dead_ends = DeadEndLedger()
@@ -714,7 +775,7 @@ async def run_multi_perspective_exploration(
             max_wall_seconds=cfg.max_wall_seconds,
         )
         loop = InteractiveAgentLoop(
-            llm,
+            branch_llm,
             tools,
             tool_descriptions=descs,
             tool_schemas=schemas,
@@ -731,13 +792,14 @@ async def run_multi_perspective_exploration(
             model_purpose="multi_perspective_browse",
         )
         objective, initial_context = _build_branch_brief(
-            role=agent_id,
+            role=base_agent_id,
             repo_shape=repo_shape,
             request=request,
             entry_preview_files=entry_preview_files,
             entry_preview_text=entry_preview_text,
             enable_symbol_tools=cfg.enable_symbol_tools,
             threat_surface_brief=threat_surface_brief,
+            focus_suffix=_SECOND_PASS_FOCUS if pass_index >= 2 else "",
         )
         try:
             res: InteractiveLoopResult = await asyncio.wait_for(
@@ -759,6 +821,8 @@ async def run_multi_perspective_exploration(
             return BranchExplorationOutcome(
                 agent_id=agent_id,
                 tool_profile=profile,
+                model=_model_label(branch_llm),
+                pass_index=pass_index,
                 status="ok",
                 stop_reason=res.stop_reason,
                 turns_executed=res.turns_executed,
@@ -777,6 +841,8 @@ async def run_multi_perspective_exploration(
             return BranchExplorationOutcome(
                 agent_id=agent_id,
                 tool_profile=profile,
+                model=_model_label(branch_llm),
+                pass_index=pass_index,
                 status="timeout",
                 stop_reason="branch_timeout",
                 turns_executed=0,
@@ -792,6 +858,8 @@ async def run_multi_perspective_exploration(
             return BranchExplorationOutcome(
                 agent_id=agent_id,
                 tool_profile=profile,
+                model=_model_label(branch_llm),
+                pass_index=pass_index,
                 status="error",
                 stop_reason="branch_error",
                 turns_executed=0,
@@ -804,7 +872,11 @@ async def run_multi_perspective_exploration(
                 error=f"{type(exc).__name__}: {str(exc)[:180]}",
             )
 
-    fanout = FanoutManager(FanoutPolicy(max_concurrency=2, max_depth=2, max_items=2))
+    fanout = FanoutManager(FanoutPolicy(
+        max_concurrency=2,
+        max_depth=2,
+        max_items=max(4, len(branch_specs)),
+    ))
     branch_results = tuple(await fanout.run_bounded(branch_specs, _run_branch))
 
     # Merge canonical FactGraphs, ReadCoverageMemory, DeadEndLedger, and usage.
@@ -848,6 +920,50 @@ async def run_multi_perspective_exploration(
     total_cost = round(sum(float(u.cost or 0.0) for u in all_usage), 6)
     elapsed = round(time.monotonic() - started, 3)
 
+    # Per-route accounting: cost must be attributable to the route that spent it,
+    # otherwise a two-pass or cross-model run cannot be compared with a single
+    # pass on either hit rate or price.
+    route_usage: list[dict[str, Any]] = []
+    for branch in branch_results:
+        usage = list(branch.usage_records)
+        route_usage.append({
+            "agent_id": branch.agent_id,
+            "route": branch.agent_id.split("#", 1)[0],
+            "pass": branch.pass_index,
+            "model": branch.model,
+            "status": branch.status,
+            "turns_executed": branch.turns_executed,
+            "calls": len(usage),
+            # Yield matters as much as spend: a route that burned calls and
+            # returned nothing is a degraded route even when its status is ok.
+            "findings": len(branch.final_answer.get("findings") or []),
+            "prompt_tokens": sum(int(u.prompt_tokens or 0) for u in usage),
+            "cached_prompt_tokens": sum(int(u.cached_prompt_tokens or 0) for u in usage),
+            "completion_tokens": sum(int(u.completion_tokens or 0) for u in usage),
+            "total_tokens": sum(int(u.total_tokens or 0) for u in usage),
+            "cost": round(sum(float(u.cost or 0.0) for u in usage), 6),
+            "cost_is_estimate": any(bool(u.cost_is_estimate) for u in usage),
+            "error": branch.error,
+        })
+    pass_usage: list[dict[str, Any]] = []
+    for pass_index in sorted({row["pass"] for row in route_usage}):
+        rows = [row for row in route_usage if row["pass"] == pass_index]
+        pass_usage.append({
+            "pass": pass_index,
+            "models": sorted({row["model"] for row in rows if row["model"]}),
+            "calls": sum(row["calls"] for row in rows),
+            "prompt_tokens": sum(row["prompt_tokens"] for row in rows),
+            "cached_prompt_tokens": sum(row["cached_prompt_tokens"] for row in rows),
+            "completion_tokens": sum(row["completion_tokens"] for row in rows),
+            "cost": round(sum(row["cost"] for row in rows), 6),
+            "findings": sum(row["findings"] for row in rows),
+            "degraded_routes": [row["agent_id"] for row in rows if row["status"] != "ok"],
+            "empty_routes": [
+                row["agent_id"] for row in rows
+                if row["status"] == "ok" and row["calls"] > 0 and row["findings"] == 0
+            ],
+        })
+
     telemetry = {
         "strategy_used": strategy_used,
         "repo_shape": repo_shape,
@@ -884,6 +1000,13 @@ async def run_multi_perspective_exploration(
         "cache_hit_ratio": round(total_cached / total_prompt, 4) if total_prompt > 0 else 0.0,
         "total_cost": total_cost,
         "elapsed_seconds": elapsed,
+        "ensemble": {
+            "passes": pass_count,
+            "secondary_model": _model_label(secondary_llm) if pass_count == 2 else "",
+            "primary_model": _model_label(llm),
+            "routes": route_usage,
+            "pass_usage": pass_usage,
+        },
     }
 
     outcome = MultiPerspectiveOutcome(

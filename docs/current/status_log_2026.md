@@ -4,6 +4,18 @@
 
 # 项目现状与近期工作
 
+## 2026-12-10 有界多路探索（RRF 融合）与 AST 精确锚定
+
+动机是实测口径：`deepseek-v4-flash` 在 `uncovered20` 上单次召回 4–5/20，两次独立运行并集 8/20（40%），单次成本约 $0.15。差异来自采样方差而非模型能力，因此新增“第二路 + 确定性融合”，而不是继续调提示词。
+
+- 新增 `research/ensemble_fusion.py`（纯函数，仅 stdlib，不 import `benchmark/`）：按 `(entry_file, entry_line±5, sink_file, sink_line±5)` 贪心聚类，RRF 打分并叠加有界、具名加分（跨路共识、跨 pass 共识、`relation_status=="sliced"`、`guard_falsifier` 判 `unguarded`），输出可审计的 `components` 与 provenance。
+- `research/multi_perspective_explorer.py`：`MultiPerspectiveConfig.ensemble_passes`（1/2）+ `secondary_llm` 参数；第二路复用同一 `WorkspaceCodeBrowser`、`RepoThreatSurface` 与 TS 路由切片缓存，仅追加模型调用；预算按总预算对半切，不因多一路而超支；新增 `ensemble.routes` / `ensemble.pass_usage` 分路记账（含 `findings` 与 `empty_routes`，让“烧了调用但没产出”可被识别）。
+- `benchmark/vulngym/interactive_adapter.py`：`~#p2` 分支并入 A2/B2/S2；仅在 `ensemble_passes>=2` 时构建 fusion 索引并在 `_score_record` 加第 (6) 项（跨 pass 共识 +2.0 且 origin 归为 `ensemble_consensus`；同 pass 多路 +0.8；sliced +0.6；RRF 上限 0.6），单路打分路径与 findings 完全不变。
+- 新增 `ast_anchor_companions`：当 `entry_point` 落在函数体中部、或 `critical_operation` 落在包装/查询行时，用 AST 符号边界与 `inspect_function_ops` 生成有界伴生锚点（entry→路由注册/声明行，sink→最近真实 exec_cmd/dynamic_load/io_fs/db_store/network 行），每 base ≤2、总计 ≤4，score 取 base−0.35/−0.25，并进入 `_rank_interactive_findings_for_top_k` 的 anchor 池。
+- `course_vulngym_batch.py`：新增 `--ensemble-passes {1,2}`（默认 1）与 `--secondary-model`（同 provider/endpoint 换模型名，缺省时复用主模型并用第二路差异化焦点）；`manifest.json["model_usage"]["ensemble"]` 仅在双路时出现，汇总每路 `model/calls/prompt/cached/completion/cost`；`_implementation_identity()` 已纳入新模块。
+
+验证：新增 `tests/unit/test_ensemble_fusion.py`(7)、`tests/unit/test_ensemble_exploration.py`(8)，用两个 FakeLLM 模拟异构模型覆盖 (a) 单路不变 (b) 双路共识推至 Rank #1 (c) ±5 聚类不重复 (d) 副模型异常优雅降级 (e) 分路 token/cost 记账，以及 AST 锚定的精确性与有界性。`tests/unit` 全量 **3175 passed**（`artifacts/_pytest_unit_ensemble.log`）、`tests/benchmark_course` + 相关专项 **364 passed, 1 skipped**、`tests/contracts tests/architecture` **112 passed**。全部为合成源码与 FakeLLM，**未运行真实模型、课程数据或官方 evaluator**，因此没有新的命中率/成本实测结论；`uncovered20` 双路实测需另行授权与执行。
+
 ## 2026-12-05 最新现状：统一交付包、推理契约与 4 视图工作台
 
 **权威交付统计**（数据源 `artifacts/course_delivery/`，`python scripts/build_course_delivery.py --check` → `CHECK OK`）：
