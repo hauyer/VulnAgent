@@ -232,9 +232,13 @@ class EvidenceGapPlanner:
         *,
         fuzz_budget_seconds: int = 300,
         guard_recheck_budget_seconds: int = 120,
+        require_admission: bool = False,
     ) -> None:
         self.fuzz_budget_seconds = fuzz_budget_seconds
         self.guard_recheck_budget_seconds = guard_recheck_budget_seconds
+        # Fail-closed for non-mock profiles: a task without an explicit
+        # admission marker is treated as not admitted instead of assumed OK.
+        self.require_admission = require_admission
 
     def plan(
         self,
@@ -426,9 +430,17 @@ class EvidenceGapPlanner:
 
     # -- deterministic predicates ------------------------------------------
 
-    @staticmethod
-    def _admitted(task: Task) -> bool:
-        return bool(task.target.metadata.get("admitted", True))
+    def _admitted(self, task: Task) -> bool:
+        """Admission is an explicit grant, never an implicit default.
+
+        ``admitted`` in target metadata is authoritative when present.  When it
+        is absent the task is blocked unless this planner was built for the
+        mock profile (which exercises wiring, not real targets).
+        """
+        meta = task.target.metadata or {}
+        if "admitted" in meta:
+            return bool(meta.get("admitted"))
+        return not self.require_admission
 
     @staticmethod
     def _has_location(candidate: VulnerabilityCandidate) -> bool:

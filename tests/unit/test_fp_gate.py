@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from vulnagent.verification.fp_gate import FalsePositiveGate
 
 
@@ -21,3 +23,14 @@ class TestFalsePositiveGate:
         gate = FalsePositiveGate()
         r = gate.evaluate(reproducible=False, harness_self_crash=False, root_cause_matches=True)
         assert r.passed is False
+
+    def test_result_is_marked_advisory_only(self) -> None:
+        """The gate only restates caller-asserted booleans; it must say so."""
+        r = FalsePositiveGate().evaluate(
+            reproducible=True, harness_self_crash=False, root_cause_matches=True)
+        assert r.advisory_only is True
+
+    def test_no_input_defaults_to_passing(self) -> None:
+        """Every gate input is required: a caller cannot omit one into a pass."""
+        with pytest.raises(TypeError):
+            FalsePositiveGate().evaluate()  # type: ignore[call-arg]

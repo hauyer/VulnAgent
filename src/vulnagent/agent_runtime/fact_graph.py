@@ -21,7 +21,7 @@ Boundary guarantees:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import re
 from typing import Any, Mapping, Sequence
@@ -67,6 +67,26 @@ class FactKind(str, Enum):
     CANDIDATE = "candidate"
     VERIFICATION = "verification"
     ARTIFACT = "artifact"
+
+
+#: Hard ceiling on retained nodes.  A long campaign used to grow the graph
+#: without bound, and every prompt paid for it; eviction keeps the graph a
+#: bounded projection instead of a second evidence database.
+MAX_FACT_NODES = 2000
+
+#: A node untouched for this many graph revisions is "stale": still stored
+#: (and still traceable) but no longer injected into prompts.
+STALE_AFTER_REVISIONS = 12
+
+#: Kinds that are never evicted and never go stale: verdict anchors.
+_PROTECTED_KINDS = frozenset({
+    FactKind.TARGET.value,
+    FactKind.CANDIDATE.value,
+    FactKind.VERIFICATION.value,
+})
+
+#: Ceiling on nodes serialized into a checkpoint payload.
+_SERIALIZED_NODE_LIMIT = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +202,7 @@ class LayeredFactGraph:
         self._edges: dict[tuple[str, str, str], FactEdge] = {}
         self._revision = 0
         self._touched: dict[str, int] = {}
+        self._evicted_count = 0
 
     @property
     def node_count(self) -> int:
@@ -190,6 +211,71 @@ class LayeredFactGraph:
     @property
     def edge_count(self) -> int:
         return len(self._edges)
+
+    @property
+    def evicted_count(self) -> int:
+        return self._evicted_count
+
+    def stats(self) -> dict[str, int]:
+        """Bounded-graph health: size, evictions, stale nodes."""
+        stale = sum(
+            1 for node in self._nodes.values()
+            if (node.metadata or {}).get("stale"))
+        return {
+            "nodes": len(self._nodes),
+            "edges": len(self._edges),
+            "revision": self._revision,
+            "evicted": self._evicted_count,
+            "stale": stale,
+            "max_nodes": MAX_FACT_NODES,
+        }
+
+    def mark_stale(self, *, min_age_revisions: int = STALE_AFTER_REVISIONS) -> int:
+        """Flag long-untouched observational nodes as stale (never deletes).
+
+        Stale nodes stay queryable for traceability but are skipped when the
+        graph is rendered into a prompt, so a long campaign stops paying for
+        observations from twenty revisions ago.
+        """
+        age_floor = max(1, int(min_age_revisions))
+        marked = 0
+        for fact_id, node in list(self._nodes.items()):
+            if node.kind in _PROTECTED_KINDS:
+                continue
+            if (node.metadata or {}).get("stale"):
+                continue
+            if self._revision - self._touched.get(fact_id, 0) < age_floor:
+                continue
+            meta = dict(node.metadata or {})
+            meta["stale"] = True
+            meta["stale_at_revision"] = self._revision
+            self._nodes[fact_id] = replace(node, metadata=meta)
+            marked += 1
+        return marked
+
+    def _evict_one(self) -> str | None:
+        """Drop the least-recently-touched unprotected node (deterministic)."""
+        candidates = [
+            node for node in self._nodes.values()
+            if node.kind not in _PROTECTED_KINDS
+            and not (node.metadata or {}).get("stale")
+        ]
+        if not candidates:
+            candidates = [
+                node for node in self._nodes.values()
+                if node.kind not in _PROTECTED_KINDS
+            ]
+        if not candidates:
+            return None
+        victim = min(
+            candidates, key=lambda n: self._touched.get(n.fact_id, 0))
+        self._nodes.pop(victim.fact_id, None)
+        self._touched.pop(victim.fact_id, None)
+        for key in [k for k in self._edges
+                    if victim.fact_id in (k[0], k[1])]:
+            self._edges.pop(key, None)
+        self._evicted_count += 1
+        return victim.fact_id
 
     def get(self, fact_id: str) -> FactNode | None:
         return self._nodes.get(fact_id)
@@ -238,6 +324,14 @@ class LayeredFactGraph:
                     source_agent=node.source_agent,
                     metadata=meta_with_obs,
                 )
+        # Re-touching a stale node makes it live again.
+        if (node.metadata or {}).get("stale"):
+            live_meta = dict(node.metadata)
+            live_meta.pop("stale", None)
+            live_meta.pop("stale_at_revision", None)
+            node = replace(node, metadata=live_meta)
+        if node.fact_id not in self._nodes and len(self._nodes) >= MAX_FACT_NODES:
+            self._evict_one()
         self._nodes[node.fact_id] = node
         self._revision += 1
         self._touched[node.fact_id] = self._revision
@@ -322,13 +416,15 @@ class LayeredFactGraph:
         *,
         kinds: Sequence[str] | None = None,
         limit: int = 64,
+        include_stale: bool = False,
     ) -> list[dict[str, Any]]:
         """Layer 1: compact titles and statuses for cheap global orientation."""
         allowed = set(kinds) if kinds else None
         rows = [
             node.to_layer1()
             for node in self._nodes.values()
-            if allowed is None or node.kind in allowed
+            if (allowed is None or node.kind in allowed)
+            and (include_stale or not (node.metadata or {}).get("stale"))
         ]
         return rows[: max(1, limit)]
 
@@ -336,13 +432,24 @@ class LayeredFactGraph:
         self,
         fact_ids: Sequence[str] | None = None,
         *,
+        kinds: Sequence[str] | None = None,
         limit: int = 24,
+        include_stale: bool = False,
     ) -> list[dict[str, Any]]:
         """Layer 2: structured summaries and incident edges for selected facts."""
+        allowed = set(kinds) if kinds else None
         if fact_ids is not None:
-            selected = [self._nodes[fid] for fid in fact_ids if fid in self._nodes]
+            selected = [
+                self._nodes[fid] for fid in fact_ids
+                if fid in self._nodes
+                and (allowed is None or self._nodes[fid].kind in allowed)
+            ]
         else:
-            selected = list(self._nodes.values())
+            selected = [
+                node for node in self._nodes.values()
+                if (allowed is None or node.kind in allowed)
+                and (include_stale or not (node.metadata or {}).get("stale"))
+            ]
         return self._summaries_for_nodes(selected[: max(1, limit)])
 
     def _summaries_for_nodes(
@@ -361,7 +468,10 @@ class LayeredFactGraph:
 
     def _brief_order(self) -> list[FactNode]:
         """Order nodes for prompts: target, model facts, other facts, control gaps."""
-        nodes = list(self._nodes.values())
+        nodes = [
+            n for n in self._nodes.values()
+            if not (n.metadata or {}).get("stale")
+        ]
         target = [n for n in nodes if n.kind == FactKind.TARGET.value]
         model_facts = [
             n for n in nodes
@@ -403,7 +513,10 @@ class LayeredFactGraph:
         Preserves existing line positions as new facts arrive so prompt-prefix
         caching is not invalidated by recency re-sorting.
         """
-        nodes = list(self._nodes.values())
+        nodes = [
+            n for n in self._nodes.values()
+            if not (n.metadata or {}).get("stale")
+        ]
         targets = [n for n in nodes if n.kind == FactKind.TARGET.value]
         rest = [n for n in nodes if n.kind != FactKind.TARGET.value]
         return targets + rest
@@ -416,6 +529,9 @@ class LayeredFactGraph:
         append_only: bool = False,
     ) -> str:
         """Render a bounded Layer-1 + Layer-2 brief suitable for agent prompts."""
+        # Rendering is the moment the graph becomes prompt cost, so it is also
+        # the moment aging observations are demoted out of the prompt.
+        self.mark_stale()
         ordered_nodes = self._insertion_order() if append_only else self._brief_order()
         lines: list[str] = ["[LAYER-1 FACT INDEX]"]
         for node in ordered_nodes[:40]:
@@ -451,15 +567,38 @@ class LayeredFactGraph:
         return rendered[:max_chars]
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize the graph.
+
+        ``layer2_nodes`` is capped at the most recent non-stale nodes plus the
+        protected verdict anchors, so a long-running checkpoint payload stays
+        bounded; ``counts`` keeps the true totals for auditing.
+        """
+        live = [n for n in self._nodes.values()
+                if not (n.metadata or {}).get("stale")]
+        live.sort(key=lambda n: self._touched.get(n.fact_id, 0), reverse=True)
+        anchors = [n for n in live if n.kind in _PROTECTED_KINDS]
+        recent = [n for n in live if n.kind not in _PROTECTED_KINDS]
+        keep_ids = {n.fact_id for n in anchors}
+        for node in recent:
+            if len(keep_ids) >= _SERIALIZED_NODE_LIMIT:
+                break
+            keep_ids.add(node.fact_id)
         return {
             "schema": FACT_GRAPH_SCHEMA,
             "counts": {
                 "nodes": len(self._nodes),
+                "live_nodes": len(live),
+                "stale_nodes": len(self._nodes) - len(live),
+                "serialized_nodes": len(keep_ids),
+                "evicted": self._evicted_count,
                 "edges": len(self._edges),
                 "by_kind": _count_by_kind(self._nodes.values()),
             },
             "layer1_titles": self.layer1_index(limit=128),
-            "layer2_nodes": [node.to_dict() for node in self._nodes.values()],
+            "layer2_nodes": [
+                node.to_dict() for node in self._nodes.values()
+                if node.fact_id in keep_ids
+            ],
             "edges": [edge.to_dict() for edge in self._edges.values()],
         }
 
@@ -552,6 +691,20 @@ class LayeredFactGraph:
                 )
             )
             graph.add_edge(finding_node_id, target_node_id, "targets")
+
+        # When verification drops or replaces candidates, the corresponding
+        # candidate:* nodes must not linger as if they were still live.
+        live_candidates = {
+            f"candidate:{finding.vulnerability_id}" for finding in context.findings}
+        for fact_id, node in list(graph._nodes.items()):
+            if node.kind != FactKind.CANDIDATE.value:
+                continue
+            if fact_id in live_candidates:
+                continue
+            meta = dict(node.metadata or {})
+            meta["stale"] = True
+            meta["stale_reason"] = "absent_from_context_findings"
+            graph._nodes[fact_id] = replace(node, status="stale", metadata=meta)
 
         for verification in context.verifications:
             ver_node_id = f"verification:{verification.vulnerability_id}"

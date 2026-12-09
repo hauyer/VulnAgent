@@ -35,6 +35,7 @@ async def test_authorized_local_crash_reaches_verification(tmp_path: Path) -> No
             path=str(target),
             target_type=TargetType.SOURCE,
             metadata={
+                "admitted": True,
                 "fuzz_authorized": True,
                 "dynamic_validation": True,
                 "seed_dir": str(seeds),

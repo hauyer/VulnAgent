@@ -185,6 +185,105 @@ def load_registry(path: Path) -> dict:
     return data
 
 
+# --------------------------------------------------------------------------- #
+# stable case ids
+# --------------------------------------------------------------------------- #
+STABLE_ID_SCHEMA = "course-delivery-stable-ids/1"
+
+#: Default lock file for the case-number assignment.
+STABLE_IDS_PATH = "configs/course_delivery/stable_ids.json"
+
+
+def stable_ids_path(reg: dict) -> Path:
+    """Resolve where the ``key -> number`` lock lives for this registry."""
+    raw = str(reg.get("stable_ids_path") or STABLE_IDS_PATH)
+    path = Path(raw)
+    return path if path.is_absolute() else (REPO_ROOT / path)
+
+
+def load_stable_ids(path: Path) -> dict[str, int]:
+    """Read the persisted ``key -> number`` assignment (empty when absent)."""
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    raw = payload.get("ids") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    ids: dict[str, int] = {}
+    for key, value in raw.items():
+        try:
+            ids[str(key)] = int(value)
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+def save_stable_ids(path: Path, ids: dict[str, int]) -> None:
+    """Atomically persist the assignment (sorted, so diffs stay reviewable)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": STABLE_ID_SCHEMA,
+        "ids": {key: ids[key] for key in sorted(ids)},
+    }
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    tmp.replace(path)
+
+
+def assign_stable_ids(
+    cases: Iterable["BuiltCase"],
+    existing: dict[str, int],
+) -> tuple[dict[str, int], list[str]]:
+    """Assign immutable numbers: known keys keep theirs, new keys append.
+
+    A case inserted in the middle of the registry therefore takes the next
+    free number instead of shifting every later case's folder name.
+    """
+    ids = dict(existing)
+    problems: list[str] = []
+    used = set(ids.values())
+    next_free = (max(used) + 1) if used else 1
+    for case in cases:
+        if case.key in ids:
+            continue
+        while next_free in used:
+            next_free += 1
+        ids[case.key] = next_free
+        used.add(next_free)
+        next_free += 1
+    seen: dict[int, str] = {}
+    for key in sorted(ids):
+        number = ids[key]
+        if number in seen:
+            problems.append(
+                f"duplicate stable_id {number}: {seen[number]!r} and {key!r}"
+            )
+        seen[number] = key
+    return ids, problems
+
+
+def apply_stable_ids(cases: Iterable["BuiltCase"], ids: dict[str, int]) -> None:
+    """Rewrite each case folder (and report header) to its stable number."""
+    for case in cases:
+        number = ids.get(case.key)
+        if number is None or number == case.number:
+            continue
+        parts = case.folder.split("-", 2)
+        rest = parts[2] if len(parts) == 3 else case.folder
+        case.number = number
+        case.folder = f"CASE-{number:02d}-{rest}"
+        first, sep, tail = case.report.partition("\n")
+        if first.startswith("# CASE-"):
+            first = re.sub(r"^# CASE-\d+", f"# CASE-{number:02d}", first)
+            case.report = first + sep + tail
+
+
 def _check_registry_shape(reg: dict) -> list[str]:
     errors: list[str] = []
     for key in ("delivery", "benchmarks", "cases"):
@@ -2798,7 +2897,9 @@ def dirs_equal(left: Path, right: Path) -> bool:
 
 def generate(reg: dict, out_dir: Path, *, force: bool = False,
              only: Iterable[str] | None = None, prune: bool = False,
-             write_docs: bool = True) -> dict:
+             prune_dry_run: bool = False,
+             write_docs: bool = True,
+             lock_ids: bool = True) -> dict:
     """Create or incrementally update the long-lived delivery directory.
 
     * Default: only cases whose expected content differs are rewritten; other
@@ -2821,11 +2922,21 @@ def generate(reg: dict, out_dir: Path, *, force: bool = False,
     cases = bench_cases + doc_cases + campaign_cases
     only_set = set(only or [])
     out_dir.mkdir(parents=True, exist_ok=True)
-    if prune:
+    # Folder numbers are bound to registry keys, not to list position, so
+    # inserting a case no longer renames every later case.
+    lock_path = stable_ids_path(reg)
+    ids, id_problems = assign_stable_ids(cases, load_stable_ids(lock_path))
+    apply_stable_ids(cases, ids)
+    if lock_ids:
+        save_stable_ids(lock_path, ids)
+    pruned: list[str] = []
+    if prune or prune_dry_run:
         expected = {case.folder for case in cases}
         for stale in sorted(out_dir.glob("CASE-*")):
             if stale.is_dir() and stale.name not in expected:
-                shutil.rmtree(stale)
+                pruned.append(stale.name)
+                if prune:
+                    shutil.rmtree(stale)
     rows: list[dict] = []
     for case in cases:
         case_dir = out_dir / case.folder
@@ -2845,7 +2956,8 @@ def generate(reg: dict, out_dir: Path, *, force: bool = False,
             row = _existing_row(case, case_dir)
             row["status"] = "untouched" if case_dir.exists() else "missing"
         rows.append(row)
-    summary = {"cases": rows}
+    summary = {"cases": rows, "stable_ids": ids, "id_problems": id_problems,
+               "pruned": pruned, "prune_dry_run": prune_dry_run}
     if write_docs:
         (out_dir / "README.md").write_text(render_readme(reg, summary), encoding="utf-8")
         (out_dir / "INDEX.md").write_text(render_index(summary), encoding="utf-8")

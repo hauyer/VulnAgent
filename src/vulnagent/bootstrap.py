@@ -161,6 +161,10 @@ class ApplicationServices:
     course_import_service: Any = None
     course_task_executor: CourseTaskExecutionPort | None = None
     model_policy: ModelPolicy | None = None
+    #: Profile this graph was actually assembled with (``mock`` / ``v03-source``
+    #: / ``research`` / ``native``).  Routes use it to decide whether a task
+    #: must carry an explicit admission marker.
+    execution_profile: str = ""
 
 
 def build_mock_capabilities() -> CapabilityBundle:
@@ -754,6 +758,7 @@ def build_application(
         course_import_service=course_import_service,
         course_task_executor=course_task_executor,
         model_policy=model_policy,
+        execution_profile=execution_profile,
     )
 
 
@@ -763,13 +768,17 @@ def build_mock_application(
 ) -> ApplicationServices:
     """Build the default safe V0.2 mock application."""
 
+    resolved = settings if settings is not None else Settings()
     return build_application(
         build_mock_capabilities(),
         settings=settings,
         execution_profile=MOCK_PROFILE,
         # The mock profile is the deterministic architecture/contract harness,
-        # so the bounded observation loop stays explicitly enabled here.
-        observation_planner=ObservationLoopPlanner(),
+        # so the bounded observation loop stays explicitly enabled here.  The
+        # step cap comes from Settings, not from the module default, so a
+        # runtime policy change cannot silently disagree with the planner.
+        observation_planner=ObservationLoopPlanner(
+            max_agent_steps=resolved.max_agent_steps),
     )
 
 
@@ -794,7 +803,9 @@ def build_v03_source_application(
         build_v03_source_capabilities(resolved_settings),
         settings=resolved_settings,
         binary_reverse_workflow=reverse_workflow,
-        gap_planner=gap_planner or EvidenceGapPlanner(),
+        # Real targets fail closed: an absent admission marker blocks the task
+        # instead of being read as "admitted".
+        gap_planner=gap_planner or EvidenceGapPlanner(require_admission=True),
         execution_profile=V03_SOURCE_PROFILE,
     )
 

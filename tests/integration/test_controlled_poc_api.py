@@ -43,6 +43,7 @@ def test_controlled_poc_round_trip_is_confirmed_local_and_non_executing(
                 "target_path": "samples/source_demo/vulnerable.py",
                 "target_type": "source",
                 "language": "python",
+                "metadata": {"admitted": True},
             },
         ).json()
         task_id = task["task_id"]
@@ -131,6 +132,7 @@ def test_controlled_poc_rejects_unconfirmed_findings(tmp_path: Path) -> None:
             json={
                 "target_path": "samples/source_demo/vulnerable.py",
                 "target_type": "source",
+                "metadata": {"admitted": True},
             },
         ).json()
         task_id = task["task_id"]

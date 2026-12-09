@@ -54,6 +54,9 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Task:
             for name in ("local_authorized", "fuzz_authorized", "dynamic_validation")
         ):
             raise HTTPException(status_code=403, detail="research execution requires explicit local dynamic authorization")
+    # Source/project tasks on a real profile must carry an explicit admission
+    # marker. The mock profile is the deterministic harness and stays exempt so
+    # architecture/contract tests can build tasks without an intake record.
     if payload.metadata.get("audit_domain") == "software_code":
         normalized_path = payload.target_path.strip().replace("\\", "/")
         if payload.target_type not in {TargetType.SOURCE, TargetType.PROJECT}:
@@ -76,6 +79,17 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Task:
             raise HTTPException(status_code=400, detail="target_manifest_id must be a short opaque id")
         if protocol is None:
             raise HTTPException(status_code=400, detail="target_manifest_id requires experiment_protocol")
+    services = request.app.state.services
+    profile = str(
+        getattr(services, "execution_profile", "")
+        or getattr(getattr(services, "settings", None), "vulnagent_profile", "")
+    ).strip().casefold()
+    if profile != "mock" and payload.target_type in {TargetType.SOURCE, TargetType.PROJECT}:
+        if payload.metadata.get("admitted") is not True:
+            raise HTTPException(
+                status_code=403,
+                detail="source/project task requires admitted=true from the intake gate",
+            )
     target = Target(
         target_id=new_target_id(),
         path=payload.target_path,

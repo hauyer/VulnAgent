@@ -35,6 +35,7 @@ async def test_real_source_end_to_end(tmp_path: Path) -> None:
             target_id="real-source-target",
             path=str(tmp_path),
             target_type=TargetType.SOURCE,
+            metadata={"admitted": True},
         )
     )
 
@@ -71,7 +72,11 @@ def test_fastapi_real_source_resources(tmp_path: Path) -> None:
         install_gated_replay_confirmer(client.app.state.services)
         created = client.post(
             "/api/tasks",
-            json={"target_path": str(tmp_path), "target_type": "source"},
+            json={
+                "target_path": str(tmp_path),
+                "target_type": "source",
+                "metadata": {"admitted": True},
+            },
         )
         assert created.status_code == 201
         task_id = created.json()["task_id"]

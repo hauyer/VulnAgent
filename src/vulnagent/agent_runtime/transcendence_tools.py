@@ -288,10 +288,17 @@ async def _poc_execute(binary_path: str, poc_input: str, crashes: bool = False) 
     }
 
 
-async def _fp_gate(reproducible: bool = True, self_crash: bool = False, root_match: bool = True) -> dict:
+async def _fp_gate(reproducible: bool, self_crash: bool, root_match: bool) -> dict:
+    """Advisory checklist only: the caller supplies every input.
+
+    Returns ``advisory_only=True`` so no downstream consumer can mistake this
+    for an independent verification verdict (that lives in the verification
+    layer and must come from executed evidence).
+    """
     gate = FalsePositiveGate()
     result = gate.evaluate(reproducible=reproducible, harness_self_crash=self_crash, root_cause_matches=root_match)
-    return {"passed": result.passed, "reason": result.reason, "gates": result.gates}
+    return {"passed": result.passed, "reason": result.reason,
+            "gates": result.gates, "advisory_only": True}
 
 
 async def _patch_generate(root_cause: str, target_function: str) -> dict:

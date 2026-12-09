@@ -238,6 +238,9 @@ async def _run_full(
             target_id=str(sample["sample_id"]),
             path=str(target_path),
             target_type=TargetType.SOURCE,
+            # Benchmark samples are local, pre-admitted course fixtures; the
+            # non-mock profile requires the marker to be explicit.
+            metadata={"admitted": True},
         )
     )
     started = perf_counter()

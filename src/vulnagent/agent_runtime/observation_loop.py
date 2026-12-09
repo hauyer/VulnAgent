@@ -179,6 +179,10 @@ class ObservationPlan:
     degraded_reason: str
     progress: ProgressVerdict
     termination_detail: str | None = None
+    #: "active" once the graph carries at least one live HYPOTHESIS node;
+    #: "unavailable_no_hypotheses" when the whitebox-hypothesis branch
+    #: contributes nothing, so callers cannot report it as in effect.
+    hypothesis_branch_status: str = "unavailable_no_hypotheses"
 
     def to_public_dict(self) -> dict[str, object]:
         targets = [target.to_public_dict() for target in self.targets]
@@ -186,6 +190,7 @@ class ObservationPlan:
             "schema": SCHEMA,
             "round": self.round_index,
             "ledger_digest": self.ledger_digest,
+            "hypothesis_branch_status": self.hypothesis_branch_status,
             "targets": targets,
             "route": self.route.value,
             "termination_reason": self.termination,
@@ -208,6 +213,7 @@ class ObservationLoopPlanner:
         *,
         max_extra_rounds: int = MAX_EXTRA_ROUNDS,
         max_agent_steps: int = MAX_AGENT_STEPS,
+        require_admission: bool = False,
     ) -> None:
         if max_extra_rounds < 0:
             raise ValueError("max_extra_rounds cannot be negative")
@@ -215,6 +221,8 @@ class ObservationLoopPlanner:
             raise ValueError("max_agent_steps must be positive")
         self.max_extra_rounds = max_extra_rounds
         self.max_agent_steps = max_agent_steps
+        # Non-mock profiles fail closed: no admission marker means blocked.
+        self.require_admission = require_admission
 
     # ------------------------------------------------------------------
     def plan(
@@ -335,6 +343,7 @@ class ObservationLoopPlanner:
             degraded=degraded,
             degraded_reason=degraded_reason,
             progress=progress,
+            hypothesis_branch_status=self._hypothesis_branch_status(context),
         )
 
     # ------------------------------------------------------------------
@@ -346,7 +355,7 @@ class ObservationLoopPlanner:
         ledger: ObservationLedger,
         known_evidence: set[str],
     ) -> ObservationTarget | None:
-        admitted = bool(task.target.metadata.get("admitted", True))
+        admitted = self._admitted_marker(task)
         type_origin = _value(ledger, "harness.type_origin")
         if admitted and type_origin != "confused":
             return None
@@ -355,11 +364,22 @@ class ObservationLoopPlanner:
             gap_kind=EvidenceGapKind.TARGET_BLOCKED,
             action=PlannedAction.STOP_BLOCKED,
             rationale="target is blocked by admittance or a confused type origin",
-            parameters={"type_origin": type_origin, "admitted": admitted},
+            parameters={
+                "type_origin": type_origin,
+                "admitted": admitted,
+                "admission_marker_missing": "admitted" not in (task.target.metadata or {}),
+            },
             expected={},
             observations=[ledger.get("harness.type_origin")],
             known_evidence=known_evidence,
         )
+
+    def _admitted_marker(self, task: Task) -> bool:
+        """Admission is an explicit grant, never an implicit default."""
+        meta = task.target.metadata or {}
+        if "admitted" in meta:
+            return bool(meta.get("admitted"))
+        return not self.require_admission
 
     def _observation_unavailable(
         self,
@@ -712,6 +732,19 @@ class ObservationLoopPlanner:
             satisfied_target_ids=(),
             reason=reason,
         )
+
+    def _hypothesis_branch_status(self, context: AnalysisContext) -> str:
+        """Report whether the whitebox-hypothesis branch is actually populated."""
+        raw_graph = (
+            context.metadata.get("fact_graph")
+            if isinstance(context.metadata, dict)
+            else None
+        )
+        if not isinstance(raw_graph, dict):
+            return "unavailable_no_hypotheses"
+        graph = LayeredFactGraph.from_dict(raw_graph)
+        live = graph.layer1_index(kinds=(FactKind.HYPOTHESIS.value,), limit=1)
+        return "active" if live else "unavailable_no_hypotheses"
 
     def _fact_graph_hypothesis_gap(
         self,

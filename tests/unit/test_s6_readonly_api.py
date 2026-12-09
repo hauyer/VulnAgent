@@ -86,7 +86,12 @@ def test_trace_detail_redacts_and_excludes_gt() -> None:
     sample = _REPO / "samples" / "source_demo"
     with TestClient(create_app()) as client:
         created = client.post(
-            "/tasks", json={"target_path": str(sample), "target_type": "source"}
+            "/tasks",
+            json={
+                "target_path": str(sample),
+                "target_type": "source",
+                "metadata": {"admitted": True},
+            },
         ).json()
         task_id = created["task_id"]
         client.post(f"/tasks/{task_id}/run")
@@ -161,6 +166,7 @@ def test_create_task_validates_protocol_and_manifest_reference() -> None:
             "target_path": "samples/source_demo",
             "target_type": "project",
             "metadata": {
+                "admitted": True,
                 "experiment_protocol": "external_unknown",
                 "target_manifest_id": "opaque-x",
             },
@@ -174,7 +180,12 @@ def test_run_writes_run_id_into_metadata() -> None:
     sample = _REPO / "samples" / "source_demo"
     with TestClient(create_app()) as client:
         created = client.post(
-            "/tasks", json={"target_path": str(sample), "target_type": "source"}
+            "/tasks",
+            json={
+                "target_path": str(sample),
+                "target_type": "source",
+                "metadata": {"admitted": True},
+            },
         ).json()
         task_id = created["task_id"]
         assert "run_id" not in created["metadata"]

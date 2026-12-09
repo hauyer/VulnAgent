@@ -11,7 +11,11 @@ def test_health_and_task_workflow() -> None:
         assert client.get("/health").json() == {"status": "ok", "service": "vulnagent"}
         created = client.post(
             "/tasks",
-            json={"target_path": str(sample), "target_type": "source"},
+            json={
+                "target_path": str(sample),
+                "target_type": "source",
+                "metadata": {"admitted": True},
+            },
         )
         assert created.status_code == 201
         task_id = created.json()["task_id"]

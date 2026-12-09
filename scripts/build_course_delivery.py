@@ -33,19 +33,47 @@ def _resolve(value: str) -> Path:
     return path if path.is_absolute() else (REPO_ROOT / path)
 
 
-def run_check(reg: dict, out_dir: Path) -> list[str]:
+def run_check(reg: dict, out_dir: Path) -> tuple[list[str], list[str]]:
+    """Return ``(problems, warnings)``.
+
+    Problems fail the command; warnings are reported but tolerated (missing
+    fields on legacy cases and stale folders cannot block a build).
+    """
     problems: list[str] = []
+    warnings: list[str] = []
     problems.extend(cd.check_source_literals(Path(cd.__file__)))
     problems.extend(cd._check_registry_shape(reg))
     problems.extend(cd.check_registry_values(reg))
 
+    # Registry identity: keys must be unique; stable ids must be unique too.
+    keys = [str(case.get("key")) for case in reg.get("cases", [])]
+    keys += [str(item.get("key")) for item in reg.get("campaign_runs", [])]
+    seen_keys: dict[str, int] = {}
+    for key in keys:
+        seen_keys[key] = seen_keys.get(key, 0) + 1
+    for key, count in sorted(seen_keys.items()):
+        if count > 1:
+            problems.append(f"duplicate registry key: {key!r} ({count}x)")
+
+    lock_path = cd.stable_ids_path(reg)
+    ids = cd.load_stable_ids(lock_path)
+    seen_ids: dict[int, str] = {}
+    for key, number in sorted(ids.items()):
+        if number in seen_ids:
+            problems.append(
+                f"duplicate stable_id {number}: {seen_ids[number]!r} and {key!r}")
+        seen_ids[number] = key
+    if not lock_path.is_file():
+        warnings.append(
+            f"stable id lock missing: {cd._repo_rel(lock_path)} (first build will create it)")
+
     if not out_dir.exists():
         problems.append(f"output directory missing: {out_dir} (run the build first)")
-        return problems
+        return problems, warnings
 
     with tempfile.TemporaryDirectory() as td:
         expected_root = Path(td) / "bundle"
-        summary = cd.generate(reg, expected_root, write_docs=True)
+        summary = cd.generate(reg, expected_root, write_docs=True, lock_ids=False)
         for row in summary["cases"]:
             folder = row["folder"]
             expected = expected_root / folder
@@ -53,6 +81,10 @@ def run_check(reg: dict, out_dir: Path) -> list[str]:
             if not actual.exists():
                 problems.append(f"missing case folder: {folder}")
                 continue
+            missing = row.get("missing")
+            if isinstance(missing, int) and missing >= 8:
+                warnings.append(
+                    f"{folder}: {missing} required fields missing (legacy case)")
             for item in cd.diff_dirs(expected, actual):
                 problems.append(f"{folder}: {item}")
         for name in ("README.md", "INDEX.md"):
@@ -63,7 +95,12 @@ def run_check(reg: dict, out_dir: Path) -> list[str]:
                 continue
             if expected.read_bytes() != actual.read_bytes():
                 problems.append(f"changed: {name}")
-    return problems
+        expected_folders = {row["folder"] for row in summary["cases"]}
+        for stale in sorted(out_dir.glob("CASE-*")):
+            if stale.is_dir() and stale.name not in expected_folders:
+                warnings.append(
+                    f"stale folder not in registry: {stale.name} (use --prune)")
+    return problems, warnings
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -78,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="rebuild the selected cases from scratch")
     parser.add_argument("--prune", action="store_true",
                         help="remove CASE-* folders that are no longer in the registry")
+    parser.add_argument("--prune-dry-run", action="store_true",
+                        help="list the CASE-* folders --prune would delete, delete nothing")
     parser.add_argument("--check", action="store_true",
                         help="verify per-case determinism and generator hygiene")
     args = parser.parse_args(argv)
@@ -86,7 +125,11 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = _resolve(args.out)
 
     if args.check:
-        problems = run_check(reg, out_dir)
+        problems, warnings = run_check(reg, out_dir)
+        if warnings:
+            print(f"WARNINGS ({len(warnings)}):")
+            for item in warnings[:200]:
+                print(f"  - {item}")
         if problems:
             print(f"CHECK FAILED ({len(problems)} problem(s)):")
             for item in problems[:200]:
@@ -97,7 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     summary = cd.generate(reg, out_dir, force=args.force, only=args.only,
-                          prune=args.prune)
+                          prune=args.prune,
+                          prune_dry_run=args.prune_dry_run)
     manifest_source = out_dir / "INDEX.md"
     if manifest_source.is_file():
         (out_dir / "manifest.json").write_text(
@@ -105,13 +149,20 @@ def main(argv: list[str] | None = None) -> int:
             + "\n",
             encoding="utf-8",
         )
+    if summary["id_problems"]:
+        print(f"STABLE ID PROBLEMS ({len(summary['id_problems'])}):")
+        for item in summary["id_problems"]:
+            print(f"  - {item}")
+    if summary["pruned"]:
+        verb = "would prune" if summary["prune_dry_run"] else "pruned"
+        print(f"{verb}: " + ", ".join(summary["pruned"]))
     counts: dict[str, int] = {}
     for row in summary["cases"]:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
         print(f"[{row['status']:9}] {row['folder']}")
     print("summary: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     print(f"output: {out_dir}")
-    return 0
+    return 1 if summary["id_problems"] else 0
 
 
 if __name__ == "__main__":
