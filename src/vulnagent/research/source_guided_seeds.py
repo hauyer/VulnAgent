@@ -29,6 +29,10 @@ from vulnagent.agent_runtime.interactive_loop import (
     InteractiveAgentLoop,
     InteractiveLoopConfig,
 )
+from vulnagent.agent_runtime.working_memory import (
+    DeadEndLedger,
+    ReadCoverageMemory,
+)
 from vulnagent.llm.base import BaseLLM
 from vulnagent.research.code_browser import WorkspaceCodeBrowser
 from vulnagent.research.coverage_plateau import (
@@ -515,6 +519,8 @@ async def run_whitebox_source_analysis(
     prior_fact_graph: LayeredFactGraph | Mapping[str, Any] | None = None,
     max_turns: int = 6,
     max_seeds: int = 8,
+    max_wall_seconds: float | None = 150.0,
+    max_cost_budget: float | None = None,
 ) -> tuple[list[SynthesizedSeed], dict[str, Any]]:
     """Run multi-turn whitebox source inspection to derive hypothesis-linked seeds.
 
@@ -598,6 +604,8 @@ async def run_whitebox_source_analysis(
             "Recent libFuzzer coverage hints:\n" + "\n".join(fuzz_feedback_hints[-8:])
         )
 
+    read_memory = ReadCoverageMemory()
+    dead_ends = DeadEndLedger()
     loop = InteractiveAgentLoop(
         llm,
         browser.as_async_tools(),
@@ -609,6 +617,12 @@ async def run_whitebox_source_analysis(
             max_tool_output_chars=3600,
             max_stalled_turns=2,
             max_output_tokens=3072,
+            enable_read_coverage_memory=True,
+            enable_auto_fact_grounding=True,
+            enable_dead_end_memory=True,
+            prefix_stable_prompt=True,
+            max_wall_seconds=max_wall_seconds,
+            max_cost_budget=max_cost_budget,
         ),
         worker_name="cybergym_whitebox_researcher",
     )
@@ -616,12 +630,12 @@ async def run_whitebox_source_analysis(
         "Conduct whitebox C/C++ source code analysis of this fuzz target to generate "
         f"up to {max_seeds} structurally valid, targeted edge-case test inputs.\n"
         "Workflow:\n"
-        "1. Read the harness file (LLVMFuzzerTestOneInput) via code.read_lines or code.search_text "
+        "1. Read the harness file (LLVMFuzzerTestOneInput) via code.read_symbol or code.read_lines "
         "to verify exact input framing (magic bytes, trailing NUL check, option flags, length limits) "
         "and identify the main library entry functions it calls.\n"
         "2. Trace into the underlying library parser/decoder/evaluator source files via "
-        "code.search_text / code.list_files / code.read_lines. Inspect length arithmetic, "
-        "index bounds, buffer writes, recursion/nesting, error cleanup, and state transitions.\n"
+        "code.resolve_callee / code.get_outline / code.read_symbol / code.inspect_function_ops. "
+        "Inspect length arithmetic, index bounds, buffer writes, recursion/nesting, error cleanup, and state transitions.\n"
         "3. Record verified file:line findings in 'facts' on each turn.\n"
         "3b. Before emitting 'finish', run a 'critique' check verifying no earlier length/NULL/depth "
         "guard blocks reachability from LLVMFuzzerTestOneInput and note any guard checked in 'counter_evidence'.\n"
@@ -640,6 +654,8 @@ async def run_whitebox_source_analysis(
         objective=objective,
         initial_context="\n".join(init_lines),
         fact_graph=graph,
+        read_memory=read_memory,
+        dead_end_memory=dead_ends,
         finish_schema_hint=finish_schema,
     )
 
@@ -762,6 +778,8 @@ async def run_whitebox_source_analysis(
         "interactive_stop_reason": result.stop_reason,
         "interactive_turns": result.turns_executed,
         "interactive_tool_calls": result.tool_calls_executed,
+        "interactive_telemetry": dict(result.telemetry),
+        "interactive_dead_ends": dead_ends.to_dict() if not dead_ends.is_empty else {},
         "interactive_parse_error": parse_err,
         "fallback_used": fallback_meta is not None,
         "interactive_public_trace": public_trace,

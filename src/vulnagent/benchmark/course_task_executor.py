@@ -154,6 +154,16 @@ class VulnGymCourseTaskExecutor:
         localization_mode = spec.get("localization_mode")
         if localization_mode == "interactive_code_browser":
             runner_options["localization_mode"] = localization_mode
+        localization_strategy = spec.get("localization_strategy")
+        if localization_strategy in {
+            "dual_parallel",
+            "single_explorer",
+            "single_with_verifier",
+        }:
+            runner_options["localization_strategy"] = localization_strategy
+        dual_max_turns = spec.get("dual_max_turns")
+        if isinstance(dual_max_turns, int) and not isinstance(dual_max_turns, bool) and dual_max_turns >= 2:
+            runner_options["dual_max_turns"] = dual_max_turns
         runner = CourseExamRunner(
             task_dir,
             output_dir,

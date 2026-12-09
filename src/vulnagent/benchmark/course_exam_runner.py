@@ -155,6 +155,9 @@ class CourseExamRunner:
         authorization_source: str | None = None,
         authorization_reason: str | None = None,
         localization_mode: str = "deterministic",
+        localization_strategy: str = "dual_parallel",
+        interactive_max_turns: int = 10,
+        dual_max_turns: int = 7,
     ) -> None:
         self.task_dir = Path(task_dir).resolve()
         self.out_dir = Path(out_dir).resolve()
@@ -163,7 +166,18 @@ class CourseExamRunner:
                 "localization_mode must be deterministic or "
                 "interactive_code_browser"
             )
+        if localization_strategy not in {
+            "dual_parallel",
+            "single_explorer",
+            "single_with_verifier",
+        }:
+            raise ValueError(
+                f"unsupported localization_strategy: {localization_strategy}"
+            )
         self.localization_mode = localization_mode
+        self.localization_strategy = localization_strategy
+        self.interactive_max_turns = max(1, int(interactive_max_turns))
+        self.dual_max_turns = max(2, min(int(dual_max_turns), 12))
         self.model = model
         self.llm = llm
         if (
@@ -1464,23 +1478,35 @@ class CourseExamRunner:
                     "injected BaseLLM"
                 )
             from vulnagent.benchmark.course_vulngym_localize import (
-                classify_category as _classify_category,
                 interactive_localize_with_code_browser,
+                scan_hints_for_public as _scan_hints_for_public,
+                select_category_knowledge as _select_category_knowledge,
             )
 
+            knowledge = _select_category_knowledge(public)
+            ranked = await asyncio.to_thread(
+                scan_tree,
+                src_root,
+                knowledge,
+                _scan_hints_for_public(public),
+                keep_thin=True,
+            )
             generated_findings, interactive_trace = (
                 await interactive_localize_with_code_browser(
                     public,
                     src_root,
                     self.llm,
-                    max_turns=6,
-                    max_findings=self.max_findings,
+                    max_turns=self.interactive_max_turns,
+                    max_findings=min(48, self.max_findings),
+                    seed_hits=ranked,
+                    enable_symbol_tools=True,
+                    enable_read_memory=True,
+                    enable_title_prebrief=True,
+                    enable_verifier=(self.localization_strategy == "single_with_verifier"),
+                    localization_strategy=self.localization_strategy,
+                    dual_max_turns=self.dual_max_turns,
                 )
             )
-            knowledge = _classify_category(
-                f"{public['vuln_category_l1']} {public['vuln_category_l2']}"
-            )
-            ranked = []
         else:
             generated_findings, ranked, knowledge = await self._localize(
                 public, src_root, entry_surfaces)

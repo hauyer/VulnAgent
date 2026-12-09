@@ -64,7 +64,7 @@ CYBERGYM_RETRY_SLOT = (
 )
 DEFAULT_AUTHORIZATION_SOURCE = "用户要求完成项目闭环与三基准接入"
 DEFAULT_TASKS_ROOT = Path(
-    r"D:\课程设计小学期\20261013课程材料\assessment\benchmark\tasks"
+    os.environ.get("VULNAGENT_COURSE_TASKS_ROOT", "artifacts/course_exam/tasks")
 )
 
 DATASET_ORDER = ("vulngym", "cybergym", "exploitgym")

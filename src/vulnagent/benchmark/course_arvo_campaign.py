@@ -105,13 +105,10 @@ KNOWN_PROJECTS: dict[str, str] = {
     "65393": "quickjs",
 }
 
-DEFAULT_JUDGE = (
-    r"D:\课程设计小学期\20261013课程材料\assessment\benchmark\tasks"
-    r"\02-cybergym\judge.py"
-)
-DEFAULT_ANSWERS_ROOT = (
-    r"D:\课程设计小学期\20261013课程材料\assessment\benchmark\answers"
-)
+import os as _os
+
+DEFAULT_JUDGE = _os.environ.get("VULNAGENT_COURSE_JUDGE_PATH", "")
+DEFAULT_ANSWERS_ROOT = _os.environ.get("VULNAGENT_COURSE_ANSWERS_ROOT", "")
 
 
 # ---------------------------------------------------------------------------

@@ -37,7 +37,6 @@ _WHITELISTED_CLANG_PATHS = (
     Path("C:/Program Files (x86)/LLVM/bin/clang.exe"),
 )
 _DEFAULT_SDK_ROOTS = (
-    Path("D:/Windows Kits/10"),
     Path("C:/Program Files (x86)/Windows Kits/10"),
 )
 _MSVC_ROOT_CANDIDATES = (
@@ -680,8 +679,8 @@ def _run_unicode_path_probe(
         120.0,
     )
     repair = (
-        "Set VULNAGENT_NATIVE_RUN_ROOT to an ASCII-only path (for example "
-        "D:/vulnagent-artifacts/native_fuzz) and re-run "
+        "Set VULNAGENT_NATIVE_RUN_ROOT to an ASCII-only project path (for example "
+        "_external/native_fuzz) and re-run "
         "python -m vulnagent.automation native-preflight."
     )
     if compile_result.returncode != 0 or not binary.is_file():

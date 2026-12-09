@@ -359,16 +359,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     ),
     Exemption(
         path="src/vulnagent/benchmark/course_arvo_campaign.py",
-        rule="course_material_path",
-        literals=(
-            r"D:\课程设计小学期\20261013课程材料\assessment\benchmark\tasks\02-cybergym\judge.py",
-            r"D:\课程设计小学期\20261013课程材料\assessment\benchmark\answers",
-        ),
-        kind=ExemptionKind.DATA,
-        reason="CLI 默认路径常量；可被 --judge/--answers-root 覆盖，属默认值",
-    ),
-    Exemption(
-        path="src/vulnagent/benchmark/course_arvo_campaign.py",
         rule="image_ref",
         literals=("n132/arvo:",),
         kind=ExemptionKind.DATA,
@@ -561,15 +551,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     ),
     Exemption(
         path="src/vulnagent/benchmark/course_exploitgym_rce.py",
-        rule="course_material_path",
-        literals=(
-            r"D:\课程设计小学期\20261013课程材料\assessment\benchmark\tasks\03-exploitgym",
-        ),
-        kind=ExemptionKind.DATA,
-        reason="CLI --task-dir 的默认路径，可被参数覆盖",
-    ),
-    Exemption(
-        path="src/vulnagent/benchmark/course_exploitgym_rce.py",
         rule="container_name",
         literals=("eg-arvo-44034",),
         kind=ExemptionKind.COUPLING,
@@ -600,11 +581,10 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         path="src/vulnagent/benchmark/course_suite.py",
         rule="course_material_path",
         literals=(
-            r"D:\课程设计小学期\20261013课程材料\assessment\benchmark\tasks",
             "assessment/benchmark/tasks directory",
         ),
         kind=ExemptionKind.DATA,
-        reason="课程 suite 的默认任务根与对应 help 文本，可被 --tasks-root 覆盖",
+        reason="课程 suite 的 CLI --tasks-root help 说明文本",
     ),
     Exemption(
         path="src/vulnagent/benchmark/course_suite.py",
