@@ -822,7 +822,21 @@ class OpenAICompatibleLLM(BaseLLM):
         if wire_tools:
             payload["tools"] = wire_tools
             if tool_choice:
-                payload["tool_choice"] = tool_choice
+                if (
+                    isinstance(tool_choice, Mapping)
+                    and tool_choice.get("type") == "function"
+                    and isinstance(tool_choice.get("function"), Mapping)
+                    and tool_choice["function"].get("name")
+                ):
+                    fn_name = str(tool_choice["function"]["name"])
+                    payload["tool_choice"] = {
+                        "type": "function",
+                        "function": {
+                            "name": logical_to_wire.get(fn_name, _to_wire_tool_name(fn_name)),
+                        },
+                    }
+                else:
+                    payload["tool_choice"] = tool_choice
 
         return await self._dispatch_chat_payload(
             payload,

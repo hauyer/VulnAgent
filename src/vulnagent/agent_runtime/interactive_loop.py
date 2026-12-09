@@ -986,17 +986,26 @@ class InteractiveAgentLoop:
         async def _call_native(
             turn_idx: int,
             active_tools: Sequence[LLMToolDefinition],
+            *,
+            tool_choice: str | dict[str, Any] | None = None,
         ) -> tuple[LLMResponse | None, str, bool]:
             call_started_iso = utc_now_iso()
             call_clock = time.monotonic()
             digest_src = "\n".join(f"{m.role}:{m.content[:200]}" for m in messages)
             try:
-                resp = await self.llm.chat_with_tools(
-                    messages,
-                    tools=active_tools,
-                    max_tokens=self.config.max_output_tokens,
-                    temperature=self.config.temperature,
-                )
+                call_kw: dict[str, Any] = {
+                    "tools": active_tools,
+                    "max_tokens": self.config.max_output_tokens,
+                    "temperature": self.config.temperature,
+                }
+                if tool_choice is not None:
+                    sig = inspect.signature(self.llm.chat_with_tools)
+                    if "tool_choice" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    ):
+                        call_kw["tool_choice"] = tool_choice
+                resp = await self.llm.chat_with_tools(messages, **call_kw)
                 usage_records.append(resp.usage)
                 self._record_observability_call(
                     turn=turn_idx,
@@ -1039,15 +1048,41 @@ class InteractiveAgentLoop:
                 return None, f"{type(exc).__name__}: {str(exc)[:140]}", False
 
         def _extract_finish_answer(tc: LLMToolCall) -> tuple[dict[str, Any], str, str, float | None, tuple[str, ...]]:
-            args = tc.arguments if isinstance(tc.arguments, Mapping) else {}
-            raw_ans = args.get("answer")
+            args: Mapping[str, Any] = tc.arguments if isinstance(tc.arguments, Mapping) else {}
+            if not args and tc.raw_arguments:
+                try:
+                    recovered = _parse_json_object(tc.raw_arguments)
+                    if isinstance(recovered, Mapping):
+                        args = recovered
+                except Exception:
+                    pass
+            raw_ans: Any = args.get("answer")
+            if isinstance(raw_ans, str) and raw_ans.strip():
+                try:
+                    raw_ans = _parse_json_object(raw_ans)
+                except Exception:
+                    pass
             if isinstance(raw_ans, Mapping):
-                ans = dict(raw_ans)
+                ans: dict[str, Any] = dict(raw_ans)
             else:
                 ans = {
                     k: v for k, v in args.items()
                     if k not in {"rationale", "counter_evidence", "confidence", "facts"}
                 }
+            # Unwrap double-nested {"answer": {"findings": ...}} or {"answer": "{...}"}
+            for _ in range(2):
+                if "findings" in ans or "answer" not in ans:
+                    break
+                inner = ans.get("answer")
+                if isinstance(inner, str) and inner.strip():
+                    try:
+                        inner = _parse_json_object(inner)
+                    except Exception:
+                        break
+                if isinstance(inner, Mapping):
+                    ans = dict(inner)
+                else:
+                    break
             rat = str(args.get("rationale") or "")[:300]
             ce = str(args.get("counter_evidence") or "")[:240]
             raw_conf = args.get("confidence")
@@ -1372,9 +1407,13 @@ class InteractiveAgentLoop:
                 )
             )
             # Fallback forced final turn (loop already exited without finish_investigation):
-            # restrict tools strictly to [finish_tool_def] so the model cannot waste this
-            # last recovery call on another code.read_lines and return an empty answer.
-            resp_f, err_f, _ = await _call_native(len(trace) + 1, [finish_tool_def])
+            # restrict tools strictly to [finish_tool_def] AND pass explicit tool_choice so
+            # the model cannot waste this recovery call on another tool or return empty {}.
+            resp_f, err_f, _ = await _call_native(
+                len(trace) + 1,
+                [finish_tool_def],
+                tool_choice={"type": "function", "function": {"name": "finish_investigation"}},
+            )
             if resp_f is not None:
                 finish_tc = next(
                     (tc for tc in resp_f.tool_calls if tc.name == "finish_investigation"),
@@ -1398,13 +1437,76 @@ class InteractiveAgentLoop:
                     try:
                         parsed_f = _parse_json_object(resp_f.text)
                         raw_ans = parsed_f.get("answer")
+                        if isinstance(raw_ans, str) and raw_ans.strip():
+                            raw_ans = _parse_json_object(raw_ans)
                         final_answer = (
                             dict(raw_ans) if isinstance(raw_ans, Mapping) else dict(parsed_f)
                         )
                     except Exception:
                         final_answer = {"summary": resp_f.text.strip()[:1200]}
+                    trace.append(
+                        InteractiveTurnRecord(
+                            turn=len(trace) + 1,
+                            action="finish",
+                            rationale="forced final turn parsed from text",
+                            phase="synthesize",
+                        )
+                    )
+                else:
+                    # Provider returned a non-finish tool call with empty text despite tool_choice;
+                    # record it explicitly and run 1 plain JSON recovery call so 7 turns aren't lost.
+                    trace.append(
+                        InteractiveTurnRecord(
+                            turn=len(trace) + 1,
+                            action="error",
+                            rationale="forced final turn ignored finish_investigation; trying JSON recovery",
+                            stalled=True,
+                            error=f"returned tools={[tc.name for tc in resp_f.tool_calls]}",
+                        )
+                    )
+                    try:
+                        rec_prompt = (
+                            f"OBJECTIVE:\n{objective}\n\n"
+                            f"{graph.render_compact_brief(max_chars=2600, append_only=True)}\n\n"
+                            "Return ONLY a single valid JSON object matching:\n"
+                            f"{finish_schema_hint or '{\"findings\":[]}'}"
+                        )
+                        rec_resp = await self.llm.generate_with_usage(
+                            rec_prompt,
+                            system_prompt="Output one valid JSON object only with zero private reasoning.",
+                            max_tokens=self.config.max_output_tokens,
+                            temperature=0.0,
+                            response_format={"type": "json_object"},
+                        )
+                        usage_records.append(rec_resp.usage)
+                        parsed_rec = _parse_json_object(rec_resp.text)
+                        raw_rec = parsed_rec.get("answer")
+                        if isinstance(raw_rec, str) and raw_rec.strip():
+                            raw_rec = _parse_json_object(raw_rec)
+                        final_answer = (
+                            dict(raw_rec) if isinstance(raw_rec, Mapping) else dict(parsed_rec)
+                        )
+                        trace.append(
+                            InteractiveTurnRecord(
+                                turn=len(trace) + 1,
+                                action="finish",
+                                rationale="recovered structured answer via JSON fallback",
+                                phase="synthesize",
+                            )
+                        )
+                    except Exception as rec_exc:
+                        model_errors.append(f"json_recovery_failed: {type(rec_exc).__name__}")
             elif err_f:
                 model_errors.append(err_f)
+                trace.append(
+                    InteractiveTurnRecord(
+                        turn=len(trace) + 1,
+                        action="error",
+                        rationale="forced final turn call failed",
+                        stalled=True,
+                        error=err_f,
+                    )
+                )
 
         p_tok, c_tok, o_tok, t_tok, total_cost = _usage_totals()
         cache_hit_ratio = round(c_tok / p_tok, 4) if p_tok > 0 else 0.0

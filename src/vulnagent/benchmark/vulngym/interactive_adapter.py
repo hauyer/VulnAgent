@@ -52,7 +52,7 @@ def _build_title_file_prebrief(
         if not basename:
             continue
         has_dir_qualifier = "/" in norm_hint
-        listing = browser.list_files(glob_pattern=f"**/{basename}", limit=30)
+        listing = browser.list_files(glob_pattern=f"**/{basename}", limit=80)
         prod_matches: list[str] = []
         for rel in (listing.get("files") or []):
             rel_norm = normalize_course_path(str(rel))
@@ -63,13 +63,36 @@ def _build_title_file_prebrief(
             if has_dir_qualifier and not rel_norm.endswith(norm_hint):
                 continue
             prod_matches.append(rel_norm)
-        # Ambiguity guard: bare generic basenames (e.g. index.ts, routes.py,
-        # __init__.py) that match >5 production files would inject arbitrary
-        # distractor outlines into Turn 1; skip them.
+        # Ambiguity guard: when a bare basename (e.g. routes.py, service.go) matches
+        # >5 production files, disambiguate using seed_hits + distinctive title tokens
+        # instead of blindly dropping every match.
         if not has_dir_qualifier and (
             len(prod_matches) > 5 or bool(listing.get("truncated"))
         ):
-            continue
+            import re as _re
+
+            _generic_stop = {
+                "missing", "bypass", "injection", "remote", "execution", "arbitrary",
+                "unauthorized", "authentication", "authorization", "access", "control",
+                "server", "client", "route", "routes", "service", "index", "handler",
+                "vulnerability", "allows", "leading", "via", "and", "the", "for",
+                "with", "from", "ghsa", "cve",
+            }
+            expanded_title = _re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", title)
+            title_toks = [
+                tok.lower()
+                for tok in _re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}", expanded_title)
+                if tok.lower() not in _generic_stop and not tok.lower().startswith(("cve-", "ghsa-"))
+            ]
+            disambiguated = [
+                rel_norm
+                for rel_norm in prod_matches
+                if score_by_file.get(rel_norm, 0) > 0
+                or any(tok in rel_norm.lower() for tok in title_toks)
+            ]
+            if not disambiguated:
+                continue
+            prod_matches = disambiguated[:8]
         for rel_norm in prod_matches:
             seen_files.add(rel_norm)
             exact_suffix = 0 if (norm_hint and rel_norm.endswith(norm_hint)) else 1

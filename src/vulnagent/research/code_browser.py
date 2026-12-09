@@ -367,7 +367,7 @@ class WorkspaceCodeBrowser:
         self,
         source_root: str | Path,
         *,
-        max_files: int = 12_000,
+        max_files: int = 50_000,
         extra_denylist: tuple[str, ...] = (),
     ) -> None:
         self.root = Path(source_root).resolve()
@@ -436,7 +436,11 @@ class WorkspaceCodeBrowser:
         return resolved
 
     def _walk_files(self, start: Path) -> list[tuple[str, Path]]:
-        results: list[tuple[str, Path]] = []
+        # Two-bucket indexing: production source code is ALWAYS prioritized ahead of
+        # tests, examples, and non-workflow JSON files so giant monorepos (15k+ files)
+        # never truncate production modules like `packages/nodes-base/nodes/Xml/...`.
+        prod_code: list[tuple[str, Path]] = []
+        secondary: list[tuple[str, Path]] = []
         for current, dirnames, filenames in os.walk(start, topdown=True, followlinks=False):
             current_path = Path(current)
             dirnames[:] = sorted(
@@ -446,12 +450,13 @@ class WorkspaceCodeBrowser:
                 and not (current_path / name).is_symlink()
             )
             for name in sorted(filenames):
-                if len(results) >= self.max_files:
-                    return results
+                if len(prod_code) >= self.max_files:
+                    return prod_code
                 path = current_path / name
                 if path.is_symlink() or not path.is_file():
                     continue
-                if path.suffix.lower() not in _SOURCE_EXTENSIONS:
+                suffix = path.suffix.lower()
+                if suffix not in _SOURCE_EXTENSIONS:
                     continue
                 rel = path.relative_to(self.root).as_posix()
                 if self._is_denied_relpath(rel):
@@ -461,8 +466,18 @@ class WorkspaceCodeBrowser:
                         continue
                 except OSError:
                     continue
-                results.append((rel, path))
-        return results
+                is_sec = (
+                    is_test_path(rel)
+                    or is_example_path(rel)
+                    or (suffix == ".json" and not rel.lower().startswith(".github/"))
+                )
+                if is_sec:
+                    if len(secondary) < self.max_files:
+                        secondary.append((rel, path))
+                else:
+                    prod_code.append((rel, path))
+        remaining = max(0, self.max_files - len(prod_code))
+        return prod_code + secondary[:remaining]
 
     def _iter_source_files(self, directory: str = "") -> list[tuple[str, Path]]:
         norm = str(directory or "").replace("\\", "/").strip("/")
@@ -561,13 +576,34 @@ class WorkspaceCodeBrowser:
         hits, files_matched, truncated = _scan(include_tests)
         if not hits and not include_tests:
             hits, files_matched, truncated = _scan(True)
-        return {
+        # Safe regex fallback: models frequently pass alternation queries like
+        # "execFile|spawn|execSync" without setting regex=True.
+        regex_fallback_used = False
+        if (
+            not hits
+            and not regex
+            and len(query) <= 120
+            and any(tok in query for tok in ("|", ".*", r"\s", r"\b", "["))
+        ):
+            try:
+                matcher = re.compile(query, flags)
+            except re.error:
+                matcher = None
+            if matcher is not None:
+                hits, files_matched, truncated = _scan(include_tests)
+                if not hits and not include_tests:
+                    hits, files_matched, truncated = _scan(True)
+                regex_fallback_used = bool(hits)
+        payload: dict[str, Any] = {
             "tool": "code.search_text",
             "query": query,
             "files_matched": files_matched,
             "truncated": truncated,
             "hits": hits,
         }
+        if regex_fallback_used:
+            payload["regex_fallback"] = True
+        return payload
 
     def read_lines(
         self,

@@ -182,7 +182,7 @@ class BaseLLM(ABC):
         max_tokens: int = 1024,
         temperature: float = 0.0,
         response_format: dict[str, Any] | None = None,
-        tool_choice: str | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
         """Native multi-turn chat with tool definitions; falls back to single-prompt."""
