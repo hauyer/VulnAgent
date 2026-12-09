@@ -48,59 +48,149 @@ def _route_slice_clues(
     anomalies: list[dict[str, Any]],
     *,
     seed_hits: list[FileHit] | None = None,
-    max_routes: int = 8,
-) -> str:
+    max_routes: int = 12,
+    max_files: int = 40,
+    max_points_per_file: int = 4,
+) -> tuple[str, dict[str, Any]]:
     """Slice candidate JS/TS routes and render the ``sliced`` ones as clues.
 
-    Only ``relation_status == "sliced"`` rows are rendered. Any failure (no
-    Node runtime, missing TypeScript, timeout, unexpected payload) yields an
-    empty string: absence of a slice is never dressed up as "no flows".
+    Three inputs used to make this silently produce nothing on real
+    repositories; each is fixed here:
+
+    * the sink list is now :func:`vulnagent.research.sink_catalog.js_ts_sink_patterns`
+      (JS/TS callees), not the C/C++ libc catalog -- passing ``strcpy``/``memcpy``
+      to a TypeScript slicer matched nothing;
+    * a file is sliced at its real ``app.get`` / ``router.post`` / exported
+      handler lines instead of always ``line=1`` (an ``import`` line, which has
+      no enclosing handler), and one file may contribute several route points;
+    * the route file's local ``import``/``require`` targets are parsed too, so
+      ``route.ts -> controller.ts -> service.ts`` resolves through the slicer's
+      existing one-hop helper support.
+
+    Returns ``(clues, telemetry)``. The telemetry is always populated, so a zero
+    result is observable instead of indistinguishable from "never attempted".
+    Any failure yields empty clues and an explicit ``status``: absence of a
+    slice is never dressed up as "no flows".
     """
     import hashlib
 
-    from vulnagent.research.sink_catalog import DANGEROUS_SINKS
+    from vulnagent.benchmark.route_slice_targets import (
+        local_import_targets,
+        route_points_for_text,
+    )
     from vulnagent.benchmark.typescript_slicing import (
         render_route_slice_clues,
         slice_typescript_routes,
     )
+    from vulnagent.research.sink_catalog import js_ts_sink_patterns
 
-    routes: list[tuple[str, int]] = []
-    seen: set[str] = set()
-    candidates: list[tuple[str, int]] = []
+    telemetry: dict[str, Any] = {
+        "status": "not_attempted",
+        "slicer_status": "",
+        "slicer_reason": "",
+        "files_scanned": 0,
+        "route_files": 0,
+        "import_files": 0,
+        "routes_checked": 0,
+        "route_points_skipped": 0,
+        "sliced_count": 0,
+        "callgraph_only_count": 0,
+        "unresolved_count": 0,
+        "clues_injected_chars": 0,
+        "sink_patterns": 0,
+    }
+
+    candidate_files: list[tuple[str, int]] = []
     for anomaly in anomalies:
-        candidates.append((str(anomaly.get("file") or ""), int(anomaly.get("line") or 0)))
+        file_rel = str(anomaly.get("file") or "")
+        if file_rel:
+            candidate_files.append((file_rel, int(anomaly.get("line") or 0)))
     for hit in seed_hits or []:
-        candidates.append((str(getattr(hit, "relpath", "") or ""), 1))
-    for relpath, line in candidates:
-        if not relpath or line < 1 or relpath in seen:
+        relpath = str(getattr(hit, "relpath", "") or "")
+        if relpath:
+            candidate_files.append((relpath, 0))
+
+    imported: list[str] = []
+    routes: list[tuple[str, int]] = []
+    route_files: list[str] = []
+    for relpath, anomaly_line in candidate_files:
+        if not relpath or not relpath.lower().endswith(_JS_TS_SUFFIXES):
             continue
-        if not relpath.lower().endswith(_JS_TS_SUFFIXES):
+        if relpath in route_files:
+            # A later hit may still carry a usable anomaly line for a file we
+            # already sliced from its declarations.
+            if anomaly_line >= 1 and (relpath, anomaly_line) not in routes:
+                if len(routes) < max_routes:
+                    routes.append((relpath, anomaly_line))
             continue
-        seen.add(relpath)
-        routes.append((relpath, line))
-        if len(routes) >= max_routes:
+        try:
+            text = (source_root / relpath).read_text(
+                encoding="utf-8", errors="replace",
+            )
+        except OSError:
+            continue
+        route_files.append(relpath)
+        points = route_points_for_text(
+            text, anomaly_line=anomaly_line, limit=max_points_per_file,
+        )
+        if not points:
+            telemetry["route_points_skipped"] += 1
+        for line in points:
+            if len(routes) >= max_routes:
+                break
+            routes.append((relpath, line))
+        for target in local_import_targets(relpath, text, source_root):
+            if target not in imported and target not in route_files:
+                imported.append(target)
+        if len(route_files) + len(imported) >= max_files:
             break
+
+    telemetry["route_files"] = len(route_files)
+    telemetry["import_files"] = len(imported)
     if not routes:
-        return ""
+        telemetry["status"] = "no_route_declarations"
+        return "", telemetry
 
     files: list[tuple[str, str]] = []
-    for relpath, _ in routes:
+    for relpath in [*route_files, *imported][:max_files]:
         try:
             raw = (source_root / relpath).read_bytes()
         except OSError:
             continue
         files.append((relpath, hashlib.sha256(raw).hexdigest()))
+    telemetry["files_scanned"] = len(files)
+    if not files:
+        telemetry["status"] = "source_unreadable"
+        return "", telemetry
 
+    sink_patterns = js_ts_sink_patterns()
+    telemetry["sink_patterns"] = len(sink_patterns)
     try:
         result = slice_typescript_routes(
             source_root=source_root,
             files=files,
             routes=routes,
-            sink_patterns=[sink.name for sink in DANGEROUS_SINKS],
+            sink_patterns=sink_patterns,
         )
-    except Exception:  # slicing is an optional clue, never a hard dependency
-        return ""
-    return render_route_slice_clues(result)
+    except Exception as exc:  # slicing is an optional clue, never a hard dependency
+        telemetry["status"] = "error"
+        telemetry["slicer_reason"] = type(exc).__name__
+        return "", telemetry
+
+    summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+    telemetry["slicer_status"] = str(result.get("status") or "")
+    telemetry["slicer_reason"] = str(result.get("reason") or "")
+    telemetry["routes_checked"] = int(summary.get("routes") or 0)
+    telemetry["sliced_count"] = int(summary.get("sliced") or 0)
+    telemetry["callgraph_only_count"] = int(summary.get("callgraph_only") or 0)
+    telemetry["unresolved_count"] = int(summary.get("unresolved") or 0)
+    telemetry["status"] = (
+        "ok" if result.get("status") == "ok" else str(result.get("status") or "unavailable")
+    )
+
+    clues = render_route_slice_clues(result)
+    telemetry["clues_injected_chars"] = len(clues)
+    return clues, telemetry
 
 
 def _build_title_file_prebrief(
@@ -337,6 +427,7 @@ async def _run_dual_parallel_localization(
     enable_guard_falsifier: bool = True,
     enable_frontier_exchange: bool = True,
     route_slice_clues: str = "",
+    route_slice_telemetry: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     from vulnagent.benchmark.course_vulngym_localize import (
@@ -988,6 +1079,7 @@ async def _run_dual_parallel_localization(
         "endpoint_verifier": {"status": "disabled_in_dual_parallel"},
         "guard_falsifier_summary": guard_falsifier_summary,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
+        "route_slice_telemetry": dict(route_slice_telemetry or {}),
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,
         "enclosing_anchor_added": enclosing_added,
@@ -1109,7 +1201,7 @@ async def interactive_localize_with_code_browser(
             int(item.get("line") or 0),
         ),
     )
-    route_slice_clues = _route_slice_clues(
+    route_slice_clues, route_slice_telemetry = _route_slice_clues(
         source_root, ranked_anomalies, seed_hits=seed_hits,
     )
     injectable_anomalies: list[dict[str, Any]] = []
@@ -1186,6 +1278,7 @@ async def interactive_localize_with_code_browser(
             prebrief_text=prebrief_text,
             prebrief_files=prebrief_files,
             route_slice_clues=route_slice_clues,
+            route_slice_telemetry=route_slice_telemetry,
             seed_hits=seed_hits,
             max_findings=max_findings,
             dual_max_turns=dual_max_turns,
@@ -1622,6 +1715,7 @@ async def interactive_localize_with_code_browser(
         "prebrief_files": prebrief_files,
         "endpoint_verifier": verifier_trace,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
+        "route_slice_telemetry": dict(route_slice_telemetry or {}),
         "validated_finding_count": len(validated),
         "enclosing_anchor_added": enclosing_added,
         "caller_backtrack_added": caller_backtrack_added,

@@ -29,10 +29,13 @@ __all__ = [
     "SinkSite",
     "DANGEROUS_SINKS",
     "SINK_BY_NAME",
+    "JS_TS_SINKS",
+    "JS_TS_SINK_BY_NAME",
     "SINK_TIER_ORDER",
     "ARRAY_INDEX_WRITE",
     "ARRAY_INDEX_READ",
     "USE_AFTER_FREE",
+    "js_ts_sink_patterns",
     "scan_sinks",
 ]
 
@@ -200,6 +203,98 @@ DANGEROUS_SINKS: tuple[Sink, ...] = (
 )
 
 SINK_BY_NAME: dict[str, Sink] = {s.name: s for s in DANGEROUS_SINKS}
+
+
+def _js(
+    name: str, family: str, tier: str, subtype: str, cwe: str,
+    danger_arg_indices: tuple[int, ...] = (0,),
+) -> Sink:
+    """Build one JS/TS sink with the same shape as the C/C++ catalog."""
+
+    return Sink(
+        name, family, danger_arg_indices[0], cwe, False,
+        tier=tier, subtype=subtype, danger_arg_indices=danger_arg_indices,
+    )
+
+
+#: JS/TS dangerous sinks, owned here so no caller keeps a private list.
+#:
+#: Kept separate from :data:`DANGEROUS_SINKS` on purpose. Those names are libc
+#: symbols matched against ProgramMap symbols by :func:`scan_sinks`; a JS callee
+#: such as ``execFile`` or ``render`` there would be a false positive, and the C
+#: list (``strcpy``/``memcpy``) is useless to the JS/TS route slicer -- passing
+#: it was why the slicer silently produced nothing on real TS repositories.
+#:
+#: ``arg_index`` / ``danger_arg_indices`` keep their meaning (which argument is
+#: attacker-relevant). Matching is substring-based on the *callee text*
+#: (``child_process.execFile``), so the bare method name is enough; that also
+#: means ``query`` also matches ``querySelector`` -- acceptable for a clue
+#: surface that never confirms a vulnerability.
+JS_TS_SINKS: tuple[Sink, ...] = (
+    # --- command execution (CWE-78) ---
+    _js("exec", "js_exec", "exec", "command_exec", "CWE-78"),
+    _js("execFile", "js_exec", "exec", "command_exec", "CWE-78"),
+    _js("spawn", "js_exec", "exec", "command_exec", "CWE-78"),
+    _js("fork", "js_exec", "exec", "command_exec", "CWE-78"),
+    # --- filesystem (CWE-22 path traversal / CWE-73 file control) ---
+    _js("readFile", "js_fs", "exec", "path_traversal", "CWE-22"),
+    _js("writeFile", "js_fs", "write", "path_traversal", "CWE-22", (0, 1)),
+    _js("appendFile", "js_fs", "write", "path_traversal", "CWE-22", (0, 1)),
+    _js("createReadStream", "js_fs", "exec", "path_traversal", "CWE-22"),
+    _js("createWriteStream", "js_fs", "write", "path_traversal", "CWE-22"),
+    _js("unlink", "js_fs", "write", "path_traversal", "CWE-22"),
+    _js("readdir", "js_fs", "exec", "path_traversal", "CWE-22"),
+    _js("rmSync", "js_fs", "write", "path_traversal", "CWE-22"),
+    _js("copyFile", "js_fs", "write", "path_traversal", "CWE-22", (0, 1)),
+    _js("sendFile", "js_fs", "exec", "path_traversal", "CWE-22"),
+    _js("openSync", "js_fs", "exec", "path_traversal", "CWE-22"),
+    # --- network egress / SSRF (CWE-918) ---
+    _js("fetch", "js_net", "leak", "server_side_request", "CWE-918"),
+    _js("axios", "js_net", "leak", "server_side_request", "CWE-918"),
+    _js("got", "js_net", "leak", "server_side_request", "CWE-918"),
+    _js("http.request", "js_net", "leak", "server_side_request", "CWE-918"),
+    _js("https.request", "js_net", "leak", "server_side_request", "CWE-918"),
+    _js("http.get", "js_net", "leak", "server_side_request", "CWE-918"),
+    _js("https.get", "js_net", "leak", "server_side_request", "CWE-918"),
+    _js("net.connect", "js_net", "leak", "raw_socket", "CWE-918"),
+    _js("net.createConnection", "js_net", "leak", "raw_socket", "CWE-918"),
+    _js("dgram.createSocket", "js_net", "leak", "raw_socket", "CWE-918"),
+    # --- dynamic code (CWE-95 / CWE-94) ---
+    _js("eval", "js_eval", "exec", "dynamic_code", "CWE-95"),
+    _js("Function", "js_eval", "exec", "dynamic_code", "CWE-95"),
+    _js("vm.runInContext", "js_eval", "exec", "dynamic_code", "CWE-95"),
+    _js("vm.runInNewContext", "js_eval", "exec", "dynamic_code", "CWE-95"),
+    _js("vm.runInThisContext", "js_eval", "exec", "dynamic_code", "CWE-95"),
+    _js("vm.compileFunction", "js_eval", "exec", "dynamic_code", "CWE-95"),
+    # --- database (CWE-89) ---
+    _js("query", "js_sql", "exec", "sql_injection", "CWE-89"),
+    _js("execute", "js_sql", "exec", "sql_injection", "CWE-89"),
+    _js("$queryRaw", "js_sql", "exec", "sql_injection", "CWE-89"),
+    _js("$executeRaw", "js_sql", "exec", "sql_injection", "CWE-89"),
+    _js("knex.raw", "js_sql", "exec", "sql_injection", "CWE-89"),
+    _js("sequelize.query", "js_sql", "exec", "sql_injection", "CWE-89"),
+    # --- response rendering (CWE-79 reflected/stored XSS) ---
+    _js("render", "js_render", "leak", "template_render", "CWE-1336"),
+    _js("renderFile", "js_render", "leak", "template_render", "CWE-1336"),
+    _js("send", "js_render", "leak", "http_response", "CWE-79"),
+    # --- insecure deserialization (CWE-502) ---
+    _js("deserialize", "js_deser", "exec", "insecure_deserialize", "CWE-502"),
+    _js("unserialize", "js_deser", "exec", "insecure_deserialize", "CWE-502"),
+    _js("yaml.load", "js_deser", "exec", "insecure_deserialize", "CWE-502"),
+)
+
+JS_TS_SINK_BY_NAME: dict[str, Sink] = {s.name: s for s in JS_TS_SINKS}
+
+#: The route slicer's helper truncates at 64 patterns; staying under it means
+#: no sink family is silently dropped from the tail of the list.
+_JS_TS_PATTERN_LIMIT = 48
+
+
+def js_ts_sink_patterns(*, limit: int = _JS_TS_PATTERN_LIMIT) -> tuple[str, ...]:
+    """Callee substrings the JS/TS route slicer should treat as sinks."""
+
+    bounded = max(1, min(int(limit), _JS_TS_PATTERN_LIMIT))
+    return tuple(sink.name for sink in JS_TS_SINKS[:bounded])
 
 
 @dataclass(frozen=True, slots=True)
