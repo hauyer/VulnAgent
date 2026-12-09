@@ -20,6 +20,89 @@ if TYPE_CHECKING:
     from vulnagent.benchmark.course_vulngym_localize import FileHit
 
 
+_JS_TS_SUFFIXES = (
+    ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx",
+)
+_COMMENT_PREFIXES = ("#", "//", "/*", "*", "*/", "<!--", "--", ";", "'", '"')
+
+
+def _line_carries_code(numbered_line: str) -> bool:
+    """True when a ``code.read_lines`` entry is real code, not blank/comment.
+
+    ``code.read_lines`` returns ``"<lineno>: <text>"``; the prefix is stripped
+    before judging so a colon inside the source line cannot be mistaken for the
+    separator.
+    """
+    text = numbered_line.split("\n", 1)[0]
+    _, separator, body = text.partition(": ")
+    if not separator:
+        body = text
+    body = body.strip()
+    if not body:
+        return False
+    return not body.startswith(_COMMENT_PREFIXES)
+
+
+def _route_slice_clues(
+    source_root: Path,
+    anomalies: list[dict[str, Any]],
+    *,
+    seed_hits: list[FileHit] | None = None,
+    max_routes: int = 8,
+) -> str:
+    """Slice candidate JS/TS routes and render the ``sliced`` ones as clues.
+
+    Only ``relation_status == "sliced"`` rows are rendered. Any failure (no
+    Node runtime, missing TypeScript, timeout, unexpected payload) yields an
+    empty string: absence of a slice is never dressed up as "no flows".
+    """
+    import hashlib
+
+    from vulnagent.research.sink_catalog import DANGEROUS_SINKS
+    from vulnagent.benchmark.typescript_slicing import (
+        render_route_slice_clues,
+        slice_typescript_routes,
+    )
+
+    routes: list[tuple[str, int]] = []
+    seen: set[str] = set()
+    candidates: list[tuple[str, int]] = []
+    for anomaly in anomalies:
+        candidates.append((str(anomaly.get("file") or ""), int(anomaly.get("line") or 0)))
+    for hit in seed_hits or []:
+        candidates.append((str(getattr(hit, "relpath", "") or ""), 1))
+    for relpath, line in candidates:
+        if not relpath or line < 1 or relpath in seen:
+            continue
+        if not relpath.lower().endswith(_JS_TS_SUFFIXES):
+            continue
+        seen.add(relpath)
+        routes.append((relpath, line))
+        if len(routes) >= max_routes:
+            break
+    if not routes:
+        return ""
+
+    files: list[tuple[str, str]] = []
+    for relpath, _ in routes:
+        try:
+            raw = (source_root / relpath).read_bytes()
+        except OSError:
+            continue
+        files.append((relpath, hashlib.sha256(raw).hexdigest()))
+
+    try:
+        result = slice_typescript_routes(
+            source_root=source_root,
+            files=files,
+            routes=routes,
+            sink_patterns=[sink.name for sink in DANGEROUS_SINKS],
+        )
+    except Exception:  # slicing is an optional clue, never a hard dependency
+        return ""
+    return render_route_slice_clues(result)
+
+
 def _build_title_file_prebrief(
     title: str,
     browser: Any,
@@ -253,6 +336,7 @@ async def _run_dual_parallel_localization(
     fuse_deterministic: bool,
     enable_guard_falsifier: bool = True,
     enable_frontier_exchange: bool = True,
+    route_slice_clues: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     from vulnagent.benchmark.course_vulngym_localize import (
@@ -284,6 +368,7 @@ async def _run_dual_parallel_localization(
         sink_seed_files=sink_seed,
         entry_seed_files=entry_seed,
         title_prebrief=prebrief_text,
+        route_slice_clues=route_slice_clues,
         control_anomalies=tuple(injectable_anomalies),
         finish_schema_hint=(
             '{"findings":[{"entry_point":{"file":"repo/rel/path","line":42},'
@@ -344,6 +429,12 @@ async def _run_dual_parallel_localization(
         if ep_l > int(ep_read.get("total_lines") or 0):
             return False
         if co_l > int(co_read.get("total_lines") or 0):
+            return False
+        # Existence alone is too weak: a blank line or a comment line exists on
+        # disk but cannot be an entry point or a critical operation.
+        if not _line_carries_code(str(ep_read.get("content") or "")):
+            return False
+        if not _line_carries_code(str(co_read.get("content") or "")):
             return False
         return True
 
@@ -1018,6 +1109,9 @@ async def interactive_localize_with_code_browser(
             int(item.get("line") or 0),
         ),
     )
+    route_slice_clues = _route_slice_clues(
+        source_root, ranked_anomalies, seed_hits=seed_hits,
+    )
     injectable_anomalies: list[dict[str, Any]] = []
     for anomaly in ranked_anomalies:
         if len(injectable_anomalies) >= 3:
@@ -1074,6 +1168,11 @@ async def interactive_localize_with_code_browser(
         )
         if prebrief_text:
             hint_summary_lines.append(prebrief_text)
+    # High-priority preset clue for the dual/single explorers: only routes whose
+    # value propagation to a sink was actually sliced. Empty when the slicer is
+    # unavailable, so the prompt never claims a data-flow fact it lacks.
+    if route_slice_clues:
+        hint_summary_lines.append(route_slice_clues)
 
     if localization_strategy == "dual_parallel":
         return await _run_dual_parallel_localization(
@@ -1086,6 +1185,7 @@ async def interactive_localize_with_code_browser(
             injectable_anomalies=injectable_anomalies,
             prebrief_text=prebrief_text,
             prebrief_files=prebrief_files,
+            route_slice_clues=route_slice_clues,
             seed_hits=seed_hits,
             max_findings=max_findings,
             dual_max_turns=dual_max_turns,

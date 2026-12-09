@@ -111,6 +111,10 @@ class ExplorationRequest:
     sink_seed_files: tuple[str, ...] = ()
     entry_seed_files: tuple[str, ...] = ()
     title_prebrief: str = ""
+    #: Optional static ``route -> sink`` clue block. Rendered verbatim; expected
+    #: to contain only sliced (value-propagated) relations, never call-graph-only
+    #: claims. Empty means "no slice available", which must not be narrated.
+    route_slice_clues: str = ""
     control_anomalies: tuple[dict[str, Any], ...] = ()
     finish_schema_hint: str = ""
     extra_rules: str = ""
@@ -448,6 +452,8 @@ def _build_branch_brief(
             )
         if request.title_prebrief:
             ctx_lines.append(request.title_prebrief)
+        if request.route_slice_clues:
+            ctx_lines.append(request.route_slice_clues)
         objective = (
             "PERSPECTIVE A (BOTTOM-UP SINK-FIRST SPECIALIST):\n"
             "Your dedicated role is to pinpoint the concrete dangerous operation / security defect "
@@ -489,6 +495,8 @@ def _build_branch_brief(
             )
         if request.title_prebrief:
             ctx_lines.append(request.title_prebrief)
+        if request.route_slice_clues:
+            ctx_lines.append(request.route_slice_clues)
         shape_tip = {
             "service": (
                 "Start by calling code.list_entrypoints(kind='route', query=...) and/or "
@@ -536,6 +544,8 @@ def _build_branch_brief(
         )
     if request.title_prebrief:
         ctx_lines.append(request.title_prebrief)
+    if request.route_slice_clues:
+        ctx_lines.append(request.route_slice_clues)
     objective = (
         "Locate the exact reachable entry points and critical security operations.\n"
         "Use code.search_text / code.list_entrypoints / code.diff_sibling_routes / "
