@@ -925,9 +925,11 @@ from vulnagent.automation.harness_repair import (
     MAX_REPAIR_ATTEMPTS, extract_harness_candidate, repair_harness_once,
 )
 from vulnagent.automation.target_ingest import TargetIngestor
+from vulnagent.automation.stages.ablation import normalize_ablated_stages
 from vulnagent.automation.stages.context import DiscoveryContext
 from vulnagent.automation.stages.ingest import prepare_ingest
 from vulnagent.automation.stages.static_prep import (
+    apply_taint_projection,
     build_program_index_stage,
     establish_pre_execution_hypotheses,
     record_reachability_stage,
@@ -1034,7 +1036,6 @@ from vulnagent.automation.longhaul_campaign import (
 from vulnagent.research.run_campaign import CampaignSession, RunBudget
 from vulnagent.research.research_memory import ResearchMemoryRepository
 from vulnagent.research.program_facts import mask_source_code
-from vulnagent.research.program_index import ensure_taint
 from vulnagent.research.reachability import ReachabilitySummary
 from vulnagent.research.sink_catalog import SINK_TIER_ORDER
 from vulnagent.research.taint import TaintSummary
@@ -5336,6 +5337,11 @@ class AutomationDiscoveryEngine:
                 spec=spec,
                 ingest=ingest,
                 src_dir=src_dir,
+                # ``--ablate`` is validated once at the CLI boundary
+                # (fail-closed whitelist); here it is copied, never re-guessed.
+                ablated_stages=normalize_ablated_stages(
+                    metadata.get("ablated_stages"),
+                ),
             )
 
             # --- W3: one ProgramIndex for the immutable source snapshot and one
@@ -5401,7 +5407,9 @@ class AutomationDiscoveryEngine:
             # same snapshot. It is recorded BEFORE any hypothesis so every lead
             # can cite it, and a budget hit keeps its raw status/reason instead
             # of becoming a verdict or a "no path" filter.
-            program_index = ensure_taint(program_index)
+            program_index = apply_taint_projection(
+                program_index, ctx=discovery_ctx,
+            )
             taint_outcome = record_taint_stage(
                 program_index.taint,
                 ctx=discovery_ctx,

@@ -196,7 +196,10 @@ def test_taint_stage_is_recorded_before_hypotheses() -> None:
     """Source-order guard: taint must be frozen before any lead is built."""
     source = Path(discovery_module.__file__).read_text(encoding="utf-8")
     record_reach = source.index("record_reachability_stage(")
-    ensure_taint = source.index("program_index = ensure_taint(program_index)")
+    # Batch C-1 replaced the inline ``ensure_taint`` call with the ablation-aware
+    # projection helper; the projection still has to be frozen before the lead
+    # set is built.
+    ensure_taint = source.index("program_index = apply_taint_projection(")
     record_taint = source.index("record_taint_stage(")
     build_hypotheses = source.index("establish_pre_execution_hypotheses(")
     assert record_reach < ensure_taint < record_taint < build_hypotheses

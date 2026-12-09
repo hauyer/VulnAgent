@@ -50,6 +50,11 @@ from vulnagent.automation.legacy_scan_migration import (
     write_migration_report,
 )
 from vulnagent.automation.harness_lifecycle import intake_metadata_with_taint_entries
+from vulnagent.automation.stages.ablation import (
+    ABLATABLE_STAGES,
+    WIRED_ABLATIONS,
+    normalize_ablated_stages,
+)
 from vulnagent.cases.course_import_adapter import parse_all_materials
 from vulnagent.cases.course_import_service import ImportReport
 from vulnagent.contracts import (
@@ -815,6 +820,17 @@ def build_parser() -> argparse.ArgumentParser:
         '--exclude-symbol', action='append', default=[],
         help='Reject generated harnesses that call this target API; repeatable.',
     )
+    parser.add_argument(
+        '--ablate', action='append', default=None, metavar='STAGE',
+        choices=sorted(ABLATABLE_STAGES),
+        help=(
+            'Switch off exactly one research stage for an ablation run; '
+            'repeatable. Wired stages: '
+            + ', '.join(sorted(WIRED_ABLATIONS))
+            + '. The ablated stage records status="ablated"; it is never '
+            'reported as executed or as a computed no-path result.'
+        ),
+    )
     parser.add_argument('--rounds', default='60,60,90,120')
     parser.add_argument(
         '--random-seed', type=int, default=None,
@@ -1091,6 +1107,11 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
             )
             if not isinstance(spec_payload, dict):
                 raise ValueError('native campaign spec must be a JSON object')
+            if getattr(args, 'ablated_stages_data', None):
+                raise ValueError(
+                    '--ablate is a research-profile option; the native campaign '
+                    'profile has no ablatable stage'
+                )
             target_metadata = {
                 ANALYSIS_MODE_KEY: ANALYSIS_MODE_NATIVE_FUZZ,
                 'execute': args.execute,
@@ -1127,6 +1148,11 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
                    else {}),
                 'rounds': rounds,
                 'time_budget_seconds': total_budget,
+                # Ablation is a research-only experiment knob: the validated
+                # stage names travel in metadata to Discovery, which copies
+                # them onto DiscoveryContext.ablated_stages.
+                **({'ablated_stages': args.ablated_stages_data}
+                   if getattr(args, 'ablated_stages_data', None) else {}),
                 **({'research_random_seed': args.random_seed}
                    if args.random_seed is not None else {}),
                 'image': args.image,
@@ -1729,6 +1755,7 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             or args.ollama_url is not None
             or bool(args.focus_symbol)
             or bool(args.exclude_symbol)
+            or bool(args.ablate)
             or args.rounds != '60,60,90,120'
             or args.time_budget is not None
             or args.random_seed is not None
@@ -1791,6 +1818,7 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             or args.ollama_url is not None
             or bool(args.focus_symbol)
             or bool(args.exclude_symbol)
+            or bool(args.ablate)
             or args.rounds != '60,60,90,120'
             or args.time_budget is not None
             or args.random_seed is not None
@@ -1839,6 +1867,12 @@ def run_pipeline(argv: list[str] | None = None, *, services: ApplicationServices
             parser.error(str(exc))
     else:
         args.legal_samples_data = None
+    try:
+        # Fail-closed: an unknown or not-yet-wired stage name exits non-zero
+        # instead of silently running every stage.
+        args.ablated_stages_data = sorted(normalize_ablated_stages(args.ablate))
+    except ValueError as exc:
+        parser.error(str(exc))
     return _run_with_native_error_mapping(args, services)
 
 

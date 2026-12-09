@@ -38,6 +38,7 @@ from vulnagent.automation.seed_harvester import (
     download_seed_sources,
     harvest_seeds,
 )
+from vulnagent.automation.stages.ablation import ablated_payload, is_ablated
 from vulnagent.automation.stages.context import DiscoveryContext
 from vulnagent.automation.stages.contracts import (
     ModelLedgerHooks,
@@ -126,6 +127,143 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _sanitize_promoted_dict(promoted_dict: Path) -> None:
+    """Re-emit the promoted dict as valid libFuzzer hex entries (best-effort)."""
+    try:
+        if promoted_dict.is_file():
+            sanitized = sanitize_libfuzzer_dict(
+                promoted_dict.read_text(encoding="utf-8", errors="replace"))
+            promoted_dict.write_text(sanitized, encoding="utf-8", newline="\n")
+    except Exception as exc:
+        LOGGER.warning("dict sanitize failed: %s", exc)
+
+
+def _emit_custom_mutator(
+    fmt: str,
+    *,
+    promoted_dict: Path,
+    vdir: Path,
+    workspace: Path,
+    focused_libarchive: bool,
+) -> str:
+    """Write the self-validated C custom mutator; return its file name or ``""``."""
+    try:
+        dict_tokens: list[str] = []
+        if promoted_dict.is_file():
+            dict_tokens = [t for t in
+                           promoted_dict.read_text(encoding="utf-8", errors="replace")
+                           .splitlines() if t.strip()]
+        if not focused_libarchive and should_use_custom_mutator(
+            fmt, has_dict=bool(dict_tokens)
+        ):
+            mut_c = emit_custom_mutator_c(fmt, dict_tokens=dict_tokens)
+            ok, _errs = validate_custom_mutator_c(mut_c)
+            if ok:
+                (vdir / "custom_mutator.c").write_text(
+                    mut_c, encoding="utf-8", newline="\n")
+                (workspace / "harness" / "custom_mutator.c").write_text(
+                    mut_c, encoding="utf-8", newline="\n")
+                return "custom_mutator.c"
+    except Exception as exc:  # custom mutator is best-effort
+        LOGGER.warning("custom mutator emission skipped: %s", exc)
+    return ""
+
+
+def _prepare_ablated_seed_corpus(
+    ctx: DiscoveryContext,
+    *,
+    spec: Any,
+    vdir: Path,
+    focused_libarchive: bool,
+) -> SeedCorpusOutcome:
+    """The ``--ablate seed_corpus`` path: no synthesis, no harvest -- honestly.
+
+    Grammar seeds, LLM-guided seeds and the real-sample harvest (including the
+    focused-libarchive collection) are all switched off, so the campaign fuzzes
+    from the single 64-byte ``corpus/bootstrap`` seed written by
+    ``prepare_harness``. Dict sanitisation and the custom mutator are KEPT: they
+    belong to the harness, not to the seed corpus, and dropping them would
+    confound the measurement. The stage records ``ablated``.
+    """
+    workspace = ctx.workspace
+    fmt = detect_format(spec.name)
+    max_len = format_max_len(fmt)
+    dict_container_path = f"/workspace/harness/{spec.name}.dict"
+    promoted_dict = workspace / "harness" / f"{spec.name}.dict"
+    _sanitize_promoted_dict(promoted_dict)
+    custom_mutator_written = _emit_custom_mutator(
+        fmt, promoted_dict=promoted_dict, vdir=vdir,
+        workspace=workspace, focused_libarchive=focused_libarchive,
+    )
+    seed_corpus_dir = workspace / "seed_corpus"
+    seed_corpus_dir.mkdir(exist_ok=True)
+    format_seed_dirs = {
+        fmt_name: seed_corpus_dir / "by_format" / fmt_name
+        for fmt_name in AUTONOMOUS_DIRECTIONS
+    }
+    stage_payload = ablated_payload(
+        STAGE_SEED_CORPUS,
+        format=fmt,
+        max_len=max_len,
+        grammar_seeds=0,
+        llm_seeds=0,
+        llm_seed_tokens=0,
+        total_seed_files=1,
+        bootstrap_seed="/workspace/corpus/bootstrap",
+        dict_path=dict_container_path,
+        harvested_total=0,
+        harvested_by_provenance={},
+        focused_archive_seed_counts={},
+        excluded_zip_seed_count=0,
+        excluded_other_seed_count=0,
+        scope={
+            "focus_symbols": list(ctx.metadata.get("focus_symbols") or ()),
+            "excluded_symbols": list(ctx.metadata.get("excluded_symbols") or ()),
+            "zip_parser_registered": False if focused_libarchive else None,
+        },
+        seed_corpus_dir="/workspace/seed_corpus",
+        custom_mutator=custom_mutator_written or "none",
+        skipped_mechanisms=[
+            "grammar_seed_synthesis",
+            "llm_guided_seeds",
+            "real_sample_harvest",
+            "focused_libarchive_harvest",
+        ],
+    )
+    artifact = ctx.publish(
+        STAGE_SEED_CORPUS, stage_payload,
+        input_digest=digest_payload({
+            "format": fmt,
+            "focused_libarchive": focused_libarchive,
+            "ablated": True,
+        }),
+        status="ablated",
+        record_evidence=False,
+    )
+    return SeedCorpusOutcome(
+        fmt=fmt,
+        max_len=max_len,
+        grammar_seed_list=[],
+        seed_candidates=[],
+        llm_seeds=[],
+        llm_seed_cost={"tokens": 0, "calls": 0},
+        llm_seed_generation_enabled=False,
+        llm_seed_generation_call_count=0,
+        dict_container_path=dict_container_path,
+        promoted_dict_path=promoted_dict,
+        seed_corpus_dir=seed_corpus_dir,
+        format_seed_dirs=format_seed_dirs,
+        harvest_total=0,
+        harvest_counts={},
+        focused_seed_counts={},
+        excluded_zip_seeds=0,
+        excluded_other_seeds=0,
+        custom_mutator_written=custom_mutator_written,
+        stage_payload=stage_payload,
+        artifact=artifact,
+    )
+
+
 def prepare_seed_corpus(
     ctx: DiscoveryContext,
     *,
@@ -138,6 +276,10 @@ def prepare_seed_corpus(
     hooks: ModelLedgerHooks,
 ) -> SeedCorpusOutcome:
     """Build the format-aware seed corpus; return the values ``_discover`` needs."""
+    if is_ablated(ctx.ablated_stages, STAGE_SEED_CORPUS):
+        return _prepare_ablated_seed_corpus(
+            ctx, spec=spec, vdir=vdir, focused_libarchive=focused_libarchive,
+        )
     workspace = ctx.workspace
     metadata = ctx.metadata
     run_id = ctx.run_id
@@ -257,13 +399,7 @@ def prepare_seed_corpus(
     # hex-escaped entries so -dict= actually parses. A dict that still
     # produces no entries is not passed (handled by the EpisodeRunner).
     promoted_dict = workspace / "harness" / f"{spec.name}.dict"
-    try:
-        if promoted_dict.is_file():
-            sanitized = sanitize_libfuzzer_dict(
-                promoted_dict.read_text(encoding="utf-8", errors="replace"))
-            promoted_dict.write_text(sanitized, encoding="utf-8", newline="\n")
-    except Exception as exc:
-        LOGGER.warning("dict sanitize failed: %s", exc)
+    _sanitize_promoted_dict(promoted_dict)
     # --- Stage-3b/B: harvest the target's OWN real samples
     # (tests/data, examples, fuzzing/corpus, ...) plus bundled format
     # fallbacks into a SEPARATE read-only seed corpus dir, kept apart
@@ -364,26 +500,10 @@ def prepare_seed_corpus(
     # self-validated before being written into the immutable harness
     # snapshot; a failed self-check drops it and falls back to the
     # plain harness (recorded honestly, R3 gate still applies).
-    custom_mutator_written = ""
-    try:
-        dict_tokens: list[str] = []
-        if promoted_dict.is_file():
-            dict_tokens = [t for t in
-                           promoted_dict.read_text(encoding="utf-8", errors="replace")
-                           .splitlines() if t.strip()]
-        if not focused_libarchive and should_use_custom_mutator(
-            fmt, has_dict=bool(dict_tokens)
-        ):
-            mut_c = emit_custom_mutator_c(fmt, dict_tokens=dict_tokens)
-            ok, _errs = validate_custom_mutator_c(mut_c)
-            if ok:
-                (vdir / "custom_mutator.c").write_text(
-                    mut_c, encoding="utf-8", newline="\n")
-                (workspace / "harness" / "custom_mutator.c").write_text(
-                    mut_c, encoding="utf-8", newline="\n")
-                custom_mutator_written = "custom_mutator.c"
-    except Exception as exc:  # custom mutator is best-effort
-        LOGGER.warning("custom mutator emission skipped: %s", exc)
+    custom_mutator_written = _emit_custom_mutator(
+        fmt, promoted_dict=promoted_dict, vdir=vdir,
+        workspace=workspace, focused_libarchive=focused_libarchive,
+    )
     stage_payload = {
         "format": fmt, "max_len": max_len,
         "grammar_seeds": len(grammar_seed_list),

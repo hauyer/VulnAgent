@@ -11,19 +11,29 @@ same evidence events:
 
 Nothing here decides a vulnerability. Statuses such as ``budget_exhausted`` or
 ``unknown`` are copied verbatim, and ``truncated`` is never rewritten.
+
+``--ablate`` support: an ablated projection is not computed at all and the
+stage says so (``status="ablated"``, an Evidence payload with
+``ablated_by_request``). The substitute summary keeps an ``unknown`` /
+``unavailable`` status inside the artifact of record, so downstream readers see
+an explicit degradation instead of a fabricated classification.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from vulnagent.automation.stages.ablation import ablated_payload, is_ablated
 from vulnagent.automation.stages.context import DiscoveryContext
 from vulnagent.automation.stages.contracts import StageArtifact, digest_payload
-from vulnagent.research.hypothesis_generator import build_pre_execution_hypothesis_set
+from vulnagent.research.hypothesis_generator import (
+    PreExecutionHypothesisSet,
+    build_pre_execution_hypothesis_set,
+)
 from vulnagent.research.program_facts import build_sync_program_index
 from vulnagent.research.program_index import ensure_reachability, ensure_taint
 from vulnagent.research.reachability import ReachabilitySummary
@@ -34,6 +44,7 @@ __all__ = [
     "HypothesisOutcome",
     "ProgramIndexOutcome",
     "ProjectionOutcome",
+    "apply_taint_projection",
     "build_program_index_stage",
     "establish_pre_execution_hypotheses",
     "record_reachability_stage",
@@ -96,6 +107,54 @@ def _register(ctx: DiscoveryContext | None, artifact: StageArtifact) -> None:
         ctx.stages[artifact.stage_name] = artifact.payload
 
 
+def _ablated(ctx: DiscoveryContext | None, stage: str) -> bool:
+    if ctx is None:
+        return False
+    return is_ablated(ctx.ablated_stages, stage)
+
+
+def _ablated_reachability(index_digest: str) -> ReachabilitySummary:
+    """Substitute summary for an ablated reachability projection.
+
+    ``unknown`` -- never ``classified`` and never "no path": nothing was
+    computed, so nothing about reachability may be claimed.
+    """
+    return ReachabilitySummary(
+        status="unknown",
+        reason=f"ablated_by_request:{STAGE_REACHABILITY}",
+        index_digest=index_digest,
+    )
+
+
+def _ablated_taint(index_digest: str) -> TaintSummary:
+    """Substitute summary for an ablated taint projection (``unavailable``)."""
+    return TaintSummary(
+        status="unavailable",
+        taint_digest="",
+        index_digest=index_digest,
+        reason=f"ablated_by_request:{STAGE_TAINT}",
+    )
+
+
+def apply_taint_projection(
+    program_index: Any,
+    *,
+    ctx: DiscoveryContext | None = None,
+) -> Any:
+    """Attach the taint projection -- or its honest ablated substitute.
+
+    Kept separate from :func:`record_taint_stage` because the projection is what
+    downstream hypothesis work reads; when ablated it must be a summary that
+    says ``unavailable`` rather than the previous stage's cached result.
+    """
+    if not _ablated(ctx, STAGE_TAINT):
+        return ensure_taint(program_index)
+    index_digest = getattr(
+        getattr(program_index, "reachability", None), "index_digest", "",
+    )
+    return replace(program_index, taint=_ablated_taint(index_digest))
+
+
 def build_program_index_stage(
     *,
     src_dir: Path,
@@ -124,7 +183,17 @@ def build_program_index_stage(
     # Q3: use only the frozen projection. A digest mismatch without a usable
     # graph stays explicitly ``unknown``; an older classification is never
     # reused for a different snapshot.
-    program_index = ensure_reachability(program_index)
+    reachability_ablated = _ablated(ctx, STAGE_REACHABILITY)
+    if reachability_ablated:
+        cached_digest = getattr(
+            getattr(program_index, "reachability", None), "index_digest", "",
+        )
+        program_index = replace(
+            program_index,
+            reachability=_ablated_reachability(cached_digest),
+        )
+    else:
+        program_index = ensure_reachability(program_index)
     index_payload = {
         "source_snapshot_id": program_index.source_snapshot_id,
         "declared_entries": len(program_index.declared_entries),
@@ -136,6 +205,11 @@ def build_program_index_stage(
         "parser": program_index.parser,
         "limitations": list(program_index.limitations),
     }
+    if reachability_ablated:
+        # The index itself was built; only its reachability projection was
+        # switched off. Say so on the index artifact instead of letting a
+        # reader assume a classified projection exists.
+        index_payload["reachability_status"] = "ablated"
     path = resolved_ws / "program_index.json"
     path.write_text(
         json.dumps(index_payload, ensure_ascii=False, indent=2, sort_keys=True),
@@ -190,25 +264,45 @@ def record_reachability_stage(
         "unattributed_callsites": summary.unattributed_callsites,
         "scope": summary.scope,
     }
+    ablated = _ablated(ctx, STAGE_REACHABILITY)
+    if ablated:
+        # The artifact of record carries the ablated status itself, so a reader
+        # of the JSON cannot mistake this run for a classified projection.
+        data["computed_status"] = summary.status
+        data["status"] = "ablated"
+        data["reason"] = f"ablated_by_request:{STAGE_REACHABILITY}"
+        data["ablated_by_request"] = True
     path = resolved_ws / "reachability_summary.json"
     path.write_text(
         json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
         encoding="utf-8", newline="\n",
     )
-    stage = {
-        "status": summary.status,
-        "reachable_count": len(summary.reachable_sinks),
-        "unknown_count": len(summary.unknown_sinks),
-        "truncated": summary.truncated,
-        "unattributed_callsites": summary.unattributed_callsites,
-        "index_digest": summary.index_digest,
-    }
+    if ablated:
+        # Honest degradation: the run asked for no projection, so the stage is
+        # neither ``executed`` nor ``no_path``. Counts stay 0 by construction.
+        stage: dict[str, Any] = ablated_payload(
+            STAGE_REACHABILITY,
+            computed_status=summary.status,
+            reachable_count=len(summary.reachable_sinks),
+            unknown_count=len(summary.unknown_sinks),
+            truncated=summary.truncated,
+            index_digest=summary.index_digest,
+        )
+    else:
+        stage = {
+            "status": summary.status,
+            "reachable_count": len(summary.reachable_sinks),
+            "unknown_count": len(summary.unknown_sinks),
+            "truncated": summary.truncated,
+            "unattributed_callsites": summary.unattributed_callsites,
+            "index_digest": summary.index_digest,
+        }
     evidence = None
     if resolved_record is not None:
         evidence = resolved_record(STAGE_REACHABILITY, data, path)
     artifact = StageArtifact(
         stage_name=STAGE_REACHABILITY,
-        status="executed",
+        status="ablated" if ablated else "executed",
         elapsed_seconds=time.monotonic() - started,
         input_digest=digest_payload({"index_digest": summary.index_digest}),
         output_digest=digest_payload(data),
@@ -254,11 +348,44 @@ def record_taint_stage(
         "paths_by_callsite": dict(summary.paths_by_callsite),
     }
     path = resolved_ws / "taint_summary.json"
+    ablated = _ablated(ctx, STAGE_TAINT)
+    if ablated:
+        data["computed_status"] = summary.status
+        data["status"] = "ablated"
+        data["reason"] = f"ablated_by_request:{STAGE_TAINT}"
+        data["ablated_by_request"] = True
     path.write_text(
         json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
         encoding="utf-8", newline="\n",
     )
-    stage: dict[str, Any] = {
+    if ablated:
+        # Nothing was computed: skip the bounded sample export and the lead
+        # view entirely (they are part of the mechanism being measured) and
+        # record an ``ablated`` stage instead of a fabricated ``no_path``.
+        stage: dict[str, Any] = ablated_payload(
+            STAGE_TAINT,
+            computed_status=summary.status,
+            path_count=len(summary.paths),
+            index_digest=summary.index_digest,
+            taint_digest=summary.taint_digest,
+        )
+        evidence = None
+        if resolved_record is not None:
+            evidence = resolved_record(STAGE_TAINT, data, path)
+        artifact = StageArtifact(
+            stage_name=STAGE_TAINT,
+            status="ablated",
+            elapsed_seconds=time.monotonic() - started,
+            input_digest=digest_payload({
+                "index_digest": summary.index_digest,
+                "taint_digest": summary.taint_digest,
+            }),
+            output_digest=digest_payload(data),
+            payload=stage,
+        )
+        _register(ctx, artifact)
+        return ProjectionOutcome(stage=stage, evidence=evidence, artifact=artifact)
+    stage = {
         "status": summary.status,
         "reason": summary.reason,
         "truncated": summary.truncated,
@@ -348,22 +475,50 @@ def establish_pre_execution_hypotheses(
     """
     started = time.monotonic()
     resolved_ws, resolved_record = _resolve(ctx, workspace, record)
-    hypothesis_set = build_pre_execution_hypothesis_set(
-        program_index, run_id=run_id, max_hypotheses=max_hypotheses,
-        reachability=program_index.reachability,
-    )
+    ablated = _ablated(ctx, STAGE_HYPOTHESES)
+    if ablated:
+        # Skip the mechanism itself: no ranking over call sites, no lead set.
+        # The persisted object stays schema-compatible (an empty, explicitly
+        # ablated set), so the ledger and decision trace still exist.
+        hypothesis_set = PreExecutionHypothesisSet(
+            hypotheses=(),
+            source_snapshot_id=str(
+                getattr(program_index, "source_snapshot_id", "") or ""),
+            entries=tuple(getattr(program_index, "entry_api_names", ()) or ()),
+            bounded_by=0,
+            evidence_refs=(),
+            kept_unknowns=(
+                f"ablation:{STAGE_HYPOTHESES} was not computed for this run",
+            ),
+        )
+    else:
+        hypothesis_set = build_pre_execution_hypothesis_set(
+            program_index, run_id=run_id, max_hypotheses=max_hypotheses,
+            reachability=program_index.reachability,
+        )
     payload = hypothesis_set.to_dict()
+    if ablated:
+        payload["ablated_by_request"] = True
     path = resolved_ws / "pre_execution_hypotheses.json"
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
         encoding="utf-8", newline="\n",
     )
+    stage: dict[str, Any] = (
+        ablated_payload(
+            STAGE_HYPOTHESES,
+            hypothesis_count=0,
+            index_digest=getattr(
+                program_index.reachability, "index_digest", ""),
+        )
+        if ablated else payload
+    )
     evidence = None
     if resolved_record is not None:
-        evidence = resolved_record(STAGE_HYPOTHESES, payload, path)
+        evidence = resolved_record(STAGE_HYPOTHESES, stage, path)
     artifact = StageArtifact(
         stage_name=STAGE_HYPOTHESES,
-        status="executed",
+        status="ablated" if ablated else "executed",
         elapsed_seconds=time.monotonic() - started,
         input_digest=digest_payload({
             "run_id": run_id,
@@ -371,11 +526,11 @@ def establish_pre_execution_hypotheses(
                 program_index.reachability, "index_digest", ""),
             "max_hypotheses": max_hypotheses,
         }),
-        output_digest=digest_payload(payload),
-        payload=payload,
+        output_digest=digest_payload(stage),
+        payload=stage,
     )
     _register(ctx, artifact)
     return HypothesisOutcome(
-        hypotheses=hypothesis_set, stage=payload,
+        hypotheses=hypothesis_set, stage=stage,
         evidence=evidence, artifact=artifact,
     )
