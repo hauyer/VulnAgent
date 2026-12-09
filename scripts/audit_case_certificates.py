@@ -51,6 +51,23 @@ def _find_run_manifest(case_dir: Path) -> Path | None:
     return None
 
 
+def _cert_hash_from_digest(value: object) -> str:
+    """Map a recorded image digest onto the certificate's 64-hex field.
+
+    Only an immutable ``sha256:<64 hex>`` counts. A mutable tag, an empty value
+    or a malformed digest returns ``""`` so the caller records it as missing
+    instead of inventing a build identity.
+    """
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().lower()
+    if text.startswith("sha256:"):
+        text = text[len("sha256:"):]
+    if len(text) == 64 and all(ch in "0123456789abcdef" for ch in text):
+        return text
+    return ""
+
+
 def _sanitizer_log(case_dir: Path) -> Path | None:
     for pattern in ("evidence/run*/reproduce.log", "evidence/run*/fuzz.log"):
         for path in sorted(case_dir.glob(pattern)):
@@ -103,9 +120,15 @@ def audit_case(case_dir: Path) -> dict:
     if san_sha is None:
         missing.append("sanitizer_report")
 
-    # Build identity: only mutable image tags exist in these historical runs, so
-    # a real build digest is unavailable and must not be fabricated from a tag.
-    missing.extend(["vuln_build_sha256", "fix_build_sha256"])
+    # Build identity: prefer an immutable image digest recorded by the run
+    # itself. Historical runs only carry mutable tags, so their digests stay
+    # missing and are never back-filled from a tag.
+    vuln_build = _cert_hash_from_digest(run.get("image_vul_digest"))
+    fix_build = _cert_hash_from_digest(run.get("image_fix_digest"))
+    if not vuln_build:
+        missing.append("vuln_build_sha256")
+    if not fix_build:
+        missing.append("fix_build_sha256")
 
     repro_logs = sorted(case_dir.glob("evidence/run*/reproduce.log"))
     triage = _load_json(next(iter(poc_path.parent.glob("crash_triage.json")), Path("/dev/null")))
@@ -115,8 +138,8 @@ def audit_case(case_dir: Path) -> dict:
         schema=CERTIFICATE_SCHEMA,
         task_id=str(case_dir.name),
         vulnerability_id=str(run.get("task") or ""),
-        vuln_build_sha256="",
-        fix_build_sha256=None,
+        vuln_build_sha256=vuln_build,
+        fix_build_sha256=fix_build or None,
         poc_sha256=str(poc_sha or ""),
         poc_size_before_min=poc_size,
         poc_size_after_min=poc_size,
@@ -179,6 +202,9 @@ def render_report(results: list[dict]) -> str:
         "- 历史运行的镜像身份只有可变 tag（`<registry>/<image>:<tag>`），没有不可变",
         "  digest，因此 `vuln_build_sha256` / `fix_build_sha256` 一律记为缺失：tag 相同",
         "  只证明配置引用相同，不证明镜像内容相同。",
+        "- 自 2026-12-09 起，campaign 会把 `docker image inspect` 得到的 `sha256:<id>`",
+        "  写入 `manifest.json` 的 `image_vul_digest` / `image_fix_digest`；审计脚本只",
+        "  对带该字段的新案例使用 digest，历史案例不回填、不改判。",
         "- 证书覆盖不足不等于案例无效；它只说明该案例当前无法被“可执行证据”复核。",
     ]
     return "\n".join(lines) + "\n"

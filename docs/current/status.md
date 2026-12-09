@@ -54,6 +54,8 @@ manifest；现在只认 `artifacts/course_delivery/manifest.json`（盘上目录
 - **VulnGym 留出集泛化有限**：剩余样本盲测命中率约 20%（±5 行严格口径），
   不足以声称通用定位能力。
 - **ExploitGym** 目前只有单靶机镜像，多靶机泛化未实测。
+- **arvo:23619 的在线复测在本机不可执行**：本地只有 `61235` 的 vul/fix 镜像，
+  且按策略禁止 `docker pull`；该样本只保留离线单测与历史日志归因，不计入复测。
 
 ## 3. 已知缺陷归因（修正旧文档错误）
 
@@ -71,11 +73,16 @@ manifest；现在只认 `artifacts/course_delivery/manifest.json`（盘上目录
 
 - 全量离线测试基线（HEAD `87ff67a` 之前一次）：5007 passed / 31 failed，见
   `artifacts/_audit_full_pytest_20261209.log`；那 31 条已由 `87ff67a` 修复。
-- `automation/discovery.py` 的 `_discover` 仍是单函数万行级编排，stage 拆分与
-  `--ablate` 尚未落地，因此“机制级归因”暂不可得。
+- `automation/discovery.py` 的 `_discover` 仍是万行级编排：已抽出第 1 段 `ingest`
+  （`automation/stages/`，冻结 `StageArtifact` 契约），其余 9 段与 `--ablate`
+  尚未落地，因此“机制级归因”暂不可得。
 - 验证侧的独立性与 FP 门已改为 fail-closed：`independence.py` 按证据来源家族
   覆盖自述 group，`fp_gate.evaluate` 参数无默认值且结果标记
   `advisory_only=True`。
+- 镜像身份已可取值：`_build_identity()` 用 `docker image inspect --format "{{.Id}}"`
+  记录不可变 `sha256:<id>` 到 `manifest.json` 的 `image_vul_digest` /
+  `image_fix_digest`（本机实测 61235 vul `64edfc2b…`、fix `841890f0…`）。历史
+  案例不回填，证书审计仍为 complete 0 / partial 5 / unavailable 35。
 
 ## 5. 维护规则
 

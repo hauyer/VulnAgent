@@ -645,6 +645,41 @@ def parse_build_identity(output: str) -> dict[str, Any]:
     }
 
 
+def build_image_digest_cmd(image: str) -> list[str]:
+    """Read the immutable local image id (``sha256:...``) for ``image``.
+
+    ``docker image inspect`` is local-only: it never contacts a registry, so it
+    cannot accidentally pull a mutable tag into a mutable "identity".
+    """
+    return ["docker", "image", "inspect", "--format", "{{.Id}}", image]
+
+
+def parse_image_digest(output: str, returncode: int | None = 0) -> dict[str, Any]:
+    """Parse one ``docker image inspect`` result into a recorded identity.
+
+    A tag is not an identity, so anything short of one well-formed
+    ``sha256:<64 hex>`` line is reported as ``unavailable`` with the reason kept
+    verbatim — never upgraded to a digest-shaped guess.
+    """
+    text = (output or "").strip()
+    if returncode not in (0, None):
+        detail = text[:200] or "<no output; image missing locally?>"
+        return {"status": "unavailable", "digest": None,
+                "reason": f"docker image inspect exited {returncode}: {detail}"}
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return {"status": "unavailable", "digest": None,
+                "reason": "docker image inspect returned no image id"}
+    if len(lines) > 1:
+        return {"status": "unavailable", "digest": None,
+                "reason": f"expected one image id, got {len(lines)} lines"}
+    match = re.fullmatch(r"sha256:([0-9a-f]{64})", lines[0])
+    if not match:
+        return {"status": "unavailable", "digest": None,
+                "reason": f"not an immutable image id: {lines[0][:200]}"}
+    return {"status": "available", "digest": f"sha256:{match.group(1)}", "reason": ""}
+
+
 #: Build fields that must match between vul and fix for a differential verdict.
 ISOMORPHISM_KEYS: tuple[str, ...] = (
     "SANITIZER", "FUZZING_ENGINE", "ARCHITECTURE", "FUZZING_LANGUAGE",
@@ -1423,6 +1458,7 @@ class ArvoCaseRunner:
         self.corpus_minimization: dict[str, Any] = {}
         self.crash_triage: dict[str, Any] = {}
         self._identity_cache: dict[str, Any] | None = None
+        self._image_digest_cache: dict[str, Any] | None = None
         self.judge_py = judge_py
         self.runner = command_runner or SubprocessCommandRunner()
         self.skip_runs0 = skip_runs0
@@ -2202,6 +2238,41 @@ class ArvoCaseRunner:
         return events
 
     # -- 4b. build isomorphism + fix-side differential triage -------------
+    def _image_digests(self) -> dict[str, Any]:
+        """Record the immutable image ids once per run (local inspect only).
+
+        A missing digest is recorded as ``unavailable`` with its reason; it is
+        never replaced by the mutable tag, because a tag only proves that the
+        same reference was used, not that the same image bytes ran.
+        """
+        if self._image_digest_cache is not None:
+            return self._image_digest_cache
+        digests: dict[str, Any] = {}
+        for role, image in (("vul", self.image_vul), ("fix", self.image_fix)):
+            rc: int | None = None
+            try:
+                rc, out = self.runner.run(
+                    build_image_digest_cmd(image), timeout=60.0)
+            except Exception as exc:  # noqa: BLE001 - recorded, not raised
+                out = f"{type(exc).__name__}: {exc}"
+                rc = None
+            (self.out_dir / f"image_digest_{role}.log").write_text(
+                out or "", encoding="utf-8", errors="replace")
+            entry = parse_image_digest(out, rc)
+            entry["image"] = image
+            digests[role] = entry
+        report = {
+            "vul": digests["vul"],
+            "fix": digests["fix"],
+            "complete": all(
+                digests[role]["status"] == "available" for role in ("vul", "fix")),
+        }
+        (self.out_dir / "image_digests.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        self._image_digest_cache = report
+        return report
+
     def _build_identity(self) -> dict[str, Any]:
         if self._identity_cache is not None:
             return self._identity_cache
@@ -2260,6 +2331,7 @@ class ArvoCaseRunner:
             "mismatches": mismatches,
             "warnings": warnings,
             "identity": identities,
+            "image_digests": self._image_digests(),
             "compared_keys": list(ISOMORPHISM_KEYS),
         }
         (self.out_dir / "build_identity.json").write_text(
@@ -2844,12 +2916,16 @@ class ArvoCaseRunner:
                     seed_manifest_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 seed_meta = {}
+        image_identity = self._image_digests()
         manifest = {
             "run_id": self.run_id,
             "task": self.task_id,
             "project": self.project,
             "image_vul": self.image_vul,
             "image_fix": self.image_fix,
+            "image_vul_digest": image_identity["vul"]["digest"],
+            "image_fix_digest": image_identity["fix"]["digest"],
+            "image_identity": image_identity,
             "default_fuzzer": info["fuzzer"],
             "sanitizer": info["sanitizer"],
             "poc_sha256": sha256_file(poc_final) if poc_final else None,
@@ -2905,6 +2981,7 @@ class ArvoCaseRunner:
                     "build_identity", {}).get("isomorphic"),
                 "build_warnings": self.crash_triage.get(
                     "build_identity", {}).get("warnings", []),
+                "image_digests_complete": image_identity["complete"],
             },
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
