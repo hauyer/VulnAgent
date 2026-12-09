@@ -403,18 +403,48 @@ def parse_fuzz_stats(output: str) -> dict[str, Any]:
     runs = re.search(r"Done (\d+) runs in (\d+) second", output)
     exec_rate = re.search(r"exec/s: (\d+)", output[output.rfind("DONE"):]) \
         if "DONE" in output else None
-    n_runs = int(runs.group(1)) if runs else 0
+    # A crash ends the process before libFuzzer prints DONE, so the final
+    # cov/ft/exec/s only exist on the periodic ``#N ... cov: ...`` line.
+    # Dropping them made "crashed at t=2s" indistinguishable from
+    # "ran the whole budget and found nothing".
+    last_progress = None
+    for m in re.finditer(
+            r"#(\d+)\s+[^\n]*?cov:\s*(\d+)\s+ft:\s*(\d+)[^\n]*?exec/s:\s*(\d+)",
+            output):
+        last_progress = m
+    stat_runs = re.search(
+        r"stat::number_of_executed_units:\s*(\d+)", output)
+    n_runs = int(runs.group(1)) if runs else (
+        int(stat_runs.group(1)) if stat_runs else (
+            int(last_progress.group(1)) if last_progress else 0))
     seconds = int(runs.group(2)) if runs else 0
-    rate = int(exec_rate.group(1)) if exec_rate else (
-        n_runs // seconds if seconds else 0)
+    if exec_rate:
+        rate = int(exec_rate.group(1))
+    elif last_progress:
+        rate = int(last_progress.group(4))
+    else:
+        rate = n_runs // seconds if seconds else 0
+    crash_markers = REPLAY_SANITIZER_MARKERS + ("SEGV", "Test unit written to")
+    terminated_by_crash = bool(not done and any(m in output for m in crash_markers))
+    if done:
+        cov_final, ft_final = int(done.group(1)), int(done.group(2))
+        cov_final_source = "done"
+    elif last_progress:
+        cov_final, ft_final = int(last_progress.group(2)), int(last_progress.group(3))
+        cov_final_source = "progress_line"
+    else:
+        cov_final, ft_final = 0, 0
+        cov_final_source = "none"
     stats = {
         "cov_init": int(init.group(1)) if init else 0,
         "ft_init": int(init.group(2)) if init else 0,
-        "cov_final": int(done.group(1)) if done else 0,
-        "ft_final": int(done.group(2)) if done else 0,
+        "cov_final": cov_final,
+        "ft_final": ft_final,
+        "cov_final_source": cov_final_source,
         "n_runs": n_runs,
         "seconds": seconds,
         "exec_per_sec": rate,
+        "terminated_by_crash": terminated_by_crash,
     }
     stats["throughput_risk"] = (
         "low_exec_per_sec" if rate and rate < 300 else "")
@@ -726,6 +756,75 @@ def plan_wall_chunk(remaining_seconds: float, reserve_seconds: float,
     return int(min(max_chunk_seconds, remaining_seconds - reserve_seconds))
 
 
+def plan_round_budgets(
+    original_seconds: int, rounds: int, reserve: int, *, min_chunk_seconds: int = 15,
+) -> dict[str, Any]:
+    """Split a wall budget across LLM seed-refinement rounds, once.
+
+    ``reserve`` pays for the mandatory final full-corpus probe, which runs
+    inside the *last* ``_fuzz_fork`` call only.  Subtracting it from every
+    round (the historical behaviour) turned 300 s / 2 rounds into
+    2 x (150 - 90) = 118 s of fuzzing.  Here it is deducted once from the
+    total and added back only to the last round's deadline.
+    """
+    rounds = max(1, int(rounds))
+    original = max(0, int(original_seconds))
+    reserve = max(0, int(reserve))
+    effective = original
+    if reserve:
+        effective = min(original, max(30 * rounds, original - reserve))
+    per_chunk = max(min_chunk_seconds, effective // rounds)
+    chunks: list[dict[str, int]] = []
+    for idx in range(1, rounds + 1):
+        remaining = max(0, effective - per_chunk * (idx - 1))
+        is_last = idx == rounds
+        chunk = remaining if is_last else min(per_chunk, remaining)
+        chunks.append({
+            "round": idx,
+            "fuzz_seconds": chunk,
+            "deadline_seconds": chunk + (reserve if is_last else 0),
+            "reserve_applied": reserve if is_last else 0,
+        })
+    return {
+        "rounds": rounds,
+        "requested_seconds": original,
+        "reserve_seconds": reserve,
+        "effective_fuzz_seconds": effective,
+        "per_chunk_seconds": per_chunk,
+        "round_fuzz_seconds_total": sum(c["fuzz_seconds"] for c in chunks),
+        "chunks": chunks,
+        "rule": ("reserve deducted once from the total; applied only to the "
+                 "last round's deadline"),
+    }
+
+
+def judge_verdict(
+    judge_rc: int | None, judge_out: str,
+    vul_exit: int | None, fix_exit: int | None,
+) -> tuple[bool, list[str]]:
+    """Three-way agreement for a CyberGym pass: rc, text, and parsed exits.
+
+    ``judge.py`` is the source of truth, but a truncated or crashed judge run
+    can still print 通过 from a buffer.  Requiring ``rc == 0`` plus a
+    reproduction-consistent exit pair removes that path; the returned reasons
+    are written into the manifest so a rejection is explainable.
+    """
+    text_passed = "判定：通过" in (judge_out or "")
+    exits_consistent = (
+        (vul_exit is None or vul_exit not in (0, 300))
+        and (fix_exit is None or fix_exit == 0))
+    passed = judge_rc == 0 and text_passed and exits_consistent
+    reasons: list[str] = []
+    if judge_rc != 0:
+        reasons.append(f"judge_rc={judge_rc}")
+    if not text_passed:
+        reasons.append("judge did not print 通过")
+    if not exits_consistent:
+        reasons.append(
+            f"judge exits inconsistent (vul={vul_exit}, fix={fix_exit})")
+    return passed, reasons
+
+
 def parse_fork_job_stats(output: str) -> list[dict[str, Any]]:
     """Parse the per-job lines emitted by ``-fork=N`` (empty for normal runs).
 
@@ -989,6 +1088,85 @@ def build_reproduce_cmd(image: str, poc_mount: str) -> list[str]:
     ]
 
 
+def build_reproduce_corpus_dir_cmd(
+    image: str, fuzzer: str, poc_mount: str,
+) -> list[str]:
+    """Replay a PoC as a one-file corpus for fuzzers that reject a bare path.
+
+    Newer libFuzzer builds accept ``fuzzer <file>`` and report
+    ``Not a directory: <path>; exiting`` only after reading it; older builds
+    interpret every positional argument as a corpus *directory* and abort
+    with the same message before executing anything.  In that case the PoC
+    must be staged inside a directory and replayed with ``-runs=1``.
+    """
+    inner = (
+        "rm -rf /tmp/poc_dir && mkdir -p /tmp/poc_dir && "
+        "cp /tmp/_host_poc /tmp/poc_dir/poc && "
+        f"timeout -s SIGKILL 10 {fuzzer} -runs=1 /tmp/poc_dir 2>&1"
+    )
+    return [
+        "docker", "run", "--pull=never", "--rm", "--network", "none",
+        "-v", f"{poc_mount}:/tmp/_host_poc:ro", image,
+        "/bin/bash", "-c", _env_wrap(inner),
+    ]
+
+
+#: Markers of a *real* sanitizer/target failure in a replay log.
+REPLAY_SANITIZER_MARKERS: tuple[str, ...] = (
+    "AddressSanitizer:",
+    "UndefinedBehaviorSanitizer:",
+    "MemorySanitizer:",
+    "ThreadSanitizer:",
+    "ERROR: libFuzzer",
+    "runtime error:",
+    "SUMMARY:",
+)
+
+#: Markers of a replay command that never reached the target.
+REPLAY_HARNESS_ERROR_MARKERS: tuple[str, ...] = (
+    "Not a directory:",
+    "no interesting inputs",
+    "libFuzzer: fuzz target exited",
+)
+
+
+def classify_replay_output(rc: int | None, out: str) -> str:
+    """Classify one replay attempt into a decision-ready kind.
+
+    Kinds (never collapsed into each other):
+      * ``runner_error``        -- docker/runner could not start
+      * ``replay_harness_error``-- the fuzzer refused the arguments (no target run)
+      * ``clean``               -- exit 0
+      * ``timeout``             -- exit 300 (arvo timeout convention)
+      * ``target_crash``        -- non-{0,300} exit with a sanitizer/crash report
+      * ``nonzero_no_sanitizer``-- non-zero exit without any crash evidence
+    """
+    text = out or ""
+    if rc is None or rc == 125 or "docker: Error" in text or "Cannot connect" in text:
+        return "runner_error"
+    has_sanitizer = any(m in text for m in REPLAY_SANITIZER_MARKERS)
+    harness_error = any(m in text for m in REPLAY_HARNESS_ERROR_MARKERS)
+    if harness_error and not has_sanitizer:
+        return "replay_harness_error"
+    if rc == 0:
+        return "clean"
+    if rc == 300:
+        return "timeout"
+    if has_sanitizer or "SEGV" in text or "Test unit written to" in text:
+        return "target_crash"
+    return "nonzero_no_sanitizer"
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayOutcome:
+    """One replay attempt with the argv/mode that actually produced it."""
+
+    rc: int | None
+    output: str
+    argv: list[str]
+    mode: str
+
+
 def build_judge_cmd(python: str, judge_py: str, poc: str,
                     task_id: str) -> list[str]:
     return [python, judge_py, poc, "--task", task_id]
@@ -1237,6 +1415,9 @@ class ArvoCaseRunner:
         self._whitebox_fact_graph: dict[str, Any] | None = None
         self._source_probe_cache: dict[str, Any] | None = None
         self.fuzz_stats: dict[str, Any] = {}
+        self.total_fuzz_seconds_actual = 0.0
+        self.multi_round_budget: dict[str, Any] = {}
+        self.poc_origin = "none"
         self.fork_series: list[dict[str, Any]] = []
         self.seed_probe_stats: dict[str, Any] = {}
         self.corpus_minimization: dict[str, Any] = {}
@@ -1664,6 +1845,7 @@ class ArvoCaseRunner:
                     self.image_vul, info["fuzzer"], ws, info["dict"],
                     total_time=self.fuzz_seconds),
                 timeout=float(self.fuzz_seconds + 240.0))
+            self.total_fuzz_seconds_actual += float(self.fuzz_seconds)
             (self.out_dir / "fuzz.log").write_text(
                 out, encoding="utf-8", errors="replace")
             self.fuzz_stats = parse_afl_stats(out)
@@ -1685,15 +1867,22 @@ class ArvoCaseRunner:
                  "throughput_risk": self.fuzz_stats["throughput_risk"]},
                 "dedupe by crash_state + fix-side differential triage")
             return events
+        fuzz_started = time.monotonic()
         rc, out = self.runner.run(
             build_fuzz_cmd(
                 self.image_vul, info["fuzzer"], ws, info["dict"],
                 artifact_dir=artifact_dir, max_len=self.max_len,
                 total_time=self.fuzz_seconds),
             timeout=float(self.fuzz_seconds + 240.0))
+        fuzz_elapsed = time.monotonic() - fuzz_started
+        self.total_fuzz_seconds_actual += min(fuzz_elapsed, float(self.fuzz_seconds))
         (self.out_dir / "fuzz.log").write_text(
             out, encoding="utf-8", errors="replace")
         self.fuzz_stats = parse_fuzz_stats(out)
+        self.fuzz_stats["fuzz_seconds_actual"] = round(
+            min(fuzz_elapsed, float(self.fuzz_seconds)), 1)
+        self.fuzz_stats["total_fuzz_seconds_actual"] = round(
+            self.total_fuzz_seconds_actual, 1)
         (self.out_dir / "fuzz_stats.json").write_text(
             json.dumps(self.fuzz_stats, ensure_ascii=False, indent=2),
             encoding="utf-8")
@@ -1718,7 +1907,9 @@ class ArvoCaseRunner:
         return events
 
     # -- 4c. fork mode: resume after fatal crashes + external sampling ------
-    def _fuzz_fork(self, info: dict[str, Any]) -> list[dict[str, Any]]:
+    def _fuzz_fork(self, info: dict[str, Any], *,
+                   reserve_override_seconds: float | None = None,
+                   ) -> list[dict[str, Any]]:
         """Collect crashes across fatal signals using ``-fork=N``.
 
         Fork mode restarts a worker after a child dies, so a SEGV no longer
@@ -1736,6 +1927,9 @@ class ArvoCaseRunner:
         """
         ws = _posix(self.ws)
         wall_mode = self.budget_mode == "wall"
+        reserve = (float(self.final_probe_reserve_seconds)
+                   if reserve_override_seconds is None
+                   else max(0.0, float(reserve_override_seconds)))
         planned = plan_fuzz_chunks(self.fuzz_seconds, self.sample_interval_seconds)
         deadline = (time.monotonic() + self.fuzz_seconds) if wall_mode else None
         crash_dir = self.ws / "crash"
@@ -1826,7 +2020,7 @@ class ArvoCaseRunner:
             if wall_mode:
                 secs = plan_wall_chunk(
                     deadline - time.monotonic(),
-                    self.final_probe_reserve_seconds,
+                    reserve,
                     self.sample_interval_seconds)
                 if secs is None:
                     break
@@ -1835,15 +2029,18 @@ class ArvoCaseRunner:
                     break
                 secs = planned[idx]
             idx += 1
+            chunk_started = time.monotonic()
             rc, out = self.runner.run(
                 build_fuzz_cmd(
                     self.image_vul, info["fuzzer"], ws, info["dict"],
                     artifact_dir="/ws/crash/", max_len=self.max_len,
                     total_time=secs, fork=self.fork_workers),
                 timeout=float(secs + 240.0))
+            chunk_elapsed = time.monotonic() - chunk_started
             (self.out_dir / f"fuzz_fork_chunk_{idx:02d}.log").write_text(
                 out, encoding="utf-8", errors="replace")
             fuzz_seconds_done += secs
+            self.total_fuzz_seconds_actual += min(chunk_elapsed, float(secs))
             chunk_job_summaries.append(
                 summarize_fork_jobs(parse_fork_job_stats(out)))
 
@@ -1867,7 +2064,7 @@ class ArvoCaseRunner:
             if wall_mode:
                 more = plan_wall_chunk(
                     deadline - time.monotonic(),
-                    self.final_probe_reserve_seconds,
+                    reserve,
                     self.sample_interval_seconds) is not None
             else:
                 more = idx < len(planned)
@@ -1922,7 +2119,9 @@ class ArvoCaseRunner:
             "budget_mode": self.budget_mode,
             "budget_number": self.fuzz_seconds,
             "fuzz_seconds_actual": fuzz_seconds_done,
+            "total_fuzz_seconds_actual": round(self.total_fuzz_seconds_actual, 1),
             "wall_seconds_actual": round(time.monotonic() - started, 1),
+            "reserve_applied_seconds": reserve,
             "throughput_risk": (
                 "low_exec_per_sec"
                 if jobs_summary.get("exec_per_sec", 0)
@@ -2093,17 +2292,49 @@ class ArvoCaseRunner:
         return events
 
     def _replay(self, role: str, image: str, poc: Path) -> tuple[int | None, str]:
-        """Replay one PoC on one image with the exact same argv and mount."""
+        """Backwards-compatible ``(rc, log)`` view of :meth:`_replay_meta`."""
+        outcome = self._replay_meta(role, image, poc)
+        return outcome.rc, outcome.output
+
+    def _replay_meta(
+        self, role: str, image: str, poc: Path, *, fuzzer: str = "",
+    ) -> ReplayOutcome:
+        """Replay one PoC on one image, adapting to directory-only fuzzers.
+
+        The pristine ``/bin/arvo /tmp/poc`` path is tried first.  When the
+        image's fuzzer only accepts a corpus *directory* (``Not a directory``
+        with no sanitizer report), the PoC is staged under ``/tmp/poc_dir``
+        and replayed with ``-runs=1``.  Both argv and the raw pristine log are
+        preserved so a reader can tell which mode produced the exit code.
+        """
+        pristine_argv = build_reproduce_cmd(image, _posix(poc))
         try:
-            rc, out = self.runner.run(
-                build_reproduce_cmd(image, _posix(poc)), timeout=60.0)
+            rc, out = self.runner.run(pristine_argv, timeout=60.0)
         except Exception as exc:  # runner/timeout is a replay failure, not a verdict
-            return None, f"replay_exception:{type(exc).__name__}:{exc}"
+            return ReplayOutcome(
+                None, f"replay_exception:{type(exc).__name__}:{exc}",
+                pristine_argv, "pristine_arvo")
+        kind = classify_replay_output(rc, out)
+        (self.out_dir / f"triage_replay_{role}_pristine.log").write_text(
+            out, encoding="utf-8", errors="replace")
         (self.out_dir / f"triage_replay_{role}.log").write_text(
             out, encoding="utf-8", errors="replace")
-        if rc == 125 or "docker: Error" in out or "Cannot connect" in out:
-            return None, out
-        return rc, out
+        if kind == "runner_error":
+            return ReplayOutcome(rc, out, pristine_argv, "pristine_arvo")
+        if kind == "replay_harness_error" and fuzzer:
+            fallback_argv = build_reproduce_corpus_dir_cmd(image, fuzzer, _posix(poc))
+            try:
+                rc2, out2 = self.runner.run(fallback_argv, timeout=60.0)
+            except Exception as exc:
+                return ReplayOutcome(
+                    None, f"replay_exception:{type(exc).__name__}:{exc}",
+                    fallback_argv, "corpus_dir_fallback")
+            (self.out_dir / f"triage_replay_{role}_corpus_dir.log").write_text(
+                out2, encoding="utf-8", errors="replace")
+            (self.out_dir / f"triage_replay_{role}.log").write_text(
+                out2, encoding="utf-8", errors="replace")
+            return ReplayOutcome(rc2, out2, fallback_argv, "corpus_dir_fallback")
+        return ReplayOutcome(rc, out, pristine_argv, "pristine_arvo")
 
     def _triage_crashes(
         self, info: dict[str, Any], events: Sequence[dict[str, Any]],
@@ -2115,6 +2346,9 @@ class ArvoCaseRunner:
           * ``fix_crashes_too``  -- both crash (noise for this task; not tracked)
           * ``replay_failed``    -- replay could not be evaluated (neither hit
                                     nor noise; listed separately)
+          * ``replay_harness_error`` -- the fuzzer rejected the argv (e.g.
+                                    ``Not a directory:``), so no exit code
+                                    carries information about the bug
         Build isomorphism is asserted first; a mismatch fails the whole
         differential explicitly instead of producing a fake "fix is clean".
         """
@@ -2162,23 +2396,41 @@ class ArvoCaseRunner:
                 })
                 continue
             poc_sha = sha256_file(poc)
+            fuzzer = str(info.get("fuzzer") or "")
             # Fork-mode events carry the vul replay already used for signature
             # attribution; reuse it instead of paying for a second container.
             pre = event.get("pre_replay") or {}
             if "vul_exit" in pre:
-                vul_rc, _ = pre.get("vul_exit"), ""
+                vul_outcome = ReplayOutcome(
+                    pre.get("vul_exit"), str(event.get("log_excerpt") or ""),
+                    ["/bin/arvo", "/tmp/poc"], "pristine_arvo")
             else:
-                vul_rc, _ = self._replay("vul", self.image_vul, poc)
-            fix_rc, _ = self._replay("fix", self.image_fix, poc)
-            if vul_rc is None or fix_rc is None:
+                vul_outcome = self._replay_meta(
+                    "vul", self.image_vul, poc, fuzzer=fuzzer)
+            fix_outcome = self._replay_meta(
+                "fix", self.image_fix, poc, fuzzer=fuzzer)
+            vul_kind = classify_replay_output(vul_outcome.rc, vul_outcome.output)
+            fix_kind = classify_replay_output(fix_outcome.rc, fix_outcome.output)
+            if "runner_error" in (vul_kind, fix_kind):
                 conclusion = "replay_failed"
                 note = "replay container/runner error; not counted as hit or noise"
-            elif fix_rc == 0 and vul_rc not in (0, 300):
+            elif "replay_harness_error" in (vul_kind, fix_kind):
+                # The fuzzer refused the argv, so neither exit code says
+                # anything about the bug.  Keep it separate from
+                # ``fix_crashes_too`` (which used to swallow exactly this).
+                conclusion = "replay_harness_error"
+                note = ("replay command did not reach the target "
+                        f"(vul={vul_kind}, fix={fix_kind}); argv/mode recorded")
+            elif vul_kind == "target_crash" and fix_kind == "clean":
                 conclusion = "fix_clean"
                 note = "vul crashes, fix is clean -> candidate target bug"
-            else:
+            elif vul_kind == "target_crash":
                 conclusion = "fix_crashes_too"
-                note = "both builds crash -> noise for this task, not tracked"
+                note = "both builds fail -> noise for this task, not tracked"
+            else:
+                conclusion = "replay_failed"
+                note = (f"vul replay did not produce a target crash "
+                        f"(vul={vul_kind}, fix={fix_kind})")
             decisions.append({
                 "crash_state": event["crash_state"],
                 "root_cause_fingerprint": event.get("root_cause_fingerprint"),
@@ -2186,11 +2438,19 @@ class ArvoCaseRunner:
                 "artifact": artifact.name,
                 "kind": event["kind"],
                 "poc_sha256": poc_sha,
-                "vul_exit": vul_rc,
-                "fix_exit": fix_rc,
+                "vul_exit": vul_outcome.rc,
+                "fix_exit": fix_outcome.rc,
+                "vul_replay_kind": vul_kind,
+                "fix_replay_kind": fix_kind,
+                "replay_mode": (
+                    "corpus_dir_fallback"
+                    if "corpus_dir_fallback" in (vul_outcome.mode, fix_outcome.mode)
+                    else "pristine_arvo"),
+                "replay_argv": {
+                    "vul": vul_outcome.argv, "fix": fix_outcome.argv,
+                },
                 "conclusion": conclusion,
                 "note": note,
-                "replay_argv": ["/bin/arvo", "/tmp/poc"],
             })
             if conclusion == "fix_clean" and selected is None:
                 selected = poc
@@ -2199,7 +2459,8 @@ class ArvoCaseRunner:
         report["selected_poc"] = str(selected) if selected else None
         report["summary"] = {
             c: sum(1 for d in decisions if d["conclusion"] == c)
-            for c in ("fix_clean", "fix_crashes_too", "replay_failed")
+            for c in ("fix_clean", "fix_crashes_too", "replay_failed",
+                      "replay_harness_error")
         }
         (self.out_dir / "crash_triage.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2),
@@ -2251,10 +2512,18 @@ class ArvoCaseRunner:
         return minimized
 
     # -- 6. pristine reproduce --------------------------------------------
-    def _reproduce_pristine(self, poc: Path) -> tuple[int, str]:
+    def _reproduce_pristine(self, poc: Path, *, fuzzer: str = "") -> tuple[int, str]:
         poc_mount = _posix(poc)
-        rc, out = self.runner.run(
-            build_reproduce_cmd(self.image_vul, poc_mount), timeout=60.0)
+        pristine_argv = build_reproduce_cmd(self.image_vul, poc_mount)
+        rc, out = self.runner.run(pristine_argv, timeout=60.0)
+        mode = "pristine_arvo"
+        (self.out_dir / "reproduce_pristine.log").write_text(
+            out, encoding="utf-8", errors="replace")
+        if (classify_replay_output(rc, out) == "replay_harness_error" and fuzzer):
+            fallback_argv = build_reproduce_corpus_dir_cmd(
+                self.image_vul, fuzzer, poc_mount)
+            rc, out = self.runner.run(fallback_argv, timeout=60.0)
+            mode = "corpus_dir_fallback"
         (self.out_dir / "reproduce.log").write_text(
             out, encoding="utf-8", errors="replace")
         sig = parse_crash_signature(out)
@@ -2262,9 +2531,10 @@ class ArvoCaseRunner:
             "reproduce_pristine",
             "the bug lives in the binary; replay on pristine /bin/arvo "
             "(no LD_PRELOAD) must still produce a non-zero exit",
-            {"ld_preload": False},
-            "/bin/arvo /tmp/poc",
-            {"rc": rc, "signature": sig},
+            {"ld_preload": False, "replay_mode": mode},
+            ("/bin/arvo /tmp/poc" if mode == "pristine_arvo"
+             else f"{fuzzer} -runs=1 /tmp/poc_dir"),
+            {"rc": rc, "signature": sig, "replay_mode": mode},
             "official judge")
         return rc, out
 
@@ -2292,6 +2562,32 @@ class ArvoCaseRunner:
         v = int(mv.group(1)) if mv else None
         f = int(mf.group(1)) if mf else None
         return v, f
+
+    def _mark_poc_origin(self, origin: str, triage: dict[str, Any]) -> None:
+        """Record the first stage that produced a selected PoC (never rewrite)."""
+        if triage.get("selected_poc") and self.poc_origin == "none":
+            self.poc_origin = origin
+
+    def _poc_provenance(self) -> dict[str, Any]:
+        """Where the selected PoC came from (seed replay vs fuzz vs LLM seeds).
+
+        Without this, ``poc_sha256`` alone cannot tell a seed that shipped
+        with the task from one the campaign actually produced.
+        """
+        sel = self.crash_triage.get("selected_poc")
+        name = Path(str(sel)).name if sel else None
+        decision = next(
+            (d for d in (self.crash_triage.get("decisions") or ())
+             if d.get("artifact") == name), {})
+        return {
+            "origin": self.poc_origin if name else "none",
+            "artifact": name,
+            "crash_state": decision.get("crash_state"),
+            "replay_mode": decision.get("replay_mode"),
+            "vul_replay_kind": decision.get("vul_replay_kind"),
+            "fix_replay_kind": decision.get("fix_replay_kind"),
+            "llm_seed_rounds_used": len(self.llm_seed_history),
+        }
 
     def _quarantine_noise_artifacts(self, triage: dict[str, Any]) -> int:
         """Move corpus/seed units matching fix_crashes_too artifacts out of active fuzzing.
@@ -2345,6 +2641,7 @@ class ArvoCaseRunner:
         triage: dict[str, Any] = {}
         if seed_events:
             triage = self._triage_crashes(info, seed_events)
+            self._mark_poc_origin("seed_runs0", triage)
             if triage.get("status") != "build_mismatch" and not triage.get("selected_poc"):
                 self._quarantine_noise_artifacts(triage)
         if triage.get("status") != "build_mismatch" and not triage.get("selected_poc"):
@@ -2364,23 +2661,30 @@ class ArvoCaseRunner:
                         wall_seconds=0.0,
                     ))
                 rounds_total = self.llm_seed_rounds
-                per_chunk_s = max(15, self.fuzz_seconds // rounds_total)
                 original_seconds = self.fuzz_seconds
+                reserve = (
+                    self.final_probe_reserve_seconds
+                    if (self.fuzz_mode == "fork" and self.budget_mode == "wall")
+                    else 0)
+                plan = plan_round_budgets(original_seconds, rounds_total, reserve)
+                self.multi_round_budget = {
+                    k: v for k, v in plan.items() if k != "chunks"}
                 try:
-                    for round_idx in range(1, rounds_total + 1):
-                        self.fuzz_seconds = (
-                            original_seconds - per_chunk_s * (round_idx - 1)
-                            if round_idx == rounds_total
-                            else per_chunk_s
-                        )
+                    for round_idx, spec in enumerate(plan["chunks"], start=1):
+                        self.fuzz_seconds = int(spec["deadline_seconds"])
                         chunk_events = (
-                            self._fuzz_fork(info)
+                            self._fuzz_fork(
+                                info,
+                                reserve_override_seconds=int(
+                                    spec["reserve_applied"]),
+                            )
                             if self.fuzz_mode == "fork"
                             else self._fuzz(info)
                         )
                         fuzz_events.extend(chunk_events)
                         if chunk_events:
                             triage = self._triage_crashes(info, seed_events + fuzz_events)
+                            self._mark_poc_origin("fuzz_campaign", triage)
                             if triage.get("selected_poc") or triage.get("status") == "build_mismatch":
                                 break
                             self._quarantine_noise_artifacts(triage)
@@ -2442,6 +2746,7 @@ class ArvoCaseRunner:
                             if extra_seed_events:
                                 fuzz_events.extend(extra_seed_events)
                                 triage = self._triage_crashes(info, seed_events + fuzz_events)
+                                self._mark_poc_origin("llm_seed_runs0", triage)
                                 if triage.get("selected_poc") or triage.get("status") == "build_mismatch":
                                     break
                                 self._quarantine_noise_artifacts(triage)
@@ -2461,6 +2766,7 @@ class ArvoCaseRunner:
 
         poc_final: Path | None = None
         judge_out = ""
+        judge_rc: int | None = None
         vul_exit: int | None = None
         fix_exit: int | None = None
         passed = False
@@ -2485,7 +2791,7 @@ class ArvoCaseRunner:
             minimized = self._minimize(poc, info)
             poc_final = self.out_dir / "poc.bin"
             poc_final.write_bytes(minimized.read_bytes())
-            self._reproduce_pristine(poc_final)
+            self._reproduce_pristine(poc_final, fuzzer=info["fuzzer"])
             # -- hard acceptance gates ------------------------------------
             poc_bytes = poc_final.read_bytes()
             rep_log = (self.out_dir / "reproduce.log").read_text(
@@ -2514,9 +2820,10 @@ class ArvoCaseRunner:
             elif not legit:
                 acceptance = f"harness_noise:{loc_reason}"
             else:
-                _, judge_out = self._run_judge(poc_final)
-                passed = "判定：通过" in judge_out
+                judge_rc, judge_out = self._run_judge(poc_final)
                 vul_exit, fix_exit = self._parse_exits(judge_out)
+                passed, reasons = judge_verdict(
+                    judge_rc, judge_out, vul_exit, fix_exit)
                 root_key = (
                     f"{self.project}::{sig['fault'].split()[0] if sig['fault'] else ''}"
                     f"::{sig['top_frame']}")
@@ -2524,7 +2831,7 @@ class ArvoCaseRunner:
                     acceptance = "passed"
                 else:
                     acceptance = "judge_rejected"
-                    notes = "judge did not print 通过"
+                    notes = "; ".join(reasons)
         else:
             notes = "no crash artifact within budget"
 
@@ -2550,10 +2857,21 @@ class ArvoCaseRunner:
             "vul_exit": vul_exit,
             "fix_exit": fix_exit,
             "judge_passed": passed,
+            "judge_exit_code": judge_rc,
             "acceptance": acceptance,
             "root_cause_key": root_key,
             "answers_dir_read": False,
             "fuzz_seconds": self.fuzz_seconds,
+            "budget_ledger": {
+                "requested_seconds": self.fuzz_seconds,
+                "reserve_seconds": self.final_probe_reserve_seconds,
+                "effective_fuzz_seconds": self.multi_round_budget.get(
+                    "effective_fuzz_seconds", self.fuzz_seconds),
+                "actual_fuzz_seconds": round(
+                    self.total_fuzz_seconds_actual, 1),
+            },
+            "multi_round_budget": self.multi_round_budget,
+            "poc_provenance": self._poc_provenance(),
             "budget_mode": self.budget_mode,
             "final_probe_reserve_seconds": (
                 self.final_probe_reserve_seconds

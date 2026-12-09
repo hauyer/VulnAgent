@@ -3040,6 +3040,54 @@ class CourseVulnGymBatchRunner:
         self,
         candidates: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        """Execute one batch and always leave an honest terminal run state.
+
+        ``run_state.json`` used to be written as ``running`` and then only
+        overwritten on success, so a crash or cancellation left the directory
+        claiming to be active forever (and the next run refuses to reuse it).
+        """
+        try:
+            return await self._execute(candidates)
+        except asyncio.CancelledError:
+            # Cooperative cancellation is an interruption, not a failure: the
+            # batch may be resumed or relabelled by its owner, and the run state
+            # must not claim a crash that never happened.
+            raise
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            self._mark_run_failed(exc)
+            raise
+
+    def _mark_run_failed(self, exc: BaseException) -> None:
+        """Atomically replace a ``running`` state with a terminal failure one.
+
+        Only touches a state file that this run actually created and that is
+        still ``running``; a completed run is never rewritten.  Exception text
+        is deliberately not stored (adapters can echo request details), only
+        the type name and timestamp.
+        """
+        state_path = self.out_dir / "run_state.json"
+        try:
+            if not state_path.is_file():
+                return
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict) or state.get("status") != "running":
+                return
+            state.update({
+                "status": "failed",
+                "failed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "error_type": type(exc).__name__,
+            })
+            _atomic_write_text(
+                state_path,
+                json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+            )
+        except Exception:  # never mask the original failure
+            LOGGER.warning("could not record VulnGym failure state")
+
+    async def _execute(
+        self,
+        candidates: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         if self._run_started:
             raise RuntimeError(
                 "CourseVulnGymBatchRunner instances can execute only one run")
