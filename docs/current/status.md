@@ -1,8 +1,6 @@
 # 项目现状（权威状态表）
 
-> 本文件只放权威状态与本轮证据边界。历史叙述已归档到
-> [status_log_2026.md](status_log_2026.md)，按时间倒序追加。
-> 本文件行数受门禁约束（≤100 行，`tests/architecture` 校验）。
+> 只放权威状态与本轮证据边界；历史叙述见 [status_log_2026.md](status_log_2026.md)。行数受门禁约束（`tests/architecture` 校验 ≤100 行，本轮压到 ≤95）。
 
 ## 1. 计数口径（唯一事实源）
 
@@ -13,10 +11,9 @@
 .\.venv\Scripts\python.exe scripts\render_status.py --write  # 回写本文件
 ```
 
-此前文档里并存 21 / 29 / 40 三套口径，分别来自案例台账、旧的手写统计和交付包
-manifest；现在只认 `artifacts/course_delivery/manifest.json`（盘上目录）与
-`artifacts/course_cases_ledger.json`（台账），两者不一致时以 manifest 为目录事实、
-台账为导入事实，分别列出，不合并。
+只认 `artifacts/course_delivery/manifest.json`（盘上目录事实）与
+`artifacts/course_cases_ledger.json`（导入事实），不一致时分别列出不合并；
+旧文档的 21 / 29 / 40 三套口径作废。
 
 <!-- status-table:begin (generated, do not edit by hand) -->
 
@@ -49,8 +46,7 @@ manifest；现在只认 `artifacts/course_delivery/manifest.json`（盘上目录
   CONFIRMED / REJECTED / UNCERTAIN`，只有 `VerificationAgent` 能落终态。
 - **参考复现 / 预置样例 / 人机协同 / 自主发现** 必须按来源标注；预置样例不得
   计入自主发现。
-- **预算内无崩溃不等于漏洞不存在**；构建失败、环境不可用、异常退出都不能记为
-  “修复通过”。
+- **预算内无崩溃不等于漏洞不存在**；构建失败、环境不可用、异常退出都不能记为“修复通过”。
 - **VulnGym 留出集泛化有限**：剩余样本盲测命中率约 20%（±5 行严格口径），
   不足以声称通用定位能力。
 - **ExploitGym** 目前只有单靶机镜像，多靶机泛化未实测。
@@ -71,25 +67,26 @@ manifest；现在只认 `artifacts/course_delivery/manifest.json`（盘上目录
 
 ## 4. 本轮（2026-12-09）确认的工程事实
 
-- 全量离线测试基线（HEAD `87ff67a` 之前一次）：5007 passed / 31 failed，见
-  `artifacts/_audit_full_pytest_20261209.log`；那 31 条已由 `87ff67a` 修复。
-- `automation/discovery.py` 的 `_discover` 仍是万行级编排：已抽出 7 段
-  （`automation/stages/`：ingest + program_index / reachability / taint /
-  pre_execution_hypotheses + seed_corpus / seed_sources / seed_mount + harness），
-  共享冻结的 `StageArtifact` 与 `DiscoveryContext`；`DiscoveryContext.ablated_stages`
-  只读槽位已就位（默认空集合、零行为变化），但 `--ablate <stage>` 与消费方未接入。
-  剩余 3 段（direction_triage → fuzz_execution → coverage_handoff）未落地，因此
-  “机制级归因”暂不可得。
-- Batch B 的边界：runner 侧 build/smoke 执行、cmake probe memo、longhaul checkpoint
-  与 `task_budget` / `preparation_budget_seconds` 扣账仍留在 `_discover` 内联，
-  只把 harness 生成、不可变 `harness-v0` 快照（`stages/snapshot.py`）移出。
-- 验证侧的独立性与 FP 门已改为 fail-closed：`independence.py` 按证据来源家族
-  覆盖自述 group，`fp_gate.evaluate` 参数无默认值且结果标记
-  `advisory_only=True`。
+- 全量离线测试：5209 passed / 12 skipped（HEAD `a84b996`，日志
+  `artifacts/_full_pytest_after_batch_c.log`）；Batch B 收尾时为 5165 / 12。
+- `_discover` 仍是万行级编排：已抽出 9 段到 `automation/stages/`（ingest +
+  program_index / reachability / taint / pre_execution_hypotheses + seed_corpus /
+  seed_sources / seed_mount / harness + direction_triage / coverage_handoff），
+  共享冻结的 `StageArtifact` 与 `DiscoveryContext`。
+- `--ablate <stage>` 已全链路打通（CLI → `Target.metadata` → `FuzzRequest.metadata`
+  → `DiscoveryContext.ablated_stages`），白名单 5 项全部接线且 fail-closed：白名单外
+  名称直接拒绝，被消融段落 `status="ablated"` + `ablated_by_request`，不伪装
+  `executed` / `no_path`；消融 `seed_corpus` 仍保留 `bootstrap` 种子。离线对照只测
+  接线与标注，不测覆盖率差值。
+- 仍内联：runner 侧 build/smoke（预算账本、cmake probe memo、longhaul checkpoint，
+  与 `session` / `TaskBudgetedContainerRunner` 交织）与崩溃循环体（root-cause 调用、
+  最小化、ReplayJob 封身份、verify 预留）；`fuzz_execution` 未抽，机制级归因仍不完整。
+- 验证侧的独立性与 FP 门 fail-closed：`independence.py` 按证据来源家族覆盖自述
+  group，`fp_gate.evaluate` 参数无默认值且结果标记 `advisory_only=True`。
 - 镜像身份已可取值：`_build_identity()` 用 `docker image inspect --format "{{.Id}}"`
-  记录不可变 `sha256:<id>` 到 `manifest.json` 的 `image_vul_digest` /
-  `image_fix_digest`（本机实测 61235 vul `64edfc2b…`、fix `841890f0…`）。历史
-  案例不回填，证书审计仍为 complete 0 / partial 5 / unavailable 35。
+  记 `sha256:<id>` 到 `manifest.json` 的 `image_vul_digest` / `image_fix_digest`（本机
+  61235 vul `64edfc2b…`、fix `841890f0…`）；历史案例不回填，证书审计仍 complete 0 /
+  partial 5 / unavailable 35。
 
 ## 5. 维护规则
 
