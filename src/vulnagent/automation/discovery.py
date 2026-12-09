@@ -933,16 +933,10 @@ from vulnagent.automation.stages.static_prep import (
     record_reachability_stage,
     record_taint_stage,
 )
-from vulnagent.automation.seed_harvester import (
-    assemble_seed_corpus,
-    bundled_samples,
-    download_seed_sources,
-    harvest_seeds,
-)
-from vulnagent.automation.custom_mutator import (
-    emit_custom_mutator_c,
-    should_use_custom_mutator,
-    validate_custom_mutator_c,
+from vulnagent.automation.stages.seed_corpus import (
+    ModelLedgerHooks,
+    prepare_seed_corpus,
+    record_seed_mount,
 )
 from vulnagent.fuzz.longhaul import (
     LonghaulPlan,
@@ -1110,11 +1104,7 @@ from vulnagent.research.experiment_spec import (
     run_spec,
 )
 from vulnagent.research.seed_synthesis import (
-    detect_format,
-    format_max_len,
     synthesize_grammar_seeds,
-    llm_guided_seeds,
-    sanitize_libfuzzer_dict,
 )
 from vulnagent.verification.replay_job_builder import (
     build_replay_job,
@@ -6088,276 +6078,43 @@ class AutomationDiscoveryEngine:
             corpus.mkdir(exist_ok=True)
             (corpus / "bootstrap").write_bytes(bytes(64))
             # --- Phase-3: format-aware seed corpus (not only the 64B zero blob).
-            # Grammar seeds are deterministic happy-path samples; LLM-guided seeds
-            # go through the injected BaseLLM and their token/calls are booked to
-            # the shared Task budget. Both land in /workspace/corpus so the first
-            # libFuzzer round mutates from a deep, valid region.
-            fmt = detect_format(spec.name)
-            max_len = format_max_len(fmt)
-            grammar_seed_list = (
-                [] if focused_libarchive
-                else list(synthesize_grammar_seeds(fmt=fmt, n=24))
-            )
-            seed_candidates: list[bytes] = list(grammar_seed_list)
-            llm_seed_cost: dict = {"tokens": 0, "calls": 0}
-            llm_seed_generation_enabled = (
-                metadata.get("llm_seed_generation_enabled") is not False
-            )
-            llm_seed_calls_before = client.calls
-            seed_model_summary_start = len(legacy_model_call_summaries)
-            llm_seeds: list[bytes] = []
-            if not focused_libarchive and llm_seed_generation_enabled:
-                try:
-                    has_model, _ = client.is_available()
-                    entry_names = list(program_index.entry_api_names)
-                    seed_gen = (
-                        lambda p: _generate_observed_model_output(
-                            p,
-                            purpose=ModelPurpose.SEED_GENERATION,
-                            downstream_consumer="llm_guided_seeds",
-                            source_descriptors=({
-                                "kind": "parser_entry_surface",
-                                "format": fmt,
-                                "entry_count": len(entry_names),
-                                "entry_names_sha256": sha256_text(json.dumps(
-                                    entry_names, ensure_ascii=False,
-                                )),
-                            },),
-                            source_evidence_ids=(
-                                program_index_evidence.evidence_id,
-                            ),
-                        )
-                    ) if has_model else None
-                    llm_seeds, llm_cost = llm_guided_seeds(
-                        seed_gen, fmt=fmt, entry_names=entry_names, n=4)
-                    seed_candidates.extend(llm_seeds)
-                    llm_seed_cost = {"tokens": int(llm_cost.get("tokens", 0)),
-                                     "calls": int(llm_cost.get("calls", 0))}
-                except Exception as exc:
-                    logger.warning("LLM guided seeds skipped: %s", exc)
-            llm_seed_generation_call_count = max(
-                0, client.calls - llm_seed_calls_before,
-            )
-            seed_model_call_summaries = legacy_model_call_summaries[
-                seed_model_summary_start:
-            ]
-            seed_model_call_refs = _observed_model_call_refs(
-                seed_model_call_summaries,
-            )
-            for i, data in enumerate(seed_candidates):
-                (corpus / f"seed-{i:03d}").write_bytes(data)
-            seed_model_consumption: Evidence | None = None
-            seed_output_manifest: Path | None = None
-            if seed_model_call_summaries:
-                generated_seed_refs = []
-                for index, seed in enumerate(llm_seeds):
-                    name = f"seed-{len(grammar_seed_list) + index:03d}"
-                    path = corpus / name
-                    generated_seed_refs.append({
-                        "name": name,
-                        "sha256": _sha256_file(path),
-                        "size_bytes": path.stat().st_size,
-                    })
-                seed_output_sha256 = sha256_text(json.dumps([
-                    item["sha256"] for item in generated_seed_refs
-                ], ensure_ascii=True))
-                seed_output_manifest = workspace / "llm_seed_outputs.json"
-                seed_output_manifest.write_text(
-                    json.dumps({
-                        "schema": "llm-seed-output-manifest/1",
-                        "task_id": request.task_id,
-                        "run_id": run_id,
-                        "format": fmt,
-                        "call_ids": [
-                            item.get("call_id")
-                            for item in seed_model_call_summaries
-                        ],
-                        "seed_count": len(generated_seed_refs),
-                        "seeds": generated_seed_refs,
-                        "output_sha256": seed_output_sha256,
-                        "seed_contents_persisted": False,
-                    }, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-                    encoding="utf-8", newline="\n",
-                )
-                seed_model_consumption = _record_model_call_consumption(
-                    seed_model_call_summaries,
-                    purpose=ModelPurpose.SEED_GENERATION,
-                    downstream_consumer="llm_guided_seeds",
-                    consumer_status=(
-                        "accepted" if llm_seeds
-                        else "empty_or_deterministic_fallback"
-                    ),
-                    output_sha256=seed_output_sha256,
-                    output_artifact=seed_output_manifest,
-                )
-            # The generated dictionary lives at /workspace/harness/<name>.dict
-            # (materialized from the immutable harness snapshot). Pass it to
-            # libFuzzer only when it exists; a missing dict is not fatal.
-            dict_container_path = f"/workspace/harness/{spec.name}.dict"
-            # W3-A: the harness generator may emit tokens libFuzzer's dict parser
-            # rejects (e.g. "{\\n"); re-emit the promoted-view dict as valid
-            # hex-escaped entries so -dict= actually parses. A dict that still
-            # produces no entries is not passed (handled by the EpisodeRunner).
-            promoted_dict = workspace / "harness" / f"{spec.name}.dict"
-            try:
-                if promoted_dict.is_file():
-                    sanitized = sanitize_libfuzzer_dict(promoted_dict.read_text(encoding="utf-8", errors="replace"))
-                    promoted_dict.write_text(sanitized, encoding="utf-8", newline="\n")
-            except Exception as exc:
-                logger.warning("dict sanitize failed: %s", exc)
-            # --- Stage-3b/B: harvest the target's OWN real samples
-            # (tests/data, examples, fuzzing/corpus, ...) plus bundled format
-            # fallbacks into a SEPARATE read-only seed corpus dir, kept apart
-            # from the writable working /workspace/corpus.  Real samples are
-            # sha-deduped and provenance-tagged.  Never raises on a bare tree.
-            seed_corpus_dir = workspace / "seed_corpus"
-            seed_corpus_dir.mkdir(exist_ok=True)
-            format_seed_dirs = {
-                fmt_name: seed_corpus_dir / "by_format" / fmt_name
-                for fmt_name in AUTONOMOUS_DIRECTIONS
-            }
-            format_for_seed_sha: dict[str, str] = {}
-            harvest_counts: dict = {}
-            harvest_total = 0
-            focused_seed_counts: dict[str, int] = {}
-            focused_seed_records: list[dict[str, object]] = []
-            excluded_zip_seeds = 0
-            excluded_other_seeds = 0
-            try:
-                seed_format_filter = None if focused_libarchive else fmt
-                harvested = harvest_seeds(
-                    src_dir, fmt=seed_format_filter,
-                    max_files=4096 if focused_libarchive else 512,
-                )
-                harvested_by_sha = {
-                    seed.sha256: seed.relpath for seed in harvested
-                }
-                bundled = bundled_samples(fmt)
-                assembly = assemble_seed_corpus(
-                    harvested=harvested, bundled=bundled, fmt=seed_format_filter)
-                items = assembly.items
-                if focused_libarchive:
-                    signatures = (
-                        ("rar5", b"Rar!\x1a\x07\x01\x00"),
-                        ("7z", b"7z\xbc\xaf\x27\x1c"),
-                        ("xz", b"\xfd7zXZ\x00"),
-                    )
-                    focused_items = []
-                    for item in items:
-                        if item.data.startswith(b"PK\x03\x04") or item.data.startswith(
-                            (b"PK\x05\x06", b"PK\x07\x08")
-                        ):
-                            excluded_zip_seeds += 1
-                            continue
-                        matched = next(
-                            (name for name, magic in signatures if item.data.startswith(magic)),
-                            None,
-                        )
-                        if matched is None:
-                            excluded_other_seeds += 1
-                            continue
-                        focused_seed_counts[matched] = focused_seed_counts.get(matched, 0) + 1
-                        focused_items.append(item)
-                        focused_seed_records.append({
-                            "name": item.name,
-                            "sha256": item.sha256,
-                            "size_bytes": item.size,
-                            "format": matched,
-                            "provenance": item.provenance,
-                            "source_path": harvested_by_sha.get(item.sha256),
-                        })
-                    items = tuple(focused_items)
-                    format_for_seed_sha = {
-                        str(item["sha256"]): str(item["format"])
-                        for item in focused_seed_records
-                    }
-                    harvest_counts = {
-                        "source_before_focus_filter": dict(assembly.by_provenance),
-                        "accepted_by_format": focused_seed_counts,
-                        "excluded_zip": excluded_zip_seeds,
-                        "excluded_other": excluded_other_seeds,
-                    }
-                    (workspace / "focused_seed_manifest.json").write_text(
-                        json.dumps({
-                            "schema": "focused-archive-seeds/1",
-                            "target": spec.name or "unknown",
-                            "focus_symbols": list(focus_symbols),
-                            "excluded_symbols": list(excluded_symbols),
-                            "excluded_zip_seed_count": excluded_zip_seeds,
-                            "excluded_other_seed_count": excluded_other_seeds,
-                            "accepted_by_format": dict(focused_seed_counts),
-                            "accepted_seed_count": len(focused_seed_records),
-                            "seeds": focused_seed_records,
-                        }, ensure_ascii=False, indent=2, sort_keys=True),
-                        encoding="utf-8", newline="\n",
-                    )
-                else:
-                    harvest_counts = dict(assembly.by_provenance)
-                for item in items:
-                    (seed_corpus_dir / item.name).write_bytes(item.data)
-                    if focused_libarchive:
-                        direction = format_for_seed_sha.get(item.sha256)
-                        if direction in format_seed_dirs:
-                            direction_dir = format_seed_dirs[direction]
-                            direction_dir.mkdir(parents=True, exist_ok=True)
-                            (direction_dir / f"seed-{item.sha256}.bin").write_bytes(item.data)
-                harvest_total = len(items)
-            except Exception as exc:  # harvesting must never kill the campaign
-                logger.warning("seed harvesting skipped: %s", exc)
-            # --- Stage-3b/D: structured-binary formats get an opt-in C custom
-            # mutator that preserves magic + repairs length fields.  It is
-            # self-validated before being written into the immutable harness
-            # snapshot; a failed self-check drops it and falls back to the
-            # plain harness (recorded honestly, R3 gate still applies).
-            custom_mutator_written = ""
-            try:
-                dict_tokens: list[str] = []
-                if promoted_dict.is_file():
-                    dict_tokens = [t for t in
-                                   promoted_dict.read_text(encoding="utf-8", errors="replace")
-                                   .splitlines() if t.strip()]
-                if not focused_libarchive and should_use_custom_mutator(
-                    fmt, has_dict=bool(dict_tokens)
-                ):
-                    mut_c = emit_custom_mutator_c(fmt, dict_tokens=dict_tokens)
-                    ok, _errs = validate_custom_mutator_c(mut_c)
-                    if ok:
-                        (vdir / "custom_mutator.c").write_text(
-                            mut_c, encoding="utf-8", newline="\n")
-                        (workspace / "harness" / "custom_mutator.c").write_text(
-                            mut_c, encoding="utf-8", newline="\n")
-                        custom_mutator_written = "custom_mutator.c"
-            except Exception as exc:  # custom mutator is best-effort
-                logger.warning("custom mutator emission skipped: %s", exc)
-            stages["seed_corpus"] = {
-                "format": fmt, "max_len": max_len,
-                "grammar_seeds": len(grammar_seed_list),
-                "llm_seeds": llm_seed_cost["calls"], "llm_seed_tokens": llm_seed_cost["tokens"],
-                "llm_seed_model_call_refs": seed_model_call_refs,
-                "llm_seed_output_manifest": (
-                    str(seed_output_manifest)
-                    if seed_output_manifest else None
+            # Station 4.1 (Batch B): format/grammar seeds, LLM-guided seeds, dict
+            # sanitisation, the focused-libarchive harvest (zip exclusion included)
+            # and the opt-in custom mutator live in ``stages/seed_corpus.py``.
+            # The model-call ledger (ids, dedupe, consumption) stays owned HERE and
+            # is injected, so no second ledger can appear.
+            seed_outcome = prepare_seed_corpus(
+                discovery_ctx,
+                corpus=corpus,
+                vdir=vdir,
+                spec=spec,
+                focused_libarchive=focused_libarchive,
+                program_index=program_index,
+                program_index_evidence=program_index_evidence,
+                hooks=ModelLedgerHooks(
+                    generate=_generate_observed_model_output,
+                    refs=_observed_model_call_refs,
+                    consumption=_record_model_call_consumption,
+                    call_count=lambda: client.calls,
+                    model_available=client.is_available,
+                    summaries=legacy_model_call_summaries,
                 ),
-                "llm_seed_model_call_consumption_evidence_id": (
-                    seed_model_consumption.evidence_id
-                    if seed_model_consumption else None
-                ),
-                "total_seed_files": 1 + len(seed_candidates),
-                "dict_path": dict_container_path,
-                # real-sample harvest provenance (separate /workspace/seed_corpus)
-                "harvested_total": harvest_total,
-                "harvested_by_provenance": harvest_counts,
-                "focused_archive_seed_counts": focused_seed_counts,
-                "excluded_zip_seed_count": excluded_zip_seeds,
-                "excluded_other_seed_count": excluded_other_seeds,
-                "scope": {
-                    "focus_symbols": list(focus_symbols),
-                    "excluded_symbols": list(excluded_symbols),
-                    "zip_parser_registered": False if focused_libarchive else None,
-                },
-                "seed_corpus_dir": "/workspace/seed_corpus",
-                "custom_mutator": custom_mutator_written or "none",
-            }
+            )
+            fmt = seed_outcome.fmt
+            max_len = seed_outcome.max_len
+            seed_candidates = seed_outcome.seed_candidates
+            llm_seeds = seed_outcome.llm_seeds
+            llm_seed_cost = seed_outcome.llm_seed_cost
+            llm_seed_generation_enabled = seed_outcome.llm_seed_generation_enabled
+            llm_seed_generation_call_count = (
+                seed_outcome.llm_seed_generation_call_count
+            )
+            dict_container_path = seed_outcome.dict_container_path
+            promoted_dict = seed_outcome.promoted_dict_path
+            seed_corpus_dir = seed_outcome.seed_corpus_dir
+            format_seed_dirs = seed_outcome.format_seed_dirs
+            harvest_total = seed_outcome.harvest_total
+            focused_seed_counts = seed_outcome.focused_seed_counts
             preferred_direction_order = tuple(AUTONOMOUS_DIRECTIONS)
             observation_target_order, observation_target_record = (
                 _observation_target_direction_order(metadata)
@@ -6951,81 +6708,17 @@ class AutomationDiscoveryEngine:
                     }
                     record("core_reasoning_gate", stages["core_reasoning_gate"])
                     return finish(reason=reason, failed=True)
-            # --- Stage B1: optionally pull real seeds from the documented
-            # seed_sources manifest (docs/current/seed_sources_*.json). Network
-            # is OFF unless a caller-injected downloader is configured; here we
-            # only attempt it when the manifest path is explicitly passed. Git
-            # entries are recorded skipped:git rather than silently dropped.
-            seed_source_report: dict = {"status": "not_requested"}
-            seed_sources_manifest = metadata.get("seed_sources_manifest")
-            if seed_sources_manifest:
-                try:
-                    src_target = str(metadata.get("seed_sources_target_filter") or spec.name)
-                    report = download_seed_sources(
-                        seed_sources_manifest, seed_corpus_dir,
-                        downloader=None,  # offline by default; production injects a urllib downloader
-                        target_filter=src_target,
-                    )
-                    seed_source_report = {
-                        "status": "processed",
-                        "manifest": str(seed_sources_manifest),
-                        "downloaded": report.downloaded_count,
-                        "skipped": report.skipped_count,
-                        "failed": report.failed_count,
-                        "entries": [
-                            {"name": e.name, "status": e.status,
-                             "sha256": e.sha256, "bytes": e.bytes_written}
-                            for e in report.entries
-                        ],
-                    }
-                except Exception as exc:  # seed pull must never kill the campaign
-                    logger.warning("seed_sources manifest pull failed: %s", exc)
-                    seed_source_report = {"status": "error", "reason": str(exc)}
-            stages["seed_sources"] = seed_source_report
-            # --- Stage B1: build the read-only seed-dir MOUNT manifest from the
-            # on-disk seed_corpus. Every file gets a sha256 + provenance so the
-            # fuzz command, the docker mount, the log and this manifest agree on
-            # exactly what is mounted read-only.
-            seed_mount_files: list[SeedFileEntry] = []
-            seed_file_by_sha: dict[str, str] = {}
-            for p in sorted(seed_corpus_dir.iterdir()):
-                if not p.is_file():
-                    continue
-                try:
-                    digest = _sha256_file(p)
-                    size = p.stat().st_size
-                except OSError:
-                    continue
-                seed_mount_files.append(SeedFileEntry(
-                    name=p.name, sha256=digest, size_bytes=size))
-                seed_file_by_sha[digest] = p.name
-            seed_mount = SeedDirMount(
-                container_path="/workspace/seed_corpus/",
-                source="harvested+bundled" if harvest_total else "bundled",
-                host_path=str(seed_corpus_dir),
-                files=tuple(seed_mount_files),
+            # --- Stage B1: pull the optional seed_sources manifest and build the
+            # read-only seed-dir MOUNT manifest (station 4.1 Batch B). Every file
+            # gets a sha256 so the fuzz command, the docker mount, the log and this
+            # manifest agree on exactly what is mounted read-only.
+            seed_mount_outcome = record_seed_mount(
+                discovery_ctx,
+                seed_corpus_dir=seed_corpus_dir,
+                harvest_total=harvest_total,
             )
-            seed_manifest = {
-                "schema": "stage-b1/1",
-                "working_corpus_dir": "/workspace/corpus/",
-                "read_only_seed_dirs": [
-                    {
-                        "container_path": seed_mount.container_path,
-                        "host_path": seed_mount.host_path,
-                        "source": seed_mount.source,
-                        "file_count": seed_mount.file_count,
-                        "files": [
-                            {"name": f.name, "sha256": f.sha256, "size_bytes": f.size_bytes}
-                            for f in seed_mount.files
-                        ],
-                    }
-                ],
-                "dedup": "sha256",
-            }
-            (workspace / "seed_corpus_manifest.json").write_text(
-                json.dumps(seed_manifest, ensure_ascii=False, indent=2, sort_keys=True),
-                encoding="utf-8", newline="\n",
-            )
+            seed_mount = seed_mount_outcome.seed_mount
+            seed_manifest = seed_mount_outcome.seed_manifest
             harness_model_call_refs = _observed_model_call_refs(
                 harness_model_call_summaries,
             )

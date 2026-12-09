@@ -40,6 +40,11 @@ class DiscoveryContext:
     src_dir: Path | None = None
     #: Artifacts published so far, keyed by stage name (one per stage).
     artifacts: dict[str, StageArtifact] = field(default_factory=dict)
+    #: Stage names explicitly ablated for this run (read-only; empty by default).
+    #: Batch C wires ``--ablate <stage>`` onto this field. Consumers must treat
+    #: it as an *input*: an ablated stage publishes ``status="ablated"`` and no
+    #: side effect, never a silently missing key.
+    ablated_stages: frozenset[str] = frozenset()
 
     @property
     def task_id(self) -> str:
