@@ -162,7 +162,7 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
 
 _ROUTE_DECL_RE = re.compile(
     r"(?:"
-    r"(?:app|router|server|api|fastify|hono|r|mux|bp|blueprint|\w+_router)\s*\.\s*"
+    r"\b(?:app|router|server|api|fastify|hono|r|mux|bp|blueprint|\w+_router)\s*\.\s*"
     r"(?P<js_method>get|post|put|delete|patch|all|head|options|route|api_route|HandleFunc|Handle)\s*\(\s*['\"`](?P<js_path>[^'\"`]{0,160})"
     r"|@(?P<dec_method>Get|Post|Put|Delete|Patch|All|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping)\s*\(\s*(?:value\s*=\s*)?['\"`]?(?P<dec_path>[^'\"`)\n]{0,160})"
     r"|@\w+\.(?P<py_method>route|get|post|put|delete|patch|api_route)\s*\(\s*['\"](?P<py_path>[^'\"]{0,160})"
@@ -286,7 +286,8 @@ _GUARD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("auth_middleware", re.compile(
         r"\b(?:authenticate|requireAuth|isAuthenticated|ensureAuth|authMiddleware|"
         r"verifyToken|verifyJwt|jwtAuth|passport\.authenticate|login_required|"
-        r"AuthGuard|UseGuards|HTTPBearer|OAuth2|Security\(|"
+        r"AuthGuard|UseGuards|HTTPBearer|JWTBearer\w*|BearerDep|OAuth2|Security\(|"
+        r"checkApiKey|validateAPIKey|"
         r"get_verified_user|get_current_user|get_active_user|CurrentActiveUser|"
         r"CurrentUser|verify_token|verify_auth|check_auth|"
         r"Depends\([^)]*(?:auth|user|token|session|key|bearer))",
@@ -378,7 +379,8 @@ class WorkspaceCodeBrowser:
         )
         self._all_files_cache: tuple[tuple[str, Path], ...] | None = None
         self._route_mount_tree: dict[str, Any] | None = None
-        self._index_lock = threading.Lock()
+        self._entrypoints_all_cache: tuple[int, tuple[dict[str, Any], ...]] | None = None
+        self._index_lock = threading.RLock()
 
     def warm_file_index(self) -> tuple[tuple[str, Path], ...]:
         """Populate and freeze the repository file index for concurrent readers."""
@@ -1186,25 +1188,12 @@ class WorkspaceCodeBrowser:
             "anomalies": anomalies[:cap],
         }
 
-    def list_entrypoints(
+    def _scan_entrypoints_uncached(
         self,
         *,
-        directory: str = "",
-        kind: str = "all",
-        query: str = "",
-        limit: int = 40,
-    ) -> dict[str, Any]:
-        """Enumerate external attack-surface entrypoints (routes, CLI, exports, workflows).
-
-        Excludes test and example trees by default. Returns both structured
-        ``entries`` and a compact ``entries_text`` rendering for prompt economy.
-        """
-        norm_kind = str(kind or "all").strip().lower()
-        if norm_kind not in {"all", "route", "cli", "export", "workflow"}:
-            norm_kind = "all"
-        q_low = str(query or "").strip().lower()
-        cap = max(1, min(int(limit), 80))
-
+        directory: str,
+        norm_kind: str,
+    ) -> tuple[int, list[dict[str, Any]]]:
         entries: list[dict[str, Any]] = []
         seen: set[tuple[str, int, str]] = set()
         files_scanned = 0
@@ -1212,8 +1201,6 @@ class WorkspaceCodeBrowser:
         def _add_entry(
             rel: str, lineno: int, entry_kind: str, name: str, snippet: str,
         ) -> None:
-            if q_low and q_low not in f"{rel} {name} {snippet}".lower():
-                return
             key = (rel, int(lineno), entry_kind)
             if key in seen:
                 return
@@ -1226,10 +1213,7 @@ class WorkspaceCodeBrowser:
                 "snippet": snippet.strip()[:140],
             })
 
-        try:
-            iter_files = self._iter_source_files(directory=directory)
-        except ValueError as exc:
-            return {"tool": "code.list_entrypoints", "error": str(exc), "entries": []}
+        iter_files = self._iter_source_files(directory=directory)
         mount_tree = self.get_route_mount_tree() if norm_kind in {"all", "route"} else {}
 
         for rel, path in iter_files:
@@ -1254,14 +1238,32 @@ class WorkspaceCodeBrowser:
                         _add_entry(rel, span.start_line, "workflow", span.name, snip)
                 continue
 
+            # Data/config files (.json/.yaml/.yml outside .github/) never declare code routes/CLI/exports.
+            if rel_low.endswith((".json", ".yaml", ".yml")):
+                continue
+
+            p = PurePosixPath(rel)
+            want_export = (
+                norm_kind in {"all", "export"}
+                and p.stem.lower() in _PUBLIC_ENTRY_STEMS
+                and len(p.parts) <= 4
+            )
+            is_dispatcher = bool(_DISPATCH_FILE_RE.search(rel))
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
+
+            has_route = (
+                norm_kind in {"all", "route"}
+                and (is_dispatcher or bool(_ROUTE_DECL_RE.search(text)))
+            )
+            has_cli = norm_kind in {"all", "cli"} and bool(_CLI_ENTRY_RE.search(text))
+            if not (has_route or has_cli or want_export):
+                continue
             lines = text.splitlines()
 
-            if norm_kind in {"all", "route"}:
-                is_dispatcher = bool(_DISPATCH_FILE_RE.search(rel))
+            if has_route:
                 for lineno, line in enumerate(lines, start=1):
                     m = _ROUTE_DECL_RE.search(line)
                     if m:
@@ -1296,7 +1298,7 @@ class WorkspaceCodeBrowser:
                             if rkey:
                                 _add_entry(rel, lineno, "route", f"RPC {rkey}", line)
 
-            if norm_kind in {"all", "cli"} and _CLI_ENTRY_RE.search(text):
+            if has_cli:
                 for lineno, line in enumerate(lines, start=1):
                     cm = _CLI_ENTRY_RE.search(line)
                     if cm:
@@ -1308,20 +1310,18 @@ class WorkspaceCodeBrowser:
                         )
                         _add_entry(rel, lineno, "cli", str(cname), line)
 
-            if norm_kind in {"all", "export"}:
-                p = PurePosixPath(rel)
-                if p.stem.lower() in _PUBLIC_ENTRY_STEMS and len(p.parts) <= 4:
-                    exported_added = 0
-                    for span in extract_symbol_spans(rel, lines, max_symbols=80):
-                        if exported_added >= 8:
-                            break
-                        if span.kind not in {"function", "class"} or not span.exported:
-                            continue
-                        if span.name.startswith("_"):
-                            continue
-                        snip = lines[span.start_line - 1] if 1 <= span.start_line <= len(lines) else span.name
-                        _add_entry(rel, span.start_line, "export", span.name, snip)
-                        exported_added += 1
+            if want_export:
+                exported_added = 0
+                for span in extract_symbol_spans(rel, lines, max_symbols=80):
+                    if exported_added >= 8:
+                        break
+                    if span.kind not in {"function", "class"} or not span.exported:
+                        continue
+                    if span.name.startswith("_"):
+                        continue
+                    snip = lines[span.start_line - 1] if 1 <= span.start_line <= len(lines) else span.name
+                    _add_entry(rel, span.start_line, "export", span.name, snip)
+                    exported_added += 1
 
         kind_priority = {"route": 0, "workflow": 1, "cli": 2, "export": 3}
         entries.sort(
@@ -1332,6 +1332,60 @@ class WorkspaceCodeBrowser:
                 e["line"],
             )
         )
+        return files_scanned, entries
+
+    def list_entrypoints(
+        self,
+        *,
+        directory: str = "",
+        kind: str = "all",
+        query: str = "",
+        limit: int = 40,
+    ) -> dict[str, Any]:
+        """Enumerate external attack-surface entrypoints (routes, CLI, exports, workflows).
+
+        Caches the full-repository scan per browser instance so repeated calls
+        from ThreatSurface, EntryPreview, and LLM tool invocations run in <1ms.
+        """
+        norm_kind = str(kind or "all").strip().lower()
+        if norm_kind not in {"all", "route", "cli", "export", "workflow"}:
+            norm_kind = "all"
+        q_low = str(query or "").strip().lower()
+        cap = max(1, min(int(limit), 80))
+        norm_dir = str(directory or "").strip().strip("/")
+        if norm_dir == ".":
+            norm_dir = ""
+
+        if not norm_dir:
+            if self._entrypoints_all_cache is None:
+                # Populate repo-wide entrypoints cache once (thread-safe).
+                with self._index_lock:
+                    if self._entrypoints_all_cache is None:
+                        try:
+                            scanned, all_entries = self._scan_entrypoints_uncached(
+                                directory="", norm_kind="all",
+                            )
+                        except ValueError as exc:
+                            return {"tool": "code.list_entrypoints", "error": str(exc), "entries": []}
+                        self._entrypoints_all_cache = (scanned, tuple(all_entries))
+            files_scanned, raw_entries = self._entrypoints_all_cache
+            entries = [
+                e for e in raw_entries
+                if (norm_kind == "all" or e["kind"] == norm_kind)
+                and (not q_low or q_low in f"{e['file']} {e['name']} {e['snippet']}".lower())
+            ]
+        else:
+            try:
+                files_scanned, scanned_entries = self._scan_entrypoints_uncached(
+                    directory=norm_dir, norm_kind=norm_kind,
+                )
+            except ValueError as exc:
+                return {"tool": "code.list_entrypoints", "error": str(exc), "entries": []}
+            entries = [
+                e for e in scanned_entries
+                if not q_low or q_low in f"{e['file']} {e['name']} {e['snippet']}".lower()
+            ]
+
         kept = entries[:cap]
         entries_text = "\n".join(
             f"{e['file']}:{e['line']} [{e['kind']}] {e['name']} | {e['snippet'][:90]}"

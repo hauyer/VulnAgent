@@ -55,6 +55,17 @@ _BYPASS_RE = re.compile(
     re.IGNORECASE,
 )
 
+_AUTHN_CATEGORY_RE = re.compile(
+    r"(?:\bmissing\s+authenticat|\bunauthenticat|\bwithout\s+authenticat|"
+    r"\bmissing\s+auth\b|\bno\s+authentication)",
+    re.IGNORECASE,
+)
+_AUTHZ_CATEGORY_RE = re.compile(
+    r"(?:\baccess\s*control|\bpermission|\bprivileg|\bidor\b|\bauthoriz|"
+    r"\bunauthoriz|\bbroken\s+access|\bcsrf\b|\brole\b|\badmin\b|\btenant\b|"
+    r"\bownership|\bmass\s+assignment|\bother\s+users?)",
+    re.IGNORECASE,
+)
 _AUTH_CATEGORY_RE = re.compile(
     r"(?:\bauth\w*|\baccess\s*control|\bpermission|\bprivileg|\bidor\b|"
     r"\bunauthoriz|\bunauthenticat|\bmissing\s+(?:auth|check|guard|control)|"
@@ -84,15 +95,25 @@ _DESER_CATEGORY_RE = re.compile(
 )
 
 # Concrete code-level guard patterns (defensive controls).
-_ENTRY_AUTH_GUARD_RE = re.compile(
-    r"(?:@login_required|@permission_required|@roles_required|@requires_auth|"
-    r"@require_auth|@admin_required|@jwt_required|@authenticated|"
-    r"Depends\s*\(\s*(?:get_current_\w+|require_\w+|verify_\w+|auth\w*)|"
-    r"requireAuth|isAuthenticated|ensureAuthenticated|authenticateToken|"
+# Split into authz (role/admin/permission/ownership) vs authn (login/JWT/verified user)
+# so bare authentication guards do NOT falsely penalize IDOR / authorization advisories.
+_ENTRY_AUTHZ_GUARD_RE = re.compile(
+    r"(?:@permission_required|@roles_required|@admin_required|"
+    r"Depends\s*\(\s*(?:get_admin_\w+|require_admin\w*|require_role\w*|require_permission\w*|check_permission\w*)|"
     r"check_permission|has_permission|require_permission|authorize_request|"
-    r"verify_jwt|verify_token|current_user\.is_admin|abort\s*\(\s*40[13]\s*\)|"
-    r"HTTPException\s*\([^)]*40[13]|status\.HTTP_40[13]|"
-    r"return\s+res\.status\s*\(\s*40[13]\s*\))",
+    r"current_user\.is_admin|user\.role\s*!=|checkOwnership|verifyOwnership|"
+    r"abort\s*\(\s*403\s*\)|HTTPException\s*\([^)]*403|status\.HTTP_403|"
+    r"return\s+res\.status\s*\(\s*403\s*\))",
+    re.IGNORECASE,
+)
+_ENTRY_AUTH_GUARD_RE = re.compile(
+    r"(?:@login_required|@requires_auth|@require_auth|@jwt_required|@authenticated|"
+    r"Depends\s*\(\s*(?:get_current_\w+|get_verified_\w+|get_active_\w+|get_user\w*|require_\w+|verify_\w+|auth\w*|JWTBearer\w*)|"
+    r"Security\s*\(\s*\w+|JWTBearerDep|"
+    r"requireAuth|isAuthenticated|ensureAuthenticated|authenticateToken|"
+    r"checkApiKey|validateAPIKey|verifyToken|verify_jwt|verify_token|"
+    r"abort\s*\(\s*401\s*\)|HTTPException\s*\([^)]*401|status\.HTTP_401|"
+    r"return\s+res\.status\s*\(\s*401\s*\))",
     re.IGNORECASE,
 )
 _ENTRY_CSRF_GUARD_RE = re.compile(
@@ -232,6 +253,8 @@ def audit_candidate_guards(
     combined_desc = f"{objective_summary} {category_clues}".strip()
     bypass_mode = is_bypass_advisory(objective_summary, category_clues)
 
+    want_authn = bool(_AUTHN_CATEGORY_RE.search(combined_desc))
+    want_authz = bool(_AUTHZ_CATEGORY_RE.search(combined_desc))
     want_auth = bool(_AUTH_CATEGORY_RE.search(combined_desc))
     want_path = bool(_PATH_CATEGORY_RE.search(combined_desc))
     want_cmdi = bool(_CMDI_CATEGORY_RE.search(combined_desc))
@@ -260,7 +283,11 @@ def audit_candidate_guards(
                     ),
                 )
             )
-        if want_auth:
+        has_parent_authz = any(
+            "authz" in str(g).lower() or "admin" in str(g).lower() or "perm" in str(g).lower()
+            for g in mount_info.inherited_guards
+        )
+        if want_authn or (want_auth and not want_authz) or (want_authz and has_parent_authz):
             strong_match = True
 
     # Scope 2: entry_handler decorators & prolog checks.
@@ -272,17 +299,32 @@ def audit_candidate_guards(
         prolog_end = min(e_end, max(entry_line + 25, e_start + 30))
         for ln in range(e_start, prolog_end + 1):
             text = entry_lines[ln - 1]
+            if _ENTRY_AUTHZ_GUARD_RE.search(text):
+                guards.append(
+                    GuardEvidence(
+                        file=entry_file,
+                        line=ln,
+                        scope="entry_handler",
+                        guard_kind="entry_authz_guard",
+                        snippet=text.strip()[:160],
+                    )
+                )
+                if want_auth or want_authz:
+                    strong_match = True
+                break
+        for ln in range(e_start, prolog_end + 1):
+            text = entry_lines[ln - 1]
             if _ENTRY_AUTH_GUARD_RE.search(text):
                 guards.append(
                     GuardEvidence(
                         file=entry_file,
                         line=ln,
                         scope="entry_handler",
-                        guard_kind="entry_auth_guard",
+                        guard_kind="entry_authn_guard",
                         snippet=text.strip()[:160],
                     )
                 )
-                if want_auth:
+                if want_authn or (want_auth and not want_authz):
                     strong_match = True
                 break
         for ln in range(e_start, prolog_end + 1):

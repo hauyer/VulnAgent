@@ -3822,9 +3822,16 @@ def main(argv: list[str] | None = None) -> int:
         from vulnagent.settings import get_settings
 
         settings = get_settings()
+        updates: dict[str, Any] = {}
+        if args.model:
+            updates["deepseek_model"] = args.model
+        if args.base_url:
+            updates["deepseek_base_url"] = args.base_url
+        if updates:
+            settings = settings.model_copy(update=updates)
         llm = LLMRouter.from_settings(settings).get("deepseek")
-        model = args.model or settings.deepseek_model
-        base_url = args.base_url or settings.deepseek_base_url
+        model = settings.deepseek_model
+        base_url = settings.deepseek_base_url
         timeout = max(settings.llm_timeout_seconds, 120.0)
 
     runner = CourseVulnGymBatchRunner(

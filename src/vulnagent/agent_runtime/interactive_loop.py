@@ -697,12 +697,16 @@ class InteractiveAgentLoop:
                     outline_tool_calls += 1
                 elif tool_name == "code.read_symbol":
                     symbol_tool_calls += 1
-                status, output_text = await self._invoke_tool(tool_name, args_dict)
+                status, output_text, raw_out = await self._invoke_tool_with_raw(tool_name, args_dict)
                 if status == "ok":
-                    try:
-                        parsed_out = json.loads(output_text)
-                    except (TypeError, ValueError):
-                        parsed_out = None
+                    parsed_out = raw_out
+                    if parsed_out is None:
+                        try:
+                            loaded_out = json.loads(output_text)
+                            if isinstance(loaded_out, Mapping):
+                                parsed_out = loaded_out
+                        except (TypeError, ValueError):
+                            parsed_out = None
                     if isinstance(parsed_out, Mapping):
                         if tool_name in {"code.read_lines", "code.read_symbol"}:
                             delivered = extract_delivered_read_range(parsed_out)
@@ -1076,8 +1080,9 @@ class InteractiveAgentLoop:
                     stop_reason = "deadline_stop_loss" if deadline_hit else "budget_stop_loss"
                     break
 
-            active_tools = [finish_tool_def] if turn == self.config.max_turns else tool_defs
-            resp, err, budget_exhausted = await _call_native(turn, active_tools)
+            # Keep tool_defs 100% constant across ALL turns so provider KV-cache
+            # prefixes stay intact through Turn max_turns (never drop to 0% cache).
+            resp, err, budget_exhausted = await _call_native(turn, tool_defs)
             if budget_exhausted:
                 model_errors.append(err)
                 trace.append(
@@ -1204,6 +1209,10 @@ class InteractiveAgentLoop:
                     continue
 
                 tool_name = tc.name
+                if tool_name not in self._tools and "__" in tool_name:
+                    dotted = tool_name.replace("__", ".")
+                    if dotted in self._tools:
+                        tool_name = dotted
                 args_dict = dict(tc.arguments) if isinstance(tc.arguments, Mapping) else {}
                 canonical_args = canonicalize_tool_args(tool_name, args_dict)
                 sig = _call_signature(tool_name, canonical_args)
@@ -1265,12 +1274,16 @@ class InteractiveAgentLoop:
                 elif tool_name == "code.read_symbol":
                     symbol_tool_calls += 1
 
-                status, output_text = await self._invoke_tool(tool_name, args_dict)
+                status, output_text, raw_out = await self._invoke_tool_with_raw(tool_name, args_dict)
                 if status == "ok":
-                    try:
-                        parsed_out = json.loads(output_text)
-                    except (TypeError, ValueError):
-                        parsed_out = None
+                    parsed_out = raw_out
+                    if parsed_out is None:
+                        try:
+                            loaded_out = json.loads(output_text)
+                            if isinstance(loaded_out, Mapping):
+                                parsed_out = loaded_out
+                        except (TypeError, ValueError):
+                            parsed_out = None
                     if isinstance(parsed_out, Mapping):
                         if is_code_read:
                             delivered = extract_delivered_read_range(parsed_out)
@@ -1354,7 +1367,9 @@ class InteractiveAgentLoop:
                     ),
                 )
             )
-            resp_f, err_f, _ = await _call_native(len(trace) + 1, [finish_tool_def])
+            # Keep tool_defs identical on the forced final turn too so KV-cache
+            # stays ~95%+ warm on Turn max_turns+1.
+            resp_f, err_f, _ = await _call_native(len(trace) + 1, tool_defs)
             if resp_f is not None:
                 finish_tc = next(
                     (tc for tc in resp_f.tool_calls if tc.name == "finish_investigation"),
@@ -1763,16 +1778,26 @@ class InteractiveAgentLoop:
         tool_name: str,
         args: dict[str, Any],
     ) -> tuple[str, str]:
+        status, serialized, _ = await self._invoke_tool_with_raw(tool_name, args)
+        return status, serialized
+
+    async def _invoke_tool_with_raw(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+    ) -> tuple[str, str, Mapping[str, Any] | None]:
         if tool_name not in self._tools:
-            return "denied", f"Tool {tool_name!r} is not in allow-list {sorted(self._tools)}"
+            return (
+                "denied",
+                f"Tool {tool_name!r} is not in allow-list {sorted(self._tools)}",
+                None,
+            )
         fn = self._tools[tool_name]
         try:
             result = fn(**args)
             if inspect.isawaitable(result):
                 result = await result
             if isinstance(result, Mapping):
-                # Put compact metadata keys first so truncation can never strip
-                # eof/end_line/total_lines and break pagination.
                 priority = (
                     "tool", "file", "start_line", "end_line", "total_lines",
                     "eof", "remaining_lines", "truncated", "error", "query",
@@ -1784,11 +1809,13 @@ class InteractiveAgentLoop:
                 for key, value in result.items():
                     if key not in ordered:
                         ordered[key] = value
+                for k, v in list(ordered.items()):
+                    if isinstance(v, list):
+                        ordered[k] = list(v)
                 serialized = json.dumps(ordered, ensure_ascii=False)
                 if len(serialized) > self.config.max_tool_output_chars:
                     ordered["truncated"] = True
                     if isinstance(ordered.get("content"), str):
-                        # Shrink only 'content', keeping valid JSON + pagination.
                         suffix = (
                             "\n... [content truncated; call read_lines with "
                             "next start_line]"
@@ -1843,7 +1870,10 @@ class InteractiveAgentLoop:
                             keep = max(40, int(keep * 0.75))
                         ordered["ops_text"] = ops_text[:keep] + suffix
                     else:
-                        for key in ("hits", "callers", "anomalies", "definitions", "symbols"):
+                        for key in (
+                            "hits", "matches", "callers", "anomalies",
+                            "definitions", "symbols", "entries", "files",
+                        ):
                             values = ordered.get(key)
                             if not isinstance(values, list) or not values:
                                 continue
@@ -1859,7 +1889,7 @@ class InteractiveAgentLoop:
                             serialized[: self.config.max_tool_output_chars]
                             + "... [truncated]"
                         )
-                return "ok", serialized
+                return "ok", serialized, result
             serialized = (
                 result
                 if isinstance(result, str)
@@ -1870,9 +1900,9 @@ class InteractiveAgentLoop:
                     serialized[: self.config.max_tool_output_chars]
                     + "... [truncated]"
                 )
-            return "ok", serialized
+            return "ok", serialized, None
         except Exception as exc:
-            return "error", f"{type(exc).__name__}: {str(exc)[:200]}"
+            return "error", f"{type(exc).__name__}: {str(exc)[:200]}", None
 
     def _auto_ground_tool_result(
         self,

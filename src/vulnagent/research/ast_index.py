@@ -609,15 +609,36 @@ def build_route_mount_tree(
                         if m_rel:
                             ident_to_rel[local] = m_rel
 
-            # Also inspect file-level FastAPI(..., dependencies=[...]) / APIRouter(..., dependencies=[...])
+            # Track per-router variable guards (e.g. `authenticated_router = VersionedAPIRouter(dependencies=[JWTBearerDep])`)
+            # as well as app-level FastAPI(..., dependencies=[...]).
             app_level_guards: set[str] = set()
+            router_var_guards: dict[str, set[str]] = {}
             for node in ast.walk(tree):
-                if isinstance(node, ast.Call):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
+                    call_node = node.value
+                    fn_name = (
+                        call_node.func.id if isinstance(call_node.func, ast.Name)
+                        else (call_node.func.attr if isinstance(call_node.func, ast.Attribute) else "")
+                    )
+                    if fn_name.endswith(("FastAPI", "APIRouter", "Router")):
+                        dep_guards: set[str] = set()
+                        for kw in call_node.keywords:
+                            if kw.arg == "dependencies":
+                                seg = ast.get_source_segment(text, kw.value) or ""
+                                dep_guards.update(guard_detector(seg))
+                        if dep_guards:
+                            if fn_name.endswith("FastAPI"):
+                                app_level_guards.update(dep_guards)
+                            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                            for tgt in targets:
+                                if isinstance(tgt, ast.Name):
+                                    router_var_guards.setdefault(tgt.id, set()).update(dep_guards)
+                elif isinstance(node, ast.Call):
                     fn_name = (
                         node.func.id if isinstance(node.func, ast.Name)
                         else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
                     )
-                    if fn_name in {"FastAPI", "APIRouter"}:
+                    if fn_name.endswith("FastAPI"):
                         for kw in node.keywords:
                             if kw.arg == "dependencies":
                                 seg = ast.get_source_segment(text, kw.value) or ""
@@ -640,7 +661,10 @@ def build_route_mount_tree(
                 if not target_rel:
                     continue
                 prefix = ""
+                receiver_name = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
                 mount_guards = set(app_level_guards)
+                if receiver_name and receiver_name in router_var_guards:
+                    mount_guards.update(router_var_guards[receiver_name])
                 for kw in node.keywords:
                     if kw.arg in {"prefix", "url_prefix"} and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
                         prefix = kw.value.value.strip()

@@ -588,3 +588,156 @@ def test_multi_perspective_explorer_wires_optional_escalation_llm(tmp_path: Path
     assert outcome.telemetry["escalation_executed"] is True
     assert strong_llm.calls == 1
     assert outcome.escalation["escalated"] is True
+
+
+class _ToolListConstancyLLM(BaseLLM):
+    """Records exact tool-name list passed on every turn (including Turn max_turns)."""
+
+    def __init__(self, responses: list[LLMResponse]) -> None:
+        self._responses = list(responses)
+        self.tool_lists: list[list[str]] = []
+        self.provider = "fake"
+        self.model = "fake-const-tools"
+
+    @property
+    def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(native_tool_calling=True)
+
+    async def generate(self, prompt: str, **kwargs: Any) -> str:
+        return "{}"
+
+    async def chat_with_tools(
+        self,
+        messages: list[LLMMessage] | tuple[LLMMessage, ...],
+        tools: list[LLMToolDefinition] | tuple[LLMToolDefinition, ...],
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> LLMResponse:
+        del messages, max_tokens, temperature
+        self.tool_lists.append([t.name for t in tools])
+        return self._responses.pop(0)
+
+
+def test_native_loop_keeps_tool_defs_constant_on_final_turn_and_grounds_truncated_results(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    _create_fastapi_sample_repo(repo)
+    browser = WorkspaceCodeBrowser(repo)
+
+    # Emit a double-underscore tool name on Turn 2 (== max_turns) to verify:
+    # 1) tool_defs stays 100% constant across Turn 1, Turn 2, and forced Turn 3;
+    # 2) fallback decoding maps code__read_lines -> code.read_lines without 'denied';
+    # 3) ReadCoverageMemory still records the read even under tight truncation.
+    fake_llm = _ToolListConstancyLLM([
+        LLMResponse(
+            text="",
+            tool_calls=(
+                LLMToolCall(
+                    id="tc_1",
+                    name="code.read_lines",
+                    arguments={"relpath": "app/services/files.py", "start_line": 1, "end_line": 18},
+                ),
+            ),
+        ),
+        LLMResponse(
+            text="",
+            tool_calls=(
+                LLMToolCall(
+                    id="tc_2",
+                    name="code__read_lines",
+                    arguments={"relpath": "app/routers/public.py", "start_line": 1, "end_line": 10},
+                ),
+            ),
+        ),
+        LLMResponse(
+            text="",
+            tool_calls=(
+                LLMToolCall(
+                    id="tc_3",
+                    name="finish_investigation",
+                    arguments={"answer": {"findings": []}, "rationale": "done"},
+                ),
+            ),
+        ),
+    ])
+    loop = InteractiveAgentLoop(
+        fake_llm,
+        browser.as_async_tools(),
+        tool_descriptions=browser.tool_descriptions(),
+        tool_schemas=browser.tool_schemas(),
+        config=InteractiveLoopConfig(
+            max_turns=2,
+            max_tool_output_chars=260,
+            use_native_tools=True,
+        ),
+        worker_name="bottom_up_sink",
+    )
+    res = asyncio.run(loop.run(objective="Check constant tool_defs and raw grounding"))
+    assert len(fake_llm.tool_lists) == 3
+    # KV-cache invariant: tool list is identical on Turn 1, Turn max_turns, and forced final turn!
+    assert fake_llm.tool_lists[0] == fake_llm.tool_lists[1] == fake_llm.tool_lists[2]
+    # Fallback double-underscore tool call succeeded instead of 'denied'!
+    assert all(
+        c["status"] == "ok"
+        for tr in res.trace
+        for c in tr.tool_calls
+    )
+    # ReadCoverageMemory captured both files despite tiny max_tool_output_chars=260!
+    assert res.telemetry["unique_files_read"] == 2
+
+
+def test_versioned_api_router_mount_guard_and_authn_vs_authz_distinction(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "api" / "routes").mkdir(parents=True)
+    (repo / "api" / "routes" / "__init__.py").write_text(
+        "\n".join([
+            "from cadwyn import VersionedAPIRouter",
+            "from fastapi import APIRouter",
+            "from api.deps import JWTBearerDep",
+            "from api.routes import health, items",
+            "",
+            "public_router = APIRouter()",
+            "public_router.include_router(health.router, prefix='/health')",
+            "authenticated_router = VersionedAPIRouter(dependencies=[JWTBearerDep])",
+            "authenticated_router.include_router(items.router, prefix='/items')",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+    (repo / "api" / "routes" / "health.py").write_text(
+        "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/ping')\ndef ping(): return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    (repo / "api" / "routes" / "items.py").write_text(
+        "from fastapi import APIRouter\nrouter = APIRouter()\n@router.post('/{item_id}')\ndef update_item(item_id: str):\n    return {'id': item_id}\n",
+        encoding="utf-8",
+    )
+    browser = WorkspaceCodeBrowser(repo)
+    # Exercises RLock re-entrancy when list_entrypoints populates mount_tree internally.
+    ep1 = browser.list_entrypoints(kind="all", limit=20)
+    ep2 = browser.list_entrypoints(kind="route", limit=20)
+    assert ep1["total_matched"] >= 2
+    assert ep2["total_matched"] >= 2
+
+    mt = browser.get_route_mount_tree()
+    assert "auth_middleware" in mt["api/routes/items.py"].inherited_guards
+    assert not mt["api/routes/health.py"].inherited_guards
+
+    # Missing authentication advisory -> parent JWTBearerDep is strongly_guarded (-2.0)
+    r_authn = audit_candidate_guards(
+        browser, "api/routes/items.py", 4, "api/routes/items.py", 5,
+        objective_summary="Missing authentication on item update endpoint",
+    )
+    assert r_authn.verdict == "strongly_guarded"
+    assert r_authn.score_delta == -2.0
+
+    # IDOR / broken access control advisory -> bare JWT authn is only partially_guarded (-0.5)
+    r_idor = audit_candidate_guards(
+        browser, "api/routes/items.py", 4, "api/routes/items.py", 5,
+        objective_summary="IDOR broken access control allows modifying other users items",
+    )
+    assert r_idor.verdict == "partially_guarded"
+    assert r_idor.score_delta == -0.5
+

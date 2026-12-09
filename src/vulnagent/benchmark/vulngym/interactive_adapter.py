@@ -586,7 +586,7 @@ async def _run_dual_parallel_localization(
     ][:5]
 
     for base in top_prod_primary:
-        if enclosing_added >= 4:
+        if enclosing_added >= 6:
             break
         ep_f, ep_l, co_f, co_l = base["key"]
         ep_def = _enclosing_start(ep_f, ep_l)
@@ -596,8 +596,17 @@ async def _run_dual_parallel_localization(
             companions.append((ep_f, ep_def, co_f, co_l, "enclosing_entry_anchor"))
         if co_def is not None and abs(co_def - co_l) > 5:
             companions.append((ep_f, ep_l, co_f, co_def, "enclosing_sink_anchor"))
+        if co_def is not None and ep_f != co_f and abs(co_def - co_l) > 5:
+            companions.append((co_f, co_def, co_f, co_l, "same_file_sink_entry"))
+        if (
+            ep_def is not None
+            and co_def is not None
+            and abs(ep_def - ep_l) > 5
+            and abs(co_def - co_l) > 5
+        ):
+            companions.append((ep_f, ep_def, co_f, co_def, "enclosing_both_anchor"))
         for c_ep_f, c_ep_l, c_co_f, c_co_l, tag in companions:
-            if enclosing_added >= 4:
+            if enclosing_added >= 6:
                 break
             if _near_any(c_ep_f, c_ep_l, c_co_f, c_co_l):
                 continue
