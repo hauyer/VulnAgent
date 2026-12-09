@@ -39,12 +39,13 @@ ABLATABLE_STAGES: frozenset[str] = frozenset({
 })
 
 #: Subset of :data:`ABLATABLE_STAGES` that currently has a consuming branch.
-#: ``direction_triage`` joins this set with its extraction (Batch C-2).
+#: ``direction_triage`` joined this set with its extraction (Batch C-2).
 WIRED_ABLATIONS: frozenset[str] = frozenset({
     "reachability",
     "taint",
     "pre_execution_hypotheses",
     "seed_corpus",
+    "direction_triage",
 })
 
 

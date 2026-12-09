@@ -92,13 +92,11 @@ def test_unknown_stage_is_rejected_not_ignored() -> None:
         normalize_ablated_stages("everything")
 
 
-def test_whitelisted_but_unwired_stage_is_rejected() -> None:
-    # ``direction_triage`` is planned but only becomes ablatable with its own
-    # extraction (C-2). Accepting it now would promise an effect it cannot have.
-    if "direction_triage" in WIRED_ABLATIONS:  # pragma: no cover - after C-2
-        pytest.skip("direction_triage is wired now")
-    with pytest.raises(ValueError, match="not wired yet"):
-        normalize_ablated_stages(["direction_triage"])
+def test_every_whitelisted_stage_has_a_consumer() -> None:
+    # ``direction_triage`` joined the wired set with its extraction (C-2); a
+    # name may never sit in the whitelist without a stage that consumes it.
+    assert WIRED_ABLATIONS == ABLATABLE_STAGES
+    assert WIRED_ABLATIONS <= ABLATABLE_STAGES
 
 
 def test_normalize_accepts_str_sequence_and_dedupes() -> None:

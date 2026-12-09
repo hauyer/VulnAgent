@@ -11,6 +11,10 @@ once per ablated stage. The checks are deliberately narrow:
 
 It measures wiring and honest labelling, not a coverage delta: that delta
 needs a real target and is out of scope for an offline gate.
+
+``direction_triage`` is not in these engine runs: it only applies to a focused
+libarchive target, and its ablated branch is covered directly in
+``test_discovery_direction_triage_stage.py``.
 """
 
 from __future__ import annotations
