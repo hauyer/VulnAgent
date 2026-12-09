@@ -50,6 +50,14 @@ from vulnagent.research.code_browser import (
     is_example_path,
     is_test_path,
 )
+from vulnagent.research.threat_surface import (
+    RepoThreatSurface,
+    build_or_load_threat_surface,
+)
+from vulnagent.research.tiered_escalation import (
+    EscalationPolicy,
+    maybe_run_tiered_escalation,
+)
 
 MULTI_PERSPECTIVE_SCHEMA = "multi-perspective-explorer/1"
 
@@ -85,6 +93,10 @@ class MultiPerspectiveConfig:
     enable_auto_fact_grounding: bool = True
     enable_dead_end_memory: bool = True
     prefix_stable_prompt: bool = True
+    enable_threat_surface_cache: bool = True
+    threat_surface_cache_dir: str | Path | None = None
+    enable_frontier_exchange: bool = True
+    enable_tiered_escalation: bool = False
 
 
 @dataclass(slots=True)
@@ -158,6 +170,8 @@ class MultiPerspectiveOutcome:
     merged_dead_ends: DeadEndLedger
     usage_records: list[LLMUsage] = field(default_factory=list)
     telemetry: dict[str, Any] = field(default_factory=dict)
+    threat_surface: dict[str, Any] = field(default_factory=dict)
+    escalation: dict[str, Any] = field(default_factory=dict)
 
     def branch_by_id(self, agent_id: str) -> BranchExplorationOutcome | None:
         for branch in self.branches:
@@ -166,7 +180,7 @@ class MultiPerspectiveOutcome:
         return None
 
     def to_public_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "schema": MULTI_PERSPECTIVE_SCHEMA,
             "strategy_used": self.strategy_used,
             "repo_shape": self.repo_shape,
@@ -181,6 +195,74 @@ class MultiPerspectiveOutcome:
             ),
             "telemetry": dict(self.telemetry),
         }
+        if self.threat_surface:
+            payload["threat_surface"] = dict(self.threat_surface)
+        if self.escalation:
+            payload["escalation"] = dict(self.escalation)
+        return payload
+
+
+class SharedFrontierExchange:
+    """Lock-free, KV-cache-safe mid-run frontier exchange between parallel branches.
+
+    Each specialist publishes its top discovered canonical ``sym:`` / ``entry:``
+    node IDs after every turn. Once a branch reaches ``sync_turn``, it receives
+    at most ONE concise 1-line peer frontier hint containing the complementary
+    branch's top symbols so both specialists actively steer toward Meet-in-the-Middle
+    convergence without deadlocking or mutating prior prompt prefixes.
+    """
+
+    def __init__(self, *, sync_turn: int = 3, max_items: int = 3) -> None:
+        self.sync_turn = max(1, int(sync_turn))
+        self.max_items = max(1, int(max_items))
+        self._published: dict[str, list[str]] = {}
+        self._delivered_to: set[str] = set()
+        self.exchanges_delivered: int = 0
+
+    def _extract_top_entities(self, graph: LayeredFactGraph) -> list[str]:
+        syms: list[str] = []
+        entries: list[str] = []
+        for row in graph.layer2_summaries(limit=64):
+            fid = str(row.get("fact_id") or "")
+            if not fid.startswith(("sym:", "entry:")):
+                continue
+            rel = str((row.get("metadata") or {}).get("file") or "")
+            if rel and (is_test_path(rel) or is_example_path(rel)):
+                continue
+            if fid.startswith("sym:"):
+                if fid not in syms:
+                    syms.append(fid)
+            else:
+                if fid not in entries:
+                    entries.append(fid)
+        return (syms + entries)[: self.max_items * 2]
+
+    def exchange(self, turn: int, agent_id: str, graph: LayeredFactGraph) -> str:
+        """Publish ``agent_id``'s frontier and optionally return peer symbols."""
+        own = self._extract_top_entities(graph)
+        if own:
+            self._published[agent_id] = own
+        if turn < self.sync_turn or agent_id in self._delivered_to:
+            return ""
+        own_set = set(own)
+        peer_label = ""
+        peer_items: list[str] = []
+        for peer_id, items in self._published.items():
+            if peer_id == agent_id or not items:
+                continue
+            novel = [it for it in items if it not in own_set]
+            if novel:
+                peer_label = peer_id
+                peer_items = novel[: self.max_items]
+                break
+        if not peer_items:
+            return ""
+        self._delivered_to.add(agent_id)
+        self.exchanges_delivered += 1
+        return (
+            f"[Peer Frontier ({peer_label}): {', '.join(peer_items)} — "
+            "check if your traced path connects to these symbols.]"
+        )
 
 
 def _clone_graph(base: LayeredFactGraph | None) -> LayeredFactGraph:
@@ -338,6 +420,7 @@ def _build_branch_brief(
     entry_preview_files: Sequence[str],
     entry_preview_text: str,
     enable_symbol_tools: bool,
+    threat_surface_brief: str = "",
 ) -> tuple[str, str]:
     """Build directional (objective, initial_context) for one specialist branch."""
     symbol_hint = (
@@ -394,6 +477,8 @@ def _build_branch_brief(
             ctx_lines.append("Entry-Surface Candidate Files: " + "; ".join(merged_entry_files))
         if entry_preview_text:
             ctx_lines.append("Pre-Indexed External Entrypoints:\n" + entry_preview_text)
+        if threat_surface_brief:
+            ctx_lines.append(threat_surface_brief)
         if request.control_anomalies:
             ctx_lines.append(
                 f"Sibling-Route Control Anomalies: {len(request.control_anomalies)} "
@@ -437,6 +522,8 @@ def _build_branch_brief(
     # Single-perspective fallback (mounts all tools).
     if request.sink_seed_files:
         ctx_lines.append("Top Static File Hints: " + "; ".join(request.sink_seed_files[:12]))
+    if threat_surface_brief:
+        ctx_lines.append(threat_surface_brief)
     if request.control_anomalies:
         ctx_lines.append(
             f"Sibling-Route Control Anomalies: {len(request.control_anomalies)} "
@@ -501,6 +588,8 @@ async def run_multi_perspective_exploration(
     *,
     config: MultiPerspectiveConfig | None = None,
     browser: WorkspaceCodeBrowser | None = None,
+    escalation_llm: BaseLLM | None = None,
+    escalation_policy: EscalationPolicy | None = None,
     model_call_recorder: Any | None = None,
     observability_workspace: str | Path | None = None,
     observability_task_id: str | None = None,
@@ -523,6 +612,15 @@ async def run_multi_perspective_exploration(
     entry_preview_files, entry_preview_text = await asyncio.to_thread(
         _discover_entry_preview, code_browser, repo_shape, request,
     )
+    threat_surface_obj: RepoThreatSurface | None = None
+    threat_surface_brief = ""
+    if cfg.enable_threat_surface_cache:
+        threat_surface_obj = await asyncio.to_thread(
+            build_or_load_threat_surface,
+            code_browser,
+            cache_dir=cfg.threat_surface_cache_dir,
+        )
+        threat_surface_brief = threat_surface_obj.render_compact_brief(max_chars=700)
 
     # Budget-aware strategy selection: auto-downgrade to single when budget is tight.
     budget_downgraded = False
@@ -557,6 +655,12 @@ async def run_multi_perspective_exploration(
         branch_specs = [("single_explorer", "all")]
         per_branch_tokens = cfg.max_tokens_budget
         per_branch_cost = cfg.max_cost_budget
+
+    frontier_exchange = (
+        SharedFrontierExchange(sync_turn=max(2, cfg.max_turns_per_agent // 2))
+        if (strategy_used == "dual_parallel" and cfg.enable_frontier_exchange)
+        else None
+    )
 
     async def _run_branch(spec: tuple[str, str]) -> BranchExplorationOutcome:
         agent_id, profile = spec
@@ -618,6 +722,7 @@ async def run_multi_perspective_exploration(
             entry_preview_files=entry_preview_files,
             entry_preview_text=entry_preview_text,
             enable_symbol_tools=cfg.enable_symbol_tools,
+            threat_surface_brief=threat_surface_brief,
         )
         try:
             res: InteractiveLoopResult = await asyncio.wait_for(
@@ -628,6 +733,11 @@ async def run_multi_perspective_exploration(
                     read_memory=b_read_memory,
                     dead_end_memory=b_dead_ends,
                     finish_schema_hint=request.finish_schema_hint,
+                    frontier_exchange=(
+                        frontier_exchange.exchange
+                        if frontier_exchange is not None
+                        else None
+                    ),
                 ),
                 timeout=max(1.0, float(cfg.branch_timeout_seconds)),
             )
@@ -734,6 +844,17 @@ async def run_multi_perspective_exploration(
         "shared_canonical_nodes": shared_canonical_nodes,
         "meet_in_the_middle_count": len(mitm_paths),
         "cross_branch_mitm_count": cross_branch_mitm,
+        "threat_surface_enabled": cfg.enable_threat_surface_cache,
+        "threat_surface_from_cache": (
+            bool(threat_surface_obj.from_cache) if threat_surface_obj is not None else False
+        ),
+        "threat_surface_unguarded_routes": (
+            len(threat_surface_obj.unguarded_route_files) if threat_surface_obj is not None else 0
+        ),
+        "frontier_exchange_enabled": frontier_exchange is not None,
+        "frontier_exchanges_delivered": (
+            frontier_exchange.exchanges_delivered if frontier_exchange is not None else 0
+        ),
         "tools_used_a": dict(branch_a.tools_used) if branch_a else {},
         "tools_used_b": dict(branch_b.tools_used) if branch_b else {},
         "cache_hit_ratio_a": (
@@ -750,7 +871,7 @@ async def run_multi_perspective_exploration(
         "elapsed_seconds": elapsed,
     }
 
-    return MultiPerspectiveOutcome(
+    outcome = MultiPerspectiveOutcome(
         strategy_used=strategy_used,
         repo_shape=repo_shape,
         branches=branch_results,
@@ -760,7 +881,38 @@ async def run_multi_perspective_exploration(
         merged_dead_ends=merged_dead,
         usage_records=all_usage,
         telemetry=telemetry,
+        threat_surface=(
+            threat_surface_obj.to_dict() if threat_surface_obj is not None else {}
+        ),
     )
+
+    # Deterministic escalation trigger audit (0 LLM tokens); runs 1 bounded
+    # arbitration call ONLY when triggers fire AND escalation_llm is supplied.
+    esc_outcome = await maybe_run_tiered_escalation(
+        outcome,
+        request,
+        escalation_llm,
+        policy=escalation_policy,
+    )
+    outcome.telemetry["escalation_triggered"] = esc_outcome.triggered
+    outcome.telemetry["escalation_reasons"] = list(esc_outcome.reasons)
+    outcome.telemetry["escalation_executed"] = esc_outcome.escalated
+    if esc_outcome.triggered or esc_outcome.escalated:
+        outcome.escalation = esc_outcome.to_public_dict()
+    if esc_outcome.escalated and esc_outcome.usage.available:
+        outcome.usage_records.append(esc_outcome.usage)
+        outcome.telemetry["total_calls"] = len(outcome.usage_records)
+        outcome.telemetry["total_prompt_tokens"] = sum(
+            int(u.prompt_tokens or 0) for u in outcome.usage_records
+        )
+        outcome.telemetry["total_cached_prompt_tokens"] = sum(
+            int(u.cached_prompt_tokens or 0) for u in outcome.usage_records
+        )
+        outcome.telemetry["total_cost"] = round(
+            sum(float(u.cost or 0.0) for u in outcome.usage_records), 6,
+        )
+
+    return outcome
 
 
 __all__ = [
@@ -769,6 +921,7 @@ __all__ = [
     "MULTI_PERSPECTIVE_SCHEMA",
     "MultiPerspectiveConfig",
     "MultiPerspectiveOutcome",
+    "SharedFrontierExchange",
     "detect_repo_shape",
     "run_multi_perspective_exploration",
 ]

@@ -65,6 +65,10 @@ from .working_memory import (
 )
 
 AsyncToolFn = Callable[..., Awaitable[Any] | Any]
+FrontierExchangeFn = Callable[
+    [int, str, LayeredFactGraph],
+    Awaitable[str | None] | str | None,
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +345,7 @@ class InteractiveAgentLoop:
         dead_end_memory: DeadEndLedger | None = None,
         system_prompt: str = "",
         finish_schema_hint: str = "",
+        frontier_exchange: FrontierExchangeFn | None = None,
     ) -> InteractiveLoopResult:
         """Execute up to ``config.max_turns`` bounded observe-act turns."""
         graph = fact_graph if fact_graph is not None else LayeredFactGraph()
@@ -364,6 +369,7 @@ class InteractiveAgentLoop:
                 dead_ends=dead_ends,
                 system_prompt=system_prompt,
                 finish_schema_hint=finish_schema_hint,
+                frontier_exchange=frontier_exchange,
             )
 
         trace: list[InteractiveTurnRecord] = []
@@ -382,6 +388,8 @@ class InteractiveAgentLoop:
         symbol_tool_calls = 0
         auto_grounded_nodes = 0
         auto_grounded_edges = 0
+        latest_frontier_hint = ""
+        frontier_hints_received = 0
         final_answer: dict[str, Any] = {}
         stop_reason = "max_turns"
         started_monotonic = time.monotonic()
@@ -444,6 +452,7 @@ class InteractiveAgentLoop:
                 executed_ledger=executed_ledger,
                 read_memory=memory if self.config.enable_read_coverage_memory else None,
                 dead_ends=dead_ends if self.config.enable_dead_end_memory else None,
+                frontier_hint=latest_frontier_hint,
             )
             parsed, err, hard_budget_exhausted = await self._request_action_checked(
                 prompt, sys_prompt, usage_records=usage_records,
@@ -724,6 +733,14 @@ class InteractiveAgentLoop:
                     "args_preview": _compact_call_label(tool_name, args_dict),
                 })
 
+            if frontier_exchange is not None:
+                f_hint = await self._call_frontier_exchange(
+                    frontier_exchange, turn, graph,
+                )
+                if f_hint:
+                    latest_frontier_hint = f_hint
+                    frontier_hints_received += 1
+
             stalled = novel_calls == 0 and not added_facts
             trace.append(
                 InteractiveTurnRecord(
@@ -798,6 +815,7 @@ class InteractiveAgentLoop:
             "auto_grounded_edges": auto_grounded_edges,
             "dead_end_zero_hits": len(dead_ends.zero_hit_queries),
             "dead_end_guarded": len(dead_ends.guarded_locations),
+            "frontier_hints_received": frontier_hints_received,
             "prompt_tokens": p_tok,
             "cached_prompt_tokens": c_tok,
             "completion_tokens": o_tok,
@@ -820,6 +838,23 @@ class InteractiveAgentLoop:
             telemetry=telemetry,
         )
 
+    async def _call_frontier_exchange(
+        self,
+        frontier_exchange: FrontierExchangeFn,
+        turn: int,
+        graph: LayeredFactGraph,
+    ) -> str:
+        """Invoke an optional mid-run peer frontier exchange hook safely."""
+        try:
+            raw = frontier_exchange(turn, self.worker_name, graph)
+            if inspect.isawaitable(raw):
+                raw = await raw
+            if not raw:
+                return ""
+            return str(raw).strip()[:320]
+        except Exception:
+            return ""
+
     async def _run_native_tool_loop(
         self,
         *,
@@ -830,6 +865,7 @@ class InteractiveAgentLoop:
         dead_ends: DeadEndLedger,
         system_prompt: str,
         finish_schema_hint: str,
+        frontier_exchange: FrontierExchangeFn | None = None,
     ) -> InteractiveLoopResult:
         """Execute strictly append-only native multi-turn ``messages[] + tools=[]`` loop.
 
@@ -853,6 +889,7 @@ class InteractiveAgentLoop:
         symbol_tool_calls = 0
         auto_grounded_nodes = 0
         auto_grounded_edges = 0
+        frontier_hints_received = 0
         final_answer: dict[str, Any] = {}
         stop_reason = "max_turns"
         started_monotonic = time.monotonic()
@@ -1258,10 +1295,18 @@ class InteractiveAgentLoop:
                     "args_preview": _compact_call_label(tool_name, args_dict),
                 })
 
-            # Attach compact 1-line turn status footer ONLY to the last newly-created tool message
-            # so previous turns remain 100% byte-identical for KV-cache reuse.
+            # Attach compact 1-line turn status footer (and optional peer frontier
+            # hint) ONLY to the last newly-created tool message so previous turns
+            # remain 100% byte-identical for KV-cache reuse.
             if tool_messages_to_append:
                 footer = f"\n[Turn {turn}/{self.config.max_turns} complete | files_read={memory.unique_files_read()}]"
+                if frontier_exchange is not None:
+                    f_hint = await self._call_frontier_exchange(
+                        frontier_exchange, turn, graph,
+                    )
+                    if f_hint:
+                        footer += f"\n{f_hint}"
+                        frontier_hints_received += 1
                 if self.config.max_turns >= 4 and turn == self.config.max_turns - 2:
                     footer += " [1 exploration turn left before final finish_investigation turn.]"
                 elif turn == self.config.max_turns - 1:
@@ -1369,6 +1414,7 @@ class InteractiveAgentLoop:
             "auto_grounded_edges": auto_grounded_edges,
             "dead_end_zero_hits": len(dead_ends.zero_hit_queries),
             "dead_end_guarded": len(dead_ends.guarded_locations),
+            "frontier_hints_received": frontier_hints_received,
             "prompt_tokens": p_tok,
             "cached_prompt_tokens": c_tok,
             "completion_tokens": o_tok,
@@ -1522,6 +1568,7 @@ class InteractiveAgentLoop:
         executed_ledger: Sequence[str] = (),
         read_memory: ReadCoverageMemory | None = None,
         dead_ends: DeadEndLedger | None = None,
+        frontier_hint: str = "",
     ) -> tuple[str, ReadCoverageMemory, set[str]]:
         visible_memory = ReadCoverageMemory()
         visible_symbol_keys: set[str] = set()
@@ -1577,6 +1624,8 @@ class InteractiveAgentLoop:
                         "DEAD-ENDS & VERIFIED GUARDS (do NOT repeat zero-hit searches or resubmit guarded paths):\n"
                         + de_text
                     )
+            if frontier_hint:
+                parts.append(frontier_hint)
             parts.append(f"TURN {turn}/{self.config.max_turns}")
         else:
             parts = [

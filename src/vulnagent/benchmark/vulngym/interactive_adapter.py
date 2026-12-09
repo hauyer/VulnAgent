@@ -8,19 +8,16 @@ while ``course_vulngym_localize.py`` preserves 100% backward-compatible exports.
 from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from vulnagent.benchmark.course_vulngym import normalize_course_path
-from vulnagent.benchmark.course_vulngym_localize import (
-    FileHit,
-    scan_hints_for_public,
-    select_category_knowledge,
-    title_file_hints,
-)
 from vulnagent.research.symbol_outline import (
     extract_symbol_outline,
     find_enclosing_symbol,
 )
+
+if TYPE_CHECKING:
+    from vulnagent.benchmark.course_vulngym_localize import FileHit
 
 
 def _build_title_file_prebrief(
@@ -37,6 +34,7 @@ def _build_title_file_prebrief(
     Strictly consumes only the public advisory title (via ``title_file_hints``)
     and admitted production files; test fixtures and denylisted paths are excluded.
     """
+    from vulnagent.benchmark.course_vulngym_localize import title_file_hints
     from vulnagent.research.code_browser import is_example_path, is_test_path
 
     hints = title_file_hints(title)
@@ -230,9 +228,16 @@ async def _run_dual_parallel_localization(
     enable_symbol_tools: bool,
     enable_read_memory: bool,
     fuse_deterministic: bool,
+    enable_guard_falsifier: bool = True,
+    enable_frontier_exchange: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
+    from vulnagent.benchmark.course_vulngym_localize import (
+        scan_hints_for_public,
+        select_category_knowledge,
+    )
     from vulnagent.research.code_browser import is_example_path, is_test_path
+    from vulnagent.research.guard_falsifier import audit_candidate_guards
     from vulnagent.research.localization_critic import is_boundary_location
     from vulnagent.research.multi_perspective_explorer import (
         ExplorationRequest,
@@ -282,6 +287,7 @@ async def _run_dual_parallel_localization(
             max_output_tokens=2560,
             enable_symbol_tools=enable_symbol_tools,
             enable_read_memory=enable_read_memory,
+            enable_frontier_exchange=enable_frontier_exchange,
         ),
         browser=browser,
     )
@@ -508,9 +514,40 @@ async def _run_dual_parallel_localization(
 
         return round(consensus + graph_bonus + grounding + struct + rrf, 4)
 
+    guard_falsifier_summary: dict[str, Any] = {
+        "enabled": bool(enable_guard_falsifier),
+        "unguarded": 0,
+        "partially_guarded": 0,
+        "strongly_guarded": 0,
+        "guard_present_check_for_bypass": 0,
+    }
     scored_primary: list[dict[str, Any]] = []
     for rec in candidates.values():
-        rec["score"] = _score_record(rec)
+        base_score = _score_record(rec)
+        if enable_guard_falsifier:
+            ep_f, ep_l, co_f, co_l = rec["key"]
+            audit = audit_candidate_guards(
+                browser,
+                ep_f,
+                ep_l,
+                co_f,
+                co_l,
+                objective_summary=request.objective_summary,
+                category_clues=request.category_clues,
+                graph=outcome.merged_graph,
+            )
+            base_score = round(base_score + audit.score_delta, 4)
+            rec["guard_verdict"] = audit.verdict
+            guard_falsifier_summary[audit.verdict] = (
+                int(guard_falsifier_summary.get(audit.verdict, 0)) + 1
+            )
+            if audit.verdict == "strongly_guarded":
+                outcome.merged_dead_ends.record_guarded(
+                    f"{ep_f}:{ep_l}->{co_f}:{co_l}",
+                    audit.summary,
+                    turn=0,
+                )
+        rec["score"] = base_score
         scored_primary.append(rec)
     scored_primary.sort(key=lambda r: (-r["score"], r["key"]))
 
@@ -816,6 +853,7 @@ async def _run_dual_parallel_localization(
         ),
         "prebrief_files": prebrief_files,
         "endpoint_verifier": {"status": "disabled_in_dual_parallel"},
+        "guard_falsifier_summary": guard_falsifier_summary,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,
@@ -856,6 +894,8 @@ async def interactive_localize_with_code_browser(
     verifier_max_turns: int = 3,
     localization_strategy: str = "single_explorer",
     dual_max_turns: int = 7,
+    enable_guard_falsifier: bool = True,
+    enable_frontier_exchange: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
 
@@ -871,6 +911,7 @@ async def interactive_localize_with_code_browser(
        against real files and line numbers on disk.
     """
     from vulnagent.agent_runtime.fact_graph import FactKind, FactNode, LayeredFactGraph
+    from vulnagent.benchmark.course_vulngym_localize import scan_hints_for_public
     from vulnagent.agent_runtime.interactive_loop import (
         InteractiveAgentLoop,
         InteractiveLoopConfig,
@@ -1009,6 +1050,8 @@ async def interactive_localize_with_code_browser(
             enable_symbol_tools=enable_symbol_tools,
             enable_read_memory=enable_read_memory,
             fuse_deterministic=fuse_deterministic,
+            enable_guard_falsifier=enable_guard_falsifier,
+            enable_frontier_exchange=enable_frontier_exchange,
         )
 
     loop = InteractiveAgentLoop(

@@ -132,7 +132,10 @@ def test_symbol_outline_ts_go_c_yaml() -> None:
     ]
     go_spans = {s.name: s for s in extract_symbol_spans("pkg/srv.go", go_lines)}
     assert go_spans["Server"].kind == "class"
-    assert go_spans["ServeItem"].kind == "function"
+    # Receiver methods are 'method' under Tree-sitter Go AST and 'function' under regex fallback.
+    assert go_spans["ServeItem"].kind in {"method", "function"}
+    if go_spans["ServeItem"].kind == "method":
+        assert go_spans["ServeItem"].parent_name == "Server"
     assert go_spans["ServeItem"].end_line == 5
 
     c_lines = [

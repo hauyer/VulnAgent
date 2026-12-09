@@ -40,6 +40,10 @@ from vulnagent.research.coverage_plateau import (
     RoundObservation,
     should_stop_on_plateau,
 )
+from vulnagent.research.frontier_constraints import (
+    extract_coverage_frontier_constraints,
+    render_frontier_constraints,
+)
 
 _MAX_HARNESS_EXCERPT_CHARS = 6000
 _MAX_DICT_TOKENS = 60
@@ -507,6 +511,51 @@ async def synthesize_source_guided_seeds(
     }
 
 
+def _extract_cov_funcs_from_hints(
+    hints: Sequence[str],
+) -> tuple[list[str], list[str]]:
+    """Parse covered & uncovered function names from libFuzzer/hint strings."""
+    covered: list[str] = []
+    uncovered: list[str] = []
+    for raw in hints:
+        line = str(raw or "").strip()
+        if not line:
+            continue
+        m_raw = _COV_FUNC_RE.match(line)
+        if m_raw:
+            tag, fn = m_raw.group(1), m_raw.group(2)
+            if tag == "COVERED_FUNC" and fn not in covered:
+                covered.append(fn)
+            elif tag == "UNCOVERED_FUNC" and fn not in uncovered:
+                uncovered.append(fn)
+            continue
+        if line.startswith("COVERED_FUNCS"):
+            _, _, rhs = line.partition(":")
+            for part in rhs.split(","):
+                fn = part.strip().split()[0] if part.strip() else ""
+                if fn and fn not in covered:
+                    covered.append(fn)
+        elif line.startswith("UNCOVERED_FUNCS"):
+            _, _, rhs = line.partition(":")
+            for part in rhs.split(","):
+                fn = part.strip().split()[0] if part.strip() else ""
+                if fn and fn not in uncovered:
+                    uncovered.append(fn)
+        elif line.startswith("HYPOTHESIS_FUNCS_REACHED_NO_CRASH:"):
+            _, _, rhs = line.partition(":")
+            for part in rhs.split(","):
+                fn = part.strip()
+                if fn and fn not in covered:
+                    covered.append(fn)
+        elif line.startswith("HYPOTHESIS_FUNCS_STILL_UNREACHED:"):
+            _, _, rhs = line.partition(":")
+            for part in rhs.split(","):
+                fn = part.strip()
+                if fn and fn not in uncovered:
+                    uncovered.append(fn)
+    return covered, uncovered
+
+
 async def run_whitebox_source_analysis(
     llm: BaseLLM | None,
     source_root: str | Path,
@@ -603,6 +652,20 @@ async def run_whitebox_source_analysis(
         init_lines.append(
             "Recent libFuzzer coverage hints:\n" + "\n".join(fuzz_feedback_hints[-8:])
         )
+    cov_fns, uncov_fns = _extract_cov_funcs_from_hints(fuzz_feedback_hints)
+    frontier_constraints = (
+        extract_coverage_frontier_constraints(
+            root,
+            covered_functions=cov_fns,
+            uncovered_functions=uncov_fns,
+            max_constraints=12,
+        )
+        if cov_fns
+        else []
+    )
+    frontier_block = render_frontier_constraints(frontier_constraints, max_chars=1200)
+    if frontier_block:
+        init_lines.append(frontier_block)
 
     read_memory = ReadCoverageMemory()
     dead_ends = DeadEndLedger()
@@ -780,6 +843,7 @@ async def run_whitebox_source_analysis(
         "interactive_tool_calls": result.tool_calls_executed,
         "interactive_telemetry": dict(result.telemetry),
         "interactive_dead_ends": dead_ends.to_dict() if not dead_ends.is_empty else {},
+        "frontier_constraints_count": len(frontier_constraints),
         "interactive_parse_error": parse_err,
         "fallback_used": fallback_meta is not None,
         "interactive_public_trace": public_trace,

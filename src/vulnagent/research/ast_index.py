@@ -177,6 +177,7 @@ def extract_python_ast_spans(
                             parent_name=parent_cls,
                         )
                     )
+                _visit_body(node.body, parent_cls="")
             elif not parent_cls and isinstance(node, (ast.Assign, ast.AnnAssign)):
                 s_line = int(node.lineno)
                 e_line = int(getattr(node, "end_lineno", None) or s_line)
