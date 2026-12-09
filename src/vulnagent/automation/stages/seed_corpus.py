@@ -22,9 +22,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Sequence
 
 from vulnagent.automation.custom_mutator import (
     emit_custom_mutator_c,
@@ -39,7 +39,11 @@ from vulnagent.automation.seed_harvester import (
     harvest_seeds,
 )
 from vulnagent.automation.stages.context import DiscoveryContext
-from vulnagent.automation.stages.contracts import StageArtifact, digest_payload
+from vulnagent.automation.stages.contracts import (
+    ModelLedgerHooks,
+    StageArtifact,
+    digest_payload,
+)
 from vulnagent.contracts import Evidence
 from vulnagent.llm.observability import sha256_text
 from vulnagent.llm.policy import ModelPurpose
@@ -73,22 +77,6 @@ _FOCUSED_SIGNATURES: tuple[tuple[str, bytes], ...] = (
 )
 
 _ZIP_MAGICS: tuple[bytes, ...] = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
-
-
-@dataclass(frozen=True, slots=True)
-class ModelLedgerHooks:
-    """The run's model-call recorder surface, injected (never re-implemented).
-
-    Keeping these as callables means the stage cannot invent a second ledger:
-    the ids, dedupe and consumption semantics stay owned by ``_discover``.
-    """
-
-    generate: Callable[..., str]
-    refs: Callable[[Sequence[dict[str, object]]], list[dict[str, object]]]
-    consumption: Callable[..., Evidence | None]
-    call_count: Callable[[], int]
-    model_available: Callable[[], tuple[bool, str]]
-    summaries: list[dict[str, object]] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)

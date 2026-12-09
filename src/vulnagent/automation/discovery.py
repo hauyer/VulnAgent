@@ -933,6 +933,15 @@ from vulnagent.automation.stages.static_prep import (
     record_reachability_stage,
     record_taint_stage,
 )
+from vulnagent.automation.stages.snapshot import (
+    _materialize_container_harness,
+    _write_harness_manifest,
+    _write_harness_snapshot,
+)
+from vulnagent.automation.stages.harness_and_build import (
+    prepare_harness,
+    record_harness_stage,
+)
 from vulnagent.automation.stages.seed_corpus import (
     ModelLedgerHooks,
     prepare_seed_corpus,
@@ -1462,52 +1471,6 @@ def _runner_output_artifacts(
         return manifest_path, refs
     except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError):
         return None, []
-
-
-def _write_harness_snapshot(workspace: Path, version: int, files: dict[str, str]) -> tuple[Path, dict[str, str]]:
-    """Write an IMMUTABLE ``harness-v{N}/`` snapshot; never overwritten.
-
-    Returns the snapshot dir and per-file sha256.  Evidence and ReplayJob bind
-    these immutable paths, so a later repair/improvement produces a new version
-    instead of mutating bytes an earlier Evidence already hashed (W2 / P0-2).
-    """
-    vdir = workspace / f"harness-v{version}"
-    vdir.mkdir(parents=True, exist_ok=False)
-    hashes: dict[str, str] = {}
-    for name, content in files.items():
-        p = vdir / name
-        p.write_text(content, encoding="utf-8", newline="\n")
-        hashes[name] = _sha256_file(p)
-    return vdir, hashes
-
-
-def _materialize_container_harness(workspace: Path, vdir: Path) -> Path:
-    """Copy the ACTIVE immutable snapshot into the container-facing harness/.
-
-    The container builds ``/workspace/harness/build.sh``; this staging dir is a
-    promoted view.  No Evidence references it directly -- they reference the
-    immutable ``harness-v{N}/`` snapshot, so re-materialization cannot drift a
-    sealed evidence hash.
-    """
-    target = workspace / "harness"
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(vdir, target)
-    return target
-
-
-def _write_harness_manifest(workspace: Path, active_version: int,
-                            versions: dict[int, dict]) -> Path:
-    """Text pointer listing every immutable harness version + active one."""
-    manifest = {
-        "active_version": active_version,
-        "versions": {str(k): {"dir": v["dir"], "harness_sha256": v["harness_sha256"]}
-                     for k, v in sorted(versions.items())},
-    }
-    p = workspace / "harness_manifest.json"
-    p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
-                 encoding="utf-8", newline="\n")
-    return p
 
 
 # Names (relative to the run workspace) whose on-disk artifacts MUST be sealed
@@ -5983,100 +5946,33 @@ class AutomationDiscoveryEngine:
 
             # Model calls are charged by _HarnessModel, at the provider
             # boundary, so all generation paths share the same deadline.
-            focus_symbols = tuple(
-                str(symbol) for symbol in (metadata.get("focus_symbols") or ())
+            harness_outcome = prepare_harness(
+                discovery_ctx,
+                spec=spec,
+                metadata=metadata,
+                client=client,
+                llm=self.llm,
+                hooks=ModelLedgerHooks(
+                    generate=_generate_observed_model_output,
+                    refs=_observed_model_call_refs,
+                    consumption=_record_model_call_consumption,
+                    call_count=lambda: client.calls,
+                    model_available=client.is_available,
+                    summaries=legacy_model_call_summaries,
+                ),
+                program_index_evidence=program_index_evidence,
             )
-            excluded_symbols = tuple(
-                str(symbol) for symbol in (metadata.get("excluded_symbols") or ())
-            )
-            observed_harness_llm = self.llm
-
-            class _ObservedHarnessClient:
-                """Route HarnessGenerator text requests through the Task gateway."""
-
-                def is_available(self) -> tuple[bool, str]:
-                    available, reason = client.is_available()
-                    model_name = str(
-                        getattr(observed_harness_llm, "model", "") or ""
-                    )
-                    return (
-                        (True, model_name or reason)
-                        if available else (False, reason)
-                    )
-
-                def generate(
-                    self, prompt: str, model: str = "", *args: object,
-                    **kwargs: object,
-                ) -> str:
-                    entry_surface = [
-                        {
-                            "name": str(getattr(entry, "name", "")),
-                            "signature": str(getattr(entry, "signature", "")),
-                            "header": str(getattr(entry, "header", "")),
-                        }
-                        for entry in spec.entry_functions
-                    ]
-                    return _generate_observed_model_output(
-                        prompt,
-                        purpose=ModelPurpose.HARNESS_GENERATION,
-                        downstream_consumer="HarnessGenerator.generate",
-                        source_descriptors=(
-                            {
-                                "kind": "target_api_surface",
-                                "entry_count": len(entry_surface),
-                                "entry_surface_sha256": sha256_text(json.dumps(
-                                    entry_surface, ensure_ascii=False,
-                                    sort_keys=True,
-                                )),
-                                "headers": list(spec.header_files[:8]),
-                            },
-                        ),
-                        source_evidence_ids=(
-                            program_index_evidence.evidence_id,
-                        ),
-                        max_output_tokens=(
-                            int(kwargs["max_tokens"])
-                            if isinstance(kwargs.get("max_tokens"), int)
-                            else None
-                        ),
-                    )
-
-            harness_model_calls_before = client.calls
-            harness_model_summary_start = len(legacy_model_call_summaries)
-            artifact = HarnessGenerator(
-                spec, client=_ObservedHarnessClient(),
-                focus_symbols=focus_symbols,
-                excluded_symbols=excluded_symbols,
-                allow_model_generation=metadata.get("generate_harness") is True,
-            ).generate()
-            harness_model_call_count = client.calls - harness_model_calls_before
-            harness_model_call_summaries = legacy_model_call_summaries[
-                harness_model_summary_start:
-            ]
-            focused_libarchive = bool(getattr(artifact, "focused_mode", False))
-            files = {f"{spec.name}_fuzzer.c": artifact.harness_c,
-                     "build.sh": artifact.build_sh, "build_cov.sh": artifact.build_cov_sh,
-                     "build_fixed.sh": artifact.build_fixed_sh, f"{spec.name}.dict": artifact.dict_text}
-            if artifact.entry_candidates:
-                files["harness_candidates.json"] = json.dumps(
-                    list(artifact.entry_candidates), ensure_ascii=False, indent=2,
-                )
-            # W2: the initial harness is an IMMUTABLE harness-v0 snapshot.  Repair
-            # and coverage improvement later produce harness-v1/v2/... instead of
-            # overwriting bytes an earlier Evidence already hashed.  The
-            # container-facing workspace/harness/ is a promoted view of the active
-            # version; no Evidence references it directly.
-            harness_versions: dict[int, dict] = {}
-            active_version = 0
-            vdir, vhashes = _write_harness_snapshot(workspace, active_version, files)
-            harness_versions[active_version] = {
-                "dir": str(vdir), "harness_sha256": vhashes.get(f"{spec.name}_fuzzer.c", ""),
-            }
-            _materialize_container_harness(workspace, vdir)
-            _write_harness_manifest(workspace, active_version, harness_versions)
-            corpus = workspace / "corpus"
-            corpus.mkdir(exist_ok=True)
-            (corpus / "bootstrap").write_bytes(bytes(64))
+            artifact = harness_outcome.artifact
+            files = harness_outcome.files
+            harness_versions = harness_outcome.harness_versions
+            active_version = harness_outcome.active_version
+            vdir = harness_outcome.vdir
+            vhashes = harness_outcome.vhashes
+            focused_libarchive = harness_outcome.focused_libarchive
+            focus_symbols = harness_outcome.focus_symbols
+            excluded_symbols = harness_outcome.excluded_symbols
+            corpus = harness_outcome.corpus
+            harness_model_call_count = harness_outcome.model_call_count
             # --- Phase-3: format-aware seed corpus (not only the 64B zero blob).
             # Station 4.1 (Batch B): format/grammar seeds, LLM-guided seeds, dict
             # sanitisation, the focused-libarchive harvest (zip exclusion included)
@@ -6719,40 +6615,19 @@ class AutomationDiscoveryEngine:
             )
             seed_mount = seed_mount_outcome.seed_mount
             seed_manifest = seed_mount_outcome.seed_manifest
-            harness_model_call_refs = _observed_model_call_refs(
-                harness_model_call_summaries,
-            )
-            harness_consumption = _record_model_call_consumption(
-                harness_model_call_summaries,
-                purpose=ModelPurpose.HARNESS_GENERATION,
-                downstream_consumer="HarnessGenerator.generate",
-                consumer_status=(
-                    "accepted" if artifact.generator.startswith("model:")
-                    else "deterministic_fallback_or_model_not_used"
+            record_harness_stage(
+                discovery_ctx,
+                harness_outcome,
+                spec=spec,
+                hooks=ModelLedgerHooks(
+                    generate=_generate_observed_model_output,
+                    refs=_observed_model_call_refs,
+                    consumption=_record_model_call_consumption,
+                    call_count=lambda: client.calls,
+                    model_available=client.is_available,
+                    summaries=legacy_model_call_summaries,
                 ),
-                output_sha256=vhashes.get(f"{spec.name}_fuzzer.c"),
-                output_artifact=vdir / f"{spec.name}_fuzzer.c",
             )
-            stages["harness"] = {"ok": True, "status": "prepared", "generator": artifact.generator,
-                                 "degraded": artifact.degraded, "reason": artifact.degradation_reason,
-                                 "model_call_count": harness_model_call_count,
-                                 "model_call_refs": harness_model_call_refs,
-                                 "model_call_consumption_evidence_id": (
-                                     harness_consumption.evidence_id
-                                     if harness_consumption else None
-                                 ),
-                                 "files": list(files), "active_version": active_version,
-                                 "snapshot_dir": str(vdir),
-                                 "low_confidence_entries": [
-                                     {
-                                         "name": item.get("name"),
-                                         "reason": item.get("confidence_reason"),
-                                     }
-                                     for item in artifact.entry_candidates
-                                     if item.get("confidence") == "low"
-                                 ]}
-            # Evidence binds the IMMUTABLE harness-v0 snapshot, not the promoted view.
-            record("harness", stages["harness"], vdir / f"{spec.name}_fuzzer.c")
             # W0: even a prepare-only (deferred) run records its identity; the
             # executed path below overwrites this with the final active version.
             try:

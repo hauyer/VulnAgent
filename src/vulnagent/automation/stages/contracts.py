@@ -10,10 +10,13 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, Sequence
+
+from vulnagent.contracts import Evidence
 
 __all__ = [
     "STAGE_STATUSES",
+    "ModelLedgerHooks",
     "StageArtifact",
     "digest_payload",
 ]
@@ -22,6 +25,23 @@ __all__ = [
 #: switched off through ``ablated_stages``; it is never interchangeable with
 #: ``executed``.
 STAGE_STATUSES = frozenset({"executed", "ablated", "skipped", "failed"})
+
+
+@dataclass(frozen=True, slots=True)
+class ModelLedgerHooks:
+    """The run's model-call recorder surface, injected (never re-implemented).
+
+    Stages that call the model receive this instead of the recorder itself, so
+    call ids, ordering, dedupe and consumption stay owned by the caller: a stage
+    can only record a call through the run's single ledger, never a second one.
+    """
+
+    generate: Callable[..., str]
+    refs: Callable[[Sequence[dict[str, object]]], list[dict[str, object]]]
+    consumption: Callable[..., Evidence | None]
+    call_count: Callable[[], int]
+    model_available: Callable[[], tuple[bool, str]]
+    summaries: list[dict[str, object]] = field(default_factory=list)
 
 
 def digest_payload(payload: Any) -> str:
