@@ -676,8 +676,10 @@ def test_native_loop_keeps_tool_defs_constant_on_final_turn_and_grounds_truncate
     )
     res = asyncio.run(loop.run(objective="Check constant tool_defs and raw grounding"))
     assert len(fake_llm.tool_lists) == 3
-    # KV-cache invariant: tool list is identical on Turn 1, Turn max_turns, and forced final turn!
-    assert fake_llm.tool_lists[0] == fake_llm.tool_lists[1] == fake_llm.tool_lists[2]
+    # KV-cache invariant: tool list stays 100% identical on Turn 1 through Turn max_turns;
+    # fallback recovery turn restricts strictly to finish_investigation so it never returns {}.
+    assert fake_llm.tool_lists[0] == fake_llm.tool_lists[1]
+    assert fake_llm.tool_lists[2] == ["finish_investigation"]
     # Fallback double-underscore tool call succeeded instead of 'denied'!
     assert all(
         c["status"] == "ok"
@@ -686,6 +688,11 @@ def test_native_loop_keeps_tool_defs_constant_on_final_turn_and_grounds_truncate
     )
     # ReadCoverageMemory captured both files despite tiny max_tool_output_chars=260!
     assert res.telemetry["unique_files_read"] == 2
+    # And for truncated content, ReadCoverageMemory only marks actually-delivered lines,
+    # NOT the truncated tail!
+    files_cov = (res.read_coverage.get("files") or {}).get("app/services/files.py") or {}
+    delivered_ranges = files_cov.get("ranges") or []
+    assert delivered_ranges and delivered_ranges[0][1] < 18
 
 
 def test_versioned_api_router_mount_guard_and_authn_vs_authz_distinction(tmp_path: Path) -> None:

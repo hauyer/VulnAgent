@@ -697,7 +697,7 @@ class InteractiveAgentLoop:
                     outline_tool_calls += 1
                 elif tool_name == "code.read_symbol":
                     symbol_tool_calls += 1
-                status, output_text, raw_out = await self._invoke_tool_with_raw(tool_name, args_dict)
+                status, output_text, raw_out, delivered_out = await self._invoke_tool_with_raw(tool_name, args_dict)
                 if status == "ok":
                     parsed_out = raw_out
                     if parsed_out is None:
@@ -709,7 +709,9 @@ class InteractiveAgentLoop:
                             parsed_out = None
                     if isinstance(parsed_out, Mapping):
                         if tool_name in {"code.read_lines", "code.read_symbol"}:
-                            delivered = extract_delivered_read_range(parsed_out)
+                            delivered = extract_delivered_read_range(
+                                delivered_out if isinstance(delivered_out, Mapping) else parsed_out
+                            )
                             if delivered is not None:
                                 memory.record_read(*delivered)
                         if self.config.enable_auto_fact_grounding:
@@ -1274,7 +1276,7 @@ class InteractiveAgentLoop:
                 elif tool_name == "code.read_symbol":
                     symbol_tool_calls += 1
 
-                status, output_text, raw_out = await self._invoke_tool_with_raw(tool_name, args_dict)
+                status, output_text, raw_out, delivered_out = await self._invoke_tool_with_raw(tool_name, args_dict)
                 if status == "ok":
                     parsed_out = raw_out
                     if parsed_out is None:
@@ -1286,7 +1288,9 @@ class InteractiveAgentLoop:
                             parsed_out = None
                     if isinstance(parsed_out, Mapping):
                         if is_code_read:
-                            delivered = extract_delivered_read_range(parsed_out)
+                            delivered = extract_delivered_read_range(
+                                delivered_out if isinstance(delivered_out, Mapping) else parsed_out
+                            )
                             if delivered is not None:
                                 memory.record_read(*delivered)
                         if self.config.enable_auto_fact_grounding:
@@ -1367,9 +1371,10 @@ class InteractiveAgentLoop:
                     ),
                 )
             )
-            # Keep tool_defs identical on the forced final turn too so KV-cache
-            # stays ~95%+ warm on Turn max_turns+1.
-            resp_f, err_f, _ = await _call_native(len(trace) + 1, tool_defs)
+            # Fallback forced final turn (loop already exited without finish_investigation):
+            # restrict tools strictly to [finish_tool_def] so the model cannot waste this
+            # last recovery call on another code.read_lines and return an empty answer.
+            resp_f, err_f, _ = await _call_native(len(trace) + 1, [finish_tool_def])
             if resp_f is not None:
                 finish_tc = next(
                     (tc for tc in resp_f.tool_calls if tc.name == "finish_investigation"),
@@ -1778,18 +1783,19 @@ class InteractiveAgentLoop:
         tool_name: str,
         args: dict[str, Any],
     ) -> tuple[str, str]:
-        status, serialized, _ = await self._invoke_tool_with_raw(tool_name, args)
+        status, serialized, _, _ = await self._invoke_tool_with_raw(tool_name, args)
         return status, serialized
 
     async def _invoke_tool_with_raw(
         self,
         tool_name: str,
         args: dict[str, Any],
-    ) -> tuple[str, str, Mapping[str, Any] | None]:
+    ) -> tuple[str, str, Mapping[str, Any] | None, Mapping[str, Any] | None]:
         if tool_name not in self._tools:
             return (
                 "denied",
                 f"Tool {tool_name!r} is not in allow-list {sorted(self._tools)}",
+                None,
                 None,
             )
         fn = self._tools[tool_name]
@@ -1829,7 +1835,19 @@ class InteractiveAgentLoop:
                                     <= self.config.max_tool_output_chars):
                                 break
                             keep = max(40, int(keep * 0.75))
-                        ordered["content"] = content[:keep] + suffix
+                        kept_content = content[:keep]
+                        ordered["content"] = kept_content + suffix
+                        # Update end_line to the last actually-delivered line number so
+                        # ReadCoverageMemory never blocks reading the truncated tail!
+                        last_lno: int | None = None
+                        for m_lno in re.finditer(r"(?:^|\n)\s*(\d+):", kept_content):
+                            try:
+                                last_lno = int(m_lno.group(1))
+                            except ValueError:
+                                pass
+                        if last_lno is not None and isinstance(ordered.get("start_line"), int):
+                            if last_lno >= ordered["start_line"]:
+                                ordered["end_line"] = last_lno
                     elif isinstance(ordered.get("outline_text"), str):
                         suffix = (
                             "\n... [outline truncated; pass name_filter or "
@@ -1889,7 +1907,7 @@ class InteractiveAgentLoop:
                             serialized[: self.config.max_tool_output_chars]
                             + "... [truncated]"
                         )
-                return "ok", serialized, result
+                return "ok", serialized, result, ordered
             serialized = (
                 result
                 if isinstance(result, str)
@@ -1900,9 +1918,9 @@ class InteractiveAgentLoop:
                     serialized[: self.config.max_tool_output_chars]
                     + "... [truncated]"
                 )
-            return "ok", serialized, None
+            return "ok", serialized, None, None
         except Exception as exc:
-            return "error", f"{type(exc).__name__}: {str(exc)[:200]}", None
+            return "error", f"{type(exc).__name__}: {str(exc)[:200]}", None, None
 
     def _auto_ground_tool_result(
         self,
