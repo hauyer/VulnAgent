@@ -73,9 +73,10 @@ manifest；现在只认 `artifacts/course_delivery/manifest.json`（盘上目录
 
 - 全量离线测试基线（HEAD `87ff67a` 之前一次）：5007 passed / 31 failed，见
   `artifacts/_audit_full_pytest_20261209.log`；那 31 条已由 `87ff67a` 修复。
-- `automation/discovery.py` 的 `_discover` 仍是万行级编排：已抽出第 1 段 `ingest`
-  （`automation/stages/`，冻结 `StageArtifact` 契约），其余 9 段与 `--ablate`
-  尚未落地，因此“机制级归因”暂不可得。
+- `automation/discovery.py` 的 `_discover` 仍是万行级编排：已抽出 5 段
+  （`automation/stages/`：ingest + program_index / reachability / taint /
+  pre_execution_hypotheses），共享冻结的 `StageArtifact` 与 `DiscoveryContext`；
+  剩余 5 段与 `--ablate` 尚未落地，因此“机制级归因”暂不可得。
 - 验证侧的独立性与 FP 门已改为 fail-closed：`independence.py` 按证据来源家族
   覆盖自述 group，`fp_gate.evaluate` 参数无默认值且结果标记
   `advisory_only=True`。
