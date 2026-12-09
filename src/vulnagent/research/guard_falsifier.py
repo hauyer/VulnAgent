@@ -57,52 +57,61 @@ _BYPASS_RE = re.compile(
 
 _AUTHN_CATEGORY_RE = re.compile(
     r"(?:\bmissing\s+authenticat|\bunauthenticat|\bwithout\s+authenticat|"
-    r"\bmissing\s+auth\b|\bno\s+authentication)",
+    r"\bmissing\s+auth\b|\bno\s+authentication|"
+    r"未认证|缺少认证|无认证|匿名访问|免认证)",
     re.IGNORECASE,
 )
 _AUTHZ_CATEGORY_RE = re.compile(
     r"(?:\baccess\s*control|\bpermission|\bprivileg|\bidor\b|\bauthoriz|"
     r"\bunauthoriz|\bbroken\s+access|\bcsrf\b|\brole\b|\badmin\b|\btenant\b|"
-    r"\bownership|\bmass\s+assignment|\bother\s+users?)",
+    r"\bownership|\bmass\s+assignment|\bother\s+users?|"
+    r"越权|归属|属主|权限|水平越权|垂直越权|访问控制|鉴权不足|未校验归属|覆写|投毒)",
     re.IGNORECASE,
 )
 _AUTH_CATEGORY_RE = re.compile(
     r"(?:\bauth\w*|\baccess\s*control|\bpermission|\bprivileg|\bidor\b|"
     r"\bunauthoriz|\bunauthenticat|\bmissing\s+(?:auth|check|guard|control)|"
-    r"\bbroken\s+access|\bcsrf\b|\brole\b|\badmin\b|\btenant\b)",
+    r"\bbroken\s+access|\bcsrf\b|\brole\b|\badmin\b|\btenant\b|"
+    r"越权|归属|属主|权限|认证|鉴权|访问控制)",
     re.IGNORECASE,
 )
 _PATH_CATEGORY_RE = re.compile(
     r"(?:\bpath\s*travers|\bdirectory\s*travers|\barbitrary\s+file|"
-    r"\bzip\s*slip|\blfi\b|\bsymlink|\bfile\s+(?:read|write|upload|delete))",
+    r"\bzip\s*slip|\blfi\b|\bsymlink|\bfile\s+(?:read|write|upload|delete)|"
+    r"路径穿越|目录穿越|任意文件)",
     re.IGNORECASE,
 )
 _CMDI_CATEGORY_RE = re.compile(
-    r"(?:\bcommand\s+inject|\bos\s+command|\bshell\s+inject|\brce\b|\bexec\b)",
+    r"(?:\bcommand\s+inject|\bos\s+command|\bshell\s+inject|\brce\b|\bexec\b|"
+    r"命令注入|远程代码执行|代码执行)",
     re.IGNORECASE,
 )
 _SSRF_CATEGORY_RE = re.compile(
-    r"(?:\bssrf\b|\bserver[- ]side\s+request)",
+    r"(?:\bssrf\b|\bserver[- ]side\s+request|服务端请求伪造)",
     re.IGNORECASE,
 )
 _XSS_CATEGORY_RE = re.compile(
-    r"(?:\bxss\b|\bcross[- ]site\s+script|\bhtml\s+inject)",
+    r"(?:\bxss\b|\bcross[- ]site\s+script|\bhtml\s+inject|跨站脚本)",
     re.IGNORECASE,
 )
 _DESER_CATEGORY_RE = re.compile(
-    r"(?:\bdeserializ|\bpickle\b|\byaml\b|\bunsafe\s+load)",
+    r"(?:\bdeserializ|\bpickle\b|\byaml\b|\bunsafe\s+load|反序列化)",
     re.IGNORECASE,
 )
 
 # Concrete code-level guard patterns (defensive controls).
-# Split into authz (role/admin/permission/ownership) vs authn (login/JWT/verified user)
-# so bare authentication guards do NOT falsely penalize IDOR / authorization advisories.
+# Split into explicit authz (role/admin/permission/ownership decorators/helpers)
+# vs authn (login/JWT/verified user) vs soft inline status checks (403) so that
+# checking a DIFFERENT resource's 403 never falsely demotes an IDOR with -2.0.
 _ENTRY_AUTHZ_GUARD_RE = re.compile(
     r"(?:@permission_required|@roles_required|@admin_required|"
     r"Depends\s*\(\s*(?:get_admin_\w+|require_admin\w*|require_role\w*|require_permission\w*|check_permission\w*)|"
     r"check_permission|has_permission|require_permission|authorize_request|"
-    r"current_user\.is_admin|user\.role\s*!=|checkOwnership|verifyOwnership|"
-    r"abort\s*\(\s*403\s*\)|HTTPException\s*\([^)]*403|status\.HTTP_403|"
+    r"current_user\.is_admin|user\.role\s*!=|checkOwnership|verifyOwnership)",
+    re.IGNORECASE,
+)
+_ENTRY_SOFT_403_RE = re.compile(
+    r"(?:abort\s*\(\s*403\s*\)|HTTPException\s*\([^)]*403|status\.HTTP_403|"
     r"return\s+res\.status\s*\(\s*403\s*\))",
     re.IGNORECASE,
 )
@@ -312,6 +321,20 @@ def audit_candidate_guards(
                 if want_auth or want_authz:
                     strong_match = True
                 break
+        else:
+            for ln in range(e_start, prolog_end + 1):
+                text = entry_lines[ln - 1]
+                if _ENTRY_SOFT_403_RE.search(text):
+                    guards.append(
+                        GuardEvidence(
+                            file=entry_file,
+                            line=ln,
+                            scope="entry_handler",
+                            guard_kind="inline_403_check",
+                            snippet=text.strip()[:160],
+                        )
+                    )
+                    break
         for ln in range(e_start, prolog_end + 1):
             text = entry_lines[ln - 1]
             if _ENTRY_AUTH_GUARD_RE.search(text):

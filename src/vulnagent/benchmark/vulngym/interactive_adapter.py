@@ -301,7 +301,7 @@ async def _run_dual_parallel_localization(
                     encoding="utf-8", errors="replace",
                 ).splitlines()
                 symbols_cache[relpath] = extract_symbol_outline(
-                    relpath, raw_lines, max_symbols=400,
+                    relpath, raw_lines, max_symbols=2000,
                 )
             except OSError:
                 symbols_cache[relpath] = []
@@ -359,6 +359,16 @@ async def _run_dual_parallel_localization(
             key = (ep_f, ep_l, co_f, co_l)
             branch_pairs.setdefault(tag, []).append(key)
             rec = candidates.get(key)
+            if rec is None:
+                for ek, existing in candidates.items():
+                    if (
+                        ek[0] == ep_f
+                        and ek[2] == co_f
+                        and abs(ek[1] - ep_l) <= 2
+                        and abs(ek[3] - co_l) <= 2
+                    ):
+                        rec = existing
+                        break
             if rec is None:
                 candidates[key] = {
                     "key": key,

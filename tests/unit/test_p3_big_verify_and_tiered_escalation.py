@@ -748,3 +748,50 @@ def test_versioned_api_router_mount_guard_and_authn_vs_authz_distinction(tmp_pat
     assert r_idor.verdict == "partially_guarded"
     assert r_idor.score_delta == -0.5
 
+    # Chinese IDOR / 越权 advisory -> MUST also treat bare authn as partially_guarded, not strongly_guarded!
+    r_idor_zh = audit_candidate_guards(
+        browser, "api/routes/items.py", 4, "api/routes/items.py", 5,
+        objective_summary="缺少归属校验导致越权文件覆写（RAG 投毒）",
+        category_clues="Authentication / Access Control",
+    )
+    assert r_idor_zh.verdict == "partially_guarded"
+    assert r_idor_zh.score_delta == -0.5
+
+
+def test_read_symbol_surfaces_late_security_ops_even_when_truncated(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "svc").mkdir(parents=True)
+    body_lines = ["def long_pipeline(data, collection):"]
+    for i in range(1, 60):
+        body_lines.append(f"    step_{i} = sanitize_text_for_db(data)  # padding line {i}")
+    body_lines.append("    VECTOR_DB_CLIENT.insert(collection, data)")
+    body_lines.append("    db.commit()")
+    body_lines.append("    return True")
+    (repo / "svc" / "pipeline.py").write_text("\n".join(body_lines) + "\n", encoding="utf-8")
+
+    browser = WorkspaceCodeBrowser(repo)
+    assert "code.inspect_function_ops" not in browser.as_async_tools(profile="top_down")
+
+    sym_out = browser.read_symbol("svc/pipeline.py", "long_pipeline")
+    sec_ops = sym_out.get("symbol_security_ops") or []
+    assert any("VECTOR_DB_CLIENT.insert" in item for item in sec_ops)
+    assert any("db.commit" in item for item in sec_ops)
+
+    # Even when InteractiveAgentLoop truncates content at 900 chars, symbol_security_ops survives!
+    loop = InteractiveAgentLoop(
+        None,
+        browser.as_async_tools(profile="top_down"),
+        config=InteractiveLoopConfig(max_tool_output_chars=900),
+    )
+    status, serialized, _, _ = asyncio.run(
+        loop._invoke_tool_with_raw(
+            "code.read_symbol",
+            {"relpath": "svc/pipeline.py", "symbol": "long_pipeline"},
+        )
+    )
+    assert status == "ok"
+    parsed = json.loads(serialized)
+    assert parsed.get("truncated") is True
+    assert any("VECTOR_DB_CLIENT.insert" in item for item in (parsed.get("symbol_security_ops") or []))
+
+

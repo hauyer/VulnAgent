@@ -98,9 +98,9 @@ _OP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.IGNORECASE,
     )),
     ("db_store", re.compile(
-        r"(?:\bsession\.(?:scalar|execute|query|add|commit|delete|merge|flush)\s*\(|"
+        r"(?:\b(?:session|db|conn|tx)\.(?:scalar|execute|query|add|commit|delete|merge|flush)\s*\(|"
         r"\b(?:run_in_threadpool|to_thread)\s*\(|"
-        r"\.(?:save|insert|upsert|update|delete|remove|execute|query)\s*\(|"
+        r"\.(?:save|insert|upsert|update|delete|remove|execute|query|commit)\s*\(|"
         r"\b(?:save|write|update|delete|insert|upsert|store|persist|overwrite)_[a-z0-9_]+\s*\()",
         re.IGNORECASE,
     )),
@@ -746,7 +746,7 @@ class WorkspaceCodeBrowser:
         rel = path.relative_to(self.root).as_posix()
         lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
         total = len(lines)
-        spans = extract_symbol_spans(rel, lines, max_symbols=400)
+        spans = extract_symbol_spans(rel, lines, max_symbols=2000)
         if not spans:
             return {
                 "tool": "code.read_symbol",
@@ -799,6 +799,19 @@ class WorkspaceCodeBrowser:
         payload["symbol_kind"] = chosen.kind
         payload["symbol_start_line"] = chosen.start_line
         payload["symbol_end_line"] = chosen.end_line
+        if chosen.end_line - chosen.start_line >= 45:
+            sec_ops = self._extract_high_security_ops(
+                lines,
+                rel,
+                chosen.start_line,
+                min(chosen.end_line, len(lines), chosen.start_line + 300),
+                max_ops=8,
+            )
+            if sec_ops:
+                payload["symbol_security_ops"] = [
+                    f"L{op['line']} [{op['op_kind']}] {op['code'][:110]}"
+                    for op in sec_ops
+                ]
         if chosen.parent_name:
             payload["parent_name"] = chosen.parent_name
         if chosen.decorator_start_line is not None:
@@ -899,7 +912,7 @@ class WorkspaceCodeBrowser:
                 elif call_re.search(line):
                     if len(callers) < scan_cap:
                         if file_spans is None:
-                            file_spans = extract_symbol_spans(rel, file_lines, max_symbols=400)
+                            file_spans = extract_symbol_spans(rel, file_lines, max_symbols=2000)
                         callers.append({
                             "file": rel,
                             "line": lineno,
@@ -1714,6 +1727,46 @@ class WorkspaceCodeBrowser:
             "definitions": defs,
         }
 
+    def _extract_high_security_ops(
+        self,
+        lines: list[str],
+        norm_rel: str,
+        s_line: int,
+        e_line: int,
+        *,
+        max_ops: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Extract high-priority security operations across ``s_line..e_line``."""
+        lang = _language_for(norm_rel)
+        _masked, comments = _mask_source_lines(lines, lang)
+        high_ops: list[dict[str, Any]] = []
+        for lineno in range(max(1, s_line + 1), min(len(lines), e_line) + 1):
+            if lineno in comments:
+                continue
+            raw_line = lines[lineno - 1]
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith(("#", "//", "/*", "*", '"""', "'''")):
+                continue
+            if _OP_NON_EXEC_RE.match(raw_line):
+                continue
+            matched_kind = ""
+            for op_kind, pat in _OP_PATTERNS:
+                if pat.search(raw_line):
+                    matched_kind = op_kind
+                    break
+            if matched_kind:
+                high_ops.append({
+                    "line": lineno,
+                    "op_kind": matched_kind,
+                    "code": stripped[:140],
+                })
+        # When more than max_ops exist in a very long function, keep both early
+        # and late ops so tail sinks (e.g. insert/commit/exec) are never dropped.
+        if len(high_ops) > max_ops:
+            half = max_ops // 2
+            high_ops = high_ops[:half] + high_ops[-(max_ops - half):]
+        return high_ops
+
     def inspect_function_ops(
         self,
         relpath: str,
@@ -1726,7 +1779,8 @@ class WorkspaceCodeBrowser:
 
         Returns exact 1-based line numbers classified by operation kind
         (``exec_cmd``, ``dynamic_load``, ``io_fs``, ``db_store``, ``network``,
-        ``auth_guard``, ``call``) while skipping comments, docstrings, and logs.
+        ``auth_guard``, ``input_validation``, ``call``) while skipping comments,
+        docstrings, and logs.
         """
         sym_query = str(symbol or "").strip()
         if not sym_query:
@@ -1738,7 +1792,7 @@ class WorkspaceCodeBrowser:
             return {"tool": "code.inspect_function_ops", "error": str(exc), "ops": []}
 
         norm_rel = target.relative_to(self.root).as_posix()
-        spans = extract_symbol_spans(norm_rel, lines, max_symbols=400)
+        spans = extract_symbol_spans(norm_rel, lines, max_symbols=2000)
         q_low = sym_query.lower()
         matches = [
             s for s in spans
@@ -1762,7 +1816,7 @@ class WorkspaceCodeBrowser:
         idx = max(0, min(int(occurrence) - 1, len(matches) - 1))
         chosen = matches[idx]
         s_line = chosen.start_line
-        e_line = min(chosen.end_line, len(lines), s_line + 250)
+        e_line = min(chosen.end_line, len(lines), s_line + 300)
         lang = _language_for(norm_rel)
         _masked, comments = _mask_source_lines(lines, lang)
 
@@ -1785,8 +1839,12 @@ class WorkspaceCodeBrowser:
                 if pat.search(raw_line):
                     matched_kind = op_kind
                     break
-            if not matched_kind and _detect_guards(raw_line):
-                matched_kind = "auth_guard"
+            if not matched_kind:
+                g_kinds = _detect_guards(raw_line)
+                if g_kinds & {"auth_middleware", "authz_permission", "ownership_tenant"}:
+                    matched_kind = "auth_guard"
+                elif "input_validation" in g_kinds:
+                    matched_kind = "input_validation"
 
             if matched_kind:
                 high_ops.append({

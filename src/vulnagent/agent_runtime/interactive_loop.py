@@ -1807,7 +1807,8 @@ class InteractiveAgentLoop:
                 priority = (
                     "tool", "file", "start_line", "end_line", "total_lines",
                     "eof", "remaining_lines", "truncated", "error", "query",
-                    "symbol", "files_matched",
+                    "symbol", "symbol_start_line", "symbol_end_line",
+                    "symbol_security_ops", "files_matched",
                 )
                 ordered: dict[str, Any] = {
                     key: result[key] for key in priority if key in result
