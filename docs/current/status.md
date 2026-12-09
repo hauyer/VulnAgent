@@ -73,10 +73,16 @@ manifest；现在只认 `artifacts/course_delivery/manifest.json`（盘上目录
 
 - 全量离线测试基线（HEAD `87ff67a` 之前一次）：5007 passed / 31 failed，见
   `artifacts/_audit_full_pytest_20261209.log`；那 31 条已由 `87ff67a` 修复。
-- `automation/discovery.py` 的 `_discover` 仍是万行级编排：已抽出 5 段
+- `automation/discovery.py` 的 `_discover` 仍是万行级编排：已抽出 7 段
   （`automation/stages/`：ingest + program_index / reachability / taint /
-  pre_execution_hypotheses），共享冻结的 `StageArtifact` 与 `DiscoveryContext`；
-  剩余 5 段与 `--ablate` 尚未落地，因此“机制级归因”暂不可得。
+  pre_execution_hypotheses + seed_corpus / seed_sources / seed_mount + harness），
+  共享冻结的 `StageArtifact` 与 `DiscoveryContext`；`DiscoveryContext.ablated_stages`
+  只读槽位已就位（默认空集合、零行为变化），但 `--ablate <stage>` 与消费方未接入。
+  剩余 3 段（direction_triage → fuzz_execution → coverage_handoff）未落地，因此
+  “机制级归因”暂不可得。
+- Batch B 的边界：runner 侧 build/smoke 执行、cmake probe memo、longhaul checkpoint
+  与 `task_budget` / `preparation_budget_seconds` 扣账仍留在 `_discover` 内联，
+  只把 harness 生成、不可变 `harness-v0` 快照（`stages/snapshot.py`）移出。
 - 验证侧的独立性与 FP 门已改为 fail-closed：`independence.py` 按证据来源家族
   覆盖自述 group，`fp_gate.evaluate` 参数无默认值且结果标记
   `advisory_only=True`。
