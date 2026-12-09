@@ -877,6 +877,17 @@ from vulnagent.automation.harness_repair import (
 from vulnagent.automation.target_ingest import TargetIngestor
 from vulnagent.automation.stages.ablation import normalize_ablated_stages
 from vulnagent.automation.stages.context import DiscoveryContext
+from vulnagent.automation.stages.coverage_handoff import (
+    GATE_HARNESS_INVALID,
+    GATE_INPUT_REACH_UNDETERMINED,
+    HANDOFF_DEFERRED_INVALID_FIXED,
+    build_crash_lifecycle,
+    build_handoff_item,
+    classify_raw_sample,
+    crash_gate_status,
+    record_final_coverage,
+    verification_handoff_label,
+)
 from vulnagent.automation.stages.direction_triage import (
     DirectionTriagePorts,
     run_direction_triage,
@@ -14377,8 +14388,7 @@ class AutomationDiscoveryEngine:
             # Coverage can be re-measured after a fuzz/probe action against a
             # new corpus identity. The report-facing coverage evidence must be
             # the latest observation, not the pre-turn snapshot captured above.
-            stages["coverage_layers"] = layers.to_dict()
-            record("coverage_layers", stages["coverage_layers"])
+            record_final_coverage(discovery_ctx, layers)
             record("turn_decision", stages["turn_decision"])
             record("campaign", ledger, workspace / "campaign_summary.json")
 
@@ -14845,7 +14855,13 @@ class AutomationDiscoveryEngine:
                 # tests/architecture/test_taint_is_annotation_only.py).
                 gate_annotation = gate_annotations(
                     harness_validity, smoke=smoke_state)
-                if attribution == "harness_invalid":
+                gate_status = crash_gate_status(
+                    attribution,
+                    input_reach_undetermined=(
+                        harness_validity.input_reach == INPUT_REACH_UNDETERMINED
+                    ),
+                )
+                if gate_status == GATE_HARNESS_INVALID:
                     record(f"harness-rejected-{index}", {
                         "status": "harness_invalid", "input": crash.input_name,
                         "root_cause_key": crash.root_cause_key,
@@ -14858,8 +14874,7 @@ class AutomationDiscoveryEngine:
                         "crash %s attributed to harness_invalid: not promoted to candidate",
                         crash.input_name)
                     continue
-                if (attribution == "precondition_unknown"
-                        and harness_validity.input_reach == INPUT_REACH_UNDETERMINED):
+                if gate_status == GATE_INPUT_REACH_UNDETERMINED:
                     # AUD-14 follow-up: unproven input reach is missing
                     # information, not a proven harness defect.  It is NOT
                     # promoted to a target candidate (failure-closed, same as
@@ -14905,47 +14920,17 @@ class AutomationDiscoveryEngine:
                     else None
                 )
                 observed_input_sha256 = input_ev.data.get("artifact_sha256")
-                if recorded_input_sha256 and observed_input_sha256 == recorded_input_sha256:
-                    raw_sample_status = "sealed"
-                elif recorded_input_sha256 and observed_input_sha256:
-                    raw_sample_status = "identity_mismatch"
-                else:
-                    raw_sample_status = "identity_incomplete"
-                candidate_metadata["crash_lifecycle"] = {
-                    "schema": "crash-lifecycle/1",
-                    "completion_status": "incomplete",
-                    "stages": {
-                        "raw_sample": {
-                            "status": raw_sample_status,
-                            "input_sha256": recorded_input_sha256,
-                            "artifact_sha256": observed_input_sha256,
-                            "input_evidence_id": input_ev.evidence_id,
-                            "crash_log_evidence_id": crash_ev.evidence_id,
-                            "discovery_run_id": run_id,
-                            "episode_id": crash.episode_id,
-                            "round_index": crash.round_index,
-                            "build_id": crash.build_id or None,
-                        },
-                        "dedup": {
-                            "status": (
-                                "cluster_representative"
-                                if crash.crash_fingerprint else "isolated"
-                            ),
-                            "key": crash.crash_fingerprint or None,
-                            "fingerprint_kind": crash.fingerprint_kind or None,
-                            "related_crash_count": len(
-                                related_by_id.get(id(crash), [])
-                            ),
-                            "identity_basis": (
-                                "crash_fingerprint" if crash.crash_fingerprint
-                                else "episode_round_input"
-                            ),
-                        },
-                        "minimization": {"status": "pending"},
-                        "independent_replay": {"status": "pending"},
-                        "fixed_comparison": {"status": "pending"},
-                    },
-                }
+                candidate_metadata["crash_lifecycle"] = build_crash_lifecycle(
+                    run_id=run_id,
+                    crash=crash,
+                    raw_sample_status=classify_raw_sample(
+                        recorded_input_sha256, observed_input_sha256),
+                    recorded_input_sha256=recorded_input_sha256,
+                    observed_input_sha256=observed_input_sha256,
+                    input_evidence_id=input_ev.evidence_id,
+                    crash_log_evidence_id=crash_ev.evidence_id,
+                    related_crash_count=len(related_by_id.get(id(crash), [])),
+                )
                 # Sibling crashes in the same cluster.
                 if related_by_id.get(id(crash)):
                     candidate_metadata["related_crashes"] = related_by_id[id(crash)]
@@ -15606,18 +15591,12 @@ class AutomationDiscoveryEngine:
                             **({"fixed_workspace": str(fixed_root)}
                                if fixed_root is not None else {}),
                         }
-                        if fixed_root is None:
-                            candidate_metadata["verification_handoff"] = (
-                                "project_replay_vulnerable_only_fix_not_provided"
+                        candidate_metadata["verification_handoff"] = (
+                            verification_handoff_label(
+                                fixed_root_provided=fixed_root is not None,
+                                fixed_sources_present=bool(fixed_sources),
                             )
-                        elif fixed_sources:
-                            candidate_metadata["verification_handoff"] = (
-                                "project_replay_vuln_vs_fixed"
-                            )
-                        else:
-                            candidate_metadata["verification_handoff"] = (
-                                "project_replay_vulnerable_only_fixed_tree_empty"
-                            )
+                        )
                         logger.info(
                             "crash candidate %s: armed independent vulnerable replay "
                             "(%d fixed files; fix_comparison=%s, input=%s sha256=%s)",
@@ -15629,20 +15608,22 @@ class AutomationDiscoveryEngine:
                             crash.input_name, crash.input_sha256 or "unknown",
                         )
                         if fixed_sources:
-                            hand_off.append({
-                                "vulnerability_id": vid, "cwe_id": signature[1],
-                                "title": f"Observed fault in {spec.name}",
-                                "evidence_ids": list(candidate_evidence_ids),
-                                "location": {"file_path": file, "function_name": fn, "line_start": line},
-                                "metadata": candidate_metadata,
-                            })
+                            hand_off.append(build_handoff_item(
+                                vulnerability_id=vid,
+                                cwe_id=signature[1],
+                                target_name=spec.name,
+                                evidence_ids=candidate_evidence_ids,
+                                location={"file_path": file, "function_name": fn,
+                                          "line_start": line},
+                                metadata=candidate_metadata,
+                            ))
                     else:
                         # An explicitly supplied but missing fixed tree is an
                         # identity/configuration failure.  Do not silently turn
                         # it into a vulnerable-only replay and lose the user's
                         # requested fix comparison.
                         candidate_metadata["verification_handoff"] = (
-                            "deferred_invalid_fixed_source"
+                            HANDOFF_DEFERRED_INVALID_FIXED
                         )
                         logger.info(
                             "crash candidate %s deferred: configured fixed source "
