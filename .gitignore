@@ -135,6 +135,7 @@ artifacts/course_exam/.course-task-history.sqlite3
 /artifacts/agent_model_calls/
 /artifacts/research_runs/
 /artifacts/research/
+/artifacts/ablation_table_*/
 /artifacts/cnvd_hunt_*/
 /artifacts/target_switch_2026-11-06/
 /artifacts/case_factory_2026-11-06/
