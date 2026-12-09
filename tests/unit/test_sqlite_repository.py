@@ -1455,7 +1455,14 @@ async def test_real_fuzz_agent_receipt_recovers_after_ready_commit_interruption(
     monkeypatch.setattr(FuzzAgent, "run", count_fuzz)
     target_root = tmp_path / "source"
     target_root.mkdir()
-    (target_root / "sample.c").write_text("int main(void) {return 0;}\n", encoding="utf-8")
+    (target_root / "sample.h").write_text(
+        "int sample_parse(const unsigned char *data, unsigned long size);\n",
+        encoding="utf-8",
+    )
+    (target_root / "sample.c").write_text(
+        "int sample_parse(const unsigned char *data, unsigned long size) { return (int)size; }\n",
+        encoding="utf-8",
+    )
     settings = Settings(
         vulnagent_profile="mock" if profile == "mock" else "research", storage_backend="sqlite",
         sqlite_path=str(tmp_path / "interruption.db"),

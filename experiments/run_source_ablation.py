@@ -156,6 +156,7 @@ async def _run_verification_off(
 async def _run_verification_on(
     sample: dict[str, Any],
     target_path: Path,
+    services_hook=None,
 ) -> dict[str, Any]:
     """Run discovery plus verification, changing only the tested mechanism."""
     target = Target(
@@ -169,7 +170,11 @@ async def _run_verification_on(
         SourceProjectParser(),
         PythonSourceAuditor(),
     ).run(task, AnalysisContext(task=task))
-    verification = await VerificationAgent(EvidenceVerifier()).run(
+    verifier_agent = VerificationAgent(EvidenceVerifier())
+    if services_hook is not None:
+        from types import SimpleNamespace
+        services_hook(SimpleNamespace(agent_registry={"verification": verifier_agent}))
+    verification = await verifier_agent.run(
         task,
         AnalysisContext(
             task=task,
@@ -289,7 +294,7 @@ async def run_suite(
     for sample in manifest["samples"]:
         target_path = _resolve_target(root, str(sample["path"]))
         rows.append(await _run_verification_off(sample, target_path))
-        rows.append(await _run_verification_on(sample, target_path))
+        rows.append(await _run_verification_on(sample, target_path, services_hook))
         rows.append(await _run_full(sample, target_path, services_hook))
     return rows
 

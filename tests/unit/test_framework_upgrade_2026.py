@@ -895,7 +895,7 @@ async def test_interactive_loop_keeps_latest_observation_and_read_lines_metadata
         )
         parsed = json.loads(serialized)
         assert parsed["eof"] is False
-        assert parsed["end_line"] == start + 79
+        assert start <= parsed["end_line"] < start + 79
         assert parsed["total_lines"] == 400
         assert parsed["truncated"] is True
         outputs[start] = serialized

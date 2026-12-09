@@ -520,6 +520,7 @@ class CampaignIdentity:
     task_execution_started_at: str | None = None
     task_deadline_at: str | None = None
     requested_task_budget_seconds: int | None = None
+    preparation_budget_seconds: int | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -545,7 +546,7 @@ class CampaignIdentity:
             return False, "image_digest changed"
         for field_name in (
             "task_id", "task_execution_started_at", "task_deadline_at",
-            "requested_task_budget_seconds",
+            "requested_task_budget_seconds", "preparation_budget_seconds",
         ):
             a = getattr(self, field_name)
             b = getattr(other, field_name)
@@ -755,6 +756,7 @@ def identity_from_paths(
     task_execution_started_at: str | None = None,
     task_deadline_at: str | None = None,
     requested_task_budget_seconds: int | None = None,
+    preparation_budget_seconds: int | None = None,
 ) -> CampaignIdentity:
     """Build a complete campaign identity from its execution inputs.
 
@@ -784,6 +786,7 @@ def identity_from_paths(
         task_execution_started_at=task_execution_started_at,
         task_deadline_at=task_deadline_at,
         requested_task_budget_seconds=requested_task_budget_seconds,
+        preparation_budget_seconds=preparation_budget_seconds,
     )
 
 
@@ -1655,6 +1658,7 @@ class LonghaulCampaign:
         raw_task_started = raw_identity.get("task_execution_started_at")
         raw_task_deadline = raw_identity.get("task_deadline_at")
         raw_task_budget = raw_identity.get("requested_task_budget_seconds")
+        raw_prep_budget = raw_identity.get("preparation_budget_seconds")
         if (
             (raw_task_id is not None
              and (not isinstance(raw_task_id, str) or not raw_task_id.strip()))
@@ -1664,9 +1668,11 @@ class LonghaulCampaign:
                 and not isinstance(raw_task_started, str))
             or (raw_task_budget is not None
                 and (type(raw_task_budget) is not int or raw_task_budget < 0))
+            or (raw_prep_budget is not None
+                and (type(raw_prep_budget) is not int or raw_prep_budget < 0 or raw_prep_budget > 1200))
             or (raw_task_id is None
                 and (raw_task_started is not None or raw_task_deadline is not None
-                     or raw_task_budget is not None))
+                     or raw_task_budget is not None or raw_prep_budget is not None))
         ):
             raise IdentityConflictError(
                 "refusing to resume: Task budget identity is malformed")
@@ -1683,6 +1689,7 @@ class LonghaulCampaign:
             task_execution_started_at=raw_task_started,
             task_deadline_at=raw_identity.get("task_deadline_at"),
             requested_task_budget_seconds=raw_task_budget,
+            preparation_budget_seconds=raw_prep_budget,
         )
         ok, reason = expected.matches(saved_id)
         if not ok:
@@ -2012,7 +2019,14 @@ class LonghaulCampaign:
                 raise IdentityConflictError(
                     "refusing to resume a formal Task with a timezone-naive budget timestamp")
             elapsed_budget = (task_deadline - task_started).total_seconds()
-            if elapsed_budget != identity.requested_task_budget_seconds:
+            prep_budget = identity.preparation_budget_seconds
+            if prep_budget is not None and (
+                type(prep_budget) is not int or prep_budget < 0 or prep_budget > 1200
+            ):
+                raise IdentityConflictError(
+                    "refusing to resume a formal Task with invalid preparation budget")
+            expected_envelope = identity.requested_task_budget_seconds + (prep_budget or 0)
+            if elapsed_budget != expected_envelope:
                 raise IdentityConflictError(
                     "refusing to resume a formal Task with inconsistent budget envelope")
             if task_deadline <= datetime.now(timezone.utc):

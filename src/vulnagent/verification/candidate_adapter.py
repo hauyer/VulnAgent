@@ -39,26 +39,31 @@ def _derive_location(
     hypothesis: Hypothesis,
     location_file: str,
     location_line: int | None,
+    expected_location: str | None = None,
 ) -> tuple[str, int | None] | None:
     """Return a concrete ``(file, line)`` or ``None`` when no file is known.
 
     A candidate without a file locator cannot be verified or reported, so the
     adapter must not manufacture one with ``file_path=None``.  When the caller
     does not pass ``location_file`` we fall back to the hypothesis' own
-    ``callsite`` display locator (``file:line``).
+    ``callsite`` display locator (``file:line``), and finally to an explicit
+    ``expected_location`` (``file:line``) supplied for the replay job.
     """
     file_path = (location_file or "").strip()
     line = location_line
-    if not file_path:
-        callsite = (hypothesis.callsite or "").strip()
-        if callsite:
-            head, sep, tail = callsite.rpartition(":")
-            if sep and head.strip() and tail.strip().isdigit():
-                file_path = head.strip()
-                if line is None:
-                    line = int(tail.strip())
-            else:
-                file_path = callsite
+    for fallback_raw in (hypothesis.callsite or "", expected_location or ""):
+        if file_path:
+            break
+        candidate_loc = fallback_raw.strip()
+        if not candidate_loc:
+            continue
+        head, sep, tail = candidate_loc.rpartition(":")
+        if sep and head.strip() and tail.strip().isdigit():
+            file_path = head.strip()
+            if line is None:
+                line = int(tail.strip())
+        else:
+            file_path = candidate_loc
     if not file_path:
         return None
     return file_path, line
@@ -123,7 +128,9 @@ def result_to_candidate(
     # R4 (source half): never emit a candidate with ``file_path=None``.  A
     # missing locator means the lead cannot be verified or reported, so it is
     # dropped here rather than entering the queue and being blocked later.
-    location = _derive_location(hypothesis, location_file, location_line)
+    location = _derive_location(
+        hypothesis, location_file, location_line, expected_location,
+    )
     if location is None:
         return None
     resolved_file, resolved_line = location

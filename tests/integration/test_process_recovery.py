@@ -752,7 +752,14 @@ def test_research_task_recovers_after_actual_process_exit_and_lease_expiry(
     """A real process exit preserves a receipt and lease without replaying Fuzz."""
     source = tmp_path / "source"
     source.mkdir()
-    (source / "sample.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    (source / "sample.h").write_text(
+        "int sample_parse(const unsigned char *data, unsigned long size);\n",
+        encoding="utf-8",
+    )
+    (source / "sample.c").write_text(
+        "int sample_parse(const unsigned char *data, unsigned long size) { return (int)size; }\n",
+        encoding="utf-8",
+    )
     worker = tmp_path / "worker.py"
     worker.write_text(_WORKER, encoding="utf-8")
     env = dict(os.environ, PYTHONUTF8="1")
@@ -1396,8 +1403,13 @@ def test_completed_discovery_result_recovers_without_reexecuting_engine(
     """A crash after Discovery returns can rebuild AgentResult from durable Evidence."""
     source = tmp_path / "source"
     source.mkdir()
+    (source / "sample.h").write_text(
+        "int sample_parse(const unsigned char *data, unsigned long size);\n",
+        encoding="utf-8",
+    )
     (source / "sample.c").write_text(
-        "int main(void) { return 0; }\n", encoding="utf-8",
+        "int sample_parse(const unsigned char *data, unsigned long size) { return (int)size; }\n",
+        encoding="utf-8",
     )
     worker = tmp_path / "worker.py"
     worker.write_text(_WORKER, encoding="utf-8")
@@ -1465,8 +1477,13 @@ def test_pre_dispatch_process_exit_restarts_only_unstarted_research_route(
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
+    (source / "sample.h").write_text(
+        "int sample_parse(const unsigned char *data, unsigned long size);\n",
+        encoding="utf-8",
+    )
     (source / "sample.c").write_text(
-        "int main(void) { return 0; }\n", encoding="utf-8",
+        "int sample_parse(const unsigned char *data, unsigned long size) { return (int)size; }\n",
+        encoding="utf-8",
     )
 
     first = _run_recovery_worker(tmp_path, "pre_dispatch_exit")
@@ -1511,8 +1528,13 @@ def test_pre_execution_model_policy_evidence_replays_after_validation(
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
+    (source / "sample.h").write_text(
+        "int sample_parse(const unsigned char *data, unsigned long size);\n",
+        encoding="utf-8",
+    )
     (source / "sample.c").write_text(
-        "int main(void) { return 0; }\n", encoding="utf-8",
+        "int sample_parse(const unsigned char *data, unsigned long size) { return (int)size; }\n",
+        encoding="utf-8",
     )
 
     first = _run_recovery_worker(tmp_path, "model_policy_exit")

@@ -415,7 +415,7 @@ def test_throughput_regression_exactly_at_limit_is_accepted(tmp_path):
 
 
 def test_pair_is_deferred_when_task_budget_cannot_cover_both_trials(tmp_path):
-    res, ws = _run_case(tmp_path, time_budget_seconds=2000)
+    res, ws = _run_case(tmp_path, time_budget_seconds=800)
     improvement = res.metadata["stages"]["harness_coverage_improvement"]
     assert improvement["status"] == "deferred_by_budget"
     assert improvement["comparison"] == "not_started"

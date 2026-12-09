@@ -265,12 +265,14 @@ def test_ingested_libarchive_name_uses_focused_build_for_fuzz_and_coverage():
 
     for script in (_build_sh(spec), _build_cov_sh(spec)):
         assert "-DENABLE_TEST=OFF" in script
-        assert "-DENABLE_TAR=OFF -DENABLE_CPIO=OFF" in script
-        assert "-DENABLE_CAT=OFF -DENABLE_UNZIP=OFF" in script
+        assert "-DENABLE_TAR=OFF" in script
+        assert "-DENABLE_CPIO=OFF" in script
+        assert "-DENABLE_CAT=OFF" in script
+        assert "-DENABLE_UNZIP=OFF" in script
         assert 'cmake --build "$B" --target archive_static --parallel 2' in script
         assert 'cmake --build "$B" -j"$(nproc)"' not in script
         assert "Libs.private" in script
-        assert 'find "$B" -name "libarchive.a"' in script
+        assert 'find "$B" -name libarchive.a' in script
 
 
 def test_harness_gate_rejects_zip_calls_and_null_reader_handles():

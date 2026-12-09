@@ -111,7 +111,7 @@ def test_explicit_provider_switch_clears_stale_reasoner_model(
     assert settings.llm_provider == 'deepseek'
     assert settings.reasoner_provider == 'deepseek'
     assert settings.reasoner_model == ''
-    assert settings.deepseek_model == 'deepseek-flash'
+    assert settings.deepseek_model == 'deepseek-chat'
 
 
 def test_cli_model_option_without_provider_keeps_ollama_compatibility(

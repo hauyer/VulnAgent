@@ -105,4 +105,16 @@ def install_gated_replay_confirmer(services: object) -> ConfirmingReplayVerifier
     )
     verifier_agent = services.agent_registry.get("verification")  # type: ignore[attr-defined]
     verifier_agent.verifier = _GatedWithReplayContext(gated)
+    orig_run = verifier_agent.run
+
+    async def _run_with_test_replay_surface(task: object, context: object):
+        meta = getattr(context, "metadata", None)
+        if isinstance(meta, dict) and not meta.get("replay_config"):
+            meta["replay_config"] = {
+                "input_path": "test-stub-input",
+                "target": "test-stub-target",
+            }
+        return await orig_run(task, context)
+
+    verifier_agent.run = _run_with_test_replay_surface
     return replay

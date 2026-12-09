@@ -281,7 +281,15 @@ class RunBudget:
         execution_budget = execution_identity.get("requested_budget_seconds")
         if type(execution_budget) is not int or execution_budget <= 0:
             raise invalid("execution_budget_invalid")
-        if abs((execution_deadline - execution_started).total_seconds() - execution_budget) > 1e-6:
+        preparation_budget = execution_identity.get("preparation_budget_seconds")
+        if preparation_budget is not None and (
+            type(preparation_budget) is not int
+            or preparation_budget < 0
+            or preparation_budget > 1200
+        ):
+            raise invalid("execution_preparation_budget_invalid")
+        expected_envelope = execution_budget + (preparation_budget or 0)
+        if abs((execution_deadline - execution_started).total_seconds() - expected_envelope) > 1e-6:
             raise invalid("execution_budget_envelope_invalid")
 
         def finite_nonnegative(value: object, field_name: str) -> float:

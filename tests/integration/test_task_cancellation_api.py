@@ -482,8 +482,21 @@ async def test_api_cancellation_reaches_default_docker_adapter_and_removes_its_c
             remove_argv.append(argv)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    # Replace subprocess only inside the concrete adapter module. No real
+    # Replace subprocess only inside the concrete adapter modules. No real
     # Docker client, daemon, target, or container is started by this test.
+    import vulnagent.harness.images as harness_images_module
+    monkeypatch.setattr(
+        harness_images_module,
+        "subprocess",
+        SimpleNamespace(
+            run=lambda argv, **kwargs: subprocess.CompletedProcess(
+                argv, 0, f"sha256:{'0' * 64}\n", "",
+            ),
+            TimeoutExpired=subprocess.TimeoutExpired,
+            SubprocessError=subprocess.SubprocessError,
+        ),
+    )
+    harness_images_module.clear_image_availability_cache()
     monkeypatch.setattr(
         episode_runner_module,
         "subprocess",

@@ -152,6 +152,7 @@ async def test_agent_reuses_task_run_id_and_clamps_rounds_to_remaining_budget(
         "run_id": "a" * 20,
         "budget_source": "time_budget_seconds",
         "requested_budget_seconds": 120,
+        "preparation_budget_seconds": None,
         "started_at": started_at.isoformat(),
         "deadline_at": deadline_at.isoformat(),
     }

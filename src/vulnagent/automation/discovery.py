@@ -706,6 +706,10 @@ _COVERAGE_REUSE_RESERVE_S = _COVERAGE_REPLAY_RESERVE_S + _COVERAGE_EXPORT_RESERV
 # starve the short path's only round, so leave the balance with fuzz and report
 # source coverage as deferred instead.
 _COVERAGE_PROTECT_MIN_ROUND_S = 60.0 + 30.0 + 300.0
+# Longhaul refuses a chunk unless ``available - 60s overhead - 300s readback``
+# leaves at least 1s of fuzz budget. Do not protect the coverage reserve when
+# doing so would starve chunk 0 of a short longhaul budget (e.g. 600s).
+_COVERAGE_PROTECT_MIN_LONGHAUL_CHUNK_S = 60.0 + 300.0 + 1.0
 _TURN_ACTION_READBACK_RESERVE_S = 420.0
 _COVERAGE_RESERVE_NAME = "source_coverage"
 _LONGHAUL_RESUME_MIN_BUDGET_S = 360.0
@@ -2977,6 +2981,9 @@ class AutomationDiscoveryEngine:
                 requested_task_budget_seconds=task_execution.get(
                     "requested_budget_seconds",
                 ) if type(task_execution.get("requested_budget_seconds")) is int else None,
+                preparation_budget_seconds=task_execution.get(
+                    "preparation_budget_seconds",
+                ) if type(task_execution.get("preparation_budget_seconds")) is int else None,
             )
             campaign = LonghaulCampaign(
                 budgeted_runner,
@@ -4392,7 +4399,10 @@ class AutomationDiscoveryEngine:
                 ) from exc
             if (
                 not isinstance(source_manifest, dict)
-                or source_manifest.get("schema") != "source-tree-identity/1"
+                or source_manifest.get("schema") not in {
+                    "source-tree-identity/1",
+                    "source-tree-identity/2",
+                }
                 or source_manifest.get("status") != "available"
                 or source_manifest.get("source_tree_sha256")
                 != expected_source_sha256
@@ -9443,9 +9453,15 @@ class AutomationDiscoveryEngine:
                             if not coverage_built_family
                             else _COVERAGE_REUSE_RESERVE_S
                         )
-                        protected = runner.protect_reserve(
-                            _COVERAGE_RESERVE_NAME, reserve_required,
-                        )
+                        if (
+                            remaining_budget
+                            >= reserve_required + _COVERAGE_PROTECT_MIN_LONGHAUL_CHUNK_S
+                        ):
+                            protected = runner.protect_reserve(
+                                _COVERAGE_RESERVE_NAME, reserve_required,
+                            )
+                        else:
+                            protected = 0.0
                         coverage_reserve_state.update({
                             "status": (
                                 "protected"
@@ -9525,6 +9541,11 @@ class AutomationDiscoveryEngine:
                         requested_task_budget_seconds=(
                             task_execution_identity["requested_budget_seconds"]
                             if type(task_execution_identity["requested_budget_seconds"]) is int
+                            else None
+                        ),
+                        preparation_budget_seconds=(
+                            task_execution_identity.get("preparation_budget_seconds")
+                            if type(task_execution_identity.get("preparation_budget_seconds")) is int
                             else None
                         ),
                     )

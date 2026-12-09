@@ -59,9 +59,10 @@ class Settings(BaseSettings):
     llm_reasoning_effort: str = "off"
 
     # Explicit local audit of actual model inputs/outputs for unattended
-    # acceptance runs.  Kept separate from the metadata-only ModelCallRecorder;
-    # set MODEL_IO_AUDIT_ENABLED=false to disable prompt/response persistence.
-    model_io_audit_enabled: bool = True
+    # acceptance runs.  Kept separate from the metadata-only ModelCallRecorder
+    # and strictly opt-in so raw prompts/responses never leak by default;
+    # set MODEL_IO_AUDIT_ENABLED=true to enable prompt/response persistence.
+    model_io_audit_enabled: bool = False
 
     # P0-2: visible-text budget for structured agent output (chars).
     # Analysis belongs to internal reasoning, not to visible messages.
