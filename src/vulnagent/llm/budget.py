@@ -9,10 +9,19 @@ raises a structured ``BudgetExhaustedError`` the Supervisor may degrade into
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from vulnagent.llm.base import BaseLLM, LLMPricing, LLMResponse, LLMUsage
+from vulnagent.llm.base import (
+    BaseLLM,
+    LLMCapabilities,
+    LLMMessage,
+    LLMPricing,
+    LLMResponse,
+    LLMToolDefinition,
+    LLMUsage,
+)
 
 
 class BudgetExhaustedError(RuntimeError):
@@ -95,12 +104,38 @@ class BudgetedLLM:
         self.pricing = pricing
         self.ledger = BudgetLedger(budget.run_id, budget.agent_name)
 
+    @property
+    def capabilities(self) -> LLMCapabilities:
+        return self.llm.capabilities
+
+    @property
+    def provider(self) -> str:
+        return str(getattr(self.llm, "provider", "unknown"))
+
+    @property
+    def model(self) -> str:
+        return str(getattr(self.llm, "model", ""))
+
     async def generate(self, prompt: str, **kwargs: Any) -> str:
         return (await self.generate_with_usage(prompt, **kwargs)).text
 
     async def generate_with_usage(self, prompt: str, **kwargs: Any) -> LLMResponse:
         self._check_before(prompt)
         response = await self.llm.generate_with_usage(prompt, **kwargs)
+        self._accumulate(response.usage)
+        self._check_after()
+        return response
+
+    async def chat_with_tools(
+        self,
+        messages: Sequence[LLMMessage],
+        *,
+        tools: Sequence[LLMToolDefinition] = (),
+        **kwargs: Any,
+    ) -> LLMResponse:
+        est_text = "\n".join(msg.content for msg in messages if msg.content)
+        self._check_before(est_text)
+        response = await self.llm.chat_with_tools(messages, tools=tools, **kwargs)
         self._accumulate(response.usage)
         self._check_after()
         return response

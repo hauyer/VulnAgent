@@ -1,5 +1,14 @@
 """LLM provider abstractions."""
-from vulnagent.llm.base import BaseLLM, LLMPricing, LLMResponse, LLMUsage
+from vulnagent.llm.base import (
+    BaseLLM,
+    LLMCapabilities,
+    LLMMessage,
+    LLMPricing,
+    LLMResponse,
+    LLMToolCall,
+    LLMToolDefinition,
+    LLMUsage,
+)
 from vulnagent.llm.effort import (
     ReasoningEffort,
     SUPPORTED_VALUES,
@@ -25,8 +34,12 @@ from vulnagent.llm.ollama_local import (
 
 __all__ = [
     "BaseLLM",
+    "LLMCapabilities",
+    "LLMMessage",
     "LLMPricing",
     "LLMResponse",
+    "LLMToolCall",
+    "LLMToolDefinition",
     "LLMUsage",
     "ReasoningEffort",
     "SUPPORTED_VALUES",

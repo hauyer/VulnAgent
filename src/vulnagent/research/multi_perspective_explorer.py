@@ -501,6 +501,9 @@ async def run_multi_perspective_exploration(
     *,
     config: MultiPerspectiveConfig | None = None,
     browser: WorkspaceCodeBrowser | None = None,
+    model_call_recorder: Any | None = None,
+    observability_workspace: str | Path | None = None,
+    observability_task_id: str | None = None,
 ) -> MultiPerspectiveOutcome:
     """Execute bounded single or dual-parallel orthogonal code investigation.
 
@@ -572,6 +575,10 @@ async def run_multi_perspective_exploration(
             include_symbol_tools=cfg.enable_symbol_tools,
             profile=profile,
         )
+        schemas = code_browser.tool_schemas(
+            include_symbol_tools=cfg.enable_symbol_tools,
+            profile=profile,
+        )
         loop_cfg = InteractiveLoopConfig(
             max_turns=max(1, int(cfg.max_turns_per_agent)),
             max_tool_calls_per_turn=cfg.max_tool_calls_per_turn,
@@ -591,8 +598,18 @@ async def run_multi_perspective_exploration(
             llm,
             tools,
             tool_descriptions=descs,
+            tool_schemas=schemas,
             config=loop_cfg,
             worker_name=agent_id,
+            model_call_recorder=model_call_recorder,
+            observability_workspace=(
+                Path(observability_workspace) / agent_id
+                if observability_workspace is not None
+                else None
+            ),
+            observability_run_id=f"mpe-{agent_id}",
+            observability_task_id=observability_task_id,
+            model_purpose="multi_perspective_browse",
         )
         objective, initial_context = _build_branch_brief(
             role=agent_id,

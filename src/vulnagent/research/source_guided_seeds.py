@@ -602,6 +602,7 @@ async def run_whitebox_source_analysis(
         llm,
         browser.as_async_tools(),
         tool_descriptions=browser.tool_descriptions(),
+        tool_schemas=browser.tool_schemas(),
         config=InteractiveLoopConfig(
             max_turns=max(2, int(max_turns)),
             max_tool_calls_per_turn=3,

@@ -37,6 +37,7 @@ class ToolSpec:
     adapter: ToolCallable
     owner: str
     capability_type: str
+    input_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         """Validate capability metadata during application bootstrap."""
@@ -231,6 +232,26 @@ class ToolRegistry:
         """Return a defensive copy of the internal registry."""
 
         return dict(self._tools)
+
+    def to_interactive_tools(
+        self,
+        names: Iterable[str] | None = None,
+    ) -> tuple[dict[str, ToolCallable], dict[str, str], dict[str, dict[str, Any]]]:
+        """Project registered tools into ``(callables, descriptions, schemas)`` for InteractiveAgentLoop."""
+        selected = (
+            [self.get(name) for name in names]
+            if names is not None
+            else list(self._tools.values())
+        )
+        callables: dict[str, ToolCallable] = {}
+        descriptions: dict[str, str] = {}
+        schemas: dict[str, dict[str, Any]] = {}
+        for spec in selected:
+            callables[spec.name] = spec.adapter
+            descriptions[spec.name] = spec.description
+            if isinstance(spec.input_schema, dict):
+                schemas[spec.name] = dict(spec.input_schema)
+        return callables, descriptions, schemas
 
     def __contains__(
         self,

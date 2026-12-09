@@ -1755,6 +1755,114 @@ class WorkspaceCodeBrowser:
             )
         return {k: v for k, v in descriptions.items() if k in allowed}
 
+    @staticmethod
+    def tool_schemas(
+        *,
+        include_symbol_tools: bool = True,
+        profile: str = "all",
+    ) -> dict[str, dict[str, Any]]:
+        """OpenAI-compatible JSON schemas for native tool calling."""
+        allowed = _TOOL_PROFILES.get(profile, _TOOL_PROFILES["all"])
+        schemas: dict[str, dict[str, Any]] = {
+            "code.list_files": {
+                "type": "object",
+                "properties": {
+                    "glob_pattern": {"type": "string", "description": "Glob pattern such as '**/*.py' or '*'"},
+                    "directory": {"type": "string", "description": "Optional repo-relative subdirectory"},
+                    "limit": {"type": "integer", "description": "Max files returned (default 60)"},
+                },
+            },
+            "code.search_text": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Literal or regex text to search"},
+                    "glob_pattern": {"type": "string", "description": "Optional glob filter"},
+                    "regex": {"type": "boolean", "description": "Interpret query as regex"},
+                    "case_sensitive": {"type": "boolean"},
+                    "include_tests": {"type": "boolean"},
+                    "max_hits": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+            "code.read_lines": {
+                "type": "object",
+                "properties": {
+                    "relpath": {"type": "string", "description": "Repo-relative file path"},
+                    "start_line": {"type": "integer", "description": "1-based start line"},
+                    "end_line": {"type": "integer", "description": "1-based inclusive end line"},
+                },
+                "required": ["relpath", "start_line", "end_line"],
+            },
+            "code.find_callers": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Function or method name"},
+                    "max_hits": {"type": "integer"},
+                    "prefer_dir": {"type": "string", "description": "Preferred subsystem directory"},
+                    "def_file": {"type": "string", "description": "File defining the symbol"},
+                },
+                "required": ["symbol"],
+            },
+            "code.diff_sibling_routes": {
+                "type": "object",
+                "properties": {
+                    "directory": {"type": "string", "description": "Optional subdirectory to scope route diffing"},
+                    "max_anomalies": {"type": "integer"},
+                },
+            },
+            "code.list_entrypoints": {
+                "type": "object",
+                "properties": {
+                    "directory": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["all", "route", "cli", "export", "workflow"]},
+                    "query": {"type": "string", "description": "Optional substring filter"},
+                    "limit": {"type": "integer"},
+                },
+            },
+        }
+        if include_symbol_tools:
+            schemas["code.get_outline"] = {
+                "type": "object",
+                "properties": {
+                    "relpath": {"type": "string", "description": "Repo-relative file path"},
+                    "max_symbols": {"type": "integer"},
+                    "kind_filter": {"type": "string"},
+                    "name_filter": {"type": "string"},
+                    "start_line": {"type": "integer"},
+                },
+                "required": ["relpath"],
+            }
+            schemas["code.read_symbol"] = {
+                "type": "object",
+                "properties": {
+                    "relpath": {"type": "string", "description": "Repo-relative file path"},
+                    "symbol": {"type": "string", "description": "Symbol name or Class.method"},
+                    "occurrence": {"type": "integer"},
+                    "max_lines": {"type": "integer"},
+                },
+                "required": ["relpath", "symbol"],
+            }
+            schemas["code.resolve_callee"] = {
+                "type": "object",
+                "properties": {
+                    "relpath": {"type": "string", "description": "Caller repo-relative file path"},
+                    "symbol": {"type": "string", "description": "Callee symbol name"},
+                    "max_hits": {"type": "integer"},
+                },
+                "required": ["relpath", "symbol"],
+            }
+            schemas["code.inspect_function_ops"] = {
+                "type": "object",
+                "properties": {
+                    "relpath": {"type": "string", "description": "Repo-relative file path"},
+                    "symbol": {"type": "string", "description": "Function or method name"},
+                    "occurrence": {"type": "integer"},
+                    "max_ops": {"type": "integer"},
+                },
+                "required": ["relpath", "symbol"],
+            }
+        return {k: v for k, v in schemas.items() if k in allowed}
+
     def as_async_tools(
         self,
         *,

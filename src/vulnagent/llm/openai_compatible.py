@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping, Sequence
 import hashlib
+import json
 import logging
 import os
 import random
@@ -21,9 +23,12 @@ import httpx
 from vulnagent.llm.base import (
     BaseLLM,
     LLMCapabilities,
+    LLMMessage,
     LLMProviderAttempt,
     LLMPricing,
     LLMResponse,
+    LLMToolCall,
+    LLMToolDefinition,
     LLMUsage,
 )
 from vulnagent.llm.effort import ReasoningEffort
@@ -94,10 +99,11 @@ class OpenAICompatibleLLM(BaseLLM):
     max_retry_delay_seconds = 120.0
     max_total_retry_delay_seconds = 120.0
     max_request_concurrency = 4
+    supports_native_tools: bool = True
 
     @property
     def capabilities(self) -> LLMCapabilities:
-        """Describe wire-level JSON and reasoning controls for policy routing."""
+        """Describe wire-level JSON, tool-calling, and reasoning controls for policy routing."""
         if self.reasoning_effort_field is not None:
             efforts = frozenset({"off", "low", "medium", "high", "max"})
         elif self.omit_thinking:
@@ -111,6 +117,7 @@ class OpenAICompatibleLLM(BaseLLM):
             structured_json=True,
             reasoning_efforts=efforts,
             local_only=False,
+            native_tool_calling=self.supports_native_tools,
         )
 
     def checkpoint_identity(self) -> dict[str, Any]:
@@ -135,6 +142,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 "structured_json": self.capabilities.structured_json,
                 "reasoning_efforts": sorted(self.capabilities.reasoning_efforts or ()),
                 "local_only": self.capabilities.local_only,
+                "native_tool_calling": self.capabilities.native_tool_calling,
             },
         }
 
@@ -704,12 +712,134 @@ class OpenAICompatibleLLM(BaseLLM):
         unexpected = sorted(set(kwargs).difference(allowed))
         if unexpected:
             raise ValueError(f"unsupported LLM options: {', '.join(unexpected)}")
-        messages: list[dict[str, str]] = []
+        messages: list[dict[str, Any]] = []
         system_prompt = kwargs.get("system_prompt")
         if system_prompt:
             messages.append({"role": "system", "content": str(system_prompt)})
         messages.append({"role": "user", "content": prompt})
-        requested_temperature = float(kwargs.get("temperature", 0.0))
+        payload = self._build_base_payload(
+            messages=messages,
+            max_tokens=int(kwargs.get("max_tokens", 512)),
+            temperature=float(kwargs.get("temperature", 0.0)),
+            response_format=kwargs.get("response_format"),
+            thinking=kwargs.get("thinking"),
+            reasoning_effort=kwargs.get("reasoning_effort"),
+        )
+        return await self._dispatch_chat_payload(
+            payload,
+            wire_to_logical=None,
+            allow_tool_calls_without_text=False,
+        )
+
+    async def chat_with_tools(
+        self,
+        messages: Sequence[LLMMessage],
+        *,
+        tools: Sequence[LLMToolDefinition] = (),
+        max_tokens: int = 1024,
+        temperature: float = 0.0,
+        response_format: dict[str, Any] | None = None,
+        tool_choice: str | None = None,
+        **kwargs: Any,
+    ) -> LLMResponse:
+        """Execute a native multi-turn chat-completion request with OpenAI tools[].
+
+        Maps dotted logical tool names (e.g. ``code.read_symbol``) bijectively
+        onto provider-valid wire names (``code__read_symbol``) and serializes
+        tool schemas and historical tool-call arguments deterministically
+        (sorted keys) so prefix KV-cache remains byte-identical across turns.
+        """
+        if not messages:
+            raise ValueError("messages must be non-empty")
+        allowed = {"thinking", "reasoning_effort"}
+        unexpected = sorted(set(kwargs).difference(allowed))
+        if unexpected:
+            raise ValueError(f"unsupported LLM options: {', '.join(unexpected)}")
+
+        logical_to_wire: dict[str, str] = {}
+        wire_to_logical: dict[str, str] = {}
+        wire_tools: list[dict[str, Any]] = []
+        for td in sorted(tools, key=lambda item: item.name):
+            w_name = _to_wire_tool_name(td.name)
+            if w_name in wire_to_logical and wire_to_logical[w_name] != td.name:
+                suffix = hashlib.sha256(td.name.encode("utf-8")).hexdigest()[:6]
+                w_name = f"{w_name[:57]}_{suffix}"
+            logical_to_wire[td.name] = w_name
+            wire_to_logical[w_name] = td.name
+            wire_tools.append({
+                "type": "function",
+                "function": {
+                    "name": w_name,
+                    "description": td.description,
+                    "parameters": td.parameters,
+                },
+            })
+
+        wire_messages: list[dict[str, Any]] = []
+        for msg in messages:
+            if msg.role in {"system", "user"}:
+                wire_messages.append({"role": msg.role, "content": msg.content})
+            elif msg.role == "assistant":
+                entry: dict[str, Any] = {"role": "assistant", "content": msg.content}
+                if msg.tool_calls:
+                    entry["tool_calls"] = [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": logical_to_wire.get(tc.name, _to_wire_tool_name(tc.name)),
+                                "arguments": (
+                                    tc.raw_arguments
+                                    if tc.raw_arguments
+                                    else json.dumps(
+                                        tc.arguments,
+                                        ensure_ascii=False,
+                                        sort_keys=True,
+                                    )
+                                ),
+                            },
+                        }
+                        for tc in msg.tool_calls
+                    ]
+                wire_messages.append(entry)
+            elif msg.role == "tool":
+                wire_messages.append({
+                    "role": "tool",
+                    "tool_call_id": str(msg.tool_call_id or ""),
+                    "content": msg.content,
+                })
+
+        # Some OpenAI-compatible endpoints reject combining response_format with tools.
+        effective_rf = response_format if not wire_tools else None
+        payload = self._build_base_payload(
+            messages=wire_messages,
+            max_tokens=int(max_tokens),
+            temperature=float(temperature),
+            response_format=effective_rf,
+            thinking=kwargs.get("thinking"),
+            reasoning_effort=kwargs.get("reasoning_effort"),
+        )
+        if wire_tools:
+            payload["tools"] = wire_tools
+            if tool_choice:
+                payload["tool_choice"] = tool_choice
+
+        return await self._dispatch_chat_payload(
+            payload,
+            wire_to_logical=wire_to_logical,
+            allow_tool_calls_without_text=bool(wire_tools),
+        )
+
+    def _build_base_payload(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        max_tokens: int,
+        temperature: float,
+        response_format: dict[str, Any] | None,
+        thinking: Any,
+        reasoning_effort: Any,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -719,12 +849,11 @@ class OpenAICompatibleLLM(BaseLLM):
             payload["temperature"] = (
                 self.fixed_temperature
                 if self.fixed_temperature is not None
-                else requested_temperature
+                else temperature
             )
-        payload[self.max_tokens_field] = int(kwargs.get("max_tokens", 512))
-        if kwargs.get("response_format") is not None:
-            payload["response_format"] = kwargs["response_format"]
-        thinking = kwargs.get("thinking")
+        payload[self.max_tokens_field] = int(max_tokens)
+        if response_format is not None:
+            payload["response_format"] = response_format
         if thinking is not None and not self.omit_thinking:
             if (
                 not isinstance(thinking, dict)
@@ -739,7 +868,6 @@ class OpenAICompatibleLLM(BaseLLM):
         # over any legacy thinking switch: providers with a native effort
         # field receive the value directly, the others map it onto the
         # cross-provider thinking switch.
-        reasoning_effort = kwargs.get("reasoning_effort")
         if reasoning_effort is not None:
             effort = ReasoningEffort.parse(reasoning_effort)
             if self.reasoning_effort_field is not None:
@@ -756,7 +884,15 @@ class OpenAICompatibleLLM(BaseLLM):
                 )
             else:
                 payload["thinking"] = effort.as_thinking()
+        return payload
 
+    async def _dispatch_chat_payload(
+        self,
+        payload: dict[str, Any],
+        *,
+        wire_to_logical: Mapping[str, str] | None,
+        allow_tool_calls_without_text: bool,
+    ) -> LLMResponse:
         attempts: list[LLMProviderAttempt] = []
         call_started = monotonic()
         request_id: str | None = None
@@ -857,8 +993,14 @@ class OpenAICompatibleLLM(BaseLLM):
                     currency=self.pricing.currency.upper(),
                     cost_is_estimate=True,
                 )
+
+        parsed_tool_calls = _parse_tool_calls(
+            message.get("tool_calls") if isinstance(message, dict) else None,
+            wire_to_logical=wire_to_logical,
+        )
         content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
+        has_text = isinstance(content, str) and bool(content.strip())
+        if not has_text and not (allow_tool_calls_without_text and parsed_tool_calls):
             has_reasoning_only_content = isinstance(message, dict) and any(
                 isinstance(message.get(field), str)
                 and bool(message[field].strip())
@@ -889,10 +1031,13 @@ class OpenAICompatibleLLM(BaseLLM):
                 or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", provider_fingerprint)):
             provider_fingerprint = None
         return LLMResponse(
-            text=content, usage=usage, request_id=request_id,
+            text=content if isinstance(content, str) else "",
+            usage=usage,
+            request_id=request_id,
             provider_attempts=tuple(attempts),
             provider_fingerprint=provider_fingerprint,
             finish_reason=finish_reason,
+            tool_calls=parsed_tool_calls,
         )
 
 
@@ -994,6 +1139,63 @@ def _http_status_category(status_code: int) -> str:
     if 400 <= status_code <= 499:
         return "provider_rejected"
     return "provider_error"
+
+
+def _to_wire_tool_name(name: str) -> str:
+    """Convert dotted logical tool name into provider-safe ``^[A-Za-z0-9_-]{1,64}$``."""
+    wire = name.replace(".", "__")
+    wire = re.sub(r"[^A-Za-z0-9_-]", "_", wire)
+    if not wire:
+        wire = "tool"
+    return wire[:64]
+
+
+def _parse_tool_calls(
+    raw_calls: Any,
+    *,
+    wire_to_logical: Mapping[str, str] | None = None,
+) -> tuple[LLMToolCall, ...]:
+    """Parse OpenAI-compatible ``message.tool_calls`` into logical ``LLMToolCall`` objects."""
+    if not isinstance(raw_calls, list):
+        return ()
+    parsed: list[LLMToolCall] = []
+    for idx, item in enumerate(raw_calls):
+        if not isinstance(item, Mapping):
+            continue
+        fn = item.get("function")
+        if not isinstance(fn, Mapping):
+            continue
+        wire_name = str(fn.get("name") or "").strip()
+        if not wire_name:
+            continue
+        logical_name = (
+            wire_to_logical.get(wire_name, wire_name)
+            if wire_to_logical
+            else wire_name
+        )
+        raw_args = fn.get("arguments")
+        raw_str = raw_args if isinstance(raw_args, str) else ""
+        args_dict: dict[str, Any] = {}
+        if isinstance(raw_args, Mapping):
+            args_dict = dict(raw_args)
+            raw_str = json.dumps(args_dict, ensure_ascii=False, sort_keys=True)
+        elif raw_str.strip():
+            try:
+                loaded = json.loads(raw_str)
+                if isinstance(loaded, dict):
+                    args_dict = loaded
+            except ValueError:
+                args_dict = {}
+        call_id = str(item.get("id") or f"call_{idx}")[:64]
+        parsed.append(
+            LLMToolCall(
+                id=call_id,
+                name=logical_name,
+                arguments=args_dict,
+                raw_arguments=raw_str,
+            )
+        )
+    return tuple(parsed)
 
 
 def _parse_usage(value: Any) -> LLMUsage:

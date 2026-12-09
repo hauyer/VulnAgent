@@ -7342,6 +7342,7 @@ async def interactive_localize_with_code_browser(
         llm,
         browser.as_async_tools(include_symbol_tools=enable_symbol_tools),
         tool_descriptions=browser.tool_descriptions(include_symbol_tools=enable_symbol_tools),
+        tool_schemas=browser.tool_schemas(include_symbol_tools=enable_symbol_tools),
         config=InteractiveLoopConfig(
             max_turns=max(1, int(max_turns)),
             max_tool_calls_per_turn=4,

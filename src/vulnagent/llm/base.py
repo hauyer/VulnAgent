@@ -1,7 +1,8 @@
 """Provider-neutral LLM interface and public metering values."""
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 
@@ -47,12 +48,49 @@ class LLMProviderAttempt:
 
 
 @dataclass(frozen=True, slots=True)
+class LLMToolCall:
+    """One structured tool invocation requested by the model."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+    raw_arguments: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class LLMToolDefinition:
+    """Provider-neutral JSON-schema definition for one callable tool."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any] = field(
+        default_factory=lambda: {"type": "object", "properties": {}},
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class LLMMessage:
+    """One append-only chat message for native multi-turn sessions."""
+
+    role: str
+    content: str = ""
+    tool_calls: tuple[LLMToolCall, ...] = ()
+    tool_call_id: str | None = None
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.role not in {"system", "user", "assistant", "tool"}:
+            raise ValueError(f"unsupported LLMMessage role: {self.role!r}")
+
+
+@dataclass(frozen=True, slots=True)
 class LLMCapabilities:
     """Declared model controls used by internal purpose-aware routing."""
 
     structured_json: bool | None = None
     reasoning_efforts: frozenset[str] | None = None
     local_only: bool | None = None
+    native_tool_calling: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +106,7 @@ class LLMResponse:
     # This is not a model-weight digest and must never be stored as one.
     provider_fingerprint: str | None = None
     finish_reason: str | None = None
+    tool_calls: tuple[LLMToolCall, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +173,42 @@ class BaseLLM(ABC):
         """Generate text with a backward-compatible unavailable-usage value."""
 
         return LLMResponse(text=await self.generate(prompt, **kwargs))
+
+    async def chat_with_tools(
+        self,
+        messages: Sequence[LLMMessage],
+        *,
+        tools: Sequence[LLMToolDefinition] = (),
+        max_tokens: int = 1024,
+        temperature: float = 0.0,
+        response_format: dict[str, Any] | None = None,
+        tool_choice: str | None = None,
+        **kwargs: Any,
+    ) -> LLMResponse:
+        """Native multi-turn chat with tool definitions; falls back to single-prompt."""
+        sys_parts: list[str] = []
+        body_parts: list[str] = []
+        for msg in messages:
+            if msg.role == "system":
+                if msg.content:
+                    sys_parts.append(msg.content)
+            elif msg.role == "tool":
+                label = msg.name or msg.tool_call_id or "tool"
+                body_parts.append(f"[TOOL RESULT {label}]\n{msg.content}")
+            else:
+                if msg.content:
+                    body_parts.append(f"[{msg.role.upper()}]\n{msg.content}")
+        call_kwargs: dict[str, Any] = {
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            **kwargs,
+        }
+        if sys_parts:
+            call_kwargs["system_prompt"] = "\n\n".join(sys_parts)
+        if response_format is not None:
+            call_kwargs["response_format"] = response_format
+        prompt_text = "\n\n".join(body_parts).strip() or "Proceed."
+        return await self.generate_with_usage(prompt_text, **call_kwargs)
 
 
 _PROVIDER_IDENTITY_ALIASES = {

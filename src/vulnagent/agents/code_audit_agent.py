@@ -274,6 +274,13 @@ class CodeAuditAgent(BaseAgent):
             max_wall = float(raw_wall) if isinstance(raw_wall, (int, float)) and raw_wall > 0 else 120.0
             raw_cost = task.target.metadata.get("interactive_max_cost_budget")
             max_cost = float(raw_cost) if isinstance(raw_cost, (int, float)) and raw_cost > 0 else None
+            obs_recorder = getattr(self.model_observer, "recorder", None)
+            obs_root = getattr(self.model_observer, "artifact_root", None)
+            obs_ws = (
+                Path(obs_root) / "interactive_browse" / task.task_id
+                if obs_recorder is not None and obs_root is not None
+                else None
+            )
             outcome = await run_multi_perspective_exploration(
                 ExplorationRequest(
                     source_root=project_root,
@@ -300,6 +307,9 @@ class CodeAuditAgent(BaseAgent):
                     max_cost_budget=max_cost,
                 ),
                 browser=browser,
+                model_call_recorder=obs_recorder,
+                observability_workspace=obs_ws,
+                observability_task_id=task.task_id,
             )
             context.metadata["fact_graph"] = outcome.merged_graph.to_dict()
             merged_locations: list[dict[str, Any]] = []
@@ -330,12 +340,24 @@ class CodeAuditAgent(BaseAgent):
                 "branches": [branch.to_public_dict() for branch in outcome.branches],
             }
 
+        obs_recorder = getattr(self.model_observer, "recorder", None)
+        obs_root = getattr(self.model_observer, "artifact_root", None)
+        obs_ws = (
+            Path(obs_root) / "interactive_browse" / task.task_id
+            if obs_recorder is not None and obs_root is not None
+            else None
+        )
         loop = InteractiveAgentLoop(
             self.llm,
             browser.as_async_tools(),
             tool_descriptions=browser.tool_descriptions(),
+            tool_schemas=browser.tool_schemas() if hasattr(browser, "tool_schemas") else None,
             config=InteractiveLoopConfig(max_turns=max_turns, max_tool_calls_per_turn=2),
             worker_name="code_audit_browser",
+            model_call_recorder=obs_recorder,
+            observability_workspace=obs_ws,
+            observability_task_id=task.task_id,
+            model_purpose="code_audit_interactive_browse",
         )
         result = await loop.run(
             objective=(
