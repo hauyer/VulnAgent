@@ -67,8 +67,12 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from vulnagent.benchmark.course_vulngym import (
+    has_snapshot_wrapper_prefix,
     normalize_course_path,
     normalize_commit,
+    snapshot_project_root,
+    strip_snapshot_wrapper,
+    strip_wrapper_prefix,
 )
 from vulnagent.benchmark.course_vulngym_localize import (
     FileHit,
@@ -999,6 +1003,19 @@ class SourceCache:
                         meta["source_root"] = str(extracted_root)
                         marker.write_text(json.dumps(meta), encoding="utf-8")
             if cached_root.is_dir() and any(cached_root.iterdir()):
+                # Cache entries built by older runs may point at the archive
+                # staging directory that still contains the ``<repo>-<sha>``
+                # wrapper. Strip it here so a cache's provenance cannot decide
+                # whether repo-relative paths carry a wrapper prefix; the
+                # marker is rewritten so the next run sees the same root.
+                unwrapped = snapshot_project_root(cached_root)
+                if unwrapped != cached_root:
+                    LOGGER.info(
+                        "stripped snapshot wrapper %s -> %s",
+                        cached_root.name, unwrapped.name)
+                    cached_root = unwrapped
+                    meta["source_root"] = str(cached_root)
+                    marker.write_text(json.dumps(meta), encoding="utf-8")
                 try:
                     resolved_cache = cdir.resolve(strict=True)
                     resolved_source = cached_root.resolve(strict=True)
@@ -1080,6 +1097,7 @@ class SourceCache:
                     members.append(member)
                 tf.extractall(extract_dir, members=members, filter="data")
             src = find_source_root(extract_dir)
+            src = snapshot_project_root(src)
         else:
             src = extract_dir / "git_clone"
         if not src.is_dir():
@@ -1131,6 +1149,7 @@ class SourceCache:
         except (OSError, tarfile.TarError, RecursionError):
             return None
         src = find_source_root(resolved_dir)
+        src = snapshot_project_root(src) if src.is_dir() else src
         return src if src.is_dir() else None
 
     async def _download(self, url: str, dest: Path) -> tuple[str, int]:
@@ -1325,8 +1344,147 @@ def _aggregate_finding_generation(results: list[EntryResult]) -> dict[str, Any]:
     }
 
 
+def merge_interactive_and_tail(
+    interactive_findings: list[dict[str, Any]],
+    tail_findings: list[dict[str, Any]],
+    *,
+    tail_cap: int,
+    max_findings: int,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Order one entry's findings: interactive candidates, then the tail.
+
+    The evaluator ranks findings by their position inside the entry, so this
+    order is the ranking contract. Interactive candidates were verified against
+    files and lines on disk; heuristic tail rows were not, so they may only
+    fill what the interaction left empty. ``tail_cap`` of ``-1`` keeps the tail
+    uncapped (historical behaviour) and any non-negative value caps it.
+    """
+    def _key(item: dict[str, Any]) -> tuple[str, int, str, int]:
+        entry = item.get("entry_point") or {}
+        crit = item.get("critical_operation") or {}
+        return (
+            str(entry.get("file") or ""), int(entry.get("line") or 0),
+            str(crit.get("file") or ""), int(crit.get("line") or 0),
+        )
+
+    interactive_keys = {_key(item) for item in interactive_findings}
+    tail = [item for item in tail_findings if _key(item) not in interactive_keys]
+    if tail_cap >= 0:
+        tail = tail[:tail_cap]
+    merged = [*interactive_findings, *tail][:max_findings]
+    kept_interactive = sum(
+        1 for item in merged if _key(item) in interactive_keys)
+    return merged, {
+        "n_interactive_kept": kept_interactive,
+        "n_tail_kept": len(merged) - kept_interactive,
+    }
+
+
+def effective_tail_cap_for(
+    *, configured: int, localization_mode: str, interactive_candidates: int,
+) -> int:
+    """Per-entry budget for non-interactive tail rows (``-1`` = unlimited).
+
+    ``tail_fallback_cap=-1`` keeps its historical "unlimited" meaning wherever
+    there is nothing better to offer. In ``interactive_code_browser`` mode a
+    verified interactive candidate is strictly better evidence than a heuristic
+    pair, so the tail is reduced to :data:`INTERACTIVE_TAIL_RESERVE` rows: the
+    interaction already produced the answer, and a handful of rows still
+    satisfies the tail's original job of guaranteeing a non-empty per-entry
+    response. An explicit non-negative cap always wins, and an entry with no
+    interactive candidate keeps the unlimited tail so a browser failure cannot
+    silently produce an empty submission.
+    """
+    if configured >= 0:
+        return configured
+    if localization_mode == "interactive_code_browser" and interactive_candidates > 0:
+        return INTERACTIVE_TAIL_RESERVE
+    return -1
+
+
 _INTERACTIVE_ORIGIN_PREFIX = "interactive_code_browser"
 _RANKING_KS: tuple[int | str, ...] = (5, 10, 20, 48, "all")
+
+#: Non-interactive tail entries kept per entry when the interactive browser
+#: produced candidates and the caller left ``tail_fallback_cap`` at ``-1``.
+#: The tail exists to guarantee a non-empty per-entry answer, not to compete
+#: with verified interactive candidates; 3,495 of 3,809 rows in the
+#: 2026-12-09 uncovered20 run were tail rows that could never be ranked.
+INTERACTIVE_TAIL_RESERVE = 12
+
+
+def repo_name_from_url(repo_url: str) -> str:
+    """Return the repository name of a GitHub URL (``owner/repo`` -> ``repo``)."""
+    cleaned = str(repo_url or "").strip().rstrip("/")
+    if cleaned.endswith(".git"):
+        cleaned = cleaned[:-4]
+    return cleaned.rsplit("/", 1)[-1] if "/" in cleaned else cleaned
+
+
+def normalize_finding_wrapper_paths(
+    finding: dict[str, Any], repo_name: str,
+) -> int:
+    """Strip a ``<repo>-<sha>/`` wrapper from every path inside a finding.
+
+    Mutates ``finding`` in place and returns the number of paths rewritten.
+    Applies to ``entry_point``, ``critical_operation`` and every ``trace`` step,
+    because the evaluator indexes all three. The repository name is tried
+    first; a generic ``<name>-<sha>/`` strip then catches archives whose wrapper
+    uses the project label instead of the repository name.
+    """
+    rewritten = 0
+
+    def _fix(container: Any) -> None:
+        nonlocal rewritten
+        if not isinstance(container, dict):
+            return
+        file_value = container.get("file")
+        if not isinstance(file_value, str) or not file_value:
+            return
+        stripped, changed = strip_wrapper_prefix(file_value, repo_name)
+        if not changed:
+            stripped, changed = strip_snapshot_wrapper(stripped)
+        if changed:
+            container["file"] = stripped
+            rewritten += 1
+
+    _fix(finding.get("entry_point"))
+    _fix(finding.get("critical_operation"))
+    trace = finding.get("trace")
+    if isinstance(trace, list):
+        for step in trace:
+            _fix(step)
+    return rewritten
+
+
+def assert_no_wrapper_prefix(findings: list[dict[str, Any]]) -> int:
+    """Fail-closed guard: no exported finding may keep a wrapper prefix.
+
+    Returns the number of findings checked so callers can record the coverage
+    of the guard. Raises ``RuntimeError`` when a wrapper path survived
+    normalisation, because such a path can never match a reference location and
+    silently scores zero. The check is intentionally generic
+    (``<any-name>-<7..40 hex>/``) rather than repository-name based: an archive
+    wrapper uses the project label, which may differ from the repository name.
+    """
+    offending: list[str] = []
+    for finding in findings:
+        for role in ("entry_point", "critical_operation"):
+            block = finding.get(role)
+            file_value = block.get("file") if isinstance(block, dict) else None
+            if isinstance(file_value, str) and has_snapshot_wrapper_prefix(file_value):
+                offending.append(f"{role}:{file_value}")
+        trace = finding.get("trace")
+        if isinstance(trace, list):
+            for step in trace:
+                file_value = step.get("file") if isinstance(step, dict) else None
+                if isinstance(file_value, str) and has_snapshot_wrapper_prefix(file_value):
+                    offending.append(f"trace:{file_value}")
+    if offending:
+        raise RuntimeError(
+            "wrapper-prefixed paths survived normalisation: "
+            + ", ".join(sorted(set(offending))[:5]))
+    return len(findings)
 
 
 def _compute_ranking_metrics(
@@ -2663,25 +2821,19 @@ class CourseVulnGymBatchRunner:
         # Interactive code-browser findings were verified against real files and
         # 1-based lines on disk. They are prepended only after the endpoint
         # relation adapter ran, so that adapter can never drop them.
-        def _interactive_key(
-            item: dict[str, Any],
-        ) -> tuple[str, int, str, int]:
-            ep = item.get("entry_point") or {}
-            co = item.get("critical_operation") or {}
-            return (
-                str(ep.get("file") or ""), int(ep.get("line") or 0),
-                str(co.get("file") or ""), int(co.get("line") or 0),
-            )
-
-        interactive_keys = {
-            _interactive_key(item) for item in interactive_findings}
-        non_interactive = [
-            item for item in findings
-            if _interactive_key(item) not in interactive_keys
-        ]
-        if self.tail_fallback_cap >= 0:
-            non_interactive = non_interactive[:self.tail_fallback_cap]
-        findings = [*interactive_findings, *non_interactive]
+        tail_cap = self.effective_tail_fallback_cap(
+            interactive_candidates=len(interactive_findings))
+        # Ordering contract: every verified interactive candidate precedes every
+        # heuristic tail row in the per-entry ranking the evaluator reads, and
+        # the tail is capped in interactive mode (see merge_interactive_and_tail).
+        findings, merge_stats = merge_interactive_and_tail(
+            interactive_findings,
+            findings,
+            tail_cap=tail_cap,
+            max_findings=self.max_findings_per_entry,
+        )
+        synthesis_stats["tail_fallback_cap_effective"] = tail_cap
+        synthesis_stats.update(merge_stats)
         if interactive_findings:
             n_after_augmentation = len(findings)
             synthesis_stats["n_added_by_interactive_code_browser"] = len(
@@ -2690,6 +2842,15 @@ class CourseVulnGymBatchRunner:
         # path may exceed the configured per-entry output contract.
         findings = findings[:self.max_findings_per_entry]
         findings = [self._enrich(f, src_root) for f in findings]
+        # Defensive wrapper normalisation: a snapshot whose ``source_root`` kept
+        # the ``<repo>-<sha>`` staging directory must not leak that prefix into
+        # the exported paths, because the evaluator compares repo-relative
+        # locations and would score every such finding as a miss.
+        repo_name = repo_name_from_url(str(public.get("repo_url") or ""))
+        wrapper_paths_rewritten = sum(
+            normalize_finding_wrapper_paths(f, repo_name) for f in findings)
+        if wrapper_paths_rewritten:
+            step["wrapper_prefix_paths_rewritten"] = wrapper_paths_rewritten
         synthesis_stats.update({
             "n_before_static_augmentation": n_before_augmentation,
             "n_added_by_static_augmentation": max(
@@ -2981,6 +3142,14 @@ class CourseVulnGymBatchRunner:
         out["trace"] = trace
         out["reasoning"] = reasoning
         return out
+
+    def effective_tail_fallback_cap(self, *, interactive_candidates: int) -> int:
+        """Per-entry budget for non-interactive tail rows (see the helper)."""
+        return effective_tail_cap_for(
+            configured=self.tail_fallback_cap,
+            localization_mode=self.localization_mode,
+            interactive_candidates=interactive_candidates,
+        )
 
     def _implementation_identity(self) -> dict[str, Any]:
         """Hash local code files that affect discovery and score calculation."""
@@ -3331,6 +3500,14 @@ class CourseVulnGymBatchRunner:
             all_findings.extend(res.findings)
         per_report = _aggregate_per_report(results)
         findings_path = self.out_dir / "findings.jsonl"
+        # Last line of defence before the evaluator reads the file: a wrapper
+        # prefix is a guaranteed zero even when the location is exactly right.
+        wrapper_paths_rewritten = sum(
+            normalize_finding_wrapper_paths(
+                finding, repo_name_from_url(str(finding.get("repo_url") or "")))
+            for finding in all_findings
+        )
+        wrapped_findings = assert_no_wrapper_prefix(all_findings)
         _atomic_write_lines(
             findings_path,
             (json.dumps(f, ensure_ascii=False) + "\n" for f in all_findings),
@@ -3516,6 +3693,10 @@ class CourseVulnGymBatchRunner:
                     eval_full_summary = {}
 
         finding_generation = _aggregate_finding_generation(results)
+        finding_generation["wrapper_prefix_paths_rewritten"] = (
+            wrapper_paths_rewritten)
+        finding_generation["wrapper_prefix_guard_findings_checked"] = (
+            wrapped_findings)
         recall_block = (
             eval_summary.get("recall")
             if isinstance(eval_summary.get("recall"), dict) else {}
@@ -3618,6 +3799,18 @@ class CourseVulnGymBatchRunner:
             ),
             "evaluation_reads_reference_labels": (
                 evaluation_status == "succeeded"),
+            # Top-level disclosure of the tail budget: the value that governs
+            # ranking is not buried inside ``interactive_config``.
+            "tail_fallback_cap": self.tail_fallback_cap,
+            "finding_ordering": {
+                "policy": "interactive_candidates_first",
+                "interactive_tail_reserve": INTERACTIVE_TAIL_RESERVE,
+                "tail_cap_effective_rule": (
+                    "explicit cap wins; -1 means unlimited outside "
+                    "interactive_code_browser mode and the reserve once an "
+                    "entry has at least one interactive candidate"
+                ),
+            },
             "model_usage": {
                 **self._usage_totals,
                 "cost_is_estimate": self._usage_totals["priced_calls"] > 0,

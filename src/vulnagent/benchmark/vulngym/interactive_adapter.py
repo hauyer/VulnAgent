@@ -43,6 +43,83 @@ def _line_carries_code(numbered_line: str) -> bool:
     return not body.startswith(_COMMENT_PREFIXES)
 
 
+def _parse_numbered_lines(content: str) -> list[tuple[int, str]]:
+    """Split ``code.read_lines`` content into ``(lineno, text)`` pairs."""
+    parsed: list[tuple[int, str]] = []
+    for raw in str(content or "").splitlines():
+        head, separator, body = raw.partition(": ")
+        if not separator:
+            continue
+        try:
+            number = int(head)
+        except ValueError:
+            continue
+        parsed.append((number, body))
+    return parsed
+
+
+#: How far a reported line may be moved to reach real code. A model that
+#: points at the comment above a function, or at the ``) => {`` line right
+#: after it, is describing the right construct; discarding the finding for a
+#: two-line offset threw away correct pairs (GHSA-HF68-49FM-59CQ).
+LINE_SNAP_WINDOW = 2
+
+
+def _snap_line_to_code(
+    browser: Any, relpath: str, line: int, *, window: int = LINE_SNAP_WINDOW,
+) -> int | None:
+    """Snap ``line`` to the nearest code line within ``+-window`` lines.
+
+    Returns the original line when it already carries code, the nearest
+    code-bearing line otherwise, and ``None`` when the whole window is blank or
+    comments. Ties prefer the line *below*: a comment or blank line usually
+    annotates the statement that follows it, and a model that names the comment
+    means that statement.
+    """
+    if line < 1:
+        return None
+    start = max(1, line - window)
+    end = line + window
+    read = browser.read_lines(relpath, start_line=start, end_line=end)
+    if read.get("error"):
+        return None
+    if line > int(read.get("total_lines") or 0):
+        return None
+    best: tuple[tuple[int, int], int] | None = None
+    for number, body in _parse_numbered_lines(str(read.get("content") or "")):
+        if not _line_carries_code(f"{number}: {body}"):
+            continue
+        key = (abs(number - line), 0 if number > line else 1)
+        if best is None or key < best[0]:
+            best = (key, number)
+    return None if best is None else best[1]
+
+
+def validate_pair_on_disk(
+    browser: Any, ep_f: str, ep_l: int, co_f: str, co_l: int,
+) -> tuple[int, int] | None:
+    """Validate a model pair against the snapshot, snapping near-miss lines.
+
+    Existence alone is too weak (a blank or comment line exists on disk but
+    cannot be an entry point), yet a strict "the line must carry code" rule
+    discarded correct pairs whose line was the comment above the construct or
+    a bare bracket line: in the 2026-12-09 uncovered20 run this cut GHSA-HF68's
+    validated pairs from 10 to 4. Real code within :data:`LINE_SNAP_WINDOW`
+    lines therefore keeps the pair, and the returned lines are already snapped
+    so the exported finding points at code. Returns ``None`` when either side
+    has no code within the window.
+    """
+    if not ep_f or not co_f or ep_l < 1 or co_l < 1:
+        return None
+    ep_snapped = _snap_line_to_code(browser, ep_f, ep_l)
+    if ep_snapped is None:
+        return None
+    co_snapped = _snap_line_to_code(browser, co_f, co_l)
+    if co_snapped is None:
+        return None
+    return ep_snapped, co_snapped
+
+
 def _route_slice_clues(
     source_root: Path,
     anomalies: list[dict[str, Any]],
@@ -334,6 +411,13 @@ def _rank_interactive_findings_for_top_k(
         "interactive_code_browser",
         "interactive_code_browser:verifier",
         "interactive_code_browser:verifier_lifted",
+        # Dual-branch primaries: a pair a specialist actually answered with is
+        # stronger evidence than any derived expansion of it, so it must never
+        # sit behind graph/mitm or anchor variants.
+        "interactive_code_browser:dual_consensus",
+        "interactive_code_browser:bottom_up_sink",
+        "interactive_code_browser:top_down_entry",
+        "interactive_code_browser:single_explorer",
     }
     backtrack_origins = {
         "interactive_code_browser:caller_backtrack_hop2",
@@ -508,26 +592,10 @@ async def _run_dual_parallel_localization(
 
     def _validate_pair_on_disk(
         ep_f: str, ep_l: int, co_f: str, co_l: int,
-    ) -> bool:
-        if not ep_f or not co_f or ep_l < 1 or co_l < 1:
-            return False
+    ) -> tuple[int, int] | None:
         if is_test_path(ep_f) or is_test_path(co_f):
-            return False
-        ep_read = browser.read_lines(ep_f, start_line=ep_l, end_line=ep_l)
-        co_read = browser.read_lines(co_f, start_line=co_l, end_line=co_l)
-        if ep_read.get("error") or co_read.get("error"):
-            return False
-        if ep_l > int(ep_read.get("total_lines") or 0):
-            return False
-        if co_l > int(co_read.get("total_lines") or 0):
-            return False
-        # Existence alone is too weak: a blank line or a comment line exists on
-        # disk but cannot be an entry point or a critical operation.
-        if not _line_carries_code(str(ep_read.get("content") or "")):
-            return False
-        if not _line_carries_code(str(co_read.get("content") or "")):
-            return False
-        return True
+            return None
+        return validate_pair_on_disk(browser, ep_f, ep_l, co_f, co_l)
 
     # 1. Validate raw pairs emitted by each specialist branch.
     candidates: dict[tuple[str, int, str, int], dict[str, Any]] = {}
@@ -537,6 +605,9 @@ async def _run_dual_parallel_localization(
         "single_explorer": "S",
     }
     branch_pairs: dict[str, list[tuple[str, int, str, int]]] = {"A": [], "B": [], "S": []}
+    #: Pairs kept only because the model's line was within ``LINE_SNAP_WINDOW``
+    #: of real code. Reported so a silent shift can be audited, not guessed.
+    line_snap_count = 0
 
     for branch in outcome.branches:
         tag = branch_tag_map.get(branch.agent_id, branch.agent_id)
@@ -558,8 +629,13 @@ async def _run_dual_parallel_localization(
                 co_l = int(co.get("line", 0))
             except (TypeError, ValueError):
                 continue
-            if not _validate_pair_on_disk(ep_f, ep_l, co_f, co_l):
+            snapped = _validate_pair_on_disk(ep_f, ep_l, co_f, co_l)
+            if snapped is None:
                 continue
+            snapped_ep_l, snapped_co_l = snapped
+            if snapped_ep_l != ep_l or snapped_co_l != co_l:
+                line_snap_count += 1
+            ep_l, co_l = snapped_ep_l, snapped_co_l
             rank += 1
             key = (ep_f, ep_l, co_f, co_l)
             branch_pairs.setdefault(tag, []).append(key)
@@ -1021,6 +1097,13 @@ async def _run_dual_parallel_localization(
             "critical_operation": {"file": co_f, "line": co_l},
         })
 
+    # Same lossless diversity rerank the single-explorer path already applies:
+    # without it, derived expansions (graph/mitm, enclosing anchors, caller
+    # backtracking) can occupy every Top-5 slot ahead of the pairs the branches
+    # actually answered with.
+    if len(validated) > 5:
+        validated = _rank_interactive_findings_for_top_k(validated)
+
     fused_added = 0
     if fuse_deterministic and len(validated) < cap and seed_hits:
         from vulnagent.benchmark.course_vulngym_localize import synthesize_findings
@@ -1080,6 +1163,7 @@ async def _run_dual_parallel_localization(
         "guard_falsifier_summary": guard_falsifier_summary,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "route_slice_telemetry": dict(route_slice_telemetry or {}),
+        "line_snap_count": line_snap_count,
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,
         "enclosing_anchor_added": enclosing_added,
@@ -1743,4 +1827,5 @@ __all__ = [
     "_rank_interactive_findings_for_top_k",
     "_run_dual_parallel_localization",
     "interactive_localize_with_code_browser",
+    "validate_pair_on_disk",
 ]

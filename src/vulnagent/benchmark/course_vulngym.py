@@ -331,6 +331,123 @@ def verify_target_revision(source_tree: str | Path, expected_commit: str) -> tup
     return True, head
 
 
+# ---------------------------------------------------------------------------
+# snapshot wrapper (<repo>-<sha>/) normalization
+# ---------------------------------------------------------------------------
+
+#: Entries produced by archive/OS plumbing rather than by the project itself.
+_IGNORABLE_TOP_ENTRIES = frozenset({
+    "__MACOSX", ".DS_Store", "pax_global_header", ".git", ".ipynb_checkpoints",
+})
+
+#: A codeload/git-archive top-level directory is ``<name>-<sha>``.
+_WRAPPER_DIR_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*)-(?P<sha>[0-9a-f]{7,40})$")
+
+
+def wrapper_prefix_pattern(repo_name: str) -> re.Pattern[str] | None:
+    """Regex matching a leading ``<repo_name>-<sha>/`` wrapper path segment."""
+    name = normalize_course_path(repo_name or "").strip("/")
+    if not name:
+        return None
+    return re.compile(rf"^{re.escape(name)}-[0-9a-f]{{7,40}}/")
+
+
+def strip_wrapper_prefix(path: str, repo_name: str) -> tuple[str, bool]:
+    """Drop a leading ``<repo>-<sha>/`` from a repo-relative path.
+
+    Returns ``(path, stripped)``. Only the wrapper segment is removed: any
+    other leading directory (``src/``, ``.github/`` ...) is left untouched, so
+    this cannot mask a genuinely wrong path.
+    """
+    normalized = normalize_course_path(path or "")
+    pattern = wrapper_prefix_pattern(repo_name)
+    if pattern is None:
+        return normalized, False
+    match = pattern.match(normalized)
+    if match is None:
+        return normalized, False
+    stripped = normalized[match.end():]
+    return (stripped, True) if stripped else (normalized, False)
+
+
+#: Any leading archive-wrapper segment, regardless of the repository name. Used
+#: as the last-resort guard, because the wrapper name is the *project* label and
+#: may differ from the repository name (``paperclipai/paperclip`` -> the archive
+#: is ``paperclip-<sha>/``).
+_ANY_WRAPPER_PREFIX_RE = re.compile(r"^[^/]+-[0-9a-f]{7,40}/")
+
+
+def strip_snapshot_wrapper(path: str) -> tuple[str, bool]:
+    """Drop any leading ``<name>-<7..40 hex>/`` wrapper segment from ``path``."""
+    normalized = normalize_course_path(path or "")
+    match = _ANY_WRAPPER_PREFIX_RE.match(normalized)
+    if match is None:
+        return normalized, False
+    stripped = normalized[match.end():]
+    return (stripped, True) if stripped else (normalized, False)
+
+
+def has_snapshot_wrapper_prefix(path: str) -> bool:
+    """True when ``path`` still starts with a ``<name>-<sha>/`` segment."""
+    return _ANY_WRAPPER_PREFIX_RE.match(normalize_course_path(path or "")) is not None
+
+
+def _looks_like_project_root(directory: Path) -> bool:
+    """True when ``directory`` holds at least one non-plumbing entry.
+
+    An empty directory, or one containing only ``__MACOSX`` / ``.DS_Store``
+    residue, is an archive artefact and must not be promoted to ``source_root``.
+    """
+    try:
+        return any(
+            entry.name not in _IGNORABLE_TOP_ENTRIES
+            for entry in directory.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def snapshot_project_root(root: str | Path, *, max_depth: int = 2) -> Path:
+    """Return the real project root inside an extracted source snapshot.
+
+    A codeload/git-archive tarball nests everything under a single
+    ``<project>-<sha>/`` directory. Some cache builders strip it and some do
+    not, so every consumer that reads repo-relative paths must normalise it the
+    same way; otherwise the same snapshot yields ``.github/...`` from one cache
+    and ``<project>-<sha>/.github/...`` from another, and the latter can never
+    match a reference location.
+
+    The wrapper is removed only when all of the following hold, so a real
+    project directory that merely ends in ``-<digits>`` is never mistaken for a
+    wrapper:
+
+    * the directory contains exactly one entry (after ignoring archive plumbing
+      such as ``__MACOSX`` / ``.DS_Store``),
+    * that entry is a directory whose name matches ``<name>-<7..40 hex>``,
+    * and it contains project content rather than only plumbing.
+    """
+    current = Path(root)
+    for _ in range(max(0, int(max_depth))):
+        try:
+            entries = [
+                entry for entry in current.iterdir()
+                if entry.name not in _IGNORABLE_TOP_ENTRIES
+            ]
+        except OSError:
+            return current
+        if len(entries) != 1:
+            return current
+        candidate = entries[0]
+        if not candidate.is_dir():
+            return current
+        if _WRAPPER_DIR_RE.match(candidate.name) is None:
+            return current
+        if not _looks_like_project_root(candidate):
+            return current
+        current = candidate
+    return current
+
+
 __all__ = [
     "CourseInput",
     "CourseWorkspace",
@@ -339,8 +456,13 @@ __all__ = [
     "ISOLATED_PATH_SUFFIXES",
     "ISOLATED_SUBSTRINGS",
     "load_course_input",
+    "has_snapshot_wrapper_prefix",
     "normalize_commit",
     "normalize_course_path",
     "normalize_repo",
+    "snapshot_project_root",
+    "strip_snapshot_wrapper",
+    "strip_wrapper_prefix",
     "verify_target_revision",
+    "wrapper_prefix_pattern",
 ]

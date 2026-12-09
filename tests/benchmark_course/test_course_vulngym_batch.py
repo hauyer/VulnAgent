@@ -718,6 +718,8 @@ def test_runner_writes_generation_summary_into_run_manifest(
         "final_output_candidates_truncated": 0,
         "synthesis_selected_by_origin": {"crossfile": 4, "funccluster": 10},
         "final_output_by_origin": {},
+        "wrapper_prefix_paths_rewritten": 0,
+        "wrapper_prefix_guard_findings_checked": 0,
     }
     assert manifest["evaluation_reads_reference_labels"] is False
     assert manifest["evaluation_status"] == "not_run_no_findings"
