@@ -2988,6 +2988,7 @@ class CourseVulnGymBatchRunner:
         paths = [
             Path(__file__).resolve(),
             Path(__file__).with_name("course_vulngym_localize.py").resolve(),
+            (Path(__file__).parent / "vulngym" / "interactive_adapter.py").resolve(),
             Path(__file__).with_name("course_vulngym.py").resolve(),
             Path(__file__).with_name("leak_guard.py").resolve(),
             Path(__file__).with_name("endpoint_relations.py").resolve(),
