@@ -2995,6 +2995,7 @@ class CourseVulnGymBatchRunner:
             Path(__file__).with_name("typescript_endpoint_relations.cjs").resolve(),
             repo_root / "src" / "vulnagent" / "research" / "program_model.py",
             repo_root / "src" / "vulnagent" / "research" / "code_browser.py",
+            repo_root / "src" / "vulnagent" / "research" / "ast_index.py",
             repo_root / "src" / "vulnagent" / "research" / "symbol_outline.py",
             repo_root / "src" / "vulnagent" / "research" / "localization_critic.py",
             repo_root / "src" / "vulnagent" / "research" / "multi_perspective_explorer.py",

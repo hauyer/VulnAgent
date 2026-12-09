@@ -7126,6 +7126,12 @@ async def _run_dual_parallel_localization(
         if any(b.stop_reason == "finished" for b in ok_branches)
         else (ok_branches[0].stop_reason if ok_branches else "degraded")
     )
+    mp_public = outcome.to_public_dict()
+    # Avoid duplicating top-level fact_graph/read_coverage/dead_ends inside decision_traces.
+    mp_compact = {
+        k: v for k, v in mp_public.items()
+        if k not in {"fact_graph", "read_coverage", "dead_ends"}
+    }
     trace_payload = {
         "schema": "interactive-agent-loop/1",
         "localization_strategy": "dual_parallel",
@@ -7133,7 +7139,7 @@ async def _run_dual_parallel_localization(
         "turns_executed": sum(b.turns_executed for b in outcome.branches),
         "tool_calls_executed": sum(b.tool_calls_executed for b in outcome.branches),
         "telemetry": outcome.telemetry,
-        "multi_perspective": outcome.to_public_dict(),
+        "multi_perspective": mp_compact,
         "fact_graph": outcome.merged_graph.to_dict(),
         "read_coverage": outcome.merged_read_memory.to_dict(),
         "dead_ends": (

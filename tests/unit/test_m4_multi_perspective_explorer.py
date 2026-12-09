@@ -266,7 +266,7 @@ async def test_directional_tool_profile_isolation_and_mitm_recovery(tmp_path: Pa
     assert outcome.telemetry["shared_canonical_nodes"] >= 1
     assert outcome.telemetry["cross_branch_mitm_count"] >= 1
     assert any(
-        path[0] == "file:api/routes.py"
+        path[0] in {"sym:api/routes.py:exec_route", "file:api/routes.py"}
         and "sym:core/service.py:run_service" in path
         and path[-1] == "sym:core/sink.py:exec_cmd"
         for path in outcome.meet_in_the_middle_paths

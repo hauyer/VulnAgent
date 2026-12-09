@@ -377,6 +377,7 @@ class WorkspaceCodeBrowser:
             item.strip().lower() for item in extra_denylist if item.strip()
         )
         self._all_files_cache: tuple[tuple[str, Path], ...] | None = None
+        self._route_mount_tree: dict[str, Any] | None = None
         self._index_lock = threading.Lock()
 
     def warm_file_index(self) -> tuple[tuple[str, Path], ...]:
@@ -386,6 +387,23 @@ class WorkspaceCodeBrowser:
                 if self._all_files_cache is None:
                     self._all_files_cache = tuple(self._walk_files(self.root))
         return self._all_files_cache
+
+    def get_route_mount_tree(self) -> dict[str, Any]:
+        """Return cached parent-router mount prefixes and inherited auth guards."""
+        if self._route_mount_tree is None:
+            indexed = self.warm_file_index()
+            with self._index_lock:
+                if self._route_mount_tree is None:
+                    from vulnagent.research.ast_index import build_route_mount_tree
+
+                    prod_files = [
+                        (rel, p) for rel, p in indexed
+                        if not is_test_path(rel) and not is_example_path(rel)
+                    ]
+                    self._route_mount_tree = build_route_mount_tree(
+                        prod_files, _detect_guards,
+                    )
+        return self._route_mount_tree
 
     def _is_denied_relpath(self, relpath: str) -> bool:
         parts = [part.lower() for part in PurePosixPath(relpath).parts]
@@ -1023,6 +1041,7 @@ class WorkspaceCodeBrowser:
             ]
             if filtered:
                 files = filtered
+        mount_tree = self.get_route_mount_tree()
         for rel, path in files:
             if any(marker in f"/{rel.lower()}" for marker in _TEST_PATH_MARKERS):
                 continue
@@ -1031,6 +1050,9 @@ class WorkspaceCodeBrowser:
             except OSError:
                 continue
             file_level_guards = _detect_router_level_guards(lines)
+            mount_info = mount_tree.get(rel)
+            if mount_info is not None and mount_info.inherited_guards:
+                file_level_guards = file_level_guards | set(mount_info.inherited_guards)
             route_positions: list[tuple[int, re.Match[str]]] = []
             for idx, line in enumerate(lines, start=1):
                 match = _ROUTE_DECL_RE.search(line)
@@ -1208,6 +1230,7 @@ class WorkspaceCodeBrowser:
             iter_files = self._iter_source_files(directory=directory)
         except ValueError as exc:
             return {"tool": "code.list_entrypoints", "error": str(exc), "entries": []}
+        mount_tree = self.get_route_mount_tree() if norm_kind in {"all", "route"} else {}
 
         for rel, path in iter_files:
             if is_test_path(rel) or is_example_path(rel):
@@ -1256,7 +1279,16 @@ class WorkspaceCodeBrowser:
                             or m.group("rpc_path")
                             or "/"
                         ).strip()
-                        _add_entry(rel, lineno, "route", f"{method} {rpath}", line)
+                        mount_info = mount_tree.get(rel)
+                        eff_path = rpath
+                        guard_tag = ""
+                        if mount_info is not None:
+                            if mount_info.prefixes and not rpath.startswith(mount_info.prefixes[0]):
+                                pfx = mount_info.prefixes[0].rstrip("/")
+                                eff_path = f"{pfx}/{rpath.lstrip('/')}" if rpath != "/" else (pfx or "/")
+                            if mount_info.inherited_guards:
+                                guard_tag = f" [mounted_guards={','.join(mount_info.inherited_guards)}]"
+                        _add_entry(rel, lineno, "route", f"{method} {eff_path}{guard_tag}", line)
                     elif is_dispatcher:
                         dm = _DISPATCH_ENTRY_RE.match(line)
                         if dm:
@@ -1441,6 +1473,7 @@ class WorkspaceCodeBrowser:
         relpath: str,
         symbol: str,
         *,
+        caller_symbol: str = "",
         max_hits: int = 6,
     ) -> dict[str, Any]:
         """Resolve where callee ``symbol`` called from ``relpath`` is defined.
@@ -1480,6 +1513,47 @@ class WorkspaceCodeBrowser:
             qualifier, short = raw_sym.rsplit("::", 1)
         else:
             qualifier, short = "", raw_sym
+
+        try:
+            caller_lines = caller_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            caller_lines = []
+
+        # Auto-resolve enclosing caller symbol for function-level FactGraph edges.
+        resolved_caller_sym = str(caller_symbol or "").strip()
+        resolved_caller_line = 0
+        if not resolved_caller_sym and caller_lines:
+            if caller_rel.endswith(".py"):
+                from vulnagent.research.ast_index import find_python_call_enclosing_symbol
+
+                py_caller = find_python_call_enclosing_symbol(caller_lines, raw_sym)
+                if py_caller is not None:
+                    resolved_caller_sym, resolved_caller_line = py_caller
+            if not resolved_caller_sym:
+                call_pat = re.compile(rf"\b{re.escape(short)}\s*\(")
+                caller_spans = extract_symbol_spans(caller_rel, caller_lines, max_symbols=300)
+                for lineno, line_txt in enumerate(caller_lines, start=1):
+                    if not call_pat.search(line_txt):
+                        continue
+                    best_span = None
+                    for sp in caller_spans:
+                        if sp.kind in {"function", "method"} and sp.start_line <= lineno <= sp.end_line:
+                            if best_span is None or (sp.end_line - sp.start_line) < (best_span.end_line - best_span.start_line):
+                                best_span = sp
+                    if best_span is not None:
+                        resolved_caller_sym = (
+                            f"{best_span.parent_name}.{best_span.name}"
+                            if best_span.parent_name
+                            else best_span.name
+                        )
+                        resolved_caller_line = best_span.start_line
+                        break
+        elif resolved_caller_sym and caller_lines:
+            for sp in extract_symbol_spans(caller_rel, caller_lines, max_symbols=300):
+                full_n = f"{sp.parent_name}.{sp.name}" if sp.parent_name else sp.name
+                if sp.kind in {"function", "method"} and (sp.name == resolved_caller_sym or full_n == resolved_caller_sym):
+                    resolved_caller_line = sp.start_line
+                    break
 
         defs: list[dict[str, Any]] = []
         seen: set[tuple[str, int, str]] = set()
@@ -1526,10 +1600,6 @@ class WorkspaceCodeBrowser:
 
         # Tier 1: direct imports from caller_rel
         if len(defs) < cap:
-            try:
-                caller_lines = caller_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
-                caller_lines = []
             imported_targets = self._extract_import_targets(caller_rel, caller_lines, indexed_rels)
             # Prioritize modules that explicitly imported ``short`` or ``qualifier``.
             imported_targets.sort(
@@ -1583,6 +1653,8 @@ class WorkspaceCodeBrowser:
         return {
             "tool": "code.resolve_callee",
             "caller_file": caller_rel,
+            "caller_symbol": resolved_caller_sym,
+            "caller_line": resolved_caller_line,
             "symbol": raw_sym,
             "resolution_source": source_tier,
             "definitions": defs,
@@ -1747,7 +1819,7 @@ class WorkspaceCodeBrowser:
             )
             descriptions["code.resolve_callee"] = (
                 "Resolve where a callee symbol called inside relpath is defined (import-aware downward jump). Args: "
-                '{"relpath":"path/to/caller","symbol":"calleeName","max_hits":6}'
+                '{"relpath":"path/to/caller","symbol":"calleeName","caller_symbol":"optionalCallerFn","max_hits":6}'
             )
             descriptions["code.inspect_function_ops"] = (
                 "List security-relevant operations, I/O/DB/exec sinks, and guards inside one function with exact 1-based lines. Args: "
@@ -1847,6 +1919,7 @@ class WorkspaceCodeBrowser:
                 "properties": {
                     "relpath": {"type": "string", "description": "Caller repo-relative file path"},
                     "symbol": {"type": "string", "description": "Callee symbol name"},
+                    "caller_symbol": {"type": "string", "description": "Optional enclosing caller function name"},
                     "max_hits": {"type": "integer"},
                 },
                 "required": ["relpath", "symbol"],
@@ -2088,11 +2161,17 @@ class WorkspaceCodeBrowser:
                 or kwargs.get("name")
                 or ""
             )
+            caller_symbol = str(
+                kwargs.get("caller_symbol")
+                or kwargs.get("from_symbol")
+                or ""
+            )
             max_hits = int(kwargs.get("max_hits") or kwargs.get("limit") or 6)
             return await asyncio.to_thread(
                 self.resolve_callee,
                 relpath,
                 symbol,
+                caller_symbol=caller_symbol,
                 max_hits=max_hits,
             )
 

@@ -1966,6 +1966,8 @@ class InteractiveAgentLoop:
 
         if tool_name == "code.resolve_callee":
             caller_rel = normalize_file_key(str(payload.get("caller_file") or canonical_args.get("relpath") or ""))
+            caller_sym = str(payload.get("caller_symbol") or canonical_args.get("caller_symbol") or "").strip()
+            caller_line = int(payload.get("caller_line") or 0)
             sym = str(payload.get("symbol") or canonical_args.get("symbol") or "").strip()
             defs = payload.get("definitions") or []
             if dead_ends is not None and not defs and sym:
@@ -1973,15 +1975,28 @@ class InteractiveAgentLoop:
                 return 0, 0
             if not caller_rel:
                 return 0, 0
-            caller_node = canonical_file_id(caller_rel)
+            if caller_sym:
+                caller_node = canonical_symbol_id(caller_rel, caller_sym)
+                caller_title = (
+                    f"{caller_rel}:{caller_line} {caller_sym}"
+                    if caller_line >= 1
+                    else f"{caller_rel} {caller_sym}"
+                )
+                caller_meta: dict[str, Any] = {"file": caller_rel, "symbol": caller_sym}
+                if caller_line >= 1:
+                    caller_meta["start_line"] = caller_line
+            else:
+                caller_node = canonical_file_id(caller_rel)
+                caller_title = caller_rel
+                caller_meta = {"file": caller_rel}
             graph.upsert_node(FactNode(
                 fact_id=caller_node,
                 kind=FactKind.CODE_LOCATION.value,
-                title=caller_rel,
-                summary=f"Caller module {caller_rel} referencing {sym}.",
+                title=caller_title,
+                summary=f"Caller {caller_sym or caller_rel} referencing {sym}.",
                 status="observed",
                 source_agent=agent,
-                metadata={"file": caller_rel},
+                metadata=caller_meta,
             ))
             nodes_added += 1
             for item in defs[:4]:

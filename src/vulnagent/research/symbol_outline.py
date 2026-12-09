@@ -127,7 +127,7 @@ _TS_ROUTE_DECORATOR_RE = re.compile(
     r"^\s*@(Get|Post|Put|Delete|Patch|All|Options|Head)\s*\(\s*['\"`]?([^'\"`)]*)"
 )
 _GO_ROUTE_RE = re.compile(
-    r"^\s*(?:\w+\.)?(?:HandleFunc|Handle|Get|Post|Put|Delete|Patch|Any)"
+    r"^\s*(?:\w+\.)?(?:HandleFunc|Handle|Get|Post|Put|Delete|Patch|Any|GET|POST|PUT|DELETE|PATCH|ANY)"
     r"\s*\(\s*\"([^\"]+)\""
 )
 _JAVA_ROUTE_RE = re.compile(
@@ -691,6 +691,67 @@ def extract_symbol_spans(
     language = _language_for(relpath)
     if language == "other":
         return []
+    if language == "python":
+        from vulnagent.research.ast_index import extract_python_ast_spans
+
+        py_spans = extract_python_ast_spans(lines, max_symbols=max_symbols)
+        if py_spans is not None:
+            return [
+                SymbolSpan(
+                    name=s.name,
+                    kind=s.kind,
+                    start_line=s.start_line,
+                    end_line=s.end_line,
+                    exported=s.exported,
+                    decorator_start_line=s.decorator_start_line,
+                    parent_name=s.parent_name,
+                )
+                for s in py_spans[:max_symbols]
+            ]
+    if language in {"c", "go"}:
+        from vulnagent.research.ast_index import extract_treesitter_spans
+
+        ts_spans = extract_treesitter_spans(relpath, lines, max_symbols=max_symbols)
+        if ts_spans is not None and (ts_spans or not lines):
+            out = [
+                SymbolSpan(
+                    name=s.name,
+                    kind=s.kind,
+                    start_line=s.start_line,
+                    end_line=s.end_line,
+                    exported=s.exported,
+                    decorator_start_line=s.decorator_start_line,
+                    parent_name=s.parent_name,
+                )
+                for s in ts_spans[:max_symbols]
+            ]
+            # Preserve Go route registrations (r.GET / http.HandleFunc) alongside Tree-sitter funcs.
+            if language == "go" and len(out) < max_symbols:
+                masked_go, comment_go = _mask_source_lines(lines, "go")
+                seen_go = {(s.kind, s.start_line) for s in out}
+                for idx_go, raw_go in enumerate(lines):
+                    num_go = idx_go + 1
+                    if num_go in comment_go:
+                        continue
+                    try:
+                        route_go = _route_symbol("go", raw_go)
+                    except (IndexError, re.error):
+                        route_go = None
+                    if route_go is not None and ("route", num_go) not in seen_go:
+                        end_go = _brace_block_end(masked_go, idx_go) if "{" in masked_go[idx_go] else num_go
+                        out.append(
+                            SymbolSpan(
+                                name=route_go["name"],
+                                kind="route",
+                                start_line=num_go,
+                                end_line=max(num_go, end_go),
+                                exported=True,
+                            )
+                        )
+                        seen_go.add(("route", num_go))
+                out.sort(key=lambda s: (s.start_line, s.end_line))
+            return out[:max_symbols]
+
     masked, comment_lines = _mask_source_lines(lines, language)
     if language == "yaml":
         return _extract_yaml_outline(lines, comment_lines)[:max_symbols]
