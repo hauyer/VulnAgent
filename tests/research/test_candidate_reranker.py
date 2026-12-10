@@ -107,3 +107,63 @@ def test_sigmoid_is_stable_at_extremes():
     assert sigmoid(0.0) == 0.5
     assert sigmoid(-800.0) == pytest.approx(0.0, abs=1e-12)
     assert sigmoid(800.0) == pytest.approx(1.0, abs=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# Offline training data: traced feature vectors must beat the findings fallback
+# ---------------------------------------------------------------------------
+def _load_trainer():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "experiments" / "train_vulngym_reranker.py"
+    spec = importlib.util.spec_from_file_location("_train_vulngym_reranker", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def _write_run(tmp_path):
+    finding = {
+        "origin": "llm",
+        "repo_url": "https://github.com/acme/widget",
+        "entry_point": {"file": "src/a.c", "line": 10},
+        "critical_operation": {"file": "src/a.c", "line": 40},
+    }
+    other = {
+        "origin": "cluster",
+        "repo_url": "https://github.com/acme/widget",
+        "entry_point": {"file": "src/b.c", "line": 5},
+        "critical_operation": {"file": "src/b.c", "line": 60},
+    }
+    run = tmp_path / "run"
+    (run / "evaluate").mkdir(parents=True)
+    (run / "decision_traces").mkdir()
+    (run / "findings.jsonl").write_text(
+        json.dumps(finding) + "\n" + json.dumps(other) + "\n", encoding="utf-8")
+    (run / "evaluate" / "eval_report.json").write_text(json.dumps({
+        "findings": [
+            {"index": 0, "repo_url": "https://github.com/acme/widget",
+             "matched_report_ids": ["GHSA-1"]},
+            {"index": 1, "repo_url": "https://github.com/acme/widget",
+             "matched_report_ids": []},
+        ]}), encoding="utf-8")
+    (run / "decision_traces" / "acme.json").write_text(json.dumps({
+        "candidate_features": [{
+            "key": ["src/a.c", 10, "src/a.c", 40],
+            "origin": "llm",
+            "heuristic_score": 0.5,
+            "features": {"snap_distance": 7.0, "sink_risk": 0.9},
+            "missing": [],
+        }]}), encoding="utf-8")
+    return run
+
+
+def test_traced_vectors_are_used_and_others_fall_back(tmp_path):
+    trainer = _load_trainer()
+    rows = trainer.load_run(_write_run(tmp_path))
+    assert [r["feature_source"] for r in rows] == [
+        "decision_trace", "findings_derived"]
+    assert rows[0]["features"]["snap_distance"] == 7.0
+    assert rows[0]["label"] == 1 and rows[1]["label"] == 0

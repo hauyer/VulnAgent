@@ -32,6 +32,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from vulnagent.benchmark.course_vulngym import normalize_course_path
 from vulnagent.research.candidate_reranker import (
     FEATURE_NAMES,
     RERANKER_SCHEMA,
@@ -40,6 +41,33 @@ from vulnagent.research.candidate_reranker import (
 )
 
 K_FOR_ACCEPTANCE = 5
+
+
+def _trace_feature_index(run_dir: Path) -> dict[tuple, dict]:
+    """Index ``candidate_features`` written by the interactive adapter.
+
+    The runtime path (``interactive_adapter``) records the exact 11-column
+    vector the reranker saw, keyed by the normalized
+    ``(entry_file, entry_line, sink_file, sink_line)`` tuple. Rebuilding from
+    ``findings.jsonl`` alone leaves six columns at zero, which teaches the model
+    nothing, so traced vectors win and the legacy derivation is only a fallback.
+    """
+    index: dict[tuple, dict] = {}
+    trace_dir = run_dir / "decision_traces"
+    if not trace_dir.is_dir():
+        return index
+    for path in sorted(trace_dir.glob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        for row in payload.get("candidate_features") or []:
+            key = tuple(row.get("key") or [])
+            features = row.get("features")
+            if len(key) != 4 or not isinstance(features, dict):
+                continue
+            index[key] = features
+    return index
 
 
 def load_run(run_dir: Path) -> list[dict]:
@@ -52,21 +80,33 @@ def load_run(run_dir: Path) -> list[dict]:
                 findings_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     report = json.loads(report_path.read_text(encoding="utf-8"))
     details = report.get("findings") or []
+    traced = _trace_feature_index(run_dir)
     rows: list[dict] = []
     for detail in details:
         index = detail.get("index")
         if not isinstance(index, int) or not 0 <= index < len(findings):
             continue
         finding = findings[index]
-        candidate = {
-            "origin": finding.get("origin"),
-            "entry_file": (finding.get("entry_point") or {}).get("file"),
-            "sink_file": (finding.get("critical_operation") or {}).get("file"),
-            "sources": [finding.get("origin") or ""],
-            "graph_supported": False,
-            "ranks": {},
-        }
-        features = features_from_candidate(candidate)
+        entry = finding.get("entry_point") or {}
+        sink = finding.get("critical_operation") or {}
+        traced_features = traced.get((
+            normalize_course_path(str(entry.get("file") or "")),
+            int(entry.get("line") or 0),
+            normalize_course_path(str(sink.get("file") or "")),
+            int(sink.get("line") or 0),
+        ))
+        source = "decision_trace"
+        if traced_features is None:
+            candidate = {
+                "origin": finding.get("origin"),
+                "entry_file": entry.get("file"),
+                "sink_file": sink.get("file"),
+                "sources": [finding.get("origin") or ""],
+                "graph_supported": False,
+                "ranks": {},
+            }
+            features = features_from_candidate(candidate)
+            traced_features, source = features.values, "findings_derived"
         repo = str(detail.get("repo_url") or finding.get("repo_url") or "")
         group = repo.rstrip("/").rsplit("/", 1)[-1].lower()
         label = 1 if detail.get("matched_report_ids") else 0
@@ -74,8 +114,9 @@ def load_run(run_dir: Path) -> list[dict]:
             "group": group,
             "repo_url": repo,
             "label": label,
-            "features": features.values,
-            "missing": features.missing,
+            "features": dict(traced_features),
+            "missing": [],
+            "feature_source": source,
         })
     return rows
 
@@ -174,6 +215,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="VulnGym run directory (repeatable)")
     parser.add_argument("--out", default="configs/reranker/vulngym_linear_v1.json")
     parser.add_argument("--folds", type=int, default=5)
+    parser.add_argument("--version", default="vulngym_linear_v1",
+                       help="config version tag written into the artefact")
     args = parser.parse_args(argv)
     if not args.run:
         parser.error("at least one --run is required")
@@ -182,8 +225,10 @@ def main(argv: list[str] | None = None) -> int:
     for run in args.run:
         loaded = load_run(Path(run))
         rows.extend(loaded)
+        traced = sum(1 for r in loaded if r["feature_source"] == "decision_trace")
         print(f"[data] {run}: {len(loaded)} candidates, "
-              f"{sum(r['label'] for r in loaded)} positives")
+              f"{sum(r['label'] for r in loaded)} positives, "
+              f"traced features {traced}/{len(loaded)}")
     if not rows:
         print("no labelled candidates found", file=sys.stderr)
         return 2
@@ -209,6 +254,15 @@ def main(argv: list[str] | None = None) -> int:
     for row in rows:
         for name in row["missing"]:
             missing_counts[name] += 1
+    source_counts: dict[str, int] = defaultdict(int)
+    for row in rows:
+        source_counts[row.get("feature_source", "unknown")] += 1
+    non_zero_rates = {
+        name: round(
+            sum(1 for row in rows if abs(float(row["features"].get(name, 0.0))) > 1e-9)
+            / len(rows), 4)
+        for name in FEATURE_NAMES
+    }
     dataset_hash = hashlib.sha256(
         json.dumps(sorted((r["group"], r["label"]) for r in rows)).encode()
     ).hexdigest()
@@ -220,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
 
     config = {
         "schema": RERANKER_SCHEMA,
-        "version": "vulngym_linear_v1",
+        "version": args.version,
         "feature_names": list(FEATURE_NAMES),
         "weights": {name: round(w, 6) for name, w in zip(FEATURE_NAMES, weights)},
         "intercept": round(intercept, 6),
@@ -242,12 +296,15 @@ def main(argv: list[str] | None = None) -> int:
                 "recall_at_5_vs_possible_hits": _mean("recall_at_k_vs_possible_hits"),
             },
             "offline_missing_feature_counts": dict(missing_counts),
+            "feature_source_counts": dict(source_counts),
+            "non_zero_feature_rates": non_zero_rates,
             "notes": (
-                "Offline records carry only origin/paths; route_slice_tier, "
-                "unguarded_signal, sink_risk, rrf_score and snap_distance come "
-                "from the live adapter at inference time and were therefore "
-                "trained at their neutral value. Metrics are computed per "
-                "repository group on held-out folds."
+                "Feature vectors come from the adapter's candidate_features "
+                "(decision_traces) when present; findings-derived rows are the "
+                "legacy fallback and leave six columns at their neutral value. "
+                "non_zero_feature_rates is measured on the training rows, so a "
+                "column near 0 means the dataset cannot inform it. Metrics are "
+                "computed per repository group on held-out folds."
             ),
         },
     }
