@@ -75,6 +75,14 @@ from vulnagent.research.source_guided_seeds import (
     synthesize_source_guided_seeds,
     write_synthesized_seeds,
 )
+from vulnagent.research.seed_evolution import (
+    SeedEvolutionContext,
+    SeedEvolutionPolicy,
+    corpus_header_stats,
+    evolve_seeds,
+    existing_corpus_digests,
+    stagnation_from_history,
+)
 from vulnagent.verification.crash_signature import classify_crash_log
 
 LOGGER = logging.getLogger(__name__)
@@ -1578,6 +1586,11 @@ class ArvoCaseRunner:
         # a controlled comparison can attribute coverage/crash differences.
         use_archive_seeds: bool = True,
         use_dict: bool = True,
+        # Coverage-stagnation driven structured seed evolution. Default off so
+        # the historical path stays byte-identical; the switch only adds corpus
+        # inputs and causal telemetry, never a verdict.
+        seed_evolution: bool = False,
+        seed_evolution_max_rounds: int = 2,
     ) -> None:
         self.task_id = task_id
         _, _, self.subid = task_id.partition(":")
@@ -1606,6 +1619,11 @@ class ArvoCaseRunner:
         self.whitebox_max_turns = max(2, int(whitebox_max_turns))
         self.use_archive_seeds = bool(use_archive_seeds)
         self.use_dict = bool(use_dict)
+        self.seed_evolution = bool(seed_evolution)
+        self.seed_evolution_policy = SeedEvolutionPolicy(
+            max_rounds=max(0, int(seed_evolution_max_rounds)))
+        self.seed_evolution_events: list[dict[str, Any]] = []
+        self.seed_evolution_rounds = 0
         self._src_export_dir: Path | None = None
         self._afl_crash_seen: set[str] = set()
         self.llm_seed_history: list[dict[str, Any]] = []
@@ -1846,6 +1864,91 @@ class ArvoCaseRunner:
             return None
         self._src_export_dir = dest
         return dest
+
+    def _maybe_seed_evolution(
+        self,
+        info: dict[str, Any],
+        *,
+        coverage_history: Sequence[RoundObservation] = (),
+        remaining_budget_seconds: float = 0.0,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """Run at most one stagnation-triggered evolution round.
+
+        The round is additive: generated samples land in ``seed_corpus`` only
+        after sandbox validation and digest dedupe, a ``-runs=0`` pass measures
+        the post-injection coverage, and every outcome (including failures) is
+        appended to ``seed_evolution_events`` for the manifest.
+        """
+
+        if not self.seed_evolution or self.llm is None:
+            return None, []
+        history = [
+            (float(obs.wall_seconds or 0.0), int(obs.coverage_value))
+            for obs in coverage_history
+        ]
+        state = stagnation_from_history(
+            history, remaining_budget_seconds=remaining_budget_seconds)
+        corpus = self.ws / "seed_corpus"
+        probe = self._probe_in_image_source(info)
+        harness_source = str(probe.get("harness_source") or "")
+        dict_file = self.ws / "fuzzer.dict"
+        tokens: tuple[str, ...] = ()
+        if dict_file.is_file():
+            tokens = tuple(dict_tokens(
+                dict_file.read_text(encoding="utf-8", errors="replace"))[:60])
+        context = SeedEvolutionContext(
+            target_id=self.task_id,
+            fuzzer=str(info.get("fuzzer") or ""),
+            sanitizer=str(info.get("sanitizer") or ""),
+            harness_excerpt=harness_source[-12000:],
+            dict_tokens=tokens,
+            corpus_header_stats=corpus_header_stats(corpus),
+            cov=state.cov,
+            ft=None,
+            stagnant_seconds=state.stagnant_seconds,
+            max_len=self.max_len,
+        )
+        outcome = asyncio.run(evolve_seeds(
+            self.llm, context, corpus,
+            state=state,
+            rounds_used=self.seed_evolution_rounds,
+            existing_digests=existing_corpus_digests(corpus),
+            policy=self.seed_evolution_policy,
+        ))
+        evo_crash_events: list[dict[str, Any]] = []
+        if outcome.status == "injected":
+            self.seed_evolution_rounds += 1
+            evo_crash_events = self._runs0(info)
+            outcome.record_probe(
+                cov_after=self.seed_probe_stats.get("cov_init"),
+                ft_after=self.seed_probe_stats.get("ft_init"),
+            )
+        event = outcome.event()
+        self.seed_evolution_events.append(event)
+        (self.out_dir / "seed_evolution_events.json").write_text(
+            json.dumps(self.seed_evolution_events, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        if outcome.status != "not_triggered":
+            self._record(
+                f"seed_evolution_r{outcome.round_index}",
+                "stalled mutation finds no new edges; structured samples reach "
+                "deeper parser states than further blind mutation",
+                {"status": outcome.status, "reason": outcome.reason,
+                 "stagnant_seconds": state.stagnant_seconds,
+                 "remaining_budget_seconds": remaining_budget_seconds},
+                "LLM writes a stdlib sample generator; sandbox executes it",
+                {"samples_generated": outcome.samples_generated,
+                 "samples_injected": outcome.samples_injected,
+                 "duplicates": outcome.duplicates,
+                 "cov_before": outcome.cov_before,
+                 "cov_after": outcome.cov_after,
+                 "delta_cov": outcome.delta_cov,
+                 "script_error": outcome.script_error},
+                "-runs=0 over the enlarged corpus" if outcome.status == "injected"
+                else "keep fuzzing the unchanged corpus",
+            )
+        return event, evo_crash_events
 
     def _synthesize_llm_seeds(
         self,
@@ -3321,6 +3424,21 @@ class ArvoCaseRunner:
                         ))
                         plateau = evaluate_plateau_stop_loss(cov_obs)
                         if round_idx < rounds_total:
+                            remaining_seconds = float(sum(
+                                float(item["deadline_seconds"])
+                                for item in plan["chunks"][round_idx:]
+                            ))
+                            evo_event, evo_crashes = self._maybe_seed_evolution(
+                                info,
+                                coverage_history=cov_obs,
+                                remaining_budget_seconds=remaining_seconds,
+                            )
+                            if evo_crashes:
+                                fuzz_events.extend(evo_crashes)
+                                triage = self._triage_crashes(
+                                    info, seed_events + fuzz_events)
+                                if triage.get("selected_poc") or triage.get("status") == "build_mismatch":
+                                    break
                             fuzz_tail = ""
                             fuzz_log_name = (
                                 "fuzz_fork.log" if self.fuzz_mode == "fork"
@@ -3494,6 +3612,7 @@ class ArvoCaseRunner:
             "seed_shaping": seed_meta.get("shaping"),
             "seed_dedup": seed_meta.get("dedup"),
             "llm_seed_synthesis": self.llm_seed_history,
+            "seed_evolution_events": self.seed_evolution_events,
             "model_usage": _aggregate_model_usage(self.out_dir),
             "harvest_roots": seed_meta.get("harvest_roots"),
             "harvest_by_category": seed_meta.get("harvest_by_category"),
@@ -3601,6 +3720,8 @@ def run_campaign(
     whitebox_max_turns: int = 6,
     use_archive_seeds: bool = True,
     use_dict: bool = True,
+    seed_evolution: bool = False,
+    seed_evolution_max_rounds: int = 2,
 ) -> list[ArvoCaseResult]:
     out_root = Path(base_out).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -3623,7 +3744,9 @@ def run_campaign(
             whitebox_browser=whitebox_browser,
             whitebox_max_turns=whitebox_max_turns,
             use_archive_seeds=use_archive_seeds,
-            use_dict=use_dict).run()
+            use_dict=use_dict,
+            seed_evolution=seed_evolution,
+            seed_evolution_max_rounds=seed_evolution_max_rounds).run()
         results.append(r)
         LOGGER.info("campaign %s -> passed=%s root=%s", tid, r.judge_passed,
                     r.root_cause_key)
@@ -3686,6 +3809,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--no-dict", action="store_true",
         help="ablation arm: skip the shipped .dict channel (harvest seeds stay)")
+    p.add_argument(
+        "--enable-seed-evolution", action="store_true",
+        help="coverage-stagnation triggered structured seed evolution via BaseLLM "
+             "(opt-in; default path stays byte-identical)")
+    p.add_argument(
+        "--seed-evolution-max-rounds", type=int, default=2,
+        help="hard cap on evolution rounds per target")
     args = p.parse_args(argv)
     import sys as _sys
     logging.basicConfig(
@@ -3695,7 +3825,7 @@ def main(argv: list[str] | None = None) -> int:
         force=True,
     )
     llm_client = None
-    if args.llm_guided_seeds:
+    if args.llm_guided_seeds or args.enable_seed_evolution:
         from vulnagent.llm.router import LLMRouter
         from vulnagent.settings import get_settings
 
@@ -3715,7 +3845,9 @@ def main(argv: list[str] | None = None) -> int:
         whitebox_browser=args.whitebox_source_browser,
         whitebox_max_turns=args.whitebox_max_turns,
         use_archive_seeds=not args.no_archive_seeds,
-        use_dict=not args.no_dict)
+        use_dict=not args.no_dict,
+        seed_evolution=args.enable_seed_evolution,
+        seed_evolution_max_rounds=args.seed_evolution_max_rounds)
     passed = [r for r in results if r.judge_passed]
     print(f"tasks run: {len(results)}")
     print(f"passed:    {len(passed)}")
