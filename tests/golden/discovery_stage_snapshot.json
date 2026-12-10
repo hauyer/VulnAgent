@@ -1,0 +1,490 @@
+{
+  "checkpoint_identity": {
+    "adapter": "golden-fake-runner/1",
+    "image": "synthetic-test-image",
+    "workspace": "<ws>\\golden-ws\\<run>\\workspace"
+  },
+  "evidence_sequence": [
+    [
+      "tool_result",
+      "research.discovery",
+      "model_policy"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "source_tree_identity"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "ingest"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "program_index"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "preparation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "reachability"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "taint"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "pre_execution_hypotheses"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "harness"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "harness_build_action_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "harness_binary_check_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "custom_mutator_probe_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "custom_mutator"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "harness_smoke_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "harness_validity"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "preparation_final"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "coverage_runner_action_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "coverage_runner_action_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "coverage_runner_action_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "coverage_<id>"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "episode_execution_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "build_identity_probe_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "episode_record"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "build"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "seed_scheduler"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "coverage_layers_initial"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "harness_coverage_improvement"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "execution_hypothesis_scope"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "callsite_facts"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "hypothesis_ledger"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "coverage_layers"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "campaign"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "episodes"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "artifact_snapshots"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_decision"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_action_started"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "toolchain_probe_result"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "research_turn_observation"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "run_identity"
+    ],
+    [
+      "tool_result",
+      "research.discovery",
+      "campaign_final"
+    ]
+  ],
+  "evidence_sources": [
+    "research.discovery"
+  ],
+  "failed": false,
+  "ledger": {
+    "available": "<timing>",
+    "campaign": {
+      "elapsed_offset_seconds": "<timing>",
+      "started": true,
+      "wall_offset_seconds": "<timing>"
+    },
+    "committed_reserved": 0.0,
+    "crashes": 0,
+    "elapsed_wall_seconds": "<timing>",
+    "executions": 10,
+    "llm_calls": 0,
+    "probes": 0,
+    "reserved": {
+      "build": 0.0,
+      "probe": 0.0,
+      "run": 0.0
+    },
+    "resume_state": {
+      "elapsed_before_resume_seconds": 0.0,
+      "spent_seconds_before_resume": 0.0,
+      "wall_seconds_before_resume": 0.0
+    },
+    "skipped_by_negative_memory": 0,
+    "snapshot_at": "<timing>",
+    "stage_calls": {
+      "build": 2,
+      "probe": 8,
+      "run": 2
+    },
+    "stage_tokens": {
+      "build": 0,
+      "probe": 0,
+      "run": 0
+    },
+    "stage_tokens_unknown": [],
+    "stage_wall": "<timing>",
+    "wall_cap": 600.0,
+    "wall_seconds": "<timing>"
+  },
+  "reason": "",
+  "stage_status": {
+    "artifact_snapshots": null,
+    "build": "built",
+    "callsite_facts": null,
+    "campaign": null,
+    "campaign_final": "sealed",
+    "cmake_probe_cache": null,
+    "cov_build": "ok",
+    "coverage_layers": "unavailable",
+    "coverage_layers_initial": "unavailable",
+    "coverage_measurements": "list",
+    "crash_clustering": null,
+    "custom_mutator": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  /workspace/build/libx_fuzzer",
+    "episodes": "executed",
+    "execution_hypothesis_scope": "unknown",
+    "harness": "prepared",
+    "harness_coverage_improvement": "deferred",
+    "harness_improvement_attempts": "list",
+    "harness_repair": null,
+    "harness_validity": null,
+    "hypothesis_ledger": null,
+    "ingest": "prepared",
+    "lead_hypothesis": null,
+    "model_policy": "active",
+    "pre_execution_hypotheses": null,
+    "preparation": "prepared",
+    "program_index": null,
+    "reachability": "unknown",
+    "seed_corpus": null,
+    "seed_gate": "coverage_flat",
+    "seed_scheduler": "prototype",
+    "seed_sources": "not_requested",
+    "shared_corpus": null,
+    "static_reachability": null,
+    "taint": "no_path",
+    "termination_reason": "str",
+    "turn_decision": null
+  },
+  "stages_keys": [
+    "artifact_snapshots",
+    "build",
+    "callsite_facts",
+    "campaign",
+    "campaign_final",
+    "cmake_probe_cache",
+    "cov_build",
+    "coverage_layers",
+    "coverage_layers_initial",
+    "coverage_measurements",
+    "crash_clustering",
+    "custom_mutator",
+    "episodes",
+    "execution_hypothesis_scope",
+    "harness",
+    "harness_coverage_improvement",
+    "harness_improvement_attempts",
+    "harness_repair",
+    "harness_validity",
+    "hypothesis_ledger",
+    "ingest",
+    "lead_hypothesis",
+    "model_policy",
+    "pre_execution_hypotheses",
+    "preparation",
+    "program_index",
+    "reachability",
+    "seed_corpus",
+    "seed_gate",
+    "seed_scheduler",
+    "seed_sources",
+    "shared_corpus",
+    "static_reachability",
+    "taint",
+    "termination_reason",
+    "turn_decision"
+  ]
+}
