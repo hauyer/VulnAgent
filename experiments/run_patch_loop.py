@@ -201,6 +201,7 @@ async def main_async(args: argparse.Namespace) -> int:
     rounds: list[dict[str, object]] = []
     previous: PatchDiffAttempt | None = None
     final = None
+    previous_build_sha = ""
 
     for round_index in range(1, args.max_rounds + 1):
         # The prompt is part of the audit trail: a round can only be explained
@@ -271,10 +272,20 @@ async def main_async(args: argparse.Namespace) -> int:
         final = (round_index, outcome)
         if outcome.verified:
             break
+        feedback = feedback_for(outcome)
+        if outcome.patched_build_sha256 and (
+                outcome.patched_build_sha256 == previous_build_sha):
+            feedback = (
+                "the rebuild is byte-identical to your previous attempt "
+                f"(build sha {outcome.patched_build_sha256[:12]}), so this edit "
+                "has no observable effect. Change the statement that performs "
+                "the unsafe operation itself.\n" + feedback)
+        if outcome.patched_build_sha256:
+            previous_build_sha = outcome.patched_build_sha256
         previous = PatchDiffAttempt(
             round_index=round_index,
             diff_text=suggestion.diff_text,
-            feedback=feedback_for(outcome),
+            feedback=feedback,
             applies_cleanly=outcome.applies_cleanly,
             compile_ok=outcome.applies_cleanly,
             crash_cleared=bool(outcome.poc_no_longer_triggers),
