@@ -4,6 +4,20 @@
 
 # 项目现状与近期工作
 
+## 2026-12-10 收官冲刺：多帧上下文、第二/三张补丁证书、特征落盘与 Skeptic 接线
+
+按 `final_sprint_execution_guide_2026-12-10`（基线 HEAD `f418286`）推进 Wave A→D，只跑定向用例，未再执行全量 `pytest`。
+
+- **Wave A-1 多帧 ASan 上下文**（commit `d5634a5`、`c27e8bc`）：`experiments/run_patch_loop.py` 新增 `extract_project_frames`（从 crash log 里挑最多 3 个**项目内**帧，过滤 `/usr/`、`/lib/`、`compiler-rt`、`libfuzzer` 等运行时帧，按 `path:line` 去重保序）、`build_source_context`（#0 半径 80 标 crash site，其余半径 50 标 caller）、CLI `--extra-frame`（append）与 `--auto-frames`（默认 3）。tinygltf 的 ASan 帧路径形如 `tests/fuzzer/build/../../..`，`awk` 直接打不开，因此补 `normalize_frame_path`（`posixpath.normpath`），在读取、抽取、去重三处统一归一。单测 14→17 passed，三个新用例都喂真实 ASan 文本。
+- **Wave A-2 第二张证书：`arvo:40617`（libexif）**。第一次跑 4 轮全失败，两个原因都值得记：`--fuzzer` 传了 `/out/exif_loader_fuzzer`，而 validator 自己会拼 `/out/`，导致 `/out//out/...: No such file`、`poc_exit 127`；改成裸名后 4 个 diff 仍全部重复添加 `exif-data.c:204` 已存在的 `if (s > size - doff) return 0;`。读镜像并对照上游 fix commit `4bd5cd6` 后确认真实缺陷在 `exif_data_load_data` 的 APP1 段：`len` 读自文件却未与 `ds` 比较，`d += 2; ds = len - 2;` 把 `ds` 抬到缓冲区之外。第二次跑加 `--extra-frame /src/libexif/libexif/exif-data.c:921` 后第 2 轮 `verified=true`，diff 为 `ds = (len > ds) ? ds : len - 2;`；证书 `artifacts/patch_loop_2026-12/arvo-40617_run2/round-2/patch_certificate.json`：`patch_sha256=0b5f649e…`、`poc 1→0`、`ft 1774→1774`、`build_identity_changed=true`、`new_crashes_on_fixed=false`、`vuln_build=275b6d28…`、`patched_build=8a606fa6…`。**该帧是人工用 `--extra-frame` 补的**，报告里必须这样标注，不能写成自动发现。
+- **Wave A-2 第三张证书：`arvo:42123`（tinygltf）**：第 1 轮即 `verified=true`，diff 在 `tiny_gltf.h:5764` 起给 `primitive.attributes` 循环加 accessor 与 bufferView 双索引越界检查；`poc 1→0`、`ft 1900→1902`、`patch_sha256=1ae28a1f…`。为绕开帧路径问题用裸名 `fuzz_gltf` 与 `--crash-frame /src/tinygltf/tiny_gltf.h:5769`。
+- **`arvo:18140`（jsoncpp）止损，根因不在库**：定位到 `n132/arvo:18140-fix` 的 HEAD 是 `2e33c21 Fix fuzzer off by one error (#1047)`，缺陷在 `fuzz/fuzz.cpp` 传给 `CharReader::parse` 的长度差一；ASan 栈 #0–#5 全在 `json_reader.cpp`，harness 帧永远不出现，多帧上下文救不了，而“修 harness”不属于产品修复。此前两批 8 轮失败（6 种等价改写）一并作废，不再重试。
+- **Wave B-1 11 维特征真正落盘**（commit `a3c7fbd`）：`interactive_adapter` 新增 `sink_kind_at()`（按 `SINK_BY_NAME` 生成的行内调用点正则，判该行是 exec/path/memcpy/str_write/fmt/free/privilege/alloc 哪一类），分支循环补 `rec["snap_distance"]`，评分循环补 `rec["fusion"]` 与 `rec["sink_category"]`，`validated` 之后按 `(entry_file, entry_line, sink_file, sink_line)` 把 `features_from_candidate` 的 11 列原样写进 `trace_payload["candidate_features"]`，并加 `skeptic_telemetry`。`candidate_reranker.SINK_RISK` 补入 catalog kind 口径。这一步解决的是历史 run 六列全零、模型只学得到 origin 与 same_file 的问题。
+- **Wave B-2 Skeptic 接入主链**：`_run_dual_parallel_localization` 新增 `enable_skeptic / skeptic_top_k`，在 rerank 之后、派生锚点之前调用 `SkepticVerifier(...).review()`，只把 `verdict.demotable` 的候选经 `demote_verified_refutations` 下沉到尾部（不删），每个被审候选写 `rec["skeptic_verdict"]`；`course_vulngym_batch` 新增 `--enable-skeptic` / `--skeptic-top-k`（默认 8）并逐层透传。定向回归 `tests/research/test_skeptic_verifier.py` + `test_candidate_reranker.py` + `tests/benchmark_course` 共 **348 passed, 1 skipped**。
+- **Wave C Stage 5 种子/词典消融已接线**：`course_arvo_campaign` 新增 `use_archive_seeds` / `use_dict`（默认开，生产路径不变），CLI `--no-archive-seeds` / `--no-dict`，`extract_seeds` 步骤把“哪一路被消融”写进 evidence；新增 `experiments/run_stage5_seed_ablation.ps1` 与 `experiments/summarize_stage5_ablation.py`。单靶 pilot（`arvo:40617`，n=1，120s）落盘 `artifacts/stage5_ablation_2026-12/table.md`：`all_on` cov 1148、`no_archive_seeds` cov_init 912→812 / cov 1120、`no_dict` cov 1163；三臂均 0 崩溃并标 `no_crash_in_budget`。n=1/120s 只能当 smoke，不构成速率结论，此前的“入口不支持机制消融”这一阻塞已解除。
+- **门禁**：`tests/contracts tests\architecture` 曾因 `status.md` 涨到 103 行失败，改回 100 行后通过（`test_status_doc_bound` 2 passed），整包 **112 passed**；`scripts/build_course_delivery.py --check` 通过（6 条 legacy 缺字段告警保持原状）；证书审计重跑为 **complete 4 / partial 2 / unavailable 35**。全量 `pytest` 按用户要求未执行。
+- **未完成项（如实）**：`uncovered20 + --enable-skeptic` 的盲评数字尚在运行中，因此本轮**没有**“Skeptic 提升召回”的结论；`vulngym_linear_v2.json` 也尚未训练（特征落盘已就位，等这轮 run 的 `decision_traces`）。
+
 ## 2026-12-10 阶段推进：第一张“模型补丁 → 容器证实”的修复证书
 
 本轮按《next_stage_execution_guide_2026-12-10》逐阶段推进，只跑与改动相关的定向用例，未再执行全量 `pytest`。
