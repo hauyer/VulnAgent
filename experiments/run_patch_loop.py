@@ -41,6 +41,7 @@ from vulnagent.verification.container_patch_validator import ContainerPatchValid
 from vulnagent.verification.patch_generator import (
     PatchDiffAttempt,
     PatchGenerator,
+    build_patch_prompt,
     diff_target_path,
     reanchor_unified_diff,
 )
@@ -110,6 +111,38 @@ def crash_excerpt(path: Path, limit: int = 6000) -> str:
     return text[:head] + "\n...\n" + text[-(limit - head):]
 
 
+def asan_summary(text: str) -> str:
+    """Extract the few lines that decide whether a patch worked.
+
+    Reporting only "still crashes" lets a model repeat the same edit; naming the
+    use site and the freeing frame lets it see that the free itself is unchanged.
+    """
+    lines: list[str] = []
+    block = "use"
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if "ERROR: AddressSanitizer" in stripped:
+            lines.append(stripped[:200])
+            block = "use"
+            continue
+        if stripped.startswith("freed by thread"):
+            lines.append(stripped[:120])
+            block = "free"
+            continue
+        if stripped.startswith("previously allocated by thread"):
+            lines.append(stripped[:120])
+            block = "alloc"
+            continue
+        if stripped.startswith("#") and " in " in stripped:
+            try:
+                depth = int(stripped.split()[0].lstrip("#"))
+            except ValueError:
+                continue
+            if depth <= 2:
+                lines.append(f"[{block}] {stripped[:170]}")
+    return "\n".join(lines)
+
+
 def feedback_for(outcome) -> str:
     """Build the next-round feedback from what really happened."""
     lines: list[str] = []
@@ -124,9 +157,16 @@ def feedback_for(outcome) -> str:
             lines.append("patch did not apply or the rebuild produced the same binary")
     elif not outcome.poc_no_longer_triggers:
         poc_log = outcome.artifact_paths.get("poc_after_log") or ""
-        lines.append("the rebuilt binary still crashes on the provided PoC:")
+        lines.append(
+            "the rebuilt binary still crashes on the provided PoC. The frames "
+            "below are from the REBUILT binary, so any line you added is in "
+            "place and the reported free is still the one that runs:")
         if poc_log and Path(poc_log).is_file():
-            lines.append(tail_text(Path(poc_log), 2000))
+            text = Path(poc_log).read_text(encoding="utf-8", errors="replace")
+            summary = asan_summary(text)
+            if summary:
+                lines.extend(["[sanitizer]", summary])
+            lines.append(crash_excerpt(Path(poc_log), 3000))
     elif outcome.regression is not None and not outcome.regression.fix_validated:
         lines.append(
             "regression gate failed: "
@@ -163,6 +203,19 @@ async def main_async(args: argparse.Namespace) -> int:
     final = None
 
     for round_index in range(1, args.max_rounds + 1):
+        # The prompt is part of the audit trail: a round can only be explained
+        # if the exact evidence the model saw is kept next to its diff.
+        round_dir = out_root / f"round-{round_index}"
+        round_dir.mkdir(parents=True, exist_ok=True)
+        prompt = build_patch_prompt(
+            project=args.project,
+            root_cause=args.root_cause,
+            crash_log=crash_log,
+            source_context=source_context,
+            previous_attempt=previous,
+        )
+        (round_dir / "prompt.txt").write_text(
+            prompt, encoding="utf-8", newline="\n")
         suggestion = await generator.generate_llm_diff(
             llm=llm,
             project=args.project,
@@ -172,8 +225,6 @@ async def main_async(args: argparse.Namespace) -> int:
             previous_attempt=previous,
             round_index=round_index,
         )
-        round_dir = out_root / f"round-{round_index}"
-        round_dir.mkdir(parents=True, exist_ok=True)
         if not suggestion.diff_text:
             rounds.append({"round": round_index, "status": "no_diff",
                            "note": suggestion.note})

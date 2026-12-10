@@ -108,6 +108,11 @@ def build_patch_prompt(
         "build tree is /src/<project>/ in the image. Fix the memory-safety defect "
         "itself; do not delete functionality, do not return early to skip parsing, "
         "and do not change the fuzzer harness. Keep the change minimal.",
+        "Reason from the sanitizer stacks: the report names the thread that freed "
+        "the memory and the thread that still reads it. If they differ, the fix "
+        "must make the free happen only after every reader has finished, and "
+        "setting a pointer to NULL does not stop another thread from using the "
+        "stale address it already holds.",
         "Diff hygiene: one file only; every hunk must copy the surrounding lines "
         "exactly as printed above; the two counts in each @@ header must equal "
         "the number of old and new lines actually in that hunk; never remove a "
