@@ -60,6 +60,21 @@ _CLASS_HANDLER_RE = re.compile(
 _FROM_RE = re.compile(r"""\bfrom\s+['"](\.{1,2}/[^'"]+)['"]""")
 _REQUIRE_RE = re.compile(r"""\brequire\(\s*['"](\.{1,2}/[^'"]+)['"]\s*\)""")
 
+#: Next.js App Router and SvelteKit ``+server.ts``: the HTTP method *is* the
+#: handler, so ``export async function POST(`` is a route entry point even
+#: though no router object is ever called.
+_EXPORTED_HTTP_METHOD_RE = re.compile(
+    r"^[ \t]*export\s+(?:async\s+)?function\s+"
+    r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*\(",
+    re.MULTILINE,
+)
+
+#: NestJS: ``@Get(':id')`` / ``@Post()`` handlers on a ``@Controller`` class.
+_NEST_DECORATOR_RE = re.compile(
+    r"^[ \t]*@(?:Get|Post|Put|Patch|Delete|All|Controller)\s*\(",
+    re.MULTILINE,
+)
+
 
 def _line_numbers(pattern: re.Pattern[str], text: str, limit: int) -> list[int]:
     found: list[int] = []
@@ -75,9 +90,23 @@ def _line_numbers(pattern: re.Pattern[str], text: str, limit: int) -> list[int]:
 
 
 def route_declaration_lines(text: str, *, limit: int = 6) -> list[int]:
-    """1-based lines of ``app.get`` / ``router.post`` / ``fastify.route`` calls."""
+    """1-based lines of ``app.get`` / ``router.post`` / ``fastify.route`` calls.
 
-    return _line_numbers(_ROUTE_CALL_RE, text, limit)
+    Also covers file-based routers (Next.js App Router, SvelteKit
+    ``+server.ts``) whose exported HTTP-method function is the route, and
+    NestJS ``@Get/@Post/@Controller`` decorators.
+    """
+
+    found = _line_numbers(_ROUTE_CALL_RE, text, limit)
+    for pattern in (_EXPORTED_HTTP_METHOD_RE, _NEST_DECORATOR_RE):
+        if len(found) >= limit:
+            break
+        for line in _line_numbers(pattern, text, limit):
+            if line not in found:
+                found.append(line)
+            if len(found) >= limit:
+                break
+    return sorted(found)
 
 
 def exported_handler_lines(text: str, *, limit: int = 4) -> list[int]:

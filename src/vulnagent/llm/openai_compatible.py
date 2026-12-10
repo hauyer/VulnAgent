@@ -14,7 +14,7 @@ import ssl
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from time import monotonic
-from typing import Any
+from typing import Any, Mapping, Sequence
 from urllib.parse import urlparse
 from urllib.request import getproxies, proxy_bypass
 
@@ -163,6 +163,8 @@ class OpenAICompatibleLLM(BaseLLM):
         circuit_cooldown_seconds: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
         pricing: LLMPricing | None = None,
+        extra_body: Mapping[str, Any] | None = None,
+        degradable_fields: Sequence[str] | None = None,
     ) -> None:
         if not api_key.strip():
             raise ValueError(f"{self.provider} API key is required")
@@ -223,6 +225,17 @@ class OpenAICompatibleLLM(BaseLLM):
         self.circuit_cooldown_seconds = circuit_cooldown_seconds
         self._transport = transport
         self.pricing = pricing
+        # Provider-specific thinking switches (e.g. Qwen's
+        # ``enable_thinking: false`` or ``thinking: {"type": "disabled"}"``)
+        # that the OpenAI-compatible schema does not standardise. They are sent
+        # verbatim and, when the server rejects them with HTTP 400, dropped
+        # once and remembered so the same call never fails twice.
+        self.extra_body: dict[str, Any] = dict(extra_body or {})
+        self.degradable_fields: tuple[str, ...] = tuple(
+            degradable_fields
+            if degradable_fields is not None
+            else tuple(self.extra_body) + ("thinking", "reasoning_effort"))
+        self._degraded_payload_fields: set[str] = set()
         self._request_slot_lock = asyncio.Lock()
         self._request_semaphore = asyncio.Semaphore(concurrency)
         self._last_request_started = 0.0
@@ -273,6 +286,8 @@ class OpenAICompatibleLLM(BaseLLM):
             circuit_cooldown_seconds=self.circuit_cooldown_seconds,
             transport=self._transport,
             pricing=self.pricing,
+            extra_body=self.extra_body,
+            degradable_fields=self.degradable_fields,
         )
 
     async def _wait_for_request_slot(self) -> None:
@@ -296,6 +311,28 @@ class OpenAICompatibleLLM(BaseLLM):
                     r"[A-Za-z0-9._:/-]+", value):
                 return value
         return None
+
+    def _degrade_payload_fields(self, payload: dict[str, Any]) -> list[str]:
+        """Drop one round of optional fields after an HTTP 400.
+
+        Bounded to two rounds so a genuinely malformed request still fails with
+        the provider's error instead of being retried forever.
+        """
+        if len(self._degraded_payload_fields) >= 2:
+            return []
+        dropped = [
+            name for name in self.degradable_fields
+            if name in payload and name not in self._degraded_payload_fields
+        ]
+        if not dropped:
+            return []
+        for name in dropped:
+            payload.pop(name, None)
+            self._degraded_payload_fields.add(name)
+        LOGGER.info(
+            "%s gateway rejected optional payload fields %s; retrying without "
+            "them", self.provider, dropped)
+        return dropped
 
     @staticmethod
     def _record_attempt(
@@ -466,7 +503,7 @@ class OpenAICompatibleLLM(BaseLLM):
 
         maximum_attempts = 1 + len(self.rate_limit_retry_delays) + len(
             self.transient_retry_delays
-        )
+        ) + (1 if self.degradable_fields else 0)
         rate_retries = 0
         transient_retries = 0
         total_retry_delay = 0.0
@@ -601,6 +638,23 @@ class OpenAICompatibleLLM(BaseLLM):
                     retryable=True, attempts=tuple(attempts),
                 )
 
+            if status_code == 400:
+                # A thinking switch the gateway does not know (Qwen
+                # ``enable_thinking`` / ``thinking``), or a ``reasoning_effort``
+                # value it cannot parse, comes back as HTTP 400. Drop the
+                # offending optional field once, remember it, and retry; if the
+                # 400 persists it is a real request error and surfaces below.
+                dropped = self._degrade_payload_fields(payload)
+                if dropped:
+                    self._record_attempt(
+                        attempts, attempt=attempt_no, status="degraded_retry",
+                        started_at=attempt_started_at, started=attempt_started,
+                        status_code=status_code,
+                        error_category="unsupported_payload_field",
+                        request_id=request_id,
+                    )
+                    continue
+
             if 500 <= status_code <= 599:
                 can_retry = (
                     transient_retries < len(self.transient_retry_delays)
@@ -708,6 +762,7 @@ class OpenAICompatibleLLM(BaseLLM):
             "response_format",
             "thinking",
             "reasoning_effort",
+            "extra_body",
         }
         unexpected = sorted(set(kwargs).difference(allowed))
         if unexpected:
@@ -725,6 +780,11 @@ class OpenAICompatibleLLM(BaseLLM):
             thinking=kwargs.get("thinking"),
             reasoning_effort=kwargs.get("reasoning_effort"),
         )
+        call_extra = kwargs.get("extra_body")
+        if isinstance(call_extra, Mapping):
+            for key, value in call_extra.items():
+                if key not in self._degraded_payload_fields:
+                    payload[str(key)] = value
         return await self._dispatch_chat_payload(
             payload,
             wire_to_logical=None,
@@ -751,7 +811,7 @@ class OpenAICompatibleLLM(BaseLLM):
         """
         if not messages:
             raise ValueError("messages must be non-empty")
-        allowed = {"thinking", "reasoning_effort"}
+        allowed = {"thinking", "reasoning_effort", "extra_body"}
         unexpected = sorted(set(kwargs).difference(allowed))
         if unexpected:
             raise ValueError(f"unsupported LLM options: {', '.join(unexpected)}")
@@ -819,6 +879,11 @@ class OpenAICompatibleLLM(BaseLLM):
             thinking=kwargs.get("thinking"),
             reasoning_effort=kwargs.get("reasoning_effort"),
         )
+        call_extra = kwargs.get("extra_body")
+        if isinstance(call_extra, Mapping):
+            for key, value in call_extra.items():
+                if key not in self._degraded_payload_fields:
+                    payload[str(key)] = value
         if wire_tools:
             payload["tools"] = wire_tools
             if tool_choice:
@@ -898,6 +963,12 @@ class OpenAICompatibleLLM(BaseLLM):
                 )
             else:
                 payload["thinking"] = effort.as_thinking()
+        # Provider-specific switches last, so an explicit ``extra_body`` wins
+        # over the generic mapping above (that is its whole purpose).
+        for key, value in self.extra_body.items():
+            if key in self._degraded_payload_fields:
+                continue
+            payload[key] = value
         return payload
 
     async def _dispatch_chat_payload(

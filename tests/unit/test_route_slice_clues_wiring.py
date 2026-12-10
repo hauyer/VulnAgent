@@ -129,3 +129,37 @@ def test_telemetry_records_an_unavailable_slicer(tmp_path: Path, monkeypatch) ->
     assert telemetry["slicer_reason"] == "node_runtime_unavailable"
     assert telemetry["files_scanned"] == 2
     assert telemetry["sliced_count"] == 0
+
+
+PY_ROUTE_FILE = """\
+from flask import Flask, request
+import os
+
+app = Flask(__name__)
+
+
+@app.route("/run")
+def run():
+    cmd = request.args.get("cmd")
+    return os.system(cmd)
+"""
+
+
+def test_python_route_file_is_sliced_into_the_same_telemetry(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(PY_ROUTE_FILE, encoding="utf-8")
+    clues, telemetry = _route_slice_clues(
+        tmp_path, [], seed_hits=[_seed("app.py")],
+    )
+    multilang = telemetry.get("multilang") or {}
+    assert multilang["status"] == "ok", telemetry
+    assert multilang["languages"]["python"] == 1
+    assert multilang["sliced_count"] == 1
+    assert "app.py" in clues and "os.system" in clues
+
+
+def test_no_go_or_python_route_keeps_multilang_explicitly_empty(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    _, telemetry = _route_slice_clues(root, [], seed_hits=[_seed("routes/run.ts")])
+    multilang = telemetry.get("multilang") or {}
+    assert multilang["status"] == "no_route_declarations"
+    assert multilang["routes_checked"] == 0

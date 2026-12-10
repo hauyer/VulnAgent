@@ -219,3 +219,49 @@ def test_comment_and_blank_lines_are_not_code():
     assert not _line_carries_code("12: -- sql comment")
     # A colon inside the source line must not be mistaken for the separator.
     assert _line_carries_code("12: if (!target.startsWith('/srv')) {")
+
+
+def test_two_hop_arrow_const_helper_is_followed(tmp_path: Path):
+    """Route -> arrow-const helper in another file -> sink must still slice."""
+
+    (tmp_path / "src").mkdir()
+    route_path = tmp_path / "src" / "route.ts"
+    route_path.write_text(
+        "import express from \"express\";\n"
+        "import { runPipeline } from \"./lib/pipeline\";\n"
+        "\n"
+        "const app = express();\n"
+        "\n"
+        "app.post(\"/build\", (req, res) => {\n"
+        "  const cmd = req.body.command;\n"
+        "  runPipeline(cmd);\n"
+        "  res.send(\"ok\");\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    lib = tmp_path / "src" / "lib"
+    lib.mkdir()
+    helper_path = lib / "pipeline.ts"
+    helper_path.write_text(
+        "import { execFile } from \"child_process\";\n"
+        "\n"
+        "export const runPipeline = async (command: string) => {\n"
+        "  execFile(command, () => undefined);\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    files = [
+        ("src/route.ts", hashlib.sha256(route_path.read_bytes()).hexdigest()),
+        ("src/lib/pipeline.ts", hashlib.sha256(helper_path.read_bytes()).hexdigest()),
+    ]
+    result = slice_typescript_routes(
+        source_root=tmp_path,
+        files=files,
+        routes=[("src/route.ts", 6)],
+        sink_patterns=("execFile",),
+    )
+    if result["status"] != "ok":
+        pytest.skip(f"typescript runtime unavailable: {result['reason']}")
+    route = result["routes"][0]
+    assert route["relation_status"] == "sliced"
+    assert route["paths"][0]["sink_file"] == "src/lib/pipeline.ts"

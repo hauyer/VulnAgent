@@ -1072,3 +1072,58 @@ async def test_planner_falls_back_without_failing_the_pipeline() -> None:
     assert advisory["status"] == "fallback"
     assert advisory["error_type"] == "RuntimeError"
     assert result.messages[0].payload["selected_agents"][0] == "binary_analysis"
+
+
+@pytest.mark.asyncio
+async def test_unknown_thinking_field_is_dropped_once_after_http_400() -> None:
+    """A gateway that rejects ``enable_thinking`` must be retried without it."""
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if "enable_thinking" in payload:
+            return httpx.Response(
+                400, json={"error": {"message": "unknown field enable_thinking"}}
+            )
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "ok"}}]}
+        )
+
+    adapter = DeepSeekAdapter(
+        api_key="test-secret",
+        base_url="https://api.deepseek.test",
+        model="deepseek-v4-flash",
+        transport=httpx.MockTransport(handler),
+        extra_body={"enable_thinking": False},
+    )
+
+    assert await adapter.generate("hello") == "ok"
+    assert seen[0]["enable_thinking"] is False
+    assert "enable_thinking" not in seen[1]
+    # the degradation is remembered: the next call never sends it again
+    assert await adapter.generate("again") == "ok"
+    assert "enable_thinking" not in seen[2]
+
+
+@pytest.mark.asyncio
+async def test_accepted_extra_body_field_is_sent_verbatim() -> None:
+    payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "ok"}}]}
+        )
+
+    adapter = DeepSeekAdapter(
+        api_key="test-secret",
+        base_url="https://api.deepseek.test",
+        model="deepseek-v4-flash",
+        transport=httpx.MockTransport(handler),
+        extra_body={"thinking": {"type": "disabled"}},
+    )
+
+    assert await adapter.generate("hello") == "ok"
+    assert payloads[0]["thinking"] == {"type": "disabled"}
+

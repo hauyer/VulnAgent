@@ -887,6 +887,12 @@ class InteractiveAgentLoop:
         usage_records: list[LLMUsage] = []
         seen_signatures: set[str] = set()
         consecutive_stalls = 0
+        # A thinking model can burn the whole max_tokens budget in
+        # ``reasoning_content`` and return empty ``content`` with no tool call.
+        # One bounded reformat retry recovers those turns; a second empty reply
+        # is recorded as a degraded route instead of being retried again.
+        empty_content_retries = 0
+        degraded_routes: list[dict[str, Any]] = []
         total_tool_calls = 0
         read_calls_total = 0
         overlap_skips = 0
@@ -988,6 +994,7 @@ class InteractiveAgentLoop:
             active_tools: Sequence[LLMToolDefinition],
             *,
             tool_choice: str | dict[str, Any] | None = None,
+            max_tokens: int | None = None,
         ) -> tuple[LLMResponse | None, str, bool]:
             call_started_iso = utc_now_iso()
             call_clock = time.monotonic()
@@ -995,7 +1002,9 @@ class InteractiveAgentLoop:
             try:
                 call_kw: dict[str, Any] = {
                     "tools": active_tools,
-                    "max_tokens": self.config.max_output_tokens,
+                    "max_tokens": (
+                        int(max_tokens) if max_tokens is not None
+                        else self.config.max_output_tokens),
                     "temperature": self.config.temperature,
                 }
                 if tool_choice is not None:
@@ -1183,6 +1192,55 @@ class InteractiveAgentLoop:
 
             # Case 2: No tool calls returned — parse assistant text as JSON answer if possible.
             if not resp.tool_calls:
+                if not (resp.text or "").strip() and empty_content_retries < 1:
+                    # Pure-reasoning truncation: the reply carried no text and
+                    # no tool call. One reformat retry with a bigger budget is
+                    # the only sanctioned recovery (no silent zero-candidate turn).
+                    empty_content_retries += 1
+                    messages.append(
+                        LLMMessage(
+                            role="user",
+                            content=(
+                                "Previous turn returned empty content. Output ONLY the "
+                                "required tool call or final JSON object directly, without "
+                                "lengthy reasoning."
+                            ),
+                        )
+                    )
+                    retry_resp, retry_err, retry_budget = await _call_native(
+                        turn,
+                        active_tools,
+                        max_tokens=max(2048, self.config.max_output_tokens),
+                    )
+                    if retry_resp is not None:
+                        resp = retry_resp
+                        messages.append(
+                            LLMMessage(
+                                role="assistant",
+                                content=resp.text,
+                                tool_calls=resp.tool_calls,
+                            )
+                        )
+                        degraded_routes.append({
+                            "turn": turn,
+                            "action": "empty_content_reformat",
+                            "recovered": bool(
+                                (resp.text or "").strip() or resp.tool_calls),
+                        })
+                    else:
+                        degraded_routes.append({
+                            "turn": turn,
+                            "action": "empty_content_reformat",
+                            "recovered": False,
+                            "error": retry_err[:200],
+                            "budget_exhausted": retry_budget,
+                        })
+                if not resp.tool_calls and not (resp.text or "").strip():
+                    degraded_routes.append({
+                        "turn": turn,
+                        "action": "degraded_empty_route",
+                        "recovered": False,
+                    })
                 try:
                     parsed_txt = _parse_json_object(resp.text)
                 except Exception:
@@ -1537,6 +1595,8 @@ class InteractiveAgentLoop:
             "dead_end_zero_hits": len(dead_ends.zero_hit_queries),
             "dead_end_guarded": len(dead_ends.guarded_locations),
             "frontier_hints_received": frontier_hints_received,
+            "degraded_routes": degraded_routes,
+            "empty_content_retries": empty_content_retries,
             "prompt_tokens": p_tok,
             "cached_prompt_tokens": c_tok,
             "completion_tokens": o_tok,

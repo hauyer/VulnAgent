@@ -184,14 +184,26 @@ function functionBody(fn) {
 
 function buildFunctionIndex(sources) {
   const index = new Map();
+  const add = (name, rel, sf, fn) => {
+    if (!name || !functionBody(fn) || index.has(name)) return;
+    index.set(name, { rel, sf, fn });
+  };
   for (const [rel, sf] of sources.entries()) {
     activeSourceFile = sf;
     const visit = (node) => {
       if (ts.isFunctionDeclaration(node) && node.name && ts.isIdentifier(node.name)) {
-        const body = functionBody(node);
-        if (body && !index.has(node.name.text)) {
-          index.set(node.name.text, { rel, sf, fn: node });
-        }
+        add(node.name.text, rel, sf, node);
+      } else if (ts.isVariableDeclaration(node)
+          && ts.isIdentifier(node.name) && node.initializer
+          && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) {
+        // `export const run = async (req) => { ... }` is the shape most
+        // Next.js/Hono/SvelteKit handlers take; without it a second hop into
+        // those helpers can never be resolved.
+        add(node.name.text, rel, sf, node.initializer);
+      } else if (ts.isMethodDeclaration(node) && node.name && ts.isIdentifier(node.name)) {
+        // Class methods are reached as `this.repo.run()`; keying on the bare
+        // method name keeps resolution rule-based instead of type-aware.
+        add(node.name.text, rel, sf, node);
       }
       for (const child of childrenOf(node)) visit(child);
     };

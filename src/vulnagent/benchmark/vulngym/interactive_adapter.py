@@ -353,7 +353,17 @@ def _route_slice_clues(
     telemetry["import_files"] = len(imported)
     if not routes:
         telemetry["status"] = "no_route_declarations"
-        return "", telemetry
+        # A Go/Python-only repository has no JS/TS routes but is still sliceable.
+        multilang_clues, multilang_telemetry = _multilang_route_slice_clues(
+            source_root,
+            anomalies,
+            seed_hits=seed_hits,
+            max_routes=max_routes,
+            max_files=max_files,
+        )
+        telemetry["multilang"] = multilang_telemetry
+        telemetry["clues_injected_chars"] = len(multilang_clues)
+        return multilang_clues, telemetry
 
     files: list[tuple[str, str]] = []
     for relpath in [*route_files, *imported][:max_files]:
@@ -424,7 +434,118 @@ def _route_slice_clues(
                 "callee": str(path.get("callee") or ""),
             })
     telemetry["sliced_pairs"] = sliced_pairs
+    multilang_clues, multilang_telemetry = _multilang_route_slice_clues(
+        source_root,
+        anomalies,
+        seed_hits=seed_hits,
+        max_routes=max_routes,
+        max_files=max_files,
+    )
+    telemetry["multilang"] = multilang_telemetry
+    if multilang_clues:
+        telemetry["clues_injected_chars"] += len(multilang_clues)
+        return f"{clues}\n{multilang_clues}".strip(), telemetry
     return clues, telemetry
+
+
+def _multilang_route_slice_clues(
+    source_root: Path,
+    anomalies: list[dict[str, Any]],
+    *,
+    seed_hits: list[FileHit] | None = None,
+    max_routes: int = 12,
+    max_files: int = 40,
+) -> tuple[str, dict[str, Any]]:
+    """Go/Python sibling of :func:`_route_slice_clues` (same honesty contract).
+
+    Reported under ``route_slice_telemetry["multilang"]`` with per-language
+    counters so a zero result stays distinguishable from "never attempted".
+    """
+    import hashlib
+
+    from vulnagent.benchmark.multilang_route_slice import (
+        go_route_points,
+        python_route_points,
+        render_multilang_route_clues,
+        slice_multilang_routes,
+    )
+
+    telemetry: dict[str, Any] = {
+        "status": "not_attempted",
+        "route_files": 0,
+        "routes_checked": 0,
+        "sliced_count": 0,
+        "callgraph_only_count": 0,
+        "unresolved_count": 0,
+        "languages": {"go": 0, "python": 0},
+        "reason": "",
+    }
+    go_suffixes = (".go",)
+    python_suffixes = (".py",)
+
+    candidate_files: list[tuple[str, int]] = []
+    for anomaly in anomalies:
+        file_rel = str(anomaly.get("file") or "")
+        if file_rel:
+            candidate_files.append((file_rel, int(anomaly.get("line") or 0)))
+    for hit in seed_hits or []:
+        relpath = str(getattr(hit, "relpath", "") or "")
+        if relpath:
+            candidate_files.append((relpath, 0))
+
+    routes: list[tuple[str, int]] = []
+    route_files: list[str] = []
+    files: list[tuple[str, str]] = []
+    for relpath, anomaly_line in candidate_files:
+        if len(routes) >= max_routes or len(route_files) >= max_files:
+            break
+        lowered = relpath.lower()
+        if not lowered.endswith(go_suffixes + python_suffixes):
+            continue
+        if relpath in route_files:
+            continue
+        try:
+            text = (source_root / relpath).read_text(encoding="utf-8", errors="replace")
+            raw = (source_root / relpath).read_bytes()
+        except OSError:
+            continue
+        route_files.append(relpath)
+        files.append((relpath, hashlib.sha256(raw).hexdigest()))
+        if lowered.endswith(go_suffixes):
+            points = [line for line, _method, _handler in go_route_points(text)]
+        else:
+            points = [line for line, _method, _function in python_route_points(text)]
+        for line in points[:4]:
+            if len(routes) >= max_routes:
+                break
+            routes.append((relpath, line))
+
+    telemetry["route_files"] = len(route_files)
+    if not routes:
+        telemetry["status"] = "no_route_declarations"
+        return "", telemetry
+    try:
+        result = slice_multilang_routes(
+            source_root=source_root, files=files, routes=routes,
+        )
+    except Exception as exc:  # slicing is an optional clue, never a hard dependency
+        telemetry["status"] = "error"
+        telemetry["reason"] = type(exc).__name__
+        return "", telemetry
+
+    summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+    telemetry["status"] = str(result.get("status") or "unavailable")
+    telemetry["routes_checked"] = int(summary.get("routes") or 0)
+    telemetry["sliced_count"] = int(summary.get("sliced") or 0)
+    telemetry["callgraph_only_count"] = int(summary.get("callgraph_only") or 0)
+    telemetry["unresolved_count"] = int(summary.get("unresolved") or 0)
+    languages = summary.get("languages")
+    if isinstance(languages, dict):
+        telemetry["languages"] = {
+            str(key): int(value) for key, value in languages.items()
+        }
+    telemetry["reason"] = str(result.get("reason") or "")
+    return render_multilang_route_clues(result), telemetry
 
 
 def _build_title_file_prebrief(

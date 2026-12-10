@@ -135,3 +135,24 @@ def test_local_import_limit_is_respected(tmp_path: Path) -> None:
         'import c from "../controllers";\n'
     )
     assert len(local_import_targets("routes/run.ts", text, tmp_path, limit=2)) == 2
+
+
+def test_file_based_router_exports_are_route_points() -> None:
+    text = "export async function GET(request) {\n  return Response.json({});\n}\n"
+    assert route_declaration_lines(text) == [1]
+
+
+def test_nestjs_decorators_are_route_points() -> None:
+    text = (
+        "@Controller('')\n"
+        "export class AppController {\n"
+        "  @Get(':id')\n"
+        "  findOne() {}\n"
+        "}\n"
+    )
+    assert route_declaration_lines(text) == [1, 3]
+
+
+def test_plain_exported_helper_is_not_a_route_point() -> None:
+    text = "export async function loadUser() {\n}\n"
+    assert route_declaration_lines(text) == []
