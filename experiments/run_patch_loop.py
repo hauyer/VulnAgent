@@ -1,0 +1,296 @@
+"""Stage 6 driver: real Discover → Patch → Differential regress loop.
+
+For one real ``n132/arvo`` target this script
+
+1. reads the crash report and the crash frame's source context from the
+   vulnerable image (read-only ``sed`` in a throw-away container),
+2. asks a real model for a unified diff (bounded to ``--max-rounds``, each
+   round conditioned on the *observed* failure text of the previous one),
+3. hands the diff to :class:`ContainerPatchValidator`, which applies it inside
+   the image, rebuilds with the image's own ``compile``, replays the exact PoC
+   and runs the corpus regression gate,
+4. writes ``summary.json`` next to the per-round logs.
+
+Nothing is assumed: a round that fails compile or still crashes the PoC is
+recorded as such and the patch never becomes "verified".
+
+Usage (PowerShell):
+
+    $env:PYTHONPATH='src;.'
+    .\\.venv\\Scripts\\python.exe experiments\\run_patch_loop.py `
+        --task arvo:395207094 --project wavpack `
+        --image n132/arvo:395207094-vul --fuzzer fuzz_wavpack `
+        --poc artifacts/course_delivery/CASE-17-.../evidence/poc.bin `
+        --corpus artifacts/final_seal_2026-12-10/arvo_fix1/arvo-395207094/container_ws/corpus `
+        --crash-log artifacts/.../reproduce.log `
+        --crash-frame /src/wavpack/src/read_words.c:416 `
+        --root-cause "wavpack::heap-use-after-free::get_words_lossless"
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from vulnagent.settings import get_settings
+from vulnagent.verification.container_patch_validator import ContainerPatchValidator
+from vulnagent.verification.patch_generator import (
+    PatchDiffAttempt,
+    PatchGenerator,
+    diff_target_path,
+    reanchor_unified_diff,
+)
+
+
+def _posix(value: str) -> str:
+    return str(value).replace("\\", "/")
+
+
+def read_source_context(image: str, frame: str, *, radius: int = 80) -> str:
+    """Return ``path:line`` ± radius from the image, crash line marked ``>>``."""
+    path, _, line_text = frame.rpartition(":")
+    line = int(line_text)
+    start = max(1, line - radius)
+    end = line + radius
+    script = (
+        f"awk 'NR>={start} && NR<={end} "
+        f"{{ if (NR=={line}) printf \">> %5d %s\\n\", NR, $0; "
+        "else printf \"   %5d %s\\n\", NR, $0 }' "
+        f"{path}"
+    )
+    proc = subprocess.run(
+        ["docker", "run", "--pull=never", "--rm", "--network", "none",
+         image, "/bin/bash", "-c", script],
+        capture_output=True, text=True, errors="replace", timeout=180,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"source context extraction failed for {frame}: {proc.stderr[:400]}")
+    return f"file: {path}\n{proc.stdout}"
+
+
+def read_symbol_context(image: str, project: str, rel_path: str, symbol: str,
+                        *, span: int = 60) -> str:
+    """Return the body region of ``symbol`` from the image (read-only)."""
+    script = (
+        f"cd /src/{project} 2>/dev/null || cd /src; "
+        f"n=$(grep -n '{symbol}' {rel_path} | head -1 | cut -d: -f1); "
+        f"if [ -n \"$n\" ]; then "
+        f"sed -n \"$((n-3)),$((n+{span}))p\" {rel_path}; fi"
+    )
+    proc = subprocess.run(
+        ["docker", "run", "--pull=never", "--rm", "--network", "none",
+         image, "/bin/bash", "-c", script],
+        capture_output=True, text=True, errors="replace", timeout=180,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return ""
+    return f"file: {rel_path} (around {symbol})\n{proc.stdout}"
+
+
+def tail_text(path: Path, limit: int = 6000) -> str:
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    return text[-limit:]
+
+
+def feedback_for(outcome) -> str:
+    """Build the next-round feedback from what really happened."""
+    lines: list[str] = []
+    if not outcome.applies_cleanly:
+        apply_log = outcome.artifact_paths.get("apply_log") or ""
+        compile_log = outcome.artifact_paths.get("compile_log") or ""
+        for label, path in (("apply", apply_log), ("compile", compile_log)):
+            if path and Path(path).is_file():
+                lines.append(f"[{label}]")
+                lines.append(tail_text(Path(path), 1500))
+        if not lines:
+            lines.append("patch did not apply or the rebuild produced the same binary")
+    elif not outcome.poc_no_longer_triggers:
+        poc_log = outcome.artifact_paths.get("poc_after_log") or ""
+        lines.append("the rebuilt binary still crashes on the provided PoC:")
+        if poc_log and Path(poc_log).is_file():
+            lines.append(tail_text(Path(poc_log), 2000))
+    elif outcome.regression is not None and not outcome.regression.fix_validated:
+        lines.append(
+            "regression gate failed: "
+            f"coverage_not_collapsed={outcome.regression.coverage_not_collapsed} "
+            f"(ft_baseline={outcome.ft_baseline}, ft_fixed={outcome.ft_fixed}), "
+            f"no_new_crash={outcome.regression.no_new_crash}"
+        )
+    return "\n".join(lines)
+
+
+async def main_async(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    from vulnagent.llm.router import LLMRouter
+
+    router = LLMRouter.from_settings(settings)
+    llm = router.get(args.provider)
+    if args.model and hasattr(llm, "with_model"):
+        llm = llm.with_model(args.model)
+
+    out_root = Path(args.out_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    crash_log = tail_text(Path(args.crash_log), 6000)
+    source_context = read_source_context(args.image, args.crash_frame)
+    for spec in args.context_symbol or []:
+        rel_path, _, symbol = spec.partition(":")
+        extra = read_symbol_context(args.image, args.project, rel_path, symbol)
+        if extra:
+            source_context = source_context + "\n\n" + extra
+
+    generator = PatchGenerator(mock=False)
+    validator = ContainerPatchValidator()
+    rounds: list[dict[str, object]] = []
+    previous: PatchDiffAttempt | None = None
+    final = None
+
+    for round_index in range(1, args.max_rounds + 1):
+        suggestion = await generator.generate_llm_diff(
+            llm=llm,
+            project=args.project,
+            root_cause=args.root_cause,
+            crash_log=crash_log,
+            source_context=source_context,
+            previous_attempt=previous,
+            round_index=round_index,
+        )
+        round_dir = out_root / f"round-{round_index}"
+        round_dir.mkdir(parents=True, exist_ok=True)
+        if not suggestion.diff_text:
+            rounds.append({"round": round_index, "status": "no_diff",
+                           "note": suggestion.note})
+            print(f"[round {round_index}] model returned no unified diff")
+            previous = PatchDiffAttempt(
+                round_index=round_index,
+                diff_text="",
+                feedback=(suggestion.note or "") +
+                         "\nYour answer had no parsable unified diff. Reply with "
+                         "the diff only.",
+            )
+            continue
+        print(f"[round {round_index}] running container validation ...")
+        raw_diff = suggestion.diff_text
+        (round_dir / "patch.raw.diff").write_text(raw_diff, encoding="utf-8")
+        anchored = anchor_diff(raw_diff, args.image, args.project)
+        if anchored != raw_diff:
+            (round_dir / "patch.reanchored.diff").write_text(
+                anchored, encoding="utf-8")
+        outcome = validator.validate(
+            image=args.image,
+            fuzzer=args.fuzzer,
+            poc=Path(args.poc),
+            corpus_dir=Path(args.corpus),
+            patch_text=anchored,
+            out_dir=round_dir,
+            project=args.project,
+            candidate_id=args.task,
+        )
+        record = {
+            "round": round_index,
+            "applies_cleanly": outcome.applies_cleanly,
+            "patched_build_sha256": outcome.patched_build_sha256,
+            "vuln_build_sha256": outcome.vuln_build_sha256,
+            "poc_exit_code_after": outcome.poc_exit_code,
+            "ft_baseline": outcome.ft_baseline,
+            "ft_fixed": outcome.ft_fixed,
+            "fix_validated": bool(outcome.regression and outcome.regression.fix_validated),
+            "verified": outcome.verified,
+            "notes": outcome.notes,
+        }
+        rounds.append(record)
+        print(json.dumps(record, ensure_ascii=False))
+        final = (round_index, outcome)
+        if outcome.verified:
+            break
+        previous = PatchDiffAttempt(
+            round_index=round_index,
+            diff_text=suggestion.diff_text,
+            feedback=feedback_for(outcome),
+            applies_cleanly=outcome.applies_cleanly,
+            compile_ok=outcome.applies_cleanly,
+            crash_cleared=bool(outcome.poc_no_longer_triggers),
+        )
+
+    summary = {
+        "task": args.task,
+        "project": args.project,
+        "image": args.image,
+        "fuzzer": args.fuzzer,
+        "poc": str(Path(args.poc).resolve()),
+        "corpus": str(Path(args.corpus).resolve()),
+        "crash_frame": args.crash_frame,
+        "root_cause": args.root_cause,
+        "model": getattr(llm, "model", ""),
+        "rounds": rounds,
+        "verified": bool(final and final[1].verified),
+        "final_certificate": (
+            str((out_root / f"round-{final[0]}" / "patch_certificate.json").resolve())
+            if final else ""
+        ),
+    }
+    (out_root / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"verified": summary["verified"],
+                      "rounds": len(rounds)}, ensure_ascii=False))
+    return 0 if summary["verified"] else 2
+
+
+def read_file_from_image(image: str, project: str, rel_path: str) -> str:
+    """Return one repository file from the image (read-only, no network)."""
+    script = (
+        f"cd /src/{project} 2>/dev/null || cd /src; "
+        f"if [ -f {rel_path} ]; then cat {rel_path}; fi"
+    )
+    proc = subprocess.run(
+        ["docker", "run", "--pull=never", "--rm", "--network", "none",
+         image, "/bin/bash", "-c", script],
+        capture_output=True, text=True, errors="replace", timeout=180,
+    )
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def anchor_diff(diff: str, image: str, project: str) -> str:
+    """Recompute hunk positions from the real files before the container runs."""
+    paths: list[str] = []
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            rel = diff_target_path(line)
+            if rel and rel not in paths:
+                paths.append(rel)
+    sources = {path: read_file_from_image(image, project, path) for path in paths}
+    return reanchor_unified_diff(diff, sources)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", required=True)
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--fuzzer", required=True)
+    parser.add_argument("--poc", required=True)
+    parser.add_argument("--corpus", required=True)
+    parser.add_argument("--crash-log", required=True)
+    parser.add_argument("--crash-frame", required=True,
+                        help="container path:line of the top project frame")
+    parser.add_argument("--root-cause", required=True)
+    parser.add_argument("--context-symbol", action="append", default=[],
+                        help="extra context: 'src/file.c:function_name'")
+    parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--max-rounds", type=int, default=3)
+    parser.add_argument("--provider", default="deepseek")
+    parser.add_argument("--model", default="")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return asyncio.run(main_async(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
