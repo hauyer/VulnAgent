@@ -911,6 +911,8 @@ export interface CourseDeliveryOverview {
     by_cwe: Record<string, number>;
     by_project: Record<string, number>;
   };
+  certificate_audit?: CertificateAuditProjection;
+  patch_certificates?: PatchCertificatesProjection;
   cases: CourseDeliveryCaseSummary[];
 }
 
@@ -985,6 +987,171 @@ export interface DeliveryEvidenceFile {
   sha256?: string;
 }
 
+// ---- Stage 4: execution certificates, patch gates, evidence lineage ----
+
+export type CertificateBucket = "complete" | "partial" | "unavailable";
+
+export interface CertificateAuditEntry {
+  case: string;
+  status: CertificateBucket | string;
+  missing?: string[];
+  reasons?: string[];
+  run_id?: string | null;
+  vul_exit?: number | null;
+  fix_exit?: number | null;
+  judge_passed?: boolean | null;
+  repro_count?: number | null;
+}
+
+export interface CertificateAuditProjection {
+  status: "ok" | "unavailable" | string;
+  reason?: string;
+  generated?: string;
+  source?: string;
+  counts: Record<string, number>;
+  cases: CertificateAuditEntry[];
+}
+
+export interface PatchCertificateRecord {
+  schema?: string;
+  candidate_id?: string;
+  project?: string;
+  image?: string;
+  fuzzer?: string;
+  patch_sha256?: string;
+  poc_sha256?: string;
+  vuln_build_sha256?: string;
+  patched_build_sha256?: string;
+  build_identity_changed?: boolean;
+  compile_rc_ok?: boolean;
+  poc_exit_code_before?: number | null;
+  poc_exit_code_after?: number | null;
+  replay_clean?: boolean;
+  ft_baseline?: number | null;
+  ft_fixed?: number | null;
+  coverage_drop_tolerance?: number | null;
+  new_crashes_on_fixed?: boolean | null;
+  regression_gates?: Record<string, boolean>;
+  fix_validated?: boolean;
+  verified?: boolean;
+  notes?: string;
+  logs?: Record<string, string>;
+  leak_check_status?: string;
+  semantic_audit?: Record<string, unknown>;
+  diff_preview?: string;
+  diff_source?: string;
+  reasons?: string[];
+  certificate_path?: string;
+  target?: string;
+  round?: string;
+}
+
+export interface PatchCertificatesProjection {
+  status: "ok" | "unavailable" | string;
+  reason?: string;
+  source?: string;
+  count: number;
+  verified_count: number;
+  targets: Array<{
+    target: string;
+    rounds: number;
+    verified: boolean;
+    best_round: string;
+    patch_sha256: string;
+    ft_baseline?: number | null;
+    ft_fixed?: number | null;
+    poc_exit_code_before?: number | null;
+    poc_exit_code_after?: number | null;
+  }>;
+  certificates: PatchCertificateRecord[];
+}
+
+export interface TaskExecutionCertificate {
+  vulnerability_id: string;
+  status: CertificateBucket | string;
+  schema?: string;
+  image_digest?: string;
+  fix_digest?: string;
+  poc_sha256?: string;
+  repro_count?: number | null;
+  vul_exit_code?: number | null;
+  fix_exit_code?: number | null;
+  judge_exit_code?: number | null;
+  root_cause_fingerprint?: string;
+  poc_provenance?: string;
+  reasons: string[];
+}
+
+export interface TaskPatchCertificate {
+  candidate_id: string;
+  schema?: string;
+  simulated: boolean;
+  applied: boolean;
+  verified: boolean;
+  fix_validated: boolean;
+  patch_sha256?: string;
+  poc_sha256?: string;
+  vuln_build_sha256?: string;
+  patched_build_sha256?: string;
+  build_identity_changed: boolean;
+  poc_exit_code_before?: number | null;
+  poc_exit_code_after?: number | null;
+  ft_baseline?: number | null;
+  ft_fixed?: number | null;
+  ft_change_pct?: number | null;
+  leak_check_status?: string;
+  semantic_audit: Record<string, unknown>;
+  diff_preview?: string;
+  logs: Record<string, string>;
+  certificate_path?: string;
+  notes?: string;
+  reasons: string[];
+  evidence_id?: string;
+}
+
+export interface TaskCertificatesProjection {
+  task_id: string;
+  execution_certificates: {
+    status: string;
+    reason?: string;
+    counts: Record<string, number>;
+    certificates: TaskExecutionCertificate[];
+  };
+  patch_certificates: {
+    status: string;
+    reason?: string;
+    count: number;
+    verified_count: number;
+    fix_validated_count: number;
+    certificates: TaskPatchCertificate[];
+  };
+  stage_lineage?: {
+    status: string;
+    counts: Record<string, number>;
+    stages: Array<{
+      stage: string;
+      status: string;
+      events: number;
+      elapsed_seconds?: number | null;
+      elapsed_basis?: string;
+      reasons: string[];
+    }>;
+  } | null;
+  skeptic_reviews?: {
+    status: string;
+    reviewed: number;
+    refuted: number;
+    reviews: Array<{
+      candidate_id: string;
+      verdict: string;
+      refutation_kind: string;
+      evidence_location?: string;
+      evidence_quote?: string;
+      quote_verified: boolean;
+    }>;
+  } | null;
+}
+
 export interface CourseDeliveryCaseDetail {
   meta: {
     case_id: string;
@@ -1004,5 +1171,7 @@ export interface CourseDeliveryCaseDetail {
   fact_graph: FactGraphSnapshot;
   hypotheses: Array<Record<string, unknown>>;
   verification: DeliveryVerification;
+  execution_certificate?: CertificateAuditEntry;
+  patch_certificates?: PatchCertificatesProjection;
   evidence_files: DeliveryEvidenceFile[];
 }

@@ -7,6 +7,7 @@ import {
 } from "../../types.js";
 import { Badge, Tone, cx } from "./ui.js";
 import { ReasoningStudio } from "./ReasoningStudio.js";
+import { CaseEvidencePanel, CertificateBadge } from "./EvidenceCertificates.js";
 
 interface CourseCasesProps {
   delivery: CourseDeliveryOverview | null;
@@ -59,7 +60,8 @@ const CaseListItem: React.FC<{
   item: CourseDeliveryCaseSummary;
   active: boolean;
   onSelect: () => void;
-}> = ({ item, active, onSelect }) => (
+  certificateStatus?: string | null;
+}> = ({ item, active, onSelect, certificateStatus }) => (
   <button
     type="button"
     onClick={onSelect}
@@ -77,6 +79,12 @@ const CaseListItem: React.FC<{
         {item.disposition || "—"}
       </Badge>
     </div>
+    {certificateStatus && (
+      <div className="mt-1 flex items-center gap-1">
+        <CertificateBadge status={certificateStatus} className="px-1.5 py-0 text-[8px]" />
+        <span className="font-mono text-[8px] uppercase tracking-[0.12em] text-slate-400">证书</span>
+      </div>
+    )}
     <div className="mt-1.5 line-clamp-2 text-[11px] font-bold leading-snug text-slate-900">{item.title}</div>
     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500">
       <span className="truncate">{item.product || "—"}</span>
@@ -119,6 +127,14 @@ export const CourseCases: React.FC<CourseCasesProps> = ({
   const cacheRef = useRef<Map<string, CourseDeliveryCaseDetail>>(new Map());
 
   const cases = delivery?.cases ?? [];
+
+  const certificateByFolder = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const item of delivery?.certificate_audit?.cases ?? []) {
+      if (item?.case) map[item.case] = item.status;
+    }
+    return map;
+  }, [delivery?.certificate_audit]);
 
   const benchmarkCounts = useMemo(() => {
     const counts: Record<string, number> = { all: cases.length };
@@ -211,6 +227,13 @@ export const CourseCases: React.FC<CourseCasesProps> = ({
         </div>
         <div className="flex items-center gap-2">
           <Badge tone="green" dot>{submittedBenchmark} 例报送 Benchmark</Badge>
+          {delivery?.certificate_audit?.status === "ok" && (
+            <Badge tone="indigo">
+              证书 c{delivery.certificate_audit.counts.complete ?? 0} / p
+              {delivery.certificate_audit.counts.partial ?? 0} / u
+              {delivery.certificate_audit.counts.unavailable ?? 0}
+            </Badge>
+          )}
           <button
             type="button"
             onClick={onRefresh}
@@ -295,13 +318,15 @@ export const CourseCases: React.FC<CourseCasesProps> = ({
                 item={item}
                 active={item.case_id === selectedCaseId}
                 onSelect={() => setSelectedCaseId(item.case_id)}
+                certificateStatus={certificateByFolder[item.folder]}
               />
             ))}
           </div>
         </div>
 
-        <div className="min-w-0">
+        <div className="min-w-0 space-y-4">
           <ReasoningStudio detail={detail} loading={detailLoading} error={detailError} />
+          {detail && <CaseEvidencePanel detail={detail} />}
         </div>
       </div>
     </div>

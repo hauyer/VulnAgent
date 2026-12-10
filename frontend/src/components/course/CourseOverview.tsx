@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { CourseDeliveryOverview } from "../../types.js";
 import { Badge, Surface, cx } from "./ui.js";
+import { CertificateStatsCard } from "./EvidenceCertificates.js";
 
 interface CourseOverviewProps {
   delivery: CourseDeliveryOverview | null;
@@ -214,6 +215,11 @@ export const CourseOverview: React.FC<CourseOverviewProps> = ({
           );
         })}
       </div>
+
+      <CertificateStatsCard
+        audit={delivery?.certificate_audit}
+        patches={delivery?.patch_certificates}
+      />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Surface className="p-4">

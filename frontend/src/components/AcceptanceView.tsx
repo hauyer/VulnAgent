@@ -25,6 +25,8 @@ import {
   AcceptanceGroup,
   AcceptanceStatus,
   CustomAcceptanceBatch,
+  CertificateAuditProjection,
+  PatchCertificatesProjection,
   LLMComparisonSummary,
   OllamaModelOption,
   Task,
@@ -32,6 +34,7 @@ import {
 import { useTranslation } from "../i18n.js";
 import { protectionMethodLabel } from "../protectionMethods.js";
 import { CourseSuitePanel } from "./CourseSuitePanel.js";
+import { CertificateStatsCard } from "./course/EvidenceCertificates.js";
 
 const STATUS_STYLES: Record<AcceptanceStatus, string> = {
   pass: "bg-[#edf5d3] text-[#859900] border-[#cce38d]",
@@ -63,6 +66,25 @@ export const AcceptanceView: React.FC<{ onOpenTestLab?: () => void }> = ({ onOpe
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [certificates, setCertificates] = useState<{
+    audit?: CertificateAuditProjection;
+    patches?: PatchCertificatesProjection;
+  }>({});
+
+  const fetchCertificates = useCallback(async () => {
+    try {
+      const res = await fetch("/api/course-delivery/overview");
+      if (!res.ok) return;
+      const data = await res.json();
+      setCertificates({
+        audit: data?.certificate_audit,
+        patches: data?.patch_certificates,
+      });
+    } catch (err) {
+      // Certificate strip is supplementary: a failure never blocks acceptance.
+      console.warn("certificate projection unavailable:", err);
+    }
+  }, []);
 
   const fetchOverview = useCallback(async () => {
     try {
@@ -83,10 +105,11 @@ export const AcceptanceView: React.FC<{ onOpenTestLab?: () => void }> = ({ onOpe
     const init = async () => {
       setLoading(true);
       await fetchOverview();
+      await fetchCertificates();
       setLoading(false);
     };
     init();
-  }, [fetchOverview]);
+  }, [fetchOverview, fetchCertificates]);
 
   const statusLabel = (status: AcceptanceStatus) => t(`accStatus_${status}`);
 
@@ -182,6 +205,12 @@ export const AcceptanceView: React.FC<{ onOpenTestLab?: () => void }> = ({ onOpe
 
   return (
     <div className="space-y-6">
+      {(certificates.audit || certificates.patches) && (
+        <CertificateStatsCard
+          audit={certificates.audit}
+          patches={certificates.patches}
+        />
+      )}
       {/* Header Banner */}
       <div className="p-5 rounded-2xl bg-[#f4eedb] border border-[#dfd6bf] shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>

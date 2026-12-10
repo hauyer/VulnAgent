@@ -27,6 +27,7 @@ import {
   shortRun,
   stateTone,
 } from "./ui.js";
+import { CertificateStatsCard } from "./EvidenceCertificates.js";
 
 interface CourseBenchmarksProps {
   suite: CourseSuiteOverview | null;
@@ -184,6 +185,11 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
           </button>
         </div>
       </div>
+
+      <CertificateStatsCard
+        audit={delivery?.certificate_audit}
+        patches={delivery?.patch_certificates}
+      />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {["vulngym", "cybergym", "exploitgym"].map((dataset) => {
