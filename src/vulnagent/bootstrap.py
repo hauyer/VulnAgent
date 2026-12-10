@@ -210,6 +210,7 @@ def build_v03_source_capabilities(settings: Settings | None = None) -> Capabilit
             replay=ReplayVerifier(
                 work_root=REPOSITORY_ROOT / "artifacts" / "independent_verify",
             ),
+            require_execution_certificate=True,
         ),
         report_generator=StructuredReportGenerator(),
         program_restorer=ProgramRestorationEngine(

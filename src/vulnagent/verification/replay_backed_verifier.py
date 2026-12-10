@@ -44,6 +44,12 @@ from vulnagent.contracts import (
     VulnerabilityCandidate,
     VulnerabilityStatus,
 )
+from vulnagent.verification.certificate import (
+    CERTIFICATE_SCHEMA,
+    ExecutionCertificate,
+    build_certificate_from_artifacts,
+    verify_certificate,
+)
 from vulnagent.verification.evidence_verifier import EvidenceVerifier
 from vulnagent.verification.replay_verifier import ReplayVerifier
 
@@ -65,6 +71,7 @@ class ReplayBackedVerifier:
         *,
         artifact_root: str | Path | None = None,
         require_independent_replay: bool = True,
+        require_execution_certificate: bool = False,
     ) -> None:
         self._base = base or EvidenceVerifier(
             artifact_root=artifact_root,
@@ -72,6 +79,7 @@ class ReplayBackedVerifier:
         )
         self._replay = replay
         self._require_replay = require_independent_replay
+        self._require_certificate = require_execution_certificate
 
     @staticmethod
     def _has_replay_config(candidate: VulnerabilityCandidate, context: VerificationContext) -> bool:
@@ -79,6 +87,199 @@ class ReplayBackedVerifier:
         if not isinstance(cfg, dict):
             cfg = context.metadata.get("replay_config")
         return isinstance(cfg, dict) and bool(cfg)
+
+    # -- execution certificate gate ---------------------------------------
+    #
+    # A dynamic CONFIRMED must be backed by an ``ExecutionCertificate`` whose
+    # hashes are recomputed from disk (poc.bin, sanitizer log, immutable image
+    # digests, >=2 independent reproductions, crash exit code on the vulnerable
+    # build and exit 0 on the fixed build). Without it the verdict is
+    # downgraded to UNCERTAIN -- a run that cannot be re-derived from disk is
+    # never allowed to become "confirmed" just because a summary said so.
+
+    _CERT_CRASH_CODES = frozenset({1, 77, 134, 139})
+
+    @staticmethod
+    def _digest_hex(value: object) -> str:
+        if not isinstance(value, str):
+            return ""
+        text = value.strip().lower()
+        if text.startswith("sha256:"):
+            text = text[len("sha256:"):]
+        if len(text) == 64 and all(ch in "0123456789abcdef" for ch in text):
+            return text
+        return ""
+
+    @staticmethod
+    def _sanitizer_log_from_evidence(evidence: object) -> tuple[str, str]:
+        """First evidence artifact carrying a sanitizer report, plus its hash.
+
+        The recorded ``sha256`` travels with the artifact so a later edit of the
+        log is detectable: the gate recomputes the hash from disk and compares.
+        """
+
+        items = evidence if isinstance(evidence, list) else []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            recorded = ""
+            nested = item.get("data")
+            if isinstance(nested, dict):
+                value = nested.get("sha256")
+                if isinstance(value, str):
+                    recorded = value
+            candidates = [item.get("artifact_path")]
+            if isinstance(nested, dict):
+                candidates.append(nested.get("artifact_path"))
+            for candidate in candidates:
+                if not isinstance(candidate, str) or not candidate.strip():
+                    continue
+                path = Path(candidate)
+                if not path.is_file():
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if "Sanitizer" in text:
+                    return str(path), recorded
+        return "", ""
+
+    def _certificate_from_replay(
+        self, candidate: VulnerabilityCandidate, metadata: dict
+    ) -> tuple[ExecutionCertificate | None, dict[str, object]]:
+        replay_meta = metadata.get("replay_metadata")
+        if not isinstance(replay_meta, dict):
+            replay_meta = {}
+        manifest = replay_meta.get("sealed_image")
+        if not isinstance(manifest, dict):
+            manifest = {}
+        identity = manifest.get("image_identity")
+        if not isinstance(identity, dict):
+            identity = {}
+        reasons: list[str] = []
+        vul_digest = self._digest_hex(identity.get("digest")) or self._digest_hex(
+            identity.get("image_id")
+        )
+        fix_digest = self._digest_hex(identity.get("fix_digest"))
+        if not vul_digest:
+            reasons.append("missing vuln_build_sha256 (no immutable image digest)")
+        poc_path = manifest.get("poc_path")
+        if not isinstance(poc_path, str) or not poc_path.strip():
+            poc_path = ""
+            reasons.append("missing poc_path")
+        sanitizer_path, sanitizer_recorded = self._sanitizer_log_from_evidence(
+            replay_meta.get("generated_evidence")
+            or metadata.get("generated_evidence")
+        )
+        if not sanitizer_path:
+            reasons.append("missing sanitizer_report")
+        repro_count = manifest.get("repro_count")
+        if not isinstance(repro_count, int):
+            repro_count = int(manifest.get("repro_count") or 0)
+            if repro_count <= 0:
+                reasons.append("missing repro_count")
+        vul_exit = manifest.get("exit_code")
+        if not isinstance(vul_exit, int):
+            vul_exit = -1
+            reasons.append("missing vul_exit_code")
+        fix_exit = manifest.get("fix_exit_code")
+        if not isinstance(fix_exit, int):
+            fix_exit = 0 if manifest.get("fix_validated") is True else None
+        judge_exit = manifest.get("judge_exit_code")
+        root_cause = (
+            candidate.metadata.get("root_cause_key")
+            or manifest.get("root_cause_key")
+            or ""
+        )
+        if not str(root_cause).strip():
+            reasons.append("missing root_cause_fingerprint")
+        provenance = (
+            candidate.metadata.get("poc_provenance")
+            or manifest.get("poc_provenance")
+            or "independent_replay"
+        )
+        if not vul_digest or not poc_path or not sanitizer_path:
+            return None, {
+                "certificate_reasons": reasons,
+                "poc_path": poc_path,
+                "sanitizer_report_path": sanitizer_path,
+            }
+        cert = build_certificate_from_artifacts(
+            task_id=candidate.task_id,
+            vulnerability_id=candidate.vulnerability_id,
+            vuln_build_sha256=vul_digest,
+            fix_build_sha256=fix_digest or None,
+            poc_path=poc_path,
+            sanitizer_report_path=sanitizer_path,
+            root_cause_fingerprint=str(root_cause),
+            repro_count=repro_count,
+            vul_exit_code=vul_exit,
+            fix_exit_code=fix_exit,
+            judge_exit_code=judge_exit if isinstance(judge_exit, int) else None,
+            poc_provenance=str(provenance),
+        )
+        # A certificate whose hashes are recomputed from disk still has to agree
+        # with what the run itself recorded; otherwise a post-hoc edit of
+        # poc.bin / the sanitizer log would be hashed and "verified" as-is.
+        expected_poc = self._digest_hex(manifest.get("poc_sha256"))
+        if expected_poc and expected_poc != cert.poc_sha256:
+            reasons.append(
+                "poc_sha256 mismatch between run manifest and disk bytes"
+            )
+        expected_log = self._digest_hex(sanitizer_recorded)
+        if expected_log and expected_log != cert.sanitizer_report_sha256:
+            reasons.append(
+                "sanitizer_report_sha256 mismatch between evidence and disk bytes"
+            )
+        return cert, {
+            "certificate_reasons": reasons,
+            "poc_path": poc_path,
+            "sanitizer_report_path": sanitizer_path,
+        }
+
+    def _certificate_gate(
+        self, candidate: VulnerabilityCandidate, confirmed: VerificationResult
+    ) -> VerificationResult:
+        if not self._require_certificate:
+            return confirmed
+        metadata = dict(confirmed.metadata)
+        cert, info = self._certificate_from_replay(candidate, metadata)
+        reasons = list(info.get("certificate_reasons") or [])
+        del info["certificate_reasons"]
+        ok = False
+        if cert is not None:
+            ok, verify_reasons = verify_certificate(
+                cert,
+                require_fix_clean=True,
+                poc_path=info.get("poc_path") or None,
+                sanitizer_report_path=info.get("sanitizer_report_path") or None,
+            )
+            reasons.extend(verify_reasons)
+            metadata["execution_certificate"] = cert.to_dict()
+        ok = bool(ok) and not reasons
+        metadata["certificate_reasons"] = reasons
+        metadata["certificate_verified"] = bool(ok)
+        metadata["certificate_schema"] = CERTIFICATE_SCHEMA
+        if ok:
+            return confirmed.model_copy(update={"metadata": metadata})
+        metadata["failure_classification"] = "certificate_not_verified"
+        metadata["certificate_downgraded"] = True
+        return VerificationResult(
+            vulnerability_id=confirmed.vulnerability_id,
+            task_id=confirmed.task_id,
+            status=VulnerabilityStatus.UNCERTAIN,
+            confidence=confirmed.confidence,
+            rationale=(
+                confirmed.rationale
+                + " The dynamic replay verdict could not be backed by an "
+                "execution certificate recomputed from disk ("
+                + "; ".join(reasons[:4])
+                + "); the verdict is downgraded to UNCERTAIN."
+            ),
+            evidence_ids=list(confirmed.evidence_ids),
+            metadata=metadata,
+        )
 
     async def verify(
         self,
@@ -200,7 +401,7 @@ class ReplayBackedVerifier:
                 merged_metadata["independent_run_id"] = (
                     replay_result.metadata["independent_run_id"]
                 )
-            return VerificationResult(
+            confirmed = VerificationResult(
                 vulnerability_id=candidate.vulnerability_id,
                 task_id=candidate.task_id,
                 status=VulnerabilityStatus.CONFIRMED,
@@ -214,6 +415,7 @@ class ReplayBackedVerifier:
                 evidence_ids=merged,
                 metadata=merged_metadata,
             )
+            return self._certificate_gate(candidate, confirmed)
 
         # Replay UNCERTAIN covers several materially different outcomes:
         # execution unavailable, fault not reproduced, or fault reproduced

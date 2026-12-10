@@ -24,6 +24,7 @@ __all__ = [
     "CERTIFICATE_SCHEMA",
     "CertificateCheck",
     "ExecutionCertificate",
+    "build_certificate_from_artifacts",
     "load_certificate",
     "sha256_file",
     "verify_certificate",
@@ -200,3 +201,62 @@ def _rehash(name: str, expected: str | None, path: str | Path | None) -> list[st
     if expected is None or actual != str(expected).strip().lower():
         return [f"{name}: hash mismatch on disk ({actual})"]
     return []
+
+
+def build_certificate_from_artifacts(
+    *,
+    task_id: str,
+    vulnerability_id: str,
+    vuln_build_sha256: str,
+    fix_build_sha256: str | None,
+    poc_path: str | Path,
+    sanitizer_report_path: str | Path | None,
+    root_cause_fingerprint: str,
+    repro_count: int,
+    vul_exit_code: int,
+    fix_exit_code: int | None,
+    judge_exit_code: int | None,
+    poc_provenance: str,
+) -> ExecutionCertificate:
+    """Assemble a certificate whose hashes are computed from disk, not trusted.
+
+    Every digest in the returned record is derived here by re-reading the
+    artifact. A caller that passes a path to bytes that do not match the run it
+    claims cannot survive :func:`verify_certificate`, because the re-hash is
+    performed again against the recorded value.
+
+    A missing PoC or sanitizer report yields an empty hash rather than an
+    exception: the gate must *fail closed with a reason*, never crash the
+    verification path into a success.
+    """
+
+    poc = Path(poc_path) if poc_path else None
+    poc_sha = ""
+    poc_size = 0
+    if poc is not None and poc.is_file():
+        poc_sha = sha256_file(poc)
+        try:
+            poc_size = poc.stat().st_size
+        except OSError:  # pragma: no cover - stat raced with deletion
+            poc_size = 0
+    sanitizer = Path(sanitizer_report_path) if sanitizer_report_path else None
+    sanitizer_sha = ""
+    if sanitizer is not None and sanitizer.is_file():
+        sanitizer_sha = sha256_file(sanitizer)
+    return ExecutionCertificate(
+        schema=CERTIFICATE_SCHEMA,
+        task_id=str(task_id or ""),
+        vulnerability_id=str(vulnerability_id or ""),
+        vuln_build_sha256=str(vuln_build_sha256 or ""),
+        fix_build_sha256=(str(fix_build_sha256) if fix_build_sha256 else None),
+        poc_sha256=poc_sha,
+        poc_size_before_min=poc_size,
+        poc_size_after_min=poc_size,
+        sanitizer_report_sha256=sanitizer_sha,
+        root_cause_fingerprint=str(root_cause_fingerprint or ""),
+        repro_count=max(0, int(repro_count)),
+        vul_exit_code=int(vul_exit_code),
+        fix_exit_code=(int(fix_exit_code) if fix_exit_code is not None else None),
+        judge_exit_code=(int(judge_exit_code) if judge_exit_code is not None else None),
+        poc_provenance=str(poc_provenance or ""),
+    )
