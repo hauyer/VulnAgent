@@ -106,7 +106,11 @@ def test_protected_reserve_is_all_or_nothing() -> None:
 
     assert runner.protect_reserve("coverage", 1080.0) == 0.0
     assert runner.protected_reserves == {}
-    assert runner.available == pytest.approx(1000.0)
+    # ``available`` is wall_cap minus real elapsed time, so it can never be
+    # exactly 1000.0: under load the constructor alone consumes ~1.5 ms and the
+    # old ``pytest.approx(1000.0)`` (rel 1e-6 -> 1 ms) failed for that reason.
+    # The intent is "a rejected reserve consumes nothing", not "clock frozen".
+    assert runner.available is not None and runner.available > 999.0
 
 
 def test_finite_budget_fails_closed_for_timeout_unaware_adapter() -> None:
