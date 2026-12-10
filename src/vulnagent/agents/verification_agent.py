@@ -22,6 +22,7 @@ to the independent run's original output.
 import json
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
 from vulnagent.agents.base import BaseAgent
 from vulnagent.agents.static_lead_gate import (
@@ -29,6 +30,10 @@ from vulnagent.agents.static_lead_gate import (
     blocked_verification_result,
 )
 from vulnagent.contracts import AgentMessage, AgentMessageType, AgentResult, AnalysisContext, Evidence, EvidenceType, ModuleExecutionError, Task, VerificationContext, VerificationResult, VulnerabilityCandidate, VulnerabilityStatus, VulnerabilityVerifier
+from vulnagent.contracts.patch_verification import (
+    PATCH_VERIFICATION_ENABLE_KEY,
+    PatchVerificationRequest,
+)
 
 logger = logging.getLogger(__name__)
 from vulnagent.prompts import role_instructions
@@ -208,8 +213,17 @@ class VerificationAgent(BaseAgent):
     name = "verification"
     instructions = role_instructions("verification")
 
-    def __init__(self, verifier: VulnerabilityVerifier) -> None:
+    def __init__(
+        self,
+        verifier: VulnerabilityVerifier,
+        *,
+        patch_verification: Any | None = None,
+    ) -> None:
         self.verifier = verifier
+        # Public ``PatchVerificationPort`` injected by the composition root.
+        # ``None`` keeps the pre-Stage-4 behaviour for embedders that build the
+        # agent directly.
+        self.patch_verification = patch_verification
 
     @staticmethod
     def _initial_reserve_ms(context: AnalysisContext) -> int | None:
@@ -256,6 +270,110 @@ class VerificationAgent(BaseAgent):
             return 0
         elapsed_ms = int((current_time - computed_at).total_seconds() * 1000)
         return max(0, reserve_ms - elapsed_ms)
+
+    def _patch_request(
+        self,
+        task: Task,
+        finding: VulnerabilityCandidate,
+    ) -> PatchVerificationRequest | None:
+        """Build the opt-in patch request from task metadata.
+
+        The discovery side has no business knowing container paths, so every
+        input (image, fuzzer, PoC, corpus, crash log, root cause) travels on
+        ``task.metadata["patch_verification"]``.  Missing required keys mean the
+        port cannot run: return ``None`` and leave the confirmed finding alone
+        instead of guessing a target.
+        """
+        if self.patch_verification is None:
+            return None
+        if task.metadata.get(PATCH_VERIFICATION_ENABLE_KEY) is not True:
+            return None
+        raw = task.metadata.get("patch_verification")
+        if not isinstance(raw, dict):
+            return None
+        required = ("project", "image", "fuzzer", "poc_path", "out_dir")
+        if any(not str(raw.get(key) or "").strip() for key in required):
+            logger.warning(
+                "patch verification requested but metadata is incomplete: %s",
+                finding.vulnerability_id,
+            )
+            return None
+        return PatchVerificationRequest(
+            candidate_id=finding.vulnerability_id,
+            project=str(raw["project"]),
+            image=str(raw["image"]),
+            fuzzer=str(raw["fuzzer"]),
+            poc_path=str(raw["poc_path"]),
+            out_dir=str(raw["out_dir"]),
+            corpus_dir=str(raw.get("corpus_dir") or ""),
+            crash_log=str(raw.get("crash_log") or ""),
+            crash_frame=str(raw.get("crash_frame") or ""),
+            root_cause=str(raw.get("root_cause") or ""),
+            patch_text=str(raw.get("patch_text") or ""),
+            max_rounds=int(raw.get("max_rounds") or 1),
+            source_context=str(raw.get("source_context") or ""),
+        )
+
+    async def _run_patch_verification(
+        self,
+        task: Task,
+        finding: VulnerabilityCandidate,
+        context: AnalysisContext,
+    ) -> Evidence | None:
+        """Run the injected ``PatchVerificationPort`` for one confirmed finding.
+
+        Contract: only a *confirmed* candidate is eligible, the task must opt in,
+        and a failed patch run never rewrites the vulnerability status -- the
+        produced certificate is attached as evidence with ``fix_validated``
+        carrying the real, possibly false, outcome.
+        """
+        if finding.status != VulnerabilityStatus.CONFIRMED:
+            return None
+        request = self._patch_request(task, finding)
+        if request is None:
+            return None
+        try:
+            outcome = await self.patch_verification.verify_and_patch(
+                request,
+                context=context,
+            )
+        except ModuleExecutionError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a patch failure is not a verdict
+            logger.warning(
+                "patch verification failed for %s: %s",
+                finding.vulnerability_id,
+                exc,
+            )
+            finding.metadata["patch_verification_error"] = type(exc).__name__
+            return None
+        payload = outcome.as_dict()
+        payload["finding_id"] = finding.vulnerability_id
+        finding.metadata["patch_certificate"] = payload
+        evidence = Evidence(
+            evidence_id=new_evidence_id(),
+            task_id=task.task_id,
+            evidence_type=EvidenceType.VERIFICATION_RESULT,
+            source=f"patch_verification:{request.candidate_id}",
+            description=(
+                "Patch verification certificate (fix_validated="
+                f"{payload.get('fix_validated')}, verified={payload.get('verified')})"
+            ),
+            artifact_path=payload.get("certificate_path") or None,
+            data={
+                "kind": "patch_certificate",
+                "vulnerability_id": finding.vulnerability_id,
+                "status": finding.status.value,
+                "patch_certificate": payload,
+            },
+            reliability=0.8 if payload.get("verified") else 0.5,
+            created_by=self.name,
+        )
+        finding.evidence_ids = list(dict.fromkeys([*finding.evidence_ids, evidence.evidence_id]))
+        context.metadata.setdefault("patch_certificate_ids", []).append(
+            finding.vulnerability_id
+        )
+        return evidence
 
     async def run(self, task: Task, context: AnalysisContext) -> AgentResult:
         input_findings_snapshot = [
@@ -457,6 +575,13 @@ class VerificationAgent(BaseAgent):
             )
             finding.evidence_ids.append(item.evidence_id)
             evidence.append(item)
+            # Stage 4.1: the opt-in patch loop runs only for candidates the
+            # independent verdict just CONFIRMED, and only when injected.  Its
+            # evidence is additive: a failed patch keeps the CONFIRMED status
+            # and records fix_validated=False.
+            patch_evidence = await self._run_patch_verification(task, finding, context)
+            if patch_evidence is not None:
+                evidence.append(patch_evidence)
         request_additional = any(item.metadata.get("request_additional_analysis", False) for item in verifications)
         message = AgentMessage(
             message_id=new_message_id(),

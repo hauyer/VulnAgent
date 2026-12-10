@@ -1,0 +1,200 @@
+"""Patch verification adapters implementing :class:`PatchVerificationPort`.
+
+Two implementations share one seam so the production graph and the experiment
+driver cannot diverge again:
+
+* :class:`ContainerPatchVerificationAdapter` — real container apply/rebuild/PoC/
+  regression loop, built on the existing ``ContainerPatchValidator``.
+* :class:`SimulatedPatchVerification` — deterministic, read-only, and
+  permanently ``simulated=True, verified=False`` so a mock profile can never
+  claim a validated fix.
+
+Both are injected through ``bootstrap.build_*_capabilities`` and reached only
+when a Task sets ``metadata["enable_patch_verification"] is True``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from vulnagent.contracts.patch_verification import (
+    PatchVerificationOutcome,
+    PatchVerificationRequest,
+)
+
+__all__ = [
+    "ContainerPatchVerificationAdapter",
+    "SimulatedPatchVerification",
+    "load_patch_certificate",
+]
+
+_DIFF_PREVIEW_CHARS = 4000
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _sha256_file(path: str | Path) -> str:
+    target = Path(path)
+    if not target.is_file():
+        return ""
+    digest = hashlib.sha256()
+    with target.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_patch_certificate(path: str | Path) -> dict[str, Any]:
+    """Read one ``patch_certificate.json``; ``{}`` when absent or malformed."""
+    target = Path(path)
+    if not target.is_file():
+        return {}
+    try:
+        value = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+class SimulatedPatchVerification:
+    """Deterministic stub: describes what *would* be attempted, claims nothing."""
+
+    def __init__(self, *, reason: str = "simulated_profile") -> None:
+        self.reason = reason
+
+    async def verify_and_patch(
+        self,
+        request: PatchVerificationRequest,
+        *,
+        context: Any = None,
+        llm: Any = None,
+    ) -> PatchVerificationOutcome:
+        return PatchVerificationOutcome(
+            candidate_id=request.candidate_id,
+            simulated=True,
+            applied=False,
+            verified=False,
+            fix_validated=False,
+            patch_sha256=_sha256_text(request.patch_text),
+            poc_sha256=_sha256_file(request.poc_path),
+            notes=(
+                "simulated patch verification: no container was started and no "
+                "build was produced"
+            ),
+            diff_preview=request.patch_text[:_DIFF_PREVIEW_CHARS],
+            reasons=[self.reason],
+        )
+
+
+class ContainerPatchVerificationAdapter:
+    """Real adapter: one bounded round of the existing container patch loop."""
+
+    def __init__(self, validator: Any = None, *, patch_generator: Any = None) -> None:
+        if validator is None:
+            from vulnagent.verification.container_patch_validator import (
+                ContainerPatchValidator,
+            )
+
+            validator = ContainerPatchValidator()
+        self.validator = validator
+        self.patch_generator = patch_generator
+
+    def _generator(self) -> Any:
+        if self.patch_generator is not None:
+            return self.patch_generator
+        from vulnagent.verification.patch_generator import PatchGenerator
+
+        self.patch_generator = PatchGenerator(mock=False)
+        return self.patch_generator
+
+    async def verify_and_patch(
+        self,
+        request: PatchVerificationRequest,
+        *,
+        context: Any = None,
+        llm: Any = None,
+    ) -> PatchVerificationOutcome:
+        out_dir = Path(request.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        patch_text = request.patch_text
+        notes_prefix = ""
+        if not patch_text and llm is not None:
+            generated = await self._generator().generate_llm_diff(
+                llm=llm,
+                project=request.project,
+                root_cause=request.root_cause,
+                crash_log=request.crash_log,
+                source_context=request.source_context,
+                previous_attempt=None,
+                round_index=1,
+            )
+            patch_text = generated.diff_text or ""
+            notes_prefix = generated.note or ""
+        if not patch_text:
+            return PatchVerificationOutcome(
+                candidate_id=request.candidate_id,
+                applied=False,
+                verified=False,
+                fix_validated=False,
+                notes=notes_prefix or "no unified diff was produced",
+                reasons=["no_patch_text"],
+            )
+
+        outcome = self.validator.validate(
+            image=request.image,
+            fuzzer=request.fuzzer,
+            poc=Path(request.poc_path),
+            corpus_dir=Path(request.corpus_dir),
+            patch_text=patch_text,
+            out_dir=out_dir,
+            project=request.project,
+            candidate_id=request.candidate_id,
+        )
+        certificate = dict(getattr(outcome, "certificate", {}) or {})
+        regression = getattr(outcome, "regression", None)
+        logs = {
+            "apply": str(outcome.artifact_paths.get("apply_log", "")),
+            "compile": str(outcome.artifact_paths.get("compile_log", "")),
+            "poc_after": str(outcome.artifact_paths.get("poc_after_log", "")),
+            "regression": str(outcome.artifact_paths.get("regression_log", "")),
+        }
+        reasons: list[str] = []
+        if not outcome.applies_cleanly:
+            reasons.append("patch_did_not_apply_or_build_unchanged")
+        if not bool(getattr(outcome, "poc_no_longer_triggers", False)):
+            reasons.append("poc_still_triggers")
+        if regression is not None and not bool(regression.fix_validated):
+            reasons.append("regression_gate_failed")
+
+        return PatchVerificationOutcome(
+            candidate_id=request.candidate_id,
+            simulated=False,
+            applied=bool(outcome.applies_cleanly),
+            verified=bool(outcome.verified),
+            fix_validated=bool(regression and regression.fix_validated),
+            patch_sha256=str(certificate.get("patch_sha256") or ""),
+            poc_sha256=str(certificate.get("poc_sha256") or ""),
+            vuln_build_sha256=str(outcome.vuln_build_sha256 or ""),
+            patched_build_sha256=str(outcome.patched_build_sha256 or ""),
+            build_identity_changed=bool(
+                certificate.get("build_identity_changed", False)
+            ),
+            poc_exit_code_before=certificate.get("poc_exit_code_before"),
+            poc_exit_code_after=outcome.poc_exit_code,
+            ft_baseline=outcome.ft_baseline,
+            ft_fixed=outcome.ft_fixed,
+            leak_check_status=str(
+                certificate.get("leak_check_status") or "not_run"
+            ),
+            semantic_audit=dict(certificate.get("semantic_audit") or {}),
+            notes=str(certificate.get("notes") or outcome.notes or ""),
+            logs=logs,
+            diff_preview=patch_text[:_DIFF_PREVIEW_CHARS],
+            certificate_path=str(outcome.artifact_paths.get("certificate", "")),
+            reasons=reasons,
+        )

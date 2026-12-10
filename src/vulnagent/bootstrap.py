@@ -119,6 +119,10 @@ from vulnagent.verification.verifier import (
 from vulnagent.verification.evidence_verifier import EvidenceVerifier
 from vulnagent.verification.replay_verifier import ReplayVerifier
 from vulnagent.verification.replay_backed_verifier import ReplayBackedVerifier
+from vulnagent.verification.patch_port import (
+    ContainerPatchVerificationAdapter,
+    SimulatedPatchVerification,
+)
 
 
 MOCK_PROFILE = "mock"
@@ -179,6 +183,7 @@ def build_mock_capabilities() -> CapabilityBundle:
         fuzz_engine=MockFuzzEngine(),
         verifier=MockVerifier(),
         report_generator=StructuredReportGenerator(),
+        patch_verification=SimulatedPatchVerification(reason="mock_profile"),
     )
 
 
@@ -223,6 +228,9 @@ def build_v03_source_capabilities(settings: Settings | None = None) -> Capabilit
         ),
         code_deobfuscator=StaticDeobfuscationEngine(),
         code_audit_enabled=True,
+        # Real container patch loop, reachable from the production graph and
+        # still opt-in per Task (``metadata["enable_patch_verification"]``).
+        patch_verification=ContainerPatchVerificationAdapter(),
     )
 
 
@@ -445,6 +453,7 @@ def build_agent_registry(
             AgentRoute.VERIFICATION.value:
                 VerificationAgent(
                     capabilities.verifier,
+                    patch_verification=capabilities.patch_verification,
                 ),
 
             AgentRoute.REVIEWER.value:

@@ -65,6 +65,13 @@ class CapabilityBundle:
     # (Python dynamic validation) remains the bundle default.
     libfuzzer_engine: Any | None = None
 
+    # Patch verification loop (Discover → Patch → differential regress). Optional
+    # and opt-in: VerificationAgent only calls it when a Task carries
+    # ``metadata["enable_patch_verification"] is True``. Kept behind the public
+    # ``PatchVerificationPort`` so the experiment driver and the production graph
+    # share one implementation.
+    patch_verification: Any | None = None
+
     def __post_init__(self) -> None:
         """Fail fast when an injected capability is structurally invalid.
 

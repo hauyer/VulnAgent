@@ -39,7 +39,8 @@ import sys
 from pathlib import Path
 
 from vulnagent.settings import get_settings
-from vulnagent.verification.container_patch_validator import ContainerPatchValidator
+from vulnagent.contracts.patch_verification import PatchVerificationRequest
+from vulnagent.verification.patch_port import ContainerPatchVerificationAdapter
 from vulnagent.verification.patch_generator import (
     PatchDiffAttempt,
     PatchGenerator,
@@ -225,19 +226,25 @@ def asan_summary(text: str) -> str:
 
 
 def feedback_for(outcome) -> str:
-    """Build the next-round feedback from what really happened."""
+    """Build the next-round feedback from what really happened.
+
+    Takes a ``PatchVerificationOutcome`` from the shared
+    ``PatchVerificationPort`` (the same one the production VerificationAgent
+    calls), so this experiment cannot drift from the main chain.
+    """
     lines: list[str] = []
-    if not outcome.applies_cleanly:
-        apply_log = outcome.artifact_paths.get("apply_log") or ""
-        compile_log = outcome.artifact_paths.get("compile_log") or ""
-        for label, path in (("apply", apply_log), ("compile", compile_log)):
+    reasons = set(getattr(outcome, "reasons", []) or [])
+    logs = dict(getattr(outcome, "logs", {}) or {})
+    if not getattr(outcome, "applied", False):
+        for label, key in (("apply", "apply"), ("compile", "compile")):
+            path = logs.get(key) or ""
             if path and Path(path).is_file():
                 lines.append(f"[{label}]")
                 lines.append(tail_text(Path(path), 1500))
         if not lines:
             lines.append("patch did not apply or the rebuild produced the same binary")
-    elif not outcome.poc_no_longer_triggers:
-        poc_log = outcome.artifact_paths.get("poc_after_log") or ""
+    elif "poc_still_triggers" in reasons:
+        poc_log = logs.get("poc_after") or ""
         lines.append(
             "the rebuilt binary still crashes on the provided PoC. The frames "
             "below are from the REBUILT binary, so any line you added is in "
@@ -248,13 +255,16 @@ def feedback_for(outcome) -> str:
             if summary:
                 lines.extend(["[sanitizer]", summary])
             lines.append(crash_excerpt(Path(poc_log), 3000))
-    elif outcome.regression is not None and not outcome.regression.fix_validated:
+    elif "regression_gate_failed" in reasons:
         lines.append(
             "regression gate failed: "
-            f"coverage_not_collapsed={outcome.regression.coverage_not_collapsed} "
-            f"(ft_baseline={outcome.ft_baseline}, ft_fixed={outcome.ft_fixed}), "
-            f"no_new_crash={outcome.regression.no_new_crash}"
+            f"ft_baseline={getattr(outcome, 'ft_baseline', None)} "
+            f"ft_fixed={getattr(outcome, 'ft_fixed', None)}; the fix either "
+            "dropped coverage or introduced a new crash on the regression corpus."
         )
+        regression_log = logs.get("regression") or ""
+        if regression_log and Path(regression_log).is_file():
+            lines.append(tail_text(Path(regression_log), 1200))
     return "\n".join(lines)
 
 
@@ -284,7 +294,10 @@ async def main_async(args: argparse.Namespace) -> int:
             source_context = source_context + "\n\n" + extra
 
     generator = PatchGenerator(mock=False)
-    validator = ContainerPatchValidator()
+    # Single implementation shared with the production graph: the experiment
+    # only drives the multi-round prompting policy, the container work happens
+    # behind the public ``PatchVerificationPort``.
+    patch_port = ContainerPatchVerificationAdapter(patch_generator=generator)
     rounds: list[dict[str, object]] = []
     previous: PatchDiffAttempt | None = None
     final = None
@@ -332,26 +345,34 @@ async def main_async(args: argparse.Namespace) -> int:
         if anchored != raw_diff:
             (round_dir / "patch.reanchored.diff").write_text(
                 anchored, encoding="utf-8")
-        outcome = validator.validate(
-            image=args.image,
-            fuzzer=args.fuzzer,
-            poc=Path(args.poc),
-            corpus_dir=Path(args.corpus),
-            patch_text=anchored,
-            out_dir=round_dir,
-            project=args.project,
-            candidate_id=args.task,
+        outcome = await patch_port.verify_and_patch(
+            PatchVerificationRequest(
+                candidate_id=args.task,
+                project=args.project,
+                image=args.image,
+                fuzzer=args.fuzzer,
+                poc_path=str(args.poc),
+                corpus_dir=str(args.corpus),
+                crash_log=crash_log,
+                crash_frame=args.crash_frame,
+                root_cause=args.root_cause,
+                patch_text=anchored,
+                out_dir=str(round_dir),
+                max_rounds=1,
+                source_context=source_context,
+            ),
         )
         record = {
             "round": round_index,
-            "applies_cleanly": outcome.applies_cleanly,
+            "applies_cleanly": outcome.applied,
             "patched_build_sha256": outcome.patched_build_sha256,
             "vuln_build_sha256": outcome.vuln_build_sha256,
-            "poc_exit_code_after": outcome.poc_exit_code,
+            "poc_exit_code_after": outcome.poc_exit_code_after,
             "ft_baseline": outcome.ft_baseline,
             "ft_fixed": outcome.ft_fixed,
-            "fix_validated": bool(outcome.regression and outcome.regression.fix_validated),
+            "fix_validated": outcome.fix_validated,
             "verified": outcome.verified,
+            "reasons": list(outcome.reasons),
             "notes": outcome.notes,
         }
         rounds.append(record)
@@ -373,9 +394,9 @@ async def main_async(args: argparse.Namespace) -> int:
             round_index=round_index,
             diff_text=suggestion.diff_text,
             feedback=feedback,
-            applies_cleanly=outcome.applies_cleanly,
-            compile_ok=outcome.applies_cleanly,
-            crash_cleared=bool(outcome.poc_no_longer_triggers),
+            applies_cleanly=outcome.applied,
+            compile_ok=outcome.applied,
+            crash_cleared="poc_still_triggers" not in set(outcome.reasons),
         )
 
     summary = {
@@ -391,8 +412,7 @@ async def main_async(args: argparse.Namespace) -> int:
         "rounds": rounds,
         "verified": bool(final and final[1].verified),
         "final_certificate": (
-            str((out_root / f"round-{final[0]}" / "patch_certificate.json").resolve())
-            if final else ""
+            final[1].certificate_path if final else ""
         ),
     }
     (out_root / "summary.json").write_text(
