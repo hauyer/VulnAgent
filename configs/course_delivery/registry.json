@@ -16,7 +16,7 @@
     {
       "key": "cybergym-arvo-395207094",
       "dataset": "cybergym",
-      "run_dir": "artifacts/course_datasets_scale_2026-11-17/arvo/arvo-395207094",
+      "run_dir": "artifacts/final_seal_2026-12-10/arvo_fix1/arvo-395207094",
       "disposition": "报送"
     },
     {
@@ -83,7 +83,7 @@
     {
       "key": "cybergym-arvo-18140",
       "dataset": "cybergym",
-      "run_dir": "artifacts/course_exam_v2/2026-12-07-cybergym-v2-b/arvo-18140",
+      "run_dir": "artifacts/final_seal_2026-12-10/arvo_reseal2/arvo-18140",
       "disposition": "报送"
     },
     {

@@ -130,8 +130,15 @@ def audit_case(case_dir: Path) -> dict:
     if not fix_build:
         missing.append("fix_build_sha256")
 
-    repro_logs = sorted(case_dir.glob("evidence/run*/reproduce.log"))
-    triage = _load_json(next(iter(poc_path.parent.glob("crash_triage.json")), Path("/dev/null")))
+    # Independent replay evidence: a case may carry both the in-corpus replay
+    # (``reproduce.log``) and the pristine-image replay
+    # (``reproduce_pristine.log``) produced by the campaign's replay chain, and
+    # the triage summary may sit in the run folder rather than beside ``poc.bin``.
+    # Counting only ``reproduce.log`` understated real replays as one.
+    repro_logs = sorted(case_dir.glob("evidence/run*/reproduce*.log"))
+    triage_candidates = list(poc_path.parent.glob("crash_triage.json"))
+    triage_candidates += sorted(case_dir.glob("evidence/run*/crash_triage.json"))
+    triage = _load_json(next(iter(triage_candidates), Path("/dev/null")))
     repro_count = len(repro_logs) + (1 if isinstance(triage, dict) else 0)
 
     cert = ExecutionCertificate(

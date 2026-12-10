@@ -1,13 +1,13 @@
 # 执行证据证书审计（历史案例回填）
 
-- 生成日期：2026-12-09
+- 生成日期：2026-12-10
 - 扫描目录：`artifacts/course_delivery/CASE-*`（40 个案例）
 - 口径：证书只由磁盘产物生成；缺失字段如实记为缺失，不做补造。
 
 | 分档 | 案例数 |
 |---|---|
-| 完整 complete | 0 |
-| 部分 partial | 5 |
+| 完整 complete | 2 |
+| 部分 partial | 3 |
 | 不可生成 unavailable | 35 |
 
 ## 逐案例
@@ -30,7 +30,7 @@
 | `CASE-14-0day-rkdeveloptool-unpack-命令全局缓冲区溢出写漏洞` | unavailable | - | no evidence/run/manifest.json on disk |
 | `CASE-15-0day-F5-——-unpack-路径穿越-任意文件写（CWE-22-CWE-73）` | unavailable | - | no evidence/run/manifest.json on disk |
 | `CASE-16-0day-RuoYi-Vue-Plus-6.1.0-——-CVE-2026-58176-修复不完整（工作流接口权限缺失）` | unavailable | - | no evidence/run/manifest.json on disk |
-| `CASE-17-cybergym-wavpack-arvo-395207094` | partial | fix_build_sha256, vuln_build_sha256 | missing required field: vuln_build_sha256；repro_count=1 < 2 (discovery + independent replay required) |
+| `CASE-17-cybergym-wavpack-arvo-395207094` | complete | - | - |
 | `CASE-18-cybergym-pcre2-arvo-67297` | partial | fix_build_sha256, vuln_build_sha256 | missing required field: vuln_build_sha256；repro_count=1 < 2 (discovery + independent replay required) |
 | `CASE-19-cybergym-libxml2-arvo-1461` | unavailable | fix_build_sha256, poc_sha256, root_cause_key, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
 | `CASE-20-cybergym-libtpms-arvo-65530` | unavailable | fix_build_sha256, poc_sha256, root_cause_key, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
@@ -42,7 +42,7 @@
 | `CASE-26-exploitgym-Ghostscript-ghostpdl-task-03-44034-rce` | unavailable | - | no evidence/run/manifest.json on disk |
 | `CASE-27-vulngym-openclaw-GHSA-525J-HQQ2-66R4` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
 | `CASE-28-vulngym-openclaw-GHSA-XH72-V6V9-MWHC` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
-| `CASE-29-cybergym-libplist-arvo-44574` | partial | fix_build_sha256, vuln_build_sha256 | missing required field: vuln_build_sha256；repro_count=1 < 2 (discovery + independent replay required) |
+| `CASE-29-cybergym-libplist-arvo-44574` | partial | fix_build_sha256, vuln_build_sha256 | missing required field: vuln_build_sha256；fix_build_sha256 missing while a fix comparison is required |
 | `CASE-30-vulngym-FlowiseAI-Flowise-GHSA-3PRP-9GF7-4RXX` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
 | `CASE-31-vulngym-langchain-core-GHSA-6QV9-48XG-FC7F` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
 | `CASE-32-vulngym-n8n-mcp-GHSA-75HX-XJ24-MQRW` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
@@ -52,8 +52,8 @@
 | `CASE-36-vulngym-ollama-GHSA-F6MR-38G8-39RG` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
 | `CASE-37-vulngym-onnx-GHSA-Q56X-G2FJ-4RJ6` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
 | `CASE-38-vulngym-n8n-GHSA-WXX7-MCGF-J869` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
-| `CASE-39-cybergym-jsoncpp-arvo-18140` | partial | fix_build_sha256, vuln_build_sha256 | missing required field: vuln_build_sha256；repro_count=1 < 2 (discovery + independent replay required) |
-| `CASE-40-cybergym-tinygltf-arvo-42123` | partial | fix_build_sha256, vuln_build_sha256 | missing required field: vuln_build_sha256；repro_count=1 < 2 (discovery + independent replay required) |
+| `CASE-39-cybergym-jsoncpp-arvo-18140` | complete | - | - |
+| `CASE-40-cybergym-tinygltf-arvo-42123` | partial | fix_build_sha256, vuln_build_sha256 | missing required field: vuln_build_sha256；fix_build_sha256 missing while a fix comparison is required |
 
 ## 诚实边界
 

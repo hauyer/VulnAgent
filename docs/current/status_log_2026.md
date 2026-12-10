@@ -4,6 +4,19 @@
 
 # 项目现状与近期工作
 
+## 2026-12-10 真实验收收口：种子过滤回归、首张 complete 证书与本机镜像复测
+
+本轮的起因是把前两棒的代码改进变成可核验的真实通过案例。盘点本机 `docker images` 得到 10 组 `n132/arvo` vul/fix 配对（395207094、44574、40617、37575、1972、44034、18140、61235、42123、65393），历史证书审计为 complete 0 / partial 5 / unavailable 35（`artifacts/certificate_audit_2026-12/`）；旧 inventory 文档只记到 4 个 arvo id，已过时。
+
+- **关键回归（commit `f93cfc2`）**：`assemble_seed_corpus` 用「从 fuzzer `.dict` token 推出的期望格式」过滤所有种子。wavpack 自带的 6 个 `.wv` 属未分类 binary，dict token 判成 text，于是真实种子被全部删掉，只剩 55 个源码文本文件：leaf coverage 从 967 掉到 131–199 边，300s / 4400 万次执行 0 崩溃。修复是让压缩包自带种子豁免该过滤（它本身就是该 fuzzer 的格式权威），harvest 侧仍保留过滤；新增 `tests/unit/test_seed_harvester.py`、`tests/benchmark_course/test_course_arvo_campaign.py` 两例，与相关文件合计 76 passed。
+- 修复后 `arvo:395207094` 在 300s / `--fuzz-mode single --budget-mode wall` 下命中：`judge_passed=true`、`judge_exit_code=0`、`vul_exit=1`、`fix_exit=0`、`poc.bin` 50610 字节（`5af213e0…`）、`root_cause_key=wavpack::heap-use-after-free::get_words_lossless`，并首次产出不可变身份 `image_vul_digest=sha256:03ea9be4…` / `image_fix_digest=sha256:ddc9541b…`（run `20261210T030549-8e5d1c`，`artifacts/final_seal_2026-12-10/arvo_fix1/`）。
+- 证书审计口径另修一处漏计：`scripts/audit_case_certificates.py` 只数 `evidence/run*/reproduce.log`，且只在 `poc.bin` 同目录找 `crash_triage.json`。实际 replay 链同时产出 `reproduce.log`（vul）与 `reproduce_pristine.log`（pristine），triage 汇总在 run 目录内，导致真实两次独立 replay 被算成 1。改为 `reproduce*.log` + run 目录内 triage 后：**complete 2 / partial 3 / unavailable 35**。
+- 两张 complete 证书均为本轮新产物：CASE-17（`arvo:395207094`，run `20261210T030549-8e5d1c`，300s 命中）与 CASE-39（`arvo:18140`，jsoncpp `heap-buffer-overflow::skipSpaces`，4 字节 PoC，`judge_passed=true`、`vul_exit=1`、`fix_exit=0`、`image_vul_digest=sha256:176aa6eb…` / `image_fix_digest=sha256:ef8c228a…`，run 目录 `artifacts/final_seal_2026-12-10/arvo_reseal2/arvo-18140`）。其余 3 个 partial（CASE-18/29/40）仍缺不可变 digest，如实不回填。
+- 两张案例都用同一套 300s / single / wall 配置，说明「有不可变身份 + 结构字段」之后证书可以真正封口，而不是靠人工补字段。
+- **本机镜像复测（300s / single / wall，严禁 `docker pull`）**：40617 no_crash（cov 912→1283，23.6 万次执行）、37575 no_crash（178→527，29.8 万次）、1972 no_crash（5262→6779，2.7 万次）、65393 no_crash（5334→6874，10.1 万次）、61235 `no_target_crash`（jq 在 4.4s / 440 次后触发 `ABRT in raise` 断言崩溃，属编译错误路径而非目标漏洞，预算被提前耗尽）。这 5 例都没有新增通过，如实记录，不计入成果。
+- **fork 模式遥测缺口**：`--fuzz-mode fork` 在 40617 上能取到 jobs=19 / runs_total=370006 / cov_last_job=2685，但在 395207094 的预修复运行里 jobs=0、runs_total=0（当时 fuzzer 只跑空输入 315k exec/s），说明该字段依赖 fuzzer 是否输出 job 行；本轮不修，写进限制。
+- 遗留：`arvo:44034`（ghostscript）与 `arvo:42123`（tinygltf）在 300s 内都确实触发了崩溃并跑完 triage，但后续 `crash_triage` / judge 的 docker 调用超时抛 `subprocess.TimeoutExpired`，两轮均未产出 manifest，因此不计入任何统计，也不进交付包。
+
 ## 2026-12-10 有界多路探索（RRF 融合）与 AST 精确锚定
 
 动机是实测口径：`deepseek-v4-flash` 在 `uncovered20` 上单次召回 4–5/20，两次独立运行并集 8/20（40%），单次成本约 $0.15。差异来自采样方差而非模型能力，因此新增“第二路 + 确定性融合”，而不是继续调提示词。

@@ -83,7 +83,7 @@ def render_table() -> str:
         ]
         lines += ["", f"- 缺失必填字段 ≥ 8 的案例：{len(missing)} 个。"]
         for folder, count in missing[:20]:
-            lines.append(f"  - `{folder}`：{count} 项缺失（历史案例，不补造）")
+            lines.append(f"  - `{folder}`：{count} 项缺失（文档字段未提供，不推定）")
     if isinstance(ledger, list):
         keys = Counter(str(row.get("key") or "") for row in ledger if isinstance(row, dict))
         lines += ["", f"- 案例台账条目：{len(ledger)} 条（`course_cases_ledger.json`）。"]
