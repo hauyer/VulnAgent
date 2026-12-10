@@ -407,6 +407,20 @@ class TestDictTokens:
         assert asm.by_provenance == {"zip": 1, "dict": 1}
         assert {i.fmt for i in asm.items} == {"js", "txt"}
 
+    def test_zip_seed_survives_mismatched_expected_formats(self) -> None:
+        # wavpack: shipped .wv seeds are unclassified binary, the .dict tokens
+        # classify as text, so a text-only expectation used to delete the
+        # fuzzer's own corpus (coverage 967 -> 131 edges, no crash in 300s).
+        wv = b"wvpk" + bytes(range(256)) * 4
+        asm = assemble_seed_corpus(
+            zip_seeds=[("dsd.wv", wv)],
+            dict_seeds=[("tok", b"wvpk")],
+            expected_formats={"txt", "text"},
+        )
+        assert asm.by_provenance == {"zip": 1, "dict": 1}
+        assert [i.data for i in asm.items if i.provenance == "zip"] == [wv]
+        assert asm.skipped["fmt_filter"] == 0
+
 
 class TestNulTwins:
     def test_adds_twin_for_text_only(self) -> None:

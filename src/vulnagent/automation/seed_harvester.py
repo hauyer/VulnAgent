@@ -971,6 +971,13 @@ def assemble_seed_corpus(
     retained only for reporting. ``expected_formats`` accepts a concrete format
     or a family tag (``text`` / ``binary``) and is how the campaign keeps
     harvested samples aligned with the target's own evidence.
+
+    The shipped OSS seed ``zip`` is *not* subject to ``expected_formats``: it is
+    produced by the same project as the fuzzer, so it defines the accepted
+    format rather than being filtered by a guess derived from other channels.
+    Filtering it turned a 6-file ``.wv`` corpus into zero binary seeds on
+    wavpack (coverage 967 -> 131 edges) because ``.wv`` is an unclassified
+    binary format while the ``.dict`` tokens classify as text.
     """
     items: list[CorpusSeed] = []
     seen: set[str] = set()
@@ -979,7 +986,8 @@ def assemble_seed_corpus(
     candidates = 0
     expected = frozenset(expected_formats)
 
-    def _add(data: bytes, provenance: str, item_fmt: str) -> None:
+    def _add(data: bytes, provenance: str, item_fmt: str,
+             honor_expected: bool = True) -> None:
         nonlocal candidates
         candidates += 1
         digest = sha256(data).hexdigest()
@@ -989,7 +997,7 @@ def assemble_seed_corpus(
         if fmt and item_fmt != fmt and item_fmt not in _GENERIC_FORMATS:
             skipped["fmt_filter"] += 1
             return
-        if expected and not _matches_expected(item_fmt, expected):
+        if honor_expected and expected and not _matches_expected(item_fmt, expected):
             skipped["fmt_filter"] += 1
             return
         seen.add(digest)
@@ -1000,7 +1008,8 @@ def assemble_seed_corpus(
         by_provenance[provenance] = by_provenance.get(provenance, 0) + 1
 
     for name, data in zip_seeds:
-        _add(data, "zip", classify_seed_bytes(data, name=name) or (fmt or "binary"))
+        _add(data, "zip", classify_seed_bytes(data, name=name) or (fmt or "binary"),
+             honor_expected=False)
     for seed in harvested:
         _add(seed.data, f"harvested:{seed.source_category}", seed.fmt)
     for name, data in dict_seeds:

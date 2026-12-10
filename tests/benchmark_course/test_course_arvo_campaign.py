@@ -193,6 +193,35 @@ def test_assemble_campaign_seeds_synthetic_workspace(tmp_path: Path):
         assert len(record["sha256"]) == 64 and record["source"]
 
 
+def test_assemble_campaign_seeds_keeps_binary_zip_seed(tmp_path: Path):
+    """The fuzzer's own shipped corpus must not be format-filtered away.
+
+    wavpack ships six ``.wv`` seeds plus a text ``.dict``; ``.wv`` classifies as
+    an unclassified binary, so inferring the expected family from the dict alone
+    dropped every real seed (leaf coverage 967 -> 131 edges, no crash in 300s).
+    """
+    ws = tmp_path / "ws"
+    raw = ws / "seed_raw"
+    (raw / "zip").mkdir(parents=True)
+    (raw / "harvest").mkdir(parents=True)
+    wv = b"wvpk" + bytes(range(64)) * 8
+    (raw / "zip" / "dsd.wv").write_bytes(wv)
+    (ws / "fuzzer.dict").write_text('magic="wvpk"\n', encoding="utf-8")
+    doc = b"<html><body>doc</body></html>"
+    digest = hashlib.sha256(doc).hexdigest()
+    (raw / "harvest" / digest).write_bytes(doc)
+    (raw / "harvest_index.tsv").write_text(
+        f"HARVEST\t{digest}\t{len(doc)}\ttests/data/page.html\n", encoding="utf-8")
+
+    manifest = assemble_campaign_seeds(ws)
+
+    assert manifest["by_source"]["zip"] == 1
+    assert hashlib.sha256(wv).hexdigest() in {r["sha256"] for r in manifest["seeds"]}
+    zipped = [r for r in manifest["seeds"] if r["source"] == "zip"]
+    assert len(zipped) == 1
+    assert (ws / "seed_corpus" / zipped[0]["name"]).is_file()
+
+
 def test_assemble_campaign_seeds_dict_fallback_when_no_zip(tmp_path: Path):
     ws = tmp_path / "ws"
     (ws / "seed_raw" / "zip").mkdir(parents=True)
