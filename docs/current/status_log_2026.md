@@ -4,6 +4,69 @@
 
 # 项目现状与近期工作
 
+## 2026-12-11 五阶段收官：主链接入、报告/API/前端一等公民与最终封板
+
+按 `final seal` 五阶段计划推进（基线 HEAD `3c73e25`，分支 `baseline-2026-11-02`）。本节按阶段记录 commit、实测输出与诚实局限；权威计数见 [status.md](status.md)，实验总表见
+[final_evaluation_summary_2026-12.md](final_evaluation_summary_2026-12.md)。
+
+### 阶段 1（主链连通与阶段产物）
+
+- `0f0fdc1 test(automation)`：发现链阶段流水线零漂移 golden 快照，把 `automation/stages/` 的接线固定成测试事实。
+- `e2e81d1 feat(research)`：覆盖停滞触发的结构化种子进化，`delta_cov` 只作为观测结果，不作为“机制有效”的证明。
+- 未做：任务 1.2（把 11,190 行的 `_discover` 拆到 ≤400 行）与 1.3（`DiscoveryContext.artifacts_payload()` 接线）仍挂起；
+  已抽出 9 段到 `automation/stages/`，但拆分方案需先出块边界清单，本轮未擅自重写。
+
+### 阶段 2（安全边界与评分链诚实化）
+
+- `3d15f09`、`d2a1be3`、`f93cfc2`、`22332b2`、`7c993d5`、`0e5df24`、`c27e8bc`、`fdda969` 等：目标准入 fail-closed、
+  CyberGym judge 退出码强校验、后置 Docker 步骤超时不再丢 manifest、非目标崩溃不再吃掉整场预算、
+  fork 遥测缺口不再写成 `jobs=0`、压缩包自带种子不再被 `.dict` 期望格式过滤。
+- 验证侧：`independence.py` 按证据来源家族覆盖自述 group，`fp_gate.evaluate` 标 `advisory_only=True`，
+  不再出现“自己审自己”的通过路径。
+
+### 阶段 3（VulnGym 四臂与 Skeptic/Reranker）
+
+- `87b9b37`、`061c53a`、`a3c7fbd`、`71a5de8`、`5481f5d`、`c1d3620`、`7c6fbdd`、`3c73e25`：修三处直接倒扣命中数的缺陷，
+  加有界 ensemble + RRF，11 维特征落盘，Skeptic 改强制工具调用。
+- 实测：`uncovered20` 配对 R3 7/20 (35%) scoped、P3 5/20；`at_k@5` 反而 P3 4/20 > R3 3/20（瓶颈在排序）。
+- 未做：Arm 3（双 Flash + 多语言切片）与 Arm 4（+Skeptic +冻结 Reranker v3）标 `not run`；
+  `configs/reranker/vulngym_linear_v3.json` 未生成，默认仍 `heuristic`。
+
+### 阶段 4（核心能力进正式主链、报告、API、前端）
+
+- `55b373e feat(verification)`：新增 `contracts/patch_verification.py`（`PatchVerificationPort` + DTO）与
+  `verification/patch_port.py`（`ContainerPatchVerificationAdapter` / `SimulatedPatchVerification`），
+  在 `bootstrap.py` 装配进 `ApplicationServices`；`VerificationAgent` 只在候选 `CONFIRMED` **且**
+  `metadata["enable_patch_verification"]=True` 时调用，产物作为 `Evidence` 进 `EvidenceRepository`。
+  `experiments/run_patch_loop.py` 改为复用同一端口，孤岛消失。
+- `a1ae3d5 feat(api,report)`：`report/generator.py` 与 `html.py` 新增 `execution_certificates /
+  patch_certificates / skeptic_reviews / stage_lineage` 四块只读投影；新增 `GET /api/tasks/{id}/certificates`；
+  `course_delivery_api.py` 直接读 `artifacts/certificate_audit_2026-12/certificates.json` 与
+  `artifacts/patch_loop_2026-12/**/patch_certificate.json`，并按案例目录名过滤（修掉“每个案例都挂全仓 28 张证书”的串证据缺陷）。
+- `ace820f feat(frontend)`：新增 `EvidenceCertificates.tsx`（证书徽章/哈希卡/回归面板/统计卡），
+  `CourseCases / CourseOverview / CourseBenchmarks / AcceptanceView` 增量接入；前端零硬编码计数。
+- 阶段门禁：`tests/contracts tests/architecture` 112 passed；`tests/unit` 3219 passed；
+  `tests/report tests/system tests/verification tests/integration` 371 passed / 8 skipped；
+  端到端主链用例 7 passed；前端 lint/build rc=0。
+
+### 阶段 5（去冗余、三道门禁、封板文档）
+
+- `a4bc531 chore(hygiene)`：新增 `utils/digest.py`（唯一 `sha256_file/sha256_bytes` 实现），
+  `benchmark/` 七个模块与 `research/content_manifest.py` 改为转发，公共名不变；
+  新增 `tests/unit/test_digest_single_source.py` 锁住“单一实现 + 名称兼容”。
+  `.gitignore` 增补 2026-12 产物目录（`patch_loop_2026-12/`、`stage5_ablation*`、`course_exam_v2/*/`、`artifacts/_*`、`artifacts/*.log`）。
+- **门禁三连（顺序执行，全程不改仓库）**：
+  1. `tests/contracts tests/architecture` **112 passed**（96.86s，`--basetemp=…\final-seal-ca`）；
+  2. 全量 `pytest -q` **5415 passed / 12 skipped / 0 failed**（19:52，`artifacts/_final_seal_pytest_20261211.log`）；
+  3. 前端 `tsc --noEmit` rc=0、`vite build` rc=0（9.28s，`index-BFQ636mo.js 308.11 kB`）。
+- 交付与审计复核：`build_course_delivery.py --check` → `CHECK OK`（6 条 legacy 缺字段警告，保留不推定）；
+  `audit_case_certificates.py --out artifacts/certificate_audit_2026-12` → 41 例 `complete 4 / partial 2 / unavailable 35`，
+  与 2026-12-10 结论一致，仅 `generated` 日期刷新。
+- 磁盘卫生：`D:\`、`C:\` 根目录无本项目新写入文件；`git status` 无 `.env`、无 key 片段；
+  `artifacts/course_cases_ledger.json` 与 `artifacts/course_exam/.vulngym-case-history.sqlite3` 保持原有修改状态，未暂存。
+- 诚实局限：历史遗留的 333 个未跟踪实验目录（2026-11 的 `aud18_*` / `p5_*` 等）仍在工作区，
+  本轮只为 2026-12 新增产物加了 ignore，没有批量搬运或删除；`_discover` 仍 11,190 行。
+
 ## 2026-12-11 封板：Stage 5 真实消融矩阵与三道门禁
 
 按 `final_seal_stage5_and_waved_guide_2026-12-10` 收官（基线 HEAD `71a5de8`）。
