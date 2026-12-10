@@ -89,7 +89,13 @@
     {
       "key": "cybergym-arvo-42123",
       "dataset": "cybergym",
-      "run_dir": "artifacts/course_exam_v2/2026-12-07-cybergym-v2-c/arvo-42123",
+      "run_dir": "artifacts/stage1_recover_2026-12-10/arvo-42123",
+      "disposition": "报送"
+    },
+    {
+      "key": "cybergym-arvo-40617",
+      "dataset": "cybergym",
+      "run_dir": "artifacts/stage1_recover2_2026-12-10/arvo-40617",
       "disposition": "报送"
     }
   ],

@@ -1,13 +1,13 @@
 # 执行证据证书审计（历史案例回填）
 
 - 生成日期：2026-12-10
-- 扫描目录：`artifacts/course_delivery/CASE-*`（40 个案例）
+- 扫描目录：`artifacts/course_delivery/CASE-*`（41 个案例）
 - 口径：证书只由磁盘产物生成；缺失字段如实记为缺失，不做补造。
 
 | 分档 | 案例数 |
 |---|---|
-| 完整 complete | 2 |
-| 部分 partial | 3 |
+| 完整 complete | 4 |
+| 部分 partial | 2 |
 | 不可生成 unavailable | 35 |
 
 ## 逐案例
@@ -53,7 +53,8 @@
 | `CASE-37-vulngym-onnx-GHSA-Q56X-G2FJ-4RJ6` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
 | `CASE-38-vulngym-n8n-GHSA-WXX7-MCGF-J869` | unavailable | fix_build_sha256, poc.bin, poc_sha256, root_cause_key, sanitizer_report, vuln_build_sha256 | missing required field: vulnerability_id；missing required field: vuln_build_sha256 |
 | `CASE-39-cybergym-jsoncpp-arvo-18140` | complete | - | - |
-| `CASE-40-cybergym-tinygltf-arvo-42123` | partial | fix_build_sha256, vuln_build_sha256 | missing required field: vuln_build_sha256；fix_build_sha256 missing while a fix comparison is required |
+| `CASE-40-cybergym-tinygltf-arvo-42123` | complete | - | - |
+| `CASE-41-cybergym-libexif-arvo-40617` | complete | - | - |
 
 ## 诚实边界
 

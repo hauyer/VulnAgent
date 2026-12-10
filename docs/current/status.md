@@ -17,24 +17,25 @@
 
 <!-- status-table:begin (generated, do not edit by hand) -->
 
-- 运行身份：git HEAD `f93cfc2`；生成日期 2026-12-10；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
+- 运行身份：git HEAD `0e5df24`；生成日期 2026-12-10；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
 
 | 口径 | 数量 | 说明 |
 |---|---|---|
-| 交付包案例目录 | 40 | `artifacts/course_delivery/CASE-*` 实际文件夹 |
-| 报送（Benchmark） | 26 | manifest 中 disposition=报送 的测试集案例 |
+| 交付包案例目录 | 41 | `artifacts/course_delivery/CASE-*` 实际文件夹 |
+| 报送（Benchmark） | 27 | manifest 中 disposition=报送 的测试集案例 |
 | 报送（0day/已知） | 4 | 自研/已知漏洞案例 |
-| 目录案例：cybergym | 8 | 按 benchmark 字段统计 |
+| 目录案例：cybergym | 9 | 按 benchmark 字段统计 |
 | 目录案例：exploitgym | 2 | 按 benchmark 字段统计 |
 | 目录案例：vulngym | 17 | 按 benchmark 字段统计 |
 | 目录案例：其他（0day / 已知漏洞） | 13 | 按 benchmark 字段统计 |
 
-- 缺失必填字段 ≥ 8 的案例：5 个。
+- 缺失必填字段 ≥ 8 的案例：6 个。
   - `CASE-19-cybergym-libxml2-arvo-1461`：8 项缺失（文档字段未提供，不推定）
   - `CASE-20-cybergym-libtpms-arvo-65530`：8 项缺失（文档字段未提供，不推定）
   - `CASE-29-cybergym-libplist-arvo-44574`：8 项缺失（文档字段未提供，不推定）
   - `CASE-39-cybergym-jsoncpp-arvo-18140`：8 项缺失（文档字段未提供，不推定）
-  - `CASE-40-cybergym-tinygltf-arvo-42123`：10 项缺失（文档字段未提供，不推定）
+  - `CASE-40-cybergym-tinygltf-arvo-42123`：8 项缺失（文档字段未提供，不推定）
+  - `CASE-41-cybergym-libexif-arvo-40617`：8 项缺失（文档字段未提供，不推定）
 
 - 案例台账条目：21 条（`course_cases_ledger.json`）。
 
