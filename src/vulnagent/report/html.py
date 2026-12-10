@@ -559,6 +559,189 @@ def _termination_panel(risk: Mapping[str, Any]) -> str:
     return '<section class="panel"><h2>终止说明</h2>{}</section>'.format("".join(rows))
 
 
+_BADGE_CLASS = {
+    "complete": "evidence-complete",
+    "partial": "evidence-partial",
+    "unavailable": "evidence-unavailable",
+    "executed": "evidence-complete",
+    "ablated": "evidence-partial",
+    "skipped": "evidence-unavailable",
+    "failed": "evidence-failed",
+    "supported": "evidence-complete",
+    "refuted": "evidence-failed",
+    "uncertain": "evidence-partial",
+}
+
+
+def _badge(status: Any) -> str:
+    text = str(status or "unknown")
+    css = _BADGE_CLASS.get(text.casefold(), "evidence-unavailable")
+    return f'<span class="evidence-badge {css}">{_escape(text)}</span>'
+
+
+def _execution_certificates_panel(raw: Any) -> str:
+    """Stage 4.2: ``execution-certificate/1`` projection."""
+    block = _mapping(raw)
+    if not block:
+        return ""
+    counts = _mapping(block.get("counts"))
+    rows = "".join(
+        "<tr><td><code>{vid}</code></td><td>{status}</td><td><code>{digest}</code></td>"
+        "<td><code>{poc}</code></td><td>{repro}</td><td>{exits}</td><td>{reasons}</td></tr>".format(
+            vid=_escape(_mapping(item).get("vulnerability_id")),
+            status=_badge(_mapping(item).get("status")),
+            digest=_escape(str(_mapping(item).get("image_digest") or "")[:16]),
+            poc=_escape(str(_mapping(item).get("poc_sha256") or "")[:16]),
+            repro=_escape(_mapping(item).get("repro_count")),
+            exits=_escape(
+                "{v}→{f}".format(
+                    v=_mapping(item).get("vul_exit_code"),
+                    f=_mapping(item).get("fix_exit_code"),
+                )
+            ),
+            reasons=_escape("；".join(_mapping(item).get("reasons") or []) or "-"),
+        )
+        for item in _list(block.get("certificates"))
+    ) or '<tr><td colspan="7" class="empty">{}</td></tr>'.format(
+        _escape(block.get("reason") or "无执行证书。")
+    )
+    return """
+<section class="panel"><h2>执行证据证书（ExecutionCertificate）</h2>
+<div class="facts"><span><b>complete</b> {complete}</span><span><b>partial</b> {partial}</span><span><b>unavailable</b> {unavailable}</span></div>
+<table><thead><tr><th>Finding</th><th>状态</th><th>vuln digest</th><th>PoC sha256</th><th>复现次数</th><th>vuln→fix exit</th><th>未通过原因</th></tr></thead><tbody>{rows}</tbody></table>
+<p class="muted">证书只投影独立复核阶段已落盘的哈希与退出码，本报告不重新计算、不升级状态。</p></section>""".format(
+        complete=_escape(counts.get("complete", 0)),
+        partial=_escape(counts.get("partial", 0)),
+        unavailable=_escape(counts.get("unavailable", 0)),
+        rows=rows,
+    )
+
+
+def _patch_certificates_panel(raw: Any) -> str:
+    """Stage 4.2: ``patch-certificate/1`` projection (opt-in loop)."""
+    block = _mapping(raw)
+    if not block:
+        return ""
+    cards: list[str] = []
+    for item in _list(block.get("certificates")):
+        cert = _mapping(item)
+        audit = _mapping(cert.get("semantic_audit"))
+        audit_text = ", ".join(f"{key}={value}" for key, value in audit.items()) or "-"
+        logs = _mapping(cert.get("logs"))
+        log_rows = "".join(
+            "<tr><td>{name}</td><td><code>{path}</code></td></tr>".format(
+                name=_escape(name), path=_escape(_display_path(path))
+            )
+            for name, path in logs.items()
+        ) or '<tr><td colspan="2" class="empty">无日志</td></tr>'
+        diff = str(cert.get("diff_preview") or "")
+        cards.append(
+            """
+<article class="finding"><div class="finding-head"><div><h3><code>{cid}</code></h3></div>
+<div class="badges">{verified}{simulated}</div></div>
+<div class="facts"><span><b>PoC 退出码</b> {before}→{after}</span><span><b>ft 边数</b> {ftb}→{ftf}（{pct}）</span><span><b>build identity 变化</b> {changed}</span><span><b>LSan</b> {lsan}</span></div>
+<div class="facts"><span><b>语义审计</b> {audit}</span><span><b>patch sha256</b> <code>{patch}</code></span></div>
+<p>{notes}</p>
+<details><summary>构建 / 复现 / 回归日志</summary><table><tbody>{logs}</tbody></table></details>
+<details><summary>补丁 diff（只读预览）</summary><pre>{diff}</pre></details>
+</article>""".format(
+                cid=_escape(cert.get("candidate_id")),
+                verified=_badge("complete" if cert.get("verified") else "partial"),
+                simulated=(
+                    '<span class="evidence-badge evidence-unavailable">simulated</span>'
+                    if cert.get("simulated")
+                    else ""
+                ),
+                before=_escape(cert.get("poc_exit_code_before")),
+                after=_escape(cert.get("poc_exit_code_after")),
+                ftb=_escape(cert.get("ft_baseline")),
+                ftf=_escape(cert.get("ft_fixed")),
+                pct=_escape(cert.get("ft_change_pct")),
+                changed=_escape(cert.get("build_identity_changed")),
+                lsan=_escape(cert.get("leak_check_status")),
+                audit=_escape(audit_text),
+                patch=_escape(str(cert.get("patch_sha256") or "")[:32]),
+                notes=_escape(cert.get("notes") or ""),
+                logs=log_rows,
+                diff=_escape(diff[:4000]),
+            )
+        )
+    body = "".join(cards) or (
+        '<p class="empty">{}</p>'.format(_escape(block.get("reason") or "无补丁证书。"))
+    )
+    return """
+<section class="panel"><h2>补丁回归门（PatchCertificate）</h2>
+<div class="facts"><span><b>补丁证书</b> {count}</span><span><b>verified</b> {verified}</span><span><b>fix_validated</b> {fixed}</span></div>
+<p class="muted">补丁验证是显式 opt-in 能力；未开启时此处为空，绝不视为“修复已验证”。</p></section>
+{body}""".format(
+        count=_escape(block.get("count", 0)),
+        verified=_escape(block.get("verified_count", 0)),
+        fixed=_escape(block.get("fix_validated_count", 0)),
+        body=body,
+    )
+
+
+def _skeptic_panel(raw: Any) -> str:
+    """Stage 4.2: line-level skeptic refutations."""
+    block = _mapping(raw)
+    if not block:
+        return ""
+    rows = "".join(
+        "<tr><td><code>{cid}</code></td><td>{verdict}</td><td>{kind}</td>"
+        "<td><code>{loc}</code></td><td>{quote}</td><td>{verified}</td></tr>".format(
+            cid=_escape(_mapping(item).get("candidate_id")),
+            verdict=_badge(_mapping(item).get("verdict")),
+            kind=_escape(_mapping(item).get("refutation_kind")),
+            loc=_escape(_mapping(item).get("evidence_location")),
+            quote=_escape(_mapping(item).get("evidence_quote")),
+            verified=_escape(_mapping(item).get("quote_verified")),
+        )
+        for item in _list(block.get("reviews"))
+    ) or '<tr><td colspan="6" class="empty">{}</td></tr>'.format(
+        _escape(block.get("reason") or "无 Skeptic 记录。")
+    )
+    return """
+<section class="panel"><h2>Skeptic 源码行级反证</h2>
+<div class="facts"><span><b>审阅数</b> {reviewed}</span><span><b>已证实反证</b> {refuted}</span></div>
+<table><thead><tr><th>候选</th><th>结论</th><th>反证类型</th><th>文件:行</th><th>原文引用</th><th>引用已校验</th></tr></thead><tbody>{rows}</tbody></table>
+<p class="muted">只有引用经过回查（quote_verified=True）且指明反证机制，才允许下调候选排序。</p></section>""".format(
+        reviewed=_escape(block.get("reviewed", 0)),
+        refuted=_escape(block.get("refuted", 0)),
+        rows=rows,
+    )
+
+
+def _stage_lineage_panel(raw: Any) -> str:
+    """Stage 4.2: discovery stage lineage (executed / ablated / skipped)."""
+    block = _mapping(raw)
+    if not block:
+        return ""
+    counts = _mapping(block.get("counts"))
+    rows = "".join(
+        "<tr><td>{stage}</td><td>{status}</td><td>{events}</td><td>{elapsed}</td><td>{reasons}</td></tr>".format(
+            stage=_escape(_mapping(item).get("stage")),
+            status=_badge(_mapping(item).get("status")),
+            events=_escape(_mapping(item).get("events")),
+            elapsed=_escape(_mapping(item).get("elapsed_seconds")),
+            reasons=_escape("；".join(_mapping(item).get("reasons") or []) or "-"),
+        )
+        for item in _list(block.get("stages"))
+    ) or '<tr><td colspan="5" class="empty">{}</td></tr>'.format(
+        _escape(block.get("reason") or "无阶段血缘。")
+    )
+    return """
+<section class="panel"><h2>发现阶段血缘（消融对照）</h2>
+<div class="facts"><span><b>executed</b> {executed}</span><span><b>ablated</b> {ablated}</span><span><b>skipped</b> {skipped}</span><span><b>failed</b> {failed}</span></div>
+<table><thead><tr><th>阶段</th><th>状态</th><th>事件数</th><th>观测耗时(s)</th><th>原因</th></tr></thead><tbody>{rows}</tbody></table>
+<p class="muted">耗时取自该阶段证据时间戳跨度（阶段自身计时器未落盘），单事件阶段不推断耗时。</p></section>""".format(
+        executed=_escape(counts.get("executed", 0)),
+        ablated=_escape(counts.get("ablated", 0)),
+        skipped=_escape(counts.get("skipped", 0)),
+        failed=_escape(counts.get("failed", 0)),
+        rows=rows,
+    )
+
+
 def render_report_html(
     report: Mapping[str, Any],
     *,
@@ -609,6 +792,9 @@ h1{{margin:0 0 8px;font-size:28px}}h2{{font-size:19px;margin:30px 0 12px}}h3{{di
 .status-confirmed{{background:#dcfce7;color:#166534}}.status-rejected{{background:#e5e7eb;color:#374151}}.status-uncertain,.status-candidate,.status-verifying,.status-unverified{{background:#e0e7ff;color:#3730a3}}
 .authority{{border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700}}.authority-verification{{background:#dcfce7;color:#166534;border:1px solid #86efac}}.authority-discovery{{background:#fff7ed;color:#9a3412;border:1px dashed #fb923c}}
 .superseded{{margin:8px 0;padding:8px 10px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:6px;color:#7c2d12;font-size:12px}}
+.evidence-badge{{border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700;display:inline-block}}
+.evidence-complete{{background:#dcfce7;color:#166534}}.evidence-partial{{background:#fef3c7;color:#92400e}}.evidence-unavailable{{background:#e5e7eb;color:#374151}}.evidence-failed{{background:#fee2e2;color:#991b1b}}
+pre{{background:#0f172a;color:#e2e8f0;padding:12px;border-radius:10px;overflow-x:auto;font-size:12px;line-height:1.45}}
 .facts{{display:flex;flex-wrap:wrap;gap:8px 18px;margin:13px 0;color:#475569}}.two-col{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}}.two-col section{{background:#f8fafc;border-radius:10px;padding:13px}}
 table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td{{border-bottom:1px solid #e8edf5;padding:8px;text-align:left;vertical-align:top}}th{{color:#526078;background:#f8fafc}}code{{overflow-wrap:anywhere;color:#2648a8}}details{{margin-top:12px}}summary{{cursor:pointer;font-weight:650;color:#2848a2}}.notice{{margin:12px 0;padding:12px;background:#fff4ce;border:1px solid #f2d16b;border-radius:10px}}.empty{{color:var(--muted);padding:12px}}ul{{margin:7px 0;padding-left:22px}}.guidance{{margin:7px 0;padding-left:20px}}
 @media(max-width:760px){{.grid{{grid-template-columns:repeat(2,1fr)}}.two-col{{grid-template-columns:1fr}}.finding-head{{display:block}}.badges{{margin-top:8px}}}}
@@ -625,6 +811,10 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
 {model_info_panel}
 {binary_protection_panel}
 {coverage_panel}
+{execution_certificates_panel}
+{patch_certificates_panel}
+{skeptic_panel}
+{stage_lineage_panel}
 {software_code_panel}
 {research_activity_panel}
 <h2>漏洞发现与独立复核</h2>{finding_cards}
@@ -652,6 +842,14 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
         model_info_panel=_model_info_panel(report),
         binary_protection_panel=_binary_protection_panel(report.get("binary_protection_analysis")),
         coverage_panel=_coverage_panel(report.get("coverage")),
+        execution_certificates_panel=_execution_certificates_panel(
+            report.get("execution_certificates")
+        ),
+        patch_certificates_panel=_patch_certificates_panel(
+            report.get("patch_certificates")
+        ),
+        skeptic_panel=_skeptic_panel(report.get("skeptic_reviews")),
+        stage_lineage_panel=_stage_lineage_panel(report.get("stage_lineage")),
         software_code_panel=_software_code_panel(report.get("software_code_security")),
         research_activity_panel=_research_activity_panel(report.get("research_activity")),
         finding_cards=_finding_cards(_list(report.get("findings"))),

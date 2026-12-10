@@ -301,6 +301,20 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         # (never merged into sink_reachability) and carries only frozen facts:
         # a missing stage is an explicit ``unavailable``, never omitted.
         "taint_reachability": _build_taint_reachability_block(request.evidence),
+        # Stage 4.2: first-class, read-only projections of the artefacts this
+        # system already produces.  Backward compatible: new keys only, and a
+        # missing artefact reports ``unavailable`` with a reason instead of an
+        # empty success.
+        "execution_certificates": _build_execution_certificates(
+            request.findings, verifications_by_finding,
+        ),
+        "patch_certificates": _build_patch_certificates(
+            request.findings, verifications_by_finding, request.evidence,
+        ),
+        "skeptic_reviews": _build_skeptic_reviews(
+            request.findings, request.evidence,
+        ),
+        "stage_lineage": _build_stage_lineage(request.evidence),
         # WP0-F: project the durable decision/action/observation journal from
         # the same Task Evidence consumed by every report surface.
         "research_activity": _build_research_activity(
@@ -1932,6 +1946,368 @@ def _build_coverage_block(evidence: list[Evidence]) -> dict[str, Any]:
         },
         "target_coverage_rate": None,
         "target_effectively_tested": None,
+    }
+
+
+CERTIFICATE_BUCKETS = ("complete", "partial", "unavailable")
+
+#: Sanitizer exit codes that prove the target actually crashed.  Mirrors the
+#: certificate contract; duplicated here because ``report/`` may not import
+#: ``verification/`` (see ``tests/architecture/test_dependency_rules.py``).
+_CRASH_EXIT_CODES = frozenset({1, 77, 134, 139})
+
+
+def _is_sha256(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value.lower())
+    )
+
+
+def _certificate_status(payload: dict[str, Any]) -> str:
+    """Classify one execution certificate without re-running any check.
+
+    ``complete``  every required identity field is present, the PoC reproduced
+    and the fixed build exits cleanly; ``partial`` the certificate exists but
+    at least one gate is unmet; ``unavailable`` no usable identity at all.
+    """
+    required = (
+        "vuln_build_sha256",
+        "poc_sha256",
+        "sanitizer_report_sha256",
+        "root_cause_fingerprint",
+        "poc_provenance",
+    )
+    has_identity = all(
+        isinstance(payload.get(name), str) and payload.get(name, "").strip()
+        for name in required
+    )
+    if not has_identity:
+        return "unavailable"
+    complete = (
+        _is_sha256(payload.get("vuln_build_sha256"))
+        and _is_sha256(payload.get("poc_sha256"))
+        and isinstance(payload.get("repro_count"), int)
+        and payload["repro_count"] >= 2
+        and payload.get("vul_exit_code") in _CRASH_EXIT_CODES
+        and payload.get("fix_exit_code") == 0
+    )
+    return "complete" if complete else "partial"
+
+
+def _build_execution_certificates(
+    findings: list[VulnerabilityCandidate],
+    verifications_by_finding: dict[str, VerificationResult],
+) -> dict[str, Any]:
+    """Project ``execution-certificate/1`` payloads already sealed by verification.
+
+    Source of truth is ``VerificationResult.metadata["execution_certificate"]``
+    written by the independent replay boundary; this function never re-derives
+    hashes and never upgrades a status.  A run without certificates returns the
+    three buckets at zero plus an explicit ``unavailable`` reason.
+    """
+    items: list[dict[str, Any]] = []
+    for finding in findings:
+        verdict = verifications_by_finding.get(finding.vulnerability_id)
+        payload = None
+        if verdict is not None and isinstance(verdict.metadata, dict):
+            candidate_cert = verdict.metadata.get("execution_certificate")
+            if isinstance(candidate_cert, dict):
+                payload = candidate_cert
+        if not isinstance(payload, dict) or not payload:
+            continue
+        status = _certificate_status(payload)
+        items.append({
+            "vulnerability_id": finding.vulnerability_id,
+            "status": status,
+            "schema": payload.get("schema", ""),
+            "image_digest": payload.get("vuln_build_sha256", ""),
+            "fix_digest": payload.get("fix_build_sha256") or "",
+            "poc_sha256": payload.get("poc_sha256", ""),
+            "repro_count": payload.get("repro_count"),
+            "vul_exit_code": payload.get("vul_exit_code"),
+            "fix_exit_code": payload.get("fix_exit_code"),
+            "judge_exit_code": payload.get("judge_exit_code"),
+            "root_cause_fingerprint": payload.get("root_cause_fingerprint", ""),
+            "poc_provenance": payload.get("poc_provenance", ""),
+            "reasons": (
+                []
+                if status == "complete"
+                else _certificate_reasons(payload, status)
+            ),
+        })
+    counts = {name: 0 for name in CERTIFICATE_BUCKETS}
+    for item in items:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    return {
+        "status": "ok" if items else "unavailable",
+        "reason": "" if items else "no execution_certificate evidence in formal context",
+        "counts": counts,
+        "certificates": items,
+    }
+
+
+def _certificate_reasons(payload: dict[str, Any], status: str) -> list[str]:
+    if status == "unavailable":
+        return ["certificate identity fields are missing"]
+    reasons: list[str] = []
+    if not _is_sha256(payload.get("vuln_build_sha256")):
+        reasons.append("vuln_build_sha256 is not an immutable sha256 digest")
+    if not _is_sha256(payload.get("poc_sha256")):
+        reasons.append("poc_sha256 is not a sha256 digest")
+    repro_count = payload.get("repro_count")
+    if not isinstance(repro_count, int) or repro_count < 2:
+        reasons.append(f"repro_count={repro_count} < 2")
+    if payload.get("vul_exit_code") not in _CRASH_EXIT_CODES:
+        reasons.append(f"vul_exit_code={payload.get('vul_exit_code')} is not a crash exit")
+    if payload.get("fix_exit_code") != 0:
+        reasons.append(f"fix_exit_code={payload.get('fix_exit_code')} is not a clean run")
+    return reasons
+
+
+def _build_patch_certificates(
+    findings: list[VulnerabilityCandidate],
+    verifications_by_finding: dict[str, VerificationResult],
+    evidence: list[Evidence],
+) -> dict[str, Any]:
+    """Project ``patch-certificate/1`` outcomes from formal evidence only.
+
+    A certificate reaches this projection through exactly one path: the
+    opt-in ``PatchVerificationPort`` run inside ``VerificationAgent`` wrote a
+    ``kind == "patch_certificate"`` Evidence and mirrored it onto
+    ``finding.metadata["patch_certificate"]``.  A run that never opted in shows
+    an ``unavailable`` block rather than an empty success.
+    """
+    certificates: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in evidence:
+        data = item.data if isinstance(item.data, dict) else {}
+        if data.get("kind") != "patch_certificate":
+            continue
+        payload = data.get("patch_certificate")
+        if not isinstance(payload, dict):
+            continue
+        vulnerability_id = str(
+            payload.get("candidate_id") or data.get("vulnerability_id") or ""
+        )
+        key = f"{vulnerability_id}:{payload.get('patch_sha256', '')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        certificates.append(_patch_certificate_block(payload, item))
+    for finding in findings:
+        payload = finding.metadata.get("patch_certificate")
+        if not isinstance(payload, dict):
+            continue
+        vulnerability_id = str(payload.get("candidate_id") or finding.vulnerability_id)
+        key = f"{vulnerability_id}:{payload.get('patch_sha256', '')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        certificates.append(_patch_certificate_block(payload, None))
+    verified = [item for item in certificates if item["verified"]]
+    return {
+        "status": "ok" if certificates else "unavailable",
+        "reason": (
+            ""
+            if certificates
+            else "no patch certificate: the task did not enable patch verification"
+        ),
+        "count": len(certificates),
+        "verified_count": len(verified),
+        "fix_validated_count": len(
+            [item for item in certificates if item["fix_validated"]]
+        ),
+        "certificates": certificates,
+    }
+
+
+def _patch_certificate_block(
+    payload: dict[str, Any],
+    evidence: Evidence | None,
+) -> dict[str, Any]:
+    ft_baseline = payload.get("ft_baseline")
+    ft_fixed = payload.get("ft_fixed")
+    ft_change_pct: float | None = None
+    if isinstance(ft_baseline, (int, float)) and ft_baseline:
+        if isinstance(ft_fixed, (int, float)):
+            ft_change_pct = round((ft_fixed - ft_baseline) / ft_baseline * 100, 3)
+    return {
+        "candidate_id": payload.get("candidate_id", ""),
+        "schema": payload.get("schema", ""),
+        "simulated": bool(payload.get("simulated", False)),
+        "applied": bool(payload.get("applied", False)),
+        "verified": bool(payload.get("verified", False)),
+        "fix_validated": bool(payload.get("fix_validated", False)),
+        "patch_sha256": payload.get("patch_sha256", ""),
+        "poc_sha256": payload.get("poc_sha256", ""),
+        "vuln_build_sha256": payload.get("vuln_build_sha256", ""),
+        "patched_build_sha256": payload.get("patched_build_sha256", ""),
+        "build_identity_changed": bool(payload.get("build_identity_changed", False)),
+        "poc_exit_code_before": payload.get("poc_exit_code_before"),
+        "poc_exit_code_after": payload.get("poc_exit_code_after"),
+        "ft_baseline": ft_baseline,
+        "ft_fixed": ft_fixed,
+        "ft_change_pct": ft_change_pct,
+        "leak_check_status": payload.get("leak_check_status", "not_run"),
+        "semantic_audit": (
+            dict(payload["semantic_audit"])
+            if isinstance(payload.get("semantic_audit"), dict)
+            else {}
+        ),
+        "diff_preview": payload.get("diff_preview", ""),
+        "logs": (
+            dict(payload["logs"]) if isinstance(payload.get("logs"), dict) else {}
+        ),
+        "certificate_path": payload.get("certificate_path", ""),
+        "notes": payload.get("notes", ""),
+        "reasons": list(payload.get("reasons") or []),
+        "evidence_id": evidence.evidence_id if evidence is not None else "",
+    }
+
+
+def _build_skeptic_reviews(
+    findings: list[VulnerabilityCandidate],
+    evidence: list[Evidence],
+) -> dict[str, Any]:
+    """Project line-level skeptic refutations carried by formal evidence.
+
+    Only a verdict with a verified quote may be shown as a refutation; an
+    unverified quote is reported with ``quote_verified=False`` so a reader can
+    see the check failed instead of trusting the prose.
+    """
+    reviews: list[dict[str, Any]] = []
+    for item in evidence:
+        data = item.data if isinstance(item.data, dict) else {}
+        verdict = data.get("skeptic_verdict")
+        if not isinstance(verdict, dict):
+            continue
+        reviews.append(_skeptic_review_block(verdict, item.evidence_id))
+    for finding in findings:
+        verdict = finding.metadata.get("skeptic_verdict")
+        if isinstance(verdict, dict):
+            reviews.append(_skeptic_review_block(verdict, ""))
+    for review in reviews:
+        review.pop("_key", None)
+    refuted = [
+        item for item in reviews
+        if item["verdict"] == "refuted" and item["quote_verified"]
+    ]
+    return {
+        "status": "ok" if reviews else "unavailable",
+        "reason": "" if reviews else "no skeptic verdict in formal context",
+        "reviewed": len(reviews),
+        "refuted": len(refuted),
+        "reviews": reviews,
+    }
+
+
+def _skeptic_review_block(verdict: dict[str, Any], evidence_id: str) -> dict[str, Any]:
+    file_name = str(verdict.get("evidence_file") or "")
+    line = verdict.get("evidence_line")
+    location = (
+        f"{file_name}:{line}" if file_name and isinstance(line, int) else file_name
+    )
+    return {
+        "candidate_id": verdict.get("candidate_id", ""),
+        "verdict": verdict.get("verdict", "uncertain"),
+        "refutation_kind": verdict.get("refutation_kind", "none"),
+        "evidence_location": location,
+        "evidence_file": file_name,
+        "evidence_line": line,
+        "evidence_quote": verdict.get("evidence_quote", ""),
+        "quote_verified": bool(verdict.get("quote_verified", False)),
+        "downgraded": bool(verdict.get("downgraded", False)),
+        "reason": verdict.get("reason", ""),
+        "evidence_id": evidence_id,
+        "kind": "skeptic_verdict",
+    }
+
+
+STAGE_LINEAGE_STATUSES = ("executed", "ablated", "skipped", "failed")
+
+
+def _build_stage_lineage(evidence: list[Evidence]) -> dict[str, Any]:
+    """Project per-stage discovery lineage from the durable stage Evidence.
+
+    Each ``research.discovery`` stage event carries ``data["stage"]`` and
+    ``data["status"]``.  Elapsed time is derived from the timestamps of that
+    stage's own events: the artifact's own timer is not persisted as evidence,
+    so the figure is labelled ``observed_span`` and stays ``None`` when a stage
+    produced a single event.
+    """
+    stages: dict[str, dict[str, Any]] = {}
+    for item in evidence:
+        if item.source != "research.discovery":
+            continue
+        data = item.data if isinstance(item.data, dict) else {}
+        stage = data.get("stage")
+        status = data.get("status")
+        if not isinstance(stage, str) or not stage:
+            continue
+        bucket = stages.setdefault(stage, {
+            "stage": stage,
+            "status": "skipped",
+            "events": 0,
+            "first_at": None,
+            "last_at": None,
+            "reasons": [],
+        })
+        bucket["events"] += 1
+        created = item.created_at
+        if bucket["first_at"] is None or (
+            created is not None and created < bucket["first_at"]
+        ):
+            bucket["first_at"] = created
+        if bucket["last_at"] is None or (
+            created is not None and created > bucket["last_at"]
+        ):
+            bucket["last_at"] = created
+        if isinstance(status, str) and status in STAGE_LINEAGE_STATUSES:
+            # A stage that ran at least once is never reported as skipped.
+            if bucket["status"] in ("skipped", "executed") and status != "skipped":
+                bucket["status"] = status
+            elif bucket["status"] == "skipped":
+                bucket["status"] = status
+        reason = data.get("reason")
+        if isinstance(reason, str) and reason and reason not in bucket["reasons"]:
+            bucket["reasons"].append(reason)
+    items: list[dict[str, Any]] = []
+    for bucket in stages.values():
+        elapsed: float | None = None
+        basis = "single_event"
+        if (
+            bucket["first_at"] is not None
+            and bucket["last_at"] is not None
+            and bucket["events"] > 1
+        ):
+            elapsed = round(
+                max(
+                    0.0,
+                    (bucket["last_at"] - bucket["first_at"]).total_seconds(),
+                ),
+                3,
+            )
+            basis = "evidence_timestamps"
+        items.append({
+            "stage": bucket["stage"],
+            "status": bucket["status"],
+            "events": bucket["events"],
+            "elapsed_seconds": elapsed,
+            "elapsed_basis": basis,
+            "reasons": bucket["reasons"],
+        })
+    order = {name: index for index, name in enumerate(STAGE_LINEAGE_STATUSES)}
+    items.sort(key=lambda item: (order.get(item["status"], 9), item["stage"]))
+    counts = {name: 0 for name in STAGE_LINEAGE_STATUSES}
+    for item in items:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    return {
+        "status": "ok" if items else "unavailable",
+        "reason": "" if items else "no research.discovery stage evidence",
+        "counts": counts,
+        "stages": items,
     }
 
 
