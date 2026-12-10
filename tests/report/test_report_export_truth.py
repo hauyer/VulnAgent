@@ -191,7 +191,13 @@ async def _superseded_report() -> dict:
 
 
 @pytest.mark.asyncio
-async def test_html_renders_model_info_and_unrecorded_placeholders() -> None:
+async def test_html_renders_model_info_and_unrecorded_placeholders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The report projects ``base_url`` from Settings, which reads the repo
+    # ``.env``; pin the endpoint so the assertion does not depend on whose
+    # gateway this machine is configured for.
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
     content = await _unverified_report()
     output = render_report_html(content)
 
@@ -206,7 +212,10 @@ async def test_html_renders_model_info_and_unrecorded_placeholders() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pdf_model_info_rows_carry_the_course_fields() -> None:
+async def test_pdf_model_info_rows_carry_the_course_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
     content = await _mixed_report()
     rows = model_info_text_rows(content["model_info"])
     labels = [label for label, _ in rows]

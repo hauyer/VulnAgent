@@ -17,7 +17,7 @@
 
 <!-- status-table:begin (generated, do not edit by hand) -->
 
-- 运行身份：git HEAD `0e5df24`；生成日期 2026-12-10；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
+- 运行身份：git HEAD `e4c3e6c`；生成日期 2026-12-11；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
 
 | 口径 | 数量 | 说明 |
 |---|---|---|
@@ -47,8 +47,8 @@
   CONFIRMED / REJECTED / UNCERTAIN`，只有 `VerificationAgent` 能落终态。
 - **参考复现 / 预置样例 / 人机协同 / 自主发现** 必须按来源标注；预置样例不得计入自主发现。
 - **预算内无崩溃不等于漏洞不存在**；构建失败、环境不可用、异常退出都不能记为“修复通过”。
-- **VulnGym 留出集泛化有限**：剩余样本盲测命中率约 20%（±5 行严格口径），不足以
-  声称通用定位能力；**ExploitGym** 只有单靶机镜像，多靶机泛化未实测。
+- **VulnGym 留出集泛化有限**：`uncovered20` 配对最高 7/20 (35%)、`uncovered10` 3/10 (30%)
+  （±5 行严格口径），不足以声称通用定位能力；**ExploitGym** 只有单靶机镜像，多靶机泛化未实测。
 - **arvo:23619 的在线复测在本机不可执行**：本地只有 `61235` 的 vul/fix 镜像，
   且按策略禁止 `docker pull`；该样本只保留离线单测与历史日志归因，不计入复测。
 
@@ -62,9 +62,10 @@
 - **arvo:23764（hoextdown，AFL）**：300s / ~54 exec/s 预算内 0 崩溃；这是预算
   不足的实测事实，不是“目标无漏洞”的结论。
 
-## 4. 本轮（2026-12-09）确认的工程事实
+## 4. 本轮（2026-12-10）确认的工程事实
 
-- 全量离线测试：5252 passed / 12 skipped（`artifacts/_full_pytest_after_d2_final.log`）；Batch C 收尾 5209 / 12。
+- 全量离线测试：5378 passed / 12 skipped（`artifacts/_final_seal_pytest_20261210_final.log`，20:47）；
+  前端 `npm run lint`（`tsc --noEmit`）与 `npm run build`（11.2s）均 rc=0。
 - `_discover` 仍是万行级编排：已抽出 9 段到 `automation/stages/`（ingest +
   program_index / reachability / taint / pre_execution_hypotheses + seed_corpus /
   seed_sources / seed_mount / harness + direction_triage / coverage_handoff）。
@@ -73,10 +74,9 @@
   名称直接拒绝，被消融段落 `status="ablated"` + `ablated_by_request`。
 - **4.3 TS/JS 路由切片断链已修**（`1ffc103`）：`JS_TS_SINKS`(43) 与
   `route_slice_targets.py` 取真实路由行号与 1-hop import，telemetry 落 `decision_traces`。
-- **4.1 消融表**：6 臂（`all_on` + 5 项 `--ablate`）已落盘
-  `artifacts/ablation_table_2026-12/`；docker 臂两次独立跑 cov=8 / 0 崩溃，判
-  `throughput_noise_only`：该预算下无可观测机制增益，不等于机制无效（见 status_log）。
-- 仍内联：build/smoke 与崩溃循环体（`fuzz_execution` 未抽），明细见 status_log。
+- **4.1 消融表**：6 臂（`all_on` + 5 项 `--ablate`）落盘 `artifacts/ablation_table_2026-12/`；
+  docker 臂两次独立跑 cov=8 / 0 崩溃，判 `throughput_noise_only`：该预算下无可观测机制增益，
+  不等于机制无效（见 status_log）。仍内联：build/smoke 与崩溃循环体（`fuzz_execution` 未抽）。
 - 验证侧独立性与 FP 门 fail-closed：`independence.py` 按证据来源家族覆盖自述 group，`fp_gate.evaluate` 标记 `advisory_only=True`。
 - 镜像身份进证书：`image_vul_digest`/`image_fix_digest` 取自 `docker image inspect`；
   审计（2026-12-10，41 例）**complete 4 / partial 2 / unavailable 35**（CASE-17/39/40/41）。
@@ -84,14 +84,14 @@
   检查，`ft 1900→1902`）、`arvo:40617`（APP1 长度截断，`ft 1774→1774`）；`arvo:395207094`
   通过但删掉唯一 free 点（等价泄漏），只算“崩溃消失 + 覆盖未塌陷”；`arvo:18140` 根因在
   harness off-by-one（上游 `2e33c21`），已止损。
-- **Stage 5 种子/词典消融已接线**：`--no-archive-seeds` / `--no-dict`（默认关）；单靶 pilot
-  `artifacts/stage5_ablation_2026-12/table.md`：去掉压缩包种子 cov_init 912→812、cov_final
-  1148→1120，去掉 `.dict` 1163（噪声量级）。n=1/120s 仅作 smoke。
+- **Stage 5 已升级为 2 靶 × 3 臂 × n=3 × 180s 真实矩阵**（`artifacts/stage5_ablation_matrix_2026-12/table.md`）。
+  wavpack（`arvo:395207094`）：`all_on` 1/3 judge 通过（8.3s，cov 1024→1112±24）、`no_archive_seeds`
+  0/3 且三轮 cov 恒 0、`no_dict` 0/3（cov→1115±36），两臂归因 `no_observable_effect_in_budget`。
+  jsoncpp（`arvo:18140`）九轮全部 0s 即由种子触发且 judge 拒绝（根因在 harness，见上），三臂不可区分；首轮 sweep 因未设 `VULNAGENT_COURSE_JUDGE_PATH` 全记 `judge_rejected`，已作废重跑。
 - **Stage 3 特征与复核**：11 维 `candidate_features` 已按候选落盘（`uncovered10` 每例 8 条），
   `vulngym_linear_v2` CV `hit@5=0.20`（仅 5 正例）；Skeptic 代码与守卫就位，但本地网关
   审阅调用稳定返回 reasoning-only，真实消融尚未取得。
-- **种子过滤回归已修**（`f93cfc2`）：压缩包自带种子不再被 `.dict` 推出的期望格式过滤；修复
-  前 wavpack 6 个 `.wv` 全被删（cov 967→131–199，300s 0 崩溃），修复后同案例 300s 内通过。
+- **种子过滤回归已修**（`f93cfc2`）：压缩包自带种子不再被 `.dict` 期望格式过滤；修复前 wavpack 6 个 `.wv` 全被删（cov 967→131–199，300s 0 崩溃），修复后同案例 300s 内通过。
 
 ## 5. 维护规则
 

@@ -4,6 +4,20 @@
 
 # 项目现状与近期工作
 
+## 2026-12-11 封板：Stage 5 真实消融矩阵与三道门禁
+
+按 `final_seal_stage5_and_waved_guide_2026-12-10` 收官（基线 HEAD `71a5de8`）。
+
+- **矩阵驱动的两个真实缺陷**（`e4c3e6c`）：
+  1. `summarize_stage5_ablation.py` 之前读的是不存在的 `n_crashes` / `seed_stage.n_seeds`，所有臂都被汇总成 0；重写后按真实 schema（`n_seeds`、`acceptance`、`poc_sha256`、`judge_passed`、`budget_ledger.*`、`fuzz_stats.*`、`rounds[].artifacts`）取值，并新增 `--json-out` 与 3 条单测。
+  2. `run_stage5_seed_ablation.ps1` 在 `VULNAGENT_COURSE_JUDGE_PATH` 未设时会拼出 `python "" poc --task …`，judge 必然 rc=1，**整张矩阵会被误记成 `judge_rejected`，与 Fuzz 是否真找到漏洞无关**。首轮 11 份 manifest 因此作废删除；驱动改为启动前解析课程 judge 路径，解析不到直接抛错。
+- **180s 矩阵（2 靶 × 3 臂 × n=3）**：`artifacts/stage5_ablation_matrix_2026-12/table.md` + `results.json`。
+  - wavpack（`arvo:395207094`）：`all_on` 1/3 judge 通过（run3，8.3s，cov 1139）；另两轮分别 `harness_noise:no_target_frame`、`judge_rejected`（同一崩溃在 fix 镜像不静默）。`no_archive_seeds` 三轮全部 `no_crash`、`cov_final=0`、跑满 180s（≈22.7 万 exec/s 全拒，说明该目标离开压缩包种子就没有解析入口）。`no_dict` 三轮 `judge_rejected`（cov 1077/1120/1148）。
+  - jsoncpp（`arvo:18140`）：九轮全部 `actual_fuzz_seconds=0`、由预置种子直接触发、judge 拒绝（根因是 harness off-by-one，上游 `2e33c21`），三臂完全不可区分——`no_archive_seeds` 的种子集在该目标上没有压缩包项，所以臂本身退化为 no-op。
+  - 归因：两靶全部两臂均为 `no_observable_effect_in_budget`（judge 通过数相同、覆盖区间重叠）。这是本轮实测结论，不写成“种子/词典无效”。
+- **门禁**：`tests/contracts tests/architecture` 112 passed（177s）；全量 `pytest -q` **5378 passed / 12 skipped**（20:47，`artifacts/_final_seal_pytest_20261210_final.log`）；前端 `npm run lint`（tsc --noEmit）与 `npm run build`（11.2s）均 rc=0；交付包 `build_course_delivery.py --check` 与证书审计（41 例 complete 4 / partial 2 / unavailable 35）复核一致。
+- **全量首跑暴露 2 个非 hermetic 用例**：`tests/report/test_report_export_truth.py` 断言 `https://api.deepseek.com`，但生成器从 `Settings` 投影 `base_url`，而仓库 `.env` 把 `DEEPSEEK_BASE_URL` 指向本机网关，导致同一份代码换台机器即失败。修法是给两个用例 `monkeypatch.setenv("DEEPSEEK_BASE_URL", ...)` 固定输入（不改断言、不放宽门禁）。
+
 ## 2026-12-10 收官冲刺：多帧上下文、第二/三张补丁证书、特征落盘与 Skeptic 接线
 
 按 `final_sprint_execution_guide_2026-12-10`（基线 HEAD `f418286`）推进 Wave A→D，只跑定向用例，未再执行全量 `pytest`。
