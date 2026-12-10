@@ -308,3 +308,74 @@ def test_reanchor_leaves_unmatched_hunk_alone():
     wrong = ("--- a/src/x.c\n+++ b/src/x.c\n@@ -900,2 +900,3 @@\n"
              "-not_in_file ()\n+also_not ()\n")
     assert reanchor_unified_diff(wrong, {"src/x.c": "int main () {}\n"}) == wrong
+
+
+STACK_WITH_RUNTIME = """==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x60
+READ of size 1 at 0x60 thread T0
+    #0 0x55d1 in OurReader::skipSpaces() /src/jsoncpp/src/lib_json/json_reader.cpp:1282:23
+    #1 0x57a9 in OurReader::readToken(OurReader::Token&) /src/jsoncpp/src/lib_json/json_reader.cpp:1173:9
+    #2 0x5810 in std::__1::deque<int>::pop_front() /usr/include/c++/v1/deque:1234:5
+    #3 0x5a01 in LLVMFuzzerTestOneInput /src/jsoncpp/fuzz/fuzz.cpp:44:3
+    #4 0x6b22 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) /src/llvm-project/compiler-rt/lib/fuzzer/FuzzerLoop.cpp:611:15
+    #5 0x1234 in __sanitizer::internal_strlen(char const*) /lib/x86_64-linux-gnu/libc.so.6
+"""
+
+
+def _load_loop_module():
+    import importlib.util
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    path = root / "experiments" / "run_patch_loop.py"
+    spec = importlib.util.spec_from_file_location("_run_patch_loop_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_extract_project_frames_skips_runtime_and_keeps_order():
+    loop = _load_loop_module()
+
+    frames = loop.extract_project_frames(STACK_WITH_RUNTIME, max_frames=3)
+
+    assert frames == [
+        "/src/jsoncpp/src/lib_json/json_reader.cpp:1282",
+        "/src/jsoncpp/src/lib_json/json_reader.cpp:1173",
+        "/src/jsoncpp/fuzz/fuzz.cpp:44",
+    ]
+    # one entry per file: the second frame in json_reader.cpp is a caller, but a
+    # repeated file would only echo the same region back into the prompt
+    assert len(set(frames)) == 3
+
+
+def test_extra_frames_are_merged_without_duplicating_the_crash_site():
+    loop = _load_loop_module()
+    seen: list[str] = []
+
+    def fake_read(image, frame, *, radius=80):
+        seen.append(f"{frame}@{radius}")
+        return f"body of {frame}"
+
+    original = loop.read_source_context
+    loop.read_source_context = fake_read
+    try:
+        context = loop.build_source_context(
+            "img",
+            "/src/a.c:10",
+            ["/src/a.c:10", "/src/b.c:20"],
+            auto_frames=3,
+            crash_log_text=STACK_WITH_RUNTIME,
+        )
+    finally:
+        loop.read_source_context = original
+
+    assert seen[0] == "/src/a.c:10@80"          # crash site gets the widest window
+    assert "/src/a.c:10" in seen[0]
+    assert "/src/b.c:20@50" in seen             # caller gets a narrower one
+    assert sum(1 for site in seen if site.startswith("/src/a.c:10")) == 1
+    assert "=== Frame #0 (crash site) ===" in context
+    assert "=== Frame #1 (caller) ===" in context
+    # auto frames stop at the requested count, so #0..#2 exist and #3 does not
+    assert "=== Frame #3" not in context

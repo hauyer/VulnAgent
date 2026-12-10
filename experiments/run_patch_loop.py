@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -91,6 +92,70 @@ def read_symbol_context(image: str, project: str, rel_path: str, symbol: str,
     if proc.returncode != 0 or not proc.stdout.strip():
         return ""
     return f"file: {rel_path} (around {symbol})\n{proc.stdout}"
+
+
+_FRAME_SITE_RE = re.compile(r"(/src/[^\s:()]+?\.(?:c|cc|cpp|cxx|h|hpp|go|py|rs|js|ts)):(\d+)")
+_RUNTIME_MARKERS = (
+    "/usr/", "/lib/", "/lib64/", "/opt/", "/src/llvm-project/",
+    "compiler-rt", "libfuzzer", "libfuzzer", "sanitizer_common",
+)
+
+
+def extract_project_frames(crash_log: str, *, max_frames: int = 3) -> list[str]:
+    """Return ``path:line`` for the first project frames of the crashing stack.
+
+    A single ``#0`` frame cannot explain a buffer contract: ``jsoncpp``'s
+    ``skipSpaces`` reads past ``end_``, and only the caller that *built* that
+    pair of pointers shows where the length came from. Runtime frames carry no
+    project code, so they are dropped before the limit is applied.
+    """
+    frames: list[str] = []
+    seen_sites: set[str] = set()
+    for raw in crash_log.splitlines():
+        stripped = raw.strip()
+        if not stripped.startswith("#") or " in " not in stripped:
+            continue
+        lowered = stripped.lower()
+        if any(marker in lowered for marker in _RUNTIME_MARKERS):
+            continue
+        match = _FRAME_SITE_RE.search(stripped)
+        if not match:
+            continue
+        path, line = match.group(1), match.group(2)
+        site = f"{path}:{line}"
+        if site in seen_sites:
+            continue
+        seen_sites.add(site)
+        frames.append(site)
+        if len(frames) >= max_frames:
+            break
+    return frames
+
+
+def build_source_context(image: str, crash_frame: str,
+                         extra_frames: list[str] | None = None, *,
+                         auto_frames: int = 3,
+                         crash_log_text: str = "") -> str:
+    """Label the crash site and its callers so the model can see both sides."""
+    chain: list[str] = [crash_frame]
+    for frame in extra_frames or []:
+        if frame and frame not in chain:
+            chain.append(frame)
+    limit = max(auto_frames, len(chain))
+    if crash_log_text:
+        for frame in extract_project_frames(crash_log_text,
+                                            max_frames=auto_frames):
+            if frame not in chain:
+                chain.append(frame)
+            if len(chain) >= limit:
+                break
+    blocks: list[str] = []
+    for index, frame in enumerate(chain):
+        label = "crash site" if index == 0 else "caller"
+        radius = 80 if index == 0 else 50
+        blocks.append(f"=== Frame #{index} ({label}) ===\n"
+                      + read_source_context(image, frame, radius=radius))
+    return "\n\n".join(blocks)
 
 
 def tail_text(path: Path, limit: int = 6000) -> str:
@@ -189,7 +254,13 @@ async def main_async(args: argparse.Namespace) -> int:
     out_root = Path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     crash_log = crash_excerpt(Path(args.crash_log), 6000)
-    source_context = read_source_context(args.image, args.crash_frame)
+    source_context = build_source_context(
+        args.image,
+        args.crash_frame,
+        extra_frames=args.extra_frame or [],
+        auto_frames=args.auto_frames,
+        crash_log_text=crash_log,
+    )
     for spec in args.context_symbol or []:
         rel_path, _, symbol = spec.partition(":")
         extra = read_symbol_context(args.image, args.project, rel_path, symbol)
@@ -353,6 +424,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--crash-frame", required=True,
                         help="container path:line of the top project frame")
     parser.add_argument("--root-cause", required=True)
+    parser.add_argument("--extra-frame", action="append", default=[],
+                        help="extra caller context: 'container/path.c:123'")
+    parser.add_argument("--auto-frames", type=int, default=3,
+                        help="how many project frames of the ASan stack to embed")
     parser.add_argument("--context-symbol", action="append", default=[],
                         help="extra context: 'src/file.c:function_name'")
     parser.add_argument("--out-dir", required=True)
