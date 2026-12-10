@@ -188,6 +188,69 @@ class InteractiveLoopResult:
         return payload
 
 
+class _TurnBudgetController:
+    """Shared wall-clock / token / cost stop policy for both loop protocols.
+
+    The JSON-protocol loop (:meth:`run`) and the native tool-calling loop
+    (:meth:`_run_native_tool_loop`) used to carry two byte-identical copies of
+    this arithmetic, two copies of the stall counter and two copies of the usage
+    totalisation. They now share this controller; only the per-turn request and
+    parse step differs between the protocols.
+    """
+
+    def __init__(self, config: "InteractiveLoopConfig") -> None:
+        self.config = config
+        self.started_monotonic = time.monotonic()
+        self.stalls = 0
+        self.empty_retries = 0
+
+    def elapsed(self) -> float:
+        return time.monotonic() - self.started_monotonic
+
+    def stop_reason(
+        self, usage_records: Sequence[LLMUsage]
+    ) -> str:
+        """``""`` to continue, else the stop reason for this boundary."""
+        _, _, _, cum_tokens, cum_cost = _sum_usage(usage_records)
+        cfg = self.config
+        if cfg.max_wall_seconds is not None and self.elapsed() >= cfg.max_wall_seconds:
+            return "deadline_stop_loss"
+        if cfg.max_tokens_budget is not None and cum_tokens >= cfg.max_tokens_budget:
+            return "budget_stop_loss"
+        if cfg.max_cost_budget is not None and cum_cost >= cfg.max_cost_budget:
+            return "budget_stop_loss"
+        return ""
+
+    def record_turn(self, *, stalled: bool) -> bool:
+        """Update the stall counter; ``True`` means the loop must stop."""
+        self.stalls = self.stalls + 1 if stalled else 0
+        return self.stalls >= self.config.max_stalled_turns
+
+    def can_retry_empty(self) -> bool:
+        """One bounded empty-response reformat retry, in both protocols."""
+        if self.empty_retries >= 1:
+            return False
+        self.empty_retries += 1
+        return True
+
+
+def _sum_usage(
+    usage_records: Sequence[LLMUsage],
+) -> tuple[int, int, int, int, float]:
+    """Sum prompt/cached/completion/total tokens and cost over call records."""
+    p_tok = sum(u.prompt_tokens or 0 for u in usage_records)
+    c_tok = sum(u.cached_prompt_tokens or 0 for u in usage_records)
+    o_tok = sum(u.completion_tokens or 0 for u in usage_records)
+    t_tok = sum(
+        u.total_tokens
+        if u.total_tokens is not None
+        else ((u.prompt_tokens or 0) + (u.completion_tokens or 0))
+        for u in usage_records
+    )
+    cost = sum(float(u.cost or 0.0) for u in usage_records)
+    return p_tok, c_tok, o_tok, t_tok, cost
+
+
 class InteractiveAgentLoop:
     """Bounded ReAct-style worker operating over allow-listed async tools."""
 
@@ -378,7 +441,6 @@ class InteractiveAgentLoop:
         recent_observations: list[dict[str, Any]] = []
         seen_signatures: set[str] = set()
         executed_ledger: list[str] = []
-        consecutive_stalls = 0
         total_tool_calls = 0
         read_calls_total = 0
         overlap_skips = 0
@@ -395,34 +457,16 @@ class InteractiveAgentLoop:
         started_monotonic = time.monotonic()
 
         sys_prompt = self._build_system_prompt(system_prompt, finish_schema_hint)
+        budget_ctl = _TurnBudgetController(self.config)
 
         def _usage_totals() -> tuple[int, int, int, int, float]:
-            p_tok = sum(u.prompt_tokens or 0 for u in usage_records)
-            c_tok = sum(u.cached_prompt_tokens or 0 for u in usage_records)
-            o_tok = sum(u.completion_tokens or 0 for u in usage_records)
-            t_tok = sum(
-                u.total_tokens
-                if u.total_tokens is not None
-                else ((u.prompt_tokens or 0) + (u.completion_tokens or 0))
-                for u in usage_records
-            )
-            cost = sum(float(u.cost or 0.0) for u in usage_records)
-            return p_tok, c_tok, o_tok, t_tok, cost
+            return _sum_usage(usage_records)
 
         for turn in range(1, self.config.max_turns + 1):
             if turn > 1:
-                elapsed_now = time.monotonic() - started_monotonic
-                _, _, _, cum_tokens, cum_cost = _usage_totals()
-                deadline_hit = (
-                    self.config.max_wall_seconds is not None
-                    and elapsed_now >= self.config.max_wall_seconds
-                )
-                budget_hit = (
-                    (self.config.max_tokens_budget is not None and cum_tokens >= self.config.max_tokens_budget)
-                    or (self.config.max_cost_budget is not None and cum_cost >= self.config.max_cost_budget)
-                )
-                if deadline_hit or budget_hit:
-                    stop_reason = "deadline_stop_loss" if deadline_hit else "budget_stop_loss"
+                budget_hit = budget_ctl.stop_reason(usage_records)
+                if budget_hit:
+                    stop_reason = budget_hit
                     if graph.node_count > 1 or total_tool_calls > 0:
                         final_answer = await self._force_final_turn(
                             turn=len(trace) + 1,
@@ -481,8 +525,7 @@ class InteractiveAgentLoop:
                         error=err,
                     )
                 )
-                consecutive_stalls += 1
-                if consecutive_stalls >= self.config.max_stalled_turns:
+                if budget_ctl.record_turn(stalled=True):
                     stop_reason = "stall_stop_loss"
                     if graph.node_count > 1 or total_tool_calls > 0:
                         final_answer = await self._force_final_turn(
@@ -575,8 +618,7 @@ class InteractiveAgentLoop:
                         confidence=confidence,
                     )
                 )
-                consecutive_stalls = consecutive_stalls + 1 if stalled else 0
-                if consecutive_stalls >= self.config.max_stalled_turns:
+                if budget_ctl.record_turn(stalled=stalled):
                     stop_reason = "stall_stop_loss"
                     if graph.node_count > 1 or total_tool_calls > 0:
                         final_answer = await self._force_final_turn(
@@ -762,8 +804,7 @@ class InteractiveAgentLoop:
                     confidence=confidence,
                 )
             )
-            consecutive_stalls = consecutive_stalls + 1 if stalled else 0
-            if consecutive_stalls >= self.config.max_stalled_turns:
+            if budget_ctl.record_turn(stalled=stalled):
                 stop_reason = "stall_stop_loss"
                 if graph.node_count > 1 or total_tool_calls > 0:
                     final_answer = await self._force_final_turn(
@@ -886,12 +927,10 @@ class InteractiveAgentLoop:
         model_errors: list[str] = []
         usage_records: list[LLMUsage] = []
         seen_signatures: set[str] = set()
-        consecutive_stalls = 0
         # A thinking model can burn the whole max_tokens budget in
         # ``reasoning_content`` and return empty ``content`` with no tool call.
         # One bounded reformat retry recovers those turns; a second empty reply
         # is recorded as a degraded route instead of being retried again.
-        empty_content_retries = 0
         degraded_routes: list[dict[str, Any]] = []
         total_tool_calls = 0
         read_calls_total = 0
@@ -977,17 +1016,9 @@ class InteractiveAgentLoop:
         ]
 
         def _usage_totals() -> tuple[int, int, int, int, float]:
-            p_tok = sum(u.prompt_tokens or 0 for u in usage_records)
-            c_tok = sum(u.cached_prompt_tokens or 0 for u in usage_records)
-            o_tok = sum(u.completion_tokens or 0 for u in usage_records)
-            t_tok = sum(
-                u.total_tokens
-                if u.total_tokens is not None
-                else ((u.prompt_tokens or 0) + (u.completion_tokens or 0))
-                for u in usage_records
-            )
-            cost = sum(float(u.cost or 0.0) for u in usage_records)
-            return p_tok, c_tok, o_tok, t_tok, cost
+            return _sum_usage(usage_records)
+
+        budget_ctl = _TurnBudgetController(self.config)
 
         async def _call_native(
             turn_idx: int,
@@ -1112,18 +1143,9 @@ class InteractiveAgentLoop:
 
         for turn in range(1, self.config.max_turns + 1):
             if turn > 1:
-                elapsed_now = time.monotonic() - started_monotonic
-                _, _, _, cum_tokens, cum_cost = _usage_totals()
-                deadline_hit = (
-                    self.config.max_wall_seconds is not None
-                    and elapsed_now >= self.config.max_wall_seconds
-                )
-                budget_hit = (
-                    (self.config.max_tokens_budget is not None and cum_tokens >= self.config.max_tokens_budget)
-                    or (self.config.max_cost_budget is not None and cum_cost >= self.config.max_cost_budget)
-                )
-                if deadline_hit or budget_hit:
-                    stop_reason = "deadline_stop_loss" if deadline_hit else "budget_stop_loss"
+                budget_hit = budget_ctl.stop_reason(usage_records)
+                if budget_hit:
+                    stop_reason = budget_hit
                     break
 
             # Keep tool_defs 100% constant across ALL turns so provider KV-cache
@@ -1153,8 +1175,7 @@ class InteractiveAgentLoop:
                         error=err,
                     )
                 )
-                consecutive_stalls += 1
-                if consecutive_stalls >= self.config.max_stalled_turns:
+                if budget_ctl.record_turn(stalled=True):
                     stop_reason = "stall_stop_loss"
                     break
                 continue
@@ -1192,11 +1213,10 @@ class InteractiveAgentLoop:
 
             # Case 2: No tool calls returned — parse assistant text as JSON answer if possible.
             if not resp.tool_calls:
-                if not (resp.text or "").strip() and empty_content_retries < 1:
+                if not (resp.text or "").strip() and budget_ctl.can_retry_empty():
                     # Pure-reasoning truncation: the reply carried no text and
                     # no tool call. One reformat retry with a bigger budget is
                     # the only sanctioned recovery (no silent zero-candidate turn).
-                    empty_content_retries += 1
                     messages.append(
                         LLMMessage(
                             role="user",
@@ -1260,7 +1280,6 @@ class InteractiveAgentLoop:
                     )
                     stop_reason = "finished"
                     break
-                consecutive_stalls += 1
                 trace.append(
                     InteractiveTurnRecord(
                         turn=turn,
@@ -1269,10 +1288,11 @@ class InteractiveAgentLoop:
                         stalled=True,
                     )
                 )
-                if consecutive_stalls >= self.config.max_stalled_turns or turn == self.config.max_turns:
+                stalled_out = budget_ctl.record_turn(stalled=True)
+                if stalled_out or turn == self.config.max_turns:
                     if resp.text.strip():
                         final_answer = {"summary": resp.text.strip()[:1200]}
-                    stop_reason = "stall_stop_loss" if consecutive_stalls >= self.config.max_stalled_turns else "max_turns"
+                    stop_reason = "stall_stop_loss" if stalled_out else "max_turns"
                     break
                 messages.append(
                     LLMMessage(
@@ -1444,8 +1464,7 @@ class InteractiveAgentLoop:
                     phase="trace",
                 )
             )
-            consecutive_stalls = consecutive_stalls + 1 if stalled else 0
-            if consecutive_stalls >= self.config.max_stalled_turns:
+            if budget_ctl.record_turn(stalled=stalled):
                 stop_reason = "stall_stop_loss"
                 break
 
@@ -1596,7 +1615,7 @@ class InteractiveAgentLoop:
             "dead_end_guarded": len(dead_ends.guarded_locations),
             "frontier_hints_received": frontier_hints_received,
             "degraded_routes": degraded_routes,
-            "empty_content_retries": empty_content_retries,
+            "empty_content_retries": budget_ctl.empty_retries,
             "prompt_tokens": p_tok,
             "cached_prompt_tokens": c_tok,
             "completion_tokens": o_tok,
