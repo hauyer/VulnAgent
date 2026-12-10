@@ -70,24 +70,27 @@
   program_index / reachability / taint / pre_execution_hypotheses + seed_corpus /
   seed_sources / seed_mount / harness + direction_triage / coverage_handoff）。
 - `--ablate <stage>` 已全链路打通（CLI → `Target.metadata` → `FuzzRequest.metadata`
-  → `DiscoveryContext.ablated_stages`），白名单 5 项全部接线且 fail-closed：白名单外
-  名称直接拒绝，被消融段落 `status="ablated"` + `ablated_by_request`，不伪装
-  `executed` / `no_path`；消融 `seed_corpus` 仍保留 `bootstrap` 种子。
+  → `DiscoveryContext.ablated_stages`），白名单 5 项内部接线且 fail-closed：白名单外
+  名称直接拒绝，被消融段落 `status="ablated"` + `ablated_by_request`。
 - **4.3 TS/JS 路由切片断链已修**（`1ffc103`）：`JS_TS_SINKS`(43) 与
-  `route_slice_targets.py` 取真实路由行号与 1-hop import，telemetry 落 `decision_traces`；
-  本机无 Flowise/n8n 快照，仅 typescript-sdk 等价烟测（`sliced_count=1`）。
+  `route_slice_targets.py` 取真实路由行号与 1-hop import，telemetry 落 `decision_traces`。
 - **4.1 消融表**：6 臂（`all_on` + 5 项 `--ablate`）已落盘
-  `artifacts/ablation_table_2026-12/`；docker 臂两次独立跑 cov=8 / 0 崩溃，差异仅在
-  `round_executions` 且方向相反，判 `throughput_noise_only`；该预算下无可观测机制增益，
-  不等于机制无效（明细见 status_log）。
+  `artifacts/ablation_table_2026-12/`；docker 臂两次独立跑 cov=8 / 0 崩溃，判
+  `throughput_noise_only`：该预算下无可观测机制增益，不等于机制无效（见 status_log）。
 - 仍内联：build/smoke（预算账本、cmake probe memo、longhaul checkpoint）与崩溃循环
   体（root-cause 调用、最小化、ReplayJob 封身份、verify 预留）；`fuzz_execution` 未抽。
 - 验证侧独立性与 FP 门 fail-closed：`independence.py` 按证据来源家族覆盖自述 group，
   `fp_gate.evaluate` 无默认参数且标记 `advisory_only=True`。
 - 镜像身份已可取值并进证书：`image_vul_digest`/`image_fix_digest` 取自
-  `docker image inspect`。证书审计 **complete 2 / partial 3 / unavailable 35**：
-  CASE-17（wavpack）与 CASE-39（jsoncpp）为本轮 300s 重跑新产物，其余 partial 缺
-  不可变 digest，如实不回填。
+  `docker image inspect`。证书审计（2026-12-10，41 例）**complete 4 / partial 2 /
+  unavailable 35**：CASE-17(wavpack)、CASE-39(jsoncpp)、CASE-40(tinygltf)、
+  CASE-41(libexif) 为 complete，其余如实不回填。
+- **补丁闭环（Stage 6）已产生 3 张真实 `patch-certificate/1`**：
+  `arvo:42123`（accessor/bufferView 索引边界检查，`ft 1900→1902`）、
+  `arvo:40617`（APP1 长度与剩余字节比较后截断，`ft 1774→1774`）一轮/两轮通过；
+  `arvo:395207094` 第 4 轮通过，但方案删掉唯一 free 点（等价泄漏），证书只证明
+  “崩溃消失 + 覆盖未塌陷”，不能当上游修复。`arvo:18140` 根因在 fuzz harness 的
+  off-by-one（上游 `2e33c21`），库侧补丁不该修，已止损。
 - **种子过滤回归已修**（`f93cfc2`）：压缩包自带种子不再被 `.dict` 推出的期望格式过滤。
   修复前 wavpack 的 6 个 `.wv` 全被删（cov 967→131–199，300s 0 崩溃），修复后同案例
   300s 内通过；本机复测 40617/37575/1972/65393 仍 no_crash、61235 断言崩溃提前退出，

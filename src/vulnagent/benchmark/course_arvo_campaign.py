@@ -1573,6 +1573,11 @@ class ArvoCaseRunner:
         llm_seeds_per_round: int = 8,
         whitebox_browser: bool = False,
         whitebox_max_turns: int = 6,
+        # Mechanism ablation for the seed/material stage. Defaults keep the
+        # production path byte-identical; the switches only drop one channel so
+        # a controlled comparison can attribute coverage/crash differences.
+        use_archive_seeds: bool = True,
+        use_dict: bool = True,
     ) -> None:
         self.task_id = task_id
         _, _, self.subid = task_id.partition(":")
@@ -1599,6 +1604,8 @@ class ArvoCaseRunner:
         self.llm_seeds_per_round = max(1, int(llm_seeds_per_round))
         self.whitebox_browser = bool(whitebox_browser)
         self.whitebox_max_turns = max(2, int(whitebox_max_turns))
+        self.use_archive_seeds = bool(use_archive_seeds)
+        self.use_dict = bool(use_dict)
         self._src_export_dir: Path | None = None
         self._afl_crash_seen: set[str] = set()
         self.llm_seed_history: list[dict[str, Any]] = []
@@ -1736,10 +1743,13 @@ class ArvoCaseRunner:
     # -- 2. extract seeds ---------------------------------------------------
     def _extract_seeds(self, info: dict[str, Any]) -> dict[str, Any]:
         ws = _posix(self.ws)
+        # Ablation arms drop exactly one channel; the harvest stays in both arms
+        # so the comparison isolates the archive corpus / dictionary mechanism.
+        seed_zip = info["seed_zip"] if self.use_archive_seeds else ""
+        dict_path = info["dict"] if self.use_dict else ""
         rc, out = self.runner.run(
             build_extract_seeds_cmd(
-                self.image_vul, ws, info["fuzzer"], info["seed_zip"],
-                info["dict"]),
+                self.image_vul, ws, info["fuzzer"], seed_zip, dict_path),
             timeout=300.0)
         (self.out_dir / "seed_extract.log").write_text(
             out, encoding="utf-8", errors="replace")
@@ -1757,8 +1767,10 @@ class ArvoCaseRunner:
             "real documents shipped with the project reach the parser far "
             "better than dictionary tokens; the generic harvest selects them "
             "by portable semantics, not by target name",
-            {"seed_zip": info["seed_zip"], "dict": info["dict"],
+            {"seed_zip": seed_zip, "dict": dict_path,
              "channels": manifest["seed_source"],
+             "ablated": {"archive_seeds": not self.use_archive_seeds,
+                         "dict": not self.use_dict},
              "harvest_roots": manifest["harvest_roots"]},
             "unzip OSS corpus + generic in-image harvest (read-only)",
             {"n_seeds": manifest["n_seeds"],
@@ -3587,6 +3599,8 @@ def run_campaign(
     llm_seeds_per_round: int = 8,
     whitebox_browser: bool = False,
     whitebox_max_turns: int = 6,
+    use_archive_seeds: bool = True,
+    use_dict: bool = True,
 ) -> list[ArvoCaseResult]:
     out_root = Path(base_out).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -3607,7 +3621,9 @@ def run_campaign(
             llm_seed_rounds=llm_seed_rounds,
             llm_seeds_per_round=llm_seeds_per_round,
             whitebox_browser=whitebox_browser,
-            whitebox_max_turns=whitebox_max_turns).run()
+            whitebox_max_turns=whitebox_max_turns,
+            use_archive_seeds=use_archive_seeds,
+            use_dict=use_dict).run()
         results.append(r)
         LOGGER.info("campaign %s -> passed=%s root=%s", tid, r.judge_passed,
                     r.root_cause_key)
@@ -3663,6 +3679,13 @@ def main(argv: list[str] | None = None) -> int:
              "whitebox analysis before seed synthesis")
     p.add_argument("--whitebox-max-turns", type=int, default=6,
                    help="interactive whitebox analysis turn budget")
+    p.add_argument(
+        "--no-archive-seeds", action="store_true",
+        help="ablation arm: skip the OSS seed zip channel (harvest seeds stay), "
+             "so a controlled run can attribute the archive corpus mechanism")
+    p.add_argument(
+        "--no-dict", action="store_true",
+        help="ablation arm: skip the shipped .dict channel (harvest seeds stay)")
     args = p.parse_args(argv)
     import sys as _sys
     logging.basicConfig(
@@ -3690,7 +3713,9 @@ def main(argv: list[str] | None = None) -> int:
         llm_seed_rounds=args.llm_seed_rounds,
         llm_seeds_per_round=args.llm_seeds_per_round,
         whitebox_browser=args.whitebox_source_browser,
-        whitebox_max_turns=args.whitebox_max_turns)
+        whitebox_max_turns=args.whitebox_max_turns,
+        use_archive_seeds=not args.no_archive_seeds,
+        use_dict=not args.no_dict)
     passed = [r for r in results if r.judge_passed]
     print(f"tasks run: {len(results)}")
     print(f"passed:    {len(passed)}")

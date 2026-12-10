@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -832,3 +833,72 @@ def test_fork_command_runs_from_mounted_ws_so_job_logs_survive():
         "img", "/out/f", "/host/ws", "/ws/f.dict",
         artifact_dir="/ws/crash/", max_len=4096, total_time=10)
     assert "cd /ws" not in single[-1]
+
+
+# ---------------------------------------------------------------------------
+# Stage 5 mechanism ablation: archive seeds / dictionary channels
+# ---------------------------------------------------------------------------
+class _RecordingRunner:
+    def __init__(self):
+        self.calls: list[list[str]] = []
+
+    def run(self, argv, *, timeout=300.0, cwd=None):
+        self.calls.append([str(a) for a in argv])
+        return 0, "SEED_ZIP_COUNT=0\n"
+
+
+def _seed_ablation_stage(tmp_path, monkeypatch, **flags):
+    module = sys.modules[ArvoCaseRunner.__module__]
+    seen: dict[str, str] = {}
+
+    def fake_cmd(image, ws, fuzzer, seed_zip, dict_path, src_glob=""):
+        seen["seed_zip"] = seed_zip
+        seen["dict"] = dict_path
+        return ["docker", "run", "--rm", image, "true"]
+
+    monkeypatch.setattr(module, "build_extract_seeds_cmd", fake_cmd)
+    monkeypatch.setattr(
+        module, "assemble_campaign_seeds",
+        lambda *a, **k: {
+            "n_seeds": 0, "seed_source": [], "seeds": [], "dedup": {},
+            "by_source": {}, "harvest_roots": []},
+    )
+    out = tmp_path / f"out-{len(flags)}-{int(flags.get('use_dict', True))}"
+    runner = ArvoCaseRunner(
+        "arvo:40617", out, command_runner=_RecordingRunner(), **flags)
+    runner._extract_seeds({"fuzzer": "/out/f", "seed_zip": "/out/s.zip",
+                           "dict": "/out/f.dict"})
+    evidence = [step["evidence"] for step in runner.trace
+                if step["step"] == "extract_seeds"]
+    return seen, evidence[0]["ablated"]
+
+
+def test_default_seed_stage_keeps_both_channels(tmp_path, monkeypatch):
+    seen, ablated = _seed_ablation_stage(tmp_path, monkeypatch)
+    assert seen == {"seed_zip": "/out/s.zip", "dict": "/out/f.dict"}
+    assert ablated == {"archive_seeds": False, "dict": False}
+
+
+def test_ablation_drops_only_the_named_channel(tmp_path, monkeypatch):
+    seen, ablated = _seed_ablation_stage(
+        tmp_path, monkeypatch, use_archive_seeds=False)
+    assert seen == {"seed_zip": "", "dict": "/out/f.dict"}
+    assert ablated == {"archive_seeds": True, "dict": False}
+
+
+def test_dict_ablation_keeps_the_archive_corpus(tmp_path, monkeypatch):
+    seen, ablated = _seed_ablation_stage(tmp_path, monkeypatch, use_dict=False)
+    assert seen == {"seed_zip": "/out/s.zip", "dict": ""}
+    assert ablated == {"archive_seeds": False, "dict": True}
+
+
+def test_cli_exposes_both_ablation_flags():
+    import inspect
+
+    from vulnagent.benchmark import course_arvo_campaign as module
+
+    source = inspect.getsource(module.main)
+    assert '"--no-archive-seeds"' in source
+    assert '"--no-dict"' in source
+    assert "use_archive_seeds=not args.no_archive_seeds" in source
+    assert "use_dict=not args.no_dict" in source
