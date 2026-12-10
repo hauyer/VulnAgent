@@ -4,6 +4,16 @@
 
 # 项目现状与近期工作
 
+## 2026-12-10 阶段推进：第一张“模型补丁 → 容器证实”的修复证书
+
+本轮按《next_stage_execution_guide_2026-12-10》逐阶段推进，只跑与改动相关的定向用例，未再执行全量 `pytest`。
+
+- **Stage 6 端到端补丁闭环首次成功（真实目标）**：`experiments/run_patch_loop.py` + `verification/container_patch_validator.py` 在 `arvo:395207094`（wavpack，`heap-use-after-free::get_words_lossless`）上第 4 轮取得 `verified=true`。证书 `artifacts/patch_loop_2026-12/arvo-395207094/round-4/patch_certificate.json`（`patch-certificate/1`）记录：`patch_sha256=dbf2f106…`、`poc_sha256=5af213e0…`、`vuln_build_sha256=6cc8d56e…`、`patched_build_sha256=475c2bb9…`、`build_identity_changed=true`、`poc_exit_code_before=1 / after=0`、`ft_baseline=2045 / ft_fixed=2020`（降幅 1.2%，门限 10%）、`new_crashes_on_fixed=false`。四道门（apply → compile → 同 PoC 重放 → corpus 回归）全部由容器日志支撑，模型自身从不上报 `verified`。
+- **该补丁的真实性质需如实标注**：模型最终改动是删掉 worker 内的 `free_single_stream(cxt->wps); free(cxt->wps);` 并在互斥锁内把 `cxt->wps` 置空，崩溃与回归门因此通过，但镜像内该函数是唯一释放点，补丁等价于让该 stream 泄漏。证书只能证明“崩溃消失且覆盖未塌陷”，不能证明“无泄漏/与上游修复等价”，`status.md` 与报告都按此口径记录。
+- **闭环自身被真实日志暴露并修掉四个工程缺陷**（均有单测，`tests/verification/test_container_patch_loop.py` 14 passed）：模型 hunk 行数写错导致 `patch` 报 `malformed patch`（`normalize_unified_diff` 重算计数、把“删掉又原样加回”降为上下文行）；上下文被模型改写导致 `Hunk FAILED`（`reanchor_unified_diff` 用真实文件里的被删行定位并重新生成上下文，匹配不到就原样放行，交给容器如实报错）；补丁以 CRLF 落盘使 `patch` 以 fuzz 3 忽略首部上下文；轮次反馈只喂 shadow dump，改为提取重建后二进制的 `ERROR/use 帧/freed-by 帧`，并对“重建产物 sha 与上一轮相同”显式告知模型该改动无可观测效果。
+- **Stage 3A/3B 代码完成，指标未达标**：`research/candidate_reranker.py`（11 个冻结特征，缺特征贡献 z=0）与 `experiments/train_vulngym_reranker.py`（GroupKFold by repo）在 5 个历史 run 上训练出 `configs/reranker/vulngym_linear_v1.json`：8628 候选 / 58 正例 / 21 repo，CV `hit_rate@5=0.05`、`precision@5=0.01`、`recall@5_vs_possible=0.067`，**远低于文档要求的 ≥30%**。原因是历史 run 记录里 `route_slice_tier / unguarded_signal / sink_risk / rrf_score / ast_anchor / snap_distance` 全为零，模型只能看到 origin 与 same_file 两类信号；该配置文件已入库但默认不启用（`--reranker heuristic`）。`research/skeptic_verifier.py` 已实现“模型只提反驳、Python 回磁盘校验 `evidence_line±2` 内的原文”，捏造行号/改写引用/未命名机制/读预算耗尽一律降为 `uncertain`，9 个单测通过；尚未接入 uncovered20 实测。
+- **Stage 4 门禁**（commit `0e5df24`）与 **Stage 1 证书补齐**（commit `f1832b0`，complete 4/10）维持上一轮口径，本轮未新增证书。
+
 ## 2026-12-10 真实验收收口：种子过滤回归、首张 complete 证书与本机镜像复测
 
 本轮的起因是把前两棒的代码改进变成可核验的真实通过案例。盘点本机 `docker images` 得到 10 组 `n132/arvo` vul/fix 配对（395207094、44574、40617、37575、1972、44034、18140、61235、42123、65393），历史证书审计为 complete 0 / partial 5 / unavailable 35（`artifacts/certificate_audit_2026-12/`）；旧 inventory 文档只记到 4 个 arvo id，已过时。
