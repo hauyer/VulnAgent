@@ -237,7 +237,7 @@ class ContainerPatchValidator:
         patch_path = out_dir / "patch.diff"
         if not patch_text.rstrip().endswith("\n"):
             patch_text = patch_text.rstrip("\n") + "\n"
-        patch_path.write_text(patch_text, encoding="utf-8")
+        patch_path.write_text(patch_text, encoding="utf-8", newline="\n")
         poc_path = out_dir / "poc.bin"
         poc_path.write_bytes(poc.read_bytes())
 

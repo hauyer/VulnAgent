@@ -97,6 +97,19 @@ def tail_text(path: Path, limit: int = 6000) -> str:
     return text[-limit:]
 
 
+def crash_excerpt(path: Path, limit: int = 6000) -> str:
+    """Keep the ASan header (frames, freed-by, allocated-by) plus the tail.
+
+    The stack — not the shadow-byte dump — is what a patch needs, and it sits at
+    the *start* of the report, so a plain ``text[-limit:]`` throws it away.
+    """
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.78)
+    return text[:head] + "\n...\n" + text[-(limit - head):]
+
+
 def feedback_for(outcome) -> str:
     """Build the next-round feedback from what really happened."""
     lines: list[str] = []
@@ -135,7 +148,7 @@ async def main_async(args: argparse.Namespace) -> int:
 
     out_root = Path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
-    crash_log = tail_text(Path(args.crash_log), 6000)
+    crash_log = crash_excerpt(Path(args.crash_log), 6000)
     source_context = read_source_context(args.image, args.crash_frame)
     for spec in args.context_symbol or []:
         rel_path, _, symbol = spec.partition(":")

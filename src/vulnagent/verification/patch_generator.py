@@ -340,52 +340,50 @@ def reanchor_unified_diff(
 def _rebuild_hunk(
     body: list[str], source: str, context: int
 ) -> tuple[str, list[str]] | None:
-    """Locate one hunk's old side in ``source`` and re-emit it there."""
+    """Locate one hunk in ``source`` and re-emit it with real context.
+
+    Anchoring is tried on the removed line(s) first, because a model reliably
+    quotes the line it deletes but often paraphrases the surrounding context.
+    A pure-insertion hunk (no removed line) can only be re-anchored when its
+    whole old side matches the file exactly.
+    """
     if not source.strip():
         return None
     file_lines = source.splitlines()
-    old_block = [ln for ln in body if ln[:1] in (" ", "-")]
-    if not old_block:
-        return None
-    snippet = [ln[1:] for ln in old_block]
-    positions = [
-        idx for idx in range(len(file_lines) - len(snippet) + 1)
-        if file_lines[idx: idx + len(snippet)] == snippet
-    ]
-    if len(positions) != 1:
-        return None
-    start = positions[0]
-    end = start + len(snippet)
+    removed = [ln[1:] for ln in body if ln[:1] == "-"]
+    added: list[str] = []
+    for idx, line in enumerate(body):
+        if line[:1] == "+":
+            added.append(line[1:])
 
-    rebuilt: list[str] = []
-    file_idx = start
-    pending: list[str] = []
+    anchor: int | None = None
+    if removed:
+        hits = [
+            idx for idx in range(len(file_lines) - len(removed) + 1)
+            if file_lines[idx: idx + len(removed)] == removed
+        ]
+        if len(hits) != 1:
+            return None
+        anchor = hits[0]
+    else:
+        old_block = [ln[1:] for ln in body if ln[:1] in (" ", "-")]
+        hits = [
+            idx for idx in range(len(file_lines) - len(old_block) + 1)
+            if file_lines[idx: idx + len(old_block)] == old_block
+        ]
+        if len(hits) != 1:
+            return None
+        anchor = hits[0] + len(old_block)  # insertion point
 
-    def flush_added() -> None:
-        rebuilt.extend("+" + line for line in pending)
-        pending.clear()
-
-    for line in body:
-        marker, text = line[:1], line[1:]
-        if marker == "+":
-            pending.append(text)
-            continue
-        flush_added()
-        if marker == "-":
-            rebuilt.append("-" + file_lines[file_idx])
-        else:
-            rebuilt.append(" " + file_lines[file_idx])
-        file_idx += 1
-    flush_added()
-
-    head = max(0, start - context)
-    lead = [" " + ln for ln in file_lines[head:start]]
-    tail = [" " + ln for ln in file_lines[end: end + context]]
-    ordered = lead + rebuilt + tail
+    head = max(0, anchor - context)
+    lead = [" " + ln for ln in file_lines[head:anchor]]
+    removed_lines = ["-" + ln for ln in file_lines[anchor: anchor + len(removed)]]
+    added_lines = ["+" + ln for ln in added]
+    tail = [" " + ln for ln in file_lines[anchor + len(removed):][:context]]
+    ordered = lead + removed_lines + added_lines + tail
     old_n = sum(1 for ln in ordered if ln[:1] in (" ", "-"))
     new_n = sum(1 for ln in ordered if ln[:1] in (" ", "+"))
-    new_start = head + 1
-    return f"@@ -{head + 1},{old_n} +{new_start},{new_n} @@", ordered
+    return f"@@ -{head + 1},{old_n} +{head + 1},{new_n} @@", ordered
 
 
 def diff_has_real_change(diff: str, *, max_hunks: int = 12) -> tuple[bool, str]:
