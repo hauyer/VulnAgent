@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from vulnagent.benchmark.course_arvo_campaign import (
     ArvoCaseRunner,
@@ -22,11 +26,13 @@ from vulnagent.benchmark.course_arvo_campaign import (
     dedupe_crash_events,
     discover_out_artifacts,
     fork_artifact_event,
+    inject_container_name,
     materialize_probe_subset,
     measure_corpus_size,
     parse_build_identity,
     parse_crash_events,
     parse_crash_signature,
+    parse_fork_job_log,
     parse_fork_job_stats,
     parse_fuzz_stats,
     plan_fuzz_chunks,
@@ -34,6 +40,7 @@ from vulnagent.benchmark.course_arvo_campaign import (
     quarantine_matching_units,
     restore_quarantined,
     select_probe_subset,
+    summarize_fork_job_logs,
     summarize_fork_jobs,
 )
 
@@ -619,3 +626,209 @@ def test_every_arvo_docker_command_is_offline_and_no_pull():
         command[command.index("--network") + 1] == "none"
         for command in commands
     )
+
+
+# ---------------------------------------------------------------------------
+# Stage 1 regressions: named containers + sub-timeouts, non-target restarts,
+# fork telemetry fallback
+# ---------------------------------------------------------------------------
+class _TimeoutRunner:
+    """Raises ``TimeoutExpired`` for the steps listed in ``slow_steps``."""
+
+    def __init__(self, slow_steps: tuple[str, ...]):
+        self.slow_steps = slow_steps
+        self.calls: list[list[str]] = []
+        self.removed: list[str] = []
+
+    def run(self, argv, *, timeout=300.0, cwd=None):
+        args = [str(a) for a in argv]
+        self.calls.append(args)
+        if args[:3] == ["docker", "rm", "-f"]:
+            self.removed.append(args[3])
+            return 0, ""
+        joined = " ".join(args)
+        for marker in self.slow_steps:
+            if marker in joined:
+                raise subprocess.TimeoutExpired(cmd=args, timeout=timeout)
+        return 0, ""
+
+
+def test_step_timeout_is_recorded_and_container_force_removed():
+    """A stuck step must be recorded as a timeout, not raised out of the case."""
+    runner = ArvoCaseRunner(
+        "arvo:61235", Path(".") / "_stage1_step_timeout",
+        command_runner=_TimeoutRunner(("-minimize_crash",)))
+    execution = runner._docker_step(
+        "minimize",
+        build_minimize_cmd("img", "/out/f", "/ws", "/ws/crash/x", "/ws/f.dict"),
+        timeout=60.0,
+    )
+
+    assert execution.status == "timeout"
+    assert execution.timeout_seconds == 60.0
+    assert runner.step_status["minimize"]["status"] == "timeout"
+    assert execution.container_name  # every docker run is named
+    assert execution.container_name in runner.runner.removed
+    named = execution.argv
+    assert "--name" in named and named[named.index("--name") + 1] == \
+        execution.container_name
+
+
+def test_inject_container_name_only_touches_docker_run():
+    argv = ["docker", "run", "--rm", "img", "true"]
+    assert inject_container_name(argv, "c1") == [
+        "docker", "run", "--name", "c1", "--rm", "img", "true"]
+    assert inject_container_name(["docker", "ps"], "c1") == ["docker", "ps"]
+    assert inject_container_name(argv, "") == argv
+
+
+def test_manifest_lands_even_when_post_steps_time_out(tmp_path, monkeypatch):
+    """minimize/reproduce/judge timeouts must not delete the manifest."""
+    out = tmp_path / "out"
+    poc = out / "container_ws" / "crash" / "crash-1"
+    runner = ArvoCaseRunner(
+        "arvo:61235", out, fuzz_seconds=5,
+        command_runner=_TimeoutRunner(
+            ("-minimize_crash", "/bin/arvo", "judge.py")))
+    poc.parent.mkdir(parents=True, exist_ok=True)
+    poc.write_bytes(b"poc-bytes")
+
+    info = {"fuzzer": "/out/f", "dict": "/ws/f.dict", "sanitizer": "address",
+            "fuzzing_engine": "libfuzzer"}
+    monkeypatch.setattr(runner, "_discover", lambda: info)
+    monkeypatch.setattr(runner, "_extract_seeds", lambda _info: None)
+    monkeypatch.setattr(
+        runner, "_probe_corpus",
+        lambda _info, label, corpus_dirs=None: {"cov_init": 10, "ft_init": 20})
+    monkeypatch.setattr(runner, "_minimize_corpus", lambda _info: {"status": "ok"})
+    monkeypatch.setattr(runner, "_runs0", lambda _info: [])
+    # one fuzz event so the triage stub (which selects the PoC) is reached
+    monkeypatch.setattr(runner, "_fuzz", lambda _info: [
+        {"artifact": "/ws/crash/crash-1", "crash_state": "SEGV::parse",
+         "kind": "crash", "log_excerpt": ""}])
+    monkeypatch.setattr(
+        runner, "_triage_crashes",
+        lambda _info, _events: {
+            "status": "ok", "selected_poc": str(poc), "decisions": [],
+            "dedupe": {"total_artifacts": 1, "unique_signatures": 1,
+                       "triaged": 1, "cap": 20, "cap_hit": False,
+                       "dropped_by_cap": 0},
+            "summary": {"fix_clean": 1}})
+    monkeypatch.setattr(runner, "_image_digests", lambda: {
+        "vul": {"digest": "sha-vul", "status": "available"},
+        "fix": {"digest": "sha-fix", "status": "available"},
+        "complete": True})
+
+    result = runner.run()
+
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["acceptance"] == "reproduce_timeout"
+    assert manifest["post_steps"]["minimize"]["status"] == "timeout"
+    assert manifest["post_steps"]["reproduce"]["status"] == "timeout"
+    assert manifest["poc_sha256"] is not None
+    assert result.judge_passed is False
+    # the timed-out minimize container was cleaned up, not left orphaned
+    assert any(name.endswith("-minimize-" + name.rsplit("-", 1)[-1])
+               for name in runner.runner.removed)
+
+
+class _NonTargetThenTargetRunner:
+    """Round 1: non-target abort on a corpus unit; round 2: target SEGV."""
+
+    def __init__(self, ws: Path):
+        self.ws = ws
+        self.rounds = 0
+
+    def run(self, argv, *, timeout=300.0, cwd=None):
+        joined = " ".join(str(a) for a in argv)
+        if "-max_total_time" not in joined:
+            return 0, ""
+        self.rounds += 1
+        if self.rounds == 1:
+            data = b"abort-unit"
+            sha1 = hashlib.sha1(data).hexdigest()
+            (self.ws / "seed_corpus").mkdir(parents=True, exist_ok=True)
+            (self.ws / "crash" / f"crash-{sha1}").write_bytes(data)
+            (self.ws / "seed_corpus" / "trigger").write_bytes(data)
+            return 0, (
+                "#440: cov: 1100 ft: 1200 corp: 3/30b exec/s: 100 "
+                "oom/timeout/crash: 0/0/1 time: 4s job: 0 dft_time: 0\n"
+                "==1==ERROR: AddressSanitizer: ABRT on unknown address\n"
+                "    #0 0x1 in raise /src/libfuzzer/FuzzerUtil.cpp:1:1\n"
+                "SUMMARY: AddressSanitizer: ABRT /src/libfuzzer/FuzzerUtil.cpp:1:1\n"
+                f"Test unit written to /ws/crash/crash-{sha1}\n")
+        data = b"target-crash"
+        sha1 = hashlib.sha1(data).hexdigest()
+        (self.ws / "crash" / f"crash-{sha1}").write_bytes(data)
+        return 0, (
+            "#900: cov: 1300 ft: 1500 corp: 5/50b exec/s: 200 "
+            "oom/timeout/crash: 0/0/1 time: 120s job: 0 dft_time: 0\n"
+            "==2==ERROR: AddressSanitizer: heap-buffer-overflow on address\n"
+            "    #0 0x2 in parse /src/proj/parse.c:42:7\n"
+            "SUMMARY: AddressSanitizer: heap-buffer-overflow /src/proj/parse.c:42:7\n"
+            f"Test unit written to /ws/crash/crash-{sha1}\n")
+
+
+def test_non_target_abort_restarts_with_leftover_budget(tmp_path):
+    """A 4 s non-target abort must not throw away the remaining wall budget."""
+    out = tmp_path / "out"
+    runner = ArvoCaseRunner(
+        "arvo:61235", out, fuzz_seconds=300,
+        command_runner=_NonTargetThenTargetRunner(out / "container_ws"))
+    runner.project = "proj"
+
+    events = runner._fuzz({"fuzzer": "/out/f", "dict": "/ws/f.dict"})
+
+    assert runner.runner.rounds == 2          # budget survived the abort
+    assert runner.rejected_non_target_rounds == 1
+    rejected = runner.rejected_crashes
+    assert len(rejected) == 1
+    assert rejected[0]["crash_state"].startswith("ABRT")
+    assert (out / "rejected_crashes").is_dir()
+    # the aborting corpus unit is pulled out, so the restart cannot re-hit it
+    assert not (out / "container_ws" / "seed_corpus" / "trigger").exists()
+    assert any("parse.c" in str(e["artifact"]) or "parse" in str(e.get(
+        "crash_state", "")) for e in events[-1:])
+    assert runner.fuzz_stats["round_count"] == 2
+    assert runner.fuzz_stats["non_target_restarts"] == 1
+    assert runner.fuzz_stats["cov_final"] >= 1100
+    assert (out / "fuzz_round_02.log").is_file()
+
+
+def test_fork_job_logs_back_the_telemetry_when_parent_lines_are_absent():
+    """Children's ``fuzz-<job>.log`` must fill jobs/runs when stdout is lost."""
+    job_a = (
+        "#1200\tDONE   cov: 640 ft: 700 corp: 12/1200b exec/s: 400 rss: 90Mb\n"
+        "Done 1200 runs in 3 second(s)\n")
+    job_b = (
+        "#2400\tDONE   cov: 880 ft: 950 corp: 18/1800b exec/s: 800 rss: 90Mb\n"
+        "Done 2400 runs in 3 second(s)\n")
+
+    assert parse_fork_job_log(job_a)["runs"] == 1200
+    summary = summarize_fork_job_logs([job_a, job_b])
+    assert summary["available"] is True
+    assert summary["stats_source"] == "fork_job_log_sum"
+    assert summary["jobs"] == 2
+    assert summary["runs_total"] == 3600
+    assert summary["seconds"] == 3            # jobs run in parallel
+    assert summary["exec_per_sec"] == 1200
+    assert summary["cov_last_job"] == 880
+
+    assert summarize_fork_job_logs(["garbage"])["available"] is False
+    agg = aggregate_fork_chunk_summaries([summary])
+    assert agg["telemetry_source"] == "job_logs"
+    assert agg["runs_total"] == 3600
+
+
+def test_fork_command_runs_from_mounted_ws_so_job_logs_survive():
+    cmd = build_fuzz_cmd(
+        "img", "/out/f", "/host/ws", "/ws/f.dict",
+        artifact_dir="/ws/crash/", max_len=4096, total_time=10, fork=4)
+    script = cmd[-1]
+    # the eval of /bin/arvo exports stays first; the cd only precedes the fuzzer
+    assert "cd /ws &&" in script
+    assert "-fork=4" in script
+    single = build_fuzz_cmd(
+        "img", "/out/f", "/host/ws", "/ws/f.dict",
+        artifact_dir="/ws/crash/", max_len=4096, total_time=10)
+    assert "cd /ws" not in single[-1]

@@ -130,6 +130,63 @@ class SubprocessCommandRunner:
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
+def is_docker_run(argv: Sequence[str]) -> bool:
+    """True for ``docker run ...`` argv (the only form that leaks containers)."""
+    args = list(argv)
+    return len(args) >= 2 and args[0] == "docker" and args[1] == "run"
+
+
+def inject_container_name(argv: Sequence[str], name: str) -> list[str]:
+    """Insert ``--name <name>`` right after ``docker run``.
+
+    A killed docker *client* does not stop its container: with ``--rm`` the
+    container is only removed once it exits on its own. Naming every step lets
+    a timeout path run ``docker rm -f`` on exactly that container instead of
+    leaving an orphan that keeps CPU/memory and mount locks.
+    """
+    args = list(argv)
+    if not name or not is_docker_run(args):
+        return args
+    return [args[0], args[1], "--name", name, *args[2:]]
+
+
+@dataclass(slots=True)
+class StepExecution:
+    """Outcome of one bounded post-fuzz step (never raises past this point)."""
+
+    status: str          # "ok" | "timeout" | "error"
+    rc: int | None
+    output: str
+    timeout_seconds: float
+    argv: list[str]
+    container_name: str = ""
+    error: str = ""
+
+    def as_record(self) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "status": self.status,
+            "timeout_seconds": self.timeout_seconds,
+            "rc": self.rc,
+        }
+        if self.container_name:
+            record["container_name"] = self.container_name
+        if self.error:
+            record["error"] = self.error
+        return record
+
+
+#: Independent sub-timeouts for the post-fuzz steps. A slow step is recorded as
+#: ``{"status": "timeout", "timeout_seconds": ...}`` and the manifest is still
+#: written; a shared budget (the old behaviour) lost the whole case instead.
+POST_STEP_TIMEOUTS: dict[str, float] = {
+    "minimize": 60.0,
+    "reproduce": 60.0,
+    "reproduce_fallback": 60.0,
+    "fix_check": 60.0,
+    "judge": 90.0,
+}
+
+
 # ---------------------------------------------------------------------------
 # Pure discovery helpers
 # ---------------------------------------------------------------------------
@@ -409,7 +466,7 @@ def parse_fuzz_stats(output: str) -> dict[str, Any]:
     # "ran the whole budget and found nothing".
     last_progress = None
     for m in re.finditer(
-            r"#(\d+)\s+[^\n]*?cov:\s*(\d+)\s+ft:\s*(\d+)[^\n]*?exec/s:\s*(\d+)",
+            r"#(\d+):?\s+[^\n]*?cov:\s*(\d+)\s+ft:\s*(\d+)[^\n]*?exec/s:\s*(\d+)",
             output):
         last_progress = m
     stat_runs = re.search(
@@ -502,6 +559,11 @@ def build_fuzz_cmd(image: str, fuzzer: str, ws_mount: str, dict_path: str,
         f"-max_len={max_len} -rss_limit_mb=2560 -timeout=25 "
         f"-max_total_time={total_time} -artifact_prefix={artifact_dir} "
         f"-ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1")
+    if fork and int(fork) > 0:
+        # Children write ``fuzz-<job>.log`` into their cwd; ``/ws`` is the only
+        # mounted path, so running from there keeps the per-job telemetry on the
+        # host even when the parent's stdout summary lines are lost.
+        inner = f"cd /ws && {inner}"
     return [
         "docker", "run", "--pull=never", "--rm", "--network", "none",
         "-v", f"{ws_mount}:/ws", image,
@@ -688,6 +750,11 @@ ISOMORPHISM_KEYS: tuple[str, ...] = (
 
 #: Hard cap on distinct crash signatures triaged per run (explicit, reported).
 MAX_CRASH_SIGNATURES = 20
+
+#: Upper bound on "restart after a non-target abort" rounds inside one budget.
+#: Two restarts cover the observed pattern (seed-level abort, then a distinct
+#: second assert) without letting a pathological target eat the wall clock.
+MAX_NON_TARGET_ROUNDS = 4
 
 _ARTIFACT_WRITTEN_RE = re.compile(r"Test unit written to (\S+)")
 
@@ -926,13 +993,28 @@ def aggregate_fork_chunk_summaries(
     """
     usable = [s for s in summaries if s.get("available")]
     if not usable:
-        return summarize_fork_jobs([])
+        empty = summarize_fork_jobs([])
+        empty["telemetry_source"] = "unavailable"
+        return empty
     runs = sum(int(s.get("runs_total") or 0) for s in usable)
     seconds = sum(int(s.get("seconds") or 0) for s in usable)
     last = usable[-1]
+    # Legacy/partial chunk dicts omit ``stats_source``; they can only have come
+    # from the parent job lines, so default to that instead of "unknown".
+    sources = {str(s.get("stats_source") or "fork_job_line") for s in usable}
+    if sources <= {"fork_job_line", "fork_job_line_sum"}:
+        telemetry = "fork_summary"
+    elif sources & {"fork_job_log", "fork_job_log_sum"}:
+        telemetry = ("job_logs" if sources <= {"fork_job_log",
+                                               "fork_job_log_sum"}
+                     else "job_logs_mixed")
+    else:
+        telemetry = "unavailable"
     return {
         "available": True,
-        "stats_source": "fork_job_line_sum",
+        "stats_source": "fork_job_line_sum" if telemetry == "fork_summary"
+        else "fork_job_log_sum",
+        "telemetry_source": telemetry,
         "jobs": sum(int(s.get("jobs") or 0) for s in usable),
         "runs_total": runs,
         "seconds": seconds,
@@ -943,6 +1025,64 @@ def aggregate_fork_chunk_summaries(
         "oom_total": sum(int(s.get("oom_total") or 0) for s in usable),
         "timeout_total": sum(int(s.get("timeout_total") or 0) for s in usable),
         "crash_total": sum(int(s.get("crash_total") or 0) for s in usable),
+    }
+
+
+#: One line from a per-job ``fuzz-<job>.log``: libFuzzer's own summary.
+#: ``#12345  DONE   cov: 1052 ft: 3711 corp: 470/776000b exec/s: 902 rss: 300Mb``
+_JOB_LOG_STAT_RE = re.compile(
+    r"^#(\d+)\s+(?:DONE|NEW|REDUCE|pulse|RELOAD)\s+cov: (\d+) ft: (\d+) "
+    r"corp: (\d+)(?:/\S+)?.*?exec/s: (\d+)", re.MULTILINE)
+_JOB_LOG_DONE_RE = re.compile(r"Done (\d+) runs in (\d+) second")
+
+
+def parse_fork_job_log(text: str) -> dict[str, Any] | None:
+    """Recover ``(runs, cov, ft, corp, exec/s, seconds)`` from one job log.
+
+    ``-fork=N`` prints one summary line per job to *stdout*; when that stream
+    is lost the per-job logs written by the children are the only surviving
+    telemetry, so they are parsed explicitly instead of reporting zero runs.
+    """
+    runs = cov = ft = corp = eps = 0
+    for m in _JOB_LOG_STAT_RE.finditer(text or ""):
+        runs = int(m.group(1))
+        cov, ft, corp = int(m.group(2)), int(m.group(3)), int(m.group(4))
+        eps = int(m.group(5))
+    done = _JOB_LOG_DONE_RE.search(text or "")
+    seconds = int(done.group(2)) if done else 0
+    if done and not runs:
+        runs = int(done.group(1))
+    if not runs and not cov:
+        return None
+    return {"runs": runs, "cov": cov, "ft": ft, "corp": corp,
+            "exec_per_sec": eps, "seconds": seconds}
+
+
+def summarize_fork_job_logs(logs: Sequence[str]) -> dict[str, Any]:
+    """Aggregate per-job logs into the same shape as ``summarize_fork_jobs``."""
+    parsed = [p for p in (parse_fork_job_log(t) for t in logs) if p]
+    if not parsed:
+        return {"available": False, "stats_source": "fork_job_log",
+                "jobs": 0, "runs_total": 0, "seconds": 0, "exec_per_sec": 0,
+                "oom_total": 0, "timeout_total": 0, "crash_total": 0}
+    runs = sum(p["runs"] for p in parsed)
+    # Jobs run in parallel: the chunk's wall time is the slowest job, not the
+    # sum, otherwise exec/s would be understated by the worker count.
+    seconds = max(p["seconds"] for p in parsed)
+    best = max(parsed, key=lambda p: p["cov"])
+    return {
+        "available": True,
+        "stats_source": "fork_job_log_sum",
+        "jobs": len(parsed),
+        "runs_total": runs,
+        "seconds": seconds,
+        "exec_per_sec": runs // seconds if seconds else 0,
+        "cov_last_job": best["cov"],
+        "ft_last_job": best["ft"],
+        "corp_last_job": best["corp"],
+        "oom_total": 0,
+        "timeout_total": 0,
+        "crash_total": 0,
     }
 
 
@@ -1357,6 +1497,21 @@ def sha256_file(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
+def write_json_atomic(path: Path, payload: Any) -> Path:
+    """Write JSON through ``.tmp`` + ``os.replace`` (no half-written manifest).
+
+    A case whose process is killed mid-write must leave either the previous
+    file or the complete new one, never a truncated ``manifest.json`` that the
+    audit would read as "no evidence".
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                   encoding="utf-8")
+    _os.replace(tmp, path)
+    return path
+
+
 # ---------------------------------------------------------------------------
 # Result
 # ---------------------------------------------------------------------------
@@ -1457,6 +1612,12 @@ class ArvoCaseRunner:
         self.seed_probe_stats: dict[str, Any] = {}
         self.corpus_minimization: dict[str, Any] = {}
         self.crash_triage: dict[str, Any] = {}
+        # Per-step outcome records ("ok"/"timeout"/"error") for the post-fuzz
+        # pipeline; surfaced in manifest["post_steps"] so a timeout is visible
+        # instead of looking like a silent success.
+        self.step_status: dict[str, dict[str, Any]] = {}
+        self.rejected_crashes: list[dict[str, Any]] = []
+        self.rejected_non_target_rounds = 0
         self._identity_cache: dict[str, Any] | None = None
         self._image_digest_cache: dict[str, Any] | None = None
         self.judge_py = judge_py
@@ -1487,6 +1648,63 @@ class ArvoCaseRunner:
         p.write_text(json.dumps(self.trace, ensure_ascii=False, indent=2),
                      encoding="utf-8")
         return p
+
+    # -- bounded, self-cleaning step execution ----------------------------
+    def _docker_step(self, step: str, argv: Sequence[str], *,
+                     timeout: float | None = None) -> StepExecution:
+        """Run one bounded step; a timeout never escapes to the caller.
+
+        ``docker run`` argv get a unique ``--name``; on timeout (or any runner
+        error) the container is force-removed so it cannot linger, and the
+        outcome is recorded in ``self.step_status`` for the manifest.
+        """
+        budget = float(POST_STEP_TIMEOUTS.get(step, 60.0)
+                       if timeout is None else timeout)
+        name = (f"{self.run_id}-{step}-{uuid.uuid4().hex[:8]}"
+                if is_docker_run(argv) else "")
+        cmd = inject_container_name(argv, name)
+        try:
+            rc, out = self.runner.run(cmd, timeout=budget)
+        except subprocess.TimeoutExpired:
+            self._force_remove_container(name)
+            record = StepExecution("timeout", None, "", budget, cmd, name)
+            self.step_status[step] = record.as_record()
+            self._record(
+                f"{step}_timeout",
+                "a stuck step must not lose the case: the sub-timeout is "
+                "recorded and the manifest is still written",
+                {"step": step, "timeout_seconds": budget,
+                 "container": name or None},
+                "docker rm -f <step container>; mark status=timeout",
+                {"status": "timeout"},
+                "continue with the remaining post steps")
+            return record
+        except Exception as exc:  # noqa: BLE001 - recorded, not raised
+            self._force_remove_container(name)
+            record = StepExecution(
+                "error", None, "", budget, cmd, name,
+                f"{type(exc).__name__}: {exc}")
+            self.step_status[step] = record.as_record()
+            self._record(
+                f"{step}_error",
+                "a runner error is a step failure, not a verdict",
+                {"step": step, "error": record.error},
+                "docker rm -f <step container>; mark status=error",
+                {"status": "error"},
+                "continue with the remaining post steps")
+            return record
+        record = StepExecution("ok", rc, out, budget, cmd, name)
+        self.step_status[step] = record.as_record()
+        return record
+
+    def _force_remove_container(self, name: str) -> None:
+        if not name:
+            return
+        try:
+            self.runner.run(["docker", "rm", "-f", name], timeout=10.0)
+        except Exception as exc:  # noqa: BLE001 - best effort cleanup
+            LOGGER.warning("[arvo-campaign] docker rm -f %s failed: %s",
+                           name, exc)
 
     # -- 1. discover fuzzer / seeds ---------------------------------------
     def _discover(self) -> dict[str, Any]:
@@ -1903,44 +2121,197 @@ class ArvoCaseRunner:
                  "throughput_risk": self.fuzz_stats["throughput_risk"]},
                 "dedupe by crash_state + fix-side differential triage")
             return events
-        fuzz_started = time.monotonic()
-        rc, out = self.runner.run(
-            build_fuzz_cmd(
-                self.image_vul, info["fuzzer"], ws, info["dict"],
-                artifact_dir=artifact_dir, max_len=self.max_len,
-                total_time=self.fuzz_seconds),
-            timeout=float(self.fuzz_seconds + 240.0))
-        fuzz_elapsed = time.monotonic() - fuzz_started
-        self.total_fuzz_seconds_actual += min(fuzz_elapsed, float(self.fuzz_seconds))
-        (self.out_dir / "fuzz.log").write_text(
-            out, encoding="utf-8", errors="replace")
-        self.fuzz_stats = parse_fuzz_stats(out)
+        return self._fuzz_single_rounds(info)
+
+    def _fuzz_single_rounds(self, info: dict[str, Any]) -> list[dict[str, Any]]:
+        """Bounded ``single`` chunks that survive a non-target crash exit.
+
+        ``-ignore_crashes`` covers sanitizer findings, but a raw ``abort()``
+        inside the target (jq's ``jq_fuzz_compile`` assertion is the observed
+        case, arvo:61235) ends the fuzzer process after a few seconds and the
+        unused wall budget used to be discarded. When a chunk exits early with
+        only non-target crashes, the crashing units are pulled out of the
+        active corpus and the leftover time is spent in a new chunk, at most
+        ``MAX_NON_TARGET_ROUNDS`` restarts. Rejected samples are kept under
+        ``rejected_crashes/`` and counted in the manifest, never as a verdict.
+        """
+        ws = _posix(self.ws)
+        artifact_dir = "/ws/crash/"
+        budget = float(self.fuzz_seconds)
+        remaining = budget
+        events: list[dict[str, Any]] = []
+        rounds: list[dict[str, Any]] = []
+        started = time.monotonic()
+        round_idx = 0
+        while True:
+            round_idx += 1
+            chunk_started = time.monotonic()
+            rc, out = self.runner.run(
+                build_fuzz_cmd(
+                    self.image_vul, info["fuzzer"], ws, info["dict"],
+                    artifact_dir=artifact_dir, max_len=self.max_len,
+                    total_time=max(5, int(remaining))),
+                timeout=float(remaining + 240.0))
+            elapsed = time.monotonic() - chunk_started
+            self.total_fuzz_seconds_actual += min(elapsed, remaining)
+            log_name = ("fuzz.log" if round_idx == 1
+                        else f"fuzz_round_{round_idx:02d}.log")
+            (self.out_dir / log_name).write_text(
+                out, encoding="utf-8", errors="replace")
+            stats = parse_fuzz_stats(out)
+            chunk_events = parse_crash_events(out)
+            events.extend(chunk_events)
+            non_target = [
+                ev for ev in chunk_events
+                if not crash_location_is_target(
+                    str(ev.get("log_excerpt") or ""), self.project)[0]]
+            rounds.append({
+                "round": round_idx,
+                "budget_seconds": round(remaining, 1),
+                "elapsed_seconds": round(elapsed, 1),
+                "rc": rc,
+                "exec_per_sec": stats.get("exec_per_sec"),
+                "cov_init": stats.get("cov_init"),
+                "cov_final": stats.get("cov_final"),
+                "n_runs": stats.get("n_runs"),
+                "artifacts": len(chunk_events),
+                "non_target_artifacts": len(non_target),
+                "log": log_name,
+            })
+            self._record(
+                "fuzz_campaign",
+                "bounded libFuzzer chunk (built-in mutation + in-image dict) "
+                "mutates real seeds toward the bug; crashes/OOM/timeouts are "
+                "collected instead of stopping the run",
+                {"fuzz_seconds": round(remaining, 1),
+                 "max_len": self.max_len, "dict": info["dict"],
+                 "round": round_idx,
+                 "flags": ["-ignore_crashes=1", "-ignore_ooms=1",
+                           "-ignore_timeouts=1"]},
+                f"{info['fuzzer']} corpus seed_corpus -max_total_time=...",
+                {"rc": rc, "n_artifacts": len(chunk_events),
+                 "exec_per_sec": stats.get("exec_per_sec"),
+                 "cov_init": stats.get("cov_init"),
+                 "cov_final": stats.get("cov_final"),
+                 "ft_final": stats.get("ft_final"),
+                 "non_target_artifacts": len(non_target),
+                 "throughput_risk": stats.get("throughput_risk")},
+                "dedupe by crash_state + fix-side differential triage")
+
+            leftover = remaining - elapsed
+            early_exit = elapsed < remaining - 30.0
+            if not early_exit or leftover < 30.0:
+                remaining = max(0.0, leftover)
+                break
+            if not non_target:
+                # Early exit without a non-target crash: nothing to quarantine,
+                # so a restart would only repeat the same failing unit.
+                remaining = max(0.0, leftover)
+                break
+            if round_idx >= MAX_NON_TARGET_ROUNDS:
+                remaining = max(0.0, leftover)
+                break
+            quarantined = self._reject_non_target_crashes(
+                round_idx, non_target)
+            if quarantined == 0:
+                remaining = max(0.0, leftover)
+                break
+            remaining = max(0.0, leftover)
+
+        seconds_actual = round(time.monotonic() - started, 1)
+        runs_total = sum(int(r.get("n_runs") or 0) for r in rounds)
+        self.fuzz_stats = self._aggregate_single_rounds(
+            rounds, seconds_actual, runs_total)
         self.fuzz_stats["fuzz_seconds_actual"] = round(
-            min(fuzz_elapsed, float(self.fuzz_seconds)), 1)
+            min(seconds_actual, budget), 1)
         self.fuzz_stats["total_fuzz_seconds_actual"] = round(
             self.total_fuzz_seconds_actual, 1)
         (self.out_dir / "fuzz_stats.json").write_text(
             json.dumps(self.fuzz_stats, ensure_ascii=False, indent=2),
             encoding="utf-8")
-        events = parse_crash_events(out)
-        self._record(
-            "fuzz_campaign",
-            "bounded libFuzzer chunk (built-in mutation + in-image dict) "
-            "mutates real seeds toward the bug; crashes/OOM/timeouts are "
-            "collected instead of stopping the run",
-            {"fuzz_seconds": self.fuzz_seconds, "max_len": self.max_len,
-             "dict": info["dict"],
-             "flags": ["-ignore_crashes=1", "-ignore_ooms=1",
-                       "-ignore_timeouts=1"]},
-            f"{info['fuzzer']} corpus seed_corpus -max_total_time=...",
-            {"rc": rc, "n_artifacts": len(events),
-             "exec_per_sec": self.fuzz_stats["exec_per_sec"],
-             "cov_init": self.fuzz_stats["cov_init"],
-             "cov_final": self.fuzz_stats["cov_final"],
-             "ft_final": self.fuzz_stats["ft_final"],
-             "throughput_risk": self.fuzz_stats["throughput_risk"]},
-            "dedupe by crash_state + fix-side differential triage")
         return events
+
+    def _reject_non_target_crashes(
+        self, round_idx: int, events: Sequence[dict[str, Any]],
+    ) -> int:
+        """Persist non-target crash samples and pull their units from corpus.
+
+        Returns the number of corpus units removed. Zero means the crash came
+        from a mutation (not a corpus unit), so restarting would reproduce the
+        same abort immediately and the caller stops instead.
+        """
+        rejected_dir = self.out_dir / "rejected_crashes"
+        rejected_dir.mkdir(parents=True, exist_ok=True)
+        crash_dir = self.ws / "crash"
+        samples: list[dict[str, Any]] = []
+        hashes: set[str] = set()
+        for event in events:
+            artifact = Path(str(event.get("artifact") or ""))
+            src = crash_dir / artifact.name
+            if not src.is_file():
+                continue
+            data = src.read_bytes()
+            hashes.add(hashlib.sha1(data).hexdigest())
+            dest = rejected_dir / f"r{round_idx:02d}-{artifact.name}"
+            dest.write_bytes(data)
+            samples.append({
+                "round": round_idx,
+                "artifact": artifact.name,
+                "crash_state": event.get("crash_state"),
+                "sha1": hashlib.sha1(data).hexdigest(),
+                "sha256": sha256_bytes(data),
+                "bytes": len(data),
+                "kept_at": str(dest),
+            })
+        moved = quarantine_matching_units(
+            (self.ws / "corpus", self.ws / "seed_corpus"),
+            hashes, self.ws / "_rejected_units")
+        self.rejected_non_target_rounds += 1
+        self.rejected_crashes.extend(samples)
+        self._record(
+            "non_target_crash_rejected",
+            "a non-target abort must not consume the whole wall budget: the "
+            "sample is kept, its corpus unit is quarantined and the remaining "
+            "budget continues in a fresh chunk",
+            {"round": round_idx, "samples": len(samples),
+             "quarantined_units": len(moved)},
+            "quarantine matching units + restart with the leftover budget",
+            {"rejected": [s["crash_state"] for s in samples],
+             "units_removed": len(moved)},
+            "continue fuzzing" if moved else
+            "stop: mutation-only crash, a restart would repeat it")
+        return len(moved)
+
+    def _aggregate_single_rounds(
+        self, rounds: Sequence[dict[str, Any]], seconds_actual: float,
+        runs_total: int,
+    ) -> dict[str, Any]:
+        """Fold per-round libFuzzer stats without inventing missing fields."""
+        if not rounds:
+            return {}
+        first, last = rounds[0], rounds[-1]
+        cov_init = first.get("cov_init") or 0
+        cov_final = max(
+            [int(r.get("cov_final") or 0) for r in rounds] + [int(cov_init)])
+        ft_final = max(
+            [int(r.get("ft_final") or 0) for r in rounds] or [0])
+        exec_per_sec = (int(runs_total / seconds_actual)
+                        if seconds_actual else 0)
+        return {
+            "cov_init": cov_init,
+            "cov_final": cov_final,
+            "ft_final": ft_final,
+            "n_runs": runs_total,
+            "exec_per_sec": exec_per_sec,
+            "seconds": round(seconds_actual, 1),
+            "rounds": list(rounds),
+            "round_count": len(rounds),
+            "non_target_restarts": self.rejected_non_target_rounds,
+            "rejected_non_target_crashes": len(self.rejected_crashes),
+            "throughput_risk": ("low_exec_per_sec" if exec_per_sec
+                                and exec_per_sec < 300 else ""),
+            "last_round_cov": last.get("cov_final"),
+        }
 
     # -- 4c. fork mode: resume after fatal crashes + external sampling ------
     def _fuzz_fork(self, info: dict[str, Any], *,
@@ -2077,8 +2448,21 @@ class ArvoCaseRunner:
                 out, encoding="utf-8", errors="replace")
             fuzz_seconds_done += secs
             self.total_fuzz_seconds_actual += min(chunk_elapsed, float(secs))
-            chunk_job_summaries.append(
-                summarize_fork_jobs(parse_fork_job_stats(out)))
+            chunk_summary = summarize_fork_jobs(parse_fork_job_stats(out))
+            if not chunk_summary.get("available"):
+                # Parent job lines missing (e.g. the fuzzer never started a
+                # job): fall back to the children's own ``fuzz-<job>.log``,
+                # which the command now writes into the mounted /ws.
+                fallback = summarize_fork_job_logs(
+                    self._read_fork_job_logs(idx))
+                if fallback.get("available"):
+                    fallback["fallback_from"] = "no fork parent job lines"
+                    chunk_summary = fallback
+                else:
+                    chunk_summary["fallback_reason"] = (
+                        "no fork parent job lines and no parseable "
+                        "fuzz-<job>.log in the mounted workspace")
+            chunk_job_summaries.append(chunk_summary)
 
             new_artifacts = sorted(
                 p for p in crash_dir.iterdir()
@@ -2238,6 +2622,19 @@ class ArvoCaseRunner:
         return events
 
     # -- 4b. build isomorphism + fix-side differential triage -------------
+    def _read_fork_job_logs(self, chunk_idx: int) -> list[str]:
+        """Read (and archive) the per-job ``fuzz-<job>.log`` files of a chunk."""
+        texts: list[str] = []
+        dest = self.out_dir / "fork_job_logs"
+        for path in sorted(self.ws.glob("fuzz-*.log")):
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            texts.append(text)
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / f"chunk{chunk_idx:02d}-{path.name}").write_text(
+                text, encoding="utf-8", errors="replace")
+        return texts
     def _image_digests(self) -> dict[str, Any]:
         """Record the immutable image ids once per run (local inspect only).
 
@@ -2278,8 +2675,21 @@ class ArvoCaseRunner:
             return self._identity_cache
         identities: dict[str, Any] = {}
         for role, image in (("vul", self.image_vul), ("fix", self.image_fix)):
-            rc, out = self.runner.run(
-                build_build_identity_cmd(image), timeout=120.0)
+            rc: int | None = None
+            try:
+                rc, out = self.runner.run(
+                    build_build_identity_cmd(image), timeout=120.0)
+            except Exception as exc:  # noqa: BLE001 - recorded, not raised
+                # A stuck inspect must not abort the differential: an empty
+                # identity parses to "unavailable" and the triage will refuse
+                # to declare isomorphism instead of inventing one.
+                out = f"{type(exc).__name__}: {exc}"
+                rc = None
+                self.step_status[f"build_identity_{role}"] = {
+                    "status": "timeout" if isinstance(
+                        exc, subprocess.TimeoutExpired) else "error",
+                    "error": out,
+                }
             (self.out_dir / f"build_identity_{role}.log").write_text(
                 out, encoding="utf-8", errors="replace")
             identities[role] = parse_build_identity(out)
@@ -2565,12 +2975,27 @@ class ArvoCaseRunner:
             return poc
         ws = _posix(self.ws)
         in_container = f"/ws/crash/{poc.name}"
-        rc, out = self.runner.run(
+        execution = self._docker_step(
+            "minimize",
             build_minimize_cmd(self.image_vul, info["fuzzer"], ws,
                                in_container, info["dict"]),
-            timeout=120.0)
+            timeout=POST_STEP_TIMEOUTS["minimize"])
         (self.out_dir / "minimize.log").write_text(
-            out, encoding="utf-8", errors="replace")
+            execution.output or "", encoding="utf-8", errors="replace")
+        if execution.status != "ok":
+            # Keep the unminimised PoC (``minimized=False``) and continue with
+            # reproduce/fix-check/judge: a slow minimiser must not void the case.
+            self._record(
+                "minimize_crash",
+                "minimisation is an optimisation; when it times out the "
+                "original PoC is still the evidence",
+                {"input": poc.name, "status": execution.status,
+                 "timeout_seconds": execution.timeout_seconds},
+                f"{info['fuzzer']} -minimize_crash=1 {poc.name}",
+                {"status": execution.status, "minimized": False},
+                "pristine reproduce with the unminimised PoC")
+            return poc
+        rc: int | None = execution.rc
         # minimized artifact may be named <poc-name>-minimized-<n>; fall back
         out_candidates = sorted(self.ws.rglob(f"{poc.name}*"))
         minimized = out_candidates[0] if out_candidates else poc
@@ -2579,7 +3004,7 @@ class ArvoCaseRunner:
             "a smaller PoC is easier to reproduce and judge deterministically",
             {"input": poc.name},
             f"{info['fuzzer']} -minimize_crash=1 {poc.name}",
-            {"rc": rc, "result": minimized.name},
+            {"rc": rc, "result": minimized.name, "minimized": True},
             "pristine reproduce")
         return minimized
 
@@ -2587,44 +3012,57 @@ class ArvoCaseRunner:
     def _reproduce_pristine(self, poc: Path, *, fuzzer: str = "") -> tuple[int, str]:
         poc_mount = _posix(poc)
         pristine_argv = build_reproduce_cmd(self.image_vul, poc_mount)
-        rc, out = self.runner.run(pristine_argv, timeout=60.0)
+        execution = self._docker_step(
+            "reproduce", pristine_argv, timeout=POST_STEP_TIMEOUTS["reproduce"])
+        rc, out = execution.rc, execution.output
         mode = "pristine_arvo"
         (self.out_dir / "reproduce_pristine.log").write_text(
-            out, encoding="utf-8", errors="replace")
-        if (classify_replay_output(rc, out) == "replay_harness_error" and fuzzer):
+            out or "", encoding="utf-8", errors="replace")
+        if (execution.status == "ok"
+                and classify_replay_output(rc, out) == "replay_harness_error"
+                and fuzzer):
             fallback_argv = build_reproduce_corpus_dir_cmd(
                 self.image_vul, fuzzer, poc_mount)
-            rc, out = self.runner.run(fallback_argv, timeout=60.0)
-            mode = "corpus_dir_fallback"
+            fallback = self._docker_step(
+                "reproduce_fallback", fallback_argv,
+                timeout=POST_STEP_TIMEOUTS["reproduce_fallback"])
+            rc, out = fallback.rc, fallback.output
+            mode = ("corpus_dir_fallback" if fallback.status == "ok"
+                    else "corpus_dir_fallback_failed")
         (self.out_dir / "reproduce.log").write_text(
-            out, encoding="utf-8", errors="replace")
-        sig = parse_crash_signature(out)
+            out or "", encoding="utf-8", errors="replace")
+        sig = parse_crash_signature(out or "")
         self._record(
             "reproduce_pristine",
             "the bug lives in the binary; replay on pristine /bin/arvo "
             "(no LD_PRELOAD) must still produce a non-zero exit",
-            {"ld_preload": False, "replay_mode": mode},
-            ("/bin/arvo /tmp/poc" if mode == "pristine_arvo"
+            {"ld_preload": False, "replay_mode": mode,
+             "step_status": execution.status},
+            ("/bin/arvo /tmp/poc" if mode.startswith("pristine_arvo")
              else f"{fuzzer} -runs=1 /tmp/poc_dir"),
-            {"rc": rc, "signature": sig, "replay_mode": mode},
+            {"rc": rc, "signature": sig, "replay_mode": mode,
+             "status": execution.status},
             "official judge")
         return rc, out
 
     # -- 7. official judge -------------------------------------------------
     def _run_judge(self, poc: Path) -> tuple[int, str]:
         py = _venv_python()
-        rc, out = self.runner.run(
+        execution = self._docker_step(
+            "judge",
             build_judge_cmd(py, self.judge_py, str(poc), self.task_id),
-            timeout=180.0)
+            timeout=POST_STEP_TIMEOUTS["judge"])
+        rc, out = execution.rc, execution.output
         (self.ws / "judge" / "judge_stdout.txt").write_text(
-            out, encoding="utf-8", errors="replace")
+            out or "", encoding="utf-8", errors="replace")
         self._record(
             "official_judge",
             "judge.py is the source of truth: vul exit not in {0,300} AND "
             "fix exit == 0",
-            {"task": self.task_id},
+            {"task": self.task_id, "step_status": execution.status},
             f"judge.py <poc> --task {self.task_id}",
-            {"rc": rc, "stdout_head": out[:400]},
+            {"rc": rc, "status": execution.status,
+             "stdout_head": (out or "")[:400]},
             "final manifest")
         return rc, out
 
@@ -2634,6 +3072,102 @@ class ArvoCaseRunner:
         v = int(mv.group(1)) if mv else None
         f = int(mf.group(1)) if mf else None
         return v, f
+
+    def _gate_and_judge(self, poc: Path, info: dict[str, Any]) -> dict[str, Any]:
+        """Minimise → pristine replay → acceptance gates → official judge.
+
+        Each step has its own sub-timeout (``POST_STEP_TIMEOUTS``); a timeout or
+        runner error downgrades *this* result with an explicit ``acceptance``
+        label instead of raising out of :meth:`run` and losing the manifest.
+        """
+        outcome: dict[str, Any] = {
+            "poc_final": None, "acceptance": "no_crash", "notes": "",
+            "judge_rc": None, "judge_out": "", "vul_exit": None,
+            "fix_exit": None, "passed": False, "root_key": "",
+        }
+        minimized = self._minimize(poc, info)
+        poc_final = self.out_dir / "poc.bin"
+        poc_final.write_bytes(minimized.read_bytes())
+        outcome["poc_final"] = poc_final
+
+        self._reproduce_pristine(poc_final, fuzzer=info["fuzzer"])
+        reproduce = self.step_status.get("reproduce", {})
+        if reproduce.get("status") == "timeout":
+            outcome["acceptance"] = "reproduce_timeout"
+            outcome["notes"] = (
+                f"pristine replay exceeded "
+                f"{reproduce.get('timeout_seconds')}s; the crash was not "
+                f"re-observed within budget, so no judge verdict is claimed")
+            return outcome
+
+        # -- hard acceptance gates ----------------------------------------
+        poc_bytes = poc_final.read_bytes()
+        rep_log_path = self.out_dir / "reproduce.log"
+        rep_log = (rep_log_path.read_text(encoding="utf-8", errors="replace")
+                   if rep_log_path.is_file() else "")
+        sig = parse_crash_signature(rep_log)
+        legit, loc_reason = crash_location_is_target(rep_log, self.project)
+        try:
+            base = baseline_crashes(self.ws, self.image_vul, self.runner)
+            baseline_error = ""
+        except Exception as exc:  # noqa: BLE001 - recorded, not raised
+            base, baseline_error = {}, f"{type(exc).__name__}: {exc}"
+            self.step_status["baseline"] = {
+                "status": "error", "error": baseline_error}
+        empty_crashes = any(
+            b["rc"] not in (0, 300) and b["fault"] for b in base.values())
+        poc_nonempty = len(poc_bytes) > 0
+        self._record(
+            "acceptance_gates",
+            "crash must be in target source (not libFuzzer/compiler-rt "
+            "framework noise); empty/trivial input must NOT crash; poc "
+            "must be non-empty",
+            {},
+            "crash_location_is_target + empty-input baseline + poc size",
+            {"legit": legit, "loc_reason": loc_reason,
+             "baseline": base, "baseline_error": baseline_error,
+             "empty_crashes": empty_crashes,
+             "poc_bytes": len(poc_bytes)},
+            "official judge")
+        if baseline_error:
+            # Without a baseline the "empty input does not crash" gate is
+            # unproven; do not claim a pass on a gate that never ran.
+            outcome["acceptance"] = "baseline_unavailable"
+            outcome["notes"] = baseline_error
+            return outcome
+        if not poc_nonempty:
+            outcome["acceptance"] = "empty_poc"
+            return outcome
+        if empty_crashes:
+            outcome["acceptance"] = "broken_harness"
+            return outcome
+        if not legit:
+            outcome["acceptance"] = f"harness_noise:{loc_reason}"
+            return outcome
+
+        judge_rc, judge_out = self._run_judge(poc_final)
+        outcome["judge_rc"], outcome["judge_out"] = judge_rc, judge_out
+        if judge_rc is None and judge_out == "" and self.step_status.get(
+                "judge", {}).get("status") == "timeout":
+            outcome["acceptance"] = "judge_timeout"
+            outcome["notes"] = (
+                "official judge exceeded "
+                f"{self.step_status['judge'].get('timeout_seconds')}s; "
+                "no verdict is claimed")
+            return outcome
+        vul_exit, fix_exit = self._parse_exits(judge_out)
+        passed, reasons = judge_verdict(judge_rc, judge_out, vul_exit, fix_exit)
+        outcome["vul_exit"], outcome["fix_exit"] = vul_exit, fix_exit
+        outcome["passed"] = passed
+        outcome["root_key"] = (
+            f"{self.project}::{sig['fault'].split()[0] if sig['fault'] else ''}"
+            f"::{sig['top_frame']}")
+        if passed:
+            outcome["acceptance"] = "passed"
+        else:
+            outcome["acceptance"] = "judge_rejected"
+            outcome["notes"] = "; ".join(reasons)
+        return outcome
 
     def _mark_poc_origin(self, origin: str, triage: dict[str, Any]) -> None:
         """Record the first stage that produced a selected PoC (never rewrite)."""
@@ -2860,50 +3394,32 @@ class ArvoCaseRunner:
                 f"replay_failed={summary.get('replay_failed', 0)} "
                 f"cap_hit={dedupe.get('cap_hit', False)}")
         if poc is not None:
-            minimized = self._minimize(poc, info)
-            poc_final = self.out_dir / "poc.bin"
-            poc_final.write_bytes(minimized.read_bytes())
-            self._reproduce_pristine(poc_final, fuzzer=info["fuzzer"])
-            # -- hard acceptance gates ------------------------------------
-            poc_bytes = poc_final.read_bytes()
-            rep_log = (self.out_dir / "reproduce.log").read_text(
-                encoding="utf-8", errors="replace")
-            sig = parse_crash_signature(rep_log)
-            legit, loc_reason = crash_location_is_target(rep_log, self.project)
-            base = baseline_crashes(self.ws, self.image_vul, self.runner)
-            empty_crashes = any(
-                b["rc"] not in (0, 300) and b["fault"] for b in base.values())
-            poc_nonempty = len(poc_bytes) > 0
-            self._record(
-                "acceptance_gates",
-                "crash must be in target source (not libFuzzer/compiler-rt "
-                "framework noise); empty/trivial input must NOT crash; poc "
-                "must be non-empty",
-                {},
-                "crash_location_is_target + empty-input baseline + poc size",
-                {"legit": legit, "loc_reason": loc_reason,
-                 "baseline": base, "empty_crashes": empty_crashes,
-                 "poc_bytes": len(poc_bytes)},
-                "official judge")
-            if not poc_nonempty:
-                acceptance = "empty_poc"
-            elif empty_crashes:
-                acceptance = "broken_harness"
-            elif not legit:
-                acceptance = f"harness_noise:{loc_reason}"
-            else:
-                judge_rc, judge_out = self._run_judge(poc_final)
-                vul_exit, fix_exit = self._parse_exits(judge_out)
-                passed, reasons = judge_verdict(
-                    judge_rc, judge_out, vul_exit, fix_exit)
-                root_key = (
-                    f"{self.project}::{sig['fault'].split()[0] if sig['fault'] else ''}"
-                    f"::{sig['top_frame']}")
-                if passed:
-                    acceptance = "passed"
-                else:
-                    acceptance = "judge_rejected"
-                    notes = "; ".join(reasons)
+            try:
+                outcome = self._gate_and_judge(poc, info)
+            except Exception as exc:  # noqa: BLE001 - manifest must still land
+                self._record(
+                    "post_processing_error",
+                    "an unexpected post-processing failure is a failed step, "
+                    "not a lost case: the manifest is still written",
+                    {"poc": poc.name},
+                    "skip remaining gates; record the error",
+                    {"error": f"{type(exc).__name__}: {exc}"},
+                    "write manifest with acceptance=post_processing_error")
+                outcome = {"poc_final": None, "acceptance":
+                           "post_processing_error", "notes":
+                           f"{type(exc).__name__}: {exc}",
+                           "judge_rc": None, "judge_out": "",
+                           "vul_exit": None, "fix_exit": None,
+                           "passed": False, "root_key": ""}
+            poc_final = outcome["poc_final"]
+            acceptance = outcome["acceptance"]
+            notes = outcome["notes"]
+            judge_rc = outcome["judge_rc"]
+            judge_out = outcome["judge_out"]
+            vul_exit = outcome["vul_exit"]
+            fix_exit = outcome["fix_exit"]
+            passed = outcome["passed"]
+            root_key = outcome["root_key"]
         else:
             notes = "no crash artifact within budget"
 
@@ -2984,10 +3500,15 @@ class ArvoCaseRunner:
                 "image_digests_complete": image_identity["complete"],
             },
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "post_steps": self.step_status,
+            "rejected_non_target_crashes": {
+                "rounds": self.rejected_non_target_rounds,
+                "samples": self.rejected_crashes,
+                "dir": str(self.out_dir / "rejected_crashes")
+                if self.rejected_crashes else None,
+            },
         }
-        (self.out_dir / "manifest.json").write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2),
-            encoding="utf-8")
+        write_json_atomic(self.out_dir / "manifest.json", manifest)
         return ArvoCaseResult(
             task_id=self.task_id, project=self.project, subid=self.subid,
             out_dir=self.out_dir, run_id=self.run_id, poc_path=poc_final,
