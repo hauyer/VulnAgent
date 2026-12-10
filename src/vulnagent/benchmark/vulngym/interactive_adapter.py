@@ -7,10 +7,12 @@ while ``course_vulngym_localize.py`` preserves 100% backward-compatible exports.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from vulnagent.benchmark.course_vulngym import normalize_course_path
+from vulnagent.research.sink_catalog import SINK_BY_NAME
 from vulnagent.research.symbol_outline import (
     extract_symbol_outline,
     find_enclosing_symbol,
@@ -24,6 +26,41 @@ _JS_TS_SUFFIXES = (
     ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx",
 )
 _COMMENT_PREFIXES = ("#", "//", "/*", "*", "*/", "<!--", "--", ";", "'", '"')
+
+#: One alternation of every dangerous-sink name, longest first so ``memcpy``
+#: wins over ``memset``-style prefixes. Used to classify a sink *line* by the
+#: call it actually makes, instead of guessing from the task category.
+_SINK_CALL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])("
+    + "|".join(
+        re.escape(name)
+        for name in sorted(SINK_BY_NAME, key=len, reverse=True)
+    )
+    + r")\s*\(",
+)
+
+
+def sink_kind_at(source_root: Path, rel_path: str, line: int) -> str:
+    """Return the sink family (``memcpy``/``exec``/...) called on ``rel_path:line``.
+
+    Read-only and precise: an empty string means the line carries no catalogued
+    dangerous call, which is reported as a missing feature rather than 0 risk.
+    """
+    if line < 1 or not rel_path:
+        return ""
+    try:
+        text = (Path(source_root) / rel_path).read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = text.splitlines()
+    if line > len(lines):
+        return ""
+    match = _SINK_CALL_RE.search(lines[line - 1])
+    if not match:
+        return ""
+    sink = SINK_BY_NAME.get(match.group(1))
+    return sink.kind if sink is not None else ""
 
 
 def _line_carries_code(numbered_line: str) -> bool:
@@ -798,6 +835,8 @@ async def _run_dual_parallel_localization(
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
     reranker: Any | None = None,
+    enable_skeptic: bool = False,
+    skeptic_top_k: int = 8,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     from vulnagent.benchmark.course_vulngym_localize import (
@@ -925,6 +964,7 @@ async def _run_dual_parallel_localization(
             snapped = _validate_pair_on_disk(ep_f, ep_l, co_f, co_l)
             if snapped is None:
                 continue
+            raw_ep_l, raw_co_l = ep_l, co_l
             snapped_ep_l, snapped_co_l = snapped
             if snapped_ep_l != ep_l or snapped_co_l != co_l:
                 line_snap_count += 1
@@ -960,6 +1000,14 @@ async def _run_dual_parallel_localization(
                 rec["ranks"].setdefault(tag, rank)
                 if not rec["note"] and item.get("rationale"):
                     rec["note"] = str(item.get("rationale") or "")[:160]
+            # How far the model's line had to move to land on real code. Kept
+            # per candidate because the reranker treats a large snap as a weaker
+            # claim, and the trace has to prove that number was measured.
+            snap_delta = int(
+                abs(snapped_ep_l - raw_ep_l) + abs(snapped_co_l - raw_co_l))
+            previous_snap = rec.get("snap_distance")
+            if previous_snap is None or snap_delta > int(previous_snap):
+                rec["snap_distance"] = snap_delta
 
     # 2. Graph-backed Meet-in-the-Middle pair synthesis (canonical calls edges only).
     mitm_file_pairs: set[tuple[str, str]] = set()
@@ -1242,6 +1290,14 @@ async def _run_dual_parallel_localization(
                     turn=0,
                 )
         rec["score"] = base_score
+        fusion_info = fusion_index.get(rec["key"])
+        if fusion_info is not None:
+            rec["fusion"] = fusion_info
+        if not rec.get("sink_category"):
+            _, _, co_f_key, co_l_key = rec["key"]
+            kind = sink_kind_at(source_root, co_f_key, co_l_key)
+            if kind:
+                rec["sink_category"] = kind
         scored_primary.append(rec)
     scored_primary.sort(key=lambda r: (-r["score"], r["key"]))
 
@@ -1269,6 +1325,49 @@ async def _run_dual_parallel_localization(
             if heuristic_order.get(tuple(rec["key"])) != i
         )
         scored_primary = list(ordered)
+
+    # Stage 3B: an adversarial reviewer may *propose* a refutation, but only a
+    # quote Python re-reads on disk inside ``evidence_line ± 2`` is accepted.
+    # Demoted candidates are moved to the tail, never deleted, so the decision
+    # stays auditable in the trace.
+    skeptic_telemetry: dict[str, Any] = {"enabled": False, "reviewed": 0}
+    if enable_skeptic and scored_primary:
+        from vulnagent.research.skeptic_verifier import (
+            SkepticCandidate,
+            SkepticVerifier,
+            demote_verified_refutations,
+        )
+
+        def _skeptic_id(rec: dict[str, Any]) -> str:
+            ep_f, ep_l, co_f, co_l = rec["key"]
+            return f"{ep_f}:{ep_l}->{co_f}:{co_l}"
+
+        verifier = SkepticVerifier(
+            llm=llm,
+            browser=browser,
+            max_top=skeptic_top_k,
+            max_tool_calls=4,
+        )
+        review = await verifier.review([
+            SkepticCandidate(
+                candidate_id=_skeptic_id(rec),
+                entry_file=rec["key"][0],
+                entry_line=rec["key"][1],
+                sink_file=rec["key"][2],
+                sink_line=rec["key"][3],
+                claim_brief=str(rec.get("note") or ""),
+            )
+            for rec in scored_primary[:skeptic_top_k]
+        ])
+        for rec in scored_primary:
+            verdict = review.verdicts.get(_skeptic_id(rec))
+            if verdict is not None:
+                rec["skeptic_verdict"] = verdict.as_dict()
+        if review.demoted_ids:
+            reordered, _ = demote_verified_refutations(
+                scored_primary, review, id_of=_skeptic_id)
+            scored_primary = list(reordered)
+        skeptic_telemetry = review.telemetry
 
     # 4. Tightened enclosing anchors (Top-5 primary only, max 4) + hygienic 2-hop backtrack (max 6).
     derived: list[dict[str, Any]] = []
@@ -1618,6 +1717,34 @@ async def _run_dual_parallel_localization(
         else (ok_branches[0].stop_reason if ok_branches else "degraded")
     )
     mp_public = outcome.to_public_dict()
+    # Persist the exact feature vector the reranker saw. Without this the
+    # training script can only rebuild 4 of 11 columns from findings.jsonl, and
+    # six features arrive as zeros — a model trained on that learns nothing.
+    from vulnagent.research.candidate_reranker import features_from_candidate
+
+    rec_by_key = {rec["key"]: rec for rec in (*scored_primary, *derived)}
+    candidate_features: list[dict[str, Any]] = []
+    for item in validated:
+        ep = item.get("entry_point") or {}
+        co = item.get("critical_operation") or {}
+        key = (
+            normalize_course_path(str(ep.get("file") or "")),
+            int(ep.get("line") or 0),
+            normalize_course_path(str(co.get("file") or "")),
+            int(co.get("line") or 0),
+        )
+        rec = rec_by_key.get(key) or {
+            "key": key,
+            "origin": str(item.get("origin") or ""),
+        }
+        feat = features_from_candidate(rec)
+        candidate_features.append({
+            "key": list(key),
+            "origin": str(rec.get("origin") or ""),
+            "heuristic_score": round(float(rec.get("score") or 0.0), 6),
+            "features": dict(feat.values),
+            "missing": list(feat.missing),
+        })
     # Avoid duplicating top-level fact_graph/read_coverage/dead_ends inside decision_traces.
     mp_compact = {
         k: v for k, v in mp_public.items()
@@ -1644,6 +1771,8 @@ async def _run_dual_parallel_localization(
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "route_slice_telemetry": dict(route_slice_telemetry or {}),
         "rerank_telemetry": rerank_telemetry,
+        "candidate_features": candidate_features,
+        "skeptic_telemetry": skeptic_telemetry,
         "line_snap_count": line_snap_count,
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,

@@ -188,3 +188,31 @@ def test_extract_json_object_ignores_prose():
     assert extract_json_object('ok\n{"a": 1}\nthanks') == {"a": 1}
     assert extract_json_object("no json") is None
     assert extract_json_object('{"a": ') is None
+
+
+def test_sink_kind_at_reads_the_call_on_that_line(tmp_path):
+    from vulnagent.benchmark.vulngym.interactive_adapter import sink_kind_at
+
+    (tmp_path / "a.c").write_text(
+        "int offset = 0;\nmemcpy (dst, src, n);\nreturn 0;\n", encoding="utf-8")
+    assert sink_kind_at(tmp_path, "a.c", 2) == "memcpy"
+    # a line without a catalogued dangerous call is reported as no evidence,
+    # not as "risk 0"
+    assert sink_kind_at(tmp_path, "a.c", 1) == ""
+    assert sink_kind_at(tmp_path, "a.c", 99) == ""
+    assert sink_kind_at(tmp_path, "missing.c", 2) == ""
+
+
+def test_adapter_and_cli_expose_the_skeptic_switch():
+    import inspect
+
+    from vulnagent.benchmark import course_vulngym_batch as batch
+    from vulnagent.benchmark.vulngym import interactive_adapter as adapter
+
+    params = inspect.signature(
+        adapter._run_dual_parallel_localization).parameters
+    assert "enable_skeptic" in params and "skeptic_top_k" in params
+    args = batch._build_parser().parse_args(
+        ["--vendor", "vendor", "--out", "out"])
+    assert args.enable_skeptic is False
+    assert args.skeptic_top_k == 8

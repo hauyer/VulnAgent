@@ -47,6 +47,9 @@ FEATURE_NAMES: tuple[str, ...] = (
 )
 
 #: Sink categories mapped onto a bounded risk prior. Unknown categories are 0.
+#: The first block is the web/script vocabulary; the second block is the
+#: ``kind`` field of :data:`vulnagent.research.sink_catalog.SINK_BY_NAME`, which
+#: is what the interactive adapter measures from the sink line itself.
 SINK_RISK: dict[str, float] = {
     "exec_cmd": 1.0,
     "dynamic_load": 0.9,
@@ -56,6 +59,14 @@ SINK_RISK: dict[str, float] = {
     "template": 0.7,
     "deserialize": 0.9,
     "auth_bypass": 0.8,
+    "exec": 1.0,
+    "path": 0.85,
+    "memcpy": 0.8,
+    "str_write": 0.75,
+    "fmt": 0.7,
+    "free": 0.7,
+    "privilege": 0.8,
+    "alloc": 0.5,
 }
 
 _ORIGIN_FLAGS: tuple[tuple[str, str], ...] = (

@@ -1718,6 +1718,8 @@ class CourseVulnGymBatchRunner:
         dual_max_turns: int = 7,
         ensemble_passes: int = 1,
         reranker: Any | None = None,
+        enable_skeptic: bool = False,
+        skeptic_top_k: int = 8,
         secondary_model: str | None = None,
         secondary_base_url: str | None = None,
         llm_secondary: BaseLLM | None = None,
@@ -1811,6 +1813,8 @@ class CourseVulnGymBatchRunner:
             raise ValueError("ensemble_passes must be 1 or 2")
         self.ensemble_passes = ensemble_passes
         self.reranker = reranker
+        self.enable_skeptic = bool(enable_skeptic)
+        self.skeptic_top_k = max(1, int(skeptic_top_k))
         self.secondary_model = (str(secondary_model).strip() or None
                                 if secondary_model else None)
         self.secondary_base_url = (str(secondary_base_url).strip() or None
@@ -2243,6 +2247,8 @@ class CourseVulnGymBatchRunner:
                         ensemble_passes=self.ensemble_passes,
                         llm_secondary=self._resolve_secondary_llm(),
                         reranker=self.reranker,
+                        enable_skeptic=self.enable_skeptic,
+                        skeptic_top_k=self.skeptic_top_k,
                     )
                 )
             except Exception as exc:
@@ -4182,6 +4188,11 @@ def _build_parser() -> argparse.ArgumentParser:
                         "frozen linear model from configs/reranker")
     p.add_argument("--reranker-config", default="configs/reranker/vulngym_linear_v1.json",
                    help="frozen reranker JSON used when --reranker linear_v1")
+    p.add_argument("--enable-skeptic", action="store_true", default=False,
+                   help="review the top candidates with the evidence-grounded "
+                        "skeptic; only disk-verified refutations are demoted")
+    p.add_argument("--skeptic-top-k", type=int, default=8,
+                   help="how many ranked candidates the skeptic reviews (default 8)")
     p.add_argument("--selection-mode",
                    choices=("blind_public", "reference_assisted"),
                    default="blind_public",
@@ -4281,6 +4292,8 @@ def main(argv: list[str] | None = None) -> int:
         dual_max_turns=args.dual_max_turns,
         ensemble_passes=args.ensemble_passes,
         reranker=reranker,
+        enable_skeptic=args.enable_skeptic,
+        skeptic_top_k=args.skeptic_top_k,
         secondary_model=args.secondary_model,
         enable_symbol_tools=args.enable_symbol_tools,
         enable_read_memory=args.enable_read_memory,
