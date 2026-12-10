@@ -15,10 +15,11 @@ integrity and traceability, and never reads ground-truth files.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from vulnagent.utils.digest import sha256_file as _digest_sha256_file
 
 REQUIRED_FILES = (
     "manifest.json",
@@ -55,11 +56,7 @@ class ArchiveReport:
 
 
 def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return _digest_sha256_file(path)
 
 
 def _read_jsonl(path: Path) -> list[dict]:

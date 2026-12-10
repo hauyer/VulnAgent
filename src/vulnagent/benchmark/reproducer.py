@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
+from vulnagent.utils.digest import sha256_file as _digest_sha256_file
+
 Runner = Callable[[Path, Path, Path, Sequence[str], int, int], tuple[int, str]]
 
 
@@ -143,10 +145,4 @@ def _mode(values: list[int]) -> int | None:
 
 
 def _sha256(path: Path) -> str:
-    import hashlib
-
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return _digest_sha256_file(path)

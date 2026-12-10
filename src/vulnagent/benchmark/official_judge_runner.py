@@ -16,7 +16,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import subprocess
@@ -25,6 +24,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
+
+from vulnagent.utils.digest import sha256_file as _digest_sha256_file
 
 # Public contract from the course materials: task directory name → judge flags.
 JUDGE_ARGUMENTS: dict[str, tuple[str, ...]] = {
@@ -93,11 +94,7 @@ def judge_argv(
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return _digest_sha256_file(path)
 
 
 def run_judge(

@@ -173,3 +173,22 @@ artifacts/course_exam/.course-task-history.sqlite3
 # See docs/current/repo_hygiene_external_move_2026-11-17.md
 /_external/
 
+
+# ---------------------------------------------------------------------------
+# 2026-12 stage artifacts and scratch output (stage 5 hygiene pass).
+# These are reproducible from experiments/ + configs and are large (corpora,
+# container logs, per-round diff/compile dumps). Summaries that a reader needs
+# stay tracked: e.g. artifacts/stage5_ablation_matrix_2026-12/{results.json,table.md}
+# and artifacts/course_exam_v2/ablation_summary_2026-12-11.md.
+# ---------------------------------------------------------------------------
+/artifacts/_*
+/artifacts/*.log
+/artifacts/*.docx
+/artifacts/patch_loop_2026-12/
+/artifacts/stage1_recover/
+/artifacts/stage1_recover2/
+/artifacts/stage1_recover3/
+/artifacts/stage5_ablation_2026-12/
+/artifacts/stage5_ablation_matrix_2026-12/*/
+/artifacts/course_exam_v2/*/
+/artifacts/course_exam_v2/*.sqlite3

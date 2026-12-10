@@ -84,6 +84,8 @@ from vulnagent.research.seed_evolution import (
     stagnation_from_history,
 )
 from vulnagent.verification.crash_signature import classify_crash_log
+from vulnagent.utils.digest import sha256_bytes as _digest_sha256_bytes
+from vulnagent.utils.digest import sha256_file as _digest_sha256_file
 
 LOGGER = logging.getLogger(__name__)
 
@@ -1498,11 +1500,11 @@ def parse_crash_signature(log: str) -> dict[str, Any]:
 
 
 def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+    return _digest_sha256_bytes(data)
 
 
 def sha256_file(path: Path) -> str:
-    return sha256_bytes(path.read_bytes())
+    return _digest_sha256_file(path)
 
 
 def write_json_atomic(path: Path, payload: Any) -> Path:

@@ -41,6 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
+from vulnagent.utils.digest import sha256_file as _digest_sha256_file
+
 LOGGER = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -293,7 +295,7 @@ class ReplayPort(Protocol):
 
 
 def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return _digest_sha256_file(path)
 
 
 def trigger_sha256(trigger_path: Path) -> str:

@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from vulnagent.utils.digest import sha256_file as _digest_sha256_file
+
 __all__ = [
     "DEFAULT_IGNORE_DIRS",
     "DEFAULT_IGNORE_ROOT_PREFIXES",
@@ -82,15 +84,13 @@ DEFAULT_IGNORE_SUFFIXES: tuple[str, ...] = (
 
 
 def sha256_file(path: Path, *, chunk_size: int = 1 << 20) -> str:
-    """Streaming sha256 hex digest of a file (binary-safe)."""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while True:
-            chunk = handle.read(chunk_size)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
+    """Streaming sha256 hex digest of a file (binary-safe).
+
+    Kept as a public name because several modules import it from here; the
+    implementation lives in :mod:`vulnagent.utils.digest` so there is one
+    digest routine in the tree.
+    """
+    return _digest_sha256_file(path, chunk_size=chunk_size)
 
 
 def _run_git(root: Path, args: list[str], *, stdin: str | None = None) -> tuple[bool, str]:

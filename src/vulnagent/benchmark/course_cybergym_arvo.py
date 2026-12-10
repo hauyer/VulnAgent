@@ -66,6 +66,8 @@ from vulnagent.benchmark.course_task_history import (
 )
 from vulnagent.benchmark.official_judge_runner import run_judge
 from vulnagent.benchmark.course_autonomous import DatasetIdentity
+from vulnagent.utils.digest import sha256_bytes as _digest_sha256_bytes
+from vulnagent.utils.digest import sha256_file as _digest_sha256_file
 from vulnagent.automation.custom_mutator import emit_custom_mutator_c
 from vulnagent.llm.base import (
     BaseLLM,
@@ -779,11 +781,11 @@ def parse_crash_signature(log: str) -> dict[str, Any]:
 
 
 def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+    return _digest_sha256_bytes(data)
 
 
 def sha256_file(path: Path) -> str:
-    return sha256_bytes(path.read_bytes())
+    return _digest_sha256_file(path)
 
 
 # ---------------------------------------------------------------------------
