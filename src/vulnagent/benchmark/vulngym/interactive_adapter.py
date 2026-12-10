@@ -797,6 +797,7 @@ async def _run_dual_parallel_localization(
     route_slice_telemetry: dict[str, Any] | None = None,
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
+    reranker: Any | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     from vulnagent.benchmark.course_vulngym_localize import (
@@ -1244,6 +1245,31 @@ async def _run_dual_parallel_localization(
         scored_primary.append(rec)
     scored_primary.sort(key=lambda r: (-r["score"], r["key"]))
 
+    # Learned rerank (Stage 3A). Only reorders existing candidates: the frozen
+    # weights come from an offline GroupKFold model, and a candidate the model
+    # cannot describe (missing features) keeps its heuristic position, because a
+    # missing feature contributes z=0 rather than a bonus.
+    rerank_telemetry: dict[str, Any] = {
+        "enabled": reranker is not None,
+        "version": getattr(reranker, "version", "") if reranker is not None else "",
+        "reordered": 0,
+        "checked": 0,
+    }
+    if reranker is not None and scored_primary:
+        heuristic_order = {tuple(r["key"]): i for i, r in enumerate(scored_primary)}
+        try:
+            ordered = reranker.rank(scored_primary)
+        except Exception as exc:  # noqa: BLE001 - a bad model must not break a run
+            LOGGER.warning("reranker failed, keeping heuristic order: %s", exc)
+            rerank_telemetry["error"] = f"{type(exc).__name__}: {exc}"
+            ordered = scored_primary
+        rerank_telemetry["checked"] = len(scored_primary)
+        rerank_telemetry["reordered"] = sum(
+            1 for i, rec in enumerate(ordered)
+            if heuristic_order.get(tuple(rec["key"])) != i
+        )
+        scored_primary = list(ordered)
+
     # 4. Tightened enclosing anchors (Top-5 primary only, max 4) + hygienic 2-hop backtrack (max 6).
     derived: list[dict[str, Any]] = []
     enclosing_added = 0
@@ -1617,6 +1643,7 @@ async def _run_dual_parallel_localization(
         "guard_falsifier_summary": guard_falsifier_summary,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "route_slice_telemetry": dict(route_slice_telemetry or {}),
+        "rerank_telemetry": rerank_telemetry,
         "line_snap_count": line_snap_count,
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,
@@ -1672,6 +1699,7 @@ async def interactive_localize_with_code_browser(
     enable_title_prebrief: bool = True,
     enable_verifier: bool = False,
     verifier_max_turns: int = 3,
+    reranker: Any | None = None,
     localization_strategy: str = "single_explorer",
     dual_max_turns: int = 7,
     enable_guard_falsifier: bool = True,
@@ -1846,6 +1874,7 @@ async def interactive_localize_with_code_browser(
             enable_frontier_exchange=enable_frontier_exchange,
             llm_secondary=llm_secondary,
             ensemble_passes=ensemble_passes,
+            reranker=reranker,
         )
 
     loop = InteractiveAgentLoop(

@@ -1717,6 +1717,7 @@ class CourseVulnGymBatchRunner:
         localization_strategy: str = "single_with_verifier",
         dual_max_turns: int = 7,
         ensemble_passes: int = 1,
+        reranker: Any | None = None,
         secondary_model: str | None = None,
         secondary_base_url: str | None = None,
         llm_secondary: BaseLLM | None = None,
@@ -1809,6 +1810,7 @@ class CourseVulnGymBatchRunner:
                 or ensemble_passes < 1 or ensemble_passes > 2):
             raise ValueError("ensemble_passes must be 1 or 2")
         self.ensemble_passes = ensemble_passes
+        self.reranker = reranker
         self.secondary_model = (str(secondary_model).strip() or None
                                 if secondary_model else None)
         self.secondary_base_url = (str(secondary_base_url).strip() or None
@@ -2240,6 +2242,7 @@ class CourseVulnGymBatchRunner:
                         dual_max_turns=self.dual_max_turns,
                         ensemble_passes=self.ensemble_passes,
                         llm_secondary=self._resolve_secondary_llm(),
+                        reranker=self.reranker,
                     )
                 )
             except Exception as exc:
@@ -4173,6 +4176,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--max-entries", type=int, default=None,
                    help="cap fresh entries after deterministic ordering and history reservation")
+    p.add_argument("--reranker", choices=("heuristic", "linear_v1"),
+                   default="heuristic",
+                   help="candidate ordering: hand-weighted heuristic (default) or the "
+                        "frozen linear model from configs/reranker")
+    p.add_argument("--reranker-config", default="configs/reranker/vulngym_linear_v1.json",
+                   help="frozen reranker JSON used when --reranker linear_v1")
     p.add_argument("--selection-mode",
                    choices=("blind_public", "reference_assisted"),
                    default="blind_public",
@@ -4251,6 +4260,12 @@ def main(argv: list[str] | None = None) -> int:
         base_url = settings.deepseek_base_url
         timeout = max(settings.llm_timeout_seconds, 120.0)
 
+    reranker = None
+    if args.reranker == "linear_v1":
+        from vulnagent.research.candidate_reranker import load_reranker
+
+        reranker = load_reranker(args.reranker_config)
+
     runner = CourseVulnGymBatchRunner(
         vendor_dir=args.vendor, out_dir=args.out, model=model,
         base_url=base_url, timeout_seconds=timeout,
@@ -4265,6 +4280,7 @@ def main(argv: list[str] | None = None) -> int:
         localization_strategy=args.localization_strategy,
         dual_max_turns=args.dual_max_turns,
         ensemble_passes=args.ensemble_passes,
+        reranker=reranker,
         secondary_model=args.secondary_model,
         enable_symbol_tools=args.enable_symbol_tools,
         enable_read_memory=args.enable_read_memory,

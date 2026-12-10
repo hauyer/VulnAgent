@@ -1,0 +1,140 @@
+{
+  "schema": "reranker/1",
+  "version": "vulngym_linear_v1",
+  "feature_names": [
+    "branch_support",
+    "dual_consensus",
+    "ensemble_consensus",
+    "ast_anchor",
+    "graph_mitm",
+    "route_slice_tier",
+    "unguarded_signal",
+    "same_file",
+    "snap_distance",
+    "sink_risk",
+    "rrf_score"
+  ],
+  "weights": {
+    "branch_support": 0.0,
+    "dual_consensus": 0.009597,
+    "ensemble_consensus": 0.036383,
+    "ast_anchor": 0.0,
+    "graph_mitm": -0.017291,
+    "route_slice_tier": 0.0,
+    "unguarded_signal": 0.0,
+    "same_file": -0.060365,
+    "snap_distance": 0.0,
+    "sink_risk": 0.0,
+    "rrf_score": 0.0
+  },
+  "intercept": -3.852322,
+  "normalization": {
+    "branch_support": {
+      "mean": 0.25,
+      "std": 1.0
+    },
+    "dual_consensus": {
+      "mean": 0.009388,
+      "std": 0.096436
+    },
+    "ensemble_consensus": {
+      "mean": 0.002666,
+      "std": 0.051562
+    },
+    "ast_anchor": {
+      "mean": 0.0,
+      "std": 1.0
+    },
+    "graph_mitm": {
+      "mean": 0.006722,
+      "std": 0.081714
+    },
+    "route_slice_tier": {
+      "mean": 0.0,
+      "std": 1.0
+    },
+    "unguarded_signal": {
+      "mean": 0.0,
+      "std": 1.0
+    },
+    "same_file": {
+      "mean": 0.768892,
+      "std": 0.421541
+    },
+    "snap_distance": {
+      "mean": 0.0,
+      "std": 1.0
+    },
+    "sink_risk": {
+      "mean": 0.0,
+      "std": 1.0
+    },
+    "rrf_score": {
+      "mean": 0.0,
+      "std": 1.0
+    }
+  },
+  "training": {
+    "dataset_sha256": "d1090b9fbd62cd429151b552efd26a54dd97dd2923b4cb5b3f22a167d115ece5",
+    "n_candidates": 8628,
+    "n_positives": 58,
+    "n_groups": 21,
+    "cv": "GroupKFold(5) by repository",
+    "runs": [
+      "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam_v2\\2026-12-09-uncovered20-p3-bupt-v4flash",
+      "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam_v2\\2026-12-09-uncovered20-p3-slice-bupt-v4flash",
+      "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam_v2\\2026-12-10-uncovered20-p3-ensemble-v4flash-qwen38",
+      "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam_v2\\2026-12-08-dev20-v3-full",
+      "D:\\课程设计小学期\\VulnAgent\\artifacts\\course_exam_v2\\2026-12-07-v2-balanced-20a"
+    ],
+    "folds": [
+      {
+        "groups": 5,
+        "hit_rate_at_k": 0.0,
+        "precision_at_k": 0.0,
+        "recall_at_k_vs_possible_hits": 0.0,
+        "fold": 0
+      },
+      {
+        "groups": 4,
+        "hit_rate_at_k": 0.0,
+        "precision_at_k": 0.0,
+        "recall_at_k_vs_possible_hits": 0.0,
+        "fold": 1
+      },
+      {
+        "groups": 4,
+        "hit_rate_at_k": 0.25,
+        "precision_at_k": 0.05,
+        "recall_at_k_vs_possible_hits": 0.3333333333333333,
+        "fold": 2
+      },
+      {
+        "groups": 4,
+        "hit_rate_at_k": 0.0,
+        "precision_at_k": 0.0,
+        "recall_at_k_vs_possible_hits": 0.0,
+        "fold": 3
+      },
+      {
+        "groups": 4,
+        "hit_rate_at_k": 0.0,
+        "precision_at_k": 0.0,
+        "recall_at_k_vs_possible_hits": 0.0,
+        "fold": 4
+      }
+    ],
+    "metrics_mean": {
+      "hit_rate_at_5": 0.05,
+      "precision_at_5": 0.01,
+      "recall_at_5_vs_possible_hits": 0.066667
+    },
+    "offline_missing_feature_counts": {
+      "guard_verdict": 8628,
+      "snap_distance": 8628,
+      "sink_category": 8628,
+      "rrf_score": 8628
+    },
+    "notes": "Offline records carry only origin/paths; route_slice_tier, unguarded_signal, sink_risk, rrf_score and snap_distance come from the live adapter at inference time and were therefore trained at their neutral value. Metrics are computed per repository group on held-out folds."
+  }
+}
