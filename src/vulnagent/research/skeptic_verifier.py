@@ -210,11 +210,18 @@ class SkepticVerifier:
         browser: Any = None,
         max_top: int = 8,
         max_tool_calls: int = 4,
+        max_output_tokens: int = 1200,
+        reasoning_effort: str = "low",
     ) -> None:
         self.llm = llm
         self.browser = browser
         self.max_top = max(1, int(max_top))
         self.max_tool_calls = max(0, int(max_tool_calls))
+        # A reviewer answer is one small JSON object. Without an explicit
+        # budget the thinking model can spend the whole output on reasoning
+        # and return no final content (seen on 4/8 calls of the first run).
+        self.max_output_tokens = max(64, int(max_output_tokens))
+        self.reasoning_effort = reasoning_effort
 
     async def review(
         self, candidates: Sequence[SkepticCandidate]
@@ -240,7 +247,16 @@ class SkepticVerifier:
     ) -> SkepticVerdict:
         prompt = build_skeptic_prompt(candidate)
         review.model_calls += 1
-        raw = await self.llm.generate(prompt)
+        kwargs: dict[str, Any] = {
+            "max_output_tokens": self.max_output_tokens,
+            "reasoning_effort": self.reasoning_effort,
+        }
+        try:
+            raw = await self.llm.generate(prompt, **kwargs)
+        except TypeError:
+            # Minimal providers accept the prompt only; the budget is then
+            # whatever the provider defaults to.
+            raw = await self.llm.generate(prompt)
         text = getattr(raw, "text", raw) or ""
         payload = extract_json_object(text)
         if payload is None:

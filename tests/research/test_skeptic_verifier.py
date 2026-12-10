@@ -160,6 +160,26 @@ def test_budget_limits_reads_and_top_n():
     assert review.telemetry["uncertain"] == 2
 
 
+def test_each_judgement_sends_an_explicit_output_budget():
+    """The first real run lost 4/8 calls to reasoning-only answers."""
+    seen: list[dict[str, object]] = []
+
+    class _RecordingLLM:
+        async def generate(self, prompt: str, **kwargs: object) -> str:
+            seen.append(kwargs)
+            return json_refute()
+
+    asyncio.run(SkepticVerifier(
+        llm=_RecordingLLM(), browser=FakeBrowser(
+            {"src/routes/download.ts": SOURCE})
+    ).review([_candidate()]))
+    assert seen, "skeptic made no model call"
+    for kwargs in seen:
+        assert kwargs.get("max_output_tokens", 0) > 0
+        assert str(kwargs.get("reasoning_effort") or "").lower() in {
+            "off", "low"}
+
+
 def test_unparsable_answer_and_missing_llm_are_safe():
     review = asyncio.run(SkepticVerifier(
         llm=StubLLM(["I think this is fine."]), browser=FakeBrowser({})
@@ -212,7 +232,66 @@ def test_adapter_and_cli_expose_the_skeptic_switch():
     params = inspect.signature(
         adapter._run_dual_parallel_localization).parameters
     assert "enable_skeptic" in params and "skeptic_top_k" in params
+    # the public entry is the one the batch actually calls, so it must accept
+    # the switch too and forward it; a missing kwarg here fails at runtime for
+    # every entry instead of at import time
+    public_params = inspect.signature(
+        adapter.interactive_localize_with_code_browser).parameters
+    assert "enable_skeptic" in public_params
+    assert "skeptic_top_k" in public_params
     args = batch._build_parser().parse_args(
         ["--vendor", "vendor", "--out", "out"])
     assert args.enable_skeptic is False
     assert args.skeptic_top_k == 8
+
+
+def test_every_kwarg_passed_to_the_dual_localizer_exists_on_it():
+    """Guard the wiring itself: keyword calls must match the callee signature.
+
+    The p4 run died on ``interactive_localize_with_code_browser() got an
+    unexpected keyword argument 'enable_skeptic'`` for all 20 entries, because
+    the switch was added to the inner function and to the call site but not to
+    the public entry's signature. The unit tests passed anyway. This checks the
+    whole chain offline: for each known callee, every keyword used at any call
+    site in ``course_vulngym_batch`` and the adapter must exist in its signature.
+    """
+    import ast
+    import inspect
+    from pathlib import Path
+
+    from vulnagent.benchmark import course_vulngym_batch as batch
+    from vulnagent.benchmark.vulngym import interactive_adapter as adapter
+
+    targets = {
+        "interactive_localize_with_code_browser":
+            inspect.signature(adapter.interactive_localize_with_code_browser),
+        "_run_dual_parallel_localization":
+            inspect.signature(adapter._run_dual_parallel_localization),
+    }
+    files = [
+        Path(inspect.getsourcefile(adapter)),
+        Path(inspect.getsourcefile(batch)),
+    ]
+    from vulnagent.benchmark import course_exam_runner as runner_module
+
+    files.append(Path(inspect.getsourcefile(runner_module)))
+    seen = 0
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = (func.id if isinstance(func, ast.Name)
+                    else func.attr if isinstance(func, ast.Attribute) else "")
+            signature = targets.get(name)
+            if signature is None:
+                continue
+            seen += 1
+            for keyword in node.keywords:
+                if keyword.arg is None:      # **kwargs passthrough
+                    continue
+                assert keyword.arg in signature.parameters, (
+                    f"{name}() has no parameter {keyword.arg!r} "
+                    f"({path.name}:{node.lineno})")
+    assert seen >= 3       # public call site, batch call site, dual dispatch

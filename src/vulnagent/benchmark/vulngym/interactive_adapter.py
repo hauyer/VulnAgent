@@ -983,8 +983,9 @@ async def _run_dual_parallel_localization(
                     ):
                         rec = existing
                         break
+            target_rec = rec
             if rec is None:
-                candidates[key] = {
+                target_rec = candidates[key] = {
                     "key": key,
                     "origin": (
                         f"interactive_code_browser:"
@@ -1005,9 +1006,9 @@ async def _run_dual_parallel_localization(
             # claim, and the trace has to prove that number was measured.
             snap_delta = int(
                 abs(snapped_ep_l - raw_ep_l) + abs(snapped_co_l - raw_co_l))
-            previous_snap = rec.get("snap_distance")
+            previous_snap = target_rec.get("snap_distance")
             if previous_snap is None or snap_delta > int(previous_snap):
-                rec["snap_distance"] = snap_delta
+                target_rec["snap_distance"] = snap_delta
 
     # 2. Graph-backed Meet-in-the-Middle pair synthesis (canonical calls edges only).
     mitm_file_pairs: set[tuple[str, str]] = set()
@@ -1835,6 +1836,8 @@ async def interactive_localize_with_code_browser(
     enable_frontier_exchange: bool = True,
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
+    enable_skeptic: bool = False,
+    skeptic_top_k: int = 8,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
 
@@ -2004,6 +2007,8 @@ async def interactive_localize_with_code_browser(
             llm_secondary=llm_secondary,
             ensemble_passes=ensemble_passes,
             reranker=reranker,
+            enable_skeptic=enable_skeptic,
+            skeptic_top_k=skeptic_top_k,
         )
 
     loop = InteractiveAgentLoop(

@@ -2254,7 +2254,7 @@ class CourseVulnGymBatchRunner:
             except Exception as exc:
                 LOGGER.warning(
                     "interactive code browser failed for %s: %s",
-                    entry_id, exc)
+                    entry_id, exc, exc_info=True)
                 interactive_trace = {
                     "schema": "interactive-agent-loop/1",
                     "status": "error",
