@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -52,8 +53,22 @@ def _posix(value: str) -> str:
     return str(value).replace("\\", "/")
 
 
+def normalize_frame_path(frame: str) -> str:
+    """Collapse ``..`` inside a frame path so it can be opened for real.
+
+    tinygltf is compiled from ``tests/fuzzer/build/../..``, so its ASan frames
+    carry that prefix and plain ``awk`` fails on a directory that does not exist
+    in the image even though the file does.
+    """
+    path, _, line = frame.rpartition(":")
+    if not path:
+        return frame
+    return f"{posixpath.normpath(path)}:{line}"
+
+
 def read_source_context(image: str, frame: str, *, radius: int = 80) -> str:
     """Return ``path:line`` ± radius from the image, crash line marked ``>>``."""
+    frame = normalize_frame_path(frame)
     path, _, line_text = frame.rpartition(":")
     line = int(line_text)
     start = max(1, line - radius)
@@ -122,7 +137,7 @@ def extract_project_frames(crash_log: str, *, max_frames: int = 3) -> list[str]:
         if not match:
             continue
         path, line = match.group(1), match.group(2)
-        site = f"{path}:{line}"
+        site = normalize_frame_path(f"{path}:{line}")
         if site in seen_sites:
             continue
         seen_sites.add(site)
@@ -137,8 +152,9 @@ def build_source_context(image: str, crash_frame: str,
                          auto_frames: int = 3,
                          crash_log_text: str = "") -> str:
     """Label the crash site and its callers so the model can see both sides."""
-    chain: list[str] = [crash_frame]
+    chain: list[str] = [normalize_frame_path(crash_frame)]
     for frame in extra_frames or []:
+        frame = normalize_frame_path(frame)
         if frame and frame not in chain:
             chain.append(frame)
     limit = max(auto_frames, len(chain))

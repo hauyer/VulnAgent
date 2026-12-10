@@ -335,6 +335,17 @@ def _load_loop_module():
     return module
 
 
+def test_frame_path_normalisation_opens_the_real_file():
+    loop = _load_loop_module()
+
+    assert loop.normalize_frame_path(
+        "/src/tinygltf/tests/fuzzer/build/../../../tiny_gltf.h:5769"
+    ) == "/src/tinygltf/tiny_gltf.h:5769"
+    assert loop.normalize_frame_path("/src/a/b.c:12") == "/src/a/b.c:12"
+    # a frame without a line number is passed through untouched
+    assert loop.normalize_frame_path("garbage") == "garbage"
+
+
 def test_extract_project_frames_skips_runtime_and_keeps_order():
     loop = _load_loop_module()
 
