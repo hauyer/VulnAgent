@@ -16,10 +16,14 @@ reads in total.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Sequence
+
+from vulnagent.llm.base import LLMMessage, LLMToolDefinition
 
 __all__ = [
     "REFUTATION_KINDS",
@@ -43,6 +47,35 @@ REFUTATION_KINDS = (
 )
 _QUOTE_WINDOW = 2
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
+_SKIPPED = object()
+
+_VERDICT_TOOL = LLMToolDefinition(
+    name="submit_verdict",
+    description="Submit the adjudication for this one finding.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "verdict": {
+                "type": "string",
+                "enum": ["supported", "refuted", "uncertain"],
+            },
+            "refutation_kind": {
+                "type": "string",
+                "enum": list(REFUTATION_KINDS),
+            },
+            "evidence_file": {"type": "string"},
+            "evidence_line": {"type": "integer"},
+            "evidence_quote": {"type": "string"},
+        },
+        "required": [
+            "verdict",
+            "refutation_kind",
+            "evidence_file",
+            "evidence_line",
+            "evidence_quote",
+        ],
+    },
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +136,8 @@ class SkepticReview:
     tool_calls: int = 0
     model_calls: int = 0
     errors: list[str] = field(default_factory=list)
+    elapsed_seconds: float = 0.0
+    budget_exhausted: int = 0
 
     @property
     def telemetry(self) -> dict[str, Any]:
@@ -118,6 +153,8 @@ class SkepticReview:
             "demoted": len(self.demoted_ids),
             "tool_calls": self.tool_calls,
             "model_calls": self.model_calls,
+            "elapsed_seconds": round(self.elapsed_seconds, 2),
+            "budget_exhausted": self.budget_exhausted,
             "errors": list(self.errors[-4:]),
         }
 
@@ -169,13 +206,22 @@ def verify_quote_on_disk(
     return False, "quote_not_found_in_window"
 
 
-def build_skeptic_prompt(candidate: SkepticCandidate, *, claimed: str = "") -> str:
-    """Compose the one-shot adjudication prompt for a single candidate."""
+def build_skeptic_prompt(
+    candidate: SkepticCandidate, *, claimed: str = "", max_claimed_chars: int = 500
+) -> str:
+    """Compose the one-shot adjudication prompt for a single candidate.
+
+    The prompt is deliberately compact: the gateway's ``deepseek-v4*`` models
+    always emit ``reasoning_content`` and the gateway ignores both
+    ``thinking={"type":"disabled"}`` and ``reasoning_effort``, so every extra
+    paragraph of context is paid for twice (reasoning tokens *and* answer
+    budget). A measured 2,979-character prompt burned the whole 1,200-token
+    budget on reasoning and returned no content at all.
+    """
     parts = [
-        "You are an adversarial reviewer of one static-analysis finding.",
-        "Decide whether the claimed sink is actually reachable and unsafe, or "
-        "whether an existing guard/sanitizer/test-only path already neutralises it.",
-        "",
+        "Adversarial review of one static-analysis finding: is the sink "
+        "reachable and unsafe, or does an existing guard/sanitizer/test-only "
+        "path already neutralise it?",
         f"Candidate: {candidate.candidate_id}",
         f"Entry: {candidate.entry_file}:{candidate.entry_line or '?'}",
         f"Sink: {candidate.sink_file}:{candidate.sink_line or '?'}",
@@ -185,9 +231,9 @@ def build_skeptic_prompt(candidate: SkepticCandidate, *, claimed: str = "") -> s
     if files:
         parts.append("Files you may cite: " + ", ".join(dict.fromkeys(files)))
     if claimed:
-        parts.extend(["", "Already claimed by the locator:", claimed.strip()[:2000]])
+        parts.append("Locator excerpt:")
+        parts.append(claimed.strip()[: max(0, int(max_claimed_chars))])
     parts.extend([
-        "",
         "Answer with ONE JSON object and nothing else:",
         '{"verdict": "supported|refuted|uncertain", '
         '"refutation_kind": "auth_guard|input_sanitizer|unreachable_param|'
@@ -210,60 +256,193 @@ class SkepticVerifier:
         browser: Any = None,
         max_top: int = 8,
         max_tool_calls: int = 4,
-        max_output_tokens: int = 1200,
-        reasoning_effort: str = "off",
+        max_output_tokens: int = 3072,
+        retry_max_output_tokens: int = 4096,
+        reasoning_effort: str | None = None,
+        per_candidate_timeout_seconds: float = 20.0,
+        total_timeout_seconds: float = 60.0,
+        max_concurrency: int = 6,
+        prefetch_excerpt: bool = False,
+        excerpt_radius: int = 3,
+        excerpt_max_chars: int = 900,
     ) -> None:
         self.llm = llm
         self.browser = browser
         self.max_top = max(1, int(max_top))
         self.max_tool_calls = max(0, int(max_tool_calls))
-        # A reviewer answer is one small JSON object. Without an explicit
-        # budget the thinking model spends the whole output on reasoning and
-        # returns no final content (seen on 4/8 calls of the first run); at
-        # ``low`` it still burned minutes per call, so the review runs with
-        # reasoning off and a fixed 1200-token answer budget.
-        self.max_output_tokens = max(64, int(max_output_tokens))
+        # Measured on the BUPT gateway: deepseek-v4-flash always emits
+        # ``reasoning_content`` (4-11k characters) and the gateway honours
+        # neither ``thinking={"type":"disabled"}`` nor ``reasoning_effort``.
+        # With a 1,200-token budget the reasoning consumed the whole answer
+        # and every call came back as ``finish_reason=length`` with no content
+        # ("reasoning-only"). A 2,560-token budget with a compact prompt
+        # returns the JSON object in 1.5-3.8s; the retry doubles the budget
+        # once for the rare candidate that reasons longer.
+        self.max_output_tokens = max(512, int(max_output_tokens))
+        self.retry_max_output_tokens = max(
+            self.max_output_tokens, int(retry_max_output_tokens)
+        )
         self.reasoning_effort = reasoning_effort
+        self.per_candidate_timeout_seconds = max(1.0, float(per_candidate_timeout_seconds))
+        self.total_timeout_seconds = max(1.0, float(total_timeout_seconds))
+        self.max_concurrency = max(1, int(max_concurrency))
+        # Without the code the reviewer cannot cite anything, so every answer
+        # came back ``uncertain`` and the whole stage was inert. When enabled,
+        # the entry/sink windows are read from disk and quoted in the prompt;
+        # these reads are deterministic context, not part of ``max_tool_calls``.
+        self.prefetch_excerpt = bool(prefetch_excerpt)
+        self.excerpt_radius = max(1, int(excerpt_radius))
+        self.excerpt_max_chars = max(200, int(excerpt_max_chars))
+
+    def _excerpt_for(self, candidate: SkepticCandidate) -> str:
+        """Entry/sink windows read from disk, for the model to quote from."""
+        if not self.prefetch_excerpt or self.browser is None:
+            return ""
+        chunks: list[str] = []
+        seen: set[tuple[str, int]] = set()
+        for file, line in (
+            (candidate.entry_file, candidate.entry_line),
+            (candidate.sink_file, candidate.sink_line),
+        ):
+            if not file or int(line or 0) <= 0 or (file, line) in seen:
+                continue
+            seen.add((file, line))
+            result = self.browser.read_lines(
+                file,
+                start_line=max(1, int(line) - self.excerpt_radius),
+                end_line=int(line) + self.excerpt_radius,
+            )
+            content = (result or {}).get("content") or ""
+            if content:
+                chunks.append(f"--- {file}:{line} ---\n{content}")
+        text = "\n".join(chunks)
+        return text[: self.excerpt_max_chars]
 
     async def review(
         self, candidates: Sequence[SkepticCandidate]
     ) -> SkepticReview:
-        """Judge up to ``max_top`` candidates with at most one call each."""
+        """Judge up to ``max_top`` candidates, ``max_concurrency`` at a time.
+
+        Each candidate is one independent bounded call, so they are issued
+        concurrently: the earlier 8-call sequential loop paid 9-15s per
+        candidate and blew the per-case wall clock. Nothing is written until a
+        verdict returns, so ordering in ``review.verdicts`` stays deterministic
+        (candidate order), not completion order.
+        """
         review = SkepticReview()
         if self.llm is None:
             review.errors.append("no_llm")
             return review
-        for candidate in list(candidates)[: self.max_top]:
-            try:
-                verdict = await self._judge(candidate, review)
-            except Exception as exc:  # noqa: BLE001 - a review must not abort a run
-                review.errors.append(f"{type(exc).__name__}: {exc}")
+        selected = list(candidates)[: self.max_top]
+        started = time.monotonic()
+        deadline = started + self.total_timeout_seconds
+        semaphore = asyncio.Semaphore(self.max_concurrency)
+
+        async def _one(candidate: SkepticCandidate) -> Any:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return _SKIPPED
+            async with semaphore:
+                review.model_calls += 1
+                try:
+                    return await asyncio.wait_for(
+                        self._judge(candidate),
+                        timeout=min(remaining, self.per_candidate_timeout_seconds),
+                    )
+                except asyncio.TimeoutError:
+                    review.errors.append(f"candidate_timeout:{candidate.candidate_id}")
+                    return _SKIPPED
+                except Exception as exc:  # noqa: BLE001 - a review must not abort a run
+                    review.errors.append(f"{type(exc).__name__}: {exc}")
+                    return _SKIPPED
+
+        payloads = await asyncio.gather(*(_one(c) for c in selected))
+        # Decisions (tool budget + disk re-read) stay strictly sequential so the
+        # read cap and the demotion order do not depend on completion order.
+        for candidate, payload in zip(selected, payloads):
+            if payload is _SKIPPED:
+                # Never judged (timeout/error): the candidate keeps its rank and
+                # the miss is reported instead of being counted as reviewed.
+                review.budget_exhausted += 1
                 continue
+            verdict = self._decide(candidate, payload, review)
             review.verdicts[candidate.candidate_id] = verdict
             if verdict.demotable:
                 review.demoted_ids.append(candidate.candidate_id)
+        review.elapsed_seconds = time.monotonic() - started
         return review
 
-    async def _judge(
-        self, candidate: SkepticCandidate, review: SkepticReview
-    ) -> SkepticVerdict:
-        prompt = build_skeptic_prompt(candidate)
-        review.model_calls += 1
-        kwargs: dict[str, Any] = {
-            "max_tokens": self.max_output_tokens,
-            "reasoning_effort": self.reasoning_effort,
-            # The reviewer's whole answer is one JSON object. Asking for a
-            # JSON response stops the gateway from returning reasoning only.
-            "response_format": {"type": "json_object"},
-        }
+    async def _ask(self, prompt: str, budget: int) -> str:
+        """One bounded call; returns the final content or ``""``."""
+        kwargs: dict[str, Any] = {"max_tokens": budget}
+        if self.reasoning_effort is not None:
+            kwargs["reasoning_effort"] = self.reasoning_effort
         try:
-            raw = await self.llm.generate(prompt, **kwargs)
+            raw = await asyncio.wait_for(
+                self.llm.generate(prompt, **kwargs),
+                timeout=self.per_candidate_timeout_seconds,
+            )
         except (TypeError, ValueError):
-            # Minimal providers accept the prompt only; the budget is then
-            # whatever the provider defaults to.
-            raw = await self.llm.generate(prompt)
-        text = getattr(raw, "text", raw) or ""
-        payload = extract_json_object(text)
+            # Minimal providers accept the prompt only.
+            raw = await asyncio.wait_for(
+                self.llm.generate(prompt),
+                timeout=self.per_candidate_timeout_seconds,
+            )
+        return str(getattr(raw, "text", raw) or "")
+
+    async def _judge(self, candidate: SkepticCandidate) -> dict[str, Any] | None:
+        """Model stage only: one structured call, one bigger-budget retry.
+
+        Preferred transport is a *forced* single function call: measured on the
+        BUPT gateway this answers in 1.3-1.8s with ~50 characters of reasoning,
+        while the same prompt asked as free text spent 4-11k characters of
+        ``reasoning_content`` and took 9-20s (often timing out). The JSON-text
+        path is kept only for providers without native tool calling.
+        """
+        prompt = build_skeptic_prompt(candidate, claimed=self._excerpt_for(candidate))
+        if hasattr(self.llm, "chat_with_tools"):
+            payload = await self._judge_forced_tool(prompt)
+            if payload is not None:
+                return payload
+        payload = None
+        for budget in (self.max_output_tokens, self.retry_max_output_tokens):
+            text = await self._ask(prompt, budget)
+            candidate_payload = extract_json_object(text)
+            if candidate_payload is not None and "verdict" in candidate_payload:
+                payload = candidate_payload
+                break
+            if budget == self.retry_max_output_tokens:
+                break
+        return payload
+
+    async def _judge_forced_tool(self, prompt: str) -> dict[str, Any] | None:
+        """One forced ``submit_verdict`` call; ``None`` on any transport issue."""
+        try:
+            response = await self.llm.chat_with_tools(
+                [LLMMessage(role="user", content=prompt)],
+                tools=[_VERDICT_TOOL],
+                max_tokens=self.max_output_tokens,
+                tool_choice={"type": "function", "function": {"name": "submit_verdict"}},
+            )
+        except Exception:  # noqa: BLE001 - fall back to the JSON-text path
+            return None
+        calls = getattr(response, "tool_calls", ()) or ()
+        for call in calls:
+            if getattr(call, "name", "") != "submit_verdict":
+                continue
+            arguments = getattr(call, "arguments", None)
+            if isinstance(arguments, dict) and "verdict" in arguments:
+                return arguments
+        # Some gateways put the arguments in ``text`` when the tool is forced.
+        return extract_json_object(getattr(response, "text", "") or "")
+
+    def _decide(
+        self,
+        candidate: SkepticCandidate,
+        payload: dict[str, Any] | None,
+        review: SkepticReview,
+    ) -> SkepticVerdict:
+        """Deterministic stage: apply the rules and re-read the cited line."""
         if payload is None:
             return SkepticVerdict(
                 candidate_id=candidate.candidate_id,

@@ -297,3 +297,57 @@ def test_every_kwarg_passed_to_the_dual_localizer_exists_on_it():
                     f"{name}() has no parameter {keyword.arg!r} "
                     f"({path.name}:{node.lineno})")
     assert seen >= 3       # public call site, batch call site, dual dispatch
+
+
+def test_forced_tool_call_is_preferred_and_quote_is_rechecked():
+    """The gateway answers a forced function call in ~1.5s; JSON text took 9-20s."""
+    from types import SimpleNamespace
+
+    class _ToolLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.tool_choice: object = None
+
+        async def chat_with_tools(self, messages, *, tools=(), max_tokens=1024,
+                                  tool_choice=None):
+            self.calls += 1
+            self.tool_choice = tool_choice
+            return SimpleNamespace(tool_calls=[SimpleNamespace(
+                name="submit_verdict",
+                arguments={
+                    "verdict": "refuted",
+                    "refutation_kind": "auth_guard",
+                    "evidence_file": "src/routes/download.ts",
+                    "evidence_line": 5,
+                    "evidence_quote": "if (!isAdmin(req)) { return res.status(403).end(); }",
+                },
+            )])
+
+        async def generate(self, prompt: str, **kwargs: object) -> str:  # pragma: no cover
+            raise AssertionError("the JSON-text path must not be used")
+
+    llm = _ToolLLM()
+    review = asyncio.run(SkepticVerifier(
+        llm=llm, browser=FakeBrowser({"src/routes/download.ts": SOURCE})
+    ).review([_candidate()]))
+    assert llm.calls == 1
+    assert llm.tool_choice["function"]["name"] == "submit_verdict"
+    assert review.demoted_ids == ["c1"]
+    assert review.verdicts["c1"].quote_verified is True
+
+
+def test_prefetch_excerpt_puts_real_disk_lines_in_the_prompt():
+    """Without code the reviewer can only answer ``uncertain`` (stage was inert)."""
+    seen: list[str] = []
+
+    class _PromptLLM:
+        async def generate(self, prompt: str, **kwargs: object) -> str:
+            seen.append(prompt)
+            return "{}"
+
+    asyncio.run(SkepticVerifier(
+        llm=_PromptLLM(),
+        browser=FakeBrowser({"src/routes/download.ts": SOURCE}),
+        prefetch_excerpt=True,
+    ).review([_candidate()]))
+    assert seen and "5:   if (!isAdmin(req))" in seen[0]

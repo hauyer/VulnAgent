@@ -1345,13 +1345,16 @@ async def _run_dual_parallel_localization(
 
         verifier = SkepticVerifier(
             # The reviewer is a small JSON task; the cross-model pass is also
-            # deliberately heterogeneous. The primary thinking model kept
-            # spending the answer budget on reasoning, so prefer the
-            # secondary model when one is configured.
+            # deliberately heterogeneous. The gateway's thinking models starve
+            # the answer budget with ``reasoning_content``, so the verifier now
+            # uses a forced ``submit_verdict`` function call (~1.5s/candidate).
             llm=llm_secondary or llm,
             browser=browser,
             max_top=skeptic_top_k,
             max_tool_calls=4,
+            # The locator note is one sentence: without the actual code the
+            # reviewer can only answer ``uncertain`` and the stage stays inert.
+            prefetch_excerpt=True,
         )
         review = await verifier.review([
             SkepticCandidate(
