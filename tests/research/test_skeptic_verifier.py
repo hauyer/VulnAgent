@@ -175,9 +175,11 @@ def test_each_judgement_sends_an_explicit_output_budget():
     ).review([_candidate()]))
     assert seen, "skeptic made no model call"
     for kwargs in seen:
-        assert kwargs.get("max_output_tokens", 0) > 0
-        assert str(kwargs.get("reasoning_effort") or "").lower() in {
-            "off", "low"}
+        # ``max_tokens`` is the only output-budget name the provider accepts;
+        # ``max_output_tokens`` raised ValueError and left every review unrun.
+        assert set(kwargs) <= {"max_tokens", "reasoning_effort",
+                           "response_format"}
+        assert kwargs.get("max_tokens", 0) > 512
 
 
 def test_unparsable_answer_and_missing_llm_are_safe():

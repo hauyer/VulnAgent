@@ -1344,7 +1344,11 @@ async def _run_dual_parallel_localization(
             return f"{ep_f}:{ep_l}->{co_f}:{co_l}"
 
         verifier = SkepticVerifier(
-            llm=llm,
+            # The reviewer is a small JSON task; the cross-model pass is also
+            # deliberately heterogeneous. The primary thinking model kept
+            # spending the answer budget on reasoning, so prefer the
+            # secondary model when one is configured.
+            llm=llm_secondary or llm,
             browser=browser,
             max_top=skeptic_top_k,
             max_tool_calls=4,

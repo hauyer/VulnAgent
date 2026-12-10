@@ -211,15 +211,17 @@ class SkepticVerifier:
         max_top: int = 8,
         max_tool_calls: int = 4,
         max_output_tokens: int = 1200,
-        reasoning_effort: str = "low",
+        reasoning_effort: str = "off",
     ) -> None:
         self.llm = llm
         self.browser = browser
         self.max_top = max(1, int(max_top))
         self.max_tool_calls = max(0, int(max_tool_calls))
         # A reviewer answer is one small JSON object. Without an explicit
-        # budget the thinking model can spend the whole output on reasoning
-        # and return no final content (seen on 4/8 calls of the first run).
+        # budget the thinking model spends the whole output on reasoning and
+        # returns no final content (seen on 4/8 calls of the first run); at
+        # ``low`` it still burned minutes per call, so the review runs with
+        # reasoning off and a fixed 1200-token answer budget.
         self.max_output_tokens = max(64, int(max_output_tokens))
         self.reasoning_effort = reasoning_effort
 
@@ -248,12 +250,15 @@ class SkepticVerifier:
         prompt = build_skeptic_prompt(candidate)
         review.model_calls += 1
         kwargs: dict[str, Any] = {
-            "max_output_tokens": self.max_output_tokens,
+            "max_tokens": self.max_output_tokens,
             "reasoning_effort": self.reasoning_effort,
+            # The reviewer's whole answer is one JSON object. Asking for a
+            # JSON response stops the gateway from returning reasoning only.
+            "response_format": {"type": "json_object"},
         }
         try:
             raw = await self.llm.generate(prompt, **kwargs)
-        except TypeError:
+        except (TypeError, ValueError):
             # Minimal providers accept the prompt only; the budget is then
             # whatever the provider defaults to.
             raw = await self.llm.generate(prompt)

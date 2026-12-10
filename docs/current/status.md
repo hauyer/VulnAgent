@@ -78,20 +78,20 @@
   `throughput_noise_only`：该预算下无可观测机制增益，不等于机制无效（见 status_log）。
 - 仍内联：build/smoke 与崩溃循环体（`fuzz_execution` 未抽），明细见 status_log。
 - 验证侧独立性与 FP 门 fail-closed：`independence.py` 按证据来源家族覆盖自述 group，`fp_gate.evaluate` 标记 `advisory_only=True`。
-- 镜像身份已可取值并进证书：`image_vul_digest`/`image_fix_digest` 取自
-  `docker image inspect`。证书审计（2026-12-10，41 例）**complete 4 / partial 2 /
-  unavailable 35**：CASE-17/39/40/41 为 complete，其余如实不回填。
-- **补丁闭环（Stage 6）已产生 3 张真实 `patch-certificate/1`**：`arvo:42123`
-  （索引边界检查，`ft 1900→1902`）、`arvo:40617`（APP1 长度截断，`ft 1774→1774`）；
-  `arvo:395207094` 第 4 轮通过但删掉唯一 free 点（等价泄漏），只算“崩溃消失 + 覆盖
-  未塌陷”。`arvo:18140` 根因在 harness off-by-one（上游 `2e33c21`），已止损。
-- **Stage 5 种子/词典消融已接线**：`--no-archive-seeds` / `--no-dict`（默认关）；单靶
-  pilot 见 `artifacts/stage5_ablation_2026-12/table.md`：去掉压缩包种子 cov_init
-  912→812、cov_final 1148→1120，去掉 `.dict` 1163（噪声量级）。n=1/120s 仅作 smoke。
-- **种子过滤回归已修**（`f93cfc2`）：压缩包自带种子不再被 `.dict` 推出的期望格式过滤。
-  修复前 wavpack 的 6 个 `.wv` 全被删（cov 967→131–199，300s 0 崩溃），修复后同案例
-  300s 内通过；本机复测 40617/37575/1972/65393 仍 no_crash、61235 断言崩溃提前退出，
-  均未新增通过（明细见 status_log）。
+- 镜像身份进证书：`image_vul_digest`/`image_fix_digest` 取自 `docker image inspect`；
+  审计（2026-12-10，41 例）**complete 4 / partial 2 / unavailable 35**（CASE-17/39/40/41）。
+- **补丁闭环（Stage 6）已产生 3 张真实 `patch-certificate/1`**：`arvo:42123`（索引边界
+  检查，`ft 1900→1902`）、`arvo:40617`（APP1 长度截断，`ft 1774→1774`）；`arvo:395207094`
+  通过但删掉唯一 free 点（等价泄漏），只算“崩溃消失 + 覆盖未塌陷”；`arvo:18140` 根因在
+  harness off-by-one（上游 `2e33c21`），已止损。
+- **Stage 5 种子/词典消融已接线**：`--no-archive-seeds` / `--no-dict`（默认关）；单靶 pilot
+  `artifacts/stage5_ablation_2026-12/table.md`：去掉压缩包种子 cov_init 912→812、cov_final
+  1148→1120，去掉 `.dict` 1163（噪声量级）。n=1/120s 仅作 smoke。
+- **Stage 3 特征与复核**：11 维 `candidate_features` 已按候选落盘（`uncovered10` 每例 8 条），
+  `vulngym_linear_v2` CV `hit@5=0.20`（仅 5 正例）；Skeptic 代码与守卫就位，但本地网关
+  审阅调用稳定返回 reasoning-only，真实消融尚未取得。
+- **种子过滤回归已修**（`f93cfc2`）：压缩包自带种子不再被 `.dict` 推出的期望格式过滤；修复
+  前 wavpack 6 个 `.wv` 全被删（cov 967→131–199，300s 0 崩溃），修复后同案例 300s 内通过。
 
 ## 5. 维护规则
 

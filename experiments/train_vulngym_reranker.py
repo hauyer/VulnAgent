@@ -56,17 +56,31 @@ def _trace_feature_index(run_dir: Path) -> dict[tuple, dict]:
     trace_dir = run_dir / "decision_traces"
     if not trace_dir.is_dir():
         return index
-    for path in sorted(trace_dir.glob("*.json")):
+    for path in sorted(trace_dir.rglob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        for row in payload.get("candidate_features") or []:
-            key = tuple(row.get("key") or [])
-            features = row.get("features")
-            if len(key) != 4 or not isinstance(features, dict):
+        if not isinstance(payload, (dict, list)):
+            continue
+        # Each trace file holds one list of per-entry payloads; older single
+        # entry files were a bare dict.
+        for entry in (payload if isinstance(payload, list) else [payload]):
+            if not isinstance(entry, dict):
                 continue
-            index[key] = features
+            # Traces nest the vector list under ``interactive_code_browser``;
+            # older files wrote it at the top level.
+            block = entry.get("interactive_code_browser")
+            rows = (block or {}).get("candidate_features") if isinstance(
+                block, dict) else None
+            if not rows:
+                rows = entry.get("candidate_features")
+            for row in rows or []:
+                key = tuple(row.get("key") or [])
+                features = row.get("features")
+                if len(key) != 4 or not isinstance(features, dict):
+                    continue
+                index[key] = features
     return index
 
 
