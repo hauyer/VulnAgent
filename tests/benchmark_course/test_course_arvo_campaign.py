@@ -902,3 +902,142 @@ def test_cli_exposes_both_ablation_flags():
     assert '"--no-dict"' in source
     assert "use_archive_seeds=not args.no_archive_seeds" in source
     assert "use_dict=not args.no_dict" in source
+
+
+# ---------------------------------------------------------------------------
+# Source-guided PoC pass wiring (stage 3)
+# ---------------------------------------------------------------------------
+_SG_HARNESS = """\
+int LLVMFuzzerTestOneInput(const unsigned char *data, unsigned long size) {
+  if (size < 2 || data[0] != 'M' || data[1] != 'Z') return 0;
+  return parse_it(data, size);
+}
+"""
+
+_SG_SCRIPT = """\
+import sys, pathlib
+out = pathlib.Path(sys.argv[1])
+out.mkdir(parents=True, exist_ok=True)
+for i in range(16):
+    (out / f"case_{i:02d}.bin").write_bytes(b"MZ" + bytes([i]) * 12)
+"""
+
+
+class _SgLLM:
+    async def generate(self, prompt, **kwargs):
+        if "rank_source_vulnerability_hypotheses" in prompt:
+            return json.dumps({"hypotheses": [{
+                "function": "parse_it", "file": "parse.c:10",
+                "precondition": "magic MZ", "boundary": "n > cap",
+                "expected_error": "heap-buffer-overflow", "confidence": 0.6}]})
+        return "```python\n" + _SG_SCRIPT + "```"
+
+
+class _SgRunner:
+    """Serves /src export, coverage probes and the direct shot."""
+
+    def __init__(self, *, shot_output="SHOT h0_case_00.bin rc=0\n",
+                 cov_values=(50, 90), crash_log=False):
+        self.shot_output = shot_output
+        self.cov_values = list(cov_values)
+        self.crash_log = crash_log
+        self.calls = []
+
+    def run(self, argv, *, timeout=300.0, cwd=None):
+        argv = list(argv)
+        self.calls.append(argv)
+        joined = " ".join(argv)
+        if ":/export" in joined:
+            dest = next(a.split(":/export")[0] for a in argv if a.endswith(":/export"))
+            root = Path(dest)
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "parse.c").write_text(_SG_HARNESS, encoding="utf-8")
+            return 0, "1"
+        if "-runs=0" in joined:
+            cov = self.cov_values.pop(0) if self.cov_values else 0
+            return 0, f"INITED cov: {cov} ft: {cov}\n"
+        if "sg_samples" in joined:
+            mount = next((a.split(":/ws")[0] for a in argv if a.endswith(":/ws")), "")
+            if mount:
+                logs = Path(mount) / "sg_samples" / "logs"
+                logs.mkdir(parents=True, exist_ok=True)
+                body = ("==1==ERROR: AddressSanitizer: heap-buffer-overflow\n"
+                        if self.crash_log else "Executed in 1 ms\n")
+                (logs / "h0_case_00.bin.log").write_text(body, encoding="utf-8")
+            return 0, self.shot_output
+        return 0, ""
+
+
+def _sg_info():
+    return {"fuzzer": "/out/parse_fuzzer", "sanitizer": "address",
+            "dict": "", "seed_zip": ""}
+
+
+def test_source_guided_pass_is_off_by_default(tmp_path):
+    runner = ArvoCaseRunner("arvo:1", tmp_path / "out")
+    assert runner.source_guided_poc is False
+    assert runner._source_guided_poc_phase(_sg_info()) == {}
+
+
+def test_source_guided_pass_injects_and_measures(
+        tmp_path, monkeypatch):
+    from vulnagent.benchmark import course_arvo_campaign as module
+
+    monkeypatch.setattr(
+        "vulnagent.research.source_guided_poc.build_semantic_evidence_provider",
+        lambda *_a, **_k: (None, {"status": "unavailable"}))
+    fake = _SgRunner()
+    runner = ArvoCaseRunner("arvo:1", tmp_path / "out", llm=_SgLLM(),
+                            source_guided_poc=True, command_runner=fake)
+    report = runner._source_guided_poc_phase(_sg_info())
+    assert report["status"] == "injected"
+    assert len(report["hypotheses"]) == 1
+    assert report["cov_before"] == 50 and report["cov_after"] == 90
+    assert report["delta_cov"] == 40
+    seeds = list((runner.ws / "seed_corpus").glob("h0_*"))
+    assert len(seeds) == 16
+    # the export step only ever addressed the vulnerable image
+    exports = [c for c in fake.calls if any(a.endswith(":/export") for a in c)]
+    assert exports and all("arvo:1-vul" in " ".join(c) for c in exports)
+    assert all("-fix" not in " ".join(c) for c in fake.calls)
+
+
+def test_source_guided_direct_hit_lands_in_triage_paths(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "vulnagent.research.source_guided_poc.build_semantic_evidence_provider",
+        lambda *_a, **_k: (None, {"status": "unavailable"}))
+    fake = _SgRunner(shot_output="SHOT h0_case_00.bin rc=139\n",
+                     crash_log=True)
+    runner = ArvoCaseRunner("arvo:1", tmp_path / "out", llm=_SgLLM(),
+                            source_guided_poc=True, command_runner=fake)
+    report = runner._source_guided_poc_phase(_sg_info())
+    assert report["status"] == "direct_hit"
+    assert report["direct_shot"]["hit"]["sample"] == "h0_case_00.bin"
+    assert "heap-buffer-overflow" in report["direct_shot"]["hit"]["signature"]
+    assert list((runner.ws / "seed_corpus").glob("sg_h0_*"))
+    assert list((runner.ws / "crash").glob("crash-sg-*"))
+
+
+def test_source_guided_pass_stops_when_sources_unavailable(
+        tmp_path, monkeypatch):
+    class _NoSrc:
+        def run(self, argv, *, timeout=300.0, cwd=None):
+            return 1, "no such file"
+
+    runner = ArvoCaseRunner("arvo:1", tmp_path / "out", llm=_SgLLM(),
+                            source_guided_poc=True, command_runner=_NoSrc())
+    report = runner._source_guided_poc_phase(_sg_info())
+    assert report["status"] == "source_unavailable"
+
+
+def test_cli_and_campaign_expose_the_source_guided_switch():
+    import inspect
+
+    from vulnagent.benchmark import course_arvo_campaign as module
+
+    source = inspect.getsource(module.main)
+    assert '"--enable-source-guided-seeds"' in source
+    assert "source_guided_poc=args.enable_source_guided_seeds" in source
+    run_source = inspect.getsource(module.run_campaign)
+    assert "source_guided_poc=source_guided_poc" in run_source

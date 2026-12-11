@@ -1593,6 +1593,11 @@ class ArvoCaseRunner:
         # inputs and causal telemetry, never a verdict.
         seed_evolution: bool = False,
         seed_evolution_max_rounds: int = 2,
+        # Static-to-dynamic pass: read the vulnerable image's own sources,
+        # synthesise hypothesis-targeted boundary inputs and detonate them once
+        # before the fuzz budget starts. Default off keeps the historical path
+        # byte-identical.
+        source_guided_poc: bool = False,
     ) -> None:
         self.task_id = task_id
         _, _, self.subid = task_id.partition(":")
@@ -1626,6 +1631,8 @@ class ArvoCaseRunner:
             max_rounds=max(0, int(seed_evolution_max_rounds)))
         self.seed_evolution_events: list[dict[str, Any]] = []
         self.seed_evolution_rounds = 0
+        self.source_guided_poc = bool(source_guided_poc)
+        self.source_guided_poc_report: dict[str, Any] = {}
         self._src_export_dir: Path | None = None
         self._afl_crash_seen: set[str] = set()
         self.llm_seed_history: list[dict[str, Any]] = []
@@ -1867,9 +1874,102 @@ class ArvoCaseRunner:
         self._src_export_dir = dest
         return dest
 
+    def _source_guided_poc_phase(self, info: dict[str, Any]) -> dict[str, Any]:
+        """Read the vul image's sources, synthesise targeted inputs, shoot once.
+
+        The pass is additive and bounded: at most one hypothesis call plus one
+        generator call per hypothesis, all through the injected ``BaseLLM``.
+        A direct-shot hit is written into ``seed_corpus`` and ``crash/`` so the
+        normal triage -> reproduce -> judge path owns the verdict; otherwise
+        the samples join the corpus and the coverage delta is measured with the
+        same ``-runs=0`` probe the campaign already trusts.
+        """
+        if not self.source_guided_poc:
+            return {}
+        src_dir = self._ensure_src_export()
+        if src_dir is None:
+            self.source_guided_poc_report = {
+                "status": "source_unavailable",
+                "reason": "read-only /src export produced no files",
+            }
+            self._record(
+                "source_guided_poc",
+                "a static hypothesis is only useful when the real parser source "
+                "is readable; without it the pass must stop instead of guessing",
+                {"image": self.image_vul},
+                "export bounded /src snapshot (read-only, --network none)",
+                {"status": "source_unavailable"},
+                "blind fuzzing only")
+            return self.source_guided_poc_report
+
+        from vulnagent.research.source_guided_poc import (
+            build_semantic_evidence_provider,
+            measure_post_injection_coverage,
+            run_source_guided_poc,
+        )
+
+        provider, retrieval_info = build_semantic_evidence_provider(src_dir)
+        result = run_source_guided_poc(
+            target=self.task_id,
+            image=self.image_vul,
+            fuzzer=str(info["fuzzer"]),
+            out_dir=self.out_dir / "source_guided",
+            ws_dir=self.ws,
+            runner=self.runner,
+            llm=self.llm,
+            provider=provider,
+            src_dir=src_dir,
+        )
+        result.telemetry["retrieval_build"] = retrieval_info
+        if result.status == "direct_hit":
+            hit = dict(result.direct_hit or {})
+            name = str(hit.get("sample") or "")
+            src = self.ws / "sg_samples" / name
+            if name and src.is_file():
+                # Land the unit where triage already looks, so the verdict comes
+                # from the official reproduce/judge path, not from this pass.
+                shutil.copyfile(src, self.ws / "seed_corpus" / f"sg_{name}")
+                crash_dir = self.ws / "crash"
+                crash_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, crash_dir / f"crash-sg-{name}")
+        elif result.status == "injected" and not result.cov_after:
+            # The engine already probes before/after; only probe again when the
+            # measured value is genuinely missing, never to overwrite it with a
+            # second (possibly staler) reading.
+            measure_post_injection_coverage(
+                image=self.image_vul, fuzzer=str(info["fuzzer"]),
+                runner=self.runner, ws_dir=self.ws, result=result,
+                out_dir=self.out_dir / "source_guided")
+
+        self.source_guided_poc_report = result.to_dict()
+        (self.out_dir / "source_guided_poc_report.json").write_text(
+            json.dumps(self.source_guided_poc_report, ensure_ascii=False,
+                       indent=2),
+            encoding="utf-8")
+        self._record(
+            "source_guided_poc",
+            "blind byte mutation cannot flip the magic/length checks that guard "
+            "the deep branch; a source-derived input can, and the direct shot "
+            "proves it before the fuzz budget is spent",
+            {"image": self.image_vul, "src_files": result.n_source_files,
+             "hypotheses": len(result.hypotheses),
+             "model_calls": result.model_calls},
+            "in-image /src snapshot -> semantic retrieval -> structured "
+            "hypotheses -> sandboxed python generator -> direct shot",
+            {"status": result.status,
+             "n_samples": sum(len(g.samples) for g in result.generators),
+             "injected": len(result.injected),
+             "direct_hit": (result.direct_hit or {}).get("sample"),
+             "direct_hit_signature": (result.direct_hit or {}).get("signature"),
+             "cov_before": result.cov_before,
+             "cov_after": result.cov_after,
+             "delta_cov": result.delta_cov},
+            "targeted fuzz from the injected corpus"
+            if result.status == "injected" else "formal reproduce + judge")
+        return self.source_guided_poc_report
+
     def _maybe_seed_evolution(
         self,
-        info: dict[str, Any],
         *,
         coverage_history: Sequence[RoundObservation] = (),
         remaining_budget_seconds: float = 0.0,
@@ -3360,6 +3460,7 @@ class ArvoCaseRunner:
         probe_min = self._probe_corpus(info, "corpus_probe_min")
         corpus_min["probe"] = {"before": probe_raw, "after": probe_min}
         self.corpus_minimization = corpus_min
+        self._source_guided_poc_phase(info)
         seed_events = self._runs0(info)
         triage: dict[str, Any] = {}
         if seed_events:
@@ -3615,6 +3716,7 @@ class ArvoCaseRunner:
             "seed_dedup": seed_meta.get("dedup"),
             "llm_seed_synthesis": self.llm_seed_history,
             "seed_evolution_events": self.seed_evolution_events,
+            "source_guided_poc": self.source_guided_poc_report,
             "model_usage": _aggregate_model_usage(self.out_dir),
             "harvest_roots": seed_meta.get("harvest_roots"),
             "harvest_by_category": seed_meta.get("harvest_by_category"),
@@ -3724,6 +3826,7 @@ def run_campaign(
     use_dict: bool = True,
     seed_evolution: bool = False,
     seed_evolution_max_rounds: int = 2,
+    source_guided_poc: bool = False,
 ) -> list[ArvoCaseResult]:
     out_root = Path(base_out).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -3748,7 +3851,8 @@ def run_campaign(
             use_archive_seeds=use_archive_seeds,
             use_dict=use_dict,
             seed_evolution=seed_evolution,
-            seed_evolution_max_rounds=seed_evolution_max_rounds).run()
+            seed_evolution_max_rounds=seed_evolution_max_rounds,
+            source_guided_poc=source_guided_poc).run()
         results.append(r)
         LOGGER.info("campaign %s -> passed=%s root=%s", tid, r.judge_passed,
                     r.root_cause_key)
@@ -3812,6 +3916,11 @@ def main(argv: list[str] | None = None) -> int:
         "--no-dict", action="store_true",
         help="ablation arm: skip the shipped .dict channel (harvest seeds stay)")
     p.add_argument(
+        "--enable-source-guided-seeds", action="store_true",
+        help="static-to-dynamic pass: read the vul image's /src, mine bounded "
+             "hypotheses, synthesise boundary inputs in the sandbox and direct-"
+             "shoot them once before fuzzing (default off)")
+    p.add_argument(
         "--enable-seed-evolution", action="store_true",
         help="coverage-stagnation triggered structured seed evolution via BaseLLM "
              "(opt-in; default path stays byte-identical)")
@@ -3849,7 +3958,8 @@ def main(argv: list[str] | None = None) -> int:
         use_archive_seeds=not args.no_archive_seeds,
         use_dict=not args.no_dict,
         seed_evolution=args.enable_seed_evolution,
-        seed_evolution_max_rounds=args.seed_evolution_max_rounds)
+        seed_evolution_max_rounds=args.seed_evolution_max_rounds,
+        source_guided_poc=args.enable_source_guided_seeds)
     passed = [r for r in results if r.judge_passed]
     print(f"tasks run: {len(results)}")
     print(f"passed:    {len(passed)}")
