@@ -624,6 +624,9 @@ async def synthesize_generator(
     raw = None
     script = ""
     ask = prompt
+    files: list[Path] = []
+    detail = ""
+    status = "not_started"
     for attempt in range(2):
         try:
             raw = await ask_structured(
@@ -641,6 +644,8 @@ async def synthesize_generator(
         if not script:
             outcome.status = "no_script"
             outcome.detail = "no fenced python block in the reply"
+            ask = (prompt + "\nYour reply contained no python code. Return one "
+                   "complete script inside a single ```python fence.")
             continue
         # A completion that stops mid-literal produces a script that would fail
         # before writing a single sample; compiling here turns that into a
@@ -656,28 +661,44 @@ async def synthesize_generator(
                    f"{min_samples} files.")
             script = ""
             continue
-        break
-    if not script:
-        return outcome, usage
-    safe, reason = script_is_safe(script)
-    if not safe:
-        # The sandbox contract is what stops a generated script from touching
-        # the network or the host; a rejected script is reported, not patched.
-        outcome.status = "rejected"
-        outcome.rejected_reason = reason
-        return outcome, usage
+        safe, reason = script_is_safe(script)
+        if not safe:
+            # The sandbox contract is what stops a generated script from
+            # touching the network or the host; a rejected script is reported,
+            # never patched.
+            outcome.status = "rejected"
+            outcome.rejected_reason = reason
+            return outcome, usage
 
-    sandbox.mkdir(parents=True, exist_ok=True)
-    script_path = sandbox / "generate_seeds.py"
-    script_path.write_text(script, encoding="utf-8")
-    outcome.script_sha256 = sha256_bytes(script.encode("utf-8"))
-    outcome.script_path = str(script_path)
+        sandbox.mkdir(parents=True, exist_ok=True)
+        script_path = sandbox / "generate_seeds.py"
+        script_path.write_text(script, encoding="utf-8")
+        outcome.script_sha256 = sha256_bytes(script.encode("utf-8"))
+        outcome.script_path = str(script_path)
 
-    status, files, detail = execute_sample_script(
-        script, sandbox, policy=policy, python=python)
-    outcome.status = status
-    outcome.detail = detail
-    if status != "ok":
+        status, files, detail = execute_sample_script(
+            script, sandbox, policy=policy, python=python)
+        outcome.status = status
+        outcome.detail = detail
+        if status == "ok":
+            break
+        # A script that dies halfway still leaves valid units behind; keep them
+        # when they already meet the floor, otherwise ask for one repair with
+        # the real traceback as feedback.
+        salvaged = sorted(
+            path for path in (sandbox / "samples").rglob("*") if path.is_file())
+        if len(salvaged) >= min_samples:
+            files = salvaged
+            outcome.status = "ok_partial"
+            outcome.detail = f"{status}: {detail[:120]}"
+            break
+        files = []
+        ask = (prompt + "\nThe previous script failed in the sandbox:\n"
+               + (detail or status)[-600:] + "\nReturn one complete corrected "
+               "script that writes at least " + str(min_samples) + " files.")
+    if not files:
+        if outcome.status in ("not_started",):
+            outcome.status = "no_samples"
         return outcome, usage
 
     kept: list[dict[str, Any]] = []
@@ -702,7 +723,10 @@ async def synthesize_generator(
         if len(kept) >= max_samples:
             break
     outcome.samples = kept
-    outcome.status = "ok" if len(kept) >= min_samples else "too_few_samples"
+    if len(kept) < min_samples:
+        outcome.status = "too_few_samples"
+    elif outcome.status != "ok_partial":
+        outcome.status = "ok"
     return outcome, usage
 
 

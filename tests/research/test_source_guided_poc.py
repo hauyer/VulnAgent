@@ -421,3 +421,25 @@ def test_truncated_generator_is_retried_then_accepted(tmp_path):
     assert out.status == "ok", out.detail
     assert len(out.samples) == 16
     assert len(calls) == 2 and calls == [6000, 12000]
+
+
+def test_crashing_generator_keeps_the_samples_it_wrote(tmp_path):
+    """A script that dies mid-loop already produced valid boundary units."""
+    from vulnagent.research import source_guided_poc as mod
+    from vulnagent.research.seed_evolution import SeedEvolutionPolicy
+
+    class _LLM:
+        async def generate(self, prompt, **kwargs):
+            return ("```python\nimport sys, pathlib\n"
+                    "d = pathlib.Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)\n"
+                    "for i in range(16): (d / f'c{i}.bin').write_bytes(bytes([i]) * 8)\n"
+                    "raise SystemExit(3)\n```")
+
+    hyp = mod.SourceHypothesis(index=0, function="f", file="a.c:1",
+                               precondition="m", boundary="n>c",
+                               expected_error="heap-buffer-overflow")
+    out, usage = asyncio.run(mod.synthesize_generator(
+        _LLM(), hyp, harness_source="int LLVMFuzzerTestOneInput(){}",
+        policy=SeedEvolutionPolicy(), sandbox=tmp_path / "sb"))
+    assert out.status == "ok_partial", out.detail
+    assert len(out.samples) == 16
