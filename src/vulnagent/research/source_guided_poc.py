@@ -540,12 +540,14 @@ async def ask_structured(
 
     Reasoning models spend the whole completion budget on hidden reasoning
     when the prompt carries a dozen code blocks, and the gateway then returns a
-    reasoning-only response that carries no usable JSON.  ``thinking`` is the
-    provider-native switch and is measurably reliable here; ``reasoning_effort``
-    is the older spelling and a plain call is the last fallback, so a provider
-    that knows neither still gets one real attempt instead of failing the pass.
+    reasoning-only response that carries no usable JSON.  ``enable_thinking`` in
+    ``extra_body`` is the only switch this gateway actually forwards for the
+    flash model (measured: 3/3 usable answers versus 0/3 with the request
+    untouched), so the older spellings stay as fallbacks for other providers
+    and a plain call is the last resort.
     """
     attempts: tuple[dict[str, Any], ...] = (
+        {"extra_body": {"enable_thinking": False}},
         {"thinking": {"type": "disabled"}},
         {"reasoning_effort": "off"},
         {},
