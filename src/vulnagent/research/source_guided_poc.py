@@ -572,8 +572,7 @@ async def mine_hypotheses(
             "). Return strictly the JSON object described above.")
         try:
             raw = await ask_structured(
-                llm, ask, max_tokens=max_output_tokens, temperature=0.2,
-                response_format={"type": "json_object"})
+                llm, ask, max_tokens=max_output_tokens, temperature=0.2)
         except Exception as exc:  # noqa: BLE001 - degrade, never crash a run
             last_error = f"{type(exc).__name__}: {str(exc)[:100]}"
             usage["calls"] += 1

@@ -351,3 +351,25 @@ def test_ask_structured_falls_back_when_option_is_unknown():
     llm = _Old()
     assert asyncio.run(ask_structured(llm, "q")) == "ok"
     assert llm.calls == 2
+
+
+def test_hypothesis_mining_avoids_json_mode(monkeypatch):
+    """json_object + this gateway returns a reasoning-only empty completion."""
+    from vulnagent.research import source_guided_poc as mod
+
+    seen = {}
+
+    class _LLM:
+        async def generate(self, prompt, **kwargs):
+            seen.update(kwargs)
+            return json.dumps({"hypotheses": [{
+                "function": "parse_it", "file": "parse.c:3",
+                "precondition": "mz", "boundary": "n>cap",
+                "expected_error": "heap-buffer-overflow"}]})
+
+    hyps, usage = asyncio.run(mod.mine_hypotheses(
+        _LLM(), target="t", fuzzer="/out/f", harness_source="int LLVMFuzzerTestOneInput(){}",
+        evidence=[]))
+    assert usage["status"] == "ok" and len(hyps) == 1
+    assert "response_format" not in seen
+    assert seen.get("reasoning_effort") == "off"
