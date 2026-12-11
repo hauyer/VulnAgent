@@ -182,6 +182,30 @@ def test_each_judgement_sends_an_explicit_output_budget():
         assert kwargs.get("max_tokens", 0) > 512
 
 
+def test_timeout_is_not_counted_as_budget_exhaustion():
+    """A slow candidate is a timeout, not a budget decision.
+
+    The P6 uncovered20 run reported 43 ``budget_exhausted`` skips that were in
+    fact per-candidate timeouts, which made the ablation table read as if the
+    staged total had run out. Keep the two counters apart.
+    """
+
+    class _SlowLLM:
+        async def generate(self, prompt: str, **kwargs: object) -> str:
+            await asyncio.sleep(5.0)
+            return json_refute()
+
+    review = asyncio.run(SkepticVerifier(
+        llm=_SlowLLM(), browser=FakeBrowser({"src/routes/download.ts": SOURCE}),
+        per_candidate_timeout_seconds=0.05, total_timeout_seconds=1.0,
+    ).review([_candidate("c1")]))
+    assert review.verdicts == {}
+    assert review.timed_out == 1
+    assert review.budget_exhausted == 0
+    telemetry = review.telemetry
+    assert telemetry["timed_out"] == 1 and telemetry["budget_exhausted"] == 0
+
+
 def test_unparsable_answer_and_missing_llm_are_safe():
     review = asyncio.run(SkepticVerifier(
         llm=StubLLM(["I think this is fine."]), browser=FakeBrowser({})

@@ -138,6 +138,7 @@ class SkepticReview:
     errors: list[str] = field(default_factory=list)
     elapsed_seconds: float = 0.0
     budget_exhausted: int = 0
+    timed_out: int = 0
 
     @property
     def telemetry(self) -> dict[str, Any]:
@@ -155,6 +156,7 @@ class SkepticReview:
             "model_calls": self.model_calls,
             "elapsed_seconds": round(self.elapsed_seconds, 2),
             "budget_exhausted": self.budget_exhausted,
+            "timed_out": self.timed_out,
             "errors": list(self.errors[-4:]),
         }
 
@@ -341,6 +343,7 @@ class SkepticVerifier:
         async def _one(candidate: SkepticCandidate) -> Any:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                review.budget_exhausted += 1
                 return _SKIPPED
             async with semaphore:
                 review.model_calls += 1
@@ -350,6 +353,10 @@ class SkepticVerifier:
                         timeout=min(remaining, self.per_candidate_timeout_seconds),
                     )
                 except asyncio.TimeoutError:
+                    # A timeout is not a budget decision: keep them apart so the
+                    # ablation table can tell "the case total ran out" from "this
+                    # single candidate was slower than the per-candidate cap".
+                    review.timed_out += 1
                     review.errors.append(f"candidate_timeout:{candidate.candidate_id}")
                     return _SKIPPED
                 except Exception as exc:  # noqa: BLE001 - a review must not abort a run
@@ -363,7 +370,8 @@ class SkepticVerifier:
             if payload is _SKIPPED:
                 # Never judged (timeout/error): the candidate keeps its rank and
                 # the miss is reported instead of being counted as reviewed.
-                review.budget_exhausted += 1
+                # The reason itself was already recorded by ``_one`` so this
+                # loop must not add a second, ambiguous counter.
                 continue
             verdict = self._decide(candidate, payload, review)
             review.verdicts[candidate.candidate_id] = verdict
