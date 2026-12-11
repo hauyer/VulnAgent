@@ -443,3 +443,26 @@ def test_crashing_generator_keeps_the_samples_it_wrote(tmp_path):
         policy=SeedEvolutionPolicy(), sandbox=tmp_path / "sb"))
     assert out.status == "ok_partial", out.detail
     assert len(out.samples) == 16
+
+
+def test_hypothesis_mining_shrinks_the_prompt_as_a_last_resort():
+    from vulnagent.research import source_guided_poc as mod
+
+    prompts = []
+
+    class _LLM:
+        async def generate(self, prompt, **kwargs):
+            prompts.append(prompt)
+            if len(prompts) < 3:
+                raise RuntimeError("deepseek returned no final content")
+            return json.dumps({"hypotheses": [{
+                "function": "f", "file": "a.c:1", "precondition": "m",
+                "boundary": "n>c", "expected_error": "heap-buffer-overflow"}]})
+
+    ev = [{"anchor": f"a.c:{i}", "symbol": "f", "score": 0.1,
+           "code": "x" * 1200} for i in range(10)]
+    hyps, usage = asyncio.run(mod.mine_hypotheses(
+        _LLM(), target="t", fuzzer="/out/f", harness_source="h" * 6000,
+        evidence=ev))
+    assert len(hyps) == 1 and usage["attempt"] == 2
+    assert len(prompts[2]) < len(prompts[0])

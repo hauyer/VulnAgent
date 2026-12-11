@@ -428,6 +428,7 @@ def build_hypothesis_prompt(*, target: str, fuzzer: str, harness_source: str,
         'heap-use-after-free|integer-overflow|stack-overflow",'
         '"confidence":0.0,"evidence":["anchor",...]}]}\n'
         "No markdown fences, no private chain-of-thought.\n"
+        "Answer immediately; do not narrate reasoning.\n"
         "INPUT FACTS:\n" + json.dumps(payload, ensure_ascii=False)
     )
 
@@ -566,17 +567,22 @@ async def mine_hypotheses(
     prompt = build_hypothesis_prompt(
         target=target, fuzzer=fuzzer, harness_source=harness_source,
         evidence=evidence, max_hypotheses=max_hypotheses)
+    # Last resort: fewer spans and a shorter harness.  The gateway sometimes
+    # answers the full prompt with a reasoning-only, content-less completion,
+    # and a smaller request is the cheapest way back to a usable answer.
+    compact = build_hypothesis_prompt(
+        target=target, fuzzer=fuzzer,
+        harness_source=(harness_source or "")[:3000],
+        evidence=list(evidence)[:5], max_hypotheses=max_hypotheses)
+    plans = [(prompt, max_output_tokens), (prompt, max_output_tokens * 2),
+             (compact, max_output_tokens)]
     last_error = ""
     usage: dict[str, Any] = {"calls": 0, "prompt_tokens": 0,
                              "completion_tokens": 0}
-    for attempt in range(2):
-        ask = prompt if not attempt else (
-            prompt + "\nPrevious output failed parsing (" + last_error +
+    for attempt, (base, budget) in enumerate(plans):
+        ask = base if not last_error else (
+            base + "\nPrevious output failed parsing (" + last_error +
             "). Return strictly the JSON object described above.")
-        # A reasoning model can burn the first budget on hidden tokens and come
-        # back with no content at all; the retry doubles the ceiling instead of
-        # repeating the same request.
-        budget = max_output_tokens * (attempt + 1)
         try:
             raw = await ask_structured(
                 llm, ask, max_tokens=budget, temperature=0.2)
