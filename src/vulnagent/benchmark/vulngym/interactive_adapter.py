@@ -1402,6 +1402,22 @@ async def _run_dual_parallel_localization(
                 scored_primary, review, id_of=_skeptic_id)
             scored_primary = list(reordered)
         skeptic_telemetry = review.telemetry
+        # Persist *why* each candidate lost rank, including the on-disk quote
+        # check. Without this the trace only carries aggregate counts and a
+        # demotion cannot be audited after the run.
+        skeptic_telemetry["demotions"] = [
+            {
+                "candidate_id": verdict.candidate_id,
+                "verdict": verdict.verdict,
+                "refutation_kind": verdict.refutation_kind,
+                "evidence_file": verdict.evidence_file,
+                "evidence_line": verdict.evidence_line,
+                "quote_verified": verdict.quote_verified,
+                "reason": verdict.reason,
+            }
+            for verdict in review.verdicts.values()
+            if verdict.demotable
+        ]
 
     # 4. Tightened enclosing anchors (Top-5 primary only, max 4) + hygienic 2-hop backtrack (max 6).
     derived: list[dict[str, Any]] = []

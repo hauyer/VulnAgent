@@ -262,8 +262,8 @@ class SkepticVerifier:
         retry_max_output_tokens: int = 4096,
         reasoning_effort: str | None = None,
         per_candidate_timeout_seconds: float = 20.0,
-        total_timeout_seconds: float = 60.0,
-        max_concurrency: int = 6,
+        total_timeout_seconds: float = 90.0,
+        max_concurrency: int = 3,
         prefetch_excerpt: bool = False,
         excerpt_radius: int = 3,
         excerpt_max_chars: int = 900,
@@ -287,6 +287,13 @@ class SkepticVerifier:
         self.reasoning_effort = reasoning_effort
         self.per_candidate_timeout_seconds = max(1.0, float(per_candidate_timeout_seconds))
         self.total_timeout_seconds = max(1.0, float(total_timeout_seconds))
+        # Measured on the P6 uncovered20 run (2026-12-11): with two explorer
+        # passes in flight and 6 concurrent verdict calls the gateway queued
+        # hard enough that 44/151 forced-tool calls exceeded the 20s per-call
+        # cap, and every one of them was silently skipped as "uncertain" —
+        # i.e. the whole stage looked inert. Three-way concurrency keeps each
+        # call inside the measured 1.4-4s range, so the reviewer actually
+        # renders verdicts instead of timing out.
         self.max_concurrency = max(1, int(max_concurrency))
         # Without the code the reviewer cannot cite anything, so every answer
         # came back ``uncertain`` and the whole stage was inert. When enabled,

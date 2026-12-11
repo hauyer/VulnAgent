@@ -375,3 +375,52 @@ def test_prefetch_excerpt_puts_real_disk_lines_in_the_prompt():
         prefetch_excerpt=True,
     ).review([_candidate()]))
     assert seen and "5:   if (!isAdmin(req))" in seen[0]
+
+
+def test_skeptic_defaults_bound_gateway_concurrency_and_cover_worst_case():
+    """P6 measured 44/151 forced-tool calls timing out at concurrency 6.
+
+    Two invariants keep the stage from silently degrading into "uncertain":
+    the default concurrency stays small enough for the gateway, and the total
+    deadline still covers the worst-case serialisation of ``max_top`` calls.
+    """
+    import math
+
+    verifier = SkepticVerifier(llm=StubLLM([]))
+    assert verifier.max_concurrency == 3
+    rounds = math.ceil(verifier.max_top / verifier.max_concurrency)
+    assert verifier.total_timeout_seconds >= rounds * verifier.per_candidate_timeout_seconds
+
+
+def test_skeptic_never_exceeds_configured_concurrency():
+    """In-flight verdict calls are capped, so the gateway is not queue-starved."""
+    state = {"in_flight": 0, "peak": 0}
+
+    class _SlowToolLLM:
+        async def chat_with_tools(self, messages, **kwargs):
+            state["in_flight"] += 1
+            state["peak"] = max(state["peak"], state["in_flight"])
+            await asyncio.sleep(0.02)
+            state["in_flight"] -= 1
+
+            class _Call:
+                name = "submit_verdict"
+                arguments = {
+                    "verdict": "uncertain",
+                    "reason": "not enough evidence",
+                    "mechanism": "unknown",
+                }
+
+            class _Resp:
+                tool_calls = (_Call(),)
+                text = ""
+
+            return _Resp()
+
+    candidates = [_candidate(f"c{i}") for i in range(8)]
+    review = asyncio.run(SkepticVerifier(
+        llm=_SlowToolLLM(),
+        browser=FakeBrowser({"src/routes/download.ts": SOURCE}),
+    ).review(candidates))
+    assert state["peak"] <= 3
+    assert len(review.verdicts) == 8
