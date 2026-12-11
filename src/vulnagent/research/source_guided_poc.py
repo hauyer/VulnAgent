@@ -59,6 +59,9 @@ from vulnagent.research.source_guided_seeds import (
 DEFAULT_MAX_AUDIT_CALLS = 8
 DEFAULT_MAX_SCRIPTS = 3
 DEFAULT_MAX_HYPOTHESES = 3
+# ~20k-char prompts make the gateway model reason past 1600 tokens and return
+# an empty completion; 4000 is the measured floor for a usable JSON answer.
+DEFAULT_MAX_HYPOTHESIS_TOKENS = 4000
 DEFAULT_MIN_SAMPLES = 15
 DEFAULT_MAX_SAMPLES = 30
 DEFAULT_MAX_SAMPLE_BYTES = 65_536
@@ -555,7 +558,7 @@ async def mine_hypotheses(
     harness_source: str,
     evidence: Sequence[Mapping[str, Any]],
     max_hypotheses: int = DEFAULT_MAX_HYPOTHESES,
-    max_output_tokens: int = 1600,
+    max_output_tokens: int = DEFAULT_MAX_HYPOTHESIS_TOKENS,
 ) -> tuple[list[SourceHypothesis], dict[str, Any]]:
     """One bounded structured call (single schema-repair retry)."""
     if llm is None:
@@ -570,9 +573,13 @@ async def mine_hypotheses(
         ask = prompt if not attempt else (
             prompt + "\nPrevious output failed parsing (" + last_error +
             "). Return strictly the JSON object described above.")
+        # A reasoning model can burn the first budget on hidden tokens and come
+        # back with no content at all; the retry doubles the ceiling instead of
+        # repeating the same request.
+        budget = max_output_tokens * (attempt + 1)
         try:
             raw = await ask_structured(
-                llm, ask, max_tokens=max_output_tokens, temperature=0.2)
+                llm, ask, max_tokens=budget, temperature=0.2)
         except Exception as exc:  # noqa: BLE001 - degrade, never crash a run
             last_error = f"{type(exc).__name__}: {str(exc)[:100]}"
             usage["calls"] += 1
@@ -614,13 +621,19 @@ async def synthesize_generator(
         hypothesis=hypothesis, harness_source=harness_source,
         evidence=evidence, min_samples=min_samples, max_samples=max_samples,
         max_bytes=max_bytes)
-    try:
-        raw = await ask_structured(llm, prompt, max_tokens=2600, temperature=0.2)
-        usage["calls"] += 1
-        _add_usage(usage, raw)
-    except Exception as exc:  # noqa: BLE001
-        outcome.status = "model_error"
-        outcome.detail = f"{type(exc).__name__}: {str(exc)[:120]}"
+    raw = None
+    for attempt in range(2):
+        try:
+            raw = await ask_structured(
+                llm, prompt, max_tokens=4000 * (attempt + 1), temperature=0.2)
+            usage["calls"] += 1
+            _add_usage(usage, raw)
+            break
+        except Exception as exc:  # noqa: BLE001
+            usage["calls"] += 1
+            outcome.status = "model_error"
+            outcome.detail = f"{type(exc).__name__}: {str(exc)[:120]}"
+    if raw is None:
         return outcome, usage
 
     text = raw if isinstance(raw, str) else str(getattr(raw, "text", ""))
