@@ -189,6 +189,22 @@ class Settings(BaseSettings):
     research_budget_tokens: int = 400_000
     research_budget_kernel_actions: int = 200
 
+    # Neural code retrieval (dense recall + cross-encoder rerank). Disabled by
+    # default: the historical offline test suite must never reach the gateway
+    # implicitly, and CLIs opt in with ``--semantic-search`` / ``--neural-rerank``.
+    semantic_retrieval_enabled: bool = False
+    embedding_model: str = "bge-m3"
+    rerank_model: str = "bge-reranker-v2-m3"
+    embedding_timeout_seconds: float = 60.0
+    semantic_index_max_chunks: int = 4_000
+    semantic_index_recall_k: int = 80
+    semantic_prebrief_top_k: int = 10
+    semantic_cache_dir: str = "_external/semantic_cache"
+    # The gateway meters *requests* (~30/min) and hard-caps 32 inputs per
+    # embedding call, so the client paces itself just under the request budget.
+    embedding_batch_size: int = 32
+    embedding_requests_per_window: int = 24
+
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",
@@ -275,6 +291,33 @@ class Settings(BaseSettings):
         if isinstance(value, bool) or value < 1:
             raise ValueError("research model output limits must be positive")
         return value
+
+    @field_validator(
+        "semantic_index_max_chunks",
+        "semantic_index_recall_k",
+        "semantic_prebrief_top_k",
+        "embedding_batch_size",
+        "embedding_requests_per_window",
+    )
+    @classmethod
+    def _require_positive_semantic_bounds(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 1:
+            raise ValueError("semantic retrieval bounds must be positive integers")
+        return value
+
+    @field_validator("embedding_timeout_seconds")
+    @classmethod
+    def _require_positive_embedding_timeout(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("embedding timeout must be positive")
+        return value
+
+    @field_validator("embedding_model", "rerank_model")
+    @classmethod
+    def _require_retrieval_model_name(cls, value: str) -> str:
+        if not str(value or "").strip():
+            raise ValueError("retrieval model names must not be blank")
+        return value.strip()
 
     @field_validator("ollama_base_url")
     @classmethod

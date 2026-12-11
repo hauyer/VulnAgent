@@ -138,6 +138,7 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
         "code.list_entrypoints",
         "code.resolve_callee",
         "code.inspect_function_ops",
+        "code.semantic_search",
     }),
     "bottom_up": frozenset({
         "code.list_files",
@@ -147,6 +148,7 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
         "code.read_symbol",
         "code.find_callers",
         "code.inspect_function_ops",
+        "code.semantic_search",
     }),
     "top_down": frozenset({
         "code.list_files",
@@ -157,6 +159,7 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
         "code.list_entrypoints",
         "code.diff_sibling_routes",
         "code.resolve_callee",
+        "code.semantic_search",
     }),
 }
 
@@ -381,6 +384,10 @@ class WorkspaceCodeBrowser:
         self._route_mount_tree: dict[str, Any] | None = None
         self._entrypoints_all_cache: tuple[int, tuple[dict[str, Any], ...]] | None = None
         self._index_lock = threading.RLock()
+        # Optional dense index (duck-typed, injected by the caller). Kept out of
+        # the constructor so every existing browser construction stays valid and
+        # the semantic tool only exists when somebody actually wired it.
+        self.semantic_index: Any | None = None
 
     def warm_file_index(self) -> tuple[tuple[str, Path], ...]:
         """Populate and freeze the repository file index for concurrent readers."""
@@ -1927,6 +1934,7 @@ class WorkspaceCodeBrowser:
         *,
         include_symbol_tools: bool = True,
         profile: str = "all",
+        include_semantic: bool = False,
     ) -> dict[str, str]:
         """Exact argument-schema descriptions for InteractiveAgentLoop prompts."""
         allowed = _TOOL_PROFILES.get(profile, _TOOL_PROFILES["all"])
@@ -1955,6 +1963,14 @@ class WorkspaceCodeBrowser:
                 "Enumerate external entrypoints (routes, CLI, public exports, workflow triggers). Args: "
                 '{"directory":"","kind":"all|route|cli|export|workflow","query":"","limit":40}'
             ),
+            # Dense retrieval beats guessing grep tokens: describe a *behaviour*
+            # ("upload handler that writes user path to disk") and jump to the
+            # function that implements it.
+            "code.semantic_search": (
+                "Semantic (bge-m3 + bge-reranker-v2-m3) search over production functions; "
+                "use it when you know WHAT the code does but not WHAT it is named. Args: "
+                '{"query":"natural language description of the code behaviour","top_k":10}'
+            ),
         }
         if include_symbol_tools:
             descriptions["code.get_outline"] = (
@@ -1973,13 +1989,15 @@ class WorkspaceCodeBrowser:
                 "List security-relevant operations, I/O/DB/exec sinks, and guards inside one function with exact 1-based lines. Args: "
                 '{"relpath":"path/to/file","symbol":"funcName","occurrence":1,"max_ops":25}'
             )
-        return {k: v for k, v in descriptions.items() if k in allowed}
+        return {k: v for k, v in descriptions.items()
+                if k in allowed and (include_semantic or k != "code.semantic_search")}
 
     @staticmethod
     def tool_schemas(
         *,
         include_symbol_tools: bool = True,
         profile: str = "all",
+        include_semantic: bool = False,
     ) -> dict[str, dict[str, Any]]:
         """OpenAI-compatible JSON schemas for native tool calling."""
         allowed = _TOOL_PROFILES.get(profile, _TOOL_PROFILES["all"])
@@ -2039,6 +2057,17 @@ class WorkspaceCodeBrowser:
                     "limit": {"type": "integer"},
                 },
             },
+            "code.semantic_search": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Behavioural description of the code you need",
+                    },
+                    "top_k": {"type": "integer", "description": "Max anchors (default 10)"},
+                },
+                "required": ["query"],
+            },
         }
         if include_symbol_tools:
             schemas["code.get_outline"] = {
@@ -2082,13 +2111,15 @@ class WorkspaceCodeBrowser:
                 },
                 "required": ["relpath", "symbol"],
             }
-        return {k: v for k, v in schemas.items() if k in allowed}
+        return {k: v for k, v in schemas.items()
+                if k in allowed and (include_semantic or k != "code.semantic_search")}
 
     def as_async_tools(
         self,
         *,
         include_symbol_tools: bool = True,
         profile: str = "all",
+        include_semantic: bool = False,
     ) -> dict[str, Any]:
         """Expose bounded async tool adapters ready for ``InteractiveAgentLoop``.
 
@@ -2354,12 +2385,37 @@ class WorkspaceCodeBrowser:
             "code.diff_sibling_routes": _diff_sibling_routes,
             "code.list_entrypoints": _list_entrypoints,
         }
+        if include_semantic:
+            async def _semantic_search(**kwargs: Any) -> dict[str, Any]:
+                query = str(
+                    kwargs.get("query")
+                    or kwargs.get("description")
+                    or kwargs.get("text")
+                    or ""
+                )
+                top_k = int(kwargs.get("top_k") or kwargs.get("limit") or 10)
+                return await asyncio.to_thread(
+                    self.semantic_search, query, top_k=top_k)
+
+            tools["code.semantic_search"] = _semantic_search
         if include_symbol_tools:
             tools["code.get_outline"] = _get_outline
             tools["code.read_symbol"] = _read_symbol
             tools["code.resolve_callee"] = _resolve_callee
             tools["code.inspect_function_ops"] = _inspect_function_ops
         return {k: v for k, v in tools.items() if k in allowed}
+
+    def semantic_search(self, query: str, *, top_k: int = 10) -> dict[str, Any]:
+        """Delegate a behavioural query to the injected dense index (if any)."""
+        index = self.semantic_index
+        if index is None:
+            return {
+                "status": "unavailable",
+                "reason": "semantic_index_not_configured",
+                "hits": 0,
+                "results_text": "",
+            }
+        return index.tool_result(query, top_k=top_k)
 
 
 def _detect_guards(text: str) -> set[str]:

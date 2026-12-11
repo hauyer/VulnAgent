@@ -1726,6 +1726,9 @@ class CourseVulnGymBatchRunner:
         enable_symbol_tools: bool = True,
         enable_read_memory: bool = True,
         enable_title_prebrief: bool = True,
+        semantic_search: bool = False,
+        neural_rerank: bool = False,
+        retrieval_client: Any | None = None,
         enable_verifier: bool = True,
         verifier_max_turns: int = 3,
         answers_dir: Path | None = None,
@@ -1815,6 +1818,30 @@ class CourseVulnGymBatchRunner:
         self.reranker = reranker
         self.enable_skeptic = bool(enable_skeptic)
         self.skeptic_top_k = max(1, int(skeptic_top_k))
+        # Neural retrieval is strictly opt-in: without the flag no client is
+        # built, no gateway call is made, and the historical path is untouched.
+        self.semantic_search = bool(semantic_search)
+        self.neural_rerank = bool(neural_rerank)
+        self._retrieval_client = retrieval_client
+        self._retrieval_client_error = ""
+        # One index per source root: a 20-entry sweep over one repo must embed
+        # the repository once, not once per advisory.
+        self._semantic_indexes: dict[str, Any] = {}
+        self._semantic_summary: dict[str, Any] = {
+            "enabled": bool(semantic_search or neural_rerank),
+            "semantic_search": bool(semantic_search),
+            "neural_rerank": bool(neural_rerank),
+            "status": "not_configured",
+            "index_builds": 0,
+            "cache_hits": 0,
+            "chunks": 0,
+            "prebrief_calls": 0,
+            "tool_calls": 0,
+            "rerank_calls": 0,
+            "score_min": None,
+            "score_max": None,
+            "errors": [],
+        }
         self.secondary_model = (str(secondary_model).strip() or None
                                 if secondary_model else None)
         self.secondary_base_url = (str(secondary_base_url).strip() or None
@@ -2228,6 +2255,8 @@ class CourseVulnGymBatchRunner:
                     if self.localization_strategy == "single_with_verifier"
                     else False
                 )
+                semantic_index = self._semantic_index_for(src_root)
+                neural_reranker = self._neural_reranker_for(src_root)
                 interactive_findings, interactive_trace = (
                     await interactive_localize_with_code_browser(
                         public,
@@ -2249,6 +2278,8 @@ class CourseVulnGymBatchRunner:
                         reranker=self.reranker,
                         enable_skeptic=self.enable_skeptic,
                         skeptic_top_k=self.skeptic_top_k,
+                        semantic_index=semantic_index,
+                        neural_reranker=neural_reranker,
                     )
                 )
             except Exception as exc:
@@ -2260,6 +2291,8 @@ class CourseVulnGymBatchRunner:
                     "status": "error",
                     "error": f"{type(exc).__name__}: {exc}",
                 }
+            if isinstance(interactive_trace, dict):
+                self._merge_semantic_trace(interactive_trace, src_root)
         else:
             interactive_trace = None
         if interactive_trace is not None:
@@ -3033,6 +3066,127 @@ class CourseVulnGymBatchRunner:
             return None
         self._secondary_llm_cache = clone
         return clone
+
+    # ------------------------------------------------------- neural retrieval
+    def _retrieval(self) -> Any | None:
+        """Lazily build the retrieval client; ``None`` means "unavailable"."""
+        if not (self.semantic_search or self.neural_rerank):
+            return None
+        if self._retrieval_client is None:
+            try:
+                from vulnagent.llm.retrieval_client import NeuralRetrievalClient
+
+                self._retrieval_client = NeuralRetrievalClient.from_settings()
+                self._semantic_summary["status"] = "ready"
+            except Exception as exc:  # noqa: BLE001 - optional capability
+                self._retrieval_client_error = f"{type(exc).__name__}: {exc}"
+                self._semantic_summary["status"] = "unavailable"
+                self._semantic_summary["errors"].append(
+                    {"stage": "client", "reason": self._retrieval_client_error})
+                LOGGER.warning(
+                    "semantic retrieval requested but unavailable: %s",
+                    self._retrieval_client_error)
+                return None
+        return self._retrieval_client
+
+    def _semantic_index_for(self, source_root: str | Path) -> Any | None:
+        from vulnagent.research.code_browser import WorkspaceCodeBrowser
+        from vulnagent.research.semantic_code_index import SemanticCodeIndex
+        from vulnagent.settings import get_settings
+
+        client = self._retrieval()
+        if client is None:
+            return None
+        key = str(Path(source_root).resolve())
+        if key in self._semantic_indexes:
+            return self._semantic_indexes[key]
+        settings = get_settings()
+        browser = WorkspaceCodeBrowser(source_root)
+        index = SemanticCodeIndex(
+            source_root,
+            browser,
+            client,
+            cache_dir=settings.semantic_cache_dir,
+            max_chunks=settings.semantic_index_max_chunks,
+            recall_k=settings.semantic_index_recall_k,
+            embed_batch_size=settings.embedding_batch_size,
+        )
+        telemetry = index.ensure_indexed()
+        self._semantic_summary["index_builds"] += 0 if telemetry.get("cache_hit") else 1
+        self._semantic_summary["cache_hits"] += 1 if telemetry.get("cache_hit") else 0
+        self._semantic_summary["chunks"] = max(
+            int(self._semantic_summary.get("chunks") or 0),
+            int(telemetry.get("chunks") or 0),
+        )
+        self._semantic_summary["status"] = str(telemetry.get("status") or "unknown")
+        if telemetry.get("status") != "ready":
+            self._semantic_summary["errors"].append({
+                "stage": "index",
+                "repo": Path(key).name,
+                "reason": telemetry.get("reason") or "",
+                "detail": str(telemetry.get("detail") or "")[:160],
+            })
+        self._semantic_indexes[key] = index
+        return index
+
+    def _neural_reranker_for(self, source_root: str | Path) -> Any | None:
+        from vulnagent.research.neural_candidate_reranker import (
+            NeuralCandidateReranker,
+        )
+
+        client = self._retrieval()
+        if client is None:
+            return None
+        return NeuralCandidateReranker(client, source_root)
+
+    def _merge_semantic_trace(
+        self, trace: dict[str, Any], source_root: str | Path
+    ) -> None:
+        """Fold per-entry index/rerank telemetry into the run-level summary."""
+        semantic = trace.get("semantic_search_telemetry")
+        if isinstance(semantic, dict):
+            for field_name in ("prebrief_calls", "tool_calls", "chunks"):
+                value = (semantic.get("telemetry") or {}).get(field_name)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    self._semantic_summary[field_name] = max(
+                        int(self._semantic_summary.get(field_name) or 0), value)
+            if semantic.get("status") not in (None, "not_configured", "ok"):
+                if len(self._semantic_summary["errors"]) < 12:
+                    self._semantic_summary["errors"].append({
+                        "stage": "prebrief",
+                        "reason": str(semantic.get("status")),
+                    })
+        neural = trace.get("neural_rerank_telemetry")
+        if isinstance(neural, dict) and neural.get("status") == "ok":
+            self._semantic_summary["rerank_calls"] += 1
+            for field_name in ("score_min", "score_max"):
+                value = neural.get(field_name)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    current = self._semantic_summary.get(field_name)
+                    if current is None:
+                        self._semantic_summary[field_name] = round(float(value), 6)
+                    elif field_name == "score_min":
+                        self._semantic_summary[field_name] = round(
+                            min(float(current), float(value)), 6)
+                    else:
+                        self._semantic_summary[field_name] = round(
+                            max(float(current), float(value)), 6)
+        elif isinstance(neural, dict) and neural.get("status") not in (None, "not_run", "skipped"):
+            if len(self._semantic_summary["errors"]) < 12:
+                self._semantic_summary["errors"].append({
+                    "stage": "neural_rerank",
+                    "reason": str(neural.get("reason") or neural.get("status")),
+                })
+
+    def _semantic_usage_summary(self, results: list[EntryResult]) -> dict[str, Any]:
+        """Manifest-level projection of the neural retrieval stage."""
+        payload = dict(self._semantic_summary)
+        payload["indexed_repos"] = len(self._semantic_indexes)
+        if self._retrieval_client_error:
+            payload["client_error"] = self._retrieval_client_error
+        if not payload["enabled"]:
+            payload["status"] = "disabled"
+        return payload
 
     @staticmethod
     def _ensemble_usage_summary(
@@ -3940,7 +4094,12 @@ class CourseVulnGymBatchRunner:
                 ),
                 "verifier_max_turns": self.verifier_max_turns,
                 "tail_fallback_cap": self.tail_fallback_cap,
+                "semantic_search": self.semantic_search,
+                "neural_rerank": self.neural_rerank,
             },
+            # One flat block so the stage report can cite a single path:
+            # index chunk counts, cache hits, prebrief/tool calls, rerank scores.
+            "semantic_retrieval": self._semantic_usage_summary(results),
             "selection_mode": self.selection_mode,
             "selection_seed": self.selection_seed,
             "manual_report_filter": list(self.selection_report_ids),
@@ -4193,6 +4352,13 @@ def _build_parser() -> argparse.ArgumentParser:
                         "skeptic; only disk-verified refutations are demoted")
     p.add_argument("--skeptic-top-k", type=int, default=8,
                    help="how many ranked candidates the skeptic reviews (default 8)")
+    p.add_argument("--semantic-search", action="store_true", default=False,
+                   help="opt in to the bge-m3 function index: Turn-0 semantic "
+                        "prebrief plus the code.semantic_search tool "
+                        "(caches under _external/semantic_cache)")
+    p.add_argument("--neural-rerank", action="store_true", default=False,
+                   help="opt in to bge-reranker-v2-m3 source-card rerank fused "
+                        "with the heuristic order via a fixed RRF")
     p.add_argument("--selection-mode",
                    choices=("blind_public", "reference_assisted"),
                    default="blind_public",
@@ -4298,6 +4464,8 @@ def main(argv: list[str] | None = None) -> int:
         enable_symbol_tools=args.enable_symbol_tools,
         enable_read_memory=args.enable_read_memory,
         enable_title_prebrief=args.enable_title_prebrief,
+        semantic_search=args.semantic_search,
+        neural_rerank=args.neural_rerank,
         enable_verifier=args.enable_verifier,
         verifier_max_turns=args.verifier_max_turns,
         cache_dir=args.offline_cache,

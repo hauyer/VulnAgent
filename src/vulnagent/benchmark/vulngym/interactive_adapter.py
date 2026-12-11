@@ -7,6 +7,7 @@ while ``course_vulngym_localize.py`` preserves 100% backward-compatible exports.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -837,6 +838,8 @@ async def _run_dual_parallel_localization(
     reranker: Any | None = None,
     enable_skeptic: bool = False,
     skeptic_top_k: int = 8,
+    neural_reranker: Any | None = None,
+    semantic_telemetry: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     from vulnagent.benchmark.course_vulngym_localize import (
@@ -1327,6 +1330,29 @@ async def _run_dual_parallel_localization(
         )
         scored_primary = list(ordered)
 
+    # Source-card cross-encoder fusion (Stage 1, neural). Also reorders only:
+    # the neural rank is fused with the heuristic rank through a fixed RRF, so
+    # a reranker outage degrades to the previous order instead of breaking the
+    # run, and no candidate is ever dropped or promoted into CONFIRMED.
+    neural_telemetry: dict[str, Any] = {
+        "enabled": neural_reranker is not None,
+        "status": "not_run",
+    }
+    if neural_reranker is not None and scored_primary:
+        neural_query = " ".join(
+            part for part in (title, cat_l1, cat_l2) if part
+        ).strip()
+        try:
+            scored_primary, neural_telemetry = neural_reranker.rerank(
+                scored_primary, neural_query)
+        except Exception as exc:  # noqa: BLE001 - optional stage, never fatal
+            LOGGER.warning("neural reranker failed, keeping order: %s", exc)
+            neural_telemetry = {
+                "enabled": True,
+                "status": "error",
+                "reason": type(exc).__name__,
+            }
+
     # Stage 3B: an adversarial reviewer may *propose* a refutation, but only a
     # quote Python re-reads on disk inside ``evidence_line ± 2`` is accepted.
     # Demoted candidates are moved to the tail, never deleted, so the decision
@@ -1752,6 +1778,9 @@ async def _run_dual_parallel_localization(
             "heuristic_score": round(float(rec.get("score") or 0.0), 6),
             "features": dict(feat.values),
             "missing": list(feat.missing),
+            "neural_rerank_score": rec.get("neural_rerank_score"),
+            "neural_rank": rec.get("neural_rank"),
+            "heuristic_rank": rec.get("heuristic_rank"),
         })
     # Avoid duplicating top-level fact_graph/read_coverage/dead_ends inside decision_traces.
     mp_compact = {
@@ -1779,6 +1808,8 @@ async def _run_dual_parallel_localization(
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "route_slice_telemetry": dict(route_slice_telemetry or {}),
         "rerank_telemetry": rerank_telemetry,
+        "neural_rerank_telemetry": neural_telemetry,
+        "semantic_search_telemetry": dict(semantic_telemetry or {}),
         "candidate_features": candidate_features,
         "skeptic_telemetry": skeptic_telemetry,
         "line_snap_count": line_snap_count,
@@ -1845,6 +1876,8 @@ async def interactive_localize_with_code_browser(
     ensemble_passes: int = 1,
     enable_skeptic: bool = False,
     skeptic_top_k: int = 8,
+    semantic_index: Any | None = None,
+    neural_reranker: Any | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
 
@@ -1984,6 +2017,28 @@ async def interactive_localize_with_code_browser(
         )
         if prebrief_text:
             hint_summary_lines.append(prebrief_text)
+    # Dense semantic prebrief: two public-advisory queries (entry handler, then
+    # dangerous sink) turned into function-level anchors. This is an *additive*
+    # clue — it never replaces title/route slices, and it is skipped entirely
+    # when the index is unavailable.
+    semantic_telemetry: dict[str, Any] = {
+        "enabled": semantic_index is not None,
+        "status": "not_configured",
+    }
+    if semantic_index is not None:
+        browser.semantic_index = semantic_index
+        try:
+            sem_text, sem_files, sem_meta = await asyncio.to_thread(
+                semantic_index.prebrief, public)
+        except Exception as exc:  # noqa: BLE001 - clue is optional
+            sem_text, sem_files = "", []
+            sem_meta = {"status": "error", "reason": type(exc).__name__}
+        semantic_telemetry = sem_meta
+        if sem_text:
+            hint_summary_lines.append(sem_text)
+            for rel in sem_files:
+                if rel not in prebrief_files:
+                    prebrief_files.append(rel)
     # High-priority preset clue for the dual/single explorers: only routes whose
     # value propagation to a sink was actually sliced. Empty when the slicer is
     # unavailable, so the prompt never claims a data-flow fact it lacks.
@@ -2016,13 +2071,24 @@ async def interactive_localize_with_code_browser(
             reranker=reranker,
             enable_skeptic=enable_skeptic,
             skeptic_top_k=skeptic_top_k,
+            neural_reranker=neural_reranker,
+            semantic_telemetry=semantic_telemetry,
         )
 
     loop = InteractiveAgentLoop(
         llm,
-        browser.as_async_tools(include_symbol_tools=enable_symbol_tools),
-        tool_descriptions=browser.tool_descriptions(include_symbol_tools=enable_symbol_tools),
-        tool_schemas=browser.tool_schemas(include_symbol_tools=enable_symbol_tools),
+        browser.as_async_tools(
+            include_symbol_tools=enable_symbol_tools,
+            include_semantic=semantic_index is not None,
+        ),
+        tool_descriptions=browser.tool_descriptions(
+            include_symbol_tools=enable_symbol_tools,
+            include_semantic=semantic_index is not None,
+        ),
+        tool_schemas=browser.tool_schemas(
+            include_symbol_tools=enable_symbol_tools,
+            include_semantic=semantic_index is not None,
+        ),
         config=InteractiveLoopConfig(
             max_turns=max(1, int(max_turns)),
             max_tool_calls_per_turn=4,
@@ -2411,6 +2477,27 @@ async def interactive_localize_with_code_browser(
     if len(validated) > 5:
         validated = _rank_interactive_findings_for_top_k(validated)
 
+    # Source-card cross-encoder fusion for the single-explorer path. Same
+    # contract as the dual path: reorder only, fused with a fixed RRF, and
+    # degrade to the heuristic order when the gateway is unavailable.
+    neural_telemetry: dict[str, Any] = {
+        "enabled": neural_reranker is not None,
+        "status": "not_run",
+    }
+    if neural_reranker is not None and validated:
+        neural_query = " ".join(part for part in (title, cat_l1, cat_l2) if part).strip()
+        try:
+            validated = neural_reranker.rerank_findings(validated, neural_query)
+            neural_telemetry = dict(getattr(neural_reranker, "last_telemetry", {}) or {})
+            neural_telemetry["enabled"] = True
+        except Exception as exc:  # noqa: BLE001 - optional stage, never fatal
+            LOGGER.warning("neural reranker failed, keeping order: %s", exc)
+            neural_telemetry = {
+                "enabled": True,
+                "status": "error",
+                "reason": type(exc).__name__,
+            }
+
     fused_added = 0
     if fuse_deterministic and len(validated) < max_findings and seed_hits:
         from vulnagent.benchmark.course_vulngym_localize import synthesize_findings
@@ -2445,6 +2532,8 @@ async def interactive_localize_with_code_browser(
         "endpoint_verifier": verifier_trace,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "route_slice_telemetry": dict(route_slice_telemetry or {}),
+        "neural_rerank_telemetry": neural_telemetry,
+        "semantic_search_telemetry": dict(semantic_telemetry or {}),
         "validated_finding_count": len(validated),
         "enclosing_anchor_added": enclosing_added,
         "caller_backtrack_added": caller_backtrack_added,
