@@ -42,10 +42,16 @@ from vulnagent.verification.patch_generator import (
     PatchGenerator,
     PatchResult,
     PatchValidation,
+    audit_patch_semantics,
 )
 from vulnagent.verification.patch_regression import (
+    LEAK_CLEAN,
+    LEAK_DETECTED,
+    LEAK_NOT_RUN,
+    LeakCheckResult,
     PatchRegressionGate,
     PatchRegressionResult,
+    classify_leak_output,
 )
 
 __all__ = [
@@ -91,6 +97,12 @@ def parse_init_stats(output: str) -> tuple[int | None, int | None]:
     return int(match.group(1)), int(match.group(2))
 
 
+def _rc_after(output: str, marker: str) -> int | None:
+    """Return the integer printed after ``marker`` (``None`` when absent)."""
+    match = re.search(re.escape(marker) + r"(-?\d+)", output or "")
+    return int(match.group(1)) if match else None
+
+
 @dataclass(slots=True)
 class ContainerPatchOutcome:
     """Everything one real validation run observed, including the bad news."""
@@ -109,6 +121,8 @@ class ContainerPatchOutcome:
     artifact_paths: dict[str, str] = field(default_factory=dict)
     notes: str = ""
     step_status: dict[str, Any] = field(default_factory=dict)
+    leak_check_status: str = LEAK_NOT_RUN
+    semantic_audit: dict[str, Any] = field(default_factory=dict)
 
     @property
     def verified(self) -> bool:
@@ -241,6 +255,59 @@ class ContainerPatchValidator:
         poc_path = out_dir / "poc.bin"
         poc_path.write_bytes(poc.read_bytes())
 
+        # Deterministic pseudo-fix audit BEFORE any container minute is spent.
+        # A diff that deletes the only free() or returns at the top of the
+        # parser is rejected here with the exact reason, so the caller can feed
+        # it back to the model instead of learning "still crashing" again.
+        semantic = audit_patch_semantics(patch_text)
+        semantic_dict = semantic.as_dict()
+        (out_dir / "semantic_audit.json").write_text(
+            json.dumps(semantic_dict, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        if not semantic.passed:
+            rejected_certificate = {
+                "schema": "patch-certificate/1",
+                "candidate_id": candidate_id,
+                "project": project,
+                "image": image,
+                "fuzzer": fuzzer,
+                "patch_sha256": _sha256_of(patch_path),
+                "poc_sha256": _sha256_of(poc_path),
+                "build_identity_changed": False,
+                "verified": False,
+                "fix_validated": False,
+                "leak_check_status": LEAK_NOT_RUN,
+                "semantic_audit": semantic_dict,
+                "notes": "rejected_before_build: " + ",".join(semantic.flags),
+                "logs": {"semantic_audit": str((out_dir / "semantic_audit.json").resolve())},
+            }
+            (out_dir / "patch_certificate.json").write_text(
+                json.dumps(rejected_certificate, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            return ContainerPatchOutcome(
+                applies_cleanly=False,
+                patched_build_sha256="",
+                vuln_build_sha256="",
+                poc_exit_code=None,
+                poc_no_longer_triggers=None,
+                new_crashes_on_fixed=None,
+                ft_baseline=None,
+                ft_fixed=None,
+                regression=None,
+                patch_result=None,
+                certificate=rejected_certificate,
+                artifact_paths={
+                    "patch_diff": str(patch_path.resolve()),
+                    "semantic_audit": str((out_dir / "semantic_audit.json").resolve()),
+                    "certificate": str((out_dir / "patch_certificate.json").resolve()),
+                },
+                notes="rejected_before_build: " + ",".join(semantic.flags),
+                step_status={"semantic_audit": {
+                    "status": "rejected", "flags": list(semantic.flags)}},
+                leak_check_status=LEAK_NOT_RUN,
+                semantic_audit=semantic_dict,
+            )
+
         run_id = f"patch-{uuid.uuid4().hex[:8]}"
         ws = _posix(out_dir.resolve())
         corpus_mount = _posix(corpus_dir.resolve())
@@ -294,6 +361,15 @@ class ContainerPatchValidator:
             "echo POC_RC=$?",
             f"/out/{fuzzer} /corpus -runs=0 > /ws/corpus_regression.log 2>&1",
             "echo REG_RC=$?",
+            # Leak gate: the same rebuilt binary, the same inputs, but with LSan
+            # armed. A clean exit here is the only honest "clean" state; a
+            # container without ptrace reports itself instead of pretending.
+            "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "
+            f"/out/{fuzzer} /ws/poc.bin > /ws/leak_poc.log 2>&1",
+            "echo LEAK_POC_RC=$?",
+            "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "
+            f"/out/{fuzzer} /corpus -runs=0 > /ws/leak_corpus.log 2>&1",
+            "echo LEAK_CORPUS_RC=$?",
             "true",
         ])
         rc_all, out_all, st_all = self._run_step(
@@ -351,6 +427,17 @@ class ContainerPatchValidator:
         ft_fixed = parse_init_stats(regression_text)[1]
         new_crashes = bool(_SANITIZER_ERROR_RE.search(regression_text))
 
+        leak_runs: list[tuple[int | None, str]] = []
+        for log_name, marker in (("leak_poc.log", "LEAK_POC_RC="),
+                                 ("leak_corpus.log", "LEAK_CORPUS_RC=")):
+            log_file = out_dir / log_name
+            leak_runs.append((
+                _rc_after(out_all, marker),
+                log_file.read_text(encoding="utf-8", errors="replace")
+                if log_file.is_file() else "",
+            ))
+        leak = classify_leak_output(leak_runs)
+
         regression = self.gate.evaluate(
             candidate_id=candidate_id,
             pov_triggers_on_fixed=not replay_clean,
@@ -360,7 +447,10 @@ class ContainerPatchValidator:
             notes=(
                 "poc_after_rc=" + str(poc_rc)
                 + f"; compile_rc_ok={compile_ok}"
+                + f"; leak={leak.status}"
             ),
+            leak_status=leak.status,
+            semantic_passed=semantic.passed,
         )
 
         refs_build = str((out_dir / "compile.log").resolve())
@@ -413,12 +503,18 @@ class ContainerPatchValidator:
             },
             "fix_validated": regression.fix_validated,
             "verified": promoted.verified,
+            "leak_check_status": leak.status,
+            "leak_check_reason": leak.reason,
+            "semantic_audit": semantic_dict,
             "notes": notes_extra or promoted.note,
             "logs": {
                 "apply": str((out_dir / "apply.log").resolve()),
                 "compile": refs_build,
                 "poc_after": refs_replay[0],
                 "regression": refs_regression[0],
+                "leak_poc": str((out_dir / "leak_poc.log").resolve()),
+                "leak_corpus": str((out_dir / "leak_corpus.log").resolve()),
+                "semantic_audit": str((out_dir / "semantic_audit.json").resolve()),
             },
         }
         (out_dir / "patch_certificate.json").write_text(
@@ -448,4 +544,6 @@ class ContainerPatchValidator:
             artifact_paths=artifact_paths,
             notes=notes_extra,
             step_status=step_status,
+            leak_check_status=leak.status,
+            semantic_audit=semantic_dict,
         )

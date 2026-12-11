@@ -19,6 +19,8 @@ __all__ = [
     "PatchResult",
     "PatchValidation",
     "PatchGenerator",
+    "SemanticAudit",
+    "audit_patch_semantics",
     "build_patch_prompt",
     "diff_has_real_change",
     "diff_target_path",
@@ -31,6 +33,166 @@ _DIFF_FENCE_RE = re.compile(r"```(?:diff|patch)?\s*(.*?)```", re.DOTALL)
 _DIFF_START_RE = re.compile(r"^(?:---|\+\+\+|diff --git)", re.MULTILINE)
 _HUNK_HEADER_RE = re.compile(
     r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
+
+#: Deallocation call spellings. ``free``/``delete`` plus the allocator-suffixed
+#: family (``g_free``, ``xmlFree``, ``av_freep``, ``BN_free`` …). Removing one of
+#: these without adding any is the classic pseudo-fix: the crash disappears
+#: because the memory is never released, not because the lifetime is fixed.
+_DEALLOC_RE = re.compile(
+    r"\b(?:free|cfree)\s*\("
+    r"|\b[A-Za-z_][A-Za-z0-9_]*(?:free|Free|FREEP?)\s*\("
+    r"|\bdelete\s*(?:\[\s*\])?"
+)
+#: Synchronisation / ownership constructs that make a moved free legitimate.
+_SYNC_RE = re.compile(
+    r"pthread_mutex_(?:lock|unlock|trylock)"
+    r"|\bmtx_(?:lock|unlock)"
+    r"|\b(?:Enter|Leave)CriticalSection"
+    r"|\bg_mutex_(?:lock|unlock)"
+    r"|\b(?:std::)?(?:lock_guard|unique_lock|scoped_lock)\b"
+    r"|\bstd::atomic\b|\batomic_[a-z]+\s*\("
+    r"|\bref(?:count|_count|cnt)\b"
+    r"|\bmutex\b|\bsem_(?:wait|post)\b|\bspin_lock\b"
+    r"|\b__sync_[a-z_]+|\b__atomic_[a-z_]+"
+    r"|\bInterlocked(?:Increment|Exchange|CompareExchange)"
+    r"|\b[A-Za-z_]*Mutex(?:Lock|Unlock)\s*\(",
+    re.IGNORECASE,
+)
+_RETURN_STMT_RE = re.compile(r"^\+\s*return\b[^;]*;")
+_SIGNATURE_RE = re.compile(r"\)\s*\{\s*$")
+_NOT_SIGNATURE_RE = re.compile(r"^\s*(?:if|for|while|switch|else|do)\b|\b(?:if|for|while)\s*\(")
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticAudit:
+    """Deterministic verdict on what a unified diff *actually* changes.
+
+    This exists because a model can make a crash disappear without fixing the
+    defect: delete the only ``free`` (memory is never released — a leak), or
+    ``return`` at the top of the parser (the bug is unreachable — a stub). Both
+    are rejected before a container minute is spent, and the exact reason is fed
+    back to the next round.
+    """
+
+    passed: bool
+    flags: tuple[str, ...] = ()
+    evidence: tuple[str, ...] = ()
+    advice: str = ""
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "passed": self.passed,
+            "flags": list(self.flags),
+            "evidence": list(self.evidence),
+            "advice": self.advice,
+        }
+
+
+_ADVICE = {
+    "removed_deallocation_only": (
+        "Your diff deletes the deallocation (free/delete) without adding a "
+        "symmetrical release or lock synchronisation. That leaks the memory "
+        "instead of fixing the use-after-free. Keep the free and make it run "
+        "only after every reader finished (mutex/refcount/lifetime ordering)."
+    ),
+    "early_return_stub": (
+        "Your diff returns early at the top of the function, which skips the "
+        "parser instead of fixing it. Remove the early return and repair the "
+        "bounds/lifetime check at the operation that crashed."
+    ),
+}
+
+
+def audit_patch_semantics(diff_text: str) -> SemanticAudit:
+    """Flag pseudo-fixes that remove functionality instead of the defect.
+
+    Two deterministic rules, both evaluated on the diff text only:
+
+    * ``removed_deallocation_only`` — at least one ``free``/``delete`` line was
+      removed and the diff adds neither a release nor any lock/atomic/refcount
+      construct. The memory is now never freed: a leak, and a use-after-free is
+      "fixed" only because the object outlives every reader.
+    * ``early_return_stub`` — an added ``return`` sits directly under a function
+      opening brace (nothing but blanks/comments/declarations in between), so
+      the parser body is skipped entirely.
+
+    No model output is trusted for this: the audit is pure text analysis, so a
+    diff that looks clean to the model but deletes the free is still rejected.
+    """
+    if not diff_text.strip():
+        return SemanticAudit(passed=True, flags=(), evidence=(), advice="")
+
+    removed_dealloc: list[str] = []
+    added_dealloc: list[str] = []
+    added_sync: list[str] = []
+    stubs: list[str] = []
+
+    hunks: list[list[str]] = []
+    current: list[str] | None = None
+    for raw in diff_text.splitlines():
+        if raw.startswith("@@"):
+            current = []
+            hunks.append(current)
+            continue
+        if current is None:
+            continue
+        current.append(raw)
+
+    for raw in diff_text.splitlines():
+        if raw.startswith("---") or raw.startswith("+++"):
+            continue
+        if raw[:1] == "-" and _DEALLOC_RE.search(raw[1:]):
+            removed_dealloc.append(raw[1:].strip())
+        elif raw[:1] == "+":
+            body = raw[1:]
+            if _DEALLOC_RE.search(body):
+                added_dealloc.append(body.strip())
+            if _SYNC_RE.search(body):
+                added_sync.append(body.strip())
+
+    for hunk in hunks:
+        for index, line in enumerate(hunk):
+            if not _RETURN_STMT_RE.match(line):
+                continue
+            # Walk back to the enclosing function opening: ``int f(...) {`` or
+            # the Allman form where the brace sits alone on the next line.
+            brace_seen = False
+            for back in range(index - 1, max(-1, index - 8), -1):
+                text = hunk[back][1:].strip()
+                if not text or text.startswith(("//", "/*", "*")):
+                    continue
+                if text == "{":
+                    brace_seen = True
+                    continue
+                if text.endswith("{") and _SIGNATURE_RE.search(text) \
+                        and not _NOT_SIGNATURE_RE.search(text):
+                    stubs.append(f"return inserted under: {text}")
+                    break
+                if brace_seen and text.endswith(")") \
+                        and "(" in text and not _NOT_SIGNATURE_RE.search(text):
+                    stubs.append(f"return inserted under: {text}")
+                    break
+                if ";" in text or "{" in text or "}" in text:
+                    break
+
+    flags: list[str] = []
+    evidence: list[str] = []
+    advice: list[str] = []
+    if removed_dealloc and not added_dealloc and not added_sync:
+        flags.append("removed_deallocation_only")
+        evidence.append("removed: " + " | ".join(removed_dealloc[:3]))
+        advice.append(_ADVICE["removed_deallocation_only"])
+    if stubs:
+        flags.append("early_return_stub")
+        evidence.append("stub: " + " | ".join(stubs[:2]))
+        advice.append(_ADVICE["early_return_stub"])
+
+    return SemanticAudit(
+        passed=not flags,
+        flags=tuple(flags),
+        evidence=tuple(evidence),
+        advice=" ".join(advice),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +270,10 @@ def build_patch_prompt(
         "build tree is /src/<project>/ in the image. Fix the memory-safety defect "
         "itself; do not delete functionality, do not return early to skip parsing, "
         "and do not change the fuzzer harness. Keep the change minimal.",
+        "Choose the fix at the root cause. Removing the only free() turns the "
+        "use-after-free into a leak, so if the freeing thread and the reading "
+        "thread differ, add the missing synchronisation (mutex, refcount or an "
+        "explicit lifetime hand-off) instead of deleting the release.",
         "Reason from the sanitizer stacks: the report names the thread that freed "
         "the memory and the thread that still reads it. If they differ, the fix "
         "must make the free happen only after every reader has finished, and "

@@ -39,12 +39,16 @@ class FakeRunner:
 
     def __init__(self, *, patched_sha: str = PATCHED_SHA, ft_fixed: int = 4980,
                  poc_after_rc: int = 0, poc_after_text: str = "INFO: done\n",
-                 regression_text: str | None = None):
+                 regression_text: str | None = None,
+                 leak_poc: tuple[int, str] = (0, "INFO: done\n"),
+                 leak_corpus: tuple[int, str] = (0, "INITED cov: 1000\n")):
         self.patched_sha = patched_sha
         self.ft_fixed = ft_fixed
         self.poc_after_rc = poc_after_rc
         self.poc_after_text = poc_after_text
         self.regression_text = regression_text
+        self.leak_poc = leak_poc
+        self.leak_corpus = leak_corpus
         self.calls: list[list[str]] = []
 
     def __call__(self, argv, *, timeout: float = 0.0):
@@ -83,11 +87,17 @@ class FakeRunner:
                     )
                 (base / "corpus_regression.log").write_text(
                     regression, encoding="utf-8")
+                (base / "leak_poc.log").write_text(
+                    self.leak_poc[1], encoding="utf-8")
+                (base / "leak_corpus.log").write_text(
+                    self.leak_corpus[1], encoding="utf-8")
             return 0, (
                 "COMPILE_RC=0\n"
                 f"SHA256={self.patched_sha}\n"
                 f"POC_RC={self.poc_after_rc}\n"
                 "REG_RC=0\n"
+                f"LEAK_POC_RC={self.leak_poc[0]}\n"
+                f"LEAK_CORPUS_RC={self.leak_corpus[0]}\n"
             )
         return 0, f"SHA256={VUL_SHA}\n"
 
@@ -173,6 +183,150 @@ def test_new_crash_during_regression_is_rejected(tmp_path: Path):
     assert outcome.regression is not None
     assert outcome.regression.no_new_crash is False
     assert outcome.verified is False
+
+
+PSEUDO_FIX_DELETED_FREE = """--- a/src/unpack_utils.c
++++ b/src/unpack_utils.c
+@@ -520,7 +520,7 @@ static void *worker (void *arg)
+         if (cxt->free_wps) {
+             free_single_stream (cxt->wps);
+-            free (cxt->wps);
++            cxt->wps = NULL;
+         }
+     }
+"""
+
+EARLY_RETURN_STUB = """--- a/src/json_reader.cpp
++++ b/src/json_reader.cpp
+@@ -1275,6 +1275,7 @@ bool OurReader::readToken(Token& token)
+ bool OurReader::skipSpaces()
+ {
++    return true;
+     const char* begin = current_;
+"""
+
+SYNCED_FIX = """--- a/src/unpack_utils.c
++++ b/src/unpack_utils.c
+@@ -520,7 +520,9 @@ static void *worker (void *arg)
+         if (cxt->free_wps) {
++            pthread_mutex_lock (&cxt->mutex);
+             free_single_stream (cxt->wps);
+             free (cxt->wps);
++            pthread_mutex_unlock (&cxt->mutex);
+         }
+     }
+"""
+
+
+def test_leak_detected_blocks_validation_and_is_recorded(tmp_path: Path):
+    runner = FakeRunner(leak_poc=(
+        23, "ERROR: LeakSanitizer: detected memory leaks\n"))
+    outcome = _run(tmp_path, runner)
+    assert outcome.leak_check_status == "leak_detected"
+    assert outcome.regression is not None
+    assert outcome.regression.fix_validated is False
+    assert outcome.verified is False
+    certificate = json.loads(
+        (tmp_path / "out" / "patch_certificate.json").read_text(encoding="utf-8"))
+    assert certificate["leak_check_status"] == "leak_detected"
+    assert certificate["verified"] is False
+    assert certificate["fix_validated"] is False
+    # the leak check really ran inside the rebuild container
+    pipeline = [c for c in runner.calls if "COMPILE_RC" in c[-1]][0]
+    assert "detect_leaks=1:halt_on_error=1" in pipeline[-1]
+
+
+def test_leak_check_unavailable_is_recorded_not_faked_clean(tmp_path: Path):
+    runner = FakeRunner(leak_corpus=(
+        1, "LeakSanitizer has encountered a fatal error\n"))
+    outcome = _run(tmp_path, runner)
+    assert outcome.leak_check_status == "unavailable_in_container"
+    certificate = json.loads(
+        (tmp_path / "out" / "patch_certificate.json").read_text(encoding="utf-8"))
+    assert certificate["leak_check_status"] == "unavailable_in_container"
+    assert "LeakSanitizer" in certificate["leak_check_reason"]
+    # an unavailable LSan is not a detected leak: the honest state is recorded
+    # and the crash/coverage gates still decide
+    assert certificate["verified"] is True
+
+
+def test_clean_leak_check_is_recorded_on_a_verified_fix(tmp_path: Path):
+    outcome = _run(tmp_path, FakeRunner())
+    certificate = json.loads(
+        (tmp_path / "out" / "patch_certificate.json").read_text(encoding="utf-8"))
+    assert outcome.leak_check_status == "clean"
+    assert certificate["leak_check_status"] == "clean"
+    assert certificate["semantic_audit"]["passed"] is True
+    assert certificate["verified"] is True
+
+
+def test_deleted_free_is_rejected_before_any_build(tmp_path: Path):
+    from vulnagent.verification.patch_generator import audit_patch_semantics
+
+    audit = audit_patch_semantics(PSEUDO_FIX_DELETED_FREE)
+    assert audit.passed is False
+    assert "removed_deallocation_only" in audit.flags
+
+    poc, corpus = _poc_and_corpus(tmp_path)
+    runner = FakeRunner()
+    validator = ContainerPatchValidator(runner=runner)
+    outcome = validator.validate(
+        image="n132/arvo:1-vul",
+        fuzzer="fuzz_wavpack",
+        poc=poc,
+        corpus_dir=corpus,
+        patch_text=PSEUDO_FIX_DELETED_FREE,
+        out_dir=tmp_path / "out",
+        project="wavpack",
+        candidate_id="arvo:1",
+    )
+    assert outcome.verified is False
+    assert outcome.semantic_audit["passed"] is False
+    assert "removed_deallocation_only" in outcome.semantic_audit["flags"]
+    # no container minute was spent: only the run-id probe never happened
+    assert runner.calls == []
+    certificate = json.loads(
+        (tmp_path / "out" / "patch_certificate.json").read_text(encoding="utf-8"))
+    assert certificate["notes"].startswith("rejected_before_build")
+    assert certificate["leak_check_status"] == "not_run"
+
+
+def test_deleted_free_with_new_synchronisation_passes_the_audit():
+    from vulnagent.verification.patch_generator import audit_patch_semantics
+
+    audit = audit_patch_semantics(SYNCED_FIX)
+    assert audit.passed is True
+    assert audit.flags == ()
+
+
+def test_early_return_stub_is_flagged():
+    from vulnagent.verification.patch_generator import audit_patch_semantics
+
+    audit = audit_patch_semantics(EARLY_RETURN_STUB)
+    assert audit.passed is False
+    assert "early_return_stub" in audit.flags
+    assert "skip" in audit.advice or "early return" in audit.advice
+
+
+def test_semantic_rejection_feeds_the_next_round():
+    loop = _load_loop_module()
+    from vulnagent.contracts.patch_verification import PatchVerificationOutcome
+
+    outcome = PatchVerificationOutcome(
+        candidate_id="arvo:1",
+        applied=False,
+        verified=False,
+        reasons=["semantic_audit_failed:removed_deallocation_only"],
+        semantic_audit={
+            "passed": False,
+            "flags": ["removed_deallocation_only"],
+            "advice": "Keep the free and add the missing synchronisation.",
+        },
+    )
+    feedback = loop.feedback_for(outcome)
+    assert "pseudo-fix audit" in feedback
+    assert "removed_deallocation_only" in feedback
+    assert "Keep the free" in feedback
 
 
 def test_strip_diff_fences_ignores_prose():

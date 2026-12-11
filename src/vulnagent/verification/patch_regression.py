@@ -44,11 +44,104 @@ __all__ = [
     "PatchRegressionResult",
     "PatchRegressionGate",
     "DEFAULT_COVERAGE_DROP_TOLERANCE",
+    "LEAK_CLEAN",
+    "LEAK_DETECTED",
+    "LEAK_UNAVAILABLE",
+    "LEAK_NOT_RUN",
+    "LeakCheckResult",
+    "classify_leak_output",
 ]
 
 #: A fixed build whose ``ft`` drops by more than this fraction of the
 #: pre-fix baseline fails the coverage-not-collapsed gate.
 DEFAULT_COVERAGE_DROP_TOLERANCE = 0.10
+
+#: LeakSanitizer verdicts written to ``patch_certificate.json``.
+LEAK_CLEAN = "clean"
+LEAK_DETECTED = "leak_detected"
+LEAK_UNAVAILABLE = "unavailable_in_container"
+LEAK_NOT_RUN = "not_run"
+
+_LEAK_ERROR = "ERROR: LeakSanitizer: detected memory leaks"
+_LEAK_FATAL_MARKERS = (
+    "LeakSanitizer has encountered a fatal error",
+    "LeakSanitizer does not work under ptrace",
+    "failed to ptrace",
+    "ptrace",
+    "LeakSanitizer is not supported",
+    "unable to suspend",
+    "Cannot allocate memory",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LeakCheckResult:
+    """Outcome of one ``ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`` run.
+
+    ``clean`` is only ever reported when LSan really ran and exited 0; a
+    container that cannot support LSan (no ptrace, seccomp) is reported as
+    ``unavailable_in_container`` with the observed stderr, never as clean.
+    """
+
+    status: str
+    reason: str = ""
+    exit_codes: tuple[int | None, ...] = ()
+
+    @property
+    def blocks_validation(self) -> bool:
+        return self.status == LEAK_DETECTED
+
+    @property
+    def honest(self) -> bool:
+        return self.status in (LEAK_CLEAN, LEAK_DETECTED, LEAK_UNAVAILABLE, LEAK_NOT_RUN)
+
+
+def classify_leak_output(
+    runs: list[tuple[int | None, str]],
+) -> LeakCheckResult:
+    """Map raw LSan run outputs onto the three real certificate states.
+
+    ``runs`` is one ``(exit_code, output)`` pair per leak-checked input set
+    (the PoC replay and the corpus regression). An exit code of ``None`` means
+    the step never produced one (timeout), which is not evidence of a leak but
+    also not evidence of cleanliness.
+    """
+    if not runs:
+        return LeakCheckResult(status=LEAK_NOT_RUN, reason="no leak check was executed")
+    codes = tuple(rc for rc, _ in runs)
+    for rc, out in runs:
+        if _LEAK_ERROR in (out or ""):
+            return LeakCheckResult(
+                status=LEAK_DETECTED,
+                reason=_LEAK_ERROR,
+                exit_codes=codes,
+            )
+    for rc, out in runs:
+        text = out or ""
+        for marker in _LEAK_FATAL_MARKERS:
+            if marker.lower() in text.lower():
+                return LeakCheckResult(
+                    status=LEAK_UNAVAILABLE,
+                    reason=f"LeakSanitizer unavailable in container: {marker}",
+                    exit_codes=codes,
+                )
+    if all(rc == 0 for rc in codes):
+        return LeakCheckResult(
+            status=LEAK_CLEAN,
+            reason="LSan ran and exited 0 on the PoC replay and the regression corpus",
+            exit_codes=codes,
+        )
+    if any(rc is None for rc in codes):
+        return LeakCheckResult(
+            status=LEAK_NOT_RUN,
+            reason="a leak-check step timed out or was skipped",
+            exit_codes=codes,
+        )
+    return LeakCheckResult(
+        status=LEAK_NOT_RUN,
+        reason=f"leak-check steps exited non-zero without an LSan report: {codes}",
+        exit_codes=codes,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +215,8 @@ class PatchRegressionGate:
         ft_fixed: int | None,
         notes: str = "",
         oracle_functional_ok: bool | None = None,
+        leak_status: str = LEAK_NOT_RUN,
+        semantic_passed: bool = True,
     ) -> PatchRegressionResult:
         """Evaluate the post-patch regression gates.
 
@@ -145,6 +240,13 @@ class PatchRegressionGate:
             missing oracle leaves the legacy three-condition semantics in place
             rather than failing an un-wired prototype. The authoritative fix gate
             (``ReplayVerifier``) fail-closes on a missing oracle.
+        leak_status:
+            ``clean`` / ``leak_detected`` / ``unavailable_in_container`` /
+            ``not_run``. A detected leak blocks validation outright; an
+            unavailable LSan is recorded but does not fabricate a leak.
+        semantic_passed:
+            Result of the deterministic diff audit. A pseudo-fix (deleted
+            deallocation only, early-return stub) can never validate.
         """
         pov_ok = pov_triggers_on_fixed is False
         crashes_ok = new_crashes_on_fixed is False
@@ -152,13 +254,24 @@ class PatchRegressionGate:
         # Stage D: an actively-failed behavior oracle blocks validation; a
         # not-yet-wired oracle (None) does not fail the prototype gate.
         oracle_ok = oracle_functional_ok is not False
+        leaks_ok = leak_status != LEAK_DETECTED
 
-        fix_validated = bool(pov_ok and crashes_ok and cov_ok is True and oracle_ok)
+        fix_validated = bool(
+            pov_ok and crashes_ok and cov_ok is True and oracle_ok
+            and leaks_ok and semantic_passed
+        )
 
         if fix_validated:
             verdict = VERDICT_REPRODUCED_AND_FIXED
         else:
             verdict = VERDICT_FAULT_REPRODUCED_FIX_UNVALIDATED
+
+        extra = []
+        if not leaks_ok:
+            extra.append("leak_detected")
+        if not semantic_passed:
+            extra.append("semantic_audit_failed")
+        merged_notes = "; ".join(x for x in (notes, ",".join(extra)) if x)
 
         return PatchRegressionResult(
             candidate_id=candidate_id,
@@ -169,7 +282,7 @@ class PatchRegressionGate:
             ft_fixed=ft_fixed,
             fix_validated=fix_validated,
             verdict_label=verdict,
-            notes=notes,
+            notes=merged_notes,
         )
 
     def evaluate_from_replay(

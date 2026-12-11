@@ -166,6 +166,12 @@ class ContainerPatchVerificationAdapter:
         reasons: list[str] = []
         if not outcome.applies_cleanly:
             reasons.append("patch_did_not_apply_or_build_unchanged")
+        semantic = dict(certificate.get("semantic_audit") or {})
+        if semantic and not bool(semantic.get("passed", True)):
+            flags = ",".join(str(f) for f in semantic.get("flags") or [])
+            reasons.append(f"semantic_audit_failed:{flags}")
+        if str(certificate.get("leak_check_status") or "") == "leak_detected":
+            reasons.append("leak_detected")
         if not bool(getattr(outcome, "poc_no_longer_triggers", False)):
             reasons.append("poc_still_triggers")
         if regression is not None and not bool(regression.fix_validated):

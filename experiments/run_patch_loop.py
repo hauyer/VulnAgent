@@ -235,6 +235,20 @@ def feedback_for(outcome) -> str:
     lines: list[str] = []
     reasons = set(getattr(outcome, "reasons", []) or [])
     logs = dict(getattr(outcome, "logs", {}) or {})
+    semantic = dict(getattr(outcome, "semantic_audit", {}) or {})
+    if any(str(r).startswith("semantic_audit_failed") for r in reasons):
+        flags = ",".join(str(f) for f in semantic.get("flags") or [])
+        lines.append(
+            "your diff was rejected by the deterministic pseudo-fix audit "
+            f"({flags}) before any build ran. "
+            + str(semantic.get("advice") or "")
+        )
+        return "\n".join(lines)
+    if "leak_detected" in reasons:
+        lines.append(
+            "the rebuilt binary passes the crash replay but LeakSanitizer reports "
+            "leaked memory, so this is a leak, not a fix. Restore the release and "
+            "fix the ordering/lifetime instead.")
     if not getattr(outcome, "applied", False):
         for label, key in (("apply", "apply"), ("compile", "compile")):
             path = logs.get(key) or ""
@@ -372,6 +386,8 @@ async def main_async(args: argparse.Namespace) -> int:
             "ft_fixed": outcome.ft_fixed,
             "fix_validated": outcome.fix_validated,
             "verified": outcome.verified,
+            "leak_check_status": outcome.leak_check_status,
+            "semantic_audit": dict(outcome.semantic_audit),
             "reasons": list(outcome.reasons),
             "notes": outcome.notes,
         }
