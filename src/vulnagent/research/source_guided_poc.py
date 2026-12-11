@@ -529,6 +529,25 @@ def _first_json_object(text: str) -> Any:
 
 
 # --------------------------------------------------------------------- stages
+async def ask_structured(
+    llm: BaseLLM, prompt: str, **kwargs: Any,
+) -> Any:
+    """Structured extraction call, with the reasoning budget switched off.
+
+    Reasoning models spend the whole completion budget on hidden reasoning
+    when the prompt carries a dozen code blocks, and the gateway then returns a
+    reasoning-only response that carries no usable JSON.  Asking for no
+    reasoning is both cheaper and deterministic; providers that do not know the
+    option still get one plain retry instead of failing the pass.
+    """
+    try:
+        return await llm.generate(prompt, reasoning_effort="off", **kwargs)
+    except (TypeError, ValueError) as exc:
+        if "reasoning_effort" not in str(exc).lower():
+            raise
+        return await llm.generate(prompt, **kwargs)
+
+
 async def mine_hypotheses(
     llm: BaseLLM | None, *,
     target: str,
@@ -552,8 +571,8 @@ async def mine_hypotheses(
             prompt + "\nPrevious output failed parsing (" + last_error +
             "). Return strictly the JSON object described above.")
         try:
-            raw = await llm.generate(
-                ask, max_tokens=max_output_tokens, temperature=0.2,
+            raw = await ask_structured(
+                llm, ask, max_tokens=max_output_tokens, temperature=0.2,
                 response_format={"type": "json_object"})
         except Exception as exc:  # noqa: BLE001 - degrade, never crash a run
             last_error = f"{type(exc).__name__}: {str(exc)[:100]}"
@@ -597,7 +616,7 @@ async def synthesize_generator(
         evidence=evidence, min_samples=min_samples, max_samples=max_samples,
         max_bytes=max_bytes)
     try:
-        raw = await llm.generate(prompt, max_tokens=2600, temperature=0.2)
+        raw = await ask_structured(llm, prompt, max_tokens=2600, temperature=0.2)
         usage["calls"] += 1
         _add_usage(usage, raw)
     except Exception as exc:  # noqa: BLE001

@@ -1041,3 +1041,11 @@ def test_cli_and_campaign_expose_the_source_guided_switch():
     assert "source_guided_poc=args.enable_source_guided_seeds" in source
     run_source = inspect.getsource(module.run_campaign)
     assert "source_guided_poc=source_guided_poc" in run_source
+
+
+def test_seed_evolution_is_callable_with_the_run_info(tmp_path):
+    """Regression: the fuzz loop passes ``info`` positionally; the signature
+    must accept it or the whole run dies after the first fuzz chunk."""
+    runner = ArvoCaseRunner("arvo:1", tmp_path / "out", seed_evolution=True)
+    event, crashes = runner._maybe_seed_evolution(_sg_info())
+    assert event is None and crashes == []

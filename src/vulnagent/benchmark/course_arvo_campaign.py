@@ -1970,6 +1970,7 @@ class ArvoCaseRunner:
 
     def _maybe_seed_evolution(
         self,
+        info: dict[str, Any],
         *,
         coverage_history: Sequence[RoundObservation] = (),
         remaining_budget_seconds: float = 0.0,
@@ -3936,7 +3937,8 @@ def main(argv: list[str] | None = None) -> int:
         force=True,
     )
     llm_client = None
-    if args.llm_guided_seeds or args.enable_seed_evolution:
+    if (args.llm_guided_seeds or args.enable_seed_evolution
+            or args.enable_source_guided_seeds):
         from vulnagent.llm.router import LLMRouter
         from vulnagent.settings import get_settings
 

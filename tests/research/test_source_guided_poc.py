@@ -14,6 +14,8 @@ that matter for the campaign:
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 from pathlib import Path
 from typing import Any, Sequence
@@ -315,3 +317,37 @@ def test_hypothesis_cap_is_respected(tmp_path: Path) -> None:
     hyps = parse_hypotheses(_hypotheses_json(), max_hypotheses=1)
     assert len(hyps) == 1
     assert DEFAULT_MAX_HYPOTHESES == 3
+
+def test_ask_structured_turns_reasoning_off():
+    from vulnagent.research.source_guided_poc import ask_structured
+
+    class _Recorder:
+        def __init__(self):
+            self.kwargs = []
+
+        async def generate(self, prompt, **kwargs):
+            self.kwargs.append(kwargs)
+            return '{"ok": true}'
+
+    llm = _Recorder()
+    out = asyncio.run(ask_structured(llm, "q", max_tokens=64))
+    assert out == '{"ok": true}'
+    assert llm.kwargs[0]["reasoning_effort"] == "off"
+
+
+def test_ask_structured_falls_back_when_option_is_unknown():
+    from vulnagent.research.source_guided_poc import ask_structured
+
+    class _Old:
+        def __init__(self):
+            self.calls = 0
+
+        async def generate(self, prompt, **kwargs):
+            self.calls += 1
+            if "reasoning_effort" in kwargs:
+                raise TypeError("unsupported LLM options: reasoning_effort")
+            return "ok"
+
+    llm = _Old()
+    assert asyncio.run(ask_structured(llm, "q")) == "ok"
+    assert llm.calls == 2
