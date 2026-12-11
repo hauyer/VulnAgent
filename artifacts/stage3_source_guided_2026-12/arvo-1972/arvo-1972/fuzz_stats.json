@@ -1,0 +1,30 @@
+{
+  "cov_init": 6676,
+  "cov_final": 6865,
+  "ft_final": 0,
+  "n_runs": 16385,
+  "exec_per_sec": 88,
+  "seconds": 185.4,
+  "rounds": [
+    {
+      "round": 1,
+      "budget_seconds": 180.0,
+      "elapsed_seconds": 185.4,
+      "rc": 0,
+      "exec_per_sec": 89,
+      "cov_init": 6676,
+      "cov_final": 6865,
+      "n_runs": 16385,
+      "artifacts": 0,
+      "non_target_artifacts": 0,
+      "log": "fuzz.log"
+    }
+  ],
+  "round_count": 1,
+  "non_target_restarts": 0,
+  "rejected_non_target_crashes": 0,
+  "throughput_risk": "low_exec_per_sec",
+  "last_round_cov": 6865,
+  "fuzz_seconds_actual": 180.0,
+  "total_fuzz_seconds_actual": 360.0
+}

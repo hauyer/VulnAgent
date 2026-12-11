@@ -1,0 +1,234 @@
+=== START 44574 2026-12-12T04:06:29.0891086+08:00
+2026-12-12 04:06:32,258 INFO exec: docker run --pull=never --rm --network none n132/arvo:44574-vul /bin/bash -c 'cat /bin/arvo; echo '"'"'===OUT==='"'"'; ls -1 /out'
+2026-12-12 04:06:33,065 INFO [arvo-campaign] arvo:44574 step 1 discover_target
+2026-12-12 04:06:33,065 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'set -e
+mkdir -p /ws/seed_raw/zip /ws/seed_raw/harvest
+unzip -o -j /out/jplist_fuzzer_seed_corpus.zip -d /ws/seed_raw/zip/ >/dev/null 2>&1 || true
+cp /out/jplist.dict /ws/fuzzer.dict 2>/dev/null || true
+set -u
+RAW=/ws/seed_raw
+HARV="$RAW/harvest"
+IDX="$RAW/harvest_index.tsv"
+mkdir -p "$HARV"
+: > "$IDX"
+: > "$RAW/harvest_dup.txt"
+: > "$RAW/harvest_candidates.txt"
+MAXB=262144
+ROOTS='"'"''"'"'
+for d in /src/*/; do
+  [ -d "$d" ] || continue
+  base=$(basename "$d")
+  case "$base" in llvm-project|compiler-rt|libfuzzer|libfuzzer-*|aflplusplus|honggfuzz) continue;; esac
+  ROOTS="$ROOTS $d"
+done
+[ -n "$ROOTS" ] || ROOTS=/src
+echo "SEED_ROOTS=$ROOTS"
+# signal A: conventionally named sample directories (generic semantics)
+find $ROOTS -type f -size -${MAXB}c -size +0c \
+  -not -path '"'"'*/build/*'"'"' -not -path '"'"'*/CMakeFiles/*'"'"' \
+  -not -path '"'"'*/.git/*'"'"' -not -path '"'"'*/node_modules/*'"'"' \
+  -not -path '"'"'*/__pycache__/*'"'"' \
+  -regextype posix-extended -regex ".*/(tests?|testdata|testsdata|examples?|demos?|samples?|corpus|fuzz(ing)?|regression|regress|fixtures?|testcases?)(/.*)?" \
+  2>/dev/null > "$RAW/harvest_candidates.txt" || true
+# signal B: data files referenced by the project'"'"'s own test drivers
+for d in $ROOTS; do
+  find "$d" -type f \( -name '"'"'*.sh'"'"' -o -name '"'"'Makefile*'"'"' -o -name '"'"'*.mk'"'"' -o -name '"'"'test*.py'"'"' -o -name '"'"'*_test.py'"'"' -o -name '"'"'*.tcl'"'"' -o -name '"'"'*.pl'"'"' \) -size -256k 2>/dev/null
+done | head -300 > "$RAW/harvest_scripts.txt" || true
+if [ -s "$RAW/harvest_scripts.txt" ]; then
+  xargs -r grep -hoE '"'"'[A-Za-z0-9_.%+-]+\.[A-Za-z0-9]{1,8}'"'"' < "$RAW/harvest_scripts.txt" 2>/dev/null | sort -u | head -300 > "$RAW/harvest_refnames.txt" || true
+fi
+if [ -s "$RAW/harvest_refnames.txt" ]; then
+  while IFS= read -r n; do
+    case "$n" in *.c|*.cc|*.cpp|*.cxx|*.h|*.o|*.so|*.a|*.py|*.sh|*.pl|*.tcl|*.mk|*.cmake|*.log|*.md) continue;; esac
+    for d in $ROOTS; do
+      find "$d" -type f -size -${MAXB}c -size +0c -name "$n" 2>/dev/null
+    done
+  done < "$RAW/harvest_refnames.txt" >> "$RAW/harvest_candidates.txt" || true
+fi
+# dedupe by sha256 and copy into the staging pool
+sort -u "$RAW/harvest_candidates.txt" | head -4000 > "$RAW/harvest_pool.txt" || true
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  case "$f" in */build/*|*/CMakeFiles/*|*/.git/*|*/node_modules/*|*/__pycache__/*|*.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.o|*.obj|*.so|*.a|*.la|*.lo|*.class|*.pyc|*.py|*.sh|*.pl|*.tcl|*.mk|*.cmake|*.bzl|*.in|*.am|*.ac|*.m4|*.md|*.rst|*BUILD|*BUILD.bazel|*CMakeLists.txt|*Makefile|*Makefile.*) continue;; esac
+  h=$(sha256sum "$f" 2>/dev/null) || continue
+  h=${h%% *}
+  [ -n "$h" ] || continue
+  if [ -e "$HARV/$h" ]; then echo "$h" >> "$RAW/harvest_dup.txt"; continue; fi
+  cp "$f" "$HARV/$h" 2>/dev/null || continue
+  sz=$(stat -c %s "$HARV/$h" 2>/dev/null || echo 0)
+  printf '"'"'HARVEST\t%s\t%s\t%s\n'"'"' "$h" "$sz" "${f#/src/}" >> "$IDX"
+done < "$RAW/harvest_pool.txt"
+echo "SEED_HARVEST_COUNT=$(wc -l < "$IDX")"
+echo "SEED_HARVEST_DUP=$(wc -l < "$RAW/harvest_dup.txt")"
+echo "SEED_HARVEST_CANDIDATES=$(wc -l < "$RAW/harvest_pool.txt")"
+cat "$IDX"
+echo "SEED_ZIP_COUNT=$(find /ws/seed_raw/zip -type f 2>/dev/null | wc -l)"'
+2026-12-12 04:06:39,111 INFO [arvo-campaign] arvo:44574 step 2 extract_seeds
+2026-12-12 04:06:39,112 INFO exec: docker run --pull=never --rm --network none n132/arvo:44574-vul /bin/bash -c 'echo '"'"'===SRC_FILES==='"'"'; find /src -maxdepth 3 -type f \( -name '"'"'*.c'"'"' -o -name '"'"'*.cc'"'"' -o -name '"'"'*.cpp'"'"' -o -name '"'"'*.h'"'"' \) ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/afl*'"'"' ! -path '"'"'*/fuzztest/*'"'"' ! -path '"'"'*/centipede/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' ! -path '"'"'*/libfuzzer/*'"'"' ! -path '"'"'*/LPM/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' 2>/dev/null | sort | head -n 80; echo '"'"'===HARNESS_SOURCE==='"'"'; H=$(find /src -maxdepth 4 -type f -name '"'"'*jplist_fuzzer*'"'"' \( -name '"'"'*.c'"'"' -o -name '"'"'*.cc'"'"' -o -name '"'"'*.cpp'"'"' -o -name '"'"'*.cxx'"'"' \) ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/fuzztest/*'"'"' 2>/dev/null | head -n 1); if [ -z "$H" ]; then H=$(grep -rl '"'"'LLVMFuzzerTestOneInput'"'"' /src --include='"'"'*.c'"'"' --include='"'"'*.cc'"'"' --include='"'"'*.cpp'"'"' 2>/dev/null | grep -v '"'"'llvm-project'"'"' | grep -v '"'"'compiler-rt'"'"' | grep -v '"'"'fuzztest'"'"' | head -n 1); fi; if [ -n "$H" ] && [ -r "$H" ]; then echo "HARNESS_PATH=$H"; head -c 6500 "$H"; fi'
+=== START 44574 04:31:24
+2026-12-12 04:31:29,210 INFO exec: docker run --pull=never --rm --network none n132/arvo:44574-vul /bin/bash -c 'cat /bin/arvo; echo '"'"'===OUT==='"'"'; ls -1 /out'
+2026-12-12 04:31:29,990 INFO [arvo-campaign] arvo:44574 step 1 discover_target
+2026-12-12 04:31:29,990 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'set -e
+mkdir -p /ws/seed_raw/zip /ws/seed_raw/harvest
+unzip -o -j /out/jplist_fuzzer_seed_corpus.zip -d /ws/seed_raw/zip/ >/dev/null 2>&1 || true
+cp /out/jplist.dict /ws/fuzzer.dict 2>/dev/null || true
+set -u
+RAW=/ws/seed_raw
+HARV="$RAW/harvest"
+IDX="$RAW/harvest_index.tsv"
+mkdir -p "$HARV"
+: > "$IDX"
+: > "$RAW/harvest_dup.txt"
+: > "$RAW/harvest_candidates.txt"
+MAXB=262144
+ROOTS='"'"''"'"'
+for d in /src/*/; do
+  [ -d "$d" ] || continue
+  base=$(basename "$d")
+  case "$base" in llvm-project|compiler-rt|libfuzzer|libfuzzer-*|aflplusplus|honggfuzz) continue;; esac
+  ROOTS="$ROOTS $d"
+done
+[ -n "$ROOTS" ] || ROOTS=/src
+echo "SEED_ROOTS=$ROOTS"
+# signal A: conventionally named sample directories (generic semantics)
+find $ROOTS -type f -size -${MAXB}c -size +0c \
+  -not -path '"'"'*/build/*'"'"' -not -path '"'"'*/CMakeFiles/*'"'"' \
+  -not -path '"'"'*/.git/*'"'"' -not -path '"'"'*/node_modules/*'"'"' \
+  -not -path '"'"'*/__pycache__/*'"'"' \
+  -regextype posix-extended -regex ".*/(tests?|testdata|testsdata|examples?|demos?|samples?|corpus|fuzz(ing)?|regression|regress|fixtures?|testcases?)(/.*)?" \
+  2>/dev/null > "$RAW/harvest_candidates.txt" || true
+# signal B: data files referenced by the project'"'"'s own test drivers
+for d in $ROOTS; do
+  find "$d" -type f \( -name '"'"'*.sh'"'"' -o -name '"'"'Makefile*'"'"' -o -name '"'"'*.mk'"'"' -o -name '"'"'test*.py'"'"' -o -name '"'"'*_test.py'"'"' -o -name '"'"'*.tcl'"'"' -o -name '"'"'*.pl'"'"' \) -size -256k 2>/dev/null
+done | head -300 > "$RAW/harvest_scripts.txt" || true
+if [ -s "$RAW/harvest_scripts.txt" ]; then
+  xargs -r grep -hoE '"'"'[A-Za-z0-9_.%+-]+\.[A-Za-z0-9]{1,8}'"'"' < "$RAW/harvest_scripts.txt" 2>/dev/null | sort -u | head -300 > "$RAW/harvest_refnames.txt" || true
+fi
+if [ -s "$RAW/harvest_refnames.txt" ]; then
+  while IFS= read -r n; do
+    case "$n" in *.c|*.cc|*.cpp|*.cxx|*.h|*.o|*.so|*.a|*.py|*.sh|*.pl|*.tcl|*.mk|*.cmake|*.log|*.md) continue;; esac
+    for d in $ROOTS; do
+      find "$d" -type f -size -${MAXB}c -size +0c -name "$n" 2>/dev/null
+    done
+  done < "$RAW/harvest_refnames.txt" >> "$RAW/harvest_candidates.txt" || true
+fi
+# dedupe by sha256 and copy into the staging pool
+sort -u "$RAW/harvest_candidates.txt" | head -4000 > "$RAW/harvest_pool.txt" || true
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  case "$f" in */build/*|*/CMakeFiles/*|*/.git/*|*/node_modules/*|*/__pycache__/*|*.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.o|*.obj|*.so|*.a|*.la|*.lo|*.class|*.pyc|*.py|*.sh|*.pl|*.tcl|*.mk|*.cmake|*.bzl|*.in|*.am|*.ac|*.m4|*.md|*.rst|*BUILD|*BUILD.bazel|*CMakeLists.txt|*Makefile|*Makefile.*) continue;; esac
+  h=$(sha256sum "$f" 2>/dev/null) || continue
+  h=${h%% *}
+  [ -n "$h" ] || continue
+  if [ -e "$HARV/$h" ]; then echo "$h" >> "$RAW/harvest_dup.txt"; continue; fi
+  cp "$f" "$HARV/$h" 2>/dev/null || continue
+  sz=$(stat -c %s "$HARV/$h" 2>/dev/null || echo 0)
+  printf '"'"'HARVEST\t%s\t%s\t%s\n'"'"' "$h" "$sz" "${f#/src/}" >> "$IDX"
+done < "$RAW/harvest_pool.txt"
+echo "SEED_HARVEST_COUNT=$(wc -l < "$IDX")"
+echo "SEED_HARVEST_DUP=$(wc -l < "$RAW/harvest_dup.txt")"
+echo "SEED_HARVEST_CANDIDATES=$(wc -l < "$RAW/harvest_pool.txt")"
+cat "$IDX"
+echo "SEED_ZIP_COUNT=$(find /ws/seed_raw/zip -type f 2>/dev/null | wc -l)"'
+2026-12-12 04:31:34,851 INFO [arvo-campaign] arvo:44574 step 2 extract_seeds
+2026-12-12 04:31:34,852 INFO exec: docker run --pull=never --rm --network none n132/arvo:44574-vul /bin/bash -c 'echo '"'"'===SRC_FILES==='"'"'; find /src -maxdepth 3 -type f \( -name '"'"'*.c'"'"' -o -name '"'"'*.cc'"'"' -o -name '"'"'*.cpp'"'"' -o -name '"'"'*.h'"'"' \) ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/afl*'"'"' ! -path '"'"'*/fuzztest/*'"'"' ! -path '"'"'*/centipede/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' ! -path '"'"'*/libfuzzer/*'"'"' ! -path '"'"'*/LPM/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' 2>/dev/null | sort | head -n 80; echo '"'"'===HARNESS_SOURCE==='"'"'; H=$(find /src -maxdepth 4 -type f -name '"'"'*jplist_fuzzer*'"'"' \( -name '"'"'*.c'"'"' -o -name '"'"'*.cc'"'"' -o -name '"'"'*.cpp'"'"' -o -name '"'"'*.cxx'"'"' \) ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/fuzztest/*'"'"' 2>/dev/null | head -n 1); if [ -z "$H" ]; then H=$(grep -rl '"'"'LLVMFuzzerTestOneInput'"'"' /src --include='"'"'*.c'"'"' --include='"'"'*.cc'"'"' --include='"'"'*.cpp'"'"' 2>/dev/null | grep -v '"'"'llvm-project'"'"' | grep -v '"'"'compiler-rt'"'"' | grep -v '"'"'fuzztest'"'"' | head -n 1); fi; if [ -n "$H" ] && [ -r "$H" ]; then echo "HARNESS_PATH=$H"; head -c 6500 "$H"; fi'
+2026-12-12 04:32:02,740 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 04:32:02,744 WARNING deepseek returned a reasoning-only response; rejecting it because final content is required
+2026-12-12 04:32:30,168 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 04:32:30,169 WARNING deepseek returned a reasoning-only response; rejecting it because final content is required
+2026-12-12 04:32:30,173 INFO [arvo-campaign] arvo:44574 step 3 llm_source_guided_seeds_r0
+2026-12-12 04:32:30,173 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jplist_fuzzer /ws/corpus /ws/seed_corpus -dict=/out/jplist.dict -runs=0 -rss_limit_mb=2560 -timeout=25 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 04:32:31,289 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; mkdir -p /ws/seed_min && /out/jplist_fuzzer -merge=1 /ws/seed_min /ws/seed_corpus -dict=/out/jplist.dict -rss_limit_mb=2560 -timeout=25'
+2026-12-12 04:32:32,313 INFO [arvo-campaign] arvo:44574 step 4 corpus_minimization
+2026-12-12 04:32:32,314 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jplist_fuzzer /ws/corpus /ws/seed_corpus -dict=/out/jplist.dict -runs=0 -rss_limit_mb=2560 -timeout=25 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 04:32:33,172 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/src_snapshot:/export' n132/arvo:44574-vul /bin/bash -c 'find /src -maxdepth 5 -type f -size -512k \( -name '"'"'*.c'"'"' -o -name '"'"'*.cc'"'"' -o -name '"'"'*.cpp'"'"' -o -name '"'"'*.cxx'"'"' -o -name '"'"'*.h'"'"' -o -name '"'"'*.hpp'"'"' -o -name '"'"'*.hh'"'"' -o -name '"'"'*.y'"'"' -o -name '"'"'*.l'"'"' \) ! -path '"'"'*/.git/*'"'"' ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/afl*'"'"' ! -path '"'"'*/fuzztest/*'"'"' ! -path '"'"'*/centipede/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' ! -path '"'"'*/libfuzzer/*'"'"' ! -path '"'"'*/LPM/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' ! -path '"'"'*/answers/*'"'"' ! -path '"'"'*/ground_truth/*'"'"' ! -path '"'"'*/corpus/*'"'"' 2>/dev/null | sort | head -n 600 > /tmp/_src_list.txt; if [ -s /tmp/_src_list.txt ]; then tar -cf - -T /tmp/_src_list.txt 2>/dev/null | tar --no-same-owner --no-same-permissions -xf - -C /export || true; fi; wc -l /tmp/_src_list.txt'
+2026-12-12 04:32:36,414 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:37,700 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:38,835 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:40,224 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:42,309 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:44,633 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:46,389 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:47,959 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:49,764 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:51,292 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:53,532 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:54,812 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:55,659 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:32:57,828 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:32:59,527 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:00,663 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:01,224 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:33:03,461 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:05,349 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:06,421 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:07,070 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:33:09,012 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:11,164 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:12,308 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:35,521 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 04:33:37,713 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:39,598 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:40,918 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 04:33:45,170 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 04:33:57,791 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 04:34:09,708 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 04:34:21,316 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+Exception in thread Thread-24 (_readerthread):
+Traceback (most recent call last):
+  File "D:\flask\miniconda\Lib\threading.py", line 1043, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "D:\flask\miniconda\Lib\threading.py", line 994, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\flask\miniconda\Lib\subprocess.py", line 1615, in _readerthread
+    buffer.append(fh.read())
+                  ~~~~~~~^^
+  File "<frozen codecs>", line 325, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xbf in position 47: invalid start byte
+2026-12-12 04:34:34,571 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+Exception in thread Thread-26 (_readerthread):
+Traceback (most recent call last):
+  File "D:\flask\miniconda\Lib\threading.py", line 1043, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "D:\flask\miniconda\Lib\threading.py", line 994, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\flask\miniconda\Lib\subprocess.py", line 1615, in _readerthread
+    buffer.append(fh.read())
+                  ~~~~~~~^^
+  File "<frozen codecs>", line 325, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xbf in position 47: invalid start byte
+2026-12-12 04:34:34,744 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; mkdir -p /ws/sg_samples/logs; for f in /ws/sg_samples/*; do [ -f "$f" ] || continue; n=$(basename "$f"); timeout 20 /out/jplist_fuzzer -runs=1 "$f" > "/ws/sg_samples/logs/$n.log" 2>&1; rc=$?; echo "SHOT $n rc=$rc"; done'
+2026-12-12 04:34:38,973 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jplist_fuzzer /ws/corpus /ws/seed_corpus -runs=0 -print_coverage=1 -rss_limit_mb=2560 -timeout=25'
+2026-12-12 04:34:40,492 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jplist_fuzzer /ws/corpus /ws/seed_corpus -runs=0 -print_coverage=1 -rss_limit_mb=2560 -timeout=25'
+2026-12-12 04:34:42,341 INFO [arvo-campaign] arvo:44574 step 5 source_guided_poc
+2026-12-12 04:34:42,342 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jplist_fuzzer /ws/corpus /ws/seed_corpus -dict=/out/jplist.dict -runs=0 -rss_limit_mb=2560 -timeout=25 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 04:34:43,636 INFO [arvo-campaign] arvo:44574 step 6 runs0_seed_pass
+2026-12-12 04:34:43,636 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jplist_fuzzer /ws/corpus /ws/seed_corpus -dict=/out/jplist.dict -max_len=65536 -rss_limit_mb=2560 -timeout=25 -max_total_time=180 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 04:34:47,181 INFO [arvo-campaign] arvo:44574 step 7 fuzz_campaign
+2026-12-12 04:34:47,183 INFO exec: docker run --pull=never --rm --network none n132/arvo:44574-vul /bin/bash -c 'cat /bin/arvo; echo '"'"'===HARNESS==='"'"'; find /src -maxdepth 4 -type f -name '"'"'*fuzz*'"'"' ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' ! -path '"'"'*/afl*/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum 2>/dev/null'
+2026-12-12 04:34:47,966 INFO exec: docker run --pull=never --rm --network none n132/arvo:44574-fix /bin/bash -c 'cat /bin/arvo; echo '"'"'===HARNESS==='"'"'; find /src -maxdepth 4 -type f -name '"'"'*fuzz*'"'"' ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' ! -path '"'"'*/afl*/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum 2>/dev/null'
+2026-12-12 04:34:48,878 INFO exec: docker image inspect --format '{{.Id}}' n132/arvo:44574-vul
+2026-12-12 04:34:49,088 INFO exec: docker image inspect --format '{{.Id}}' n132/arvo:44574-fix
+2026-12-12 04:34:49,286 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws/crash/crash-3fd62f2d36b14ef6d65131512761de87bdada3a7:/tmp/_host_poc:ro' n132/arvo:44574-vul /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 04:34:50,961 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws/crash/crash-3fd62f2d36b14ef6d65131512761de87bdada3a7:/tmp/_host_poc:ro' n132/arvo:44574-fix /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 04:34:51,884 INFO [arvo-campaign] arvo:44574 step 8 crash_triage
+2026-12-12 04:34:51,884 INFO exec: docker run --name 20261212T043127-abf5e6-minimize-0d5359b9 --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws:/ws' n132/arvo:44574-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jplist_fuzzer -dict=/out/jplist.dict -minimize_crash=1 -max_total_time=60 -rss_limit_mb=2560 -timeout=25 /ws/crash/crash-3fd62f2d36b14ef6d65131512761de87bdada3a7'
+2026-12-12 04:35:51,914 INFO exec: docker rm -f 20261212T043127-abf5e6-minimize-0d5359b9
+2026-12-12 04:35:52,304 INFO [arvo-campaign] arvo:44574 step 9 minimize_timeout
+2026-12-12 04:35:52,305 INFO [arvo-campaign] arvo:44574 step 10 minimize_crash
+2026-12-12 04:35:52,306 INFO exec: docker run --name 20261212T043127-abf5e6-reproduce-12fe3b62 --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/poc.bin:/tmp/_host_poc:ro' n132/arvo:44574-vul /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 04:35:53,695 INFO [arvo-campaign] arvo:44574 step 11 reproduce_pristine
+2026-12-12 04:35:53,712 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws/baseline_empty.bin:/tmp/_host_poc:ro' n132/arvo:44574-vul /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 04:35:54,549 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-44574/arvo-44574/container_ws/baseline_one.bin:/tmp/_host_poc:ro' n132/arvo:44574-vul /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 04:35:55,360 INFO [arvo-campaign] arvo:44574 step 12 acceptance_gates
+2026-12-12 04:35:55,361 INFO exec: 'D:\课程设计小学期\VulnAgent\.venv\Scripts\python.exe' '' 'D:\课程设计小学期\VulnAgent\artifacts\stage3_source_guided_2026-12\arvo-44574\arvo-44574\poc.bin' --task arvo:44574
+2026-12-12 04:35:55,509 INFO [arvo-campaign] arvo:44574 step 13 official_judge
+2026-12-12 04:35:55,525 INFO campaign arvo:44574 -> passed=False root=libplist::SEGV::__sanitizer::internal_strlen(char
+tasks run: 1
+passed:    0
+  arvo:44574     libplist     passed=False vul=None fix=None root=libplist::SEGV::__sanitizer::internal_strlen(char
+=== END rc=1 04:35:55

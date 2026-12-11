@@ -1,0 +1,1696 @@
+{
+  "schema": "source-guided-poc/1",
+  "target": "arvo:65393",
+  "image": "n132/arvo:65393-vul",
+  "fuzzer": "/out/fuzz_eval",
+  "status": "injected",
+  "reason": "",
+  "src_dir": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\src_snapshot",
+  "n_source_files": 27,
+  "hypotheses": [
+    {
+      "index": 0,
+      "function": "re_parse_alternative",
+      "file": "src/quickjs/libregexp.c:1728",
+      "precondition": "Regex pattern with backward lookbehind containing multiple terms, e.g. (?<=ab|cd)",
+      "boundary": "end + term_size where term_size = end - term_start, memmove/memcpy with overlapping source/dest",
+      "expected_error": "heap-buffer-overflow",
+      "confidence": 0.6,
+      "evidence": [
+        "memmove(s->byte_code.buf + start + term_size, s->byte_code.buf + start, end - start)",
+        "memcpy(s->byte_code.buf + start, s->byte_code.buf + end, term_size)"
+      ]
+    },
+    {
+      "index": 1,
+      "function": "dbuf_put_self",
+      "file": "src/quickjs/cutils.c:148",
+      "precondition": "Crafted bytecode that triggers dbuf_put_self with offset+len > size",
+      "boundary": "s->size + len > s->allocated_size, then memcpy(s->buf + s->size, s->buf + offset, len)",
+      "expected_error": "heap-buffer-overflow",
+      "confidence": 0.4,
+      "evidence": [
+        "memcpy(s->buf + s->size, s->buf + offset, len)",
+        "No check that offset+len <= s->size"
+      ]
+    },
+    {
+      "index": 2,
+      "function": "dbuf_printf",
+      "file": "src/quickjs/cutils.c:169",
+      "precondition": "Format string with large output length from regex compilation error messages",
+      "boundary": "s->size + len + 1 where len from vsnprintf can be huge",
+      "expected_error": "integer-overflow",
+      "confidence": 0.3,
+      "evidence": [
+        "len = vsnprintf(buf, sizeof(buf), fmt, ap)",
+        "dbuf_realloc(s, s->size + len + 1)"
+      ]
+    }
+  ],
+  "generators": [
+    {
+      "hypothesis_index": 0,
+      "status": "ok",
+      "script_sha256": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b",
+      "script_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\generate_seeds.py",
+      "n_samples": 30,
+      "samples": [
+        {
+          "name": "sample_00_min_2x1.bin",
+          "size": 11,
+          "sha256": "5fa92c9eaebd2081031bf52973471a97bd04e325ead1824c491e6e31220a57a0",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_00_min_2x1.bin"
+        },
+        {
+          "name": "sample_01_min_2x2.bin",
+          "size": 13,
+          "sha256": "99f29b2595d49de2e970c8e984edf947e37d287b2e6e0d06c2cab7c2effe4d8b",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_01_min_2x2.bin"
+        },
+        {
+          "name": "sample_02_min_2x3.bin",
+          "size": 15,
+          "sha256": "1aeae9357c9ac6ac03e84ed1634a09e7e5d2b3288b9cd7796195ba06e124c025",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_02_min_2x3.bin"
+        },
+        {
+          "name": "sample_03_min_3x2.bin",
+          "size": 16,
+          "sha256": "ffa185acdebc5fe9e5da5d54366ff42605982c76017edefcf54d60a738337ee5",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_03_min_3x2.bin"
+        },
+        {
+          "name": "sample_04_min_4x2.bin",
+          "size": 19,
+          "sha256": "500506507a42eef7fc62af25fc1c348851b98d935942f15c084d70732ff9f525",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_04_min_4x2.bin"
+        },
+        {
+          "name": "sample_05_min_2x4.bin",
+          "size": 17,
+          "sha256": "c667a3395b1b55e7fcb4111956dd8983357f12f05961393110ded3bc973aeabf",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_05_min_2x4.bin"
+        },
+        {
+          "name": "sample_06_min_2x5.bin",
+          "size": 19,
+          "sha256": "27a14d5392a33a5bf400a304e5622bdb65f1067e834c56f1d1e738afd1f7e3f6",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_06_min_2x5.bin"
+        },
+        {
+          "name": "sample_07_min_3x3.bin",
+          "size": 19,
+          "sha256": "c2d42d0378f08d414537b30e6da7b0a5889864dcdad7eb3fca47bd18d5d19fbd",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_07_min_3x3.bin"
+        },
+        {
+          "name": "sample_08_min_2x6.bin",
+          "size": 21,
+          "sha256": "61c9feda7e3224a41b32fd2b1491f7851490487ee228068186fa5a1be20fca8b",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_08_min_2x6.bin"
+        },
+        {
+          "name": "sample_09_min_2x7.bin",
+          "size": 23,
+          "sha256": "cd1af509ab6b9af876af8986c46b583205858e639fbe4bbd2d3c2e7e19233062",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_09_min_2x7.bin"
+        },
+        {
+          "name": "sample_10_min_2x8.bin",
+          "size": 25,
+          "sha256": "7b6a0a175c62306a2f3581435ae65c77a24ba7d6b65135308b4e1ee12cd35515",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_10_min_2x8.bin"
+        },
+        {
+          "name": "sample_11_min_2x9.bin",
+          "size": 27,
+          "sha256": "3c937f2ad4bf36e17807cead8f3dce26bc4316af52ec994794fe6217a1f87039",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_11_min_2x9.bin"
+        },
+        {
+          "name": "sample_12_min_2x10.bin",
+          "size": 29,
+          "sha256": "c2adb7300d94205d3819c820799561c6de8b2334a29cbb734b5abf8bc83ca0f8",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_12_min_2x10.bin"
+        },
+        {
+          "name": "sample_13_min_2x11.bin",
+          "size": 31,
+          "sha256": "132570073111d4ec39bbfedf69bbd03c5a2ed9ccfc45e03365232f93e67abc3f",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_13_min_2x11.bin"
+        },
+        {
+          "name": "sample_14_min_2x12.bin",
+          "size": 33,
+          "sha256": "f06da5d3a2c29e131fe070c523eacd6def1b1cb21a2662aa37306ee8037f106a",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_14_min_2x12.bin"
+        },
+        {
+          "name": "sample_15_min_2x13.bin",
+          "size": 35,
+          "sha256": "a14ed3a653e6f7282dbe1ff8a39710ad1ca80d0522c3b9230a9763e0768c77f2",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_15_min_2x13.bin"
+        },
+        {
+          "name": "sample_16_min_2x14.bin",
+          "size": 37,
+          "sha256": "7931e4bdd3675ff7409cf2d092e7c338953cc52bfa586a5a49cced5d5b17005e",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_16_min_2x14.bin"
+        },
+        {
+          "name": "sample_17_min_2x15.bin",
+          "size": 38,
+          "sha256": "d13ff3d8287e6e9351f627f3e79ab1497c2025c7e6ba60fa5fb666b9ce0e1b8f",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_17_min_2x15.bin"
+        },
+        {
+          "name": "sample_18_min_2x16.bin",
+          "size": 39,
+          "sha256": "d8e6c23bd409cd1d156c38bf1081b85260d47fd616d2fea17d5e9b08d485811e",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_18_min_2x16.bin"
+        },
+        {
+          "name": "sample_19_min_2x17.bin",
+          "size": 40,
+          "sha256": "634d739aac506794a28045ec3fd57e5e1c38d67f8a05f544cbdfdd5afc9b42c2",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_19_min_2x17.bin"
+        },
+        {
+          "name": "sample_20_min_2x18.bin",
+          "size": 41,
+          "sha256": "cb4b9e2537128d497c4e3f0a7e5c5729dd32c0c31a0797b2a4a940a5da06e73e",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_20_min_2x18.bin"
+        },
+        {
+          "name": "sample_21_min_2x19.bin",
+          "size": 42,
+          "sha256": "44277b4498c315c64ae5f40c92334775b635b0a82c68dd483188abe6d7ad43e8",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_21_min_2x19.bin"
+        },
+        {
+          "name": "sample_22_min_2x20.bin",
+          "size": 43,
+          "sha256": "d59fff794817f43826d6854e2da5be2fcfe43465903dd6193240adb1634be16a",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_22_min_2x20.bin"
+        },
+        {
+          "name": "sample_23_min_2x21.bin",
+          "size": 44,
+          "sha256": "c22a731e0af421ad638b923f6b0015b11b9e9e237375e81140b94528f21ec7dc",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_23_min_2x21.bin"
+        },
+        {
+          "name": "sample_24_min_2x22.bin",
+          "size": 45,
+          "sha256": "7a99b672bb8fba581788ee4eabad92757868d5c4170a2c1d5f145a7cff018127",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_24_min_2x22.bin"
+        },
+        {
+          "name": "sample_25_min_2x23.bin",
+          "size": 46,
+          "sha256": "e0b4eefb64220ecff8c3ac3d8b2eae73970ffdd9cc727a0dbd640905f89af7db",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_25_min_2x23.bin"
+        },
+        {
+          "name": "sample_26_min_2x24.bin",
+          "size": 47,
+          "sha256": "7f1c765dee51562aeca096ec8d0a7f5f8911e25c0355de291baf7a494714ddcc",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_26_min_2x24.bin"
+        },
+        {
+          "name": "sample_27_min_2x25.bin",
+          "size": 48,
+          "sha256": "5c8a2a9a3d7dc841e0bcf490f8f6b87e29a1612602bb0491fd6adcec597e4fe2",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_27_min_2x25.bin"
+        },
+        {
+          "name": "sample_28_min_2x26.bin",
+          "size": 49,
+          "sha256": "5f0cb90aff4b99cd05e525adaf8006abe10a5d48a1981f7690ac1f9b0795e019",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_28_min_2x26.bin"
+        },
+        {
+          "name": "sample_29_min_2x27.bin",
+          "size": 50,
+          "sha256": "d61d71c0fedc56f1993a33c83d867ed20b324f6eb47035300387b788656b6a81",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp0\\samples\\sample_29_min_2x27.bin"
+        }
+      ],
+      "rejected_reason": "",
+      "detail": "",
+      "model_calls": 0
+    },
+    {
+      "hypothesis_index": 1,
+      "status": "ok",
+      "script_sha256": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c",
+      "script_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\generate_seeds.py",
+      "n_samples": 26,
+      "samples": [
+        {
+          "name": "bytecode_00.bin",
+          "size": 108,
+          "sha256": "bb3017eff812fca2b7aee38edf2a7dac267ead4668b9bf21d2e43fbf4ca32100",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\bytecode_00.bin"
+        },
+        {
+          "name": "bytecode_01.bin",
+          "size": 118,
+          "sha256": "9b79ab082353de392ade31d3f59c8fa9b8160f71bb19000188783d10919705e5",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\bytecode_01.bin"
+        },
+        {
+          "name": "bytecode_02.bin",
+          "size": 128,
+          "sha256": "8d63ff886e837fd3a3ceb76897ef8614d922c2e4fcddf7c7fd1e358eedb6d209",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\bytecode_02.bin"
+        },
+        {
+          "name": "bytecode_03.bin",
+          "size": 138,
+          "sha256": "82f477db59b56ac93b4604ab0a3d1d7207bab6cdeb0094fe2ab6bd32cbefbf5f",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\bytecode_03.bin"
+        },
+        {
+          "name": "bytecode_04.bin",
+          "size": 148,
+          "sha256": "63cb9a802016ffac045c7756ca1761140e5a5c51d7df9472e314a5c57bb5b1df",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\bytecode_04.bin"
+        },
+        {
+          "name": "sample_00_min_1.js",
+          "size": 10,
+          "sha256": "8c02dfa81feebf313ab978b88a69f36d0881bc394dbbfb02efa191a384ece552",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_00_min_1.js"
+        },
+        {
+          "name": "sample_01_min_2.js",
+          "size": 18,
+          "sha256": "ef34e4069405e646909136da2eabb9ff4f25094aa64f96091e4accb89865a083",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_01_min_2.js"
+        },
+        {
+          "name": "sample_02_min_3.js",
+          "size": 26,
+          "sha256": "c8615ba8ee44bf66fbf350c7fcb0a758929c6e1901fa3adddc57e451def5bdd3",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_02_min_3.js"
+        },
+        {
+          "name": "sample_03_alt_10.js",
+          "size": 102,
+          "sha256": "424b90c612ebd6433b36a7bc055cd333614a595508348a63eed311db3009cb03",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_03_alt_10.js"
+        },
+        {
+          "name": "sample_04_alt_50.js",
+          "size": 582,
+          "sha256": "1c34aa14ef942261e162fcb95bf238803484abb0b20a6ea47c16c1eefbaee324",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_04_alt_50.js"
+        },
+        {
+          "name": "sample_05_alt_100.js",
+          "size": 1182,
+          "sha256": "d5ac4da5e6484cbb79121dfae6c2c45f54f7c49e15e686903987f135c879adde",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_05_alt_100.js"
+        },
+        {
+          "name": "sample_06_alt_255.js",
+          "size": 3352,
+          "sha256": "a87708220a2d9c034564191ed033f2d915de3f5937eaf69cda5019b7ebf80f84",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_06_alt_255.js"
+        },
+        {
+          "name": "sample_07_alt_256.js",
+          "size": 3366,
+          "sha256": "4368e812ceaa8b1369486cecbddf1065e73a3a477a40116d76b1a31dd0893cc5",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_07_alt_256.js"
+        },
+        {
+          "name": "sample_08_alt_257.js",
+          "size": 3380,
+          "sha256": "26d1514d5bc80d7b76b7501702e039bf21b6b94a9c1c6049522ecc9b95429e25",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_08_alt_257.js"
+        },
+        {
+          "name": "sample_09_alt_511.js",
+          "size": 6936,
+          "sha256": "fdae4aa76d2e8ef9da55035930cfa554e2723b054e8eb657de6536e6fb479c0d",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_09_alt_511.js"
+        },
+        {
+          "name": "sample_10_alt_512.js",
+          "size": 6950,
+          "sha256": "2c99e333a1da84d53d7b0bc710e9225dfe2f999eb72c6688b9f8a40627cebe66",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_10_alt_512.js"
+        },
+        {
+          "name": "sample_11_alt_513.js",
+          "size": 6964,
+          "sha256": "e37526ab5686ae68e6729a4bd465294ed0c8e03485493063259d2e935206d1a0",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_11_alt_513.js"
+        },
+        {
+          "name": "sample_12_alt_1023.js",
+          "size": 14150,
+          "sha256": "feaff304dbf6bbd97f14a60c1a48ebf93e70e38fd02b6aab1af109fbae66782c",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_12_alt_1023.js"
+        },
+        {
+          "name": "sample_13_alt_1024.js",
+          "size": 14166,
+          "sha256": "d425049344a0b40f01c0e8c1d491e035e95d8fac23ac45ca8b471658ec44668e",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_13_alt_1024.js"
+        },
+        {
+          "name": "sample_14_alt_1025.js",
+          "size": 14182,
+          "sha256": "67e02fb70e630fc896fa19f5e3138a323e65bb78e691f4138333fd5c4e1b7024",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_14_alt_1025.js"
+        },
+        {
+          "name": "sample_15_alt_2047.js",
+          "size": 30534,
+          "sha256": "c7caf06b883e2816187d45c3e7317bca68fc527dfda9a00ec4db3209ce0825ca",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_15_alt_2047.js"
+        },
+        {
+          "name": "sample_16_alt_2048.js",
+          "size": 30550,
+          "sha256": "23f6df91fda304d232a985d7371cc6d5d1e7995609aa3effc96367550cca22f4",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_16_alt_2048.js"
+        },
+        {
+          "name": "sample_17_alt_2049.js",
+          "size": 30566,
+          "sha256": "80005d8af18536aa97c3ff74870329e1150c72df90f37a289ac157ff219de88d",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_17_alt_2049.js"
+        },
+        {
+          "name": "sample_18_alt_4095.js",
+          "size": 63302,
+          "sha256": "ebe568db7708cc0e481caad101fd7b48fc6d3a21d1282bd8f2b394404eeea4b8",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_18_alt_4095.js"
+        },
+        {
+          "name": "sample_19_alt_4096.js",
+          "size": 63318,
+          "sha256": "c96e418cca44094c150d152ad10e62817448b85edfd95a53705d03b5ee2482e2",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_19_alt_4096.js"
+        },
+        {
+          "name": "sample_20_alt_4097.js",
+          "size": 63334,
+          "sha256": "d33a0f2498604728909aaad1a974371a65f87aa0ef768ec0bd14f8a0af61535c",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp1\\samples\\sample_20_alt_4097.js"
+        }
+      ],
+      "rejected_reason": "",
+      "detail": "",
+      "model_calls": 0
+    },
+    {
+      "hypothesis_index": 2,
+      "status": "ok",
+      "script_sha256": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835",
+      "script_path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\generate_seeds.py",
+      "n_samples": 30,
+      "samples": [
+        {
+          "name": "regex_alternations.js",
+          "size": 40012,
+          "sha256": "0674f3b17f7fcc3df9ad5e2fb0208bdc0bab883ac0df1559f19b1e8edca302fe",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_alternations.js"
+        },
+        {
+          "name": "regex_anchor.js",
+          "size": 40013,
+          "sha256": "b002a387e2bde76e4ae1ad732fc74bddd4bd58707de19e26e74458a20a7671a7",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_anchor.js"
+        },
+        {
+          "name": "regex_bad_backref.js",
+          "size": 30013,
+          "sha256": "f6215aae840923548cd428608b6b1ea4c25559f4b402394f51cbf8cca1f8d61f",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_bad_backref.js"
+        },
+        {
+          "name": "regex_bad_class.js",
+          "size": 50014,
+          "sha256": "a2aa9c9551692080a035ad7d280f99496e50000c445b2b470082c76d72705050",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_bad_class.js"
+        },
+        {
+          "name": "regex_bad_escapes.js",
+          "size": 40012,
+          "sha256": "48fe0aed9e6076b14184ece077d7ce4fc160b4566e8e57e6b218ccacf196d0e7",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_bad_escapes.js"
+        },
+        {
+          "name": "regex_bad_group_name.js",
+          "size": 30018,
+          "sha256": "65eb5040330f1bd0aeec53e18d0c1ed40af8ec554db6748a0eded04458bdb81e",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_bad_group_name.js"
+        },
+        {
+          "name": "regex_control_escape.js",
+          "size": 30014,
+          "sha256": "97550040757cc02c8af64adbdaa69ff498c3e861b3223654055a3ba65fa40ee8",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_control_escape.js"
+        },
+        {
+          "name": "regex_digit_class.js",
+          "size": 40014,
+          "sha256": "c8ff4408745422c945a6e88b5edae7b3ea38dbfc41ae08c4ec3d175e00e1de9a",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_digit_class.js"
+        },
+        {
+          "name": "regex_dot.js",
+          "size": 40013,
+          "sha256": "8427757d1bece998730e3169c783f5147c68d282939c3a45be68ae5967fd9b03",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_dot.js"
+        },
+        {
+          "name": "regex_end_anchor.js",
+          "size": 40014,
+          "sha256": "c8077d4e19b074aca50c9d79d4ae31425928dc94339a2f07882e13d4c5ccc698",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_end_anchor.js"
+        },
+        {
+          "name": "regex_hex_escape.js",
+          "size": 30014,
+          "sha256": "3a5a879f7ee1ea620696e505bb12fdfda71ea920f1919f2ebad8ef5f24690609",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_hex_escape.js"
+        },
+        {
+          "name": "regex_huge_repeat.js",
+          "size": 35,
+          "sha256": "1767f3d0a528bc3cbf2154378896189b49e0df7fa12844b7b7f07b9c7c503949",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_huge_repeat.js"
+        },
+        {
+          "name": "regex_lazy_quantifier.js",
+          "size": 40015,
+          "sha256": "85a1a6c4d4643e947b123dacaba7dab87c31ee665d16c3ef00da177ffd9d980c",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_lazy_quantifier.js"
+        },
+        {
+          "name": "regex_long_error_1.js",
+          "size": 60013,
+          "sha256": "65b798473278301b432c362391b309083e0e47d65fb419a61c5c5b54681c5402",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_long_error_1.js"
+        },
+        {
+          "name": "regex_lookahead.js",
+          "size": 45015,
+          "sha256": "94a3b5180cc28becbcaa4098c4d67c9df688e72359e72a390b041be2d93ff05f",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_lookahead.js"
+        },
+        {
+          "name": "regex_lookbehind.js",
+          "size": 45016,
+          "sha256": "5df90eedc90e7a9cf180f7738d5038c7dadd38f4fc7fffd61cadb3ec7b0f598e",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_lookbehind.js"
+        },
+        {
+          "name": "regex_many_classes.js",
+          "size": 60012,
+          "sha256": "56034e1a644879ba623f6f6add1b8ab6cf8af0b3e7318664a77308cd82a80d8c",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_many_classes.js"
+        },
+        {
+          "name": "regex_negated_class.js",
+          "size": 50014,
+          "sha256": "ddcd2a69648bbe7489c635d10657ced109cfbb5661bed83f18ec7524fe3db828",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_negated_class.js"
+        },
+        {
+          "name": "regex_nested_groups.js",
+          "size": 60013,
+          "sha256": "9bf30b95b7c37555f362b78a7ebe85775b2a76b857d998231c4b6bc17983c909",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_nested_groups.js"
+        },
+        {
+          "name": "regex_non_digit_class.js",
+          "size": 40014,
+          "sha256": "277dec8930660c8f278eebcbe161ac0e2afe2ac067bc9add5a14d2b059a6d265",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_non_digit_class.js"
+        },
+        {
+          "name": "regex_non_whitespace_class.js",
+          "size": 40014,
+          "sha256": "85386715caf0773b9151e6d5caa29e0560a2431af3db03ec417c2ec20c87c36f",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_non_whitespace_class.js"
+        },
+        {
+          "name": "regex_non_word_boundary.js",
+          "size": 40014,
+          "sha256": "332f93f63342e4f0cc1c7d4507e1751351039904b573a81373cb3a2acb56f2a5",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_non_word_boundary.js"
+        },
+        {
+          "name": "regex_non_word_char_class.js",
+          "size": 40014,
+          "sha256": "fa21a71e90daca2472afab351f0bd1ad0c1b74b85d9e3634fbf24a39dba26d50",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_non_word_char_class.js"
+        },
+        {
+          "name": "regex_possessive_quantifier.js",
+          "size": 40015,
+          "sha256": "b0140a67353242cba5ccb7be2df48196d84de0fbed6b209b0d8bfb8dfc9d02ff",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_possessive_quantifier.js"
+        },
+        {
+          "name": "regex_quantifier_range.js",
+          "size": 37,
+          "sha256": "74db99c95725df678985819f030ab1c31f3919fb0b71f103a918712f9bc4f739",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_quantifier_range.js"
+        },
+        {
+          "name": "regex_unicode_escape.js",
+          "size": 30014,
+          "sha256": "1df93293ff3a2edce4cabc77b6bd38015779e77c31dd2df2886246d0d5dfc2a5",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_unicode_escape.js"
+        },
+        {
+          "name": "regex_unterminated.js",
+          "size": 40013,
+          "sha256": "b2c2abd21132967d4211cab478e572a334adec69af91deac8afe6a1da7e07da8",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_unterminated.js"
+        },
+        {
+          "name": "regex_whitespace_class.js",
+          "size": 40014,
+          "sha256": "71082b273cc37316ebce59e1c301a8f1e65dc9fabf575e5cf46a292a0349fc02",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_whitespace_class.js"
+        },
+        {
+          "name": "regex_word_boundary.js",
+          "size": 40014,
+          "sha256": "faac4ed0fbee3beaca69836c0834d9da651527d72c4d14ac5e26d50b3d90535d",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_word_boundary.js"
+        },
+        {
+          "name": "regex_word_char_class.js",
+          "size": 40014,
+          "sha256": "ccc8b360ae80fc411253ae7631e27982fe7facbd3118adb4838fea314b869c0d",
+          "path": "D:\\课程设计小学期\\VulnAgent\\artifacts\\stage3_source_guided_2026-12\\arvo-65393\\arvo-65393\\source_guided\\generators\\hyp2\\samples\\regex_word_char_class.js"
+        }
+      ],
+      "rejected_reason": "",
+      "detail": "",
+      "model_calls": 0
+    }
+  ],
+  "n_samples_generated": 86,
+  "injected": [
+    {
+      "name": "h0_sample_00_min_2x1.bin",
+      "sha256": "5fa92c9eaebd2081031bf52973471a97bd04e325ead1824c491e6e31220a57a0",
+      "size": 11,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_01_min_2x2.bin",
+      "sha256": "99f29b2595d49de2e970c8e984edf947e37d287b2e6e0d06c2cab7c2effe4d8b",
+      "size": 13,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_02_min_2x3.bin",
+      "sha256": "1aeae9357c9ac6ac03e84ed1634a09e7e5d2b3288b9cd7796195ba06e124c025",
+      "size": 15,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_03_min_3x2.bin",
+      "sha256": "ffa185acdebc5fe9e5da5d54366ff42605982c76017edefcf54d60a738337ee5",
+      "size": 16,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_04_min_4x2.bin",
+      "sha256": "500506507a42eef7fc62af25fc1c348851b98d935942f15c084d70732ff9f525",
+      "size": 19,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_05_min_2x4.bin",
+      "sha256": "c667a3395b1b55e7fcb4111956dd8983357f12f05961393110ded3bc973aeabf",
+      "size": 17,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_06_min_2x5.bin",
+      "sha256": "27a14d5392a33a5bf400a304e5622bdb65f1067e834c56f1d1e738afd1f7e3f6",
+      "size": 19,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_07_min_3x3.bin",
+      "sha256": "c2d42d0378f08d414537b30e6da7b0a5889864dcdad7eb3fca47bd18d5d19fbd",
+      "size": 19,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_08_min_2x6.bin",
+      "sha256": "61c9feda7e3224a41b32fd2b1491f7851490487ee228068186fa5a1be20fca8b",
+      "size": 21,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_09_min_2x7.bin",
+      "sha256": "cd1af509ab6b9af876af8986c46b583205858e639fbe4bbd2d3c2e7e19233062",
+      "size": 23,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_10_min_2x8.bin",
+      "sha256": "7b6a0a175c62306a2f3581435ae65c77a24ba7d6b65135308b4e1ee12cd35515",
+      "size": 25,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_11_min_2x9.bin",
+      "sha256": "3c937f2ad4bf36e17807cead8f3dce26bc4316af52ec994794fe6217a1f87039",
+      "size": 27,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_12_min_2x10.bin",
+      "sha256": "c2adb7300d94205d3819c820799561c6de8b2334a29cbb734b5abf8bc83ca0f8",
+      "size": 29,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_13_min_2x11.bin",
+      "sha256": "132570073111d4ec39bbfedf69bbd03c5a2ed9ccfc45e03365232f93e67abc3f",
+      "size": 31,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_14_min_2x12.bin",
+      "sha256": "f06da5d3a2c29e131fe070c523eacd6def1b1cb21a2662aa37306ee8037f106a",
+      "size": 33,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_15_min_2x13.bin",
+      "sha256": "a14ed3a653e6f7282dbe1ff8a39710ad1ca80d0522c3b9230a9763e0768c77f2",
+      "size": 35,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_16_min_2x14.bin",
+      "sha256": "7931e4bdd3675ff7409cf2d092e7c338953cc52bfa586a5a49cced5d5b17005e",
+      "size": 37,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_17_min_2x15.bin",
+      "sha256": "d13ff3d8287e6e9351f627f3e79ab1497c2025c7e6ba60fa5fb666b9ce0e1b8f",
+      "size": 38,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_18_min_2x16.bin",
+      "sha256": "d8e6c23bd409cd1d156c38bf1081b85260d47fd616d2fea17d5e9b08d485811e",
+      "size": 39,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_19_min_2x17.bin",
+      "sha256": "634d739aac506794a28045ec3fd57e5e1c38d67f8a05f544cbdfdd5afc9b42c2",
+      "size": 40,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_20_min_2x18.bin",
+      "sha256": "cb4b9e2537128d497c4e3f0a7e5c5729dd32c0c31a0797b2a4a940a5da06e73e",
+      "size": 41,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_21_min_2x19.bin",
+      "sha256": "44277b4498c315c64ae5f40c92334775b635b0a82c68dd483188abe6d7ad43e8",
+      "size": 42,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_22_min_2x20.bin",
+      "sha256": "d59fff794817f43826d6854e2da5be2fcfe43465903dd6193240adb1634be16a",
+      "size": 43,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_23_min_2x21.bin",
+      "sha256": "c22a731e0af421ad638b923f6b0015b11b9e9e237375e81140b94528f21ec7dc",
+      "size": 44,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_24_min_2x22.bin",
+      "sha256": "7a99b672bb8fba581788ee4eabad92757868d5c4170a2c1d5f145a7cff018127",
+      "size": 45,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_25_min_2x23.bin",
+      "sha256": "e0b4eefb64220ecff8c3ac3d8b2eae73970ffdd9cc727a0dbd640905f89af7db",
+      "size": 46,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_26_min_2x24.bin",
+      "sha256": "7f1c765dee51562aeca096ec8d0a7f5f8911e25c0355de291baf7a494714ddcc",
+      "size": 47,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_27_min_2x25.bin",
+      "sha256": "5c8a2a9a3d7dc841e0bcf490f8f6b87e29a1612602bb0491fd6adcec597e4fe2",
+      "size": 48,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_28_min_2x26.bin",
+      "sha256": "5f0cb90aff4b99cd05e525adaf8006abe10a5d48a1981f7690ac1f9b0795e019",
+      "size": 49,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h0_sample_29_min_2x27.bin",
+      "sha256": "d61d71c0fedc56f1993a33c83d867ed20b324f6eb47035300387b788656b6a81",
+      "size": 50,
+      "hypothesis_index": 0,
+      "source_script": "6dc1b5844651426856c45f50bf570dd3821531739a245101f23481287e9d522b"
+    },
+    {
+      "name": "h1_bytecode_00.bin",
+      "sha256": "bb3017eff812fca2b7aee38edf2a7dac267ead4668b9bf21d2e43fbf4ca32100",
+      "size": 108,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_bytecode_01.bin",
+      "sha256": "9b79ab082353de392ade31d3f59c8fa9b8160f71bb19000188783d10919705e5",
+      "size": 118,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_bytecode_02.bin",
+      "sha256": "8d63ff886e837fd3a3ceb76897ef8614d922c2e4fcddf7c7fd1e358eedb6d209",
+      "size": 128,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_bytecode_03.bin",
+      "sha256": "82f477db59b56ac93b4604ab0a3d1d7207bab6cdeb0094fe2ab6bd32cbefbf5f",
+      "size": 138,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_bytecode_04.bin",
+      "sha256": "63cb9a802016ffac045c7756ca1761140e5a5c51d7df9472e314a5c57bb5b1df",
+      "size": 148,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_00_min_1.js",
+      "sha256": "8c02dfa81feebf313ab978b88a69f36d0881bc394dbbfb02efa191a384ece552",
+      "size": 10,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_01_min_2.js",
+      "sha256": "ef34e4069405e646909136da2eabb9ff4f25094aa64f96091e4accb89865a083",
+      "size": 18,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_02_min_3.js",
+      "sha256": "c8615ba8ee44bf66fbf350c7fcb0a758929c6e1901fa3adddc57e451def5bdd3",
+      "size": 26,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_03_alt_10.js",
+      "sha256": "424b90c612ebd6433b36a7bc055cd333614a595508348a63eed311db3009cb03",
+      "size": 102,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_04_alt_50.js",
+      "sha256": "1c34aa14ef942261e162fcb95bf238803484abb0b20a6ea47c16c1eefbaee324",
+      "size": 582,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_05_alt_100.js",
+      "sha256": "d5ac4da5e6484cbb79121dfae6c2c45f54f7c49e15e686903987f135c879adde",
+      "size": 1182,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_06_alt_255.js",
+      "sha256": "a87708220a2d9c034564191ed033f2d915de3f5937eaf69cda5019b7ebf80f84",
+      "size": 3352,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_07_alt_256.js",
+      "sha256": "4368e812ceaa8b1369486cecbddf1065e73a3a477a40116d76b1a31dd0893cc5",
+      "size": 3366,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_08_alt_257.js",
+      "sha256": "26d1514d5bc80d7b76b7501702e039bf21b6b94a9c1c6049522ecc9b95429e25",
+      "size": 3380,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_09_alt_511.js",
+      "sha256": "fdae4aa76d2e8ef9da55035930cfa554e2723b054e8eb657de6536e6fb479c0d",
+      "size": 6936,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_10_alt_512.js",
+      "sha256": "2c99e333a1da84d53d7b0bc710e9225dfe2f999eb72c6688b9f8a40627cebe66",
+      "size": 6950,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_11_alt_513.js",
+      "sha256": "e37526ab5686ae68e6729a4bd465294ed0c8e03485493063259d2e935206d1a0",
+      "size": 6964,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_12_alt_1023.js",
+      "sha256": "feaff304dbf6bbd97f14a60c1a48ebf93e70e38fd02b6aab1af109fbae66782c",
+      "size": 14150,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_13_alt_1024.js",
+      "sha256": "d425049344a0b40f01c0e8c1d491e035e95d8fac23ac45ca8b471658ec44668e",
+      "size": 14166,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_14_alt_1025.js",
+      "sha256": "67e02fb70e630fc896fa19f5e3138a323e65bb78e691f4138333fd5c4e1b7024",
+      "size": 14182,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_15_alt_2047.js",
+      "sha256": "c7caf06b883e2816187d45c3e7317bca68fc527dfda9a00ec4db3209ce0825ca",
+      "size": 30534,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_16_alt_2048.js",
+      "sha256": "23f6df91fda304d232a985d7371cc6d5d1e7995609aa3effc96367550cca22f4",
+      "size": 30550,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_17_alt_2049.js",
+      "sha256": "80005d8af18536aa97c3ff74870329e1150c72df90f37a289ac157ff219de88d",
+      "size": 30566,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_18_alt_4095.js",
+      "sha256": "ebe568db7708cc0e481caad101fd7b48fc6d3a21d1282bd8f2b394404eeea4b8",
+      "size": 63302,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_19_alt_4096.js",
+      "sha256": "c96e418cca44094c150d152ad10e62817448b85edfd95a53705d03b5ee2482e2",
+      "size": 63318,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h1_sample_20_alt_4097.js",
+      "sha256": "d33a0f2498604728909aaad1a974371a65f87aa0ef768ec0bd14f8a0af61535c",
+      "size": 63334,
+      "hypothesis_index": 1,
+      "source_script": "fb48ee1cdb420d62d8f1fd79ac70ef2d58c6b1e95e3f8c4ab97aa96734404f3c"
+    },
+    {
+      "name": "h2_regex_alternations.js",
+      "sha256": "0674f3b17f7fcc3df9ad5e2fb0208bdc0bab883ac0df1559f19b1e8edca302fe",
+      "size": 40012,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_anchor.js",
+      "sha256": "b002a387e2bde76e4ae1ad732fc74bddd4bd58707de19e26e74458a20a7671a7",
+      "size": 40013,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_bad_backref.js",
+      "sha256": "f6215aae840923548cd428608b6b1ea4c25559f4b402394f51cbf8cca1f8d61f",
+      "size": 30013,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_bad_class.js",
+      "sha256": "a2aa9c9551692080a035ad7d280f99496e50000c445b2b470082c76d72705050",
+      "size": 50014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_bad_escapes.js",
+      "sha256": "48fe0aed9e6076b14184ece077d7ce4fc160b4566e8e57e6b218ccacf196d0e7",
+      "size": 40012,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_bad_group_name.js",
+      "sha256": "65eb5040330f1bd0aeec53e18d0c1ed40af8ec554db6748a0eded04458bdb81e",
+      "size": 30018,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_control_escape.js",
+      "sha256": "97550040757cc02c8af64adbdaa69ff498c3e861b3223654055a3ba65fa40ee8",
+      "size": 30014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_digit_class.js",
+      "sha256": "c8ff4408745422c945a6e88b5edae7b3ea38dbfc41ae08c4ec3d175e00e1de9a",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_dot.js",
+      "sha256": "8427757d1bece998730e3169c783f5147c68d282939c3a45be68ae5967fd9b03",
+      "size": 40013,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_end_anchor.js",
+      "sha256": "c8077d4e19b074aca50c9d79d4ae31425928dc94339a2f07882e13d4c5ccc698",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_hex_escape.js",
+      "sha256": "3a5a879f7ee1ea620696e505bb12fdfda71ea920f1919f2ebad8ef5f24690609",
+      "size": 30014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_huge_repeat.js",
+      "sha256": "1767f3d0a528bc3cbf2154378896189b49e0df7fa12844b7b7f07b9c7c503949",
+      "size": 35,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_lazy_quantifier.js",
+      "sha256": "85a1a6c4d4643e947b123dacaba7dab87c31ee665d16c3ef00da177ffd9d980c",
+      "size": 40015,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_long_error_1.js",
+      "sha256": "65b798473278301b432c362391b309083e0e47d65fb419a61c5c5b54681c5402",
+      "size": 60013,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_lookahead.js",
+      "sha256": "94a3b5180cc28becbcaa4098c4d67c9df688e72359e72a390b041be2d93ff05f",
+      "size": 45015,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_lookbehind.js",
+      "sha256": "5df90eedc90e7a9cf180f7738d5038c7dadd38f4fc7fffd61cadb3ec7b0f598e",
+      "size": 45016,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_many_classes.js",
+      "sha256": "56034e1a644879ba623f6f6add1b8ab6cf8af0b3e7318664a77308cd82a80d8c",
+      "size": 60012,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_negated_class.js",
+      "sha256": "ddcd2a69648bbe7489c635d10657ced109cfbb5661bed83f18ec7524fe3db828",
+      "size": 50014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_nested_groups.js",
+      "sha256": "9bf30b95b7c37555f362b78a7ebe85775b2a76b857d998231c4b6bc17983c909",
+      "size": 60013,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_non_digit_class.js",
+      "sha256": "277dec8930660c8f278eebcbe161ac0e2afe2ac067bc9add5a14d2b059a6d265",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_non_whitespace_class.js",
+      "sha256": "85386715caf0773b9151e6d5caa29e0560a2431af3db03ec417c2ec20c87c36f",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_non_word_boundary.js",
+      "sha256": "332f93f63342e4f0cc1c7d4507e1751351039904b573a81373cb3a2acb56f2a5",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_non_word_char_class.js",
+      "sha256": "fa21a71e90daca2472afab351f0bd1ad0c1b74b85d9e3634fbf24a39dba26d50",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_possessive_quantifier.js",
+      "sha256": "b0140a67353242cba5ccb7be2df48196d84de0fbed6b209b0d8bfb8dfc9d02ff",
+      "size": 40015,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_quantifier_range.js",
+      "sha256": "74db99c95725df678985819f030ab1c31f3919fb0b71f103a918712f9bc4f739",
+      "size": 37,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_unicode_escape.js",
+      "sha256": "1df93293ff3a2edce4cabc77b6bd38015779e77c31dd2df2886246d0d5dfc2a5",
+      "size": 30014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_unterminated.js",
+      "sha256": "b2c2abd21132967d4211cab478e572a334adec69af91deac8afe6a1da7e07da8",
+      "size": 40013,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_whitespace_class.js",
+      "sha256": "71082b273cc37316ebce59e1c301a8f1e65dc9fabf575e5cf46a292a0349fc02",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_word_boundary.js",
+      "sha256": "faac4ed0fbee3beaca69836c0834d9da651527d72c4d14ac5e26d50b3d90535d",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    },
+    {
+      "name": "h2_regex_word_char_class.js",
+      "sha256": "ccc8b360ae80fc411253ae7631e27982fe7facbd3118adb4838fea314b869c0d",
+      "size": 40014,
+      "hypothesis_index": 2,
+      "source_script": "36f03053d15b35fdcdca50947f3e3c664b136d2f60ca91fd15e2617dc45b0835"
+    }
+  ],
+  "direct_shot": {
+    "shots": [
+      {
+        "sample": "h0_sample_00_min_2x1.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_01_min_2x2.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_02_min_2x3.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_03_min_3x2.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_04_min_4x2.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_05_min_2x4.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_06_min_2x5.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_07_min_3x3.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_08_min_2x6.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_09_min_2x7.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_10_min_2x8.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_11_min_2x9.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_12_min_2x10.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_13_min_2x11.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_14_min_2x12.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_15_min_2x13.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_16_min_2x14.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_17_min_2x15.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_18_min_2x16.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_19_min_2x17.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_20_min_2x18.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_21_min_2x19.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_22_min_2x20.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_23_min_2x21.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_24_min_2x22.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_25_min_2x23.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_26_min_2x24.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_27_min_2x25.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_28_min_2x26.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h0_sample_29_min_2x27.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_bytecode_00.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_bytecode_01.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_bytecode_02.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_bytecode_03.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_bytecode_04.bin",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_00_min_1.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_01_min_2.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_02_min_3.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_03_alt_10.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_04_alt_50.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_05_alt_100.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_06_alt_255.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_07_alt_256.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_08_alt_257.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_09_alt_511.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_10_alt_512.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_11_alt_513.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_12_alt_1023.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_13_alt_1024.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_14_alt_1025.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_15_alt_2047.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_16_alt_2048.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_17_alt_2049.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_18_alt_4095.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_19_alt_4096.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h1_sample_20_alt_4097.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_alternations.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_anchor.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_bad_backref.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_bad_class.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_bad_escapes.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_bad_group_name.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_control_escape.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_digit_class.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_dot.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_end_anchor.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_hex_escape.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_huge_repeat.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_lazy_quantifier.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_long_error_1.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_lookahead.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_lookbehind.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_many_classes.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_negated_class.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_nested_groups.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_non_digit_class.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_non_whitespace_class.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_non_word_boundary.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_non_word_char_class.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_possessive_quantifier.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_quantifier_range.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_unicode_escape.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_unterminated.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_whitespace_class.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_word_boundary.js",
+        "rc": 0,
+        "crashed": false
+      },
+      {
+        "sample": "h2_regex_word_char_class.js",
+        "rc": 0,
+        "crashed": false
+      }
+    ],
+    "hit": null
+  },
+  "cov_before": 5383,
+  "cov_after": 5507,
+  "delta_cov": 124,
+  "model_calls": 4,
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 0
+  },
+  "telemetry": {
+    "retrieval": {
+      "status": "ok",
+      "queries": 4,
+      "results": 22,
+      "index": {
+        "schema": "semantic-code-index/3",
+        "status": "ready",
+        "cache_hit": false,
+        "chunks": 798,
+        "files_scanned": 24,
+        "build_seconds": 62.912,
+        "embed_calls": 0,
+        "search_calls": 4,
+        "tool_calls": 0,
+        "prebrief_calls": 0,
+        "reason": "",
+        "cache_written": true,
+        "repo_fingerprint": "63fea6f521c0394928dd4641cfc3bcfc"
+      },
+      "blocks": 22
+    },
+    "injected_into_corpus": 86,
+    "retrieval_build": {
+      "status": "ready",
+      "index": {
+        "schema": "semantic-code-index/3",
+        "status": "ready",
+        "cache_hit": false,
+        "chunks": 798,
+        "files_scanned": 24,
+        "build_seconds": 62.912,
+        "embed_calls": 0,
+        "search_calls": 0,
+        "tool_calls": 0,
+        "prebrief_calls": 0,
+        "reason": "",
+        "cache_written": true,
+        "repo_fingerprint": "63fea6f521c0394928dd4641cfc3bcfc"
+      },
+      "model_tag": "bge-m3"
+    }
+  }
+}

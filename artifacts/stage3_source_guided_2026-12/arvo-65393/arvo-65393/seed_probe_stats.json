@@ -1,0 +1,12 @@
+{
+  "cov_init": 6210,
+  "ft_init": 21753,
+  "cov_final": 6210,
+  "ft_final": 21753,
+  "cov_final_source": "done",
+  "n_runs": 1555,
+  "seconds": 23,
+  "exec_per_sec": 67,
+  "terminated_by_crash": false,
+  "throughput_risk": "low_exec_per_sec"
+}

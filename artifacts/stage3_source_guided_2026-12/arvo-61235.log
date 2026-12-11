@@ -1,0 +1,187 @@
+=== START 61235 05:07:03
+2026-12-12 05:07:05,789 INFO exec: docker run --pull=never --rm --network none n132/arvo:61235-vul /bin/bash -c 'cat /bin/arvo; echo '"'"'===OUT==='"'"'; ls -1 /out'
+2026-12-12 05:07:06,505 INFO [arvo-campaign] arvo:61235 step 1 discover_target
+2026-12-12 05:07:06,506 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'set -e
+mkdir -p /ws/seed_raw/zip /ws/seed_raw/harvest
+set -u
+RAW=/ws/seed_raw
+HARV="$RAW/harvest"
+IDX="$RAW/harvest_index.tsv"
+mkdir -p "$HARV"
+: > "$IDX"
+: > "$RAW/harvest_dup.txt"
+: > "$RAW/harvest_candidates.txt"
+MAXB=262144
+ROOTS='"'"''"'"'
+for d in /src/*/; do
+  [ -d "$d" ] || continue
+  base=$(basename "$d")
+  case "$base" in llvm-project|compiler-rt|libfuzzer|libfuzzer-*|aflplusplus|honggfuzz) continue;; esac
+  ROOTS="$ROOTS $d"
+done
+[ -n "$ROOTS" ] || ROOTS=/src
+echo "SEED_ROOTS=$ROOTS"
+# signal A: conventionally named sample directories (generic semantics)
+find $ROOTS -type f -size -${MAXB}c -size +0c \
+  -not -path '"'"'*/build/*'"'"' -not -path '"'"'*/CMakeFiles/*'"'"' \
+  -not -path '"'"'*/.git/*'"'"' -not -path '"'"'*/node_modules/*'"'"' \
+  -not -path '"'"'*/__pycache__/*'"'"' \
+  -regextype posix-extended -regex ".*/(tests?|testdata|testsdata|examples?|demos?|samples?|corpus|fuzz(ing)?|regression|regress|fixtures?|testcases?)(/.*)?" \
+  2>/dev/null > "$RAW/harvest_candidates.txt" || true
+# signal B: data files referenced by the project'"'"'s own test drivers
+for d in $ROOTS; do
+  find "$d" -type f \( -name '"'"'*.sh'"'"' -o -name '"'"'Makefile*'"'"' -o -name '"'"'*.mk'"'"' -o -name '"'"'test*.py'"'"' -o -name '"'"'*_test.py'"'"' -o -name '"'"'*.tcl'"'"' -o -name '"'"'*.pl'"'"' \) -size -256k 2>/dev/null
+done | head -300 > "$RAW/harvest_scripts.txt" || true
+if [ -s "$RAW/harvest_scripts.txt" ]; then
+  xargs -r grep -hoE '"'"'[A-Za-z0-9_.%+-]+\.[A-Za-z0-9]{1,8}'"'"' < "$RAW/harvest_scripts.txt" 2>/dev/null | sort -u | head -300 > "$RAW/harvest_refnames.txt" || true
+fi
+if [ -s "$RAW/harvest_refnames.txt" ]; then
+  while IFS= read -r n; do
+    case "$n" in *.c|*.cc|*.cpp|*.cxx|*.h|*.o|*.so|*.a|*.py|*.sh|*.pl|*.tcl|*.mk|*.cmake|*.log|*.md) continue;; esac
+    for d in $ROOTS; do
+      find "$d" -type f -size -${MAXB}c -size +0c -name "$n" 2>/dev/null
+    done
+  done < "$RAW/harvest_refnames.txt" >> "$RAW/harvest_candidates.txt" || true
+fi
+# dedupe by sha256 and copy into the staging pool
+sort -u "$RAW/harvest_candidates.txt" | head -4000 > "$RAW/harvest_pool.txt" || true
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  case "$f" in */build/*|*/CMakeFiles/*|*/.git/*|*/node_modules/*|*/__pycache__/*|*.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.o|*.obj|*.so|*.a|*.la|*.lo|*.class|*.pyc|*.py|*.sh|*.pl|*.tcl|*.mk|*.cmake|*.bzl|*.in|*.am|*.ac|*.m4|*.md|*.rst|*BUILD|*BUILD.bazel|*CMakeLists.txt|*Makefile|*Makefile.*) continue;; esac
+  h=$(sha256sum "$f" 2>/dev/null) || continue
+  h=${h%% *}
+  [ -n "$h" ] || continue
+  if [ -e "$HARV/$h" ]; then echo "$h" >> "$RAW/harvest_dup.txt"; continue; fi
+  cp "$f" "$HARV/$h" 2>/dev/null || continue
+  sz=$(stat -c %s "$HARV/$h" 2>/dev/null || echo 0)
+  printf '"'"'HARVEST\t%s\t%s\t%s\n'"'"' "$h" "$sz" "${f#/src/}" >> "$IDX"
+done < "$RAW/harvest_pool.txt"
+echo "SEED_HARVEST_COUNT=$(wc -l < "$IDX")"
+echo "SEED_HARVEST_DUP=$(wc -l < "$RAW/harvest_dup.txt")"
+echo "SEED_HARVEST_CANDIDATES=$(wc -l < "$RAW/harvest_pool.txt")"
+cat "$IDX"
+echo "SEED_ZIP_COUNT=$(find /ws/seed_raw/zip -type f 2>/dev/null | wc -l)"'
+2026-12-12 05:07:11,630 INFO [arvo-campaign] arvo:61235 step 2 extract_seeds
+2026-12-12 05:07:11,630 INFO exec: docker run --pull=never --rm --network none n132/arvo:61235-vul /bin/bash -c 'echo '"'"'===SRC_FILES==='"'"'; find /src -maxdepth 3 -type f \( -name '"'"'*.c'"'"' -o -name '"'"'*.cc'"'"' -o -name '"'"'*.cpp'"'"' -o -name '"'"'*.h'"'"' \) ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/afl*'"'"' ! -path '"'"'*/fuzztest/*'"'"' ! -path '"'"'*/centipede/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' ! -path '"'"'*/libfuzzer/*'"'"' ! -path '"'"'*/LPM/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' 2>/dev/null | sort | head -n 80; echo '"'"'===HARNESS_SOURCE==='"'"'; H=$(find /src -maxdepth 4 -type f -name '"'"'*jq_fuzz_compile*'"'"' \( -name '"'"'*.c'"'"' -o -name '"'"'*.cc'"'"' -o -name '"'"'*.cpp'"'"' -o -name '"'"'*.cxx'"'"' \) ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/fuzztest/*'"'"' 2>/dev/null | head -n 1); if [ -z "$H" ]; then H=$(grep -rl '"'"'LLVMFuzzerTestOneInput'"'"' /src --include='"'"'*.c'"'"' --include='"'"'*.cc'"'"' --include='"'"'*.cpp'"'"' 2>/dev/null | grep -v '"'"'llvm-project'"'"' | grep -v '"'"'compiler-rt'"'"' | grep -v '"'"'fuzztest'"'"' | head -n 1); fi; if [ -n "$H" ] && [ -r "$H" ]; then echo "HARNESS_PATH=$H"; head -c 6500 "$H"; fi'
+2026-12-12 05:07:44,562 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 05:07:44,566 WARNING deepseek returned a reasoning-only response; rejecting it because final content is required
+2026-12-12 05:08:14,072 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 05:08:14,074 WARNING deepseek returned a reasoning-only response; rejecting it because final content is required
+2026-12-12 05:08:14,077 INFO [arvo-campaign] arvo:61235 step 3 llm_source_guided_seeds_r0
+2026-12-12 05:08:14,077 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -runs=0 -rss_limit_mb=2560 -timeout=25 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 05:08:17,918 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; mkdir -p /ws/seed_min && /out/jq_fuzz_compile -merge=1 /ws/seed_min /ws/seed_corpus -rss_limit_mb=2560 -timeout=25'
+2026-12-12 05:08:20,601 INFO [arvo-campaign] arvo:61235 step 4 corpus_minimization
+2026-12-12 05:08:20,601 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -runs=0 -rss_limit_mb=2560 -timeout=25 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 05:08:22,645 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/src_snapshot:/export' n132/arvo:61235-vul /bin/bash -c 'find /src -maxdepth 5 -type f -size -512k \( -name '"'"'*.c'"'"' -o -name '"'"'*.cc'"'"' -o -name '"'"'*.cpp'"'"' -o -name '"'"'*.cxx'"'"' -o -name '"'"'*.h'"'"' -o -name '"'"'*.hpp'"'"' -o -name '"'"'*.hh'"'"' -o -name '"'"'*.y'"'"' -o -name '"'"'*.l'"'"' \) ! -path '"'"'*/.git/*'"'"' ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/afl*'"'"' ! -path '"'"'*/fuzztest/*'"'"' ! -path '"'"'*/centipede/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' ! -path '"'"'*/libfuzzer/*'"'"' ! -path '"'"'*/LPM/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' ! -path '"'"'*/answers/*'"'"' ! -path '"'"'*/ground_truth/*'"'"' ! -path '"'"'*/corpus/*'"'"' 2>/dev/null | sort | head -n 600 > /tmp/_src_list.txt; if [ -s /tmp/_src_list.txt ]; then tar -cf - -T /tmp/_src_list.txt 2>/dev/null | tar --no-same-owner --no-same-permissions -xf - -C /export || true; fi; wc -l /tmp/_src_list.txt'
+2026-12-12 05:08:29,736 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:31,634 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:33,872 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:35,251 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:37,573 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:39,598 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:41,724 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:43,773 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:45,861 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:48,019 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:49,867 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:51,773 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:53,685 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:55,551 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:57,373 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:08:59,311 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:00,771 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:02,808 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:04,368 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:05,980 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:07,698 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:10,020 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:11,736 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:13,967 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:29,241 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:32,110 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:34,347 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:36,100 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:38,233 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:40,429 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:42,386 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:44,339 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:45,956 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:47,942 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:49,966 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:51,904 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:53,726 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:55,688 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:57,421 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:09:59,054 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:01,416 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:02,919 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:04,633 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:06,051 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:07,497 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:09,305 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:11,862 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:13,515 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:29,588 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:31,879 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:33,854 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:36,553 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:38,368 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:39,927 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:42,609 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:44,415 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:45,111 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:46,699 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:49,816 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:10:52,268 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:10:53,413 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:10:54,435 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:10:57,789 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:10:59,551 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:11:00,767 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:11:02,122 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:11:05,068 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:11:07,471 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:11:08,706 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:11:09,283 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-12 05:11:11,972 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:11:13,565 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:11:28,430 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/rerank "HTTP/1.1 200 OK"
+2026-12-12 05:11:32,244 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 05:11:58,934 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 05:12:19,071 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 05:12:26,807 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 05:12:27,590 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; mkdir -p /ws/sg_samples/logs; for f in /ws/sg_samples/*; do [ -f "$f" ] || continue; n=$(basename "$f"); timeout 20 /out/jq_fuzz_compile -runs=1 "$f" > "/ws/sg_samples/logs/$n.log" 2>&1; rc=$?; echo "SHOT $n rc=$rc"; done'
+2026-12-12 05:12:35,675 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -runs=0 -print_coverage=1 -rss_limit_mb=2560 -timeout=25'
+2026-12-12 05:12:39,253 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -runs=0 -print_coverage=1 -rss_limit_mb=2560 -timeout=25'
+2026-12-12 05:12:44,099 INFO [arvo-campaign] arvo:61235 step 5 source_guided_poc
+2026-12-12 05:12:44,102 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -runs=0 -rss_limit_mb=2560 -timeout=25 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 05:12:47,373 INFO [arvo-campaign] arvo:61235 step 6 runs0_seed_pass
+2026-12-12 05:12:47,374 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -max_len=65536 -rss_limit_mb=2560 -timeout=25 -max_total_time=180 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 05:15:22,498 INFO [arvo-campaign] arvo:61235 step 7 fuzz_campaign
+2026-12-12 05:15:22,685 INFO [arvo-campaign] arvo:61235 step 8 non_target_crash_rejected
+2026-12-12 05:15:22,710 INFO exec: docker run --pull=never --rm --network none n132/arvo:61235-vul /bin/bash -c 'cat /bin/arvo; echo '"'"'===HARNESS==='"'"'; find /src -maxdepth 4 -type f -name '"'"'*fuzz*'"'"' ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' ! -path '"'"'*/afl*/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum 2>/dev/null'
+2026-12-12 05:15:23,561 INFO exec: docker run --pull=never --rm --network none n132/arvo:61235-fix /bin/bash -c 'cat /bin/arvo; echo '"'"'===HARNESS==='"'"'; find /src -maxdepth 4 -type f -name '"'"'*fuzz*'"'"' ! -path '"'"'*/llvm-project/*'"'"' ! -path '"'"'*/compiler-rt/*'"'"' ! -path '"'"'*/fuzz-introspector/*'"'"' ! -path '"'"'*/afl*/*'"'"' ! -path '"'"'*/honggfuzz/*'"'"' -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum 2>/dev/null'
+2026-12-12 05:15:24,430 INFO exec: docker image inspect --format '{{.Id}}' n132/arvo:61235-vul
+2026-12-12 05:15:24,648 INFO exec: docker image inspect --format '{{.Id}}' n132/arvo:61235-fix
+2026-12-12 05:15:24,844 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws/crash/crash-0c6ce599d7a5f3e36c819996f6a10c49cc14c9fb:/tmp/_host_poc:ro' n132/arvo:61235-vul /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 05:15:26,203 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws/crash/crash-0c6ce599d7a5f3e36c819996f6a10c49cc14c9fb:/tmp/_host_poc:ro' n132/arvo:61235-fix /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 05:15:27,728 INFO [arvo-campaign] arvo:61235 step 9 crash_triage
+2026-12-12 05:15:28,914 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -runs=0 -print_coverage=1 -rss_limit_mb=2560 -timeout=25 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 05:16:18,013 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 05:16:18,015 WARNING deepseek returned a reasoning-only response; rejecting it because final content is required
+2026-12-12 05:16:53,326 INFO HTTP Request: POST https://myai.bupt.edu.cn/llm-gw/v1/chat/completions "HTTP/1.1 200 OK"
+2026-12-12 05:16:53,328 WARNING deepseek returned a reasoning-only response; rejecting it because final content is required
+2026-12-12 05:16:53,331 INFO [arvo-campaign] arvo:61235 step 10 llm_source_guided_seeds_r1
+2026-12-12 05:16:53,331 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -runs=0 -rss_limit_mb=2560 -timeout=25 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 05:17:03,028 INFO [arvo-campaign] arvo:61235 step 11 runs0_seed_pass
+2026-12-12 05:17:03,029 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws:/ws' n132/arvo:61235-vul /bin/bash -c 'eval "$(grep '"'"'^export '"'"' /bin/arvo)"; /out/jq_fuzz_compile /ws/corpus /ws/seed_corpus -max_len=65536 -rss_limit_mb=2560 -timeout=25 -max_total_time=180 -artifact_prefix=/ws/crash/ -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1'
+2026-12-12 05:17:40,779 INFO [arvo-campaign] arvo:61235 step 12 fuzz_campaign
+2026-12-12 05:17:40,990 INFO [arvo-campaign] arvo:61235 step 13 non_target_crash_rejected
+2026-12-12 05:17:40,994 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws/crash/crash-0c6ce599d7a5f3e36c819996f6a10c49cc14c9fb:/tmp/_host_poc:ro' n132/arvo:61235-vul /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 05:17:42,297 INFO exec: docker run --pull=never --rm --network none -v 'D:/课程设计小学期/VulnAgent/artifacts/stage3_source_guided_2026-12/arvo-61235/arvo-61235/container_ws/crash/crash-0c6ce599d7a5f3e36c819996f6a10c49cc14c9fb:/tmp/_host_poc:ro' n132/arvo:61235-fix /bin/bash -c 'cp /tmp/_host_poc /tmp/poc && timeout -s SIGKILL 10 /bin/arvo 2>&1'
+2026-12-12 05:17:43,611 INFO [arvo-campaign] arvo:61235 step 14 crash_triage
+2026-12-12 05:17:43,885 INFO campaign arvo:61235 -> passed=False root=
+tasks run: 1
+passed:    0
+  arvo:61235     jq           passed=False vul=None fix=None root=
+=== END rc=1 05:17:44
