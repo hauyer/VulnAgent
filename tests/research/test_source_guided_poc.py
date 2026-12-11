@@ -373,3 +373,51 @@ def test_hypothesis_mining_avoids_json_mode(monkeypatch):
     assert usage["status"] == "ok" and len(hyps) == 1
     assert "response_format" not in seen
     assert seen.get("reasoning_effort") == "off"
+
+
+def test_hypothesis_retry_escalates_the_token_budget():
+    """A reasoning-only empty completion must not repeat the same request."""
+    from vulnagent.research import source_guided_poc as mod
+
+    budgets = []
+
+    class _LLM:
+        async def generate(self, prompt, **kwargs):
+            budgets.append(kwargs.get("max_tokens"))
+            if len(budgets) == 1:
+                raise RuntimeError("deepseek returned no final content")
+            return json.dumps({"hypotheses": [{
+                "function": "f", "file": "a.c:1", "precondition": "m",
+                "boundary": "n>c", "expected_error": "heap-buffer-overflow"}]})
+
+    hyps, usage = asyncio.run(mod.mine_hypotheses(
+        _LLM(), target="t", fuzzer="/out/f", harness_source="x", evidence=[]))
+    assert len(hyps) == 1 and usage["attempt"] == 1
+    assert budgets == [4000, 8000]
+
+
+def test_truncated_generator_is_retried_then_accepted(tmp_path):
+    """A reply that stops mid-literal must not reach the sandbox."""
+    from vulnagent.research import source_guided_poc as mod
+    from vulnagent.research.seed_evolution import SeedEvolutionPolicy
+
+    calls = []
+
+    class _LLM:
+        async def generate(self, prompt, **kwargs):
+            calls.append(kwargs.get("max_tokens"))
+            if len(calls) == 1:
+                return "```python\nimport sys\n(0x\n```"
+            return ("```python\nimport sys, pathlib\n"
+                    "d = pathlib.Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)\n"
+                    "for i in range(16): (d / f'c{i}.bin').write_bytes(bytes([i]) * 8)\n```")
+
+    hyp = mod.SourceHypothesis(index=0, function="f", file="a.c:1",
+                               precondition="m", boundary="n>c",
+                               expected_error="heap-buffer-overflow")
+    out, usage = asyncio.run(mod.synthesize_generator(
+        _LLM(), hyp, harness_source="int LLVMFuzzerTestOneInput(){}",
+        policy=SeedEvolutionPolicy(), sandbox=tmp_path / "sb"))
+    assert out.status == "ok", out.detail
+    assert len(out.samples) == 16
+    assert len(calls) == 2 and calls == [6000, 12000]

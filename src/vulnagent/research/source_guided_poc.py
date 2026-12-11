@@ -622,24 +622,42 @@ async def synthesize_generator(
         evidence=evidence, min_samples=min_samples, max_samples=max_samples,
         max_bytes=max_bytes)
     raw = None
+    script = ""
+    ask = prompt
     for attempt in range(2):
         try:
             raw = await ask_structured(
-                llm, prompt, max_tokens=4000 * (attempt + 1), temperature=0.2)
+                llm, ask, max_tokens=6000 * (attempt + 1), temperature=0.2)
             usage["calls"] += 1
             _add_usage(usage, raw)
-            break
         except Exception as exc:  # noqa: BLE001
             usage["calls"] += 1
             outcome.status = "model_error"
             outcome.detail = f"{type(exc).__name__}: {str(exc)[:120]}"
-    if raw is None:
-        return outcome, usage
-
-    text = raw if isinstance(raw, str) else str(getattr(raw, "text", ""))
-    script = _extract_python_script(text)
+            raw = None
+            continue
+        text = raw if isinstance(raw, str) else str(getattr(raw, "text", ""))
+        script = _extract_python_script(text)
+        if not script:
+            outcome.status = "no_script"
+            outcome.detail = "no fenced python block in the reply"
+            continue
+        # A completion that stops mid-literal produces a script that would fail
+        # before writing a single sample; compiling here turns that into a
+        # bounded retry instead of a wasted hypothesis.
+        try:
+            compile(script, "<generator>", "exec")
+        except SyntaxError as exc:
+            outcome.status = "invalid_script"
+            outcome.detail = f"SyntaxError line {exc.lineno}: {exc.msg}"
+            ask = (prompt + "\nThe previous script was cut off and did not "
+                   "compile (" + outcome.detail + "). Return one complete, "
+                   "shorter script that writes at least "
+                   f"{min_samples} files.")
+            script = ""
+            continue
+        break
     if not script:
-        outcome.status = "no_script"
         return outcome, usage
     safe, reason = script_is_safe(script)
     if not safe:
