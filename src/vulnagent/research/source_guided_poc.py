@@ -536,20 +536,32 @@ def _first_json_object(text: str) -> Any:
 async def ask_structured(
     llm: BaseLLM, prompt: str, **kwargs: Any,
 ) -> Any:
-    """Structured extraction call, with the reasoning budget switched off.
+    """Structured extraction call with thinking switched off.
 
     Reasoning models spend the whole completion budget on hidden reasoning
     when the prompt carries a dozen code blocks, and the gateway then returns a
-    reasoning-only response that carries no usable JSON.  Asking for no
-    reasoning is both cheaper and deterministic; providers that do not know the
-    option still get one plain retry instead of failing the pass.
+    reasoning-only response that carries no usable JSON.  ``thinking`` is the
+    provider-native switch and is measurably reliable here; ``reasoning_effort``
+    is the older spelling and a plain call is the last fallback, so a provider
+    that knows neither still gets one real attempt instead of failing the pass.
     """
-    try:
-        return await llm.generate(prompt, reasoning_effort="off", **kwargs)
-    except (TypeError, ValueError) as exc:
-        if "reasoning_effort" not in str(exc).lower():
-            raise
-        return await llm.generate(prompt, **kwargs)
+    attempts: tuple[dict[str, Any], ...] = (
+        {"thinking": {"type": "disabled"}},
+        {"reasoning_effort": "off"},
+        {},
+    )
+    last: Exception | None = None
+    for extra in attempts:
+        try:
+            return await llm.generate(prompt, **extra, **kwargs)
+        except (TypeError, ValueError) as exc:
+            if not any(key in str(exc).lower()
+                       for key in ("thinking", "reasoning_effort", "options")):
+                raise
+            last = exc
+            continue
+    assert last is not None
+    raise last
 
 
 async def mine_hypotheses(

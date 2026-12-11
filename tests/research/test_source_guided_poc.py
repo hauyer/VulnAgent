@@ -332,7 +332,7 @@ def test_ask_structured_turns_reasoning_off():
     llm = _Recorder()
     out = asyncio.run(ask_structured(llm, "q", max_tokens=64))
     assert out == '{"ok": true}'
-    assert llm.kwargs[0]["reasoning_effort"] == "off"
+    assert llm.kwargs[0]["thinking"] == {"type": "disabled"}
 
 
 def test_ask_structured_falls_back_when_option_is_unknown():
@@ -344,13 +344,13 @@ def test_ask_structured_falls_back_when_option_is_unknown():
 
         async def generate(self, prompt, **kwargs):
             self.calls += 1
-            if "reasoning_effort" in kwargs:
-                raise TypeError("unsupported LLM options: reasoning_effort")
+            if "thinking" in kwargs or "reasoning_effort" in kwargs:
+                raise TypeError("unsupported LLM options: thinking")
             return "ok"
 
     llm = _Old()
     assert asyncio.run(ask_structured(llm, "q")) == "ok"
-    assert llm.calls == 2
+    assert llm.calls == 3  # thinking -> reasoning_effort -> plain
 
 
 def test_hypothesis_mining_avoids_json_mode(monkeypatch):
@@ -372,7 +372,7 @@ def test_hypothesis_mining_avoids_json_mode(monkeypatch):
         evidence=[]))
     assert usage["status"] == "ok" and len(hyps) == 1
     assert "response_format" not in seen
-    assert seen.get("reasoning_effort") == "off"
+    assert seen.get("thinking") == {"type": "disabled"}
 
 
 def test_hypothesis_retry_escalates_the_token_budget():
