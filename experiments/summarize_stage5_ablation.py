@@ -68,6 +68,16 @@ def collect(root: Path) -> list[dict]:
         actual_fuzz_seconds = _number(ledger.get("actual_fuzz_seconds"))
         if actual_fuzz_seconds is None:
             actual_fuzz_seconds = _number(stats.get("fuzz_seconds_actual"))
+        # ``budget_seconds`` is the budget the arm was GIVEN, not the time it
+        # happened to spend before a crash; mixing the two made the table title
+        # read like a list of unrelated wall times.
+        budget_seconds = _number(ledger.get("requested_seconds"))
+        if budget_seconds is None:
+            budget_seconds = _number(ledger.get("effective_fuzz_seconds"))
+        if budget_seconds is None:
+            budget_seconds = _number(stats.get("budget_seconds"))
+        if budget_seconds is None:
+            budget_seconds = actual_fuzz_seconds
         judge_passed = bool(data.get("judge_passed"))
         poc_found = bool(data.get("poc_sha256"))
         cov_init = _number(stats.get("cov_init"))
@@ -84,7 +94,7 @@ def collect(root: Path) -> list[dict]:
             "n_seeds": data.get("n_seeds"),
             "artifacts": sum(
                 int(r.get("artifacts") or 0) for r in rounds),
-            "budget_seconds": _number(stats.get("fuzz_seconds_actual")),
+            "budget_seconds": budget_seconds,
             "actual_fuzz_seconds": actual_fuzz_seconds,
             "elapsed_seconds": _number(stats.get("seconds")),
             # Only a run that actually produced a crash may claim a TTFC; a
@@ -102,7 +112,19 @@ def collect(root: Path) -> list[dict]:
 
 
 def _attribution(group: dict, baseline: dict | None) -> str:
-    """Label what the matrix actually shows for one ablated arm."""
+    """Label what the matrix actually shows for one ablated arm.
+
+    Order matters and is deliberate:
+
+    1. a ≥2-run drop in judge passes is ``significant_positive_contribution``;
+    2. a ≥25% drop in mean ``cov_final`` with non-overlapping ranges is
+       ``severe_coverage_collapse`` **even when the pass count also fell** --
+       ``1112 → 0`` is a 100% coverage collapse, not "no observable effect";
+    3. a >5% drop with disjoint ranges is ``coverage_positive_no_crash_delta``;
+    4. an arm that passes more often or covers more than ``all_on`` is
+       ``negative_or_overhead``;
+    5. everything else is ``no_observable_effect_in_budget``.
+    """
     if baseline is None:
         return "no_baseline"
     if group["arm_base"] == BASELINE_ARM:
@@ -115,12 +137,14 @@ def _attribution(group: dict, baseline: dict | None) -> str:
         return "negative_or_overhead"
     base_cov = baseline["cov_final_mean"]
     arm_cov = group["cov_final_mean"]
-    if base_cov is not None and arm_cov is not None:
+    if base_cov is not None and arm_cov is not None and base_cov > 0:
         drop = base_cov - arm_cov
         disjoint = (
             arm_cov + (group["cov_final_std"] or 0.0)
             < base_cov - (baseline["cov_final_std"] or 0.0)
         )
+        if drop >= 0.25 * base_cov and disjoint:
+            return "severe_coverage_collapse"
         if arm_pass == base_pass and drop > 0.05 * base_cov and disjoint:
             return "coverage_positive_no_crash_delta"
         if arm_cov > base_cov * 1.05:
@@ -255,11 +279,15 @@ def render(rows: list[dict], summary: list[dict], root: Path) -> str:
         "actually crashed, and `—` means no crash in budget, never a fake time;",
         "- `judge_pass` counts runs whose PoC reproduced on the vulnerable build "
         "and stayed silent on the fixed build;",
-        "- attribution compares each arm with the same target's `all_on` arm: a "
-        "≥2 run drop in judge passes is `significant_positive_contribution`, a "
-        "same-count coverage drop beyond 5% with disjoint ranges is "
-        "`coverage_positive_no_crash_delta`, anything else stays "
-        "`no_observable_effect_in_budget` or `negative_or_overhead`;",
+        "- attribution compares each arm with the same target's `all_on` arm in this "
+        "order: a ≥2 run drop in judge passes is "
+        "`significant_positive_contribution`; a ≥25% drop in mean `cov_final` "
+        "with non-overlapping ranges is `severe_coverage_collapse` even when the "
+        "pass count also fell (a `1112 → 0` arm is a collapse, not a no-op); a "
+        ">5% drop with disjoint ranges at equal pass count is "
+        "`coverage_positive_no_crash_delta`; an arm that passes more or covers "
+        "more than `all_on` is `negative_or_overhead`; anything else stays "
+        "`no_observable_effect_in_budget`;",
         "- a `no_crash_in_budget` arm says nothing about exploitable absence "
         "outside this budget.",
     ]

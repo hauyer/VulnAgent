@@ -107,6 +107,19 @@ const DiffPreview: React.FC<{ diff?: string }> = ({ diff }) => {
 export const PatchRegressionCard: React.FC<{ record: PatchCertificateRecord }> = ({ record }) => {
   const [open, setOpen] = useState(false);
   const gates = record.regression_gates ?? {};
+  // Older certificates predate the LSan/anti-pseudofix fields: say "未记录"
+  // instead of inventing a pass for a run that never measured them.
+  const semantic = (record.semantic_audit ?? {}) as {
+    passed?: boolean;
+    flags?: unknown;
+  };
+  const semanticFlags = Array.isArray(semantic.flags) ? semantic.flags.map(String) : [];
+  const semanticLabel =
+    Object.keys(semantic).length === 0
+      ? "未记录"
+      : semantic.passed === false
+        ? `拦截 ${semanticFlags.join("/") || ""}`.trim()
+        : "通过";
   const pct =
     typeof record.ft_baseline === "number" && record.ft_baseline > 0 && typeof record.ft_fixed === "number"
       ? Math.round(((record.ft_fixed - record.ft_baseline) / record.ft_baseline) * 10000) / 100
@@ -144,8 +157,7 @@ export const PatchRegressionCard: React.FC<{ record: PatchCertificateRecord }> =
           {record.build_identity_changed ? "已变化" : "未变化"}
         </KeyValue>
         <KeyValue label="LSan / 语义审计">
-          {record.leak_check_status ?? "证书未记录"} ·{" "}
-          {Object.keys(record.semantic_audit ?? {}).length > 0 ? "有" : "未记录"}
+          {record.leak_check_status ?? "证书未记录"} · {semanticLabel}
         </KeyValue>
       </div>
       {open && (

@@ -115,6 +115,41 @@ def test_two_pass_drop_is_significant_and_crash_free_arm_has_no_ttfc(tmp_path):
                if row["arm_base"] == "no_archive_seeds")
 
 
+def test_coverage_collapse_is_not_labelled_no_observable_effect(tmp_path):
+    """``1112 → 0`` with 1/3 → 0/3 passes is a collapse, not a no-op.
+
+    The old rule only compared coverage when the pass counts were equal, so the
+    wavpack ``no_archive_seeds`` arm (100% coverage loss, the fuzzer never even
+    initialised) was reported as ``no_observable_effect_in_budget``.
+    """
+    covs = (1112, 1090, 1135)
+    for run in (1, 2, 3):
+        _write_manifest(
+            tmp_path, "arvo-395207094", "all_on", run,
+            acceptance="passed" if run == 3 else "judge_rejected",
+            judge_passed=run == 3, poc_sha256="e" * 64,
+            n_seeds=6, cov_init=1024, cov_final=covs[run - 1],
+            exec_per_sec=34, actual_fuzz_seconds=8.3 + run, artifacts=1)
+        _write_manifest(
+            tmp_path, "arvo-395207094", "no_archive_seeds", run,
+            acceptance="no_crash", judge_passed=False, poc_sha256="",
+            n_seeds=62, cov_init=0, cov_final=0,
+            exec_per_sec=227722, actual_fuzz_seconds=180.0, artifacts=0)
+
+    summary = aggregate(collect(tmp_path))
+    by_arm = {g["arm_base"]: g for g in summary}
+    assert by_arm["all_on"]["attribution"] == "baseline"
+    assert by_arm["all_on"]["judge_passed_count"] == 1
+    collapsed = by_arm["no_archive_seeds"]
+    assert collapsed["judge_passed_count"] == 0
+    assert collapsed["attribution"] == "severe_coverage_collapse"
+
+    text = render(collect(tmp_path), summary, tmp_path)
+    assert "severe_coverage_collapse" in text
+    assert "no_observable_effect_in_budget" not in text.split(
+        "Reading rules")[0].split("arvo-395207094")[1]
+
+
 def test_same_pass_count_without_coverage_delta_is_no_observable_effect(tmp_path):
     for run in (1, 2, 3):
         _write_manifest(
