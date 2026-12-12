@@ -1,0 +1,45 @@
+{
+  "schema": "patch-certificate/1",
+  "candidate_id": "arvo:395207094",
+  "project": "wavpack",
+  "image": "n132/arvo:395207094-vul",
+  "fuzzer": "fuzzer",
+  "patch_sha256": "57db51730035fd559eebe41e84a31f32d6eeb50a77fa5ec42c4698073a7175c5",
+  "poc_sha256": "5af213e0950776fa7cca96f5432b7ba8de107fe27dec3eff1e4faba9020d1e21",
+  "vuln_build_sha256": "6cc8d56e41035eb609e063f6552779647934bbcab652ed4af257cfb797695eeb",
+  "patched_build_sha256": "",
+  "build_identity_changed": false,
+  "compile_rc_ok": false,
+  "poc_exit_code_before": 1,
+  "poc_exit_code_after": null,
+  "replay_clean": false,
+  "ft_baseline": 2022,
+  "ft_fixed": null,
+  "coverage_drop_tolerance": 0.1,
+  "new_crashes_on_fixed": false,
+  "regression_gates": {
+    "pov_no_longer_triggers": false,
+    "no_new_crash": true,
+    "coverage_not_collapsed": null
+  },
+  "fix_validated": false,
+  "verified": false,
+  "leak_check_status": "not_run",
+  "leak_check_reason": "a leak-check step timed out or was skipped",
+  "semantic_audit": {
+    "passed": true,
+    "flags": [],
+    "evidence": [],
+    "advice": ""
+  },
+  "notes": "NOT VERIFIED: real apply/build/replay/regression did not fully pass or its artifacts were not preserved.",
+  "logs": {
+    "apply": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-395207094-v2-clean\\round-1\\apply.log",
+    "compile": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-395207094-v2-clean\\round-1\\compile.log",
+    "poc_after": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-395207094-v2-clean\\round-1\\poc_after.log",
+    "regression": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-395207094-v2-clean\\round-1\\corpus_regression.log",
+    "leak_poc": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-395207094-v2-clean\\round-1\\leak_poc.log",
+    "leak_corpus": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-395207094-v2-clean\\round-1\\leak_corpus.log",
+    "semantic_audit": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-395207094-v2-clean\\round-1\\semantic_audit.json"
+  }
+}

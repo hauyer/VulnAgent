@@ -1,0 +1,21 @@
+{
+  "round": 1,
+  "source_diff": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617_run2\\round-2\\patch.diff",
+  "applies_cleanly": true,
+  "patched_build_sha256": "8a606fa6b716461a4f0025e17550c241b61a297be21b4a84544601a3c5e87703",
+  "vuln_build_sha256": "275b6d28aa94b741ec62f42a7e75ca748fd3a4706d3867fceb6012213f678a0b",
+  "poc_exit_code_after": 0,
+  "ft_baseline": 1774,
+  "ft_fixed": 1774,
+  "fix_validated": true,
+  "verified": true,
+  "leak_check_status": "clean",
+  "semantic_audit": {
+    "passed": true,
+    "flags": [],
+    "evidence": [],
+    "advice": ""
+  },
+  "reasons": [],
+  "notes": "VERIFIED: applied cleanly, crash fixed, no regressions; build=D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\compile.log; replay refs: D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\poc_after.log; regression refs: D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-40617-revalidated\\corpus_regression.log"
+}

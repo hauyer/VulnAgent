@@ -1,0 +1,24 @@
+{
+  "round": 1,
+  "source_diff": "D:\\课程设计小学期\\VulnAgent\\artifacts\\patch_loop_2026-12\\arvo-395207094\\round-4\\patch.diff",
+  "applies_cleanly": true,
+  "patched_build_sha256": "475c2bb959b91a0816ded6c29aa86184da9e778b186393b082b4f2d0e12337b0",
+  "vuln_build_sha256": "6cc8d56e41035eb609e063f6552779647934bbcab652ed4af257cfb797695eeb",
+  "poc_exit_code_after": 0,
+  "ft_baseline": 2023,
+  "ft_fixed": 2027,
+  "fix_validated": false,
+  "verified": false,
+  "leak_check_status": "leak_detected",
+  "semantic_audit": {
+    "passed": true,
+    "flags": [],
+    "evidence": [],
+    "advice": ""
+  },
+  "reasons": [
+    "leak_detected",
+    "regression_gate_failed"
+  ],
+  "notes": "NOT VERIFIED: real apply/build/replay/regression did not fully pass or its artifacts were not preserved."
+}

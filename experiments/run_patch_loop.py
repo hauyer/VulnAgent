@@ -92,14 +92,35 @@ def read_source_context(image: str, frame: str, *, radius: int = 80) -> str:
 
 
 def read_symbol_context(image: str, project: str, rel_path: str, symbol: str,
-                        *, span: int = 60) -> str:
-    """Return the body region of ``symbol`` from the image (read-only)."""
-    script = (
-        f"cd /src/{project} 2>/dev/null || cd /src; "
-        f"n=$(grep -n '{symbol}' {rel_path} | head -1 | cut -d: -f1); "
-        f"if [ -n \"$n\" ]; then "
-        f"sed -n \"$((n-3)),$((n+{span}))p\" {rel_path}; fi"
-    )
+                        *, span: int = 60, line: int = 0) -> str:
+    """Return the body region of ``symbol`` from the image (read-only).
+
+    ``line`` pins the excerpt to a known offset instead of the first textual
+    match: ``grep ... | head -1`` lands on the forward declaration for most C
+    helpers, so the model saw a prototype while the bug sat 400 lines below and
+    invented its own context lines. Every line is printed with its number, which
+    is what lets a model copy the surrounding text verbatim into a hunk.
+    """
+    if line > 0:
+        start = max(1, line - 3)
+        end = line + span
+        script = (
+            f"cd /src/{project} 2>/dev/null || cd /src; "
+            f"awk 'NR>={start} && NR<={end} "
+            f"{{ if (NR=={line}) printf \">> %5d %s\\n\", NR, $0; "
+            "else printf \"   %5d %s\\n\", NR, $0 }' "
+            f"{rel_path}"
+        )
+    else:
+        script = (
+            f"cd /src/{project} 2>/dev/null || cd /src; "
+            f"n=$(grep -n '{symbol}' {rel_path} | head -1 | cut -d: -f1); "
+            f"if [ -n \"$n\" ]; then "
+            f"awk -v s=\"$((n-3))\" -v e=\"$((n+{span}))\" -v t=\"$n\" "
+            "'NR>=s && NR<=e { if (NR==t) printf \">> %5d %s\\n\", NR, $0; "
+            "else printf \"   %5d %s\\n\", NR, $0 }' "
+            f"{rel_path}; fi"
+        )
     proc = subprocess.run(
         ["docker", "run", "--pull=never", "--rm", "--network", "none",
          image, "/bin/bash", "-c", script],
@@ -302,8 +323,15 @@ async def main_async(args: argparse.Namespace) -> int:
         crash_log_text=crash_log,
     )
     for spec in args.context_symbol or []:
-        rel_path, _, symbol = spec.partition(":")
-        extra = read_symbol_context(args.image, args.project, rel_path, symbol)
+        rel_path, _, rest = spec.partition(":")
+        symbol, _, tail = rest.rpartition(":")
+        line = int(tail) if tail.isdigit() else 0
+        if line:
+            symbol = symbol or rel_path
+        else:
+            symbol = rest
+        extra = read_symbol_context(args.image, args.project, rel_path, symbol,
+                                    line=line)
         if extra:
             source_context = source_context + "\n\n" + extra
 
@@ -481,7 +509,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--auto-frames", type=int, default=3,
                         help="how many project frames of the ASan stack to embed")
     parser.add_argument("--context-symbol", action="append", default=[],
-                        help="extra context: 'src/file.c:function_name'")
+                        help="extra context: 'src/file.c:function_name' or "
+                             "'src/file.c:anything:LINE' to pin the excerpt")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--max-rounds", type=int, default=3)
     parser.add_argument("--provider", default="deepseek")

@@ -1,0 +1,33 @@
+--- a/tiny_gltf.h
++++ b/tiny_gltf.h
+@@ -5764,10 +5764,26 @@
+       }
+ 
+       for (auto &attribute : primitive.attributes) {
+-        model
+-            ->bufferViews[size_t(
+-                model->accessors[size_t(attribute.second)].bufferView)]
+-            .target = TINYGLTF_TARGET_ARRAY_BUFFER;
++        if (attribute.second < 0 ||
++            size_t(attribute.second) >= model->accessors.size()) {
++          if (err) {
++            (*err) += "primitive attribute accessor out of bounds";
++          }
++          return false;
++        }
++
++        auto bufferView =
++            model->accessors[size_t(attribute.second)].bufferView;
++        if (bufferView < 0 || size_t(bufferView) >= model->bufferViews.size()) {
++          if (err) {
++            (*err) += "accessor[" + std::to_string(attribute.second) +
++                      "] invalid bufferView";
++          }
++          return false;
++        }
++
++        model->bufferViews[size_t(bufferView)].target =
++            TINYGLTF_TARGET_ARRAY_BUFFER;
+       }
+ 
+       for (auto &target : primitive.targets) {
