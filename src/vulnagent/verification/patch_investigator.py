@@ -429,16 +429,32 @@ class PatchInvestigator:
     def read_lines(self, path: str, start: int = 1, end: int = 120) -> dict[str, Any]:
         if not self._count("read_lines"):
             return {"tool": "read_lines", "status": "budget_exhausted"}
-        result = dict(self.browser.read_lines(path, start_line=start, end_line=end))
+        # ASan frames and prompts name container paths (/src/<project>/...);
+        # a model copies them verbatim, so normalize before the workspace read
+        # instead of failing every call with "unsafe path".
+        normalized = self._container_to_workspace_path(path)
+        result = dict(self.browser.read_lines(
+            normalized, start_line=start, end_line=end))
         result["status"] = "ok" if not result.get("error") else "error"
         return result
 
     def search_text(self, pattern: str, path_glob: str = "") -> dict[str, Any]:
         if not self._count("search_text"):
             return {"tool": "search_text", "status": "budget_exhausted"}
-        result = dict(self.browser.search_text(pattern, glob_pattern=path_glob))
+        glob = self._container_to_workspace_path(path_glob) if path_glob else ""
+        result = dict(
+            self.browser.search_text(pattern, glob_pattern=glob))
         result["status"] = "ok" if not result.get("error") else "error"
         return result
+
+    @staticmethod
+    def _container_to_workspace_path(path: str) -> str:
+        text = str(path or "").strip().replace("\\", "/")
+        if text.startswith("/src/"):
+            parts = text.split("/")
+            # /src/<project>/<relative...>; the exported root IS <project>.
+            text = "/".join(parts[3:]) if len(parts) >= 4 else ""
+        return text
 
     def find_callers(self, symbol: str) -> dict[str, Any]:
         if not self._count("find_callers"):
@@ -725,11 +741,15 @@ class PatchInvestigationAgent:
         *,
         max_steps: int = 12,
         max_result_chars: int = 6000,
+        require_probe_first: bool = False,
+        prior_observation: str = "",
     ) -> None:
         self.investigator = investigator
         self.llm = llm
         self.max_steps = max(1, int(max_steps))
         self.max_result_chars = max(500, int(max_result_chars))
+        self.require_probe_first = bool(require_probe_first)
+        self.prior_observation = str(prior_observation or "").strip()
         self.trace: list[dict[str, Any]] = []
         self.last_compile: dict[str, Any] | None = None
 
@@ -755,12 +775,17 @@ class PatchInvestigationAgent:
             "whole plan. old_block must be copied verbatim from "
             "read_lines output and be unique. If a tool returns an error, correct "
             "it in the next turn.\n"
-            f"STEP {step}/{self.max_steps}\n"
+            + (f"LAST REAL FAILURE (must be addressed):\n{self.prior_observation}\n"
+               if self.prior_observation else "")
+            + f"STEP {step}/{self.max_steps}\n"
+            "You must call submit_patch_plan by the second-to-last step; "
+            "further read-only calls after that are rejected.\n"
             "OBSERVED:\n" + ("\n".join(observed) if observed else "(none)")
         )
 
     async def run(self, task: str) -> dict[str, Any]:
         observed: list[str] = []
+        probed = False
         allowed = {
             "inspect_asan_stacks": self.investigator.inspect_asan_stacks,
             "read_lines": self.investigator.read_lines,
@@ -791,6 +816,7 @@ class PatchInvestigationAgent:
                         return {"schema": "patch-investigation/1",
                                 "status": "refused", "steps": step,
                                 "refusal": refusal,
+                                "probe_calls": int(probed),
                                 "trace": list(self.trace),
                                 "compile": self.last_compile}
                     self.trace.append({
@@ -810,6 +836,7 @@ class PatchInvestigationAgent:
                                    "error": "no_content", "attempt": attempt})
                 return {"schema": "patch-investigation/1", "status": "llm_error",
                         "steps": step, "trace": list(self.trace),
+                        "probe_calls": int(probed),
                         "compile": self.last_compile}
             action = _extract_action(text)
             if action is None:
@@ -825,22 +852,63 @@ class PatchInvestigationAgent:
                                    "tool": tool})
                 observed.append(f"step {step}: unknown tool {tool!r}")
                 continue
+            # Reserve the last submission attempts for submit_patch_plan: one
+            # rejected plan (empty/no-op) must still leave a step to fix it.
+            reserve = 2 if self.max_steps < 6 else 3
+            near_end = step > self.max_steps - reserve
+            if near_end and tool != "submit_patch_plan" and not (
+                    tool == "probe_runtime_values"
+                    and self.require_probe_first and not probed):
+                self.trace.append({"step": step, "status": "submit_required",
+                                   "tool": tool})
+                observed.append(
+                    f"step {step}: step budget is nearly exhausted; call "
+                    "submit_patch_plan now instead of more reads")
+                continue
             try:
-                if tool == "submit_patch_plan":
+                if tool == "submit_patch_plan" and (
+                        self.require_probe_first and not probed):
+                    # A failed round must name the real value at the crash or
+                    # guard line before another plan is compiled.  The handler
+                    # is not called: submitting would already rewrite the tree.
+                    result = {
+                        "tool": "submit_patch_plan",
+                        "status": "probe_required",
+                        "error": "call probe_runtime_values at least once this "
+                                 "round, then resubmit with the measured value "
+                                 "quoted in root_cause_memo.violated_invariant",
+                    }
+                elif tool == "submit_patch_plan":
                     result = handler(arguments)
                 else:
                     result = handler(**arguments)
+                if tool == "probe_runtime_values" and str(
+                        result.get("status", "ok")) == "ok":
+                    probed = True
             except TypeError as exc:
                 result = {"status": "bad_arguments", "error": str(exc)}
             except Exception as exc:  # noqa: BLE001 - tool failure is feedback
                 result = {"status": "tool_error", "error": type(exc).__name__}
             status = str(result.get("status", "ok"))
             self.trace.append({"step": step, "tool": tool, "status": status})
+            if tool == "submit_patch_plan" and status in {
+                    "probe_required", "plan_has_no_edits", "edit_is_noop",
+                    "edit_path_unsafe"}:
+                # Not a plan and not a terminal answer: keep the loop alive so
+                # the model can take a probe, add real edits, re-anchor the
+                # diff, or correct an unsafe path and resubmit within budget.
+                observed.append(
+                    f"step {step} submit_patch_plan -> {result}; "
+                    "resubmit with at least one concrete edit inside the source "
+                    "tree that changes the file (empty plans, no-op diffs and "
+                    "paths outside the tree are rejected)")
+                continue
             if tool == "submit_patch_plan":
                 self.last_compile = dict(result)
                 final = "ok" if status == "ok" else status
                 return {"schema": "patch-investigation/1", "status": final,
                         "steps": step, "trace": list(self.trace),
+                        "probe_calls": int(probed),
                         "compile": dict(result),
                         "patch_text": (
                             self.investigator.compile_result.patch_text
@@ -851,6 +919,7 @@ class PatchInvestigationAgent:
             observed.append(f"step {step} {tool} -> {compact}")
         return {"schema": "patch-investigation/1", "status": "budget_exhausted",
                 "steps": self.max_steps, "trace": list(self.trace),
+                "probe_calls": int(probed),
                 "compile": self.last_compile}
 
 
@@ -896,6 +965,8 @@ class InvestigatorPatchGenerator:
         source_context: str,
         previous_attempt: Any = None,
         round_index: int = 1,
+        require_probe: bool = False,
+        prior_observation: str = "",
     ) -> PatchResult:
         if self.browser is None:
             from vulnagent.research.code_browser import WorkspaceCodeBrowser
@@ -925,7 +996,9 @@ class InvestigatorPatchGenerator:
             f"source_context={source_context[:4000]}\n{feedback}"
         )
         result = await PatchInvestigationAgent(
-            investigator, llm, max_steps=self.max_steps).run(task)
+            investigator, llm, max_steps=self.max_steps,
+            require_probe_first=require_probe,
+            prior_observation=prior_observation).run(task)
         # Public decision trace: tool calls, real observations and the compiled
         # plan, never the model's private reasoning.
         try:
@@ -947,7 +1020,8 @@ class InvestigatorPatchGenerator:
                 simulated=False,
                 note=(
                     f"INVESTIGATOR_ROUND={round_index}: status={status}; "
-                    f"steps={result.get('steps')}; no compiled diff"),
+                    f"steps={result.get('steps')}; "
+                    f"probe_calls={result.get('probe_calls', 0)}; no compiled diff"),
             )
         return PatchResult(
             diff_text=patch_text,
@@ -958,6 +1032,8 @@ class InvestigatorPatchGenerator:
             simulated=False,
             note=(
                 f"INVESTIGATOR_ROUND={round_index}: compiled by search-replace; "
-                f"steps={result.get('steps')}; promotion requires container validation"),
+                f"steps={result.get('steps')}; "
+                f"probe_calls={result.get('probe_calls', 0)}; promotion requires "
+                "container validation"),
         )
 

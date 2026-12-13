@@ -154,6 +154,31 @@ def test_unbounded_reservations_are_capped_while_in_flight(tmp_path: Path) -> No
         ledger.reserve("a-4", ("account:test",), 1)
 
 
+def test_stale_reserved_attempts_stop_blocking_new_calls(tmp_path: Path) -> None:
+    """A killed process cannot settle; its slot must not be permanently lost."""
+
+    path = tmp_path / "spend.sqlite3"
+    ledger = SpendLedger(path, max_inflight_attempts=1,
+                         inflight_ttl_seconds=900)
+    ledger.ensure_scopes([SpendQuota("account:test", 10, 100, None)])
+    assert ledger.reserve("a-1", ("account:test",), 1, tokens=5) is True
+    with pytest.raises(SpendBlocked) as exc:
+        ledger.reserve("a-2", ("account:test",), 1, tokens=5)
+    assert exc.value.reason == "inflight_limit"
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            "UPDATE attempts SET created_at = '2026-01-01T00:00:00+00:00' "
+            "WHERE id = 'a-1'")
+        connection.commit()
+    finally:
+        connection.close()
+    assert ledger.reserve("a-3", ("account:test",), 1, tokens=5) is True
+    # The stale row keeps its reservation; the new call is a separate attempt.
+    assert ledger.attempt("a-1")["state"] == "reserved"
+    assert ledger.attempt("a-3")["state"] == "reserved"
+
+
 def test_token_upper_bound_can_be_required(tmp_path: Path) -> None:
     path = tmp_path / "spend.sqlite3"
     ledger = SpendLedger(

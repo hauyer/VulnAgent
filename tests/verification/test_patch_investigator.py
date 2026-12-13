@@ -209,6 +209,17 @@ class _ScriptedLLM:
         return SimpleNamespace(text=self.responses.pop(0))
 
 
+def test_read_lines_accepts_container_frame_paths(tmp_path: Path) -> None:
+    """ASan frames carry /src/<project>/...; those must resolve, not error."""
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    result = investigator.read_lines("/src/demo/code.c", start=1, end=3)
+    assert result["status"] == "ok"
+    assert "return p" in result["content"]
+    assert investigator.search_text("return", "/src/demo/*.c")["status"] == "ok"
+
+
 def test_agent_reads_real_tool_output_then_compiles_plan(tmp_path: Path) -> None:
     root = _root(tmp_path)
     investigator = PatchInvestigator(
@@ -252,6 +263,117 @@ def test_agent_reports_invalid_action_without_faking_a_plan(tmp_path: Path) -> N
     assert result["status"] == "budget_exhausted"
     assert result["compile"] is None
     assert investigator.plan is None
+
+
+def test_last_steps_force_a_submit_instead_of_more_reads(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    read = '{"tool":"read_lines","arguments":{"path":"code.c","start":1,"end":3}}'
+    agent = PatchInvestigationAgent(
+        investigator, _ScriptedLLM([read, read, read]), max_steps=3)
+    result = asyncio.run(agent.run("investigate"))
+    assert result["status"] == "budget_exhausted"
+    assert [item["status"] for item in result["trace"]] == [
+        "ok", "submit_required", "submit_required"]
+
+
+def test_failed_round_must_probe_before_submitting_again(tmp_path: Path) -> None:
+    """A second plan is refused until a real runtime probe was taken."""
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    plan_payload = {
+        "root_cause_memo": {
+            "bug_class": "heap-buffer-overflow",
+            "allocation_site": "code.c:2",
+            "free_or_mutation_site": "code.c:3",
+            "violated_invariant": "index must be < 10",
+            "bug_location_scope": "library",
+        },
+        "edits": [{
+            "file": "code.c",
+            "old_block": "int n = 10;\n    return p[n];",
+            "new_block": "int n = 9;\n    return p[n];",
+        }],
+    }
+    submit = ('{"tool":"submit_patch_plan","arguments":'
+              + json.dumps(plan_payload) + "}")
+    llm = _ScriptedLLM([submit, submit])
+    agent = PatchInvestigationAgent(
+        investigator, llm, max_steps=2, require_probe_first=True,
+        prior_observation="poc_still_triggers at code.c:5")
+    result = asyncio.run(agent.run("fix the bounds bug"))
+    assert result["status"] == "budget_exhausted"
+    assert result["probe_calls"] == 0
+    assert [item["status"] for item in result["trace"]] == [
+        "probe_required", "probe_required"]
+    # The tree was never rewritten: submit_patch_plan was not called.
+    assert investigator.plan is None
+    assert "LAST REAL FAILURE" in llm.prompts[0]
+    assert "poc_still_triggers" in llm.prompts[0]
+
+
+def test_empty_plan_is_rejected_and_the_loop_continues(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    memo = {
+        "bug_class": "heap-buffer-overflow",
+        "allocation_site": "code.c:2",
+        "free_or_mutation_site": "code.c:3",
+        "violated_invariant": "index must be < 10",
+        "bug_location_scope": "library",
+    }
+    empty = ('{"tool":"submit_patch_plan","arguments":'
+             + json.dumps({"root_cause_memo": memo, "edits": []}) + "}")
+    valid = ('{"tool":"submit_patch_plan","arguments":' + json.dumps({
+        "root_cause_memo": memo,
+        "edits": [{
+            "file": "code.c",
+            "old_block": "int n = 10;\n    return p[n];",
+            "new_block": "int n = 9;\n    return p[n];",
+        }],
+    }) + "}")
+    agent = PatchInvestigationAgent(
+        investigator, _ScriptedLLM([empty, valid]), max_steps=2)
+    result = asyncio.run(agent.run("fix the bounds bug"))
+    assert result["status"] == "ok"
+    assert [item["status"] for item in result["trace"]] == [
+        "plan_has_no_edits", "ok"]
+    assert investigator.plan is not None
+
+
+def test_unsafe_path_is_rejected_and_the_loop_continues(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    memo = {
+        "bug_class": "heap-buffer-overflow",
+        "allocation_site": "code.c:2",
+        "free_or_mutation_site": "code.c:3",
+        "violated_invariant": "index must be < 10",
+        "bug_location_scope": "library",
+    }
+    unsafe = ('{"tool":"submit_patch_plan","arguments":' + json.dumps({
+        "root_cause_memo": memo,
+        "edits": [{"file": "../outside.c", "old_block": "x", "new_block": "y"}],
+    }) + "}")
+    valid = ('{"tool":"submit_patch_plan","arguments":' + json.dumps({
+        "root_cause_memo": memo,
+        "edits": [{
+            "file": "code.c",
+            "old_block": "int n = 10;\n    return p[n];",
+            "new_block": "int n = 9;\n    return p[n];",
+        }],
+    }) + "}")
+    agent = PatchInvestigationAgent(
+        investigator, _ScriptedLLM([unsafe, valid]), max_steps=2)
+    result = asyncio.run(agent.run("fix the bounds bug"))
+    assert result["status"] == "ok"
+    assert [item["status"] for item in result["trace"]] == [
+        "edit_path_unsafe", "ok"]
+    assert investigator.plan is not None
 
 
 def test_generator_returns_only_a_compiled_suggestion(tmp_path: Path) -> None:
@@ -335,5 +457,3 @@ def test_agent_escalates_token_bound_instead_of_failing_on_empty_content(
     assert [call.get("max_tokens") for call in llm.calls[:3]] == [4096, 4096, 8192]
     assert llm.calls[0]["extra_body"] == {"enable_thinking": False}
     assert "read_lines" in [item.get("tool") for item in result["trace"]]
-
-

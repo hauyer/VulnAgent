@@ -121,7 +121,10 @@ def test_variant_crash_marks_bandaid_patch_bypassed(tmp_path: Path) -> None:
     result = tester.run("diff --git a/x b/x")
     assert result.status == "bandaid_patch_bypassed"
     assert result.bypassed_variants
-    assert result.bypassed_variants[0]["crashed"] is True
+    first = result.bypassed_variants[0]
+    assert first["crashed"] is True
+    assert Path(first["poc_path"]).is_file()
+    assert Path(first["poc_path"]).read_bytes()
 
 
 def test_directed_fuzz_crash_marks_bypassed_even_without_variant_crash(

@@ -208,6 +208,13 @@ class PatchStressTester:
         result = self.runtime.run_fuzzer(
             poc_name=relative, timeout=self.run_timeout)
         crashed = looks_like_crash(result.output, result.rc, result.timed_out)
+        crash_path = ""
+        if crashed:
+            crash_dir = self.work_dir / "crashes"
+            crash_dir.mkdir(parents=True, exist_ok=True)
+            path = crash_dir / f"{relative}.bin"
+            path.write_bytes(variant.data)
+            crash_path = str(path.resolve())
         return {
             "name": variant.name,
             "source": variant.source,
@@ -216,6 +223,7 @@ class PatchStressTester:
             "rc": result.rc,
             "timed_out": result.timed_out,
             "crashed": crashed,
+            "poc_path": crash_path,
             "log_tail": result.output[-1200:] if crashed else "",
         }
 

@@ -28,7 +28,7 @@ import sqlite3
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -123,6 +123,7 @@ class SpendLedger:
         *,
         max_inflight_attempts: int = 2,
         require_token_upper_bound: bool = False,
+        inflight_ttl_seconds: int = 900,
     ) -> None:
         self.path = self.resolve_path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -132,6 +133,11 @@ class SpendLedger:
         # disables it. ``require_token_upper_bound`` is the strict alternative:
         # a token-limited scope then refuses any attempt without a real bound.
         self.max_inflight_attempts = max(0, int(max_inflight_attempts))
+        # A killed process never calls settle/mark_pending, so its ``reserved``
+        # row would otherwise block every later call forever. Only attempts that
+        # can still be in flight count against the concurrency cap; older rows
+        # keep their reservation (no refund) and remain visible for reconciliation.
+        self.inflight_ttl_seconds = max(0, int(inflight_ttl_seconds))
         self.require_token_upper_bound = bool(require_token_upper_bound)
         self._daily_limits: tuple[int, int, int] | None = None
         self._task_limits: tuple[int, int, int] | None = None
@@ -344,18 +350,25 @@ class SpendLedger:
                             raise SpendBlocked(
                                 "token_upper_bound_required", scope=key)
                 if self.max_inflight_attempts > 0:
+                    cutoff = None
+                    if self.inflight_ttl_seconds > 0:
+                        cutoff = (
+                            datetime.now(timezone.utc)
+                            - timedelta(seconds=self.inflight_ttl_seconds)
+                        ).isoformat(timespec="seconds")
                     for key in keys:
                         inflight = self._connection.execute(
                             """
                             SELECT COUNT(*) AS n FROM attempts AS a
                             WHERE a.state = 'reserved'
+                              AND (? IS NULL OR a.created_at >= ?)
                               AND json_valid(a.scopes)
                               AND EXISTS (
                                   SELECT 1 FROM json_each(a.scopes) AS s
                                   WHERE s.value = ? COLLATE BINARY
                               )
                             """,
-                            (key,),
+                            (cutoff, cutoff, key),
                         ).fetchone()
                         if int(inflight["n"] or 0) >= self.max_inflight_attempts:
                             raise SpendBlocked("inflight_limit", scope=key)
@@ -948,6 +961,8 @@ class SpendLedger:
                         "_external/model_spend.sqlite3")),
             max_inflight_attempts=int(getattr(
                 settings, "model_max_inflight_attempts_per_scope", 2)),
+            inflight_ttl_seconds=int(getattr(
+                settings, "model_inflight_ttl_seconds", 900)),
             require_token_upper_bound=bool(getattr(
                 settings, "model_require_token_upper_bound", False)),
         )

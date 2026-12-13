@@ -245,6 +245,10 @@ class Settings(BaseSettings):
     # scope at once (0 = unlimited). Set ``model_require_token_upper_bound`` to
     # refuse unbounded calls outright instead of merely bounding the overshoot.
     model_max_inflight_attempts_per_scope: int = 2
+    # A reserved attempt older than this cannot still be in flight (the process
+    # that owned it is gone); it stops counting against the concurrency cap but
+    # keeps its reservation. 0 disables the age check.
+    model_inflight_ttl_seconds: int = 900
     model_require_token_upper_bound: bool = False
     model_spend_ledger_path: str = "_external/model_spend.sqlite3"
     # One logical call may retry, but never more than this many HTTP attempts

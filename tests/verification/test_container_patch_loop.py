@@ -849,6 +849,37 @@ def _load_loop_module():
     return module
 
 
+def test_duplicate_build_skips_observation_publish(tmp_path: Path, monkeypatch):
+    loop = _load_loop_module()
+    from vulnagent.verification import arvo_behavior_baseline as baseline
+
+    published: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        baseline, "apply_and_build",
+        lambda warm, patch: {
+            "status": "ok", "apply_rc": 0, "compile_rc": 0,
+            "patched_build_sha256": "duplicate-build",
+            "apply_output": "", "compile_output": "",
+        })
+    monkeypatch.setattr(
+        baseline, "publish_observations",
+        lambda **kwargs: published.append(kwargs))
+    monkeypatch.setattr(
+        baseline, "warm_suite_runner", lambda *a, **k: None)
+    round_dir = tmp_path / "round-2"
+    round_dir.mkdir()
+    record, sha = loop.prepare_behavior_receipt(
+        warm=object(), suite=object(), commitment=object(),
+        round_dir=round_dir, round_index=2, task_id="task",
+        image="image", project="project", fuzzer="fuzzer",
+        patch_sha256="patch", patch_text="diff",
+        baseline_build_sha="baseline", receipts_root=tmp_path / "receipts",
+        known_build_shas={"duplicate-build"})
+    assert record["status"] == "duplicate_build"
+    assert sha == "duplicate-build"
+    assert published == []
+
+
 def test_frame_path_normalisation_opens_the_real_file():
     loop = _load_loop_module()
 

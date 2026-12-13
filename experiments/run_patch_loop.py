@@ -31,14 +31,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import posixpath
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 from vulnagent.settings import get_settings
+from vulnagent.llm.call_context import agent_scope, run_scope, task_spend_scopes
 from vulnagent.contracts.patch_verification import PatchVerificationRequest
 from vulnagent.verification.patch_port import ContainerPatchVerificationAdapter
 from vulnagent.verification.patch_generator import (
@@ -291,16 +295,108 @@ def feedback_for(outcome) -> str:
                 lines.extend(["[sanitizer]", summary])
             lines.append(crash_excerpt(Path(poc_log), 3000))
     elif "regression_gate_failed" in reasons:
+        base = getattr(outcome, "ft_baseline", None)
+        fixed = getattr(outcome, "ft_fixed", None)
         lines.append(
             "regression gate failed: "
-            f"ft_baseline={getattr(outcome, 'ft_baseline', None)} "
-            f"ft_fixed={getattr(outcome, 'ft_fixed', None)}; the fix either "
+            f"ft_baseline={base} ft_fixed={fixed}; the fix either "
             "dropped coverage or introduced a new crash on the regression corpus."
         )
+        if base and fixed is not None and fixed < 0.9 * base:
+            pct = (1.0 - fixed / base) * 100.0
+            lines.append(
+                "FUNCTIONAL COLLAPSE: the legal-sample suite lost "
+                f"{pct:.1f}% of its features ({base} -> {fixed}). This is what "
+                "a parser-disabling 'fix' looks like: legal inputs no longer "
+                "reach the code. Keep the parsing path alive and guard only the "
+                "unsafe operation.")
+        behavior = dict((getattr(outcome, "certificate", {}) or {}).get(
+            "behavior_regression") or {})
+        if behavior and behavior.get("functional_validation") is False:
+            lines.append(
+                "functional observation unavailable/rejected: "
+                + json.dumps({k: behavior.get(k) for k in
+                              ("status", "reason", "errors", "detail")},
+                             ensure_ascii=False))
         regression_log = logs.get("regression") or ""
         if regression_log and Path(regression_log).is_file():
             lines.append(tail_text(Path(regression_log), 1200))
     return "\n".join(lines)
+
+
+def prepare_behavior_receipt(
+    *,
+    warm,
+    suite,
+    commitment,
+    round_dir: Path,
+    round_index: int,
+    task_id: str,
+    image: str,
+    project: str,
+    fuzzer: str,
+    patch_sha256: str,
+    patch_text: str,
+    baseline_build_sha: str,
+    receipts_root: Path,
+    known_build_shas: set[str] | None = None,
+) -> tuple[dict[str, object], str]:
+    """Rebuild the exact diff under test and publish T1-T3 observations.
+
+    The warm tree is reset to its pristine snapshot, the diff is applied with
+    the same ``patch -p1`` the validator uses, and only then compiled.  Without
+    the reset, round 2 would compile round 1's edits and both the receipt and
+    the stress result would describe a tree the validator never saw.
+    Returns ``(record, patched_build_sha)``; every failure is recorded and none
+    is converted into a receipt or a pass.
+    """
+    from vulnagent.verification.arvo_behavior_baseline import (
+        apply_and_build,
+        build_config_identity,
+        publish_observations,
+        warm_suite_runner,
+    )
+
+    build = apply_and_build(warm, patch_text)
+    record: dict[str, object] = {
+        "status": build.get("status", "failed"),
+        "apply_rc": build.get("apply_rc"),
+        "compile_rc": build.get("compile_rc"),
+    }
+    (round_dir / "warm_apply.log").write_text(
+        str(build.get("apply_output") or ""), encoding="utf-8", errors="replace")
+    (round_dir / "warm_compile.log").write_text(
+        str(build.get("compile_output") or ""), encoding="utf-8",
+        errors="replace")
+    patched_sha = str(build.get("patched_build_sha256") or "")
+    if build.get("status") != "ok":
+        return record, patched_sha
+    record["patched_build_sha256"] = patched_sha
+    if patched_sha == baseline_build_sha:
+        record["status"] = "unchanged_build"
+        return record, patched_sha
+    if known_build_shas and patched_sha in known_build_shas:
+        record["status"] = "duplicate_build"
+        return record, patched_sha
+    runner = warm_suite_runner(
+        warm, suite, work_prefix=f"probe-round-{round_index}")
+    try:
+        publish_observations(
+            root=Path(receipts_root), commitment=commitment, suite=suite,
+            patch_sha256=patch_sha256,
+            baseline_build_sha256=baseline_build_sha,
+            patched_build_sha256=patched_sha,
+            build_config_sha256=build_config_identity(
+                image=image, project=project, fuzzer=fuzzer),
+            build_run_id=f"warm-build-{uuid.uuid4().hex[:10]}",
+            observation_run_id=f"obs-{uuid.uuid4().hex[:10]}",
+            runner=runner)
+    except Exception as exc:  # noqa: BLE001 - recorded, never a pass
+        record["status"] = "publish_failed"
+        record["error"] = f"{type(exc).__name__}: {exc}"
+        return record, patched_sha
+    record["status"] = "published"
+    return record, patched_sha
 
 
 async def main_async(args: argparse.Namespace) -> int:
@@ -311,6 +407,12 @@ async def main_async(args: argparse.Namespace) -> int:
     llm = router.get(args.provider)
     if args.model and hasattr(llm, "with_model"):
         llm = llm.with_model(args.model)
+    generation_run_id = f"patch-loop-{uuid.uuid4().hex[:10]}"
+    generation_ledger = getattr(llm, "spend_ledger", None)
+    task_scope = (
+        generation_ledger.ensure_task_scope(args.task)
+        if generation_ledger is not None else None)
+    spend_scopes = (task_scope,) if task_scope else ()
 
     out_root = Path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -335,6 +437,58 @@ async def main_async(args: argparse.Namespace) -> int:
         if extra:
             source_context = source_context + "\n\n" + extra
 
+    # Clean legal suite: the crash PoC cannot be the only corpus, because
+    # libFuzzer aborts on it before printing INITED (the actual reason both
+    # targets had ft_baseline=null).  The suite is frozen *before* any patch.
+    suite = None
+    commitment = None
+    receipt_reader = None
+    baseline_build_sha = ""
+    if args.behavior_receipts:
+        if args.generator != "investigator":
+            raise SystemExit("--behavior-receipts requires --generator investigator")
+        if not args.baseline_dir and not args.baseline_local_dir:
+            raise SystemExit(
+                "--behavior-receipts requires --baseline-dir or --baseline-local-dir")
+        from vulnagent.verification.arvo_behavior_baseline import (
+            build_config_identity,
+            candidate_files,
+            export_asset_tree,
+            freeze_suite,
+            reader_for,
+            select_clean_suite,
+        )
+
+        if args.baseline_local_dir:
+            assets = Path(args.baseline_local_dir)
+            if not assets.is_dir():
+                raise SystemExit(f"baseline local dir missing: {assets}")
+        else:
+            assets = export_asset_tree(
+                args.image, args.baseline_dir, out_root / "baseline-assets")
+        candidates = candidate_files(
+            assets, suffixes=args.baseline_suffix, limit=60)
+        suite = select_clean_suite(
+            image=args.image, fuzzer=args.fuzzer, candidates=candidates,
+            suite_dir=out_root / "baseline-suite",
+            max_samples=args.baseline_samples, min_samples=2)
+        if suite is None:
+            raise SystemExit(
+                "no clean legal suite: every candidate crashed, timed out, or "
+                "produced ft=0 on the vulnerable build")
+        commitment = freeze_suite(
+            root=out_root / "receipts", task_id=args.task,
+            candidate_id=args.task, suite=suite)
+        receipt_reader = reader_for(out_root / "receipts")
+        (out_root / "baseline_suite.json").write_text(
+            json.dumps({**suite.as_dict(),
+                        "suite_sha256": commitment.suite_sha256},
+                       ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8")
+        print(json.dumps({"baseline_ft": suite.ft_baseline,
+                          "samples": [s.name for s in suite.samples]},
+                         ensure_ascii=False))
+
     generator = PatchGenerator(mock=False)
     warm = None
     stress_tester = None
@@ -348,10 +502,10 @@ async def main_async(args: argparse.Namespace) -> int:
             InvestigatorPatchGenerator,
         )
 
-        if args.runtime_probe or args.stress_gate:
-            # The same warm container serves both the investigator's runtime
-            # probe and the stress gate: it mounts the exported tree, so edits
-            # the investigator writes on disk are what gets rebuilt and fuzzed.
+        if args.runtime_probe or args.stress_gate or args.behavior_receipts:
+            # The same warm container serves the runtime probe, the stress
+            # gate and the behavior observations: it mounts the exported tree,
+            # so edits the investigator writes on disk are what gets rebuilt.
             from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
 
             warm = WarmArvoContainer(
@@ -360,9 +514,17 @@ async def main_async(args: argparse.Namespace) -> int:
                 fuzzer=args.fuzzer,
                 source_root=source_root,
                 work_dir=out_root / "warm-ws",
-                corpus_dir=args.corpus,
+                corpus_dir=(suite.root if suite is not None else args.corpus),
                 startup_timeout=300.0,
             ).start()
+        if suite is not None:
+            baseline_build_sha = warm.binary_sha256()
+            # Pristine snapshot: every round starts from the unmodified export,
+            # applies exactly the diff under test, and is rolled back after the
+            # stress gate.  Otherwise the second round would compile the first
+            # round's edits and both the receipt and the stress result would be
+            # about a tree the validator never saw.
+            warm.snapshot_src()
         if args.stress_gate:
             from vulnagent.verification.patch_stress_tester import (
                 PatchStressTester,
@@ -383,21 +545,41 @@ async def main_async(args: argparse.Namespace) -> int:
             browser=WorkspaceCodeBrowser(source_root),
             runtime=warm if args.runtime_probe else None,
             runtime_poc=args.poc if args.runtime_probe else "",
+            max_steps=args.investigator_steps,
         )
     # Single implementation shared with the production graph: the experiment
     # only drives the multi-round prompting policy, the container work happens
     # behind the public ``PatchVerificationPort``.
-    patch_port = ContainerPatchVerificationAdapter(patch_generator=generator)
+    patch_port = ContainerPatchVerificationAdapter(
+        patch_generator=generator,
+        behavior_reader=receipt_reader,
+        require_observation_bundle=receipt_reader is not None,
+    )
+    escalation_llm = None
+    if args.escalation_rounds > 0:
+        try:
+            escalation_llm = router.get("escalation")
+        except Exception:  # noqa: BLE001 - not configured is a normal state
+            escalation_llm = None
     rounds: list[dict[str, object]] = []
     previous: PatchDiffAttempt | None = None
     final = None
     previous_build_sha = ""
+    seen_patch_shas: set[str] = set()
+    seen_build_shas: set[str] = set(
+        {baseline_build_sha} if baseline_build_sha else set())
+    consecutive_failures = 0
+    escalation_rounds_used = 0
+    prior_observation = ""
+    require_probe = False
 
     for round_index in range(1, args.max_rounds + 1):
         # The prompt is part of the audit trail: a round can only be explained
         # if the exact evidence the model saw is kept next to its diff.
         round_dir = out_root / f"round-{round_index}"
         round_dir.mkdir(parents=True, exist_ok=True)
+        if suite is not None:
+            warm.reset_src()
         prompt = build_patch_prompt(
             project=args.project,
             root_cause=args.root_cause,
@@ -407,15 +589,31 @@ async def main_async(args: argparse.Namespace) -> int:
         )
         (round_dir / "prompt.txt").write_text(
             prompt, encoding="utf-8", newline="\n")
-        suggestion = await generator.generate_llm_diff(
-            llm=llm,
-            project=args.project,
-            root_cause=args.root_cause,
-            crash_log=crash_log,
-            source_context=source_context,
-            previous_attempt=previous,
-            round_index=round_index,
-        )
+        round_llm = llm
+        escalated = False
+        if (escalation_llm is not None
+                and consecutive_failures >= 2
+                and escalation_rounds_used < args.escalation_rounds):
+            round_llm = escalation_llm
+            escalation_rounds_used += 1
+            escalated = True
+        if escalated:
+            print(f"[round {round_index}] escalated to "
+                  f"{getattr(escalation_llm, 'model', 'escalation')}")
+        with task_spend_scopes(spend_scopes), agent_scope(
+                "PatchInvestigationAgent"), run_scope(generation_run_id):
+            suggestion = await generator.generate_llm_diff(
+                llm=round_llm,
+                project=args.project,
+                root_cause=args.root_cause,
+                crash_log=crash_log,
+                source_context=source_context,
+                previous_attempt=previous,
+                round_index=round_index,
+                **({"require_probe": bool(require_probe),
+                    "prior_observation": prior_observation}
+                   if args.generator == "investigator" else {}),
+            )
         if not suggestion.diff_text:
             rounds.append({"round": round_index, "status": "no_diff",
                            "note": suggestion.note})
@@ -427,6 +625,12 @@ async def main_async(args: argparse.Namespace) -> int:
                          "\nYour answer had no parsable unified diff. Reply with "
                          "the diff only.",
             )
+            consecutive_failures += 1
+            require_probe = bool(
+                args.generator == "investigator" and args.runtime_probe)
+            prior_observation = (
+                "The previous round produced no parsable diff. Take a runtime "
+                "probe before planning again.\n" + (suggestion.note or ""))[:2500]
             continue
         print(f"[round {round_index}] running container validation ...")
         raw_diff = suggestion.diff_text
@@ -435,6 +639,72 @@ async def main_async(args: argparse.Namespace) -> int:
         if anchored != raw_diff:
             (round_dir / "patch.reanchored.diff").write_text(
                 anchored, encoding="utf-8")
+        patch_sha = hashlib.sha256(anchored.encode("utf-8")).hexdigest()
+        if patch_sha in seen_patch_shas:
+            record = {
+                "round": round_index, "status": "duplicate_patch",
+                "patch_sha256": patch_sha,
+                "note": "byte-identical to an earlier round; no container run",
+                "escalated": escalated,
+            }
+            rounds.append(record)
+            print(json.dumps(record, ensure_ascii=False))
+            consecutive_failures += 1
+            require_probe = True
+            prior_observation = (
+                "You resubmitted a byte-identical diff. It cannot change the "
+                "build. Edit the statement that performs the unsafe operation, "
+                "or take a runtime probe first.\n"
+                + (previous.feedback if previous is not None else ""))
+            previous = PatchDiffAttempt(
+                round_index=round_index, diff_text=anchored,
+                feedback=prior_observation)
+            continue
+        seen_patch_shas.add(patch_sha)
+        receipt_prep: dict[str, object] = {"status": "disabled"}
+        warm_build_sha = ""
+        if suite is not None:
+            receipt_prep, warm_build_sha = prepare_behavior_receipt(
+                warm=warm, suite=suite, commitment=commitment,
+                round_dir=round_dir, round_index=round_index,
+                task_id=args.task, image=args.image, project=args.project,
+                fuzzer=args.fuzzer, patch_sha256=patch_sha,
+                patch_text=anchored,
+                baseline_build_sha=baseline_build_sha,
+                receipts_root=out_root / "receipts",
+                known_build_shas=seen_build_shas)
+        print(json.dumps({"receipt": receipt_prep}, ensure_ascii=False))
+        if warm_build_sha and warm_build_sha in seen_build_shas:
+            record = {
+                "round": round_index,
+                "status": "duplicate_build",
+                "escalated": escalated,
+                "patch_sha256": patch_sha,
+                "patched_build_sha256": warm_build_sha,
+                "note": (
+                    "the rebuilt binary is byte-identical to an earlier round "
+                    "or the vulnerable baseline; the container validator was "
+                    "not run"),
+            }
+            rounds.append(record)
+            print(json.dumps(record, ensure_ascii=False))
+            consecutive_failures += 1
+            require_probe = bool(
+                args.generator == "investigator" and args.runtime_probe)
+            prior_observation = (
+                "Your edit rebuilt to a binary identical to an earlier round "
+                "or the vulnerable baseline, so it has no observable effect. "
+                "Change the statement that performs the unsafe operation, not "
+                "comments, whitespace, or equivalent arithmetic.\n"
+                + (previous.feedback if previous is not None else ""))[:2500]
+            previous = PatchDiffAttempt(
+                round_index=round_index, diff_text=anchored,
+                feedback=prior_observation)
+            if suite is not None:
+                warm.reset_src()
+            continue
+        if warm_build_sha:
+            seen_build_shas.add(warm_build_sha)
         outcome = await patch_port.verify_and_patch(
             PatchVerificationRequest(
                 candidate_id=args.task,
@@ -442,7 +712,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 image=args.image,
                 fuzzer=args.fuzzer,
                 poc_path=str(args.poc),
-                corpus_dir=str(args.corpus),
+                corpus_dir=str(suite.root if suite is not None else args.corpus),
                 crash_log=crash_log,
                 crash_frame=args.crash_frame,
                 root_cause=args.root_cause,
@@ -451,9 +721,12 @@ async def main_async(args: argparse.Namespace) -> int:
                 max_rounds=1,
                 source_context=source_context,
             ),
+            context=SimpleNamespace(task=SimpleNamespace(task_id=args.task)),
         )
         record = {
             "round": round_index,
+            "escalated": escalated,
+            "patch_sha256": patch_sha,
             "applies_cleanly": outcome.applied,
             "patched_build_sha256": outcome.patched_build_sha256,
             "vuln_build_sha256": outcome.vuln_build_sha256,
@@ -466,14 +739,23 @@ async def main_async(args: argparse.Namespace) -> int:
             "semantic_audit": dict(outcome.semantic_audit),
             "reasons": list(outcome.reasons),
             "notes": outcome.notes,
+            "behavior_receipt": receipt_prep,
+            "receipt_build_match": bool(
+                warm_build_sha
+                and warm_build_sha == outcome.patched_build_sha256),
         }
         rounds.append(record)
         print(json.dumps(record, ensure_ascii=False))
         final = (round_index, outcome)
         stress_record: dict[str, object] | None = None
-        if stress_tester is not None and outcome.verified:
-            # Attack the patch the investigator actually left on disk. The tree
-            # is caller-owned here, so the gate never resets it.
+        poc_clear = bool(
+            outcome.applied and outcome.poc_exit_code_after == 0
+            and "poc_still_triggers" not in set(outcome.reasons))
+        if (stress_tester is not None and poc_clear
+                and outcome.leak_check_status == "clean"):
+            # Stress the patch as soon as the real build clears the PoC and
+            # LSan; waiting for ``verified`` hid bandaid patches behind an
+            # unrelated receipt problem.
             stress = stress_tester.run(anchored, apply_patch=False)
             stress_record = stress.as_dict()
             (round_dir / "stress.json").write_text(
@@ -482,12 +764,28 @@ async def main_async(args: argparse.Namespace) -> int:
             record["stress"] = stress_record
             print(json.dumps({"stress_status": stress_record.get("status")},
                              ensure_ascii=False))
+        if suite is not None:
+            # Put the tree back before the next round (and before any runtime
+            # probe) so no round inherits another round's edits.
+            reset_after = warm.reset_src()
+            record["reset_after_rc"] = getattr(reset_after, "rc", None)
         stress_clean = (stress_record is None
                         or stress_record.get("status") == "clean")
         if outcome.verified and stress_clean:
             break
         feedback = feedback_for(outcome)
         if stress_record is not None and not stress_clean:
+            crashed = list(stress_record.get("bypassed_variants") or [])
+            first = crashed[0] if crashed else {}
+            crash_evidence = ""
+            if first:
+                crash_evidence = (
+                    "First crashing variant: "
+                    f"name={first.get('name')} sha256={first.get('sha256')} "
+                    f"poc_path={first.get('poc_path')}\n"
+                    "ASan/log tail:\n"
+                    f"{str(first.get('log_tail') or '')[-1000:]}\n")
+            layer_b = stress_record.get("layer_b") or {}
             feedback = (
                 "STRESS GATE: the container build and the original PoC pass, but "
                 "the patch is a bandaid: boundary variants derived from the real "
@@ -495,11 +793,12 @@ async def main_async(args: argparse.Namespace) -> int:
                 f"(status={stress_record.get('status')}, "
                 f"crashed={stress_record.get('variants_crashed')}/"
                 f"{stress_record.get('variants_total')}, "
-                "layer_b=" + json.dumps(
-                    stress_record.get("layer_b") or {}, ensure_ascii=False) + ").\n"
+                "layer_b=" + json.dumps(layer_b, ensure_ascii=False) + ").\n"
+                + crash_evidence +
                 "Do not only guard the observed comparison; close the whole "
                 "length/overflow precondition that lets this class of input reach "
-                "the unsafe operation.\n") + feedback
+                "the unsafe operation. The saved crashing input above is the "
+                "next round's concrete counterexample.\n") + feedback
         if outcome.patched_build_sha256 and (
                 outcome.patched_build_sha256 == previous_build_sha):
             feedback = (
@@ -517,6 +816,12 @@ async def main_async(args: argparse.Namespace) -> int:
             compile_ok=outcome.applied,
             crash_cleared="poc_still_triggers" not in set(outcome.reasons),
         )
+
+        success = bool(outcome.verified and stress_clean)
+        consecutive_failures = 0 if success else consecutive_failures + 1
+        require_probe = bool(
+            not success and args.generator == "investigator" and args.runtime_probe)
+        prior_observation = "" if success else feedback[:2500]
 
     last_stress = next(
         (item.get("stress") for item in reversed(rounds) if item.get("stress")),
@@ -540,6 +845,12 @@ async def main_async(args: argparse.Namespace) -> int:
         "generator": args.generator,
         "runtime_probe": bool(args.runtime_probe),
         "stress_gate": bool(args.stress_gate),
+        "behavior_receipts": bool(suite is not None),
+        "baseline_suite": (suite.as_dict() if suite is not None else None),
+        "baseline_suite_sha256": (
+            commitment.suite_sha256 if commitment is not None else ""),
+        "baseline_build_sha256": baseline_build_sha,
+        "escalation_rounds_used": escalation_rounds_used,
         "stress_status": (last_stress or {}).get("status", ""),
         "rounds": rounds,
         "verified": bool(final and final[1].verified),
@@ -644,6 +955,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stress-fuzz-seconds", type=int, default=30)
     parser.add_argument("--stress-variants", type=int, default=24)
     parser.add_argument("--stress-timeout", type=int, default=300)
+    parser.add_argument(
+        "--behavior-receipts", action="store_true",
+        help="build a clean legal suite from the image, freeze it, and publish "
+             "T0-T3 behavior receipts read by the patch gate",
+    )
+    parser.add_argument(
+        "--baseline-dir", default="",
+        help="container directory of legitimate assets, e.g. /src/exif-samples/jpg",
+    )
+    parser.add_argument(
+        "--baseline-local-dir", default="",
+        help="host directory already holding legitimate samples (skips docker cp)",
+    )
+    parser.add_argument(
+        "--baseline-suffix", action="append", default=[],
+        help="asset suffix to consider (repeatable), e.g. .jpg",
+    )
+    parser.add_argument("--baseline-samples", type=int, default=5)
+    parser.add_argument("--investigator-steps", type=int, default=10)
+    parser.add_argument(
+        "--escalation-rounds", type=int, default=3,
+        help="max rounds handed to ESCALATION_MODEL after repeated failures",
+    )
     return parser
 
 
