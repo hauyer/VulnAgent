@@ -97,6 +97,11 @@ class MultiPerspectiveConfig:
     threat_surface_cache_dir: str | Path | None = None
     enable_frontier_exchange: bool = True
     enable_tiered_escalation: bool = False
+    #: Turn-0 deterministic repository atlas.  The browser already builds the
+    #: package/entry/sink map; injecting it into every branch avoids paying a
+    #: model round to rediscover the same layout.
+    enable_repo_atlas: bool = True
+    repo_atlas_max_chars: int = 3000
     #: Bounded ensemble: ``1`` keeps the historical single wave (identical code
     #: path and prompts). ``2`` adds one complementary second wave over the same
     #: shared browser/threat surface -- optionally driven by ``secondary_llm`` --
@@ -459,6 +464,7 @@ def _build_branch_brief(
     entry_preview_text: str,
     enable_symbol_tools: bool,
     threat_surface_brief: str = "",
+    repo_atlas_text: str = "",
     focus_suffix: str = "",
 ) -> tuple[str, str]:
     """Build directional (objective, initial_context) for one specialist branch."""
@@ -477,6 +483,8 @@ def _build_branch_brief(
     if request.subsystem_tokens:
         ctx_lines.append("Subsystem Tokens: " + ", ".join(request.subsystem_tokens[:12]))
     ctx_lines.append(f"Detected Repository Shape: {repo_shape}")
+    if repo_atlas_text:
+        ctx_lines.append("Turn-0 Repository Atlas (deterministic, no model cost):\n" + repo_atlas_text)
 
     if role == "bottom_up_sink":
         if request.sink_clues:
@@ -678,6 +686,23 @@ async def run_multi_perspective_exploration(
         )
         threat_surface_brief = threat_surface_obj.render_compact_brief(max_chars=700)
 
+    repo_atlas_text = ""
+    repo_atlas_packages = 0
+    repo_atlas_error = ""
+    repo_map = getattr(code_browser, "repo_map", None)
+    if cfg.enable_repo_atlas and callable(repo_map):
+        try:
+            atlas = await asyncio.to_thread(
+                repo_map,
+                query=request.objective_summary,
+                max_packages=8,
+            )
+            repo_atlas_text = str(atlas.get("atlas_text") or "")[
+                : max(0, min(int(cfg.repo_atlas_max_chars), 6000))]
+            repo_atlas_packages = len(atlas.get("packages") or ())
+        except Exception as exc:  # atlas is optional navigation, never a run blocker
+            repo_atlas_error = type(exc).__name__
+
     # Budget-aware strategy selection: auto-downgrade to single when budget is tight.
     budget_downgraded = False
     if cfg.strategy != "dual_parallel":
@@ -799,6 +824,7 @@ async def run_multi_perspective_exploration(
             entry_preview_text=entry_preview_text,
             enable_symbol_tools=cfg.enable_symbol_tools,
             threat_surface_brief=threat_surface_brief,
+            repo_atlas_text=repo_atlas_text,
             focus_suffix=_SECOND_PASS_FOCUS if pass_index >= 2 else "",
         )
         try:
@@ -976,6 +1002,10 @@ async def run_multi_perspective_exploration(
         "meet_in_the_middle_count": len(mitm_paths),
         "cross_branch_mitm_count": cross_branch_mitm,
         "threat_surface_enabled": cfg.enable_threat_surface_cache,
+        "repo_atlas_enabled": cfg.enable_repo_atlas,
+        "repo_atlas_packages": repo_atlas_packages,
+        "repo_atlas_chars": len(repo_atlas_text),
+        "repo_atlas_error": repo_atlas_error,
         "threat_surface_from_cache": (
             bool(threat_surface_obj.from_cache) if threat_surface_obj is not None else False
         ),

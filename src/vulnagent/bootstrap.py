@@ -409,9 +409,23 @@ def validate_tool_registry(
             + ", ".join(missing)
         )
 
-def _default_code_browser_factory():
+def _micro_poc_code_browser(source_root: str | Path):
+    """Production code browser factory with the real micro-PoC sandbox.
+
+    Kept as a module-level function with no closure so that the checkpoint
+    identity of ``CodeAuditAgent.code_browser_factory`` stays complete and
+    longhaul recovery is not refused.
+    """
     from vulnagent.research.code_browser import WorkspaceCodeBrowser
-    return WorkspaceCodeBrowser
+    from vulnagent.research.micro_sandbox_runtime import MicroSandboxRuntime
+
+    browser = WorkspaceCodeBrowser(source_root)
+    browser.micro_poc_runtime = MicroSandboxRuntime()
+    return browser
+
+
+def _default_code_browser_factory():
+    return _micro_poc_code_browser
 
 
 def build_agent_registry(
@@ -421,6 +435,7 @@ def build_agent_registry(
     settings: Settings | None = None,
     course_task_executor: CourseTaskExecutionPort | None = None,
     model_observer: AgentModelCallObserver | None = None,
+    escalation_llm: BaseLLM | None = None,
 ) -> AgentRegistry:
     """Build runtime agents from injected capability Protocols.
 
@@ -500,6 +515,7 @@ def build_agent_registry(
                 code_browser_factory=_default_code_browser_factory(),
                 reasoning_effort=reasoning_effort,
                 model_observer=model_observer,
+                escalation_llm=escalation_llm,
             ),
             key=AgentRoute.CODE_AUDIT.value,
         )
@@ -593,6 +609,7 @@ def build_application(
     model_call_recorder: ModelCallRecorder | None = None,
     model_observer: AgentModelCallObserver | None = None,
     course_task_executor: CourseTaskExecutionPort | None = None,
+    escalation_llm: BaseLLM | None = None,
     execution_profile: str = "",
 ) -> ApplicationServices:
     """Compose a complete VulnAgent application dependency graph.
@@ -660,13 +677,16 @@ def build_application(
         else EventBus()
     )
 
-    resolved_llm = (
-        llm
-        if llm is not None
-        else LLMRouter.from_settings(resolved_settings).get(
-            resolved_settings.llm_provider
-        )
-    )
+    if llm is not None:
+        resolved_llm = llm
+    else:
+        router = LLMRouter.from_settings(resolved_settings)
+        resolved_llm = router.get(resolved_settings.llm_provider)
+        if escalation_llm is None:
+            try:
+                escalation_llm = router.get("escalation")
+            except (KeyError, ValueError):
+                escalation_llm = None
     resolved_model_policy = model_policy or ModelPolicy(resolved_settings)
     resolved_model_observer = model_observer
     profile = resolved_settings.vulnagent_profile.strip().casefold()
@@ -703,6 +723,7 @@ def build_application(
             settings=resolved_settings,
             course_task_executor=course_task_executor,
             model_observer=resolved_model_observer,
+            escalation_llm=escalation_llm,
         )
     )
 
@@ -921,7 +942,8 @@ def build_research_application(*, settings: Settings | None = None,
                                discovery_engine: Any | None = None,
                                verifier: Any | None = None,
                                course_task_executor: CourseTaskExecutionPort | None = None,
-                               observation_planner: ObservationLoopPlanner | None = None) -> ApplicationServices:
+                               observation_planner: ObservationLoopPlanner | None = None,
+                               escalation_llm: BaseLLM | None = None) -> ApplicationServices:
     """Use the existing Task/Runtime/Verification/Report graph for research.
 
     Adapter injection permits full connectivity tests without executing any
@@ -936,6 +958,11 @@ def build_research_application(*, settings: Settings | None = None,
         update={"vulnagent_profile": RESEARCH_PROFILE}
     )
     router = LLMRouter.from_settings(resolved)
+    if escalation_llm is None and resolved.escalation_api_key:
+        try:
+            escalation_llm = router.get("escalation")
+        except (KeyError, ValueError):
+            escalation_llm = None
     configured_reasoner = resolved.reasoner_provider.strip().casefold()
     provider_name = (
         configured_reasoner
@@ -1061,6 +1088,7 @@ def build_research_application(*, settings: Settings | None = None,
                              ),
                              course_task_executor=course_task_executor,
                              observation_planner=observation_planner,
+                             escalation_llm=escalation_llm,
                              execution_profile=RESEARCH_PROFILE)
 
 

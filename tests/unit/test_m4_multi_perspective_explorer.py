@@ -278,6 +278,14 @@ async def test_directional_tool_profile_isolation_and_mitm_recovery(tmp_path: Pa
     assert outcome.telemetry["tools_used_a"].get("code.inspect_function_ops") == 1
     assert outcome.telemetry["tools_used_b"].get("code.resolve_callee") == 1
 
+    # Turn-0 zero-cost repository atlas reaches both branches.
+    assert outcome.telemetry["repo_atlas_enabled"] is True
+    assert outcome.telemetry["repo_atlas_packages"] >= 1
+    assert outcome.telemetry["repo_atlas_chars"] > 0
+    assert outcome.telemetry["repo_atlas_error"] == ""
+    assert "Turn-0 Repository Atlas" in llm.prompts["A"][0]
+    assert "Turn-0 Repository Atlas" in llm.prompts["B"][0]
+
 
 @pytest.mark.asyncio
 async def test_budget_auto_downgrade_and_branch_error_isolation(tmp_path: Path) -> None:

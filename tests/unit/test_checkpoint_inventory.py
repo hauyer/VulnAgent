@@ -241,3 +241,13 @@ def test_transient_fields_must_be_underscore_prefixed(declared: tuple[str, ...])
 
     with pytest.raises(ValueError, match="underscore-prefixed"):
         _validate_transient_fields(_Invalid, _Invalid.__checkpoint_transient_fields__)
+
+
+def test_default_code_browser_factory_is_checkpoint_complete() -> None:
+    """A closure here would make code_audit's checkpoint identity incomplete."""
+
+    from vulnagent.bootstrap import _default_code_browser_factory
+
+    fingerprint = component_fingerprint(_default_code_browser_factory())
+    assert fingerprint["complete"] is True
+    assert fingerprint["digest"]

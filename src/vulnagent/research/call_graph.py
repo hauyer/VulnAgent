@@ -19,6 +19,16 @@ __all__ = ["CallEdge", "build_python_call_graph", "trace_call_chain",
            "inspect_middleware_chain"]
 
 _JS_CALL_RE = re.compile(r"\b(?P<name>[A-Za-z_$][\w$]*)\s*\(")
+_IMPORT_NAMED_RE = re.compile(
+    r"\bimport\s*\{(?P<names>[^}]+)\}\s*from\s*['\"](?P<module>[^'\"]+)['\"]")
+_IMPORT_DEFAULT_RE = re.compile(
+    r"\bimport\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?:,\s*\{[^}]*\})?\s*from\s*['\"](?P<module>[^'\"]+)['\"]")
+_IMPORT_NAMESPACE_RE = re.compile(
+    r"\bimport\s+\*\s+as\s+(?P<name>[A-Za-z_$][\w$]*)\s+from\s*['\"](?P<module>[^'\"]+)['\"]")
+_STATE_WRITE_RE = re.compile(
+    r"(?:state|store|session|db|cache)\.(?:write|set|put|save)\s*\(\s*['\"](?P<key>[^'\"]+)")
+_STATE_READ_RE = re.compile(
+    r"(?:state|store|session|db|cache)\.(?:read|get|load)\s*\(\s*['\"](?P<key>[^'\"]+)")
 _USE_RE = re.compile(r"\b(?:app|router|server|r)\.use\s*\((?P<arg>[^)]*)\)")
 _MW_DECORATOR_RE = re.compile(r"@(?:app|router)\.middleware\b")
 _ADD_MW_RE = re.compile(r"\badd_middleware\s*\((?P<arg>[^)]*)\)")
@@ -32,6 +42,7 @@ class CallEdge:
     callee: str
     file: str
     line: int
+    kind: str = "call"
 
 
 def _function_name(node: ast.AST) -> str:
@@ -67,17 +78,55 @@ def build_python_call_graph(root: str | Path) -> list[CallEdge]:
     return edges
 
 
+def _js_import_aliases(lines: list[str]) -> dict[str, str]:
+    """Map local TS/JS identifiers to the imported symbol they alias."""
+
+    aliases: dict[str, str] = {}
+    text = "\n".join(lines)
+    for match in _IMPORT_NAMED_RE.finditer(text):
+        for item in match.group("names").split(","):
+            parts = item.strip().split()
+            if not parts:
+                continue
+            if len(parts) >= 3 and parts[1] == "as":
+                aliases[parts[2]] = parts[0]
+            elif len(parts) == 1:
+                aliases[parts[0]] = parts[0]
+    for match in _IMPORT_DEFAULT_RE.finditer(text):
+        aliases.setdefault(match.group("name"), match.group("name"))
+    for match in _IMPORT_NAMESPACE_RE.finditer(text):
+        aliases.setdefault(match.group("name"), match.group("name"))
+    return aliases
+
+
 def _build_js_call_graph(root: Path) -> list[CallEdge]:
-    """Scan the full body of each JS/TS symbol, not just its declaration line."""
+    """Scan full JS/TS symbol bodies, resolving local import aliases.
+
+    The graph also materialises a deterministic two-phase state bridge: a
+    literal key written by ``state/store/session.write(key, ...)`` in one symbol
+    becomes an edge to every symbol that reads the same key.  This is a
+    navigation hint for stored-state flows, not a proof that the value is
+    attacker-controlled.
+    """
     edges: list[CallEdge] = []
+    files: list[tuple[Path, str, list[str]]] = []
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in {".js", ".jsx", ".ts", ".tsx"}:
+        if not path.is_file() or path.suffix.lower() not in {
+            ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+        }:
+            continue
+        if any(part in {".git", "node_modules", "dist", "build"} for part in path.parts):
             continue
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
-        rel = path.relative_to(root).as_posix()
+        files.append((path, path.relative_to(root).as_posix(), lines))
+
+    wrote: dict[str, list[tuple[str, str, int]]] = {}
+    read: dict[str, list[tuple[str, str, int]]] = {}
+    for path, rel, lines in files:
+        aliases = _js_import_aliases(lines)
         spans = extract_symbol_spans(rel, lines)
         for span in spans:
             if span.kind not in {"function", "method", "binding", "route"}:
@@ -85,13 +134,29 @@ def _build_js_call_graph(root: Path) -> list[CallEdge]:
             start = max(0, span.start_line - 1)
             end = min(len(lines), max(span.end_line, span.start_line))
             for index in range(start, end):
-                for call in _JS_CALL_RE.finditer(lines[index]):
+                line = lines[index]
+                for call in _JS_CALL_RE.finditer(line):
                     callee = call.group("name")
+                    callee = aliases.get(callee, callee)
                     if callee != span.name and callee not in {
                         "if", "for", "while", "switch", "catch", "function",
+                        "require", "import", "return",
                     }:
                         edges.append(CallEdge(
                             span.name, callee, rel, index + 1))
+                for match in _STATE_WRITE_RE.finditer(line):
+                    wrote.setdefault(match.group("key"), []).append(
+                        (span.name, rel, index + 1))
+                for match in _STATE_READ_RE.finditer(line):
+                    read.setdefault(match.group("key"), []).append(
+                        (span.name, rel, index + 1))
+    for key in sorted(set(wrote) & set(read)):
+        for writer, _writer_file, _writer_line in wrote[key]:
+            for reader, reader_file, reader_line in read[key]:
+                if writer != reader:
+                    edges.append(CallEdge(
+                        writer, reader, reader_file, reader_line,
+                        kind="state_bridge"))
     return edges
 
 
@@ -138,7 +203,10 @@ def trace_call_chain(
                 "symbols": [cleaned] + [
                     item.callee if direction == "down" else item.caller
                     for item in next_path],
-                "files": [{"file": item.file, "line": item.line} for item in next_path],
+                "files": [
+                    {"file": item.file, "line": item.line, "kind": item.kind}
+                    for item in next_path
+                ],
             })
             if next_symbol not in visited:
                 visited.add(next_symbol)

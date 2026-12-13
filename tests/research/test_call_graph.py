@@ -68,6 +68,43 @@ def test_missing_route_file_is_unavailable_not_guessed(tmp_path: Path) -> None:
     assert result["global"] == []
 
 
+def test_import_alias_and_state_bridge_are_real_edges(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "store.js").write_text(
+        "export function saveUser(req) {\n"
+        "  state.write('user', req.body);\n"
+        "}\n"
+        "export function writeSession(req) {\n"
+        "  return req.body;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "read.js").write_text(
+        "import { writeSession as persist } from './store';\n"
+        "export function readUser() {\n"
+        "  return state.get('user');\n"
+        "}\n"
+        "export function loadSession(req) {\n"
+        "  return persist(req);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    traced = trace_call_chain(root, "loadSession", direction="down", max_hops=2)
+    symbols = [path["symbols"] for path in traced["paths"]]
+    assert ["loadSession", "writeSession"] in symbols
+
+    bridged = trace_call_chain(root, "saveUser", direction="down", max_hops=2)
+    bridge_edges = [
+        item
+        for path in bridged["paths"]
+        for item in path["files"]
+        if item["kind"] == "state_bridge"
+    ]
+    assert bridge_edges
+    assert any("readUser" in path["symbols"] for path in bridged["paths"])
+
+
 def test_multiline_js_function_body_produces_real_call_edges(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()
