@@ -39,7 +39,7 @@ python experiments/run_t0_t4_container_acceptance.py \
 |---|---|
 | 镜像 / fuzzer / 项目 | `n132/arvo:40617-vul` / `exif_from_data_fuzzer` / `libexif` |
 | 补丁来源 | 上游 `4bd5cd6` 的 `len > ds` 检查；按旧版上下文放到 `ds = len - 2` 之前，语义相同 |
-| 补丁 SHA-256 | `ce21f37dc8ff413e0b790063787b925e77b01fdaa9c1b1a5ad7baecd11a9fe36` |
+| 补丁 SHA-256 | `7d5d8f5fdeb10580f50e8de5010baf043e714ea5d4e76b0a8838f7ad0f9d67f0` |
 | 漏洞构建 SHA-256 | `aa3b9f2f9ffb57b7ca0f455de71eb40b9728939cdf00d4d807ad18592f8c37a5` |
 | 修复构建 SHA-256 | `91198c65b9e7d1937bfc0b5901721be9e3af12820288625517b11810d005e4a4` |
 | PoC 退出码 | 1 → 0 |
@@ -49,7 +49,7 @@ python experiments/run_t0_t4_container_acceptance.py \
 | 观测清单 SHA-256 | `50f22ceb54701e2838437a81ff2f5fa03db99d73c9dd8e1099e5d94417d9e020` |
 | 终态 | `verified=true`，`fix_validated=true` |
 
-证书：`artifacts/experiments/t0t4_script_40617_20261213/patch_certificate.json`。行为收据：`artifacts/experiments/behavior_40617_real_20261213/tree/arvo-40617`。
+证书：`artifacts/experiments/t0t4_script_40617_v2_20261213/patch_certificate.json`。行为收据：`artifacts/experiments/behavior_40617_real_20261213/tree_v2/arvo-40617.json`。
 
 40617 的原始收割语料里存在一跑 corpus 就触发 ASan 的样本；本验收没有把这类样本算作“合法回归通过”，而是使用镜像自带官方种子 `Canon_40D.jpg`、`Nikon_D70.jpg` 组成预登记套件。PoC 是 10 字节的 APP1 长度伪造输入（`ff e1 ff ff "Exif\0\0"`），在漏洞二进制上触发 `heap-buffer-overflow`。
 
