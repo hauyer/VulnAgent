@@ -4894,6 +4894,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="select at most one entry per report_id so a batch covers more advisories")
     p.add_argument("--only-reports", default="",
                    help="comma-separated public report_ids; any manual subset is marked non-blind")
+    p.add_argument("--only-entries", default="",
+                   help="comma-separated public entry_ids; exact reproduction of a frozen case panel")
     p.add_argument("--no-model", action="store_true")
     p.add_argument("--offline-cache", type=Path, action="append", default=None,
                    help="reuse this existing snapshot cache and fail closed "
@@ -4934,6 +4936,23 @@ def main(argv: list[str] | None = None) -> int:
         balance_projects=args.balance_projects,
         one_entry_per_report=args.one_entry_per_report,
     )
+    if args.only_entries:
+        wanted_entries = {
+            value.strip() for value in args.only_entries.split(",")
+            if value.strip()
+        }
+        candidates = [
+            candidate for candidate in candidates
+            if str(candidate.get("entry_id") or "") in wanted_entries
+        ]
+        present = {
+            str(candidate.get("entry_id") or "") for candidate in candidates
+        }
+        missing = sorted(wanted_entries - present)
+        if missing:
+            raise SystemExit(
+                "requested entry ids missing from vendor/history: "
+                + ",".join(missing))
     LOGGER.info("selected %d candidate advisories", len(candidates))
     if not candidates:
         raise SystemExit(

@@ -637,6 +637,7 @@ def test_workflow_repo_shape_and_batch_cli_flags(tmp_path: Path) -> None:
     assert args.enable_trace_calls_tool is True
     assert args.enable_micro_poc_tool is True
     assert args.enable_tiered_escalation is True
+    assert args.only_entries == ""
     paired = parser.parse_args([
         "--vendor", str(tmp_path), "--out", str(tmp_path / "paired"),
         "--no-repo-atlas", "--no-call-graph", "--no-micro-poc",
@@ -646,6 +647,11 @@ def test_workflow_repo_shape_and_batch_cli_flags(tmp_path: Path) -> None:
     assert paired.enable_trace_calls_tool is False
     assert paired.enable_micro_poc_tool is False
     assert paired.enable_tiered_escalation is False
+    entries = parser.parse_args([
+        "--vendor", str(tmp_path), "--out", str(tmp_path / "entries"),
+        "--only-entries", "entry-00001,entry-00002",
+    ])
+    assert entries.only_entries == "entry-00001,entry-00002"
 
     runner = CourseVulnGymBatchRunner(
         vendor_dir=tmp_path,
