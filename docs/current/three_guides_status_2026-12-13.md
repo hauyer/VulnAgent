@@ -22,10 +22,11 @@
 
 - `experiments/run_patch_loop.py --generator investigator` 从 `-vul` 镜像只读导出 `/src/<project>`，接入 `InvestigatorPatchGenerator` 与 `WorkspaceCodeBrowser`；不再把调查器只留在单测里。
 - `audit_patch_semantics` 新增 `hardcoded_poc_guard` 与 `assert_removed_or_disabled`：字面量 PoC 长度特判、删除/禁用 assert、`#define NDEBUG` 都会被拒；测试 `test_container_patch_loop.py` 覆盖。
+- 新增 `WarmArvoContainer` 与 `PatchInvestigator.probe_runtime_values`：无 gdb 时通过临时 `VA_PROBE`、热容器增量编译、原 PoC 重放取得真实变量值，`finally` 恢复源码并重编。42123 实测 `attribute.second=6` / `accessors.size()=4`；详见 `warm_runtime_and_llvm_cov_2026-12-13.md`。
+- `inspect_asan_stacks(refresh=True)` 在 42123 真实重跑得到 `LoadFromString` 5769:60 的 `heap-buffer-overflow` 崩溃栈；`run_upstream_tests()` 在该镜像诚实返回 `unavailable`（无内置测试目标）。
 
 未完成：
 
-- ARVO 镜像没有 `gdb`（只有 `llvm-symbolizer`），未实现 `gdb_inspect_crash`，也没有为了这个功能安装新包。
 - 未实现 Patch Stress-Tester。
 - `max_rounds=4` 的 4-6 个 ARVO 新旧生成器配对没有执行：当前未开启远程模型授权/配额，不能伪造模型轨迹。
 
@@ -35,10 +36,12 @@
 
 - `parse_print_coverage` 修复真实 libFuzzer stats 行解析：`COVERED_FUNC: hits: ... /src/x.c:12` 现在保留尾部 `file:line`，不再把 `hits:` 当符号；测试 8 passed。
 - 在 `42123` 修复容器上真实执行 `-runs=0 -print_coverage=1`：解析 39 个覆盖位置，映射 31 个源码位置；小语料下前沿候选为 0，未伪造增益。产物 `artifacts/experiments/frontier_42123_real_20261213/`。
+- 新增 `WarmArvoContainer.collect_llvm_coverage()` 与 `ContainerSymbolizer`：42123 真实 `llvm-cov` 得到 3168 条 branch、178 个已覆盖行；`tiny_gltf.h` 过滤后 2 条真实前沿（`5454 if (err)`、`5469 if (err)`）。产物 `artifacts/experiments/warm_probe_42123_20261213/work_cov2/` 与 `frontier_tinygltf.json`。
+- 覆盖构建失败时仍恢复普通 ASan 二进制；崩溃 PoC 路径覆盖率未取得，原因与负向证据见 `warm_runtime_and_llvm_cov_2026-12-13.md`。
 
 未完成：
 
-- 未实现 `WarmArvoContainer`、`ContainerSymbolizer` 批量适配、`FrontierBranchFlipper`、三轮 `FrontierDeltaVerifier`。
+- 未实现 `FrontierBranchFlipper` 与三轮 `FrontierDeltaVerifier`。
 - 未写 3 个合成 C 靶机，未做 300s×n=3 难靶配对。
 
 ## S4：L3 图与探索器
@@ -67,8 +70,10 @@
 - 独立强推理 provider + `SpendLedger` 配额 + 主链 `escalation_llm` 注入没有接通；当前 `CodeAuditAgent` 没传 `escalation_llm`，不能声称 L4 已生效。
 - Skeptic 1.5 轮工具仲裁辩论未实现。
 - 50 个 research 孤岛没有实际归档/合并/删除；只做只读盘点。
-- 全仓 pytest 仍在运行，结果以 `artifacts/experiments/pytest_full_20261213_s1.log` 为准；在它结束前不能写“全绿”。
+- 全仓 pytest 在新增热容器/探针代码前为 **5971 passed, 12 skipped, 0 failed**
+  （`artifacts/experiments/pytest_full_20261213_final2.log`）；本次新增代码后尚未重跑全仓，
+  只跑了定向 49 passed 与契约/架构 112 passed。
 
 ## 一句话结论
 
-S1 的真实容器验收已经落地；S2-S5 只完成了可离线验证的接线与缺陷修复。缺远程模型授权、gdb/目标 runtime、20 项目留出集和全仓回归终态，不能把这三份指导写成全部完成。
+S1 的真实容器验收已经落地；S2 的 L1 运行时探针与 S3 的真实 llvm-cov 前沿已在 42123 上跑通，但仍缺 Stress-Tester、6 靶真配对、3 个合成 C 靶机、300s×n=3 难靶、20 项目留出集、L4 强推理与 50 孤岛清理；这些不能写成全部完成。
