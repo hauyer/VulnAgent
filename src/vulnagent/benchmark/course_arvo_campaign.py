@@ -2593,6 +2593,16 @@ class ArvoCaseRunner:
                 crash_location_is_target(
                     str(ev.get("log_excerpt") or ""), self.project)[0]
                 for ev in chunk_events)
+            non_target = [
+                ev for ev in chunk_events
+                if not crash_location_is_target(
+                    str(ev.get("log_excerpt") or ""), self.project)[0]
+            ]
+            if non_target and not target_crash:
+                # jq's internal assertion is the observed case: a non-sanitizer
+                # abort ends one chunk early, but must not stop the 300 s arm.
+                # Pull the aborting unit out so the next chunk cannot replay it.
+                self._reject_non_target_crashes(round_idx, non_target)
             if target_crash:
                 scoreboard["reason"] = "target_crash"
                 break
