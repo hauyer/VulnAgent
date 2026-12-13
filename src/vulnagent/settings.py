@@ -30,6 +30,16 @@ class Settings(BaseSettings):
     glm_model: str = "glm-5.2"
     kimi_base_url: str = "https://api.moonshot.cn/v1"
     kimi_model: str = "kimi-k3"
+    # Optional strong-reasoning arbitration model. It is a separate provider
+    # identity and spend scope, so enabling escalation never silently reuses the
+    # ordinary chat budget or provider.
+    escalation_api_key: str | None = None
+    escalation_base_url: str = ""
+    escalation_model: str = ""
+    escalation_timeout_seconds: float = 300.0
+    escalation_max_output_tokens: int = 1536
+    escalation_token_budget: int = 50_000
+    escalation_request_budget: int = 30
     deepseek_input_cost_per_million: float | None = None
     deepseek_cached_input_cost_per_million: float | None = None
     deepseek_output_cost_per_million: float | None = None
@@ -285,7 +295,8 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("llm_timeout_seconds", "deepseek_timeout_seconds")
+    @field_validator("llm_timeout_seconds", "deepseek_timeout_seconds",
+                     "escalation_timeout_seconds")
     @classmethod
     def _require_positive_llm_timeout(cls, value: float) -> float:
         """Reject timeouts that could disable provider calls or budget bounds."""
@@ -375,6 +386,9 @@ class Settings(BaseSettings):
         "model_task_token_budget",
         "model_batch_request_budget",
         "embedding_max_total_http_attempts",
+        "escalation_max_output_tokens",
+        "escalation_token_budget",
+        "escalation_request_budget",
     )
     @classmethod
     def _require_positive_model_budget(cls, value: int) -> int:

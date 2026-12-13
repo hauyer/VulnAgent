@@ -5,9 +5,14 @@ from datetime import datetime, timezone
 from vulnagent.llm.base import BaseLLM, LLMPricing
 from vulnagent.llm.mock import MockLLM
 from vulnagent.llm.ollama_local import OllamaLocalLLM
-from vulnagent.llm.openai_compatible import DeepSeekAdapter, GLMAdapter, KimiAdapter
+from vulnagent.llm.openai_compatible import (
+    DeepSeekAdapter,
+    GLMAdapter,
+    KimiAdapter,
+    OpenAICompatibleLLM,
+)
 from vulnagent.llm.remote_policy import RemoteCallPolicy
-from vulnagent.llm.spend_ledger import SpendLedger, day_scope
+from vulnagent.llm.spend_ledger import SpendLedger, SpendQuota, day_scope
 from vulnagent.settings import Settings
 
 
@@ -52,10 +57,18 @@ class LLMRouter:
             "remote_model_calls_enabled",
             "remote_embedding_enabled",
             "remote_rerank_enabled",
-        ))
+        )) or bool(settings.escalation_api_key)
+        escalation_scope = "escalation:strong-reasoner"
         if remote_possible and bool(getattr(settings, "model_budget_enforced", True)):
             ledger = SpendLedger.from_settings(settings)
             scopes = ["account:local-gateway", day_scope()]
+            if settings.escalation_api_key:
+                ledger.ensure_quota(SpendQuota(
+                    scope=escalation_scope,
+                    calls=settings.escalation_request_budget,
+                    bytes=None,
+                    tokens=settings.escalation_token_budget,
+                ))
         remote_controls = {
             "remote_policy": policy,
             "spend_ledger": ledger,
@@ -121,6 +134,25 @@ class LLMRouter:
                         rate_label="standard_pay_as_you_go",
                     ),
                     **remote_controls,
+                ),
+            )
+        if settings.escalation_api_key and settings.escalation_model and settings.escalation_base_url:
+            router.register(
+                "escalation",
+                OpenAICompatibleLLM(
+                    api_key=settings.escalation_api_key,
+                    base_url=settings.escalation_base_url,
+                    model=settings.escalation_model,
+                    timeout_seconds=settings.escalation_timeout_seconds,
+                    max_concurrency=settings.llm_max_concurrency,
+                    circuit_failure_threshold=settings.llm_circuit_failure_threshold,
+                    circuit_cooldown_seconds=settings.llm_circuit_cooldown_seconds,
+                    remote_policy=policy,
+                    spend_ledger=ledger,
+                    spend_scopes=[*scopes, escalation_scope],
+                    spend_metadata={"component": "escalation"},
+                    require_usage_reporting=bool(
+                        getattr(settings, "model_require_usage_reporting", True)),
                 ),
             )
         # P2: register loopback Ollama providers whenever the active tier names

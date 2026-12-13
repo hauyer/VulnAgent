@@ -76,6 +76,7 @@ class CodeAuditAgent(BaseAgent):
         reasoning_effort: str | ReasoningEffort | None = None,
         model_observer: AgentModelCallObserver | None = None,
         code_browser_factory: Any | None = None,
+        escalation_llm: BaseLLM | None = None,
     ) -> None:
         self.llm = llm
         self.context_slice_provider = context_slice_provider
@@ -84,6 +85,7 @@ class CodeAuditAgent(BaseAgent):
         self.reasoning_effort = ReasoningEffort.parse(reasoning_effort)
         self.model_observer = model_observer
         self.code_browser_factory = code_browser_factory
+        self.escalation_llm = escalation_llm
         try:
             self._system_prompt = _PROMPT_PATH.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
@@ -307,6 +309,7 @@ class CodeAuditAgent(BaseAgent):
                     max_cost_budget=max_cost,
                 ),
                 browser=browser,
+                escalation_llm=self.escalation_llm,
                 model_call_recorder=obs_recorder,
                 observability_workspace=obs_ws,
                 observability_task_id=task.task_id,

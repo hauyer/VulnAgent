@@ -139,6 +139,8 @@ class SkepticReview:
     elapsed_seconds: float = 0.0
     budget_exhausted: int = 0
     timed_out: int = 0
+    arbitration_calls: int = 0
+    arbitration_corrected: int = 0
     # Provider usage for every logical call this review issued. Without this the
     # Skeptic spent quota the run manifest never counted (COST-04).
     usage_records: list[LLMUsage] = field(default_factory=list)
@@ -163,6 +165,8 @@ class SkepticReview:
             "elapsed_seconds": round(self.elapsed_seconds, 2),
             "budget_exhausted": self.budget_exhausted,
             "timed_out": self.timed_out,
+            "arbitration_calls": self.arbitration_calls,
+            "arbitration_corrected": self.arbitration_corrected,
             "errors": list(self.errors[-4:]),
         }
 
@@ -273,6 +277,8 @@ class SkepticVerifier:
         prefetch_excerpt: bool = False,
         excerpt_radius: int = 3,
         excerpt_max_chars: int = 900,
+        debate_enabled: bool = True,
+        arbitration_max_tokens: int = 1024,
     ) -> None:
         self.llm = llm
         self.browser = browser
@@ -308,6 +314,10 @@ class SkepticVerifier:
         self.prefetch_excerpt = bool(prefetch_excerpt)
         self.excerpt_radius = max(1, int(excerpt_radius))
         self.excerpt_max_chars = max(200, int(excerpt_max_chars))
+        # 1.5-round protocol: one primary verdict plus at most one corrective
+        # arbitration call when a claimed refutation fails the disk re-check.
+        self.debate_enabled = bool(debate_enabled)
+        self.arbitration_max_tokens = max(256, int(arbitration_max_tokens))
         # Per-review buffer; assigned to ``SkepticReview.usage_records`` at the
         # end so the run manifest can account these calls.
         self._usage_records: list[LLMUsage] = []
@@ -372,10 +382,44 @@ class SkepticVerifier:
             async with semaphore:
                 review.model_calls += 1
                 try:
-                    return await asyncio.wait_for(
+                    payload = await asyncio.wait_for(
                         self._judge(candidate),
                         timeout=min(remaining, self.per_candidate_timeout_seconds),
                     )
+                    if (
+                        isinstance(payload, dict)
+                        and str(payload.get("verdict", "")).casefold() == VERDICT_REFUTED
+                        and self.debate_enabled
+                    ):
+                        primary = self._decide(candidate, payload, review)
+                        if (
+                            primary.downgraded
+                            and primary.reason.startswith("deterministic_check_failed")
+                        ):
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                review.budget_exhausted += 1
+                                return primary
+                            review.arbitration_calls += 1
+                            review.model_calls += 1
+                            try:
+                                corrected = await asyncio.wait_for(
+                                    self._arbitrate(
+                                        candidate, payload, primary.reason),
+                                    timeout=min(
+                                        remaining, self.per_candidate_timeout_seconds),
+                                )
+                            except asyncio.TimeoutError:
+                                # The primary verdict remains authoritative; the
+                                # extra half-round is reported as timed out, not
+                                # silently merged into a successful correction.
+                                review.timed_out += 1
+                                corrected = None
+                            if corrected is not None:
+                                review.arbitration_corrected += 1
+                                return self._decide(candidate, corrected, review)
+                        return primary
+                    return payload
                 except asyncio.TimeoutError:
                     # A timeout is not a budget decision: keep them apart so the
                     # ablation table can tell "the case total ran out" from "this
@@ -397,7 +441,10 @@ class SkepticVerifier:
                 # The reason itself was already recorded by ``_one`` so this
                 # loop must not add a second, ambiguous counter.
                 continue
-            verdict = self._decide(candidate, payload, review)
+            verdict = (
+                payload if isinstance(payload, SkepticVerdict)
+                else self._decide(candidate, payload, review)
+            )
             review.verdicts[candidate.candidate_id] = verdict
             if verdict.demotable:
                 review.demoted_ids.append(candidate.candidate_id)
@@ -441,6 +488,52 @@ class SkepticVerifier:
                 timeout=self.per_candidate_timeout_seconds,
             )
         return str(getattr(raw, "text", raw) or "")
+
+    async def _arbitrate(
+        self,
+        candidate: SkepticCandidate,
+        previous: dict[str, Any],
+        failure: str,
+    ) -> dict[str, Any] | None:
+        """One corrective call when the deterministic quote check failed.
+
+        This is the half-round in the 1.5-round protocol: it may repair a bad
+        quote or explicitly retreat to ``uncertain``; it cannot introduce a new
+        refutation mechanism that was not in the primary answer.
+        """
+        if not self.debate_enabled:
+            return None
+        prompt = (
+            "Your previous refutation failed the deterministic disk re-check "
+            f"({failure}). Re-read the cited file window and either:\n"
+            "1) return the same refutation with a verbatim quote from that line, or\n"
+            "2) return verdict=uncertain and refutation_kind=none.\n"
+            "Do not invent a new file, line, or mechanism.\n"
+            f"Candidate: {candidate.candidate_id}\n"
+            f"Entry: {candidate.entry_file}:{candidate.entry_line}\n"
+            f"Sink: {candidate.sink_file}:{candidate.sink_line}\n"
+            f"Previous JSON: {json.dumps(previous, ensure_ascii=False)[:1200]}\n"
+            'Return one JSON object: {"verdict":"refuted|uncertain",'
+            '"refutation_kind":"auth_guard|input_sanitizer|unreachable_param|'
+            'test_or_dead_code|none","evidence_file":"...","evidence_line":1,'
+            '"evidence_quote":"..."}'
+        )
+        try:
+            text = await self._ask(prompt, self.arbitration_max_tokens)
+        except Exception:  # noqa: BLE001 - arbitration is best effort
+            return None
+        corrected = extract_json_object(text)
+        if corrected is None:
+            return None
+        if str(corrected.get("verdict", "")).casefold() != VERDICT_REFUTED:
+            # The primary verdict already carries the deterministic downgrade
+            # reason; an empty or unparsable retreat must not erase it.
+            return None
+        previous_kind = str(previous.get("refutation_kind", "none")).casefold()
+        corrected_kind = str(corrected.get("refutation_kind", "none")).casefold()
+        if corrected_kind != previous_kind:
+            return None
+        return corrected
 
     async def _judge(self, candidate: SkepticCandidate) -> dict[str, Any] | None:
         """Model stage only: one structured call, one bigger-budget retry.

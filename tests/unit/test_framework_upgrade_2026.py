@@ -209,6 +209,17 @@ def test_research_bootstrap_registers_code_browser_tools() -> None:
         assert services.tool_registry.contains(name), f"missing tool {name}"
 
 
+def test_research_bootstrap_injects_escalation_llm_into_code_audit() -> None:
+    """The formal research entrypoint must pass L4 escalation to the agent."""
+
+    escalation = ScriptedLLM([])
+    services = build_research_application(
+        settings=Settings(_env_file=None),
+        escalation_llm=escalation,
+    )
+    assert services.agent_registry.get("code_audit").escalation_llm is escalation
+
+
 # ---------------------------------------------------------------------------
 # Pillar 3: InteractiveAgentLoop (tool calls + stop-loss) & VulnGym localizer
 # ---------------------------------------------------------------------------

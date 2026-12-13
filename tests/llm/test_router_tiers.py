@@ -160,3 +160,29 @@ class TestOllamaAdapter:
                 _env_file=None,
                 research_assistant_base_url="https://example.com",
             )
+
+
+def test_escalation_provider_is_registered_with_its_own_budget_scope() -> None:
+    """Wave L4: strong reasoner is a distinct provider and a distinct ledger scope."""
+    from vulnagent.llm.openai_compatible import OpenAICompatibleLLM
+
+    settings = Settings(
+        _env_file=None,
+        escalation_api_key="test-escalation-key",
+        escalation_base_url="http://127.0.0.1:9911/v1",
+        escalation_model="strong-reasoner",
+        escalation_token_budget=123456,
+        escalation_request_budget=7,
+    )
+    router = LLMRouter.from_settings(settings)
+    provider = router.get("escalation")
+    assert isinstance(provider, OpenAICompatibleLLM)
+    assert provider.model == "strong-reasoner"
+    assert provider.base_url.rstrip("/") == "http://127.0.0.1:9911/v1"
+    assert "escalation:strong-reasoner" in provider.spend_scopes
+
+
+def test_escalation_provider_requires_key_model_and_base_url() -> None:
+    settings = Settings(_env_file=None, escalation_api_key="only-key")
+    with pytest.raises(KeyError, match="Unknown LLM provider"):
+        LLMRouter.from_settings(settings).get("escalation")

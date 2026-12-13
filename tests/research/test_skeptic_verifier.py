@@ -459,3 +459,42 @@ def test_unmetered_provider_is_reported_as_unmetered_not_zero():
     ).review([_candidate()]))
     assert len(review.usage_records) == 1
     assert review.telemetry["metered_calls"] == 0
+
+
+def test_one_and_a_half_round_arbitration_repairs_a_bad_quote():
+    """A failed deterministic quote may be repaired once, same mechanism only."""
+    bad = ('{"verdict": "refuted", "refutation_kind": "auth_guard", '
+           '"evidence_file": "src/routes/download.ts", "evidence_line": 900, '
+           '"evidence_quote": "if (!isAdmin(req)) { return res.status(403).end(); }"}')
+    llm = StubLLM([bad, json_refute()])
+    review = asyncio.run(SkepticVerifier(
+        llm=llm, browser=FakeBrowser({"src/routes/download.ts": SOURCE})
+    ).review([_candidate()]))
+    verdict = review.verdicts["c1"]
+    assert verdict.verdict == "refuted"
+    assert verdict.quote_verified is True
+    assert review.arbitration_calls == 1
+    assert review.arbitration_corrected == 1
+    assert review.model_calls == 2
+    assert review.tool_calls >= 1
+
+
+def test_arbitration_cannot_introduce_a_new_mechanism():
+    """A new refutation kind is rejected; the primary downgrade survives."""
+    bad = ('{"verdict": "refuted", "refutation_kind": "auth_guard", '
+           '"evidence_file": "src/routes/download.ts", "evidence_line": 900, '
+           '"evidence_quote": "if (!isAdmin(req)) { return res.status(403).end(); }"}')
+    changed = ('{"verdict": "refuted", "refutation_kind": "input_sanitizer", '
+               '"evidence_file": "src/routes/download.ts", "evidence_line": 5, '
+               '"evidence_quote": "if (!isAdmin(req)) { return res.status(403).end(); }"}')
+    llm = StubLLM([bad, changed])
+    review = asyncio.run(SkepticVerifier(
+        llm=llm, browser=FakeBrowser({"src/routes/download.ts": SOURCE})
+    ).review([_candidate()]))
+    verdict = review.verdicts["c1"]
+    assert verdict.verdict == "uncertain"
+    assert verdict.downgraded is True
+    assert verdict.reason.startswith("deterministic_check_failed")
+    assert review.arbitration_calls == 1
+    assert review.arbitration_corrected == 0
+    assert review.model_calls == 2
