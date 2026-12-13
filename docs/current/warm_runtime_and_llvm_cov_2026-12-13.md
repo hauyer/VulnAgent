@@ -74,6 +74,8 @@ restore_compile_rc=0
 
 `coverage.json` 的实测规模：**3168 条 branch，178 个已覆盖行**。
 `coverage_compile.log`、`coverage_run.log`、`restore_compile.log` 均保留。
+当前代码在 `work_cov8` 复跑得到同样的 3168/178，`frontier_tinygltf_cov8.json` 仍是
+`5454 if (err)` 与 `5469 if (err)` 两条，说明结果不依赖 `work_cov2` 的旧构建目录。
 
 排序结果：
 
