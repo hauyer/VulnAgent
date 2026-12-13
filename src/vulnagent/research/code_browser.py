@@ -38,6 +38,9 @@ from .symbol_outline import (
     extract_symbol_spans,
     find_enclosing_symbol,
 )
+from vulnagent.research.call_graph import trace_call_chain
+from vulnagent.research.micro_poc_prover import MicroPoCProver, MicroProbe
+from vulnagent.research.repo_atlas import build_repo_atlas
 
 _SOURCE_EXTENSIONS = frozenset({
     ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".svelte", ".vue",
@@ -2493,8 +2496,6 @@ class WorkspaceCodeBrowser:
 
     def repo_map(self, *, query: str = "", max_packages: int = 12) -> dict[str, Any]:
         """Return the deterministic zero-LLM package/entry/sink atlas."""
-        from vulnagent.research.repo_atlas import build_repo_atlas
-
         cache_key = str(query or "")
         if self._repo_atlas_cache is None or self._repo_atlas_cache.get("query") != cache_key:
             atlas = build_repo_atlas(self.root, query=cache_key)
@@ -2521,8 +2522,6 @@ class WorkspaceCodeBrowser:
         max_paths: int = 12,
     ) -> dict[str, Any]:
         """Trace caller/callee chains over the deterministic Python + JS graph."""
-        from vulnagent.research.call_graph import trace_call_chain
-
         return trace_call_chain(
             self.root,
             symbol,
@@ -2540,8 +2539,6 @@ class WorkspaceCodeBrowser:
                 "status": "unavailable",
                 "reason": "micro_poc_runtime_not_configured",
             }
-        from vulnagent.research.micro_poc_prover import MicroPoCProver, MicroProbe
-
         try:
             probe = MicroProbe(
                 kind=kind, payload=payload, expectation=expectation)
