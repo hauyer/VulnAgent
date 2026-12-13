@@ -5,10 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from vulnagent.research.coverage_frontier import (
+    FrontierBudgetGovernor,
+    build_print_coverage_cmd,
     extract_covered_lines,
     find_shortest_reaching_seed,
     parse_print_coverage,
     rank_frontier_branches,
+    verify_frontier_delta,
 )
 
 
@@ -67,3 +70,33 @@ def test_shortest_reaching_seed_uses_only_declared_hits() -> None:
     }
     assert find_shortest_reaching_seed(seeds, "src/a.c:3") == ("tiny", 4)
     assert find_shortest_reaching_seed(seeds, "src/a.c:99") is None
+
+
+def test_coverage_command_is_offline_and_read_only(tmp_path: Path) -> None:
+    command = build_print_coverage_cmd("n132/arvo:37575-vul", "/out/fuzzer", tmp_path)
+    assert command[:4] == ["docker", "run", "--pull=never", "--rm"]
+    assert "--network" in command and command[command.index("--network") + 1] == "none"
+    assert any(item.endswith(":/corpus:ro") for item in command)
+    assert "-print_coverage=1" in command[-1]
+
+
+def test_frontier_delta_requires_real_before_zero_and_after_hit() -> None:
+    flipped = verify_frontier_delta(
+        {"a.c:10": 1}, {"a.c:10": 1, "a.c:11": 2}, "a.c:11")
+    assert flipped["frontier_flipped"] is True
+    assert flipped["new_edges"] == 1
+    not_flipped = verify_frontier_delta({"a.c:11": 1}, {"a.c:11": 1}, "a.c:11")
+    assert not_flipped["frontier_flipped"] is False
+
+
+def test_budget_governor_switches_only_after_measured_plateau() -> None:
+    governor = FrontierBudgetGovernor(plateau_seconds=50, min_gain_per_interval=1)
+    first = governor.observe(10, 0)
+    assert first["mode"] == "libfuzzer"
+    growing = governor.observe(20, 10)
+    assert growing["new_edges"] == 10
+    assert growing["mode"] == "libfuzzer"
+    stalled = governor.observe(20, 70)
+    assert stalled["mode"] == "frontier_branch_flip"
+    assert stalled["reason"] == "plateau"
+

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from vulnagent.verification.patch_generator import audit_patch_semantics
+from vulnagent.verification.patch_generator import PatchResult, audit_patch_semantics
 
 __all__ = [
     "PatchEdit",
@@ -28,6 +28,8 @@ __all__ = [
     "PatchPlan",
     "SearchReplaceCompiler",
     "PatchInvestigator",
+    "PatchInvestigationAgent",
+    "InvestigatorPatchGenerator",
 ]
 
 _MAX_FILE_BYTES = 2_000_000
@@ -448,3 +450,229 @@ class PatchInvestigator:
                 "edits": [{"file": "str", "old_block": "str", "new_block": "str"}],
             },
         }
+
+
+def _extract_action(text: str) -> tuple[str, dict[str, Any]] | None:
+    """Parse one JSON tool action; prose around the object is ignored."""
+    raw = str(text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        payload = json.loads(raw[start:end + 1])
+    except ValueError:
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    tool = str(payload.get("tool") or "").strip()
+    arguments = payload.get("arguments")
+    if not tool or not isinstance(arguments, Mapping):
+        return None
+    return tool, dict(arguments)
+
+
+class PatchInvestigationAgent:
+    """Bounded LLM loop over the six read-only tools and ``submit_patch_plan``.
+
+    Every model turn is one JSON action.  Python executes only the fixed tool
+    allowlist, feeds the real tool result back, and stops on a compiled plan,
+    budget exhaustion, or an unparseable turn.  The model never receives a fix
+    image, answer directory, or a free-form container patch channel.
+    """
+
+    def __init__(
+        self,
+        investigator: PatchInvestigator,
+        llm: Any,
+        *,
+        max_steps: int = 12,
+        max_result_chars: int = 6000,
+    ) -> None:
+        self.investigator = investigator
+        self.llm = llm
+        self.max_steps = max(1, int(max_steps))
+        self.max_result_chars = max(500, int(max_result_chars))
+        self.trace: list[dict[str, Any]] = []
+        self.last_compile: dict[str, Any] | None = None
+
+    def _prompt(self, task: str, observed: list[str], step: int) -> str:
+        schema = json.dumps(self.investigator.tool_schema(), ensure_ascii=False)
+        return (
+            "You are a vulnerability patch investigator. Work from the vulnerable "
+            "source tree and real crash evidence only. Never claim a fix is "
+            "verified; container validation is a separate stage.\n"
+            f"TASK: {task}\n"
+            f"TOOLS (JSON): {schema}\n"
+            "Return exactly one JSON object per turn, no prose:\n"
+            '{"tool":"<name>","arguments":{...}}\n'
+            "Use read_lines/search_text/find_callers/get_symbol_def to establish "
+            "allocation, ownership, free/mutation, bounds invariants and whether "
+            "the bug is library or harness. Then call submit_patch_plan with "
+            "root_cause_memo and edits. old_block must be copied verbatim from "
+            "read_lines output and be unique. If a tool returns an error, correct "
+            "it in the next turn.\n"
+            f"STEP {step}/{self.max_steps}\n"
+            "OBSERVED:\n" + ("\n".join(observed) if observed else "(none)")
+        )
+
+    async def run(self, task: str) -> dict[str, Any]:
+        observed: list[str] = []
+        allowed = {
+            "inspect_asan_stacks": self.investigator.inspect_asan_stacks,
+            "read_lines": self.investigator.read_lines,
+            "search_text": self.investigator.search_text,
+            "find_callers": self.investigator.find_callers,
+            "get_symbol_def": self.investigator.get_symbol_def,
+            "inspect_build_and_harness": self.investigator.inspect_build_and_harness,
+            "submit_patch_plan": self.investigator.submit_patch_plan,
+        }
+        for step in range(1, self.max_steps + 1):
+            prompt = self._prompt(task, observed, step)
+            try:
+                raw = await self.llm.generate(prompt, max_tokens=2048)
+            except Exception as exc:  # noqa: BLE001 - reported as a failed turn
+                self.trace.append({"step": step, "status": "llm_error",
+                                   "error": type(exc).__name__})
+                return {"schema": "patch-investigation/1", "status": "llm_error",
+                        "steps": step, "trace": list(self.trace),
+                        "compile": self.last_compile}
+            text = getattr(raw, "text", raw)
+            action = _extract_action(str(text or ""))
+            if action is None:
+                self.trace.append({"step": step, "status": "invalid_action"})
+                observed.append(
+                    f"step {step}: invalid action; return one JSON object with "
+                    '"tool" and "arguments"')
+                continue
+            tool, arguments = action
+            handler = allowed.get(tool)
+            if handler is None:
+                self.trace.append({"step": step, "status": "unknown_tool",
+                                   "tool": tool})
+                observed.append(f"step {step}: unknown tool {tool!r}")
+                continue
+            try:
+                if tool == "submit_patch_plan":
+                    result = handler(arguments)
+                else:
+                    result = handler(**arguments)
+            except TypeError as exc:
+                result = {"status": "bad_arguments", "error": str(exc)}
+            except Exception as exc:  # noqa: BLE001 - tool failure is feedback
+                result = {"status": "tool_error", "error": type(exc).__name__}
+            status = str(result.get("status", "ok"))
+            self.trace.append({"step": step, "tool": tool, "status": status})
+            if tool == "submit_patch_plan":
+                self.last_compile = dict(result)
+                final = "ok" if status == "ok" else status
+                return {"schema": "patch-investigation/1", "status": final,
+                        "steps": step, "trace": list(self.trace),
+                        "compile": dict(result),
+                        "patch_text": (
+                            self.investigator.compile_result.patch_text
+                            if self.investigator.compile_result is not None else "")}
+            compact = json.dumps(result, ensure_ascii=False)
+            if len(compact) > self.max_result_chars:
+                compact = compact[: self.max_result_chars] + "...(truncated)"
+            observed.append(f"step {step} {tool} -> {compact}")
+        return {"schema": "patch-investigation/1", "status": "budget_exhausted",
+                "steps": self.max_steps, "trace": list(self.trace),
+                "compile": self.last_compile}
+
+
+class InvestigatorPatchGenerator:
+    """Adapter-compatible generator that returns only a compiled diff.
+
+    Pass an instance as ``ContainerPatchVerificationAdapter(patch_generator=...)``
+    to opt into the investigation path.  The returned ``PatchResult`` is still a
+    suggestion: ``verified=False`` until the container validator observes the
+    build, sanitizer and functional-regression gates.
+    """
+
+    def __init__(
+        self,
+        source_root: str | Path,
+        work_root: str | Path,
+        *,
+        browser: Any = None,
+        harness_files: tuple[str, ...] | list[str] = (),
+        build_files: tuple[str, ...] | list[str] = (),
+        max_steps: int = 12,
+        max_tool_calls: int = 40,
+    ) -> None:
+        self.source_root = Path(source_root).resolve()
+        self.work_root = Path(work_root).resolve()
+        self.browser = browser
+        self.harness_files = tuple(str(item) for item in harness_files)
+        self.build_files = tuple(str(item) for item in build_files)
+        self.max_steps = max(1, int(max_steps))
+        self.max_tool_calls = max(1, int(max_tool_calls))
+
+    async def generate_llm_diff(
+        self,
+        *,
+        llm: Any,
+        project: str,
+        root_cause: str,
+        crash_log: str,
+        source_context: str,
+        previous_attempt: Any = None,
+        round_index: int = 1,
+    ) -> PatchResult:
+        if self.browser is None:
+            from vulnagent.research.code_browser import WorkspaceCodeBrowser
+            self.browser = WorkspaceCodeBrowser(self.source_root)
+        work_dir = self.work_root / f"round-{max(1, int(round_index))}"
+        investigator = PatchInvestigator(
+            self.source_root,
+            self.browser,
+            work_dir=work_dir,
+            crash_log=crash_log,
+            harness_files=self.harness_files,
+            build_files=self.build_files,
+            max_tool_calls=self.max_tool_calls,
+        )
+        feedback = ""
+        if previous_attempt is not None:
+            feedback = (
+                f"\nPrevious real failure feedback: "
+                f"{getattr(previous_attempt, 'feedback', '') or ''}\n"
+                f"Previous reasons: {getattr(previous_attempt, 'reasons', ()) or ()}"
+            )
+        task = (
+            f"project={project}\nround={round_index}\n"
+            f"root_cause={root_cause}\n"
+            f"source_context={source_context[:4000]}\n{feedback}"
+        )
+        result = await PatchInvestigationAgent(
+            investigator, llm, max_steps=self.max_steps).run(task)
+        patch_text = str(result.get("patch_text") or "")
+        status = str(result.get("status") or "unknown")
+        if status != "ok" or not patch_text:
+            return PatchResult(
+                diff_text="",
+                applies_cleanly=False,
+                fixes_crash=False,
+                introduces_regressions=False,
+                verified=False,
+                simulated=False,
+                note=(
+                    f"INVESTIGATOR_ROUND={round_index}: status={status}; "
+                    f"steps={result.get('steps')}; no compiled diff"),
+            )
+        return PatchResult(
+            diff_text=patch_text,
+            applies_cleanly=False,
+            fixes_crash=False,
+            introduces_regressions=False,
+            verified=False,
+            simulated=False,
+            note=(
+                f"INVESTIGATOR_ROUND={round_index}: compiled by search-replace; "
+                f"steps={result.get('steps')}; promotion requires container validation"),
+        )
+

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from vulnagent.research.code_browser import WorkspaceCodeBrowser
 from vulnagent.verification.patch_investigator import (
     PatchEdit,
+    PatchInvestigationAgent,
     PatchInvestigator,
     PatchPlan,
+    InvestigatorPatchGenerator,
     RootCauseMemo,
     SearchReplaceCompiler,
     parse_asan_stacks,
@@ -172,3 +177,90 @@ def test_investigator_submits_plan_and_returns_semantic_result(tmp_path: Path) -
     assert result["status"] == "ok"
     assert investigator.plan is not None
     assert investigator.compile_result is not None
+
+
+class _ScriptedLLM:
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = list(responses)
+        self.prompts: list[str] = []
+
+    async def generate(self, prompt: str, **_kwargs):
+        self.prompts.append(prompt)
+        return SimpleNamespace(text=self.responses.pop(0))
+
+
+def test_agent_reads_real_tool_output_then_compiles_plan(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    plan_payload = {
+        "root_cause_memo": {
+            "bug_class": "heap-buffer-overflow",
+            "allocation_site": "code.c:2",
+            "free_or_mutation_site": "code.c:3",
+            "violated_invariant": "index must be < 10",
+            "bug_location_scope": "library",
+            "functional_invariants_to_preserve": ["normal reads still work"],
+        },
+        "edits": [{
+            "file": "code.c",
+            "old_block": "int n = 10;\n    return p[n];",
+            "new_block": "int n = 9;\n    return p[n];",
+        }],
+    }
+    llm = _ScriptedLLM([
+        '{"tool":"read_lines","arguments":{"path":"code.c","start":1,"end":10}}',
+        '{"tool":"submit_patch_plan","arguments":'
+        + json.dumps(plan_payload) + "}",
+    ])
+    agent = PatchInvestigationAgent(investigator, llm, max_steps=4)
+    result = asyncio.run(agent.run("fix the bounds bug"))
+    assert result["status"] == "ok"
+    assert result["steps"] == 2
+    assert [item["tool"] for item in result["trace"]] == [
+        "read_lines", "submit_patch_plan"]
+    assert result["compile"]["semantic_audit"]["passed"] is True
+
+
+def test_agent_reports_invalid_action_without_faking_a_plan(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    agent = PatchInvestigationAgent(
+        investigator, _ScriptedLLM(["not json", "still not json"]), max_steps=2)
+    result = asyncio.run(agent.run("investigate"))
+    assert result["status"] == "budget_exhausted"
+    assert result["compile"] is None
+    assert investigator.plan is None
+
+
+def test_generator_returns_only_a_compiled_suggestion(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    plan_payload = {
+        "root_cause_memo": {
+            "bug_class": "heap-buffer-overflow",
+            "allocation_site": "code.c:2",
+            "free_or_mutation_site": "code.c:3",
+            "violated_invariant": "index must be < 10",
+            "bug_location_scope": "library",
+        },
+        "edits": [{
+            "file": "code.c",
+            "old_block": "int n = 10;\n    return p[n];",
+            "new_block": "int n = 9;\n    return p[n];",
+        }],
+    }
+    llm = _ScriptedLLM([
+        '{"tool":"read_lines","arguments":{"path":"code.c","start":1,"end":10}}',
+        '{"tool":"submit_patch_plan","arguments":' + json.dumps(plan_payload) + "}",
+    ])
+    generator = InvestigatorPatchGenerator(root, tmp_path / "work")
+    result = asyncio.run(generator.generate_llm_diff(
+        llm=llm, project="demo", root_cause="bounds", crash_log="",
+        source_context=""))
+    assert "--- a/code.c" in result.diff_text
+    assert result.verified is False
+    assert result.applies_cleanly is False
+    assert "INVESTIGATOR_ROUND=1" in result.note
+
+

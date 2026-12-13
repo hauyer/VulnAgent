@@ -10,7 +10,7 @@ optional seed rewriter, never the source of a coverage claim.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -20,6 +20,9 @@ __all__ = [
     "extract_covered_lines",
     "rank_frontier_branches",
     "find_shortest_reaching_seed",
+    "build_print_coverage_cmd",
+    "verify_frontier_delta",
+    "FrontierBudgetGovernor",
 ]
 
 from vulnagent.research.sink_catalog import DANGEROUS_SINKS
@@ -207,3 +210,94 @@ def find_shortest_reaching_seed(
         if best is None or size < best[1]:
             best = (str(seed), size)
     return best
+
+
+def build_print_coverage_cmd(
+    image: str,
+    fuzzer: str,
+    host_corpus: str | Path,
+) -> list[str]:
+    """Run the already-built fuzzer read-only and print real coverage.
+
+    The command never pulls an image and never enables the network.  The corpus
+    is mounted read-only; output remains on stdout for the parser above.
+    """
+    import shlex
+
+    mount = str(host_corpus).replace("\\", "/")
+    return [
+        "docker", "run", "--pull=never", "--rm", "--network", "none",
+        "-v", f"{mount}:/corpus:ro",
+        image, "/bin/bash", "-lc",
+        f"{shlex.quote(fuzzer)} -runs=0 -print_coverage=1 /corpus",
+    ]
+
+
+def verify_frontier_delta(
+    before: Mapping[str, int],
+    after: Mapping[str, int],
+    target_line: str,
+) -> dict[str, object]:
+    """Compare two real coverage maps; never infer a flip without hits."""
+    before_norm = {_key(key): int(value) for key, value in before.items()}
+    after_norm = {_key(key): int(value) for key, value in after.items()}
+    before_hits = before_norm.get(target_line, 0)
+    after_hits = after_norm.get(target_line, 0)
+    new_edges = sum(
+        1 for key, value in after_norm.items()
+        if value > 0 and before_norm.get(key, 0) == 0
+    )
+    lost_edges = sum(
+        1 for key, value in before_norm.items()
+        if value > 0 and after_norm.get(key, 0) == 0
+    )
+    return {
+        "schema": "frontier-delta/1",
+        "target_line": target_line,
+        "before_hits": before_hits,
+        "after_hits": after_hits,
+        "frontier_flipped": before_hits == 0 and after_hits > 0,
+        "new_edges": new_edges,
+        "lost_edges": lost_edges,
+        "coverage_collapsed": lost_edges > new_edges,
+    }
+
+
+@dataclass(slots=True)
+class FrontierBudgetGovernor:
+    """Switch between libFuzzer and frontier flips from measured edge growth."""
+
+    plateau_seconds: float = 50.0
+    min_gain_per_interval: int = 1
+    mode: str = "libfuzzer"
+    plateau_elapsed_s: float = 0.0
+    last_edges: int = 0
+    last_time_s: float = 0.0
+    decisions: list[dict[str, object]] = field(default_factory=list)
+
+    def observe(self, new_edges_total: int, now_s: float) -> dict[str, object]:
+        edges = max(0, int(new_edges_total))
+        now = max(0.0, float(now_s))
+        delta_edges = edges - self.last_edges
+        delta_time = max(0.0, now - self.last_time_s)
+        gained = delta_edges >= max(1, int(self.min_gain_per_interval))
+        if gained:
+            self.plateau_elapsed_s = 0.0
+        elif self.last_time_s > 0:
+            self.plateau_elapsed_s += delta_time
+        self.mode = (
+            "frontier_branch_flip"
+            if self.plateau_elapsed_s >= float(self.plateau_seconds)
+            else "libfuzzer")
+        decision = {
+            "mode": self.mode,
+            "new_edges": max(0, delta_edges),
+            "edges_per_s": round(delta_edges / delta_time, 3) if delta_time > 0 else None,
+            "plateau_elapsed_s": round(self.plateau_elapsed_s, 3),
+            "reason": "plateau" if self.mode != "libfuzzer" else "growing",
+        }
+        self.last_edges = edges
+        self.last_time_s = now
+        self.decisions.append(decision)
+        return decision
+
