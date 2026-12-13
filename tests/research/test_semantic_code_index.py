@@ -185,6 +185,37 @@ def test_repo_fingerprint_tracks_paths_and_sizes(tmp_path: Path) -> None:
     assert repo_fingerprint(files) != first
 
 
+def test_changed_file_reuses_unchanged_chunk_vectors(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path / "repo")
+    cache = tmp_path / "cache"
+    first_client = FakeRetrieval()
+    first = SemanticCodeIndex(
+        repo, WorkspaceCodeBrowser(repo), first_client,
+        cache_dir=cache, max_chunks=50)
+    initial = first.ensure_indexed()
+    assert initial["status"] == "ready"
+
+    runner = repo / "src" / "runner.py"
+    runner.write_text(
+        runner.read_text(encoding="utf-8").replace(
+            "return os.path.normpath(joined)",
+            "return os.path.normpath(joined)  # changed body",
+        ),
+        encoding="utf-8",
+    )
+    second_client = FakeRetrieval()
+    second = SemanticCodeIndex(
+        repo, WorkspaceCodeBrowser(repo), second_client,
+        cache_dir=cache, max_chunks=50)
+    rebuilt = second.ensure_indexed()
+    assert rebuilt["status"] == "ready"
+    assert rebuilt["block_cache_hits"] > 0
+    assert rebuilt["block_cache_misses"] >= 1
+    assert second_client.embed_calls == 1
+    assert len(second_client.embedded_texts) < initial["chunks"]
+    assert list(cache.glob("blocks-*.sqlite3"))
+
+
 def test_index_builds_then_reuses_disk_cache(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path / "repo")
     cache = tmp_path / "cache"

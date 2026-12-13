@@ -37,6 +37,11 @@ from typing import Any, Iterable, Sequence
 from vulnagent.llm.remote_policy import RemoteCallDenied
 from vulnagent.llm.retrieval_client import NeuralRetrievalClient, RetrievalError
 from vulnagent.llm.spend_ledger import SpendBlocked
+from vulnagent.research.chunk_vector_cache import (
+    ChunkCacheError,
+    ChunkVectorCache,
+    identity_for,
+)
 from vulnagent.research.code_browser import (
     WorkspaceCodeBrowser,
     is_example_path,
@@ -344,6 +349,10 @@ class SemanticCodeIndex:
         # explicitly instead of implying that ``bge-m3`` pins the weights.
         self.model_deployment = str(
             getattr(client, "deployment_identity", "") or "unknown")
+        self._block_cache_identity = identity_for(
+            self.model_tag, self.model_deployment)
+        self._block_cache_path = (
+            self.cache_dir / f"blocks-{self._block_cache_identity[:16]}.sqlite3")
         self._chunks: list[CodeChunk] = []
         self._matrix: Any = None
         self._fingerprint = ""
@@ -363,6 +372,9 @@ class SemanticCodeIndex:
             "files_scanned": 0,
             "build_seconds": 0.0,
             "embed_calls": 0,
+            "block_cache_hits": 0,
+            "block_cache_misses": 0,
+            "block_embed_texts": 0,
             "search_calls": 0,
             "tool_calls": 0,
             "prebrief_calls": 0,
@@ -457,11 +469,19 @@ class SemanticCodeIndex:
         chunks = _select_within_budget(per_file, self.max_chunks)
         chunks.sort(key=lambda c: (c.relpath, c.start_line))
         try:
-            raw_vectors = self.client.embed_texts(
-                [c.embed_input for c in chunks],
-                batch_size=self.embed_batch_size,
-                contains_source=True,
-            )
+            with ChunkVectorCache(
+                self._block_cache_path,
+                identity=self._block_cache_identity,
+            ) as block_cache:
+                raw_vectors, block_stats = block_cache.embed_missing(
+                    [(c.embed_input, c.embed_input) for c in chunks],
+                    self.client,
+                    batch_size=self.embed_batch_size,
+                    client_kwargs={"contains_source": True},
+                )
+        except ChunkCacheError as exc:
+            return self._fail(
+                f"block_cache_{exc.reason}", detail=exc.detail)
         except (RemoteCallDenied, SpendBlocked) as exc:
             return self._fail(
                 "source_upload_denied" if isinstance(exc, RemoteCallDenied)
@@ -489,6 +509,8 @@ class SemanticCodeIndex:
             "build_seconds": round(time.perf_counter() - began, 3),
             "cache_written": wrote,
             "repo_fingerprint": self._fingerprint,
+            "embed_calls": 1 if block_stats["block_embed_texts"] else 0,
+            **block_stats,
         })
         return dict(self.telemetry)
 
