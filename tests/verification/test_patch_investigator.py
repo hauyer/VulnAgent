@@ -1,0 +1,174 @@
+"""Wave L1: structured Search-Replace compilation and read-only investigation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from vulnagent.research.code_browser import WorkspaceCodeBrowser
+from vulnagent.verification.patch_investigator import (
+    PatchEdit,
+    PatchInvestigator,
+    PatchPlan,
+    RootCauseMemo,
+    SearchReplaceCompiler,
+    parse_asan_stacks,
+)
+
+ASAN = """\
+==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x01 at pc 0x02
+READ of size 1 at 0x01 thread T0
+    #0 0x02 in exif_get_sshort /src/libexif/exif-utils.c:92:10
+    #1 0x03 in exif_mnote_data_apple_load /src/libexif/apple/exif-mnote-data-apple.c:115:7
+    #2 0x04 in main /src/fuzzer.cc:20:3
+
+freed by thread T0 here:
+    #0 0x05 in free /build/asan.c:10
+    #1 0x06 in release /src/code.c:40:2
+
+previously allocated by thread T0 here:
+    #0 0x07 in malloc /build/asan.c:20
+    #1 0x08 in make /src/code.c:30:2
+"""
+
+
+def _memo() -> RootCauseMemo:
+    return RootCauseMemo(
+        bug_class="heap-buffer-overflow",
+        allocation_site="src/code.c:30",
+        free_or_mutation_site="src/code.c:40",
+        violated_invariant="entry count must cover 12 bytes per entry",
+        bug_location_scope="library",
+        functional_invariants_to_preserve=("normal inputs still parse",),
+    )
+
+
+def _root(tmp_path: Path) -> Path:
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "code.c").write_text(
+        "int read_one(const char *p) {\n"
+        "    int n = 10;\n"
+        "    return p[n];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "other.c").write_text(
+        "int add(int a, int b) {\n    return a + b;\n}\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_compiler_emits_multi_file_diff_without_malformed_hunks(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    plan = PatchPlan(
+        root_cause_memo=_memo(),
+        edits=(
+            PatchEdit("code.c", "int n = 10;\n    return p[n];",
+                      "int n = 9;\n    return p[n];"),
+            PatchEdit("other.c", "return a + b;", "return a + b + 0;"),
+        ),
+    )
+    result = SearchReplaceCompiler(root, tmp_path / "work").compile(plan)
+    assert result.status == "ok"
+    assert result.semantic_audit["passed"] is True
+    assert "--- a/code.c" in result.patch_text
+    assert "--- a/other.c" in result.patch_text
+    assert Path(result.patch_path).is_file()
+
+
+def test_non_unique_old_block_is_rejected_before_build(tmp_path: Path) -> None:
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "dup.c").write_text("x();\nx();\n", encoding="utf-8")
+    plan = PatchPlan(
+        root_cause_memo=_memo(),
+        edits=(PatchEdit("dup.c", "x();", "y();"),),
+    )
+    result = SearchReplaceCompiler(root, tmp_path / "work").compile(plan)
+    assert result.status == "edit_block_not_unique"
+    assert result.patch_path == ""
+
+
+def test_path_escape_is_rejected(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    plan = PatchPlan(
+        root_cause_memo=_memo(),
+        edits=(PatchEdit("../outside.c", "x", "y"),),
+    )
+    result = SearchReplaceCompiler(root, tmp_path / "work").compile(plan)
+    assert result.status == "edit_path_unsafe"
+
+
+def test_semantic_audit_blocks_deleted_free(tmp_path: Path) -> None:
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "free.c").write_text(
+        "void f(char *p) {\n    if (p) {\n        free(p);\n    }\n}\n",
+        encoding="utf-8",
+    )
+    plan = PatchPlan(
+        root_cause_memo=_memo(),
+        edits=(PatchEdit("free.c", "        free(p);\n", ""),),
+    )
+    result = SearchReplaceCompiler(root, tmp_path / "work").compile(plan)
+    assert result.status == "semantic_rejected"
+    assert any("semantic_audit:" in item for item in result.errors)
+
+
+def test_asan_parser_keeps_crash_free_and_allocation_stacks() -> None:
+    parsed = parse_asan_stacks(ASAN)
+    assert parsed["error_kind"] == "heap-buffer-overflow"
+    assert parsed["access"] == "READ of size 1"
+    assert parsed["crash_frames"][0]["function"] == "exif_get_sshort"
+    assert parsed["freed_by"][1]["function"] == "release"
+    assert parsed["previously_allocated_by"][1]["function"] == "make"
+
+
+def test_investigator_tools_are_bounded_and_plan_compiles(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work",
+        crash_log=ASAN, max_tool_calls=5,
+    )
+    assert investigator.inspect_asan_stacks()["error_kind"] == "heap-buffer-overflow"
+    assert investigator.read_lines("code.c")["content"]
+    assert investigator.search_text("return p")["hits"]
+    assert investigator.get_symbol_def("read_one")["definitions"]
+    assert investigator.inspect_build_and_harness()["status"] == "not_configured"
+
+
+def test_investigator_budget_stops_before_a_sixth_tool_call(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work",
+        max_tool_calls=2,
+    )
+    assert investigator.inspect_asan_stacks()
+    assert investigator.read_lines("code.c")
+    assert investigator.search_text("return")["status"] == "budget_exhausted"
+
+
+def test_investigator_submits_plan_and_returns_semantic_result(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    payload = {
+        "root_cause_memo": {
+            "bug_class": "heap-buffer-overflow",
+            "allocation_site": "src/code.c:2",
+            "free_or_mutation_site": "src/code.c:3",
+            "violated_invariant": "index must be inside the buffer",
+            "bug_location_scope": "library",
+            "functional_invariants_to_preserve": ["normal reads still work"],
+        },
+        "edits": [{
+            "file": "code.c",
+            "old_block": "int n = 10;\n    return p[n];",
+            "new_block": "int n = 9;\n    return p[n];",
+        }],
+    }
+    result = investigator.submit_patch_plan(payload)
+    assert result["status"] == "ok"
+    assert investigator.plan is not None
+    assert investigator.compile_result is not None
