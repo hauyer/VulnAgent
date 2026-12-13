@@ -810,9 +810,11 @@ ISOMORPHISM_KEYS: tuple[str, ...] = (
 MAX_CRASH_SIGNATURES = 20
 
 #: Upper bound on "restart after a non-target abort" rounds inside one budget.
-#: Two restarts cover the observed pattern (seed-level abort, then a distinct
-#: second assert) without letting a pathological target eat the wall clock.
-MAX_NON_TARGET_ROUNDS = 4
+#: A mutation-only abort (no corpus unit to quarantine) used to stop the
+#: whole budget after one restart; jq's internal ABRT then ended a 300 s arm
+#: at ~15 s.  Each restart still consumes the same wall budget and this cap
+#: keeps a pathological target from restarting forever.
+MAX_NON_TARGET_ROUNDS = 24
 
 _ARTIFACT_WRITTEN_RE = re.compile(r"Test unit written to (\S+)")
 
@@ -2493,8 +2495,12 @@ class ArvoCaseRunner:
             quarantined = self._reject_non_target_crashes(
                 round_idx, non_target)
             if quarantined == 0:
+                # jq's internal assertion is emitted by a mutation, not by a
+                # corpus unit: nothing to quarantine.  Restart with the same
+                # remaining wall budget and a fresh mutation stream instead of
+                # ending the whole 300 s arm after the first 15 s abort.
                 remaining = max(0.0, leftover)
-                break
+                continue
             remaining = max(0.0, leftover)
 
         seconds_actual = round(time.monotonic() - started, 1)

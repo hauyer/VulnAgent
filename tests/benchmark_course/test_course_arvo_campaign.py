@@ -787,6 +787,42 @@ class _NonTargetThenTargetRunner:
             f"Test unit written to /ws/crash/crash-{sha1}\n")
 
 
+class _MutationOnlyNonTargetThenTargetRunner:
+    """Round 1: ABRT from a mutation, with no corpus unit to quarantine."""
+
+    def __init__(self, ws: Path):
+        self.ws = ws
+        self.rounds = 0
+
+    def run(self, argv, *, timeout=300.0, cwd=None):
+        joined = " ".join(str(a) for a in argv)
+        if "-max_total_time" not in joined:
+            return 0, ""
+        self.rounds += 1
+        (self.ws / "crash").mkdir(parents=True, exist_ok=True)
+        if self.rounds == 1:
+            data = b"mutation-only-abort"
+            sha1 = hashlib.sha1(data).hexdigest()
+            (self.ws / "crash" / f"crash-{sha1}").write_bytes(data)
+            return 0, (
+                "#440: cov: 1100 ft: 1200 corp: 3/30b exec/s: 100 "
+                "oom/timeout/crash: 0/0/1 time: 14s job: 0 dft_time: 0\n"
+                "==1==ERROR: AddressSanitizer: ABRT on unknown address\n"
+                "    #0 0x1 in jv_array_concat /src/jq/jv_array.c:1:1\n"
+                "SUMMARY: AddressSanitizer: ABRT /src/jq/jv_array.c:1:1\n"
+                f"Test unit written to /ws/crash/crash-{sha1}\n")
+        data = b"target-crash"
+        sha1 = hashlib.sha1(data).hexdigest()
+        (self.ws / "crash" / f"crash-{sha1}").write_bytes(data)
+        return 0, (
+            "#900: cov: 1300 ft: 1500 corp: 5/50b exec/s: 200 "
+            "oom/timeout/crash: 0/0/1 time: 120s job: 0 dft_time: 0\n"
+            "==2==ERROR: AddressSanitizer: heap-buffer-overflow on address\n"
+            "    #0 0x2 in parse /src/proj/parse.c:42:7\n"
+            "SUMMARY: AddressSanitizer: heap-buffer-overflow /src/proj/parse.c:42:7\n"
+            f"Test unit written to /ws/crash/crash-{sha1}\n")
+
+
 def test_non_target_abort_restarts_with_leftover_budget(tmp_path):
     """A 4 s non-target abort must not throw away the remaining wall budget."""
     out = tmp_path / "out"
@@ -811,6 +847,26 @@ def test_non_target_abort_restarts_with_leftover_budget(tmp_path):
     assert runner.fuzz_stats["non_target_restarts"] == 1
     assert runner.fuzz_stats["cov_final"] >= 1100
     assert (out / "fuzz_round_02.log").is_file()
+
+
+def test_mutation_only_non_target_abort_keeps_the_remaining_budget(tmp_path):
+    """jq's ABRT has no corpus unit; it must not end the 300 s arm at 15 s."""
+    out = tmp_path / "out"
+    runner = ArvoCaseRunner(
+        "arvo:61235", out, fuzz_seconds=300,
+        command_runner=_MutationOnlyNonTargetThenTargetRunner(
+            out / "container_ws"))
+    runner.project = "proj"
+
+    events = runner._fuzz({"fuzzer": "/out/f", "dict": "/ws/f.dict"})
+
+    assert runner.runner.rounds == 2
+    assert runner.rejected_non_target_rounds == 1
+    assert len(runner.rejected_crashes) == 1
+    # no seed corpus unit existed to quarantine, so the restart was still
+    # allowed to spend the remaining wall budget
+    assert runner.fuzz_stats["round_count"] == 2
+    assert any("parse" in str(e.get("crash_state", "")) for e in events)
 
 
 def test_fork_job_logs_back_the_telemetry_when_parent_lines_are_absent():
