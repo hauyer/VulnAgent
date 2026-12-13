@@ -1,6 +1,6 @@
-# 三份指导的落地状态（2026-12-13）
+# 三份指导的落地状态（2026-12-13，离线阶段封板）
 
-本文件按第三份指导的 S1-S5 给出真实状态。只有已执行并留下产物的事情写“完成”；缺模型配额、缺工具或未执行的实验写“未完成/阻塞”，不把单测通过当作验收通过。
+本文件按三份指导的 S1-S5 给出真实状态。只有已执行并留下产物的事情写“完成”；缺模型配额、缺工具或未执行的实验写“未完成/阻塞”，不把单测通过当作验收通过。
 
 ## S1：先补 Phase 2/3 断点
 
@@ -25,10 +25,16 @@
 - 新增 `WarmArvoContainer` 与 `PatchInvestigator.probe_runtime_values`：无 gdb 时通过临时 `VA_PROBE`、热容器增量编译、原 PoC 重放取得真实变量值，`finally` 恢复源码并重编。42123 实测 `attribute.second=6` / `accessors.size()=4`；详见 `warm_runtime_and_llvm_cov_2026-12-13.md`。
 - `inspect_asan_stacks(refresh=True)` 在 42123 真实重跑得到 `LoadFromString` 5769:60 的 `heap-buffer-overflow` 崩溃栈；`run_upstream_tests()` 在该镜像诚实返回 `unavailable`（无内置测试目标）。
 
+已完成（Battle 1）：
+
+- 新增 `src/vulnagent/verification/patch_stress_tester.py`：确定性边界变体 + 30 秒定向 libFuzzer 复测 + 可选 LLM 语义插槽；判定 `clean` / `bandaid_patch_bypassed`。
+- 42123 干净补丁 `clean`，伪补丁 `bandaid_patch_bypassed`（4 个变体击穿）。
+- 40617 上游“干净补丁”本身 `bandaid_patch_bypassed`：只修原 PoC，Layer B 30 秒 fuzz 仍触发 `memcmp`/`exif_data_load_data` 堆越界；`len < 2` 保护缺失导致 `ds = len - 2` 下溢。详见 `battle1_battle2_offline_2026-12-13.md`。
+
 未完成：
 
-- 未实现 Patch Stress-Tester。
-- `max_rounds=4` 的 4-6 个 ARVO 新旧生成器配对没有执行：当前未开启远程模型授权/配额，不能伪造模型轨迹。
+- `max_rounds=4` 的 6 个 ARVO 新旧生成器配对没有执行：当前未开启远程模型授权/配额，不能伪造模型轨迹。
+- `PatchStressTester` 目前由 `experiments/run_stress_tester_offline.py` 真实调用，尚未默认注入 `ContainerPatchVerificationAdapter`；默认开启会额外起容器和 30 秒 fuzz，需单独预算。
 
 ## S3：L2 覆盖前沿与热容器
 
@@ -39,41 +45,52 @@
 - 新增 `WarmArvoContainer.collect_llvm_coverage()` 与 `ContainerSymbolizer`：42123 真实 `llvm-cov` 得到 3168 条 branch、178 个已覆盖行；`tiny_gltf.h` 过滤后 2 条真实前沿（`5454 if (err)`、`5469 if (err)`）。产物 `artifacts/experiments/warm_probe_42123_20261213/work_cov2/` 与 `frontier_tinygltf.json`。
 - 覆盖构建失败时仍恢复普通 ASan 二进制；崩溃 PoC 路径覆盖率未取得，原因与负向证据见 `warm_runtime_and_llvm_cov_2026-12-13.md`。
 
+已完成（Battle 2）：
+
+- 新增 `FrontierDeltaVerifier` 与 3 个合成 C 靶机（`magic_crc`、`nested_tlv`、`state_machine`），真实热容器 60 秒纯 fuzz vs 3 轮前沿闭环。
+- 结果：纯 libFuzzer **0/3 崩溃**，前沿 **3/3 崩溃**；`summary.json` 为 `artifacts/experiments/synth_frontier_20261213/summary.json`。
+- 边界：靶机是合成的，含 64 KiB 最小长度、64 字节授权标签和 FNV gate；不能外推为真实 ARVO 目标。
+
 未完成：
 
-- 未实现 `FrontierBranchFlipper` 与三轮 `FrontierDeltaVerifier`。
-- 未写 3 个合成 C 靶机，未做 300s×n=3 难靶配对。
+- 300s×n=3 难靶配对未执行。
+- `LLVM_PROFILE_FILE=/ws/%c.profraw` 尚未验证，不写成已支持。
 
 ## S4：L3 图与探索器
 
 已完成：
 
-- 修复 `_build_js_call_graph()` 只扫函数声明同一行的问题：现在用 `extract_symbol_spans` 的完整函数体，多行 JS/TS 函数能产出真实调用边；`test_call_graph.py` 5 passed。
-- `WorkspaceCodeBrowser` 挂载 `code.repo_map`、`code.trace_calls`、`code.prove_micro_poc`；`MultiPerspectiveExplorer` 两个方向都能看到前两个工具，micro-PoC 无 runtime 时明确 `unavailable`。测试 6 passed + 7 passed。
+- 修复 `_build_js_call_graph()` 只扫函数声明同一行的问题：现在用 `extract_symbol_spans` 的完整函数体，多行 JS/TS 函数能产出真实调用边；`test_call_graph.py` 6 passed。
+- `call_graph` 新增 TS/JS `import { a as b }`、默认/namespace 别名解析，以及 `state/store/session/db/cache.write|set|put|save` ↔ `read|get|load` 的两阶段 `state_bridge`；文本级导航提示，不是语义证明。
+- `WorkspaceCodeBrowser` 挂载 `code.repo_map`、`code.trace_calls`、`code.prove_micro_poc`；`MultiPerspectiveExplorer` Turn-0 自动注入 `repo_atlas`，telemetry 记录 packages/chars；浏览器无 `repo_map` 或 atlas 异常时只记 `repo_atlas_error`，不阻断探索。
+- 新增 `MicroSandboxRuntime`：Python/Node 5 秒子进程、临时工作目录、无目标文件写入；5 类守卫真样本验证，`code.prove_micro_poc` 不再恒返 `unavailable`。测试 7 passed，定向合计 24 passed。
 - 42123/40617 的行为套件在 `--network none` 容器内通过 `docker exec` 执行，是真实无网运行，不是 mock runtime。
 
 未完成：
 
-- 未在 `project_overlap == []` 的 ≥20 项目留出集上跑配对，没有 Top-5 精确率/召回率。
-- 微复现仍缺目标级真实 runtime；浏览器工具只是把无 runtime 状态显式化。
+- 零重叠留出集只冻结了 **8 个仓库**（排除训练+P6）和 **13 个仓库**（允许 P6），无法满足“≥20 个独立未见项目”；不把别名当独立项目凑数。详见 `battle3_offline_2026-12-13.md`。
+- 没有执行旧基线 vs 新 L3+L4 的真配对，因此没有 Top-5 精确率/召回率。
 
 ## S5：L4 与终验
 
 已完成：
 
 - `EscalationCallBudget` 的 3 次硬上限与预算耗尽语义此前已提交。
-- 契约门禁 `tests/contracts` 33 passed；架构门禁 191 passed（含 M2/M4/verification/research）；前端 `npm run lint` 与 `npm run build` rc=0。
+- `settings.py` 新增 `ESCALATION_API_KEY/BASE_URL/MODEL/TIMEOUT/MAX_OUTPUT_TOKENS/TOKEN_BUDGET/REQUEST_BUDGET`；`llm/router.py` 注册通用 `OpenAICompatibleLLM` 为 `"escalation"`，使用独立 `SpendQuota(scope="escalation:strong-reasoner")` 并加入 `spend_scopes`。
+- `bootstrap.build_agent_registry` / `build_application` 新增可选 `escalation_llm`；`build_research_application` 现在无论是否显式注入主 `llm`，都会从同一 `LLMRouter` 解析 `"escalation"` 并传给 `CodeAuditAgent`；默认 `None`，不自动产生费用。新增 `test_research_bootstrap_injects_escalation_llm_into_code_audit`。
+- `SkepticVerifier` 实现 1.5 轮仲裁：只在初级 `refuted` 且确定性引文检查失败时最多发一次；只接受同机制修正，新机制/空回答保留 `uncertain + downgraded + deterministic_check_failed:*`。测试 22 passed。
+- 修复长任务 checkpoint 身份回归：`_default_code_browser_factory()` 的闭包使 `code_audit` 指纹不完整，resume 返回 `agent_identity_incomplete:code_audit`；改为模块级无闭包 `_micro_poc_code_browser`，`component_fingerprint.complete=true`。`test_checkpoint_inventory.py` 14 passed，真实子进程 resume 测试 1 passed。
+- `repo_atlas` 增加可选失败隔离：浏览器无 `repo_map` 或 atlas 构建异常只记 `repo_atlas_error`，不阻断探索；`test_m4_multi_perspective_explorer.py` 6 passed，新增 A/B prompt 注入与 telemetry 断言。
+- 契约门禁 `tests/contracts` 33 passed；架构门禁 79 passed，合计 112 passed。
+- `tests/system/test_patch_verification_main_chain.py` + `tests/verification` 360 passed。
 - 课程证据审计 10/10 严格根、官方原件缺失 0；`build_course_delivery.py --check` 返回 `CHECK OK`（6 条 legacy 案例 8 字段缺失是警告，不是失败）。
 
 未完成：
 
-- 独立强推理 provider + `SpendLedger` 配额 + 主链 `escalation_llm` 注入没有接通；当前 `CodeAuditAgent` 没传 `escalation_llm`，不能声称 L4 已生效。
-- Skeptic 1.5 轮工具仲裁辩论未实现。
-- 50 个 research 孤岛没有实际归档/合并/删除；只做只读盘点。
-- 全仓 pytest 在新增热容器/探针代码前为 **5971 passed, 12 skipped, 0 failed**
-  （`artifacts/experiments/pytest_full_20261213_final2.log`）；本次新增代码后尚未重跑全仓，
-  只跑了定向 49 passed 与契约/架构 112 passed。
+- 没有真实 `REMOTE_*` 凭据，`"escalation"` 只完成构造与预算注册，未发出一次真实强推理请求；Battle 1/2/3 真配对均未开始。
+- research 孤岛审计升级为 `research-islands/2`：35 个无非 research 直接 importer，其中 17 个经 research 内部依赖可达、18 个仅测试引用、0 个完全无引用；18 个 `test_only` 模块未删除/归档，避免把静态未引用误判成无用。
+- 全仓 pytest 已用修复后的代码重跑：**6007 passed / 12 skipped / 0 failed**（1997.97 秒，日志 `artifacts/experiments/pytest_full_20261213_final3.log`）；前端 `npm run lint`、`npm run build`、`npm run test:frontend`（20 passed）通过。
 
 ## 一句话结论
 
-S1 的真实容器验收已经落地；S2 的 L1 运行时探针与 S3 的真实 llvm-cov 前沿已在 42123 上跑通，但仍缺 Stress-Tester、6 靶真配对、3 个合成 C 靶机、300s×n=3 难靶、20 项目留出集、L4 强推理与 50 孤岛清理；这些不能写成全部完成。
+离线硬底座已补齐：Battle 1 压力门在 42123/40617 真容器上跑出“干净/创可贴”两种结论，Battle 2 合成靶机 0/3→3/3 闭环，Battle 3 微沙箱/调用图/Repo Atlas 接线并冻结 8 个零重叠仓库，Battle 4 强推理 provider、研究主链接线、独立预算和 1.5 轮仲裁完成离线验证；同时修复了闭包导致的 `code_audit` checkpoint 身份回归。仍缺真实远程配对、20 项目留出集、300s 难靶和 18 个 test-only 模块的逐项迁移；这些不能写成全部完成。
