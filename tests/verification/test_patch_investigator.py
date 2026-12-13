@@ -130,6 +130,25 @@ def test_asan_parser_keeps_crash_free_and_allocation_stacks() -> None:
     assert parsed["previously_allocated_by"][1]["function"] == "make"
 
 
+def test_asan_parser_splits_region_allocation_from_crash_stack() -> None:
+    log = """\
+==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x01
+READ of size 4 at 0x01 thread T0
+    #0 0x02 in LoadASCIIFromString /src/tiny_gltf.h:6149:10
+    #1 0x03 in LLVMFuzzerTestOneInput /src/fuzz.cc:30:5
+
+0x01 is located 0 bytes to the right of 24-byte region [0x10,0x28)
+allocated by thread T0 here:
+    #0 0x04 in operator new /c++/new:1:1
+    #1 0x05 in allocate /c++/vector:2:2
+"""
+    parsed = parse_asan_stacks(log)
+    assert [item["function"] for item in parsed["crash_frames"]] == [
+        "LoadASCIIFromString", "LLVMFuzzerTestOneInput"]
+    assert [item["function"] for item in parsed["previously_allocated_by"]] == [
+        "operator new", "allocate"]
+
+
 def test_investigator_tools_are_bounded_and_plan_compiles(tmp_path: Path) -> None:
     root = _root(tmp_path)
     investigator = PatchInvestigator(

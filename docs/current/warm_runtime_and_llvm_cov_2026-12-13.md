@@ -47,6 +47,20 @@ restore_compile_rc=0
 源码恢复后，导出副本中 `VA_PROBE` 计数为 0；`restore_compile_rc=0` 只证明普通构建
 重新成功，不证明二进制与探测前逐字节相同（构建时间戳等可能变化）。
 
+同一热容器还做了两项真实检查（`artifacts/experiments/warm_runtime_checks_20261213/result.json`）：
+
+- `run_upstream_tests()` 返回 `status=unavailable`、`reason=no_builtin_test_target`：
+  该镜像的 tinygltf 源码树没有 `build/CTestTestfile.cmake`、可用的 `make check/test`
+  目标或 `./test`，因此没有伪造“上游测试通过”。
+- `inspect_asan_stacks(refresh=True)` 用原 PoC 重跑，返回
+  `error_kind=heap-buffer-overflow`、`READ of size 4`。修正 ASan 分段解析后，首个崩溃帧为
+  `tinygltf::TinyGLTF::LoadFromString`，文件为容器内
+  `/src/tinygltf/tests/fuzzer/build/../../../tiny_gltf.h`，行 **5769**、列 60；
+  第二帧 `LoadASCIIFromString` 在同一文件 6149 行。完整结果在
+  `artifacts/experiments/warm_runtime_checks_20261213/stack_result.json`。
+  5769 行与探针实验的 5767 行是同一崩溃路径上的相邻行；探针插在 5767 行前读取
+  `attribute.second`，实际越界发生在 5769 行的 `accessors[...]` 下标访问。
+
 ## 3. 42123 真实 `llvm-cov` 覆盖
 
 实验目录：`artifacts/experiments/warm_probe_42123_20261213/work_cov2/`
@@ -85,6 +99,9 @@ PoC 在 `profraw` flush 前 ABORT；加 `-ignore_crashes=1` 仍 ABORT；把
   `run_upstream_tests`，并加入工具 schema；
 - `ContainerSymbolizer` 把 `collect_llvm_coverage()` 接到前沿引擎；
 - 42123 真实探针与真实覆盖各跑通一次；
+- 42123 真实 `run_upstream_tests()` 返回 `unavailable`，`inspect_asan_stacks(refresh=True)`
+  返回可解析的 `heap-buffer-overflow` 栈；期间修正了 ASan 解析器把
+  `allocated by thread` 分配栈误并入崩溃栈、以及带空格函数名无法识别的问题；
 - 定向回归：`tests/unit/test_warm_arvo_container.py`、
   `tests/verification/test_patch_investigator.py`、`tests/research/test_coverage_frontier.py`
   及相关主链测试合计 **49 passed**。

@@ -274,11 +274,12 @@ class SearchReplaceCompiler:
 
 
 _FRAME_RE = re.compile(
-    r"^\s*#(?P<index>\d+)\s+0x[0-9a-fA-F]+\s+in\s+(?P<func>\S+)\s+"
+    r"^\s*#(?P<index>\d+)\s+0x[0-9a-fA-F]+\s+in\s+(?P<func>.+?)\s+"
     r"(?P<file>[^:\s]+):(?P<line>\d+)(?::(?P<col>\d+))?")
 _ACCESS_RE = re.compile(
     r"(?P<kind>READ|WRITE) of size (?P<size>\d+).*?"
     r"(?P<object_size>object of size \d+ bytes)?")
+_OBJECT_SIZE_RE = re.compile(r"object of size (?P<size>\d+) bytes")
 _ERROR_RE = re.compile(r"(?P<kind>heap-[a-z-]+|stack-[a-z-]+|global-[a-z-]+)")
 _UBSAN_RE = re.compile(r"runtime error:\s*(?P<kind>[^\n]+)")
 
@@ -303,11 +304,14 @@ def parse_asan_stacks(log: str) -> dict[str, Any]:
         if match:
             access = f"{match.group('kind')} of size {match.group('size')}"
             object_size = match.group("object_size") or ""
+        object_match = _OBJECT_SIZE_RE.search(line)
+        if object_match:
+            object_size = f"object of size {object_match.group('size')} bytes"
         lowered = line.strip().lower()
-        if lowered.startswith("freed by"):
+        if "freed by thread" in lowered:
             section = "freed"
             continue
-        if lowered.startswith("previously allocated by"):
+        if "allocated by thread" in lowered:
             section = "allocated"
             continue
         frame = _FRAME_RE.match(line)
