@@ -28,6 +28,7 @@ __all__ = [
 from vulnagent.research.sink_catalog import DANGEROUS_SINKS
 
 _COVERED_RE = re.compile(r"^\s*(COVERED_FUNC|COVERED_PC)\s*:\s*(?P<value>\S+)")
+_LOCATION_RE = re.compile(r"(?P<file>/\S+):(?P<line>\d+)\s*$")
 _BRANCH_RE = re.compile(r"^\s*(?:else\s+)?(?:if|switch)\s*\((?P<cond>.*)\)")
 _SINK_CATALOG = tuple(sink.name for sink in DANGEROUS_SINKS)
 
@@ -68,7 +69,14 @@ def parse_print_coverage(text: str) -> list[tuple[str, str]]:
     for line in str(text or "").splitlines():
         match = _COVERED_RE.match(line)
         if match:
-            result.append((match.group(1), match.group("value")))
+            value = match.group("value")
+            # Real libFuzzer lines carry "hits: N edges: a/b func /src/x.c:12";
+            # keep the trailing source location so a no-op adapter can map it
+            # without inventing a PC-to-line conversion.
+            location = _LOCATION_RE.search(line)
+            if location:
+                value = f"{location.group('file')}:{location.group('line')}"
+            result.append((match.group(1), value))
     return result
 
 

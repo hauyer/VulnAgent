@@ -29,6 +29,22 @@ def test_parse_and_map_coverage_does_not_invent_unmapped_lines() -> None:
     assert mapped == {"src/a.c:4": 1, "src/a.c:5": 1, "src/a.c:9": 1}
 
 
+def test_real_libfuzzer_stats_line_keeps_trailing_source_location() -> None:
+    text = (
+        "COVERED_FUNC: hits: 2 edges: 5/420 tinygltf::TinyGLTF::LoadFromString(...) "
+        "/src/tinygltf/tiny_gltf.h:5452\n"
+        "UNCOVERED_FUNC: hits: 0 edges: 0/1 stbi_failure_reason /src/stb_image.h:876\n"
+    )
+    assert parse_print_coverage(text) == [
+        ("COVERED_FUNC", "/src/tinygltf/tiny_gltf.h:5452"),
+    ]
+    mapped = extract_covered_lines(
+        text,
+        lambda kind, value: [(value.rsplit(":", 1)[0], int(value.rsplit(":", 1)[1]))],
+    )
+    assert mapped == {"/src/tinygltf/tiny_gltf.h:5452": 1}
+
+
 def test_rank_prefers_reached_guard_with_uncovered_sink_body(tmp_path: Path) -> None:
     source = tmp_path / "src"
     source.mkdir()
