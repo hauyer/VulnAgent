@@ -120,19 +120,36 @@ def test_build_identity_parse_and_harness_hash():
         "export FUZZING_LANGUAGE='c++'\n"
         "export FUZZER_ARGS='-rss_limit_mb=2560'\n"
         "/out/proj_fuzzer /tmp/poc\n"
+        "===FUZZER===\n"
+        + "b" * 64 + "  /out/proj_fuzzer\n"
         "===HARNESS===\n"
         + "a" * 64 + "  /src/proj_fuzzer.cc\n"
     )
     ident = parse_build_identity(out)
     assert ident["env"]["SANITIZER"] == "address"
     assert ident["fuzzer"] == "/out/proj_fuzzer"
+    assert ident["fuzzer_sha256"] == "b" * 64
+    assert ident["fuzzer_sha256_status"] == "available"
     assert ident["harness_sha256"] == {"/src/proj_fuzzer.cc": "a" * 64}
+
+
+def test_build_identity_without_fuzzer_marker_is_explicitly_unavailable():
+    out = (
+        "export SANITIZER='address'\n"
+        "/out/proj_fuzzer /tmp/poc\n"
+        "===HARNESS===\n"
+        + "a" * 64 + "  /src/proj_fuzzer.cc\n"
+    )
+    ident = parse_build_identity(out)
+    assert ident["fuzzer_sha256"] == ""
+    assert ident["fuzzer_sha256_status"] == "unavailable"
 
 
 def test_build_identity_command_checks_harness_source():
     shell = build_build_identity_cmd("img")[-1]
     assert "===HARNESS===" in shell
-    assert "sha256sum" in shell
+    assert "===FUZZER===" in shell
+    assert "sha256sum /out/*" in shell
     assert "/bin/arvo" in shell
 
 

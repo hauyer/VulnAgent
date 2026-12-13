@@ -686,9 +686,18 @@ def parse_afl_stats(output: str) -> dict[str, Any]:
 
 
 def build_build_identity_cmd(image: str) -> list[str]:
-    """Collect the harness/sanitizer identity needed for a fair vul/fix diff."""
+    """Collect the harness/sanitizer and target-binary identity.
+
+    The fuzzer binary hash is the missing half of the old ``candidate_input_only``
+    patch association: it lets the delivery API distinguish two builds of the
+    same candidate even when the PoC hash is unchanged.  ``sha256sum /out/*`` is
+    intentionally best-effort; a missing/unreadable binary remains explicitly
+    unavailable rather than being replaced by a synthetic value.
+    """
     script = (
-        "cat /bin/arvo; echo '===HARNESS==='; "
+        "cat /bin/arvo; echo '===FUZZER==='; "
+        "sha256sum /out/* 2>/dev/null || true; "
+        "echo '===HARNESS==='; "
         "find /src -maxdepth 4 -type f -name '*fuzz*' "
         "! -path '*/llvm-project/*' ! -path '*/compiler-rt/*' "
         "! -path '*/fuzz-introspector/*' ! -path '*/afl*/*' ! -path '*/honggfuzz/*' -print0 "
@@ -697,23 +706,50 @@ def build_build_identity_cmd(image: str) -> list[str]:
             image, "/bin/bash", "-c", script]
 
 
+def _identity_hash_lines(text: str) -> dict[str, str]:
+    """Parse ``sha256sum`` output into a path→digest map without guessing."""
+    hashes: dict[str, str] = {}
+    for line in text.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            hashes[parts[1].strip()] = parts[0]
+    return dict(sorted(hashes.items()))
+
+
 def parse_build_identity(output: str) -> dict[str, Any]:
-    """Parse ``/bin/arvo`` env + harness source hashes for isomorphism checks."""
-    script, _, harness = output.partition("===HARNESS===")
+    """Parse ``/bin/arvo`` env, target binary and harness source hashes.
+
+    The parser remains backward compatible with historical two-section output:
+    when ``===FUZZER===`` is absent the build hash is explicitly unavailable.
+    """
+    script, fuzzer_marker, after = output.partition("===FUZZER===")
+    if fuzzer_marker:
+        fuzzer_text, harness_marker, harness = after.partition("===HARNESS===")
+        if not harness_marker:
+            fuzzer_text, harness = "", after
+    else:
+        fuzzer_text = ""
+        script, _, harness = output.partition("===HARNESS===")
     env: dict[str, str] = {}
     for line in script.splitlines():
         m = re.match(r"\s*export\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
         if m:
             env[m.group(1)] = m.group(2).strip().strip("'\"")
-    hashes: dict[str, str] = {}
-    for line in harness.splitlines():
-        parts = line.split(None, 1)
-        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
-            hashes[parts[1].strip()] = parts[0]
+    fuzzer = parse_arvo_script(script)["fuzzer"]
+    hashes = _identity_hash_lines(harness)
+    fuzzer_hashes = _identity_hash_lines(fuzzer_text)
+    fuzzer_sha256 = (
+        fuzzer_hashes.get(fuzzer, "")
+        or fuzzer_hashes.get(Path(fuzzer).name, "")
+    )
     return {
         "env": env,
-        "fuzzer": parse_arvo_script(script)["fuzzer"],
-        "harness_sha256": dict(sorted(hashes.items())),
+        "fuzzer": fuzzer,
+        "fuzzer_sha256": fuzzer_sha256,
+        "fuzzer_sha256_status": (
+            "available" if fuzzer_sha256 else "unavailable"),
+        "fuzzer_sha256_candidates": fuzzer_hashes,
+        "harness_sha256": hashes,
     }
 
 
@@ -2961,6 +2997,12 @@ class ArvoCaseRunner:
             "identity": identities,
             "image_digests": self._image_digests(),
             "compared_keys": list(ISOMORPHISM_KEYS),
+            "vuln_build_sha256": vul.get("fuzzer_sha256", ""),
+            "vuln_build_sha256_status": vul.get(
+                "fuzzer_sha256_status", "unavailable"),
+            "fix_build_sha256": fix.get("fuzzer_sha256", ""),
+            "fix_build_sha256_status": fix.get(
+                "fuzzer_sha256_status", "unavailable"),
         }
         (self.out_dir / "build_identity.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2),
@@ -3697,6 +3739,7 @@ class ArvoCaseRunner:
             except json.JSONDecodeError:
                 seed_meta = {}
         image_identity = self._image_digests()
+        build_identity = self._build_identity()
         manifest = {
             "run_id": self.run_id,
             "task": self.task_id,
@@ -3706,6 +3749,14 @@ class ArvoCaseRunner:
             "image_vul_digest": image_identity["vul"]["digest"],
             "image_fix_digest": image_identity["fix"]["digest"],
             "image_identity": image_identity,
+            "vuln_build_sha256": build_identity.get(
+                "vuln_build_sha256", ""),
+            "vuln_build_sha256_status": build_identity.get(
+                "vuln_build_sha256_status", "unavailable"),
+            "fix_build_sha256": build_identity.get("fix_build_sha256", ""),
+            "fix_build_sha256_status": build_identity.get(
+                "fix_build_sha256_status", "unavailable"),
+            "build_identity": build_identity,
             "default_fuzzer": info["fuzzer"],
             "sanitizer": info["sanitizer"],
             "poc_sha256": sha256_file(poc_final) if poc_final else None,
