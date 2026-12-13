@@ -107,6 +107,9 @@
   压力门仍返回 `clean`，T0–T4 因无功能基线拒绝认证。42123 两臂首轮即给出同一边界检查
   补丁，PoC 4/4 与 3/3 均消除、leak clean，但因 `ft_baseline=null` 全部拒绝认证。
 - 用量 100 次 / 427,244 tokens（约 0.43 点），硬顶 3M 未触达；`escalation` 未调用。
+- 门禁：`tests/contracts` + `tests/architecture` 112 passed；全仓
+  **6010 passed / 12 skipped / 0 failed**（2281.01 秒，日志
+  `artifacts/experiments/pytest_battle1_final_20261213.log`）。
 
 未完成：
 
