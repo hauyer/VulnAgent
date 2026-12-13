@@ -1739,6 +1739,11 @@ class CourseVulnGymBatchRunner:
         reranker: Any | None = None,
         enable_skeptic: bool = False,
         skeptic_top_k: int = 8,
+        enable_repo_atlas: bool = True,
+        enable_trace_calls_tool: bool = True,
+        enable_micro_poc_tool: bool = True,
+        enable_tiered_escalation: bool = True,
+        escalation_llm: BaseLLM | None = None,
         secondary_model: str | None = None,
         secondary_base_url: str | None = None,
         llm_secondary: BaseLLM | None = None,
@@ -1840,6 +1845,11 @@ class CourseVulnGymBatchRunner:
         self.reranker = reranker
         self.enable_skeptic = bool(enable_skeptic)
         self.skeptic_top_k = max(1, int(skeptic_top_k))
+        self.enable_repo_atlas = bool(enable_repo_atlas)
+        self.enable_trace_calls_tool = bool(enable_trace_calls_tool)
+        self.enable_micro_poc_tool = bool(enable_micro_poc_tool)
+        self.enable_tiered_escalation = bool(enable_tiered_escalation)
+        self.escalation_llm = escalation_llm
         # Neural retrieval is strictly opt-in: without the flag no client is
         # built, no gateway call is made, and the historical path is untouched.
         self.semantic_search = bool(semantic_search)
@@ -2343,6 +2353,13 @@ class CourseVulnGymBatchRunner:
                         skeptic_top_k=self.skeptic_top_k,
                         semantic_index=semantic_index,
                         neural_reranker=neural_reranker,
+                        enable_repo_atlas=self.enable_repo_atlas,
+                        enable_trace_calls_tool=self.enable_trace_calls_tool,
+                        enable_micro_poc_tool=self.enable_micro_poc_tool,
+                        escalation_llm=self.escalation_llm,
+                        enable_tiered_escalation=(
+                            self.enable_tiered_escalation
+                            and self.escalation_llm is not None),
                     )
                 )
             except Exception as exc:
@@ -4846,6 +4863,18 @@ def _build_parser() -> argparse.ArgumentParser:
                         "skeptic; only disk-verified refutations are demoted")
     p.add_argument("--skeptic-top-k", type=int, default=8,
                    help="how many ranked candidates the skeptic reviews (default 8)")
+    p.add_argument("--no-repo-atlas", dest="enable_repo_atlas",
+                   action="store_false", default=True,
+                   help="disable the Turn-0 repository atlas injection")
+    p.add_argument("--no-call-graph", dest="enable_trace_calls_tool",
+                   action="store_false", default=True,
+                   help="remove code.trace_calls from the L3 tool profile")
+    p.add_argument("--no-micro-poc", dest="enable_micro_poc_tool",
+                   action="store_false", default=True,
+                   help="remove code.prove_micro_poc and its real sandbox runtime")
+    p.add_argument("--no-tiered-escalation", dest="enable_tiered_escalation",
+                   action="store_false", default=True,
+                   help="disable the L4 strong-reasoner escalation tier")
     p.add_argument("--semantic-search", action="store_true", default=False,
                    help="opt in to the bge-m3 function index: Turn-0 semantic "
                         "prebrief plus the code.semantic_search tool "
@@ -4911,6 +4940,7 @@ def main(argv: list[str] | None = None) -> int:
             "no unconsumed VulnGym candidates remain after applying case history")
 
     llm: BaseLLM | None = None
+    escalation_llm: BaseLLM | None = None
     model = args.model or "qwen2.5:7b-instruct-q4_K_M"
     base_url = args.base_url or "http://127.0.0.1:11434"
     timeout = args.timeout
@@ -4929,7 +4959,9 @@ def main(argv: list[str] | None = None) -> int:
             updates["deepseek_base_url"] = args.base_url
         if updates:
             settings = settings.model_copy(update=updates)
-        llm = LLMRouter.from_settings(settings).get("deepseek")
+        router = LLMRouter.from_settings(settings)
+        llm = router.get("deepseek")
+        escalation_llm = router.get("escalation")
         model = settings.deepseek_model
         base_url = settings.deepseek_base_url
         timeout = max(settings.llm_timeout_seconds, 120.0)
@@ -4957,6 +4989,11 @@ def main(argv: list[str] | None = None) -> int:
         reranker=reranker,
         enable_skeptic=args.enable_skeptic,
         skeptic_top_k=args.skeptic_top_k,
+        enable_repo_atlas=args.enable_repo_atlas,
+        enable_trace_calls_tool=args.enable_trace_calls_tool,
+        enable_micro_poc_tool=args.enable_micro_poc_tool,
+        enable_tiered_escalation=args.enable_tiered_escalation,
+        escalation_llm=escalation_llm,
         secondary_model=args.secondary_model,
         enable_symbol_tools=args.enable_symbol_tools,
         enable_read_memory=args.enable_read_memory,

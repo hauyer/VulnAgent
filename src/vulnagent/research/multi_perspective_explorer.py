@@ -108,6 +108,10 @@ class MultiPerspectiveConfig:
     #: model round to rediscover the same layout.
     enable_repo_atlas: bool = True
     repo_atlas_max_chars: int = 3000
+    #: Explicit L3 capability switches. Paired experiments flip only these so
+    #: the baseline and VNext arms share every other variable.
+    enable_trace_calls_tool: bool = True
+    enable_micro_poc_tool: bool = True
     #: Bounded ensemble: ``1`` keeps the historical single wave (identical code
     #: path and prompts). ``2`` adds one complementary second wave over the same
     #: shared browser/threat surface -- optionally driven by ``secondary_llm`` --
@@ -781,14 +785,23 @@ async def run_multi_perspective_exploration(
         tools = code_browser.as_async_tools(
             include_symbol_tools=cfg.enable_symbol_tools,
             profile=profile,
+            enable_trace_calls=cfg.enable_trace_calls_tool,
+            enable_micro_poc=cfg.enable_micro_poc_tool,
+            enable_repo_map=cfg.enable_repo_atlas,
         )
         descs = code_browser.tool_descriptions(
             include_symbol_tools=cfg.enable_symbol_tools,
             profile=profile,
+            enable_trace_calls=cfg.enable_trace_calls_tool,
+            enable_micro_poc=cfg.enable_micro_poc_tool,
+            enable_repo_map=cfg.enable_repo_atlas,
         )
         schemas = code_browser.tool_schemas(
             include_symbol_tools=cfg.enable_symbol_tools,
             profile=profile,
+            enable_trace_calls=cfg.enable_trace_calls_tool,
+            enable_micro_poc=cfg.enable_micro_poc_tool,
+            enable_repo_map=cfg.enable_repo_atlas,
         )
         loop_cfg = InteractiveLoopConfig(
             max_turns=max(1, int(cfg.max_turns_per_agent)),
@@ -1014,6 +1027,8 @@ async def run_multi_perspective_exploration(
         "cross_branch_mitm_count": cross_branch_mitm,
         "threat_surface_enabled": cfg.enable_threat_surface_cache,
         "repo_atlas_enabled": cfg.enable_repo_atlas,
+        "trace_calls_enabled": cfg.enable_trace_calls_tool,
+        "micro_poc_enabled": cfg.enable_micro_poc_tool,
         "repo_atlas_packages": repo_atlas_packages,
         "repo_atlas_chars": len(repo_atlas_text),
         "repo_atlas_error": repo_atlas_error,

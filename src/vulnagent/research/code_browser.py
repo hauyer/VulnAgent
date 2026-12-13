@@ -157,6 +157,7 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
         "code.semantic_search",
         "code.trace_calls",
         "code.repo_map",
+        "code.prove_micro_poc",
     }),
     "top_down": frozenset({
         "code.list_files",
@@ -170,6 +171,7 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
         "code.semantic_search",
         "code.trace_calls",
         "code.repo_map",
+        "code.prove_micro_poc",
     }),
 }
 
@@ -1950,9 +1952,18 @@ class WorkspaceCodeBrowser:
         include_symbol_tools: bool = True,
         profile: str = "all",
         include_semantic: bool = False,
+        enable_trace_calls: bool = True,
+        enable_micro_poc: bool = True,
+        enable_repo_map: bool = True,
     ) -> dict[str, str]:
         """Exact argument-schema descriptions for InteractiveAgentLoop prompts."""
         allowed = _TOOL_PROFILES.get(profile, _TOOL_PROFILES["all"])
+        if not enable_trace_calls:
+            allowed = allowed - {"code.trace_calls"}
+        if not enable_micro_poc:
+            allowed = allowed - {"code.prove_micro_poc"}
+        if not enable_repo_map:
+            allowed = allowed - {"code.repo_map"}
         descriptions = {
             "code.list_files": (
                 "List admitted source files. Args: "
@@ -2027,9 +2038,18 @@ class WorkspaceCodeBrowser:
         include_symbol_tools: bool = True,
         profile: str = "all",
         include_semantic: bool = False,
+        enable_trace_calls: bool = True,
+        enable_micro_poc: bool = True,
+        enable_repo_map: bool = True,
     ) -> dict[str, dict[str, Any]]:
         """OpenAI-compatible JSON schemas for native tool calling."""
         allowed = _TOOL_PROFILES.get(profile, _TOOL_PROFILES["all"])
+        if not enable_trace_calls:
+            allowed = allowed - {"code.trace_calls"}
+        if not enable_micro_poc:
+            allowed = allowed - {"code.prove_micro_poc"}
+        if not enable_repo_map:
+            allowed = allowed - {"code.repo_map"}
         schemas: dict[str, dict[str, Any]] = {
             "code.list_files": {
                 "type": "object",
@@ -2183,6 +2203,9 @@ class WorkspaceCodeBrowser:
         include_symbol_tools: bool = True,
         profile: str = "all",
         include_semantic: bool = False,
+        enable_trace_calls: bool = True,
+        enable_micro_poc: bool = True,
+        enable_repo_map: bool = True,
     ) -> dict[str, Any]:
         """Expose bounded async tool adapters ready for ``InteractiveAgentLoop``.
 
@@ -2191,6 +2214,12 @@ class WorkspaceCodeBrowser:
         ``profile`` supports ``"all"``, ``"bottom_up"``, and ``"top_down"``.
         """
         allowed = _TOOL_PROFILES.get(profile, _TOOL_PROFILES["all"])
+        if not enable_trace_calls:
+            allowed = allowed - {"code.trace_calls"}
+        if not enable_micro_poc:
+            allowed = allowed - {"code.prove_micro_poc"}
+        if not enable_repo_map:
+            allowed = allowed - {"code.repo_map"}
 
         async def _list_files(**kwargs: Any) -> dict[str, Any]:
             glob_pattern = str(

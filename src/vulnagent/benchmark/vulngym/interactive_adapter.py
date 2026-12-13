@@ -842,6 +842,11 @@ async def _run_dual_parallel_localization(
     semantic_telemetry: dict[str, Any] | None = None,
     enable_observation_compaction: bool = True,
     early_stop_zero_growth_turns: int = 2,
+    enable_repo_atlas: bool = True,
+    enable_trace_calls_tool: bool = True,
+    enable_micro_poc_tool: bool = True,
+    escalation_llm: Any | None = None,
+    enable_tiered_escalation: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     from vulnagent.benchmark.course_vulngym_localize import (
@@ -904,9 +909,14 @@ async def _run_dual_parallel_localization(
             ensemble_passes=max(1, int(ensemble_passes)),
             enable_observation_compaction=bool(enable_observation_compaction),
             early_stop_zero_growth_turns=max(0, int(early_stop_zero_growth_turns)),
+            enable_repo_atlas=bool(enable_repo_atlas),
+            enable_trace_calls_tool=bool(enable_trace_calls_tool),
+            enable_micro_poc_tool=bool(enable_micro_poc_tool),
+            enable_tiered_escalation=bool(enable_tiered_escalation),
         ),
         browser=browser,
         secondary_llm=llm_secondary,
+        escalation_llm=escalation_llm,
     )
 
     symbols_cache: dict[str, list[dict[str, Any]]] = {}
@@ -1910,6 +1920,11 @@ async def interactive_localize_with_code_browser(
     skeptic_top_k: int = 8,
     semantic_index: Any | None = None,
     neural_reranker: Any | None = None,
+    enable_repo_atlas: bool = True,
+    enable_trace_calls_tool: bool = True,
+    enable_micro_poc_tool: bool = True,
+    escalation_llm: Any | None = None,
+    enable_tiered_escalation: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
 
@@ -1943,6 +1958,10 @@ async def interactive_localize_with_code_browser(
 
     source_root = Path(root).resolve()
     browser = WorkspaceCodeBrowser(source_root)
+    if enable_micro_poc_tool:
+        from vulnagent.research.micro_sandbox_runtime import MicroSandboxRuntime
+
+        browser.micro_poc_runtime = MicroSandboxRuntime()
     read_memory = ReadCoverageMemory()
     sibling_diff = browser.diff_sibling_routes(max_anomalies=15)
 
@@ -2107,6 +2126,11 @@ async def interactive_localize_with_code_browser(
             semantic_telemetry=semantic_telemetry,
             enable_observation_compaction=enable_observation_compaction,
             early_stop_zero_growth_turns=early_stop_zero_growth_turns,
+            enable_repo_atlas=enable_repo_atlas,
+            enable_trace_calls_tool=enable_trace_calls_tool,
+            enable_micro_poc_tool=enable_micro_poc_tool,
+            escalation_llm=escalation_llm,
+            enable_tiered_escalation=enable_tiered_escalation,
         )
 
     loop = InteractiveAgentLoop(
@@ -2114,14 +2138,23 @@ async def interactive_localize_with_code_browser(
         browser.as_async_tools(
             include_symbol_tools=enable_symbol_tools,
             include_semantic=semantic_index is not None,
+            enable_trace_calls=enable_trace_calls_tool,
+            enable_micro_poc=enable_micro_poc_tool,
+            enable_repo_map=enable_repo_atlas,
         ),
         tool_descriptions=browser.tool_descriptions(
             include_symbol_tools=enable_symbol_tools,
             include_semantic=semantic_index is not None,
+            enable_trace_calls=enable_trace_calls_tool,
+            enable_micro_poc=enable_micro_poc_tool,
+            enable_repo_map=enable_repo_atlas,
         ),
         tool_schemas=browser.tool_schemas(
             include_symbol_tools=enable_symbol_tools,
             include_semantic=semantic_index is not None,
+            enable_trace_calls=enable_trace_calls_tool,
+            enable_micro_poc=enable_micro_poc_tool,
+            enable_repo_map=enable_repo_atlas,
         ),
         config=InteractiveLoopConfig(
             max_turns=max(1, int(max_turns)),

@@ -633,6 +633,19 @@ def test_workflow_repo_shape_and_batch_cli_flags(tmp_path: Path) -> None:
     assert args.dual_max_turns == 7
     assert args.interactive_max_turns == 10
     assert args.enable_verifier is True
+    assert args.enable_repo_atlas is True
+    assert args.enable_trace_calls_tool is True
+    assert args.enable_micro_poc_tool is True
+    assert args.enable_tiered_escalation is True
+    paired = parser.parse_args([
+        "--vendor", str(tmp_path), "--out", str(tmp_path / "paired"),
+        "--no-repo-atlas", "--no-call-graph", "--no-micro-poc",
+        "--no-tiered-escalation",
+    ])
+    assert paired.enable_repo_atlas is False
+    assert paired.enable_trace_calls_tool is False
+    assert paired.enable_micro_poc_tool is False
+    assert paired.enable_tiered_escalation is False
 
     runner = CourseVulnGymBatchRunner(
         vendor_dir=tmp_path,
@@ -645,3 +658,37 @@ def test_workflow_repo_shape_and_batch_cli_flags(tmp_path: Path) -> None:
     hashed_files = set(ident.get("files", {}).keys())
     assert any(p.endswith("multi_perspective_explorer.py") for p in hashed_files)
     assert any(p.endswith("fanout.py") for p in hashed_files)
+
+def test_l3_tool_capability_toggles_are_explicit(tmp_path: Path) -> None:
+    """Paired runs must be able to remove trace/micro-PoC without other changes."""
+    browser = WorkspaceCodeBrowser(tmp_path)
+    full = browser.as_async_tools(profile="bottom_up")
+    assert "code.trace_calls" in full
+    assert "code.prove_micro_poc" in full
+    assert "code.repo_map" in full
+    baseline = browser.as_async_tools(
+        profile="bottom_up",
+        enable_trace_calls=False,
+        enable_micro_poc=False,
+        enable_repo_map=False,
+    )
+    assert "code.trace_calls" not in baseline
+    assert "code.prove_micro_poc" not in baseline
+    assert "code.repo_map" not in baseline
+    descriptions = browser.tool_descriptions(
+        profile="bottom_up",
+        enable_trace_calls=False,
+        enable_micro_poc=False,
+        enable_repo_map=False,
+    )
+    schemas = browser.tool_schemas(
+        profile="bottom_up",
+        enable_trace_calls=False,
+        enable_micro_poc=False,
+        enable_repo_map=False,
+    )
+    assert "code.trace_calls" not in descriptions
+    assert "code.prove_micro_poc" not in descriptions
+    assert "code.trace_calls" not in schemas
+    assert "code.prove_micro_poc" not in schemas
+
