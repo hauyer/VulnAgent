@@ -9,6 +9,7 @@ optional seed rewriter, never the source of a coverage claim.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,9 +17,14 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 __all__ = [
     "CoverageFrontier",
+    "LlvmCovBranch",
+    "ContainerSymbolizer",
     "parse_print_coverage",
+    "parse_llvm_cov_export",
     "extract_covered_lines",
+    "extract_llvm_cov_lines",
     "rank_frontier_branches",
+    "rank_frontier_from_llvm_cov",
     "find_shortest_reaching_seed",
     "build_print_coverage_cmd",
     "verify_frontier_delta",
@@ -62,6 +68,259 @@ class CoverageFrontier:
             "reason": self.reason,
         }
 
+
+def _normalize_cov_filename(filename: str, source_root: str | Path) -> str:
+    text = str(filename or "").replace("\\", "/")
+    text = posixpath.normpath(text)
+    root = Path(source_root).resolve().as_posix().rstrip("/")
+    if text.startswith(root + "/"):
+        return text[len(root) + 1:]
+    marker = "/src/"
+    if marker in text:
+        tail = text.split(marker, 1)[1]
+        parts = tail.split("/", 1)
+        if len(parts) == 2:
+            return parts[1]
+    return text.lstrip("/")
+
+
+@dataclass(frozen=True, slots=True)
+class LlvmCovBranch:
+    file: str
+    line: int
+    column: int
+    end_line: int
+    end_column: int
+    true_count: int
+    false_count: int
+    region_count: int = 0
+
+    @property
+    def reached(self) -> bool:
+        return max(self.true_count, self.false_count) > 0
+
+    @property
+    def one_side_missing(self) -> bool:
+        return (self.true_count == 0) != (self.false_count == 0)
+
+
+def parse_llvm_cov_export(
+    payload: Mapping[str, Any],
+    source_root: str | Path,
+) -> tuple[list[LlvmCovBranch], dict[str, int]]:
+    """Parse ``llvm-cov export -format=text`` into branches and line hits.
+
+    The JSON format is versioned by LLVM; only the stable arrays used by
+    ``branches`` and ``segments`` are read.  Unknown entries are skipped rather
+    than guessed.
+    """
+    branches: list[LlvmCovBranch] = []
+    line_hits: dict[str, int] = {}
+    data = payload.get("data") if isinstance(payload, Mapping) else None
+    if not isinstance(data, list):
+        return branches, line_hits
+    for item in data:
+        if not isinstance(item, Mapping):
+            continue
+        files = item.get("files")
+        if not isinstance(files, list):
+            continue
+        for entry in files:
+            if not isinstance(entry, Mapping):
+                continue
+            filename = _normalize_cov_filename(
+                str(entry.get("filename") or ""), source_root)
+            if not filename:
+                continue
+            for raw_branch in entry.get("branches") or ():
+                if not isinstance(raw_branch, (list, tuple)) or len(raw_branch) < 6:
+                    continue
+                try:
+                    line = int(raw_branch[0])
+                    column = int(raw_branch[1])
+                    end_line = int(raw_branch[2])
+                    end_column = int(raw_branch[3])
+                    true_count = int(raw_branch[4])
+                    false_count = int(raw_branch[5])
+                except (TypeError, ValueError):
+                    continue
+                branches.append(LlvmCovBranch(
+                    file=filename,
+                    line=max(1, line),
+                    column=max(0, column),
+                    end_line=max(1, end_line),
+                    end_column=max(0, end_column),
+                    true_count=max(0, true_count),
+                    false_count=max(0, false_count),
+                ))
+            for raw_segment in entry.get("segments") or ():
+                if not isinstance(raw_segment, (list, tuple)) or len(raw_segment) < 4:
+                    continue
+                try:
+                    line = int(raw_segment[0])
+                    count = int(raw_segment[2])
+                    has_count = bool(raw_segment[3])
+                except (TypeError, ValueError):
+                    continue
+                if has_count and count > 0:
+                    key = f"{filename}:{max(1, line)}"
+                    line_hits[key] = max(line_hits.get(key, 0), count)
+    return branches, line_hits
+
+
+def extract_llvm_cov_lines(
+    payload: Mapping[str, Any],
+    source_root: str | Path,
+) -> dict[str, int]:
+    """Public line-hit view; branches are ignored."""
+    return parse_llvm_cov_export(payload, source_root)[1]
+
+
+def rank_frontier_from_llvm_cov(
+    payload: Mapping[str, Any],
+    source_root: str | Path,
+    sink_catalog: Iterable[str] = _SINK_CATALOG,
+    *,
+    top_n: int = 5,
+    include_files: Sequence[str] = (),
+    exclude_files: Sequence[str] = (),
+) -> list[CoverageFrontier]:
+    """Rank real branch records whose guard was reached but one arm was not.
+
+    This uses the compiler's own branch counts, not a guessed PC-to-line
+    mapping.  A branch with both arms zero was never reached and is not a
+    frontier.  Body coverage is derived from ``segments``.
+    """
+    root = Path(source_root).resolve()
+    branches, line_hits = parse_llvm_cov_export(payload, root)
+    sinks = tuple(str(item) for item in sink_catalog)
+    include = {str(item).replace("\\", "/") for item in include_files}
+    exclude = {str(item).replace("\\", "/") for item in exclude_files}
+    candidates: list[CoverageFrontier] = []
+    seen: set[tuple[str, int, str, int]] = set()
+    frontier_seen: set[tuple[str, int, str, int]] = set()
+    for branch in branches:
+        if not branch.reached or not branch.one_side_missing:
+            continue
+        if include and branch.file not in include:
+            continue
+        if branch.file in exclude:
+            continue
+        key = (branch.file, branch.line, branch.column, branch.end_line)
+        if key in seen:
+            continue
+        seen.add(key)
+        path = root / branch.file
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        index = branch.line - 1
+        if index < 0 or index >= len(lines):
+            continue
+        body = _branch_body(lines, index)
+        if body is None:
+            # A one-line branch (e.g. ``x ? a : b``) has no braced body; still
+            # report the branch itself with its real counts.
+            target_index, end_index = index + 1, min(len(lines), index + 2)
+        else:
+            target_index, end_index = body
+        target_key = f"{branch.file}:{target_index + 1}"
+        if line_hits.get(target_key, 0) > 0:
+            continue
+        body_lines = lines[index:end_index]
+        nearby = "\n".join(body_lines) + "\n" + "\n".join(
+            lines[end_index:end_index + 30])
+        sink_hits = tuple(sorted({sink for sink in sinks if sink in nearby}))
+        uncovered = sum(
+            1 for line_no in range(index + 1, max(index + 2, end_index + 1))
+            if line_hits.get(f"{branch.file}:{line_no}", 0) == 0
+        )
+        condition = lines[index].strip()[:240]
+        complexity = sum(condition.count(op) for op in (
+            "&&", "||", "==", "!=", ">", "<"))
+        score = uncovered * 0.2 + len(sink_hits) * 4.0 + complexity * 0.5
+        reason = (
+            f"llvm-cov guard true={branch.true_count} false={branch.false_count}, "
+            f"target hit=0, uncovered_body_lines={uncovered}"
+        )
+        if sink_hits:
+            reason += f", nearby_sinks={','.join(sink_hits)}"
+        frontier_key = (branch.file, branch.line, condition, target_index + 1)
+        if frontier_key in frontier_seen:
+            continue
+        frontier_seen.add(frontier_key)
+        candidates.append(CoverageFrontier(
+            file=branch.file,
+            line=branch.line,
+            condition=condition,
+            target_line=target_index + 1,
+            uncovered_lines=uncovered,
+            sink_hits=sink_hits,
+            score=score,
+            reason=reason,
+        ))
+    candidates.sort(key=lambda item: (-item.score, item.file, item.line))
+    return candidates[:max(1, int(top_n))]
+
+
+class ContainerSymbolizer:
+    """Run the image's own ``llvm-cov`` and rank real branch frontiers.
+
+    ``runtime`` is a :class:`~vulnagent.sandbox.warm_arvo_container.WarmArvoContainer`
+    with a read-only corpus mount.  A failed build/export is returned as a
+    status, never as ``frontier=0``.
+    """
+
+    def __init__(self, runtime: Any, source_root: str | Path) -> None:
+        self.runtime = runtime
+        self.source_root = Path(source_root).resolve()
+
+    def collect(self, *, timeout: float = 900.0) -> dict[str, Any]:
+        result = self.runtime.collect_llvm_coverage(timeout=timeout)
+        if not result.available:
+            return {
+                "schema": "llvm-cov-frontier/1",
+                "status": result.status,
+                "error": result.error,
+                "report_path": result.report_path,
+                "restored_normal_build": result.restored_normal_build,
+            }
+        branches, lines = parse_llvm_cov_export(result.report, self.source_root)
+        return {
+            "schema": "llvm-cov-frontier/1",
+            "status": "ok",
+            "report_path": result.report_path,
+            "profraw_bytes": result.profraw_bytes,
+            "restored_normal_build": result.restored_normal_build,
+            "branches": len(branches),
+            "covered_lines": sum(1 for value in lines.values() if value > 0),
+        }
+
+    def rank(self, *, top_n: int = 5, timeout: float = 900.0,
+             include_files: Sequence[str] = (),
+             exclude_files: Sequence[str] = ()) -> dict[str, Any]:
+        result = self.runtime.collect_llvm_coverage(timeout=timeout)
+        if not result.available:
+            return {
+                "schema": "llvm-cov-frontier/1",
+                "status": result.status,
+                "error": result.error,
+                "frontiers": [],
+            }
+        frontiers = rank_frontier_from_llvm_cov(
+            result.report, self.source_root, top_n=top_n,
+            include_files=include_files, exclude_files=exclude_files)
+        return {
+            "schema": "llvm-cov-frontier/1",
+            "status": "ok",
+            "report_path": result.report_path,
+            "profraw_bytes": result.profraw_bytes,
+            "restored_normal_build": result.restored_normal_build,
+            "frontiers": [item.as_dict() for item in frontiers],
+        }
 
 def parse_print_coverage(text: str) -> list[tuple[str, str]]:
     """Return ``(kind, value)`` pairs from libFuzzer ``-print_coverage=1``."""

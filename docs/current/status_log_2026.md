@@ -4,6 +4,27 @@
 
 # 项目现状与近期工作
 
+## 2026-12-13 热容器探针与真实 llvm-cov 前沿
+
+在 `738593c5` 基线上新增 `WarmArvoContainer`：单个常驻 `--network=none --pull=never`
+容器内完成源码探针、增量编译、PoC 重放、`llvm-cov` 导出与普通 ASan 重建；源码目录挂载
+自 `out/vul` 镜像导出的只读副本，所有写入落在 `artifacts/`。`PatchInvestigator` 新增
+`runtime`/`runtime_poc` 注入、`probe_runtime_values`（只读表达式白名单，跑完 `finally`
+恢复源码并重编）与 `run_upstream_tests`（仅探测 `ctest`/`make check`/`make test`，
+无目标记 `unavailable`）。`research/coverage_frontier.py` 新增真实
+`llvm-cov export` 解析、分支前沿排序与 `ContainerSymbolizer`。
+
+真实 42123 结果：`attribute.second=3` 时 `accessors.size()=4`，随后
+`attribute.second=6` 时仍为 4，得到崩溃前越界证据；源码恢复后 `VA_PROBE` 计数为 0。
+`work_cov2` 以干净 corpus 得到 3168 条 branch、178 个已覆盖行，`tiny_gltf.h` 中
+2 条真实前沿（`5454 if (err)`、`5469 if (err)`）。崩溃 PoC 路径覆盖率未取得：
+覆盖率构建仍带 ASan，PoC 在 `profraw` flush 前 ABORT；`work_cov3`–`work_cov7`
+保留为空/零 profraw 负向证据，未写成 `frontier=0`。
+
+定向回归 49 passed。未做：StressTester、6 靶真配对、3 个合成 C 靶机、难靶 300s×3、
+零重叠 20 项目、50 孤岛清理、全仓 pytest 重跑与 Word/PPT 封板。详见
+[warm_runtime_and_llvm_cov_2026-12-13.md](warm_runtime_and_llvm_cov_2026-12-13.md)。
+
 ## 2026-12-11 五阶段收官：主链接入、报告/API/前端一等公民与最终封板
 
 按 `final seal` 五阶段计划推进（基线 HEAD `3c73e25`，分支 `baseline-2026-11-02`）。本节按阶段记录 commit、实测输出与诚实局限；权威计数见 [status.md](status.md)，实验总表见

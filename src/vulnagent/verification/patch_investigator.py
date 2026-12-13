@@ -20,6 +20,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from vulnagent.sandbox.warm_arvo_container import (
+    run_probe_source,
+    validate_probe_expressions,
+)
 from vulnagent.verification.patch_generator import PatchResult, audit_patch_semantics
 
 __all__ = [
@@ -35,6 +39,15 @@ __all__ = [
 _MAX_FILE_BYTES = 2_000_000
 _MAX_EDITS = 20
 _MAX_FRAMES = 9
+_PROBE_LINE_RE = re.compile(
+    r"VA_PROBE\s+(?P<file>[^:\s]+):(?P<line>\d+):(?P<index>\d+)="
+    r"(?P<expression>.+?)=(?P<signed>-?\d+)\|(?P<unsigned>\d+)")
+_ASAN_REFRESH_ENV = (
+    "ASAN_OPTIONS=alloc_dealloc_mismatch=0:allocator_may_return_null=1:"
+    "detect_leaks=0:detect_stack_use_after_return=1:"
+    "fast_unwind_on_fatal=0:fast_unwind_on_malloc=0:symbolize=1 "
+    "UBSAN_OPTIONS=print_stacktrace=1:print_summary=1:symbolize=1"
+)
 
 
 class PatchInvestigationError(RuntimeError):
@@ -267,6 +280,7 @@ _ACCESS_RE = re.compile(
     r"(?P<kind>READ|WRITE) of size (?P<size>\d+).*?"
     r"(?P<object_size>object of size \d+ bytes)?")
 _ERROR_RE = re.compile(r"(?P<kind>heap-[a-z-]+|stack-[a-z-]+|global-[a-z-]+)")
+_UBSAN_RE = re.compile(r"runtime error:\s*(?P<kind>[^\n]+)")
 
 
 def parse_asan_stacks(log: str) -> dict[str, Any]:
@@ -282,6 +296,9 @@ def parse_asan_stacks(log: str) -> dict[str, Any]:
     for line in lines:
         if _ERROR_RE.search(line):
             error_kind = _ERROR_RE.search(line).group("kind")  # type: ignore[union-attr]
+        ubsan = _UBSAN_RE.search(line)
+        if ubsan and not error_kind:
+            error_kind = "ubsan:" + ubsan.group("kind").strip()[:160]
         match = _ACCESS_RE.search(line)
         if match:
             access = f"{match.group('kind')} of size {match.group('size')}"
@@ -330,6 +347,8 @@ class PatchInvestigator:
         harness_files: tuple[str, ...] | list[str] = (),
         build_files: tuple[str, ...] | list[str] = (),
         max_tool_calls: int = 40,
+        runtime: Any = None,
+        runtime_poc: str | Path = "",
     ) -> None:
         self.source_root = Path(source_root).resolve()
         self.browser = browser
@@ -338,6 +357,9 @@ class PatchInvestigator:
         self.harness_files = tuple(str(item) for item in harness_files)
         self.build_files = tuple(str(item) for item in build_files)
         self.max_tool_calls = max(1, int(max_tool_calls))
+        self.runtime = runtime
+        self.runtime_poc = Path(runtime_poc).resolve() if runtime_poc else None
+        self._runtime_poc_ready = False
         self.tool_calls = 0
         self.compiler = SearchReplaceCompiler(self.source_root, self.work_dir)
         self.plan: PatchPlan | None = None
@@ -349,11 +371,55 @@ class PatchInvestigator:
         self.trace.append({"tool": tool, "call": self.tool_calls})
         return self.tool_calls <= self.max_tool_calls
 
-    def inspect_asan_stacks(self) -> dict[str, Any]:
+    def _source_relpath(self, path: str) -> tuple[str, Path]:
+        """Normalize a container frame path to a file under ``source_root``."""
+        text = str(path or "").strip().replace("\\", "/")
+        if not text:
+            raise PatchInvestigationError("probe_path_missing")
+        if text.startswith("/src/"):
+            parts = text.split("/")
+            # /src/<project>/<relative...>; the exported root is <project>.
+            if len(parts) >= 4:
+                text = "/".join(parts[3:])
+            elif len(parts) == 3:
+                text = parts[2]
+        if text.startswith("/") or ":" in text or ".." in text.split("/"):
+            raise PatchInvestigationError("probe_path_unsafe", detail=text)
+        candidate = (self.source_root / text).resolve()
+        if not candidate.is_relative_to(self.source_root):
+            raise PatchInvestigationError("probe_path_escape", detail=text)
+        if not candidate.is_file():
+            raise PatchInvestigationError("probe_file_missing", detail=text)
+        return text, candidate
+
+    def _ensure_runtime_poc(self) -> str:
+        if self.runtime is None:
+            raise PatchInvestigationError("runtime_unavailable")
+        if self.runtime_poc is None or not self.runtime_poc.is_file():
+            raise PatchInvestigationError("runtime_poc_missing")
+        if not self._runtime_poc_ready:
+            self.runtime.put_bytes("probe_poc.bin", self.runtime_poc.read_bytes())
+            self._runtime_poc_ready = True
+        return "probe_poc.bin"
+
+    def inspect_asan_stacks(self, refresh: bool = False) -> dict[str, Any]:
         if not self._count("inspect_asan_stacks"):
             return {"tool": "inspect_asan_stacks", "status": "budget_exhausted"}
+        log = self.crash_log
+        refreshed = False
+        if refresh:
+            try:
+                poc_name = self._ensure_runtime_poc()
+                result = self.runtime.run_fuzzer(
+                    poc_name=poc_name, env=_ASAN_REFRESH_ENV, timeout=120.0)
+            except Exception as exc:  # noqa: BLE001 - reported as unavailable
+                return {"tool": "inspect_asan_stacks", "status": "unavailable",
+                        "detail": type(exc).__name__}
+            refreshed = True
+            log = result.output
         return {"tool": "inspect_asan_stacks", "status": "ok",
-                **parse_asan_stacks(self.crash_log)}
+                "refreshed": refreshed, **parse_asan_stacks(log)}
+
 
     def read_lines(self, path: str, start: int = 1, end: int = 120) -> dict[str, Any]:
         if not self._count("read_lines"):
@@ -423,6 +489,141 @@ class PatchInvestigator:
                 "do not read a fix image or reference patch.")
         return payload
 
+    def run_upstream_tests(self, baseline: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Run the project's own lightweight tests, if the image has them.
+
+        This is deliberately conservative: only ``ctest``/``make check`` (or
+        ``make test``) are discovered.  An absent target is ``unavailable``,
+        never a pass.  A supplied baseline is compared by exit code.
+        """
+        if not self._count("run_upstream_tests"):
+            return {"tool": "run_upstream_tests", "status": "budget_exhausted"}
+        if self.runtime is None:
+            return {"tool": "run_upstream_tests", "status": "unavailable",
+                    "reason": "runtime_unavailable"}
+        script = "\n".join([
+            f"cd /src/{self.runtime.project}",
+            "if [ -f build/CTestTestfile.cmake ] && command -v ctest >/dev/null 2>&1; then",
+            "  cd build && ctest --output-on-failure",
+            "elif [ -f Makefile ] && grep -qE '^(check|test):' Makefile; then",
+            "  make check -j2 2>/dev/null || make test -j2",
+            "elif [ -f Makefile ] && grep -qE '^check:' Makefile; then",
+            "  make check -j2",
+            "elif [ -x ./test ]; then",
+            "  ./test",
+            "else",
+            "  echo VA_UPSTREAM_TESTS_UNAVAILABLE; exit 42",
+            "fi",
+        ])
+        result = self.runtime.exec(script, timeout=600.0)
+        if result.rc == 42:
+            return {"tool": "run_upstream_tests", "status": "unavailable",
+                    "reason": "no_builtin_test_target"}
+        current = {
+            "rc": result.rc,
+            "timed_out": result.timed_out,
+            "status": "ok" if result.ok else (
+                "timeout" if result.timed_out else "failed"),
+            "log_tail": result.output[-4000:],
+        }
+        if baseline is not None:
+            base_ok = baseline.get("rc") == 0 and not baseline.get("timed_out")
+            current["regressed"] = bool(base_ok and not result.ok)
+        return {"tool": "run_upstream_tests", **current}
+
+    def probe_runtime_values(
+        self,
+        path: str,
+        line: int,
+        expressions: list[str] | tuple[str, ...],
+        *,
+        timeout: float = 120.0,
+    ) -> dict[str, Any]:
+        """Insert one temporary probe, run the real PoC, then restore source.
+
+        This is the no-gdb runtime observation channel.  It never accepts an
+        assignment or function call, compiles through the image's own
+        entrypoint, and restores the source even when compilation or replay
+        fails.  Values are observed, not inferred.
+        """
+        if not self._count("probe_runtime_values"):
+            return {"tool": "probe_runtime_values", "status": "budget_exhausted"}
+        if self.runtime is None:
+            return {"tool": "probe_runtime_values", "status": "unavailable",
+                    "reason": "runtime_unavailable"}
+        try:
+            rel, source_path = self._source_relpath(path)
+            line = int(line)
+            expressions = list(validate_probe_expressions(expressions))
+        except Exception as exc:  # noqa: BLE001 - structured tool feedback
+            return {"tool": "probe_runtime_values", "status": "rejected",
+                    "reason": type(exc).__name__,
+                    "detail": str(exc)[:500]}
+        original = source_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            instrumented = run_probe_source(
+                original, file=rel, line=line, expressions=expressions)
+        except Exception as exc:  # noqa: BLE001
+            return {"tool": "probe_runtime_values", "status": "rejected",
+                    "reason": type(exc).__name__, "detail": str(exc)[:500]}
+        source_path.write_text(instrumented, encoding="utf-8", newline="\n")
+        result: dict[str, Any] = {
+            "tool": "probe_runtime_values",
+            "status": "error",
+            "file": rel,
+            "line": line,
+            "expressions": expressions,
+        }
+        try:
+            poc_name = self._ensure_runtime_poc()
+            compiled = self.runtime.incremental_compile(timeout=timeout)
+            result["compile_rc"] = compiled.rc
+            if not compiled.ok:
+                result.update({
+                    "status": "compile_failed",
+                    "compile_log_tail": compiled.output[-3000:],
+                })
+                return result
+            replay = self.runtime.run_fuzzer(
+                poc_name=poc_name,
+                env=_ASAN_REFRESH_ENV,
+                timeout=timeout,
+            )
+            result.update({
+                "replay_rc": replay.rc,
+                "replay_timed_out": replay.timed_out,
+                "replay_log_tail": replay.output[-3000:],
+            })
+            values: list[dict[str, Any]] = []
+            for match in _PROBE_LINE_RE.finditer(replay.output):
+                values.append({
+                    "index": int(match.group("index")),
+                    "expression": match.group("expression"),
+                    "signed": int(match.group("signed")),
+                    "unsigned": int(match.group("unsigned")),
+                })
+            result["values"] = values
+            result["status"] = "ok" if values else "probe_not_observed"
+            return result
+        except Exception as exc:  # noqa: BLE001 - reported as tool feedback
+            result.update({
+                "status": "tool_error",
+                "reason": type(exc).__name__,
+                "detail": str(exc)[:500],
+            })
+            return result
+        finally:
+            source_path.write_text(original, encoding="utf-8", newline="\n")
+            # The instrumented binary must not survive as the working build.
+            try:
+                restored = self.runtime.incremental_compile(timeout=timeout)
+            except Exception as exc:  # noqa: BLE001 - restore failure is recorded
+                result["restore_compile_error"] = type(exc).__name__
+            else:
+                result["restore_compile_rc"] = restored.rc
+                if not restored.ok:
+                    result["restore_compile_error"] = restored.output[-1000:]
+
     def submit_patch_plan(self, payload: Mapping[str, Any] | str) -> dict[str, Any]:
         if not self._count("submit_patch_plan"):
             return {"tool": "submit_patch_plan", "status": "budget_exhausted"}
@@ -439,12 +640,18 @@ class PatchInvestigator:
     def tool_schema(self) -> dict[str, Any]:
         """Prompt-facing description; execution stays in the methods above."""
         return {
-            "inspect_asan_stacks": {},
+            "inspect_asan_stacks": {"refresh": "bool"},
             "read_lines": {"path": "str", "start": "int", "end": "int"},
             "search_text": {"pattern": "str", "path_glob": "str"},
             "find_callers": {"symbol": "str"},
             "get_symbol_def": {"symbol": "str"},
             "inspect_build_and_harness": {},
+            "run_upstream_tests": {"baseline": "object|null"},
+            "probe_runtime_values": {
+                "path": "str",
+                "line": "int",
+                "expressions": ["str"],
+            },
             "submit_patch_plan": {
                 "root_cause_memo": "object",
                 "edits": [{"file": "str", "old_block": "str", "new_block": "str"}],
@@ -476,7 +683,7 @@ def _extract_action(text: str) -> tuple[str, dict[str, Any]] | None:
 
 
 class PatchInvestigationAgent:
-    """Bounded LLM loop over the six read-only tools and ``submit_patch_plan``.
+    """Bounded LLM loop over the read-only tools and ``submit_patch_plan``.
 
     Every model turn is one JSON action.  Python executes only the fixed tool
     allowlist, feeds the real tool result back, and stops on a compiled plan,
@@ -511,7 +718,10 @@ class PatchInvestigationAgent:
             '{"tool":"<name>","arguments":{...}}\n'
             "Use read_lines/search_text/find_callers/get_symbol_def to establish "
             "allocation, ownership, free/mutation, bounds invariants and whether "
-            "the bug is library or harness. Then call submit_patch_plan with "
+            "the bug is library or harness. Use probe_runtime_values when a real "
+            "value at a crash/guard line is missing; expressions must be read-only "
+            "and are printed by a temporary source probe. Then call "
+            "submit_patch_plan with "
             "root_cause_memo and edits. old_block must be copied verbatim from "
             "read_lines output and be unique. If a tool returns an error, correct "
             "it in the next turn.\n"
@@ -528,6 +738,8 @@ class PatchInvestigationAgent:
             "find_callers": self.investigator.find_callers,
             "get_symbol_def": self.investigator.get_symbol_def,
             "inspect_build_and_harness": self.investigator.inspect_build_and_harness,
+            "run_upstream_tests": self.investigator.run_upstream_tests,
+            "probe_runtime_values": self.investigator.probe_runtime_values,
             "submit_patch_plan": self.investigator.submit_patch_plan,
         }
         for step in range(1, self.max_steps + 1):
@@ -603,6 +815,8 @@ class InvestigatorPatchGenerator:
         build_files: tuple[str, ...] | list[str] = (),
         max_steps: int = 12,
         max_tool_calls: int = 40,
+        runtime: Any = None,
+        runtime_poc: str | Path = "",
     ) -> None:
         self.source_root = Path(source_root).resolve()
         self.work_root = Path(work_root).resolve()
@@ -611,6 +825,8 @@ class InvestigatorPatchGenerator:
         self.build_files = tuple(str(item) for item in build_files)
         self.max_steps = max(1, int(max_steps))
         self.max_tool_calls = max(1, int(max_tool_calls))
+        self.runtime = runtime
+        self.runtime_poc = str(runtime_poc or "")
 
     async def generate_llm_diff(
         self,
@@ -635,6 +851,8 @@ class InvestigatorPatchGenerator:
             harness_files=self.harness_files,
             build_files=self.build_files,
             max_tool_calls=self.max_tool_calls,
+            runtime=self.runtime,
+            runtime_poc=self.runtime_poc,
         )
         feedback = ""
         if previous_attempt is not None:

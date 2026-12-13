@@ -9,8 +9,10 @@ from vulnagent.research.coverage_frontier import (
     build_print_coverage_cmd,
     extract_covered_lines,
     find_shortest_reaching_seed,
+    parse_llvm_cov_export,
     parse_print_coverage,
     rank_frontier_branches,
+    rank_frontier_from_llvm_cov,
     verify_frontier_delta,
 )
 
@@ -78,6 +80,64 @@ def test_unreached_guard_is_not_a_frontier(tmp_path: Path) -> None:
     assert rank_frontier_branches({"src/x.c:1": 1}, source) == []
 
 
+def test_llvm_cov_export_with_one_uncovered_arm_is_a_frontier(
+        tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "parser.c").write_text(
+        "int parse(char *p) {\n"
+        "    if (p[0] == 'M') {\n"
+        "        if (p[1] == 'A') {\n"
+        "            memcpy(dst, p, 8);\n"
+        "        }\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    payload = {
+        "data": [{"files": [{
+            "filename": "/src/demo/parser.c",
+            "branches": [
+                [2, 5, 2, 20, 1, 1, 0, 0, 4],
+                [3, 9, 3, 20, 1, 0, 0, 0, 4],
+                [5, 9, 5, 20, 1, 0, 0, 0, 4],
+            ],
+            "segments": [
+                [2, 5, 1, True, True, False],
+                [3, 9, 1, True, True, False],
+                [4, 13, 0, True, True, False],
+            ],
+        }]}],
+        "type": "llvm.coverage.json.export",
+        "version": "2.0.1",
+    }
+    branches, lines = parse_llvm_cov_export(payload, source)
+    assert len(branches) == 3
+    assert lines["parser.c:3"] == 1
+    frontier = rank_frontier_from_llvm_cov(payload, source, top_n=5)
+    assert frontier
+    assert frontier[0].file == "parser.c"
+    assert frontier[0].line == 3
+    assert frontier[0].condition.startswith("if (p[1]")
+    assert "memcpy" in frontier[0].sink_hits
+
+
+def test_llvm_cov_branch_with_both_arms_hit_is_not_a_frontier(
+        tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "x.c").write_text(
+        "int f(char *p) {\n    if (p[0]) { sink(p); }\n}\n",
+        encoding="utf-8",
+    )
+    payload = {"data": [{"files": [{
+        "filename": "/src/demo/x.c",
+        "branches": [[2, 5, 2, 20, 3, 2, 0, 0, 4]],
+        "segments": [[2, 5, 3, True, True, False]],
+    }]}]}
+    assert rank_frontier_from_llvm_cov(payload, source) == []
+
+
 def test_shortest_reaching_seed_uses_only_declared_hits() -> None:
     seeds = {
         "long-seed-aaaaaaaaaa": ["src/a.c:3", "src/a.c:4"],
@@ -115,4 +175,3 @@ def test_budget_governor_switches_only_after_measured_plateau() -> None:
     stalled = governor.observe(20, 70)
     assert stalled["mode"] == "frontier_branch_flip"
     assert stalled["reason"] == "plateau"
-
