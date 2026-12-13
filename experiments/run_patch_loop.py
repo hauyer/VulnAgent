@@ -336,6 +336,21 @@ async def main_async(args: argparse.Namespace) -> int:
             source_context = source_context + "\n\n" + extra
 
     generator = PatchGenerator(mock=False)
+    if args.generator == "investigator":
+        # Read-only export of the vulnerable source; the investigator never
+        # writes into the image and the container validator still owns the
+        # authoritative build.
+        source_root = export_source_tree(args.image, args.project, out_root)
+        from vulnagent.research.code_browser import WorkspaceCodeBrowser
+        from vulnagent.verification.patch_investigator import (
+            InvestigatorPatchGenerator,
+        )
+
+        generator = InvestigatorPatchGenerator(
+            source_root,
+            out_root / "investigator-work",
+            browser=WorkspaceCodeBrowser(source_root),
+        )
     # Single implementation shared with the production graph: the experiment
     # only drives the multi-round prompting policy, the container work happens
     # behind the public ``PatchVerificationPort``.
@@ -480,6 +495,31 @@ def read_file_from_image(image: str, project: str, rel_path: str) -> str:
     return proc.stdout if proc.returncode == 0 else ""
 
 
+def export_source_tree(image: str, project: str, out_root: Path) -> Path:
+    """Copy ``/src/<project>`` out of the vulnerable image once, read-only."""
+    target = out_root / "source" / project
+    if (target / ".git").exists() or (target / project).exists() or any(target.glob("*")):
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    created = subprocess.run(
+        ["docker", "create", "--pull=never", image],
+        capture_output=True, text=True, timeout=120,
+    )
+    if created.returncode != 0:
+        raise RuntimeError(f"docker create failed: {created.stderr[:300]}")
+    container = created.stdout.strip()
+    try:
+        proc = subprocess.run(
+            ["docker", "cp", f"{container}:/src/{project}", str(target)],
+            capture_output=True, text=True, timeout=300,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"docker cp failed: {proc.stderr[:300]}")
+    finally:
+        subprocess.run(["docker", "rm", container], capture_output=True, timeout=60)
+    return target
+
+
 def anchor_diff(diff: str, image: str, project: str) -> str:
     """Recompute hunk positions from the real files before the container runs."""
     paths: list[str] = []
@@ -513,6 +553,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "'src/file.c:anything:LINE' to pin the excerpt")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--max-rounds", type=int, default=3)
+    parser.add_argument("--generator", choices=("legacy", "investigator"),
+                        default="legacy",
+                        help="legacy = one-shot diff prompt; investigator = bounded read-only tool loop")
     parser.add_argument("--provider", default="deepseek")
     parser.add_argument("--model", default="")
     return parser
