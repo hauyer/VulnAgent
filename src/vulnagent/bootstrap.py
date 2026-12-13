@@ -469,6 +469,12 @@ def build_agent_registry(
                 VerificationAgent(
                     capabilities.verifier,
                     patch_verification=capabilities.patch_verification,
+                    patch_llm=(
+                        llm
+                        if settings is not None
+                        and settings.vulnagent_profile.strip().casefold() != MOCK_PROFILE
+                        else None
+                    ),
                 ),
 
             AgentRoute.REVIEWER.value:

@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -222,6 +224,62 @@ def _select_within_budget(per_file: list[list[CodeChunk]], budget: int) -> list[
     return best + surplus[: budget - len(best)]
 
 
+_CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_WORD_RE = re.compile(r"[A-Za-z0-9]+|[\u4e00-\u9fff]")
+
+
+def _bm25_tokens(text: str) -> list[str]:
+    expanded = _CAMEL_RE.sub(" ", str(text or "")).replace("_", " ").replace("-", " ")
+    return [token.lower() for token in _WORD_RE.findall(expanded)]
+
+
+def _bm25_prefilter_chunks(
+    chunks: Sequence[CodeChunk],
+    query: str,
+    top_k: int,
+) -> list[CodeChunk]:
+    """Pure-stdlib BM25 top-k before paid embedding (0 network, 0 model).
+
+    The query is public advisory text.  The score uses the chunk's existing
+    ``embed_input`` (path + symbol + body), so a moved or renamed function still
+    ranks by the same content the dense encoder sees.  Ties keep corpus order.
+    """
+    cap = int(top_k)
+    if cap <= 0 or len(chunks) <= cap:
+        return list(chunks)
+    query_terms = list(dict.fromkeys(_bm25_tokens(query)))
+    if not query_terms:
+        return list(chunks[:cap])
+    tokenized = [_bm25_tokens(chunk.embed_input) for chunk in chunks]
+    doc_count = len(tokenized)
+    avg_len = sum(len(tokens) for tokens in tokenized) / max(1, doc_count)
+    doc_freq = {
+        term: sum(1 for tokens in tokenized if term in tokens)
+        for term in query_terms
+    }
+    k1, b = 1.5, 0.75
+    scored: list[tuple[float, int, CodeChunk]] = []
+    for index, (chunk, tokens) in enumerate(zip(chunks, tokenized)):
+        length = len(tokens)
+        frequencies: dict[str, int] = {}
+        for token in tokens:
+            if token in doc_freq:
+                frequencies[token] = frequencies.get(token, 0) + 1
+        score = 0.0
+        for term in query_terms:
+            tf = frequencies.get(term, 0)
+            if not tf:
+                continue
+            df = doc_freq.get(term, 0)
+            idf = math.log(1.0 + (doc_count - df + 0.5) / (df + 0.5))
+            denom = tf + k1 * (1.0 - b + b * length / max(1.0, avg_len))
+            score += idf * tf * (k1 + 1.0) / denom
+        scored.append((score, index, chunk))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [chunk for _score, _index, chunk in scored[:cap]]
+
+
+
 def repo_fingerprint(
     files: Iterable[tuple[str, Path]],
     *,
@@ -330,11 +388,17 @@ class SemanticCodeIndex:
         recall_k: int = 80,
         model_tag: str | None = None,
         embed_batch_size: int = 32,
+        prefilter_query: str = "",
+        bm25_prefilter_top_k: int = 0,
     ) -> None:
         self.source_root = Path(source_root).resolve()
         self.browser = browser
         self.client = client
         self.cache_dir = Path(cache_dir)
+        self.prefilter_query = str(prefilter_query or "")
+        self.bm25_prefilter_top_k = max(0, int(bm25_prefilter_top_k))
+        self._prefilter_active = bool(
+            self.prefilter_query.strip() and self.bm25_prefilter_top_k > 0)
         if not self.cache_dir.is_absolute():
             # Relative cache paths resolve against the repository root (the
             # cache lives inside the project, never at a drive root).
@@ -378,12 +442,16 @@ class SemanticCodeIndex:
             "search_calls": 0,
             "tool_calls": 0,
             "prebrief_calls": 0,
+            "bm25_prefilter": None,
             "reason": "",
         }
 
     # ------------------------------------------------------------------ cache
     def _cache_paths(self, fingerprint: str) -> tuple[Path, Path]:
         stem = f"{fingerprint}_{self.model_tag}"
+        if self._prefilter_active:
+            query_tag = sha256_bytes(self.prefilter_query.encode("utf-8"))[:12]
+            stem += f"_bm25-{query_tag}-{self.bm25_prefilter_top_k}"
         return self.cache_dir / f"{stem}.vectors.npz", self.cache_dir / f"{stem}.chunks.json"
 
     def _candidate_files(self) -> list[tuple[str, Path]]:
@@ -467,6 +535,17 @@ class SemanticCodeIndex:
         if not per_file:
             return self._fail("no_chunks")
         chunks = _select_within_budget(per_file, self.max_chunks)
+        if self._prefilter_active and len(chunks) > self.bm25_prefilter_top_k:
+            before = len(chunks)
+            chunks = _bm25_prefilter_chunks(
+                chunks, self.prefilter_query, self.bm25_prefilter_top_k)
+            self.telemetry["bm25_prefilter"] = {
+                "query_sha256": sha256_bytes(
+                    self.prefilter_query.encode("utf-8")),
+                "top_k": self.bm25_prefilter_top_k,
+                "before": before,
+                "after": len(chunks),
+            }
         chunks.sort(key=lambda c: (c.relpath, c.start_line))
         try:
             with ChunkVectorCache(

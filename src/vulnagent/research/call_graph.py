@@ -13,12 +13,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from vulnagent.research.symbol_outline import extract_symbol_spans
+
 __all__ = ["CallEdge", "build_python_call_graph", "trace_call_chain",
            "inspect_middleware_chain"]
 
-_JS_FUNC_RE = re.compile(
-    r"(?:function\s+(?P<name>[A-Za-z_$][\w$]*)\s*\(|"
-    r"(?:const|let|var)\s+(?P<arrow>[A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\()")
 _JS_CALL_RE = re.compile(r"\b(?P<name>[A-Za-z_$][\w$]*)\s*\(")
 _USE_RE = re.compile(r"\b(?:app|router|server|r)\.use\s*\((?P<arg>[^)]*)\)")
 _MW_DECORATOR_RE = re.compile(r"@(?:app|router)\.middleware\b")
@@ -69,6 +68,7 @@ def build_python_call_graph(root: str | Path) -> list[CallEdge]:
 
 
 def _build_js_call_graph(root: Path) -> list[CallEdge]:
+    """Scan the full body of each JS/TS symbol, not just its declaration line."""
     edges: list[CallEdge] = []
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in {".js", ".jsx", ".ts", ".tsx"}:
@@ -78,17 +78,20 @@ def _build_js_call_graph(root: Path) -> list[CallEdge]:
         except OSError:
             continue
         rel = path.relative_to(root).as_posix()
-        for index, line in enumerate(lines, start=1):
-            match = _JS_FUNC_RE.search(line)
-            if not match:
+        spans = extract_symbol_spans(rel, lines)
+        for span in spans:
+            if span.kind not in {"function", "method", "binding", "route"}:
                 continue
-            caller = match.group("name") or match.group("arrow") or ""
-            if not caller:
-                continue
-            for call in _JS_CALL_RE.finditer(line[match.end():]):
-                callee = call.group("name")
-                if callee != caller and callee not in {"if", "for", "while", "switch"}:
-                    edges.append(CallEdge(caller, callee, rel, index))
+            start = max(0, span.start_line - 1)
+            end = min(len(lines), max(span.end_line, span.start_line))
+            for index in range(start, end):
+                for call in _JS_CALL_RE.finditer(lines[index]):
+                    callee = call.group("name")
+                    if callee != span.name and callee not in {
+                        "if", "for", "while", "switch", "catch", "function",
+                    }:
+                        edges.append(CallEdge(
+                            span.name, callee, rel, index + 1))
     return edges
 
 

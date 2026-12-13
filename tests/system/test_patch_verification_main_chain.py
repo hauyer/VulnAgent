@@ -107,6 +107,7 @@ class RecordingPatchPort:
 
     def __init__(self, *, verified: bool = True) -> None:
         self.requests: list[PatchVerificationRequest] = []
+        self.llm_calls: list[Any] = []
         self.verified = verified
 
     async def verify_and_patch(
@@ -117,6 +118,7 @@ class RecordingPatchPort:
         llm: Any = None,
     ) -> PatchVerificationOutcome:
         self.requests.append(request)
+        self.llm_calls.append(llm)
         out_dir = Path(request.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         certificate_path = out_dir / "patch_certificate.json"
@@ -366,3 +368,36 @@ async def test_mock_profile_stub_never_claims_a_verified_fix(
 def test_default_mock_bundle_injects_a_simulated_port() -> None:
     bundle = build_mock_capabilities()
     assert isinstance(bundle.patch_verification, SimulatedPatchVerification)
+
+
+@pytest.mark.asyncio
+async def test_verification_agent_forwards_patch_llm(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from vulnagent.agents.verification_agent import VerificationAgent
+
+    finding = VulnerabilityCandidate(
+        vulnerability_id="vulnerability-patch-llm",
+        task_id="task-patch-llm",
+        target_id="target-patch-llm",
+        title="bounds bug",
+        vulnerability_type="buffer_overflow",
+        description="out of bounds read",
+        source_agent="source_audit",
+        source_type="source",
+        confidence=0.8,
+        severity="high",
+        status=VulnerabilityStatus.CONFIRMED,
+    )
+    metadata = {
+        PATCH_VERIFICATION_ENABLE_KEY: True,
+        "patch_verification": _patch_metadata(tmp_path),
+    }
+    port = RecordingPatchPort()
+    agent = VerificationAgent(
+        ConfirmingVerifier(), patch_verification=port, patch_llm="strong-model")
+    task = SimpleNamespace(task_id="task-patch-llm", metadata=metadata)
+    context = SimpleNamespace(findings=[finding], metadata={})
+    await agent._run_patch_verification(
+        task, finding, context, SimpleNamespace(metadata={}))
+    assert port.llm_calls == ["strong-model"]

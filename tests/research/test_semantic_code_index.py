@@ -22,7 +22,9 @@ from vulnagent.research.neural_candidate_reranker import (
 from vulnagent.research.semantic_code_index import (
     MAX_CHUNK_LINES,
     MIN_CHUNK_LINES,
+    CodeChunk,
     SemanticCodeIndex,
+    _bm25_prefilter_chunks,
     chunk_file,
     legacy_repo_fingerprints,
     repo_fingerprint,
@@ -594,3 +596,54 @@ def test_empty_query_short_circuits(tmp_path: Path, bad: str) -> None:
     index = SemanticCodeIndex(repo, WorkspaceCodeBrowser(repo), FakeRetrieval(),
                               cache_dir=tmp_path / "cache", max_chunks=50)
     assert index.search(bad)["status"] == "empty_query"
+
+
+def _chunk(index: int, symbol: str, text: str, relpath: str = "") -> CodeChunk:
+    return CodeChunk(
+        relpath=relpath or f"src/module_{index}.py",
+        symbol=symbol,
+        start_line=1,
+        end_line=20,
+        text=text,
+        priority=0,
+    )
+
+
+def test_bm25_prefilter_reduces_4000_chunks_to_250_and_keeps_target() -> None:
+    chunks = [
+        _chunk(index, f"helper_{index}", "def helper(): return None")
+        for index in range(3999)
+    ]
+    target = _chunk(
+        9999, "upload_handler",
+        "def upload_handler(req):\n    return open(req.params.name)",
+        relpath="src/routes/upload.py")
+    chunks.append(target)
+    selected = _bm25_prefilter_chunks(
+        chunks, "path traversal in upload handler req.params.name", 250)
+    assert len(selected) == 250
+    assert target in selected
+    assert selected.index(target) < 20
+
+
+def test_bm25_prefilter_disabled_is_a_noop() -> None:
+    chunks = [_chunk(index, f"f{index}", "def f(): pass") for index in range(20)]
+    assert _bm25_prefilter_chunks(chunks, "anything", 0) == chunks
+    assert _bm25_prefilter_chunks(chunks, "", 5) == chunks[:5]
+
+
+def test_index_records_real_bm25_prefilter_telemetry(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path / "repo")
+    index = SemanticCodeIndex(
+        repo, WorkspaceCodeBrowser(repo), FakeRetrieval(),
+        cache_dir=tmp_path / "cache", max_chunks=50,
+        prefilter_query="shell command execution from user input",
+        bm25_prefilter_top_k=2,
+    )
+    telemetry = index.ensure_indexed()
+    assert telemetry["status"] == "ready"
+    bm25 = telemetry["bm25_prefilter"]
+    assert bm25["before"] > 2
+    assert bm25["after"] == 2
+    assert telemetry["chunks"] == 2
+    assert len(index._chunks) == 2

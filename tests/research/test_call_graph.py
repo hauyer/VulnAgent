@@ -66,3 +66,21 @@ def test_missing_route_file_is_unavailable_not_guessed(tmp_path: Path) -> None:
     result = inspect_middleware_chain(root, "../outside.ts", 1)
     assert result["status"] == "route_file_missing"
     assert result["global"] == []
+
+
+def test_multiline_js_function_body_produces_real_call_edges(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "handler.ts").write_text(
+        "export function handler(req, res) {\n"
+        "  const clean = sanitize(req.body);\n"
+        "  return sink(clean);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    traced = trace_call_chain(root, "handler", direction="down", max_hops=2)
+    assert traced["status"] == "ok"
+    symbols = [path["symbols"] for path in traced["paths"]]
+    assert ["handler", "sanitize"] in symbols
+    assert ["handler", "sink"] in symbols
+

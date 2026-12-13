@@ -221,12 +221,16 @@ class VerificationAgent(BaseAgent):
         verifier: VulnerabilityVerifier,
         *,
         patch_verification: Any | None = None,
+        patch_llm: Any | None = None,
     ) -> None:
         self.verifier = verifier
         # Public ``PatchVerificationPort`` injected by the composition root.
         # ``None`` keeps the pre-Stage-4 behaviour for embedders that build the
         # agent directly.
         self.patch_verification = patch_verification
+        # Optional model used only by the bounded multi-round patch loop.  The
+        # mock profile leaves this None, so no hidden paid call is possible.
+        self.patch_llm = patch_llm
 
     @staticmethod
     def _initial_reserve_ms(context: AnalysisContext) -> int | None:
@@ -354,6 +358,7 @@ class VerificationAgent(BaseAgent):
             outcome = await self.patch_verification.verify_and_patch(
                 request,
                 context=context,
+                llm=self.patch_llm,
             )
         except ModuleExecutionError:
             raise
