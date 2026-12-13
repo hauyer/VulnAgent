@@ -225,13 +225,18 @@ def _decide_next_turn_without_memory(
     lead_id = ""
     lead_sink = ""
     if ledger is not None:
-        lead_id = ledger.lead() or ""
+        lead_id = ledger.lead(
+            remaining_budget_s=obs.remaining_budget_s,
+        ) or ""
         # Resolve the lead object from the hypotheses tuple for sink/notes.
         for h in hypotheses:
             if getattr(h, "hypothesis_id", "") == lead_id:
                 lead = h
                 break
-    if not lead_id and hypotheses:
+    # Only fall back to the static first hypothesis when there is no ledger.
+    # With a ledger, an empty result means every lead is switched / deferred /
+    # weakened; reviving hypotheses[0] here would silently reopen a dead lead.
+    if not lead_id and hypotheses and ledger is None:
         lead = hypotheses[0]
         lead_id = getattr(lead, "hypothesis_id", "") or ""
     if lead is not None:
@@ -496,7 +501,10 @@ def _decide_next_turn_without_memory(
     #    callsite. (c) otherwise gate/adjust seeds (historical behavior).
     if delta is not None and delta < 200:
         if plateau_rounds >= 2 and ledger is not None:
-            nxt = ledger.next_lead(lead_id)
+            nxt = ledger.next_lead(
+                lead_id,
+                remaining_budget_s=obs.remaining_budget_s,
+            )
             if nxt:
                 return TurnDecision(
                     action=TurnAction.FUZZ,

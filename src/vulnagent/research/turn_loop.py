@@ -108,6 +108,8 @@ class TurnLoopResult:
     #: decision-first trace: every decision was recorded here BEFORE its action
     #: executed (see ``record`` call ordering in ``run_research_turns``).
     trace: DecisionTrace | None = None
+    #: final auditable hypothesis ranking (schema hypothesis-portfolio/1).
+    portfolio: dict | None = None
 
     @property
     def turn_count(self) -> int:
@@ -271,6 +273,37 @@ def run_research_turns(
             "independent build before formal verification"
         ),
     }
+
+    def portfolio_projection(remaining_budget_s: float | None) -> dict | None:
+        """Project the current lead ranking without letting it break the loop."""
+        if ledger is None or not hasattr(ledger, "portfolio_summary"):
+            return None
+        try:
+            return ledger.portfolio_summary(remaining_budget_s=remaining_budget_s)
+        except Exception:  # pragma: no cover - projection must never kill the run
+            return None
+
+    def record_action_cost(
+        decision: TurnDecision,
+        budget_before: float | None,
+        budget_after: float | None,
+    ) -> None:
+        """Feed the measured budget delta back into the portfolio, best effort."""
+        if ledger is None or not decision.hypothesis_id:
+            return
+        if budget_before is None or budget_after is None:
+            return
+        try:
+            spent = float(budget_before) - float(budget_after)
+        except (TypeError, ValueError):
+            return
+        recorder = getattr(ledger, "record_action_cost", None)
+        if recorder is None:
+            return
+        try:
+            recorder(decision.hypothesis_id, spent)
+        except Exception:  # pragma: no cover - cost feedback must not kill the run
+            return
 
     def persist_observation_event(
         *,
@@ -592,6 +625,7 @@ def run_research_turns(
                     decision.memory_advice.as_dict()
                     if decision.memory_advice is not None else None
                 ),
+                "portfolio": portfolio_projection(before),
             })
 
         # --- stops the policy already chose (environment / exhaustion) ------
@@ -649,6 +683,7 @@ def run_research_turns(
                 callback=lambda: fix_environment(current),
             )
             after = budget.available
+            record_action_cost(decision, before, after)
             observation_evidence_id = persist_observation_event(
                 operation_id=operation_id, round_no=round_no, decision=decision,
                 decision_evidence_id=decision_evidence_id,
@@ -958,6 +993,7 @@ def run_research_turns(
         )
 
         after = budget.available
+        record_action_cost(decision, before, after)
         observation_evidence_id = persist_observation_event(
             operation_id=operation_id, round_no=round_no, decision=decision,
             decision_evidence_id=decision_evidence_id,
@@ -1021,6 +1057,7 @@ def run_research_turns(
     return TurnLoopResult(
         steps=tuple(steps), final_observation=current,
         stopped_reason=stopped_reason, trace=trace,
+        portfolio=portfolio_projection(budget.available),
     )
 
 

@@ -50,6 +50,7 @@ from vulnagent.automation.legacy_scan_migration import (
     write_migration_report,
 )
 from vulnagent.automation.harness_lifecycle import intake_metadata_with_taint_entries
+from vulnagent.report.patch_certificates import read_patch_block
 from vulnagent.automation.stages.ablation import (
     ABLATABLE_STAGES,
     WIRED_ABLATIONS,
@@ -1228,18 +1229,13 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
     )
     fuzz_messages = [m for m in context.messages if m.message_type is AgentMessageType.FUZZ_RESULT]
     discovery = fuzz_messages[-1].payload.get('metadata', {}) if fuzz_messages else {}
-    course_messages = [
-        m for m in context.messages
-        if m.sender == 'course_task'
-        and m.message_type is AgentMessageType.TOOL_RESULT
-        and isinstance(m.payload.get('course_task_result'), dict)
-    ]
-    course_task_result = (
-        course_messages[-1].payload['course_task_result']
-        if course_messages else None
-    )
     stages = dict(discovery.get('stages') or {})
     report = context.reports[-1].model_dump(mode='json') if context.reports else None
+    content = (report or {}).get("content") or {}
+    if isinstance(content.get("patch_certificates"), dict):
+        content["patch_certificates"] = read_patch_block(content["patch_certificates"])
+    course_mode = context.task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_COURSE_TASK
+    course_task_result = _reported_course_result(content, task.task_id, task.target.target_id) if course_mode else None
     # Formal verification projection only: whatever VerificationAgent actually
     # recorded. The CLI must not invent 'deferred'/'not_required' verbs.
     verification = [v.model_dump(mode='json') for v in context.verifications]
@@ -1281,7 +1277,7 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
     _publish_export_bundle(
         out,
         exports,
-        kind='course_task' if course_task_result is not None else 'research_task',
+        kind='course_task' if course_mode else 'research_task',
         identity={
             'task_id': task.task_id,
             'target_id': task.target.target_id,
@@ -1300,7 +1296,21 @@ async def _run(args: argparse.Namespace, services: ApplicationServices | None) -
         return 3
     if course_task_result is not None:
         return _course_task_exit_code(course_task_result)
+    if course_mode:
+        return 3
     return 0
+
+
+def _reported_course_result(content: dict, task_id: str, target_id: str) -> dict | None:
+    """Use the formal evidence projection even when the message trace was compacted."""
+    block = content.get("course_evaluation")
+    runs = block.get("runs") if isinstance(block, dict) else None
+    if not isinstance(runs, list) or not runs or not isinstance(runs[-1], dict):
+        return None
+    result = runs[-1].get("result")
+    if not isinstance(result, dict) or result.get("task_id") != task_id or result.get("target_id") != target_id:
+        return None
+    return result
 
 
 def _course_task_exit_code(result: dict[str, object]) -> int:
@@ -1332,14 +1342,20 @@ def _conclusion_markdown(task_id: str, context, stages: dict, report: dict | Non
     content = (report or {}).get('content') or {}
     summary = content.get('summary') or {}
     counts = (content.get('risk_summary') or {}).get('counts') or {}
+    collaboration = content.get("collaboration") or {}
+    review = collaboration.get("review") or {}
+    plan = collaboration.get("plan") or {}
+    patches = content.get("patch_certificates") or {}
+    review_lines = [
+        "- Planned roles · " + " → ".join(plan.get("requested") or ["unrecorded"]),
+        "- Dispatches · " + " → ".join(d["route"] for d in collaboration.get("dispatches", [])),
+        "- Structural review · " + review.get("status", "unrecorded"),
+        *["  - " + str(note) for note in review.get("notes", []) + review.get("advisories", [])],
+    ]
+    if patches.get("policy") == "patch-review/2":
+        review_lines.append(f'- Verified patches · {patches["verified_count"]} / {patches["count"]}')
     if context.task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_COURSE_TASK:
-        course_block = content.get('course_evaluation') or {}
-        runs = course_block.get('runs') or []
-        course_result = (
-            runs[-1].get('result')
-            if runs and isinstance(runs[-1], dict) else None
-        )
-        course_result = course_result if isinstance(course_result, dict) else {}
+        course_result = _reported_course_result(content, task_id, context.task.target.target_id) or {}
         lines = [
             '# VulnAgent course task result',
             '',
@@ -1354,6 +1370,7 @@ def _conclusion_markdown(task_id: str, context, stages: dict, report: dict | Non
         ]
         if course_result.get('reason_code'):
             lines.append(f'- reason: {course_result["reason_code"]}')
+        lines.extend(review_lines)
         lines.extend([
             '',
             'Official course evaluation is separate from vulnerability status. '
@@ -1380,6 +1397,7 @@ def _conclusion_markdown(task_id: str, context, stages: dict, report: dict | Non
         f'- verifications: {summary.get("verification_count", 0)}',
     ]
     headline = (content.get('risk_summary') or {}).get('headline')
+    lines.extend(review_lines)
     if headline:
         lines.append(f'- report headline: {headline}')
     if context.task.status.value != TaskStatus.FAILED.value:

@@ -25,7 +25,9 @@ switched away from instead of being fuzzed forever.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+
+from .hypothesis_portfolio import HypothesisPortfolio
 
 __all__ = ["HypothesisState", "HypothesisLedger"]
 
@@ -53,6 +55,9 @@ class HypothesisState:
     evidence_rounds: int = 0
     #: the last delta description written into the decision chain.
     last_update: str = ""
+    #: operational reason this lead did not progress in the last observation.
+    #: This is not a vulnerability verdict and never refutes the lead.
+    failure_reason: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -64,15 +69,26 @@ class HypothesisState:
             "status": self.status,
             "evidence_rounds": self.evidence_rounds,
             "last_update": self.last_update,
+            "failure_reason": self.failure_reason,
         }
 
 
 class HypothesisLedger:
     """Evidence balance for the bounded pre-execution hypothesis set."""
 
-    def __init__(self, hypotheses: tuple = (), *, default_action: str = "fuzz"):
+    def __init__(
+        self,
+        hypotheses: tuple = (),
+        *,
+        default_action: str = "fuzz",
+        default_action_cost_s: float = 120.0,
+    ):
         self._states: dict[str, HypothesisState] = {}
         self._order: list[str] = []
+        self._portfolio = HypothesisPortfolio(
+            hypotheses,
+            default_action_cost_s=default_action_cost_s,
+        )
         for h in hypotheses:
             hid = getattr(h, "hypothesis_id", "") or ""
             if not hid:
@@ -84,6 +100,7 @@ class HypothesisLedger:
                 ),
             )
             self._order.append(hid)
+            self._portfolio.record_state(self._states[hid])
 
     # -- access -------------------------------------------------------------
 
@@ -97,17 +114,47 @@ class HypothesisLedger:
             if self._states[hid].status in (OPEN, STRENGTHENED)
         ]
 
-    def lead(self) -> str | None:
-        """The current leading open hypothesis, if any."""
-        leads = self.open_leads()
-        return leads[0] if leads else None
+    def lead(self, *, remaining_budget_s: float | None = None) -> str | None:
+        """The highest-priority open hypothesis, if any.
 
-    def next_lead(self, exclude: str) -> str | None:
-        """The first open lead other than ``exclude`` (for plateau switching)."""
-        for hid in self.open_leads():
-            if hid != exclude:
-                return hid
-        return None
+        Priority is evidence- and budget-aware (see
+        :mod:`vulnagent.research.hypothesis_portfolio`), not insertion order.
+        Callers that do not have a budget can omit it; affordability is then
+        unknown rather than assumed.
+        """
+        self._portfolio.set_order(tuple(self._order))
+        selected = self._portfolio.select(remaining_budget_s=remaining_budget_s)
+        self._portfolio.set_current(
+            selected.hypothesis_id if selected is not None else None
+        )
+        return selected.hypothesis_id if selected is not None else None
+
+    def next_lead(
+        self,
+        exclude: str,
+        *,
+        remaining_budget_s: float | None = None,
+    ) -> str | None:
+        """The next open lead other than ``exclude`` (for plateau switching)."""
+        self._portfolio.set_order(tuple(self._order))
+        selected = self._portfolio.select(
+            remaining_budget_s=remaining_budget_s,
+            exclude=(exclude,),
+        )
+        return selected.hypothesis_id if selected is not None else None
+
+    def portfolio_summary(
+        self,
+        *,
+        remaining_budget_s: float | None = None,
+    ) -> dict[str, object]:
+        """Auditable projection of the current lead ranking."""
+        self._portfolio.set_order(tuple(self._order))
+        return self._portfolio.summary(remaining_budget_s=remaining_budget_s)
+
+    def record_action_cost(self, hypothesis_id: str, spent_s: object) -> bool:
+        """Feed one measured Task-budget delta back into future scheduling."""
+        return self._portfolio.record_measured_cost(hypothesis_id, spent_s)
 
     # -- updates -------------------------------------------------------------
 
@@ -149,6 +196,7 @@ class HypothesisLedger:
             observation, "coverage_delta_value") else None
 
         note = "no evidence moved"
+        failure_reason = ""
 
         # 1. Environment / build error: independent fact -> unknown, never a
         #    verdict on the hypothesis.
@@ -159,6 +207,7 @@ class HypothesisLedger:
                 "lead left unknown -- not opposed, not supported"
             )
             note = "environment fact -> unknown only"
+            failure_reason = "environment_blocked"
 
         # 2. A target fault supports this lead only when the crash was mapped
         #    to its stable callsite. A generic crash remains an independent
@@ -182,6 +231,7 @@ class HypothesisLedger:
                     "separate candidate and keep lead association unknown"
                 )
                 note = "unmapped crash -> separate candidate; lead association unknown"
+                failure_reason = "crash_unmapped_to_lead"
 
         # 3. Callsite reached but the mechanism did not fire: reachability
         #    supports, the vulnerability condition stays unknown.
@@ -199,6 +249,7 @@ class HypothesisLedger:
             if status == OPEN:
                 status = STRENGTHENED
             note = "callsite hit, condition not met -> support + unknown"
+            failure_reason = "mechanism_not_triggered"
 
         # 4. Format rejection / entry never reached: the experiment could not
         #    exercise the lead -- oppose the experiment path, not the bug.
@@ -211,6 +262,7 @@ class HypothesisLedger:
             )
             status = WEAKENED
             note = "callsite unreached -> weakened (experiment path, not verdict)"
+            failure_reason = "experiment_path_unreached"
 
         # 5. Coverage unknown: stays unknown, no evidence fabricated.
         elif cov_state != "ok" or callsite_precision == "unknown":
@@ -219,6 +271,7 @@ class HypothesisLedger:
                 "unknown (not zero)"
             )
             note = f"coverage {cov_state} -> unknown"
+            failure_reason = "coverage_unknown"
 
         # 6. Measured growth without a fault: mild support, unknown mechanism.
         elif delta is not None and delta >= 200:
@@ -233,6 +286,7 @@ class HypothesisLedger:
                 "toward the lead"
             )
             note = f"plateau delta={delta} -> unknown"
+            failure_reason = "coverage_plateau"
 
         if callsite_fact is not None:
             if callsite_fact.path_resolved is False and any(
@@ -242,6 +296,8 @@ class HypothesisLedger:
                     "entry->callsite control path unresolved; static facts do "
                     "not prove reachability"
                 )
+                if not failure_reason:
+                    failure_reason = "control_path_unresolved"
 
         new_state = HypothesisState(
             hypothesis_id=hypothesis_id,
@@ -252,8 +308,10 @@ class HypothesisLedger:
             status=status,
             evidence_rounds=st.evidence_rounds + 1,
             last_update=note,
+            failure_reason=failure_reason,
         )
         self._states[hypothesis_id] = new_state
+        self._portfolio.record_state(new_state)
         return new_state
 
     def mark_switched(self, hypothesis_id: str, reason: str) -> None:
@@ -270,7 +328,9 @@ class HypothesisLedger:
             status=SWITCHED,
             evidence_rounds=st.evidence_rounds,
             last_update=f"switched: {reason}",
+            failure_reason="lead_switched",
         )
+        self._portfolio.record_state(self._states[hypothesis_id])
 
     def mark_deferred(self, hypothesis_id: str, reason: str) -> None:
         """Defer a lead for this execution scope without treating it as negative evidence."""
@@ -288,10 +348,14 @@ class HypothesisLedger:
             status=DEFERRED,
             evidence_rounds=st.evidence_rounds,
             last_update=note,
+            failure_reason="deferred_execution_scope",
         )
+        self._portfolio.record_state(self._states[hypothesis_id])
 
     def to_dict(self) -> dict:
+        self._portfolio.set_order(tuple(self._order))
         return {
             "leads": [self._states[hid].to_dict() for hid in self._order],
             "open_leads": self.open_leads(),
+            "portfolio": self._portfolio.summary(),
         }

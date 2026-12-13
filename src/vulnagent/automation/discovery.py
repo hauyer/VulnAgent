@@ -14285,6 +14285,7 @@ class AutomationDiscoveryEngine:
                 json.dumps({"run_id": run_id,
                             "lead_hypothesis": lead_hypothesis.to_dict(),
                             "pre_execution_hypotheses": pre_hyp_set.to_dict(),
+                            "hypothesis_portfolio": loop_result.portfolio,
                             "steps": trace.to_records()},
                            ensure_ascii=False, indent=2, sort_keys=True),
                 encoding="utf-8", newline="\n")
@@ -14322,6 +14323,7 @@ class AutomationDiscoveryEngine:
                     longhaul_stop if isinstance(longhaul_stop, str) and longhaul_stop
                     else None),
                 "research_turns": loop_result.turn_count,
+                "hypothesis_portfolio": loop_result.portfolio,
                 "steps": [
                     {"round": s.round_no, "action": s.action,
                      "reason": s.reason, "gate": s.gate,

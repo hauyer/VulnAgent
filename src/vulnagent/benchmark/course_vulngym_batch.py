@@ -1742,6 +1742,7 @@ class CourseVulnGymBatchRunner:
         strict_blind: bool | None = None,
         selection_report_ids: set[str] | None = None,
         model_call_recorder: ModelCallRecorder | None = None,
+        settings: Any | None = None,
     ) -> None:
         if (isinstance(max_findings_per_entry, bool)
                 or not isinstance(max_findings_per_entry, int)
@@ -1822,11 +1823,26 @@ class CourseVulnGymBatchRunner:
         # built, no gateway call is made, and the historical path is untouched.
         self.semantic_search = bool(semantic_search)
         self.neural_rerank = bool(neural_rerank)
+        # One effective configuration snapshot for this run. Retrieval, cache
+        # paths and budgets all read it, so a CLI override cannot leave the
+        # index pointing at a different endpoint than the client (COST-16).
+        if settings is None:
+            from vulnagent.settings import get_settings
+
+            settings = get_settings()
+        self._settings = settings
         self._retrieval_client = retrieval_client
         self._retrieval_client_error = ""
+        # Per-entry retrieval clients: the task-scope quota must bound one
+        # benchmark entry, not the whole batch. Keyed by task scope so two
+        # entries never share a single "task" budget.
+        self._retrieval_by_task: dict[str, Any] = {}
         # One index per source root: a 20-entry sweep over one repo must embed
         # the repository once, not once per advisory.
         self._semantic_indexes: dict[str, Any] = {}
+        # Blocking gateway I/O must not run on the event loop (COST-15); the
+        # lock keeps one shared cache directory from being built twice.
+        self._semantic_index_lock: asyncio.Lock | None = None
         self._semantic_summary: dict[str, Any] = {
             "enabled": bool(semantic_search or neural_rerank),
             "semantic_search": bool(semantic_search),
@@ -1872,6 +1888,16 @@ class CourseVulnGymBatchRunner:
             "currency": None,
             "priced_calls": 0,
             "usage_calls": 0,
+            # HTTP attempts are counted where the provider adapter exposes them;
+            # ``attempt_counted_calls`` says how many logical calls that covers.
+            "http_attempts": 0,
+            "http_successes": 0,
+            "http_failures": 0,
+            "retry_attempts": 0,
+            "timeout_attempts": 0,
+            "unknown_outcomes": 0,
+            "outcome_counted_attempts": 0,
+            "attempt_counted_calls": 0,
         }
         self.run_id = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
         self.started_at = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -2255,8 +2281,10 @@ class CourseVulnGymBatchRunner:
                     if self.localization_strategy == "single_with_verifier"
                     else False
                 )
-                semantic_index = self._semantic_index_for(src_root)
-                neural_reranker = self._neural_reranker_for(src_root)
+                semantic_index = await self._semantic_index_for_async(
+                    src_root, task_scope=f"{self.run_id}:{entry_id}")
+                neural_reranker = self._neural_reranker_for(
+                    src_root, task_scope=f"{self.run_id}:{entry_id}")
                 interactive_findings, interactive_trace = (
                     await interactive_localize_with_code_browser(
                         public,
@@ -2591,6 +2619,8 @@ class CourseVulnGymBatchRunner:
                 raise cancelled_exception
         else:
             usage_record = None
+        if provider_attempt_records:
+            self._record_provider_attempts(provider_attempt_records)
         step["model"] = {
             "provider": self.provider_name,
             "model": self.model,
@@ -2998,41 +3028,122 @@ class CourseVulnGymBatchRunner:
         )
 
     @staticmethod
-    def _usage_record(usage: LLMUsage) -> dict[str, Any]:
+    def _valid_token_count(value: object) -> int | None:
+        """Only non-negative real ints are token counts.
+
+        ``bool`` is an ``int`` subclass and a negative count is not a count;
+        accepting either would inflate a known total with a value the provider
+        never reported.
+        """
+
+        return value if type(value) is int and value >= 0 else None
+
+    @classmethod
+    def _usage_record(cls, usage: LLMUsage) -> dict[str, Any]:
         """Return provider-reported usage fields safe for a public run trace."""
 
+        cost = usage.cost
+        if not (
+            type(cost) in (int, float)
+            and math.isfinite(float(cost))
+            and cost >= 0
+        ):
+            cost = None
         return {
-            "prompt_tokens": usage.prompt_tokens,
-            "completion_tokens": usage.completion_tokens,
-            "total_tokens": usage.total_tokens,
-            "cached_prompt_tokens": usage.cached_prompt_tokens,
-            "cost": usage.cost,
-            "currency": usage.currency,
-            "cost_is_estimate": usage.cost_is_estimate,
+            "prompt_tokens": cls._valid_token_count(usage.prompt_tokens),
+            "completion_tokens": cls._valid_token_count(usage.completion_tokens),
+            "total_tokens": cls._valid_token_count(usage.total_tokens),
+            "cached_prompt_tokens": cls._valid_token_count(
+                usage.cached_prompt_tokens),
+            "cost": cost,
+            "currency": usage.currency if cost is not None else None,
+            "cost_is_estimate": usage.cost_is_estimate if cost is not None else None,
         }
 
     def _record_usage(self, usage: LLMUsage) -> None:
-        """Aggregate reported tokens and estimates without storing model text."""
+        """Aggregate reported tokens and estimates without storing model text.
+
+        ``LLMUsage.available`` only means "at least one field arrived"; a bare
+        ``prompt_tokens`` is *not* a complete total. Only a validated
+        ``total_tokens`` counts as a metered call, so a partial response keeps
+        its known input and leaves the definite total unknown.
+        """
 
         totals = self._usage_totals
         totals["calls"] += 1
-        if usage.available:
+        total = self._valid_token_count(usage.total_tokens)
+        if total is not None:
             totals["usage_calls"] += 1
         for field_name in (
             "prompt_tokens", "completion_tokens", "total_tokens",
             "cached_prompt_tokens",
         ):
-            value = getattr(usage, field_name)
+            value = self._valid_token_count(getattr(usage, field_name))
             if value is not None:
                 totals[field_name] += value
-        if usage.cost is not None:
+        cost = usage.cost
+        if (
+            type(cost) in (int, float)
+            and math.isfinite(float(cost))
+            and cost >= 0
+        ):
             if totals["currency"] not in (None, usage.currency):
                 totals["cost"] = None
                 totals["currency"] = "mixed"
             elif totals["cost"] is not None:
-                totals["cost"] += usage.cost
+                totals["cost"] += cost
                 totals["currency"] = usage.currency
             totals["priced_calls"] += 1
+
+    def _record_provider_attempts(
+        self, records: list[dict[str, Any]]
+    ) -> None:
+        """Count HTTP attempts by their real outcome, not by the call count.
+
+        One logical call may retry; writing the attempt count into "successes"
+        hides retry cost and provider failures. A record without a usable status
+        is counted as an attempt whose outcome is unknown.
+        """
+
+        if not records:
+            return
+        totals = self._usage_totals
+        for key in ("http_attempts", "http_successes", "http_failures",
+                    "retry_attempts", "timeout_attempts", "unknown_outcomes",
+                    "outcome_counted_attempts", "attempt_counted_calls"):
+            totals.setdefault(key, 0)
+        totals["http_attempts"] += len(records)
+        totals["attempt_counted_calls"] += 1
+        for record in records:
+            if not isinstance(record, dict):
+                totals["unknown_outcomes"] += 1
+                continue
+            status = str(record.get("status") or "")
+            code = record.get("status_code")
+            category = str(record.get("error_category") or "")
+            if status:
+                totals["outcome_counted_attempts"] += 1
+            try:
+                attempt_no = int(record.get("attempt") or 0)
+            except (TypeError, ValueError):
+                attempt_no = 0
+            if attempt_no > 1:
+                totals["retry_attempts"] += 1
+            if status == "response_received" or (
+                    type(code) is int and 200 <= code < 300):
+                totals["http_successes"] += 1
+            elif status in ("remote_outcome_unknown",
+                            "cancelled_remote_outcome_unknown"):
+                totals["unknown_outcomes"] += 1
+                if category in ("timeout", "request_timeout"):
+                    totals["timeout_attempts"] += 1
+            elif category in ("timeout", "request_timeout"):
+                totals["timeout_attempts"] += 1
+                totals["unknown_outcomes"] += 1
+            elif status:
+                totals["http_failures"] += 1
+            else:
+                totals["unknown_outcomes"] += 1
 
     def _resolve_secondary_llm(self) -> BaseLLM | None:
         """Return the heterogeneous second-pass model, or ``None``.
@@ -3068,15 +3179,38 @@ class CourseVulnGymBatchRunner:
         return clone
 
     # ------------------------------------------------------- neural retrieval
-    def _retrieval(self) -> Any | None:
-        """Lazily build the retrieval client; ``None`` means "unavailable"."""
+    def _retrieval(self, *, task_scope: str | None = None) -> Any | None:
+        """Lazily build the retrieval client; ``None`` means "unavailable".
+
+        The client is created through the configured policy (closed by default),
+        so a feature flag alone cannot authorize a paid call. Batch scope is the
+        run id, which gives this run its own persistent request quota; the
+        per-entry ``task_scope`` adds the single-task request/token cap.
+        """
         if not (self.semantic_search or self.neural_rerank):
             return None
-        if self._retrieval_client is None:
+        if task_scope and task_scope in self._retrieval_by_task:
+            return self._retrieval_by_task[task_scope]
+        if self._retrieval_client is None or (task_scope and task_scope not in
+                                              self._retrieval_by_task):
             try:
                 from vulnagent.llm.retrieval_client import NeuralRetrievalClient
 
-                self._retrieval_client = NeuralRetrievalClient.from_settings()
+                client = NeuralRetrievalClient.from_settings(
+                    self._settings,
+                    batch_scope=self.run_id,
+                    task_scope=task_scope,
+                    spend_metadata={
+                        "run_id": self.run_id,
+                        "component": "course_vulngym_batch",
+                        **({"task_scope": task_scope} if task_scope else {}),
+                    },
+                )
+                if task_scope:
+                    self._retrieval_by_task[task_scope] = client
+                    self._semantic_summary["status"] = "ready"
+                    return client
+                self._retrieval_client = client
                 self._semantic_summary["status"] = "ready"
             except Exception as exc:  # noqa: BLE001 - optional capability
                 self._retrieval_client_error = f"{type(exc).__name__}: {exc}"
@@ -3087,20 +3221,45 @@ class CourseVulnGymBatchRunner:
                     "semantic retrieval requested but unavailable: %s",
                     self._retrieval_client_error)
                 return None
-        return self._retrieval_client
+        return (
+            self._retrieval_by_task.get(task_scope)
+            if task_scope else self._retrieval_client
+        )
 
-    def _semantic_index_for(self, source_root: str | Path) -> Any | None:
+    async def _semantic_index_for_async(
+        self, source_root: str | Path, *, task_scope: str | None = None,
+    ) -> Any | None:
+        """Build/reuse the index off the event loop (COST-15).
+
+        ``to_thread`` does not make the blocking gateway call cancellable, but it
+        keeps heartbeats, task cancellation and status updates from stalling
+        behind a multi-minute build.
+        """
+
+        if self._semantic_index_lock is None:
+            self._semantic_index_lock = asyncio.Lock()
+        async with self._semantic_index_lock:
+            return await asyncio.to_thread(
+                self._semantic_index_for, source_root, task_scope=task_scope)
+
+    def _semantic_index_for(
+        self, source_root: str | Path, *, task_scope: str | None = None,
+    ) -> Any | None:
         from vulnagent.research.code_browser import WorkspaceCodeBrowser
         from vulnagent.research.semantic_code_index import SemanticCodeIndex
-        from vulnagent.settings import get_settings
 
-        client = self._retrieval()
+        # Dense recall is its own capability: asking for rerank must not build a
+        # vector index (COST-01 coupling).
+        if not self.semantic_search:
+            return None
+        client = self._retrieval(task_scope=task_scope)
         if client is None:
             return None
-        key = str(Path(source_root).resolve())
+        root_key = str(Path(source_root).resolve())
+        key = f"{root_key}|{task_scope or ''}"
         if key in self._semantic_indexes:
             return self._semantic_indexes[key]
-        settings = get_settings()
+        settings = self._settings
         browser = WorkspaceCodeBrowser(source_root)
         index = SemanticCodeIndex(
             source_root,
@@ -3119,6 +3278,15 @@ class CourseVulnGymBatchRunner:
             int(telemetry.get("chunks") or 0),
         )
         self._semantic_summary["status"] = str(telemetry.get("status") or "unknown")
+        cache_status = telemetry.get("cache_status")
+        if cache_status:
+            statuses = self._semantic_summary.setdefault("cache_statuses", [])
+            if cache_status not in statuses:
+                statuses.append(str(cache_status))
+        if telemetry.get("cache_identity"):
+            self._semantic_summary["cache_identity"] = telemetry["cache_identity"]
+        if telemetry.get("requires_rebuild"):
+            self._semantic_summary["requires_rebuild"] = True
         if telemetry.get("status") != "ready":
             self._semantic_summary["errors"].append({
                 "stage": "index",
@@ -3129,12 +3297,18 @@ class CourseVulnGymBatchRunner:
         self._semantic_indexes[key] = index
         return index
 
-    def _neural_reranker_for(self, source_root: str | Path) -> Any | None:
+    def _neural_reranker_for(
+        self, source_root: str | Path, *, task_scope: str | None = None,
+    ) -> Any | None:
         from vulnagent.research.neural_candidate_reranker import (
             NeuralCandidateReranker,
         )
 
-        client = self._retrieval()
+        # The mirror of the guard above: a vector-index request must not cause
+        # cross-encoder scoring on its own.
+        if not self.neural_rerank:
+            return None
+        client = self._retrieval(task_scope=task_scope)
         if client is None:
             return None
         return NeuralCandidateReranker(client, source_root)
@@ -3178,15 +3352,275 @@ class CourseVulnGymBatchRunner:
                     "reason": str(neural.get("reason") or neural.get("status")),
                 })
 
+    _RETRIEVAL_SUM_KEYS = (
+        "http_attempts", "http_successes", "http_4xx", "http_5xx",
+        "embed_http_attempts", "embed_http_successes",
+        "rerank_http_attempts", "rerank_http_successes",
+        "timeout_attempts", "transport_failures", "retry_attempts",
+        "denied_attempts", "blocked_attempts",
+        "known_total_tokens", "metered_responses",
+        "unknown_usage_responses", "invalid_usage_responses",
+        "parse_failures",
+    )
+
+    def _retrieval_clients(self) -> list[tuple[str | None, Any]]:
+        """Every distinct retrieval client of this run, primary first.
+
+        Per-entry clients are the norm once task scopes exist; a run-level
+        summary that reads only ``self._retrieval_client`` loses their attempts.
+        The same object is never counted twice (it may be both the primary and
+        one task's client in a synthetic wiring).
+        """
+
+        clients: list[tuple[str | None, Any]] = []
+        seen: set[int] = set()
+        by_task = getattr(self, "_retrieval_by_task", {}) or {}
+        task_scope_by_object = {
+            id(client): scope for scope, client in sorted(by_task.items())
+            if client is not None
+        }
+        primary = getattr(self, "_retrieval_client", None)
+        if primary is not None:
+            # A synthetic wiring may share one client between the run and a
+            # task. Keep the task identity rather than labelling it as primary,
+            # otherwise that task's cost silently becomes unattributed.
+            clients.append((task_scope_by_object.get(id(primary)), primary))
+            seen.add(id(primary))
+        for scope in sorted(by_task):
+            client = by_task[scope]
+            if client is None or id(client) in seen:
+                continue
+            clients.append((scope, client))
+            seen.add(id(client))
+        return clients
+
+    def _retrieval_telemetry(self) -> dict[str, Any]:
+        """Aggregate all retrieval clients once per run, with per-task detail.
+
+        Attempts are counted by client telemetry; clients own disjoint attempt
+        sets, so summing distinct clients does not double-bill a retry or a
+        derived copy. ``usage_complete`` stays ``None`` when nothing ran, so a
+        chat-only run is not declared partial by an unused module.
+        """
+
+        totals: dict[str, Any] = {
+            key: 0 for key in self._RETRIEVAL_SUM_KEYS}
+        errors: list[dict[str, Any]] = []
+        tasks: list[dict[str, Any]] = []
+        active = 0
+        complete = True
+        for scope, client in self._retrieval_clients():
+            snapshot = client.telemetry_snapshot() or {}
+            for key in self._RETRIEVAL_SUM_KEYS:
+                value = snapshot.get(key)
+                if type(value) is int:
+                    totals[key] += value
+            attempts = int(snapshot.get("http_attempts") or 0)
+            if attempts:
+                active += 1
+                complete = complete and snapshot.get("usage_complete") is True
+            for error in snapshot.get("errors") or []:
+                if len(errors) < 12 and isinstance(error, dict):
+                    errors.append(error)
+            tasks.append({
+                "task_scope": scope,
+                "http_attempts": attempts,
+                "http_successes": int(snapshot.get("http_successes") or 0),
+                "known_total_tokens": int(
+                    snapshot.get("known_total_tokens") or 0),
+                "unknown_usage_responses": int(
+                    snapshot.get("unknown_usage_responses") or 0),
+                "usage_complete": snapshot.get("usage_complete"),
+            })
+        totals["clients"] = len(tasks)
+        totals["tasks"] = tasks
+        totals["errors"] = errors
+        totals["usage_complete"] = (
+            complete if active else None)
+        totals["reported_tokens"] = (
+            totals["known_total_tokens"] if active and complete else None)
+        return totals
+
     def _semantic_usage_summary(self, results: list[EntryResult]) -> dict[str, Any]:
-        """Manifest-level projection of the neural retrieval stage."""
+        """Manifest-level projection of the neural retrieval stage.
+
+        It keeps the search/index counters and adds every client's *network*
+        truth: attempts, successes, known tokens and an explicit completeness
+        flag. A warm index cache no longer implies "this run spent nothing",
+        and per-task clients are summed rather than silently dropped.
+        """
+
         payload = dict(self._semantic_summary)
-        payload["indexed_repos"] = len(self._semantic_indexes)
-        if self._retrieval_client_error:
-            payload["client_error"] = self._retrieval_client_error
+        payload["indexed_repos"] = len({
+            key.split("|", 1)[0]
+            for key in getattr(self, "_semantic_indexes", {})})
+        client_error = getattr(self, "_retrieval_client_error", "")
+        if client_error:
+            payload["client_error"] = client_error
         if not payload["enabled"]:
             payload["status"] = "disabled"
+        clients = self._retrieval_clients()
+        aggregate = self._retrieval_telemetry()
+        payload["query_requests"] = sum(
+            int((client.telemetry_snapshot() or {}).get("search_calls") or 0)
+            for _scope, client in clients
+        ) or None
+        payload["client_telemetry"] = aggregate
+        payload["task_telemetry"] = aggregate["tasks"]
+        for _scope, client in clients:
+            policy = getattr(client, "policy", None)
+            if policy is not None and hasattr(policy, "as_dict"):
+                payload["policy"] = policy.as_dict()
+            ledger = getattr(client, "spend_ledger", None)
+            if ledger is not None and hasattr(ledger, "snapshot"):
+                # All clients of one run share the same ledger file; one
+                # snapshot is the run-level truth, not one per task.
+                payload["spend"] = ledger.snapshot()
+                break
+        payload["cache_hit_does_not_imply_zero_spend"] = True
         return payload
+
+    # ------------------------------------------------------- usage reporting
+    def _model_usage_operations(self) -> dict[str, Any]:
+        """Per-operation accounting for the manifest (``model-usage/2``).
+
+        Chat calls are logical calls with separately recorded HTTP attempts;
+        retrieval calls are aggregated across every per-task client. Token
+        totals are only reported as a definite number when every call was
+        metered. An operation that never ran reports ``usage_complete=None``
+        (not applicable) instead of making a chat-only run look partial.
+        """
+
+        totals = self._usage_totals
+        calls = int(totals["calls"])
+        metered = int(totals["usage_calls"])
+        unknown = max(0, calls - metered)
+        attempts_known = int(totals["attempt_counted_calls"]) == calls and calls > 0
+        outcomes_known = (
+            attempts_known
+            and int(totals.get("outcome_counted_attempts", 0))
+            == int(totals.get("http_attempts", 0))
+        )
+        chat_complete = bool(calls) and unknown == 0 and attempts_known
+        chat = {
+            "logical_calls": calls,
+            "http_attempts": int(totals.get("http_attempts", 0)) if attempts_known else None,
+            "http_successes": (
+                int(totals.get("http_successes", 0)) if outcomes_known else None),
+            "http_failures": (
+                int(totals.get("http_failures", 0)) if outcomes_known else None),
+            "retry_attempts": (
+                int(totals.get("retry_attempts", 0)) if outcomes_known else None),
+            "timeout_attempts": (
+                int(totals.get("timeout_attempts", 0)) if outcomes_known else None),
+            "unknown_outcomes": (
+                int(totals.get("unknown_outcomes", 0)) if outcomes_known else None),
+            "reported_tokens": int(totals["total_tokens"]) if calls and not unknown else None,
+            "known_total_tokens": int(totals["total_tokens"]),
+            "unknown_usage_calls": unknown,
+            "usage_complete": chat_complete if calls else None,
+            "status": (
+                "not_called" if not calls
+                else ("complete" if chat_complete else "partial")),
+        }
+        aggregate = self._retrieval_telemetry()
+
+        def _retrieval_operation(
+            attempts_key: str, successes_key: str
+        ) -> dict[str, Any]:
+            attempts = int(aggregate.get(attempts_key) or 0)
+            complete = aggregate.get("usage_complete")
+            return {
+                "http_attempts": attempts,
+                "http_successes": int(aggregate.get(successes_key) or 0),
+                "reported_tokens": None,
+                "unknown_usage_calls": (
+                    0 if attempts == 0
+                    else int(aggregate.get("unknown_usage_responses") or 0)),
+                "usage_complete": (
+                    None if attempts == 0
+                    else bool(complete)),
+                "status": (
+                    "not_called" if attempts == 0
+                    else ("complete" if complete else "partial")),
+            }
+
+        embedding = _retrieval_operation(
+            "embed_http_attempts", "embed_http_successes")
+        rerank = _retrieval_operation(
+            "rerank_http_attempts", "rerank_http_successes")
+        retrieval_attempts = int(aggregate.get("http_attempts") or 0)
+        retrieval_complete = aggregate.get("usage_complete")
+        retrieval = {
+            "http_attempts": retrieval_attempts,
+            "http_successes": int(aggregate.get("http_successes") or 0),
+            "known_total_tokens": int(
+                aggregate.get("known_total_tokens") or 0),
+            "reported_tokens": aggregate.get("reported_tokens"),
+            "unknown_usage_responses": int(
+                aggregate.get("unknown_usage_responses") or 0),
+            "invalid_usage_responses": int(
+                aggregate.get("invalid_usage_responses") or 0),
+            "timeout_attempts": int(
+                aggregate.get("timeout_attempts") or 0),
+            "usage_complete": (
+                None if retrieval_attempts == 0
+                else bool(retrieval_complete)),
+            "status": (
+                "not_called" if retrieval_attempts == 0
+                else ("complete" if retrieval_complete else "partial")),
+            "clients": int(aggregate.get("clients") or 0),
+            "tasks": aggregate.get("tasks") or [],
+        }
+        return {
+            "chat": chat,
+            "embedding": embedding,
+            "rerank": rerank,
+            "retrieval": retrieval,
+        }
+
+    def _model_usage_block(self) -> dict[str, Any]:
+        """Top-level ``model_usage`` payload, keeping legacy keys readable."""
+
+        totals = self._usage_totals
+        operations = self._model_usage_operations()
+        applicable = [
+            op for op in operations.values()
+            if op.get("usage_complete") is not None
+        ]
+        usage_complete = bool(applicable) and all(
+            op.get("usage_complete") is True for op in applicable)
+        usage_state = (
+            "complete" if usage_complete
+            else ("partial" if applicable else "unknown"))
+        currency = totals.get("currency")
+        return {
+            **totals,
+            "schema": "model-usage/2",
+            "usage_complete": usage_complete,
+            "usage_state": usage_state,
+            "scope": "entire_run",
+            "unknown_usage_calls": max(
+                0, int(totals["calls"]) - int(totals["usage_calls"])),
+            "cost_is_estimate": int(totals["priced_calls"]) > 0,
+            "unpriced_calls": max(
+                0, int(totals["calls"]) - int(totals["priced_calls"])),
+            "attempts_complete": (
+                int(totals["attempt_counted_calls"]) == int(totals["calls"])
+                and int(totals["calls"]) > 0
+            ),
+            "operations": operations,
+            "billing": {
+                # Local estimate and platform points are different units; they
+                # are never summed and the platform side stays explicitly unknown
+                # unless a reconciliation actually ran.
+                "estimated_cost": totals.get("cost"),
+                "estimated_currency": currency if currency not in (None, "mixed") else None,
+                "actual_charged_points": None,
+                "actual_currency": None,
+                "reconciled": False,
+            },
+        }
 
     @staticmethod
     def _ensemble_usage_summary(
@@ -4130,11 +4564,7 @@ class CourseVulnGymBatchRunner:
                 ),
             },
             "model_usage": {
-                **self._usage_totals,
-                "cost_is_estimate": self._usage_totals["priced_calls"] > 0,
-                "unpriced_calls": max(
-                    0, self._usage_totals["calls"]
-                    - self._usage_totals["priced_calls"]),
+                **self._model_usage_block(),
                 # Per-route / per-pass disclosure only exists when a second pass
                 # ran, so a single-pass manifest is unchanged.
                 **(
@@ -4420,6 +4850,9 @@ def main(argv: list[str] | None = None) -> int:
     model = args.model or "qwen2.5:7b-instruct-q4_K_M"
     base_url = args.base_url or "http://127.0.0.1:11434"
     timeout = args.timeout
+    # The effective configuration snapshot shared by the model client and the
+    # retrieval/cache path; ``None`` means "resolve the process defaults".
+    settings: Any | None = None
     if args.provider == "deepseek" and not args.no_model:
         from vulnagent.llm.router import LLMRouter
         from vulnagent.settings import get_settings
@@ -4466,6 +4899,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_title_prebrief=args.enable_title_prebrief,
         semantic_search=args.semantic_search,
         neural_rerank=args.neural_rerank,
+        settings=settings,
         enable_verifier=args.enable_verifier,
         verifier_max_turns=args.verifier_max_turns,
         cache_dir=args.offline_cache,

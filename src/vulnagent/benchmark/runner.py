@@ -628,7 +628,7 @@ class BlindDiscoveryRunner:
                 evidence.append(
                     Evidence(
                         evidence_id=ev_id,
-                        task_id=spec.opaque_case_id,
+                        task_id=spec.task_id or spec.opaque_case_id,
                         evidence_type=EvidenceType.CRASH_LOG,
                         source="blind-discovery-runner",
                         description=(
@@ -668,7 +668,7 @@ class BlindDiscoveryRunner:
             candidates.append(
                 VulnerabilityCandidate(
                     vulnerability_id=cand_id,
-                    task_id=spec.opaque_case_id,
+                    task_id=spec.task_id or spec.opaque_case_id,
                     vulnerability_type=vulnerability_type,
                     cwe_id=None,  # never invented; only observations fill this
                     title=(
@@ -680,7 +680,7 @@ class BlindDiscoveryRunner:
                         f"root-cause key {cluster.key}. CWE and precise location "
                         f"require independent source/runtime evidence."
                     ),
-                    target_id=Path(spec.target_path).name,
+                    target_id=spec.target_id or Path(spec.target_path).name,
                     location=location,
                     source_agent="blind-discovery-policy",
                     confidence=0.4,

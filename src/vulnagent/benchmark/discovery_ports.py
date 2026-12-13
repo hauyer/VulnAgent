@@ -246,6 +246,11 @@ class AgentTargetSpec:
     max_output_bytes: int = 64 * 1024
     exec_args: tuple[str, ...] = field(default_factory=tuple)
     symbolize_frames: bool = False
+    # Stable identity of the owning Task/Target. ``opaque_case_id`` is the
+    # benchmark-neutral case key; when the runtime owns the Task, candidates
+    # must carry the Task's own ids so authority checks can bind them.
+    task_id: str = ""
+    target_id: str = ""
 
 
 @dataclass(frozen=True)

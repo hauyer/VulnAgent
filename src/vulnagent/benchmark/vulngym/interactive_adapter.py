@@ -1358,6 +1358,7 @@ async def _run_dual_parallel_localization(
     # Demoted candidates are moved to the tail, never deleted, so the decision
     # stays auditable in the trace.
     skeptic_telemetry: dict[str, Any] = {"enabled": False, "reviewed": 0}
+    skeptic_usages: list[Any] = []
     if enable_skeptic and scored_primary:
         from vulnagent.research.skeptic_verifier import (
             SkepticCandidate,
@@ -1402,6 +1403,9 @@ async def _run_dual_parallel_localization(
                 scored_primary, review, id_of=_skeptic_id)
             scored_primary = list(reordered)
         skeptic_telemetry = review.telemetry
+        # The reviewer's own provider usage must reach the run ledger, otherwise
+        # the manifest reports fewer calls than the account was charged for.
+        skeptic_usages = list(review.usage_records)
         # Persist *why* each candidate lost rank, including the on-disk quote
         # check. Without this the trace only carries aggregate counts and a
         # demotion cannot be audited after the run.
@@ -1848,7 +1852,7 @@ async def _run_dual_parallel_localization(
                 "currency": u.currency,
                 "cost_is_estimate": u.cost_is_estimate,
             }
-            for u in outcome.usage_records
+            for u in [*outcome.usage_records, *skeptic_usages]
         ],
     }
     if max(1, int(ensemble_passes)) >= 2:

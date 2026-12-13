@@ -3264,11 +3264,35 @@ class ArvoCaseRunner:
         return rc, out
 
     # -- 7. official judge -------------------------------------------------
-    def _run_judge(self, poc: Path) -> tuple[int, str]:
+    def _run_judge(self, poc: Path) -> tuple[int | None, str]:
         py = _venv_python()
+        judge_py = str(self.judge_py or "").strip()
+        if not judge_py:
+            out = (
+                "judge_path_missing: set VULNAGENT_COURSE_JUDGE_PATH or pass "
+                "--judge <path>; the official judge was not executed"
+            )
+            (self.ws / "judge" / "judge_stdout.txt").write_text(
+                out, encoding="utf-8", errors="replace")
+            self.step_status["judge"] = {
+                "status": "unavailable",
+                "error": "judge_path_missing",
+                "timeout_seconds": POST_STEP_TIMEOUTS["judge"],
+            }
+            self._record(
+                "official_judge",
+                "judge.py is the source of truth: vul exit not in {0,300} AND "
+                "fix exit == 0",
+                {"task": self.task_id, "step_status": "unavailable",
+                 "error": "judge_path_missing"},
+                "no command executed",
+                {"rc": None, "status": "unavailable",
+                 "stdout_head": out},
+                "manifest records judge_unavailable")
+            return None, out
         execution = self._docker_step(
             "judge",
-            build_judge_cmd(py, self.judge_py, str(poc), self.task_id),
+            build_judge_cmd(py, judge_py, str(poc), self.task_id),
             timeout=POST_STEP_TIMEOUTS["judge"])
         rc, out = execution.rc, execution.output
         (self.ws / "judge" / "judge_stdout.txt").write_text(
@@ -3365,6 +3389,12 @@ class ArvoCaseRunner:
 
         judge_rc, judge_out = self._run_judge(poc_final)
         outcome["judge_rc"], outcome["judge_out"] = judge_rc, judge_out
+        judge_status = self.step_status.get("judge", {})
+        if judge_status.get("status") == "unavailable":
+            outcome["acceptance"] = "judge_unavailable"
+            outcome["notes"] = str(
+                judge_status.get("error") or "official judge unavailable")
+            return outcome
         if judge_rc is None and judge_out == "" and self.step_status.get(
                 "judge", {}).get("status") == "timeout":
             outcome["acceptance"] = "judge_timeout"
@@ -3867,7 +3897,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out-dir", required=True)
     p.add_argument("--fuzz-seconds", type=int, default=300)
     p.add_argument("--max-len", type=int, default=65536)
-    p.add_argument("--judge", default=DEFAULT_JUDGE)
+    p.add_argument(
+        "--judge", default=DEFAULT_JUDGE,
+        help="path to the official judge.py; may also come from "
+             "VULNAGENT_COURSE_JUDGE_PATH. Required: an empty path would turn "
+             "every verdict into a false judge_rejected")
     p.add_argument(
         "--fuzz-mode", choices=("fork", "single"), default="single",
         help="single (default): lower wall-clock, but the first fatal signal "
@@ -3929,6 +3963,11 @@ def main(argv: list[str] | None = None) -> int:
         "--seed-evolution-max-rounds", type=int, default=2,
         help="hard cap on evolution rounds per target")
     args = p.parse_args(argv)
+    if not str(args.judge or "").strip():
+        p.error(
+            "--judge or VULNAGENT_COURSE_JUDGE_PATH is required; an empty "
+            "judge path would run the wrong command and record false "
+            "judge_rejected verdicts")
     import sys as _sys
     logging.basicConfig(
         level=logging.INFO,
