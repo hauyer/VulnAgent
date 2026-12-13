@@ -113,6 +113,12 @@ KNOWN_PROJECTS: dict[str, str] = {
     "395207094": "wavpack",
     "1972": "libxml2",
     "65393": "quickjs",
+    "42123": "tinygltf",
+    "40617": "libexif",
+    "18140": "jsoncpp",
+    "44574": "libplist",
+    "37575": "libexif",
+    "61235": "jq",
 }
 
 import os as _os

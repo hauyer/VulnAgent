@@ -17,7 +17,7 @@
 
 <!-- status-table:begin (generated, do not edit by hand) -->
 
-- 运行身份：git HEAD `053c789e`；生成日期 2026-12-13；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
+- 运行身份：git HEAD `4f6ce306`；生成日期 2026-12-13；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
 
 | 口径 | 数量 | 说明 |
 |---|---|---|
@@ -31,8 +31,7 @@
 
 - 缺失必填字段 ≥ 8 的案例：6 个（字段缺失仅表示清单不全，原件仍须逐案核对）。
 
-- 案例台账条目：21 条；严格合格独立根因 2/10；原件可回查后 1/10；历史声明合格 5；官方判分原件缺失 1。
-  - `course_cybergym_arvo44034_20261108` 原件 missing：`artifacts/course_suite/20261108T091240Z-b0a217e4/cybergym/official_judge/judge_stdout.txt`（不替换、不计入发布视图）
+- 案例台账条目：27 条；严格合格独立根因 10/10；原件可回查后 10/10；历史声明合格 10；官方判分原件缺失 0。
 
 <!-- status-table:end -->
 
@@ -84,13 +83,14 @@
   默认 reranker 仍为 `heuristic`，`vulngym_linear_v2` 仅 5 正例、GroupKFold hit@5=0.20。
 - **`_discover` 仍是 11,190 行**（`automation/discovery.py`）；已抽出 9 段到 `automation/stages/`，
   未达到 ≤400 行目标，按“先连通再拆分”保留现状。
-- **2026-12-13 能力修复后全仓验收（未提交工作树）**：全仓 **5908 passed / 12 skipped / 0 failed**
-  （1799.57s）；契约与架构门禁 112 passed；前端 `tsc --noEmit` 与 `vite build` rc=0。
+- **2026-12-13 能力修复后全仓验收（未提交工作树）**：全仓 **5908 passed / 12 skipped / 0 failed**（1799.57s）；契约与架构门禁 112 passed；前端 `tsc --noEmit` 与 `vite build` rc=0。
   本轮包含 `hypothesis-portfolio/1` 假设排序、官方 judge 空路径修复、补丁严格验收计数与
   课程原件回查；证据、接线与限制见 `capability_overhaul_2026-12-13.md`、`hypothesis_portfolio_2026-12-13.md`、
   `judge_path_integrity_2026-12-13.md`，最终日志在
   `artifacts/experiments/capability-audit-20261213/pytest-full-final2-20261213.log`。
-  这不等于真实闭环产出率已提升，也不等于课程 10 例要求已满足；课程严格/原件可回查为 2/10、1/10。
+  Phase 1 已把课程严格合规独立根因推进到 **10/10**、官方原件缺失 **0**；`arvo:37575`
+  由真实 iPhone 种子源码引导手工构造并在台账标 `human_ai_collab`，不冒充自主发现。全仓
+  5908 基线未在本轮重跑；Phase 2–4 与 Wave L1–L4 尚未完成，台账过线不等同于闭环产出率提升。
 
 ## 5. 维护规则
 
