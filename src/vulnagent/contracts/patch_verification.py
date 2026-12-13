@@ -106,6 +106,8 @@ class PatchVerificationOutcome:
     replay_clean: bool | None = None
     regression_gates: dict[str, bool | None] = field(default_factory=dict)
     behavior_regression: dict[str, Any] = field(default_factory=dict)
+    rounds_attempted: int = 0
+    round_summaries: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         """Read-only projection; field names mirror ``patch-certificate/1``."""
@@ -138,6 +140,8 @@ class PatchVerificationOutcome:
             "replay_clean": self.replay_clean,
             "regression_gates": dict(self.regression_gates),
             "behavior_regression": dict(self.behavior_regression),
+            "rounds_attempted": int(self.rounds_attempted),
+            "round_summaries": [dict(item) for item in self.round_summaries],
         }
 
 

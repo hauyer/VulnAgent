@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,35 @@ def _sha256_file(path: str | Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _read_tail(path: str | Path, limit: int = 1200) -> str:
+    target = Path(path)
+    if not target.is_file():
+        return ""
+    try:
+        text = target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return text[-limit:]
+
+
+def _round_feedback(outcome: PatchVerificationOutcome) -> str:
+    """Real observed failure evidence for the next round, never self-assessment."""
+    parts = ["reasons=" + ",".join(outcome.reasons or ["unknown"])]
+    for label, key in (
+        ("apply", "apply"),
+        ("compile", "compile"),
+        ("poc_after", "poc_after"),
+        ("regression", "regression"),
+    ):
+        tail = _read_tail(outcome.logs.get(key, ""))
+        if tail:
+            parts.append(f"{label} tail:\n{tail}")
+    if outcome.semantic_audit:
+        parts.append("semantic_audit=" + json.dumps(
+            outcome.semantic_audit, ensure_ascii=False, sort_keys=True)[:800])
+    return "\n".join(parts)[:4000]
 
 
 def load_patch_certificate(path: str | Path) -> dict[str, Any]:
@@ -92,7 +122,13 @@ class SimulatedPatchVerification:
 
 
 class ContainerPatchVerificationAdapter:
-    """Real adapter: one bounded round of the existing container patch loop.
+    """Real adapter: bounded multi-round container patch loop.
+
+    Round 1 uses the supplied patch text or asks the generator once.  A failed
+    round's real apply/compile/sanitizer/regression logs become the
+    ``PatchDiffAttempt.feedback`` for the next round; no self-assessment and no
+    raw tool transcript are promoted to evidence.  The loop is capped by
+    ``PatchVerificationRequest.max_rounds`` and by a hard local ceiling of 5.
 
     ``behavior_reader`` is forwarded to the default validator so the fix gate
     reads functional-regression receipts from an injected independent source;
@@ -142,40 +178,129 @@ class ContainerPatchVerificationAdapter:
     ) -> PatchVerificationOutcome:
         out_dir = Path(request.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        max_rounds = max(1, min(int(request.max_rounds or 1), 5))
         patch_text = request.patch_text
         notes_prefix = ""
-        if not patch_text and llm is not None:
-            generated = await self._generator().generate_llm_diff(
-                llm=llm,
-                project=request.project,
-                root_cause=request.root_cause,
-                crash_log=request.crash_log,
-                source_context=request.source_context,
-                previous_attempt=None,
-                round_index=1,
-            )
-            patch_text = generated.diff_text or ""
-            notes_prefix = generated.note or ""
-        if not patch_text:
-            return PatchVerificationOutcome(
-                candidate_id=request.candidate_id,
-                applied=False,
-                verified=False,
-                fix_validated=False,
-                notes=notes_prefix or "no unified diff was produced",
-                reasons=["no_patch_text"],
-            )
-
         input_digest = _sha256_file(request.poc_path)
         task_id = str(
             getattr(getattr(context, "task", None), "task_id", "") or "").strip()
+
+        summaries: list[dict[str, Any]] = []
+        previous_attempt = None
+        last: PatchVerificationOutcome | None = None
+        rounds_attempted = 0
+        for round_index in range(1, max_rounds + 1):
+            rounds_attempted = round_index
+            if (round_index == 1 and not patch_text) or round_index > 1:
+                if llm is None:
+                    break
+                from vulnagent.verification.patch_generator import PatchDiffAttempt
+
+                generated = await self._generator().generate_llm_diff(
+                    llm=llm,
+                    project=request.project,
+                    root_cause=request.root_cause,
+                    crash_log=request.crash_log,
+                    source_context=request.source_context,
+                    previous_attempt=(
+                        None if round_index == 1 else previous_attempt),
+                    round_index=round_index,
+                )
+                patch_text = generated.diff_text or ""
+                notes_prefix = generated.note or ""
+            if not patch_text:
+                last = PatchVerificationOutcome(
+                    candidate_id=request.candidate_id,
+                    applied=False,
+                    verified=False,
+                    fix_validated=False,
+                    notes=notes_prefix or "no unified diff was produced",
+                    reasons=["no_patch_text"],
+                    rounds_attempted=round_index,
+                    round_summaries=list(summaries),
+                )
+                break
+
+            round_dir = out_dir if max_rounds == 1 else out_dir / f"round-{round_index}"
+            round_dir.mkdir(parents=True, exist_ok=True)
+            last = self._validate_round(
+                request,
+                patch_text=patch_text,
+                round_dir=round_dir,
+                input_digest=input_digest,
+                task_id=task_id,
+            )
+            feedback = "" if (
+                last.applied and last.verified and last.fix_validated
+            ) else _round_feedback(last)
+            summaries.append({
+                "round_index": round_index,
+                "patch_sha256": last.patch_sha256,
+                "applied": bool(last.applied),
+                "verified": bool(last.verified),
+                "fix_validated": bool(last.fix_validated),
+                "certificate_path": last.certificate_path,
+                "reasons": list(last.reasons),
+                "feedback": feedback,
+            })
+            if last.applied and last.verified and last.fix_validated:
+                break
+            if round_index >= max_rounds:
+                break
+            from vulnagent.verification.patch_generator import PatchDiffAttempt
+
+            previous_attempt = PatchDiffAttempt(
+                round_index=round_index,
+                diff_text=patch_text,
+                feedback=feedback,
+                applies_cleanly=bool(last.applied),
+                compile_ok=(
+                    last.compile_rc_ok if isinstance(last.compile_rc_ok, bool) else None),
+                crash_cleared=bool(last.replay_clean),
+                note=last.notes,
+            )
+
+        if last is None:
+            last = PatchVerificationOutcome(
+                candidate_id=request.candidate_id,
+                reasons=["no_patch_text"],
+                rounds_attempted=0,
+                round_summaries=[],
+            )
+        rounds_path = out_dir / "rounds.json"
+        rounds_path.write_text(
+            json.dumps(summaries, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        logs = dict(last.logs)
+        logs["rounds"] = str(rounds_path)
+        notes = last.notes
+        if rounds_attempted > 1:
+            notes = f"rounds_attempted={rounds_attempted}; {notes}".strip()
+        return replace(
+            last,
+            notes=notes,
+            logs=logs,
+            rounds_attempted=rounds_attempted,
+            round_summaries=summaries,
+        )
+
+    def _validate_round(
+        self,
+        request: PatchVerificationRequest,
+        *,
+        patch_text: str,
+        round_dir: Path,
+        input_digest: str,
+        task_id: str,
+    ) -> PatchVerificationOutcome:
         outcome = self.validator.validate(
             image=request.image,
             fuzzer=request.fuzzer,
             poc=Path(request.poc_path),
             corpus_dir=Path(request.corpus_dir),
             patch_text=patch_text,
-            out_dir=out_dir,
+            out_dir=round_dir,
             project=request.project,
             candidate_id=request.candidate_id,
             task_id=task_id,

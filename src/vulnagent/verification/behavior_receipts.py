@@ -697,12 +697,18 @@ def publish_acceptance_bundle(
     # A producer must not publish a bundle its own strict reader would reject.
     # This is structural only; the read-only T4 path additionally re-hashes the
     # actual input/output/log files before accepting.
-    pre_errors = acceptance_errors(
-        bundle,
-        requested_task_id=receipt.task_id,
-        requested_candidate_id=receipt.candidate_id,
-        requested_build_sha256=receipt.patched_build_sha256,
-        policy_producer_ids=commitment.allowed_producer_ids,
+    pre_errors = tuple(
+        item for item in acceptance_errors(
+            bundle,
+            requested_task_id=receipt.task_id,
+            requested_candidate_id=receipt.candidate_id,
+            requested_build_sha256=receipt.patched_build_sha256,
+            policy_producer_ids=commitment.allowed_producer_ids,
+        )
+        # A truthful negative observation is exactly what T4 must be allowed to
+        # inspect and reject.  Refusing to publish it would turn a measured
+        # regression into an unavailable receipt and hide the evidence.
+        if item != "functional_regression"
     )
     if pre_errors:
         raise BehaviorReceiptUnavailable(
