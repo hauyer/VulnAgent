@@ -424,3 +424,38 @@ def test_skeptic_never_exceeds_configured_concurrency():
     ).review(candidates))
     assert state["peak"] <= 3
     assert len(review.verdicts) == 8
+
+
+def test_review_records_provider_usage_for_the_run_ledger():
+    """Skeptic spend must reach the manifest, not vanish after the call."""
+
+    from vulnagent.llm.base import LLMResponse, LLMUsage
+
+    usage = LLMUsage(prompt_tokens=800, completion_tokens=120, total_tokens=920)
+
+    class _MeteredLLM:
+        async def generate_with_usage(self, prompt: str, **kwargs: object) -> LLMResponse:
+            return LLMResponse(text=json_refute(), usage=usage)
+
+    review = asyncio.run(SkepticVerifier(
+        llm=_MeteredLLM(),
+        browser=FakeBrowser({"src/routes/download.ts": SOURCE}),
+    ).review([_candidate()]))
+    assert review.usage_records == [usage]
+    assert review.telemetry["usage_records"] == 1
+    assert review.telemetry["metered_calls"] == 1
+
+
+def test_unmetered_provider_is_reported_as_unmetered_not_zero():
+    from vulnagent.llm.base import LLMResponse, LLMUsage
+
+    class _UnmeteredLLM:
+        async def generate_with_usage(self, prompt: str, **kwargs: object) -> LLMResponse:
+            return LLMResponse(text=json_refute(), usage=LLMUsage())
+
+    review = asyncio.run(SkepticVerifier(
+        llm=_UnmeteredLLM(),
+        browser=FakeBrowser({"src/routes/download.ts": SOURCE}),
+    ).review([_candidate()]))
+    assert len(review.usage_records) == 1
+    assert review.telemetry["metered_calls"] == 0

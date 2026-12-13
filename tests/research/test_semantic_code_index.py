@@ -24,6 +24,7 @@ from vulnagent.research.semantic_code_index import (
     MIN_CHUNK_LINES,
     SemanticCodeIndex,
     chunk_file,
+    legacy_repo_fingerprints,
     repo_fingerprint,
 )
 
@@ -117,7 +118,7 @@ class FakeRetrieval:
             1.0,
         ]
 
-    def embed_texts(self, texts, *, batch_size: int = 32):
+    def embed_texts(self, texts, *, batch_size: int = 32, **kwargs):
         from vulnagent.llm.retrieval_client import RetrievalError
 
         if self.fail_embed:
@@ -126,7 +127,7 @@ class FakeRetrieval:
         self.embedded_texts.extend(texts)
         return [self._vector(text) for text in texts]
 
-    def rerank(self, query, documents, *, top_n=None):
+    def rerank(self, query, documents, *, top_n=None, **kwargs):
         from vulnagent.llm.retrieval_client import RetrievalError
 
         if self.fail_rerank:
@@ -210,7 +211,8 @@ def test_index_builds_then_reuses_disk_cache(tmp_path: Path) -> None:
     assert telemetry2["chunks"] == telemetry["chunks"]
 
 
-def test_index_corrupt_cache_falls_back_to_rebuild(tmp_path: Path) -> None:
+def test_index_corrupt_cache_is_reported_not_rebuilt(tmp_path: Path) -> None:
+    """A damaged cache must never silently turn into paid embedding calls."""
     repo = _make_repo(tmp_path / "repo")
     cache = tmp_path / "cache"
     client = FakeRetrieval()
@@ -223,9 +225,101 @@ def test_index_corrupt_cache_falls_back_to_rebuild(tmp_path: Path) -> None:
     index2 = SemanticCodeIndex(repo, WorkspaceCodeBrowser(repo), client2,
                                cache_dir=cache, max_chunks=50)
     telemetry = index2.ensure_indexed()
-    assert telemetry["status"] == "ready"
+    assert telemetry["status"] == "unavailable"
+    assert telemetry["reason"] == "cache_corrupt"
+    assert telemetry["cache_status"] == "corrupt"
+    assert telemetry["requires_rebuild"] is True
     assert telemetry["cache_hit"] is False
-    assert client2.embed_calls == 1
+    assert client2.embed_calls == 0
+
+
+def test_legacy_schema_corpus_is_reported_not_rebuilt(tmp_path: Path) -> None:
+    """A schema-3 corpus lives under an older filename: it is not a miss."""
+
+    import hashlib
+    import json
+
+    repo = _make_repo(tmp_path / "repo")
+    cache = tmp_path / "cache"
+    index = SemanticCodeIndex(repo, WorkspaceCodeBrowser(repo), FakeRetrieval(),
+                              cache_dir=cache, max_chunks=50)
+    index.ensure_indexed()
+
+    # Rebuild the schema-3 key exactly as the previous release did.
+    files = index._candidate_files()
+    pairs = [f"{rel}\x00{path.stat().st_size}" for rel, path in files]
+    legacy_body = "\n".join(pairs)
+    legacy_fp = hashlib.sha256(
+        ("semantic-code-index/3\n" + legacy_body).encode("utf-8")
+    ).hexdigest()[:32]
+    assert legacy_fp in legacy_repo_fingerprints(files)
+
+    for chunks_file in cache.glob("*.chunks.json"):
+        payload = json.loads(chunks_file.read_text(encoding="utf-8"))
+        payload["schema"] = "semantic-code-index/3"
+        chunks_file.write_text(json.dumps(payload), encoding="utf-8")
+        chunks_file.rename(cache / f"{legacy_fp}_{index.model_tag}.chunks.json")
+    for vectors_file in cache.glob("*.vectors.npz"):
+        vectors_file.rename(cache / f"{legacy_fp}_{index.model_tag}.vectors.npz")
+
+    client = FakeRetrieval()
+    probe = SemanticCodeIndex(repo, WorkspaceCodeBrowser(repo), client,
+                              cache_dir=cache, max_chunks=50)
+    telemetry = probe.ensure_indexed()
+    assert telemetry["status"] == "unavailable"
+    assert telemetry["cache_status"] == "schema_mismatch"
+    assert telemetry["reason"] == "cache_schema_mismatch"
+    assert telemetry["requires_rebuild"] is True
+    assert client.embed_calls == 0
+
+
+def test_search_on_a_cache_hit_still_spends_remote_requests(tmp_path: Path) -> None:
+    """T25: a cache hit only saves the *index build*; queries still cost."""
+
+    repo = _make_repo(tmp_path / "repo")
+    cache = tmp_path / "cache"
+    client = FakeRetrieval()
+    SemanticCodeIndex(repo, WorkspaceCodeBrowser(repo), client,
+                      cache_dir=cache, max_chunks=50).ensure_indexed()
+    assert client.embed_calls == 1
+
+    warm_client = FakeRetrieval()
+    warm = SemanticCodeIndex(repo, WorkspaceCodeBrowser(repo), warm_client,
+                             cache_dir=cache, max_chunks=50)
+    telemetry = warm.ensure_indexed()
+    assert telemetry["cache_hit"] is True
+    assert warm_client.embed_calls == 0
+    assert warm_client.rerank_calls == 0
+
+    outcome = warm.search("shell command execution from user input", top_k=3)
+    assert outcome["status"] == "ok"
+    # Index reuse did not skip the query embedding or the rerank call.
+    assert warm_client.embed_calls == 1
+    assert warm_client.rerank_calls == 1
+
+
+class _DeployedRetrieval(FakeRetrieval):
+    """Fake client with an explicit deployment identity (COST-10)."""
+
+    def __init__(self, deployment: str) -> None:
+        super().__init__()
+        self.deployment_identity = deployment
+
+
+def test_same_model_name_with_another_deployment_is_a_mismatch(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path / "repo")
+    cache = tmp_path / "cache"
+    SemanticCodeIndex(repo, WorkspaceCodeBrowser(repo),
+                      _DeployedRetrieval("image@sha256:aaa"), cache_dir=cache,
+                      max_chunks=50).ensure_indexed()
+
+    other = _DeployedRetrieval("image@sha256:bbb")
+    index = SemanticCodeIndex(repo, WorkspaceCodeBrowser(repo), other,
+                              cache_dir=cache, max_chunks=50)
+    telemetry = index.ensure_indexed()
+    assert telemetry["cache_status"] == "model_mismatch"
+    assert telemetry["requires_rebuild"] is True
+    assert other.embed_calls == 0
 
 
 def test_search_returns_anchors_and_rerank_scores(tmp_path: Path) -> None:
@@ -450,9 +544,16 @@ def test_index_cache_file_is_json_metadata_plus_vectors(tmp_path: Path) -> None:
                               cache_dir=cache, max_chunks=50)
     index.ensure_indexed()
     payload = json.loads(next(cache.glob("*.chunks.json")).read_text(encoding="utf-8"))
-    assert payload["schema"] == "semantic-code-index/3"
+    assert payload["schema"] == "semantic-code-index/4"
+    assert payload["input_format"] == "chunks+vectors/2"
     assert payload["model"] == "bge-m3"
     assert payload["chunk_count"] == len(payload["chunks"])
+    # Identity is recorded, not implied: chunk digest, vector digest, dimension.
+    assert len(payload["input_digest"]) == 64
+    assert len(payload["vectors_sha256"]) == 64
+    assert payload["vector_dim"] == 5
+    assert payload["vector_dtype"] == "float32"
+    assert payload["model_deployment"] == "unknown"
     assert next(cache.glob("*.vectors.npz")).is_file()
 
 

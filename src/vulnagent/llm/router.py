@@ -6,6 +6,8 @@ from vulnagent.llm.base import BaseLLM, LLMPricing
 from vulnagent.llm.mock import MockLLM
 from vulnagent.llm.ollama_local import OllamaLocalLLM
 from vulnagent.llm.openai_compatible import DeepSeekAdapter, GLMAdapter, KimiAdapter
+from vulnagent.llm.remote_policy import RemoteCallPolicy
+from vulnagent.llm.spend_ledger import SpendLedger, day_scope
 from vulnagent.settings import Settings
 
 
@@ -33,8 +35,35 @@ class LLMRouter:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "LLMRouter":
-        """Register configured providers while keeping missing keys explicit."""
+        """Register configured providers while keeping missing keys explicit.
+
+        Every remote provider is created with the configured authorization policy
+        and the persistent spend ledger, so a disabled master switch or an
+        exhausted budget stops the request at the adapter's send boundary instead
+        of only hiding the menu entry that would have enabled it.
+        """
         router = cls()
+        policy = RemoteCallPolicy.from_settings(settings)
+        ledger: SpendLedger | None = None
+        scopes: list[str] = []
+        # With every remote operation closed no request can be sent, so opening
+        # (and thereby creating) a spend database at startup would be noise.
+        remote_possible = any(bool(getattr(settings, name, False)) for name in (
+            "remote_model_calls_enabled",
+            "remote_embedding_enabled",
+            "remote_rerank_enabled",
+        ))
+        if remote_possible and bool(getattr(settings, "model_budget_enforced", True)):
+            ledger = SpendLedger.from_settings(settings)
+            scopes = ["account:local-gateway", day_scope()]
+        remote_controls = {
+            "remote_policy": policy,
+            "spend_ledger": ledger,
+            "spend_scopes": scopes,
+            "spend_metadata": {"component": "llm_router"},
+            "require_usage_reporting": bool(
+                getattr(settings, "model_require_usage_reporting", True)),
+        }
         if settings.deepseek_api_key:
             router.register(
                 "deepseek",
@@ -47,6 +76,7 @@ class LLMRouter:
                     circuit_failure_threshold=settings.llm_circuit_failure_threshold,
                     circuit_cooldown_seconds=settings.llm_circuit_cooldown_seconds,
                     pricing=_deepseek_pricing(settings),
+                    **remote_controls,
                 ),
             )
         if settings.glm_api_key:
@@ -68,6 +98,7 @@ class LLMRouter:
                         source_url="https://docs.bigmodel.cn/cn/guide/start/pricing",
                         rate_label="standard_pay_as_you_go",
                     ),
+                    **remote_controls,
                 ),
             )
         if settings.kimi_api_key:
@@ -89,6 +120,7 @@ class LLMRouter:
                         source_url="https://platform.kimi.com/docs/pricing/chat",
                         rate_label="standard_pay_as_you_go",
                     ),
+                    **remote_controls,
                 ),
             )
         # P2: register loopback Ollama providers whenever the active tier names

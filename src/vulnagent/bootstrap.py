@@ -123,6 +123,7 @@ from vulnagent.verification.patch_port import (
     ContainerPatchVerificationAdapter,
     SimulatedPatchVerification,
 )
+from vulnagent.verification.behavior_receipts import ReadOnlyBehaviorReceipts
 
 
 MOCK_PROFILE = "mock"
@@ -230,7 +231,21 @@ def build_v03_source_capabilities(settings: Settings | None = None) -> Capabilit
         code_audit_enabled=True,
         # Real container patch loop, reachable from the production graph and
         # still opt-in per Task (``metadata["enable_patch_verification"]``).
-        patch_verification=ContainerPatchVerificationAdapter(),
+        # Functional regression is only credited from read-only, producer-written
+        # receipts under ``behavior_receipts_root``; a missing receipt degrades to
+        # ``unavailable`` and can never be promoted to a pass.
+        patch_verification=ContainerPatchVerificationAdapter(
+            behavior_reader=ReadOnlyBehaviorReceipts(
+                resolve(resolved_settings.behavior_receipts_root),
+                policy_producer_ids=tuple(
+                    item.strip()
+                    for item in resolved_settings.behavior_trusted_producers.split(",")
+                    if item.strip()
+                ),
+            ),
+            require_observation_bundle=bool(
+                resolved_settings.behavior_require_observation_bundle),
+        ),
     )
 
 
@@ -719,6 +734,9 @@ def build_application(
             PipelineStage(status=TaskStatus.REPORTING, agent=recovery_report_agent),
             context,
         )
+        if not result.success or result.agent_name != recovery_report_agent.name:
+            raise ValueError("Invalid recovery report result")
+        AgentRuntime._validate_finding_authority(AgentRoute.REPORT, result, context)
         Pipeline.merge(context, result)
 
     orchestrator = Orchestrator(

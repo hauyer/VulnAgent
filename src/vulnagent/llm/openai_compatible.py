@@ -31,8 +31,16 @@ from vulnagent.llm.base import (
     LLMToolDefinition,
     LLMUsage,
 )
+from vulnagent.llm.call_context import (
+    current_agent,
+    current_run_id,
+    current_task_spend_scopes,
+)
 from vulnagent.llm.effort import ReasoningEffort
+from vulnagent.llm.remote_policy import RemoteCallPolicy
+from vulnagent.llm.spend_ledger import SpendBlocked, SpendLedger, new_attempt_id
 from vulnagent.llm.task_deadline import remaining_model_budget_seconds
+from vulnagent.llm.usage_accounting import reported_tokens
 
 
 LOGGER = logging.getLogger(__name__)
@@ -165,6 +173,12 @@ class OpenAICompatibleLLM(BaseLLM):
         pricing: LLMPricing | None = None,
         extra_body: Mapping[str, Any] | None = None,
         degradable_fields: Sequence[str] | None = None,
+        remote_policy: RemoteCallPolicy | None = None,
+        spend_ledger: SpendLedger | None = None,
+        spend_scopes: Sequence[str] = (),
+        spend_metadata: Mapping[str, Any] | None = None,
+        require_usage_reporting: bool = False,
+        chat_contains_source: bool = True,
     ) -> None:
         if not api_key.strip():
             raise ValueError(f"{self.provider} API key is required")
@@ -243,6 +257,20 @@ class OpenAICompatibleLLM(BaseLLM):
         self._circuit_failures = 0
         self._circuit_open_until = 0.0
         self._circuit_probe_in_progress = False
+        # Authorization and spend control live at the final send boundary: every
+        # HTTP attempt (including retries and degraded retries) is checked and
+        # reserved here. ``None`` keeps a direct, explicitly-constructed adapter
+        # usable in unit tests; production construction goes through
+        # ``LLMRouter.from_settings`` which passes a configured policy.
+        self.remote_policy = remote_policy
+        self.spend_ledger = spend_ledger
+        self.spend_scopes = tuple(dict.fromkeys(str(s) for s in spend_scopes if s))
+        self.spend_metadata = dict(spend_metadata or {})
+        self.require_usage_reporting = bool(require_usage_reporting)
+        # Chat prompts in this system routinely embed repository excerpts, so the
+        # default treats a chat request as potential source export; callers that
+        # only send public advisory text may pass ``contains_source=False``.
+        self.chat_contains_source = bool(chat_contains_source)
 
     def with_model(
         self,
@@ -288,6 +316,12 @@ class OpenAICompatibleLLM(BaseLLM):
             pricing=self.pricing,
             extra_body=self.extra_body,
             degradable_fields=self.degradable_fields,
+            remote_policy=self.remote_policy,
+            spend_ledger=self.spend_ledger,
+            spend_scopes=self.spend_scopes,
+            spend_metadata=self.spend_metadata,
+            require_usage_reporting=self.require_usage_reporting,
+            chat_contains_source=self.chat_contains_source,
         )
 
     async def _wait_for_request_slot(self) -> None:
@@ -495,11 +529,96 @@ class OpenAICompatibleLLM(BaseLLM):
                     monotonic() + self.circuit_cooldown_seconds
                 )
 
+    # ------------------------------------------------ chat remote control
+    def _authorize_chat(self, contains_source: bool) -> None:
+        """Deny a chat request before any byte leaves when policy forbids it."""
+
+        if self.remote_policy is None:
+            return
+        self.remote_policy.require("chat", contains_source=contains_source)
+
+    def _effective_spend_scopes(self) -> list[str]:
+        """Base scopes plus today's day scope and the active task scopes."""
+
+        scopes = list(self.spend_scopes)
+        if self.spend_ledger is not None:
+            scopes = self.spend_ledger.effective_scopes(scopes)
+        for scope in current_task_spend_scopes():
+            if scope not in scopes:
+                scopes.append(scope)
+        return scopes
+
+    def _reserve_chat_attempt(
+        self, attempt_id: str, body_bytes: int, logical_call_id: str,
+    ) -> None:
+        if self.spend_ledger is None:
+            return
+        # Budget scopes and attribution come from the same context, so a task
+        # that is charged is always the task that is reported.
+        task_scopes = current_task_spend_scopes()
+        task_scope = next(
+            (scope[len("task:"):] for scope in task_scopes
+             if scope.startswith("task:")),
+            "unattributed",
+        )
+        try:
+            self.spend_ledger.reserve(
+                attempt_id,
+                self._effective_spend_scopes(),
+                body_bytes,
+                metadata={
+                    **self.spend_metadata,
+                    "agent": current_agent() or "unattributed",
+                    "run_id": current_run_id() or "unattributed",
+                    "task_scope": task_scope or "unattributed",
+                    "operation": "chat",
+                    "model": self.model,
+                    "provider": self.provider,
+                    "logical_call_id": logical_call_id,
+                },
+                block_on_unresolved=self.require_usage_reporting,
+            )
+        except SpendBlocked:
+            raise
+        except Exception as exc:  # pragma: no cover - defensive
+            raise SpendBlocked(
+                f"ledger_unavailable:{type(exc).__name__}") from exc
+
+    def _settle_chat_attempt(
+        self, attempt_id: str, tokens: int | None, *, state: str = "settled",
+    ) -> None:
+        if self.spend_ledger is None:
+            return
+        try:
+            self.spend_ledger.settle(attempt_id, tokens=tokens, state=state)
+        except Exception:  # pragma: no cover - accounting must not break a call
+            LOGGER.warning("spend ledger settlement failed", exc_info=True)
+
+    def _park_chat_attempt(self, attempt_id: str, reason: str) -> None:
+        """Keep the reservation when the remote side may have executed it."""
+
+        if self.spend_ledger is None:
+            return
+        try:
+            self.spend_ledger.mark_pending(attempt_id, reason)
+        except Exception:  # pragma: no cover - defensive
+            LOGGER.warning("spend ledger parking failed", exc_info=True)
+
     async def _post_with_retries(
         self, client: httpx.AsyncClient, payload: dict[str, Any], *,
         attempts: list[LLMProviderAttempt], started: float,
+        contains_source: bool | None = None,
     ) -> tuple[dict[str, Any], str | None]:
-        """Issue bounded, classified retries for a pure model request."""
+        """Issue bounded, classified retries for a pure model request.
+
+        Every attempt is a paid request: authorization and budget are checked and
+        reserved at this boundary, and each outcome settles exactly that attempt.
+        """
+
+        export_source = (
+            self.chat_contains_source if contains_source is None else contains_source
+        )
+        logical_call_id = new_attempt_id("chat-logical")
 
         maximum_attempts = 1 + len(self.rate_limit_retry_delays) + len(
             self.transient_retry_delays
@@ -519,6 +638,12 @@ class OpenAICompatibleLLM(BaseLLM):
             await self._wait_for_request_slot()
             attempt_started_at = datetime.now(timezone.utc).isoformat()
             attempt_started = monotonic()
+            body_bytes = len(
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            self._authorize_chat(export_source)
+            attempt_id = new_attempt_id("chat")
+            self._reserve_chat_attempt(
+                attempt_id, body_bytes, logical_call_id)
             try:
                 response = await client.post(
                     f"{self.base_url}/chat/completions",
@@ -529,6 +654,7 @@ class OpenAICompatibleLLM(BaseLLM):
                     json=payload,
                 )
             except asyncio.CancelledError:
+                self._park_chat_attempt(attempt_id, "cancelled")
                 self._record_attempt(
                     attempts, attempt=attempt_no,
                     status="cancelled_remote_outcome_unknown",
@@ -537,6 +663,9 @@ class OpenAICompatibleLLM(BaseLLM):
                 )
                 raise
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # The request never reached the server, so the reservation is
+                # closed with no usage instead of being left pending.
+                self._settle_chat_attempt(attempt_id, None)
                 category = "transient_transport"
                 can_retry = (
                     transient_retries < len(self.transient_retry_delays)
@@ -575,6 +704,7 @@ class OpenAICompatibleLLM(BaseLLM):
                     "timeout" if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout))
                     else "transient_transport"
                 )
+                self._park_chat_attempt(attempt_id, category)
                 self._record_attempt(
                     attempts, attempt=attempt_no, status="remote_outcome_unknown",
                     started_at=attempt_started_at, started=attempt_started,
@@ -586,6 +716,7 @@ class OpenAICompatibleLLM(BaseLLM):
                     remote_outcome_unknown=True, attempts=tuple(attempts),
                 ) from exc
             except httpx.PoolTimeout as exc:
+                self._settle_chat_attempt(attempt_id, None)
                 self._record_attempt(
                     attempts, attempt=attempt_no, status="failed",
                     started_at=attempt_started_at, started=attempt_started,
@@ -596,6 +727,7 @@ class OpenAICompatibleLLM(BaseLLM):
                     category="local_pool_timeout", attempts=tuple(attempts),
                 ) from exc
             except httpx.HTTPError as exc:
+                self._park_chat_attempt(attempt_id, "provider_transport_error")
                 self._record_attempt(
                     attempts, attempt=attempt_no, status="failed",
                     started_at=attempt_started_at, started=attempt_started,
@@ -609,6 +741,7 @@ class OpenAICompatibleLLM(BaseLLM):
             request_id = self._request_id(response.headers)
             status_code = response.status_code
             if status_code == 429:
+                self._settle_chat_attempt(attempt_id, None)
                 can_retry = (
                     rate_retries < len(self.rate_limit_retry_delays)
                     and attempt_no < maximum_attempts
@@ -639,6 +772,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 )
 
             if status_code == 400:
+                self._settle_chat_attempt(attempt_id, None)
                 # A thinking switch the gateway does not know (Qwen
                 # ``enable_thinking`` / ``thinking``), or a ``reasoning_effort``
                 # value it cannot parse, comes back as HTTP 400. Drop the
@@ -656,6 +790,7 @@ class OpenAICompatibleLLM(BaseLLM):
                     continue
 
             if 500 <= status_code <= 599:
+                self._settle_chat_attempt(attempt_id, None)
                 can_retry = (
                     transient_retries < len(self.transient_retry_delays)
                     and attempt_no < maximum_attempts
@@ -691,6 +826,11 @@ class OpenAICompatibleLLM(BaseLLM):
                 response.raise_for_status()
                 data = response.json()
             except httpx.HTTPStatusError as exc:
+                self._settle_chat_attempt(
+                    attempt_id, None,
+                    state=(
+                        "settled_unmetered" if status_code == 408 else "settled"),
+                )
                 category = _http_status_category(status_code)
                 self._record_attempt(
                     attempts, attempt=attempt_no, status="failed",
@@ -705,6 +845,8 @@ class OpenAICompatibleLLM(BaseLLM):
                     attempts=tuple(attempts),
                 ) from exc
             except ValueError as exc:
+                self._settle_chat_attempt(
+                    attempt_id, None, state="settled_unmetered")
                 self._record_attempt(
                     attempts, attempt=attempt_no, status="invalid_response",
                     started_at=attempt_started_at, started=attempt_started,
@@ -718,6 +860,8 @@ class OpenAICompatibleLLM(BaseLLM):
                 ) from exc
 
             if not isinstance(data, dict):
+                self._settle_chat_attempt(
+                    attempt_id, None, state="settled_unmetered")
                 self._record_attempt(
                     attempts, attempt=attempt_no, status="invalid_response",
                     started_at=attempt_started_at, started=attempt_started,
@@ -737,6 +881,10 @@ class OpenAICompatibleLLM(BaseLLM):
             backend_model = data.get("model")
             if isinstance(backend_model, str) and backend_model.strip():
                 self.last_response_model = backend_model.strip()
+            tokens, _usage_status = reported_tokens(data.get("usage"))
+            self._settle_chat_attempt(
+                attempt_id, tokens,
+                state="settled" if tokens is not None else "settled_unmetered")
             return data, request_id
 
         raise LLMProviderError(
@@ -763,6 +911,7 @@ class OpenAICompatibleLLM(BaseLLM):
             "thinking",
             "reasoning_effort",
             "extra_body",
+            "contains_source",
         }
         unexpected = sorted(set(kwargs).difference(allowed))
         if unexpected:
@@ -789,6 +938,7 @@ class OpenAICompatibleLLM(BaseLLM):
             payload,
             wire_to_logical=None,
             allow_tool_calls_without_text=False,
+            contains_source=kwargs.get("contains_source"),
         )
 
     async def chat_with_tools(
@@ -977,6 +1127,7 @@ class OpenAICompatibleLLM(BaseLLM):
         *,
         wire_to_logical: Mapping[str, str] | None,
         allow_tool_calls_without_text: bool,
+        contains_source: bool | None = None,
     ) -> LLMResponse:
         attempts: list[LLMProviderAttempt] = []
         call_started = monotonic()
@@ -1014,6 +1165,7 @@ class OpenAICompatibleLLM(BaseLLM):
                         await self._begin_after_circuit_check(client, attempts)
                         data, request_id = await self._post_with_retries(
                             client, payload, attempts=attempts, started=call_started,
+                            contains_source=contains_source,
                         )
             await self._record_circuit_result(category=None)
         except LLMProviderError as exc:
@@ -1310,6 +1462,13 @@ def _parse_usage(value: Any) -> LLMUsage:
     )
     if total is None and prompt is not None and completion is not None:
         total = prompt + completion
+    # One shared interpretation across every client: a contradicting or
+    # malformed usage block must not silently become a smaller "total".
+    shared_total, shared_status = reported_tokens(value)
+    if shared_status in {"reported", "derived"}:
+        total = shared_total
+    elif shared_status in {"invalid", "inconsistent"}:
+        total = None
     return LLMUsage(
         prompt_tokens=prompt,
         completion_tokens=completion,

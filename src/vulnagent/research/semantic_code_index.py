@@ -27,12 +27,16 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from vulnagent.llm.remote_policy import RemoteCallDenied
 from vulnagent.llm.retrieval_client import NeuralRetrievalClient, RetrievalError
+from vulnagent.llm.spend_ledger import SpendBlocked
 from vulnagent.research.code_browser import (
     WorkspaceCodeBrowser,
     is_example_path,
@@ -43,7 +47,12 @@ from vulnagent.utils.digest import sha256_bytes
 
 LOGGER = logging.getLogger(__name__)
 
-INDEX_SCHEMA = "semantic-code-index/3"
+# Bumped because the cache now records its own identity (chunk digest, vector
+# digest, dimension, format). A v3 cache is *reported* as a schema mismatch and
+# left untouched; it is never silently rebuilt into paid embedding calls.
+INDEX_SCHEMA = "semantic-code-index/4"
+INDEX_FORMAT = "chunks+vectors/2"
+DIGEST_CACHE_NAME = "_file_digests.json"
 MIN_CHUNK_LINES = 15
 MAX_CHUNK_LINES = 80
 MAX_CHUNK_CHARS = 1200
@@ -208,22 +217,94 @@ def _select_within_budget(per_file: list[list[CodeChunk]], budget: int) -> list[
     return best + surplus[: budget - len(best)]
 
 
-def repo_fingerprint(files: Iterable[tuple[str, Path]]) -> str:
-    """Cheap content fingerprint over ``(relpath, size)`` pairs.
+def repo_fingerprint(
+    files: Iterable[tuple[str, Path]],
+    *,
+    digest_cache: dict[str, list[Any]] | None = None,
+) -> str:
+    """Content fingerprint over the admitted corpus.
 
-    Snapshot tarballs are immutable during a run, so path+size identifies the
-    corpus without re-reading every file twice. A same-size edit inside a
-    cached snapshot would not invalidate the cache; that trade is documented in
-    the stage report rather than hidden behind a full re-hash on every run.
+    The previous version hashed ``(relpath, size)`` only, so a same-size edit
+    left the cache key unchanged: the index could answer from vectors built for
+    different code. Identity now comes from the file bytes, with a stat-keyed
+    digest cache so a warm run hashes only files whose size/mtime changed.
+
+    ``digest_cache`` maps ``relpath`` to ``[size, mtime_ns, sha256]`` and is
+    updated in place; callers persist it next to the index cache.
     """
     parts: list[str] = [INDEX_SCHEMA]
+    for rel, path in files:
+        digest = "-1"
+        try:
+            stat = path.stat()
+        except OSError:
+            parts.append(f"{rel}\x00{digest}")
+            continue
+        cached = (digest_cache or {}).get(rel)
+        if (
+            isinstance(cached, list)
+            and len(cached) >= 3
+            and int(cached[0]) == stat.st_size
+            and int(cached[1]) == stat.st_mtime_ns
+            and isinstance(cached[2], str)
+        ):
+            digest = cached[2]
+        else:
+            try:
+                digest = sha256_bytes(path.read_bytes())
+            except OSError:
+                digest = "-1"
+            if digest_cache is not None:
+                digest_cache[rel] = [stat.st_size, stat.st_mtime_ns, digest]
+        parts.append(f"{rel}\x00{digest}")
+    return sha256_bytes("\n".join(parts).encode("utf-8"))[:32]
+
+
+def legacy_repo_fingerprints(
+    files: Iterable[tuple[str, Path]],
+) -> list[str]:
+    """Fingerprints produced by schema-3 and earlier cache keys.
+
+    Schema 3 used ``(relpath, size)`` pairs prefixed with its own schema string;
+    a schema bump changes that prefix, so the old corpus file survives under an
+    older name. Without this probe a schema bump would look like an ordinary
+    miss and silently rebuild the whole corpus with paid embedding calls.
+    """
+
+    pairs: list[str] = []
     for rel, path in files:
         try:
             size = path.stat().st_size
         except OSError:
             size = -1
-        parts.append(f"{rel}\x00{size}")
-    return sha256_bytes("\n".join(parts).encode("utf-8"))[:32]
+        pairs.append(f"{rel}\x00{size}")
+    body = "\n".join(pairs).encode("utf-8")
+    variants = ["semantic-code-index/3", ""]
+    return [sha256_bytes(f"{prefix}\n".encode("utf-8") + body)[:32]
+            if prefix else sha256_bytes(body)[:32]
+            for prefix in variants]
+
+
+class CacheStatus(str, Enum):
+    """Why a cache is (not) usable. Only ``VALID`` avoids a rebuild question."""
+
+    VALID = "valid"
+    MISSING = "missing"
+    CORRUPT = "corrupt"
+    SCHEMA_MISMATCH = "schema_mismatch"
+    MODEL_MISMATCH = "model_mismatch"
+    IDENTITY_UNKNOWN = "identity_unknown"
+    ACCESS_DENIED = "access_denied"
+
+
+def _chunks_digest(chunk_payload: Sequence[dict[str, Any]]) -> str:
+    """Full SHA-256 over the canonical chunk list (the actual model input)."""
+
+    canonical = json.dumps(
+        list(chunk_payload), ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"),
+    )
+    return sha256_bytes(canonical.encode("utf-8"))
 
 
 class SemanticCodeIndex:
@@ -259,16 +340,25 @@ class SemanticCodeIndex:
         # low; the gateway hard-caps 32 inputs per call, so 64 is not possible.
         self.embed_batch_size = max(1, min(32, int(embed_batch_size)))
         self.model_tag = model_tag or getattr(client, "model_tag", "unknown")
+        # A model *name* is not a deployment version. Record the distinction
+        # explicitly instead of implying that ``bge-m3`` pins the weights.
+        self.model_deployment = str(
+            getattr(client, "deployment_identity", "") or "unknown")
         self._chunks: list[CodeChunk] = []
         self._matrix: Any = None
         self._fingerprint = ""
+        self._cache_identity: dict[str, Any] = {}
         self._built = False
         self._status = "not_built"
         self._reason = ""
         self.telemetry: dict[str, Any] = {
             "schema": INDEX_SCHEMA,
+            "input_format": INDEX_FORMAT,
             "status": "not_built",
             "cache_hit": False,
+            "cache_status": None,
+            "cache_identity": {},
+            "requires_rebuild": False,
             "chunks": 0,
             "files_scanned": 0,
             "build_seconds": 0.0,
@@ -298,7 +388,13 @@ class SemanticCodeIndex:
 
     # ------------------------------------------------------------------ build
     def ensure_indexed(self) -> dict[str, Any]:
-        """Build or load the index once; returns the telemetry snapshot."""
+        """Build or load the index once; returns the telemetry snapshot.
+
+        Only a *missing* cache may be built here. A corrupt cache, a schema or
+        model change, or an unknown identity is reported and left alone: the
+        audit's rule is that an anomaly must never silently turn into paid
+        embedding calls.
+        """
         if self._built:
             return dict(self.telemetry)
         began = time.perf_counter()
@@ -306,9 +402,13 @@ class SemanticCodeIndex:
         self.telemetry["files_scanned"] = len(files)
         if not files:
             return self._fail("no_source_files")
-        self._fingerprint = repo_fingerprint(files)
+        digests = self._load_digest_cache()
+        self._fingerprint = repo_fingerprint(files, digest_cache=digests)
+        self._save_digest_cache(digests)
         vectors_path, chunks_path = self._cache_paths(self._fingerprint)
-        if self._load_cache(vectors_path, chunks_path):
+        status = self._load_cache(vectors_path, chunks_path)
+        self.telemetry["cache_status"] = status.value
+        if status is CacheStatus.VALID:
             self._built = True
             self._status = "ready"
             self.telemetry.update({
@@ -317,8 +417,31 @@ class SemanticCodeIndex:
                 "chunks": len(self._chunks),
                 "build_seconds": round(time.perf_counter() - began, 3),
                 "repo_fingerprint": self._fingerprint,
+                "cache_identity": dict(self._cache_identity),
             })
             return dict(self.telemetry)
+        if status is not CacheStatus.MISSING:
+            self.telemetry["requires_rebuild"] = True
+            return self._fail(
+                f"cache_{status.value}",
+                detail=str(chunks_path.name),
+                cache_status=status,
+            )
+        legacy = self._probe_legacy_cache(files)
+        if legacy is not None:
+            legacy_status, legacy_path = legacy
+            # A schema-3 corpus under the old filename is *not* a miss: rebuilding
+            # it would re-embed every chunk at full price. Report and stop.
+            self.telemetry["requires_rebuild"] = True
+            self.telemetry["legacy_cache"] = {
+                "schema": legacy_status.value,
+                "file": legacy_path.name,
+            }
+            return self._fail(
+                f"cache_{legacy_status.value}",
+                detail=f"legacy:{legacy_path.name}",
+                cache_status=legacy_status,
+            )
 
         per_file: list[list[CodeChunk]] = []
         for rel, path in files:
@@ -335,7 +458,16 @@ class SemanticCodeIndex:
         chunks.sort(key=lambda c: (c.relpath, c.start_line))
         try:
             raw_vectors = self.client.embed_texts(
-                [c.embed_input for c in chunks], batch_size=self.embed_batch_size)
+                [c.embed_input for c in chunks],
+                batch_size=self.embed_batch_size,
+                contains_source=True,
+            )
+        except (RemoteCallDenied, SpendBlocked) as exc:
+            return self._fail(
+                "source_upload_denied" if isinstance(exc, RemoteCallDenied)
+                else "spend_blocked",
+                detail=str(getattr(exc, "reason", type(exc).__name__)),
+            )
         except RetrievalError as exc:
             return self._fail(exc.reason, detail=exc.detail)
         except Exception as exc:  # noqa: BLE001 - fail-open by contract
@@ -360,7 +492,13 @@ class SemanticCodeIndex:
         })
         return dict(self.telemetry)
 
-    def _fail(self, reason: str, *, detail: str = "") -> dict[str, Any]:
+    def _fail(
+        self,
+        reason: str,
+        *,
+        detail: str = "",
+        cache_status: CacheStatus | None = None,
+    ) -> dict[str, Any]:
         self._built = True
         self._status = "unavailable"
         self._reason = reason
@@ -371,42 +509,181 @@ class SemanticCodeIndex:
             "reason": reason,
             "detail": detail,
         })
+        if cache_status is not None:
+            self.telemetry["cache_status"] = cache_status.value
         return dict(self.telemetry)
 
-    def _load_cache(self, vectors_path: Path, chunks_path: Path) -> bool:
-        if not vectors_path.is_file() or not chunks_path.is_file():
-            return False
-        try:
-            payload = json.loads(chunks_path.read_text(encoding="utf-8"))
-            if payload.get("schema") != INDEX_SCHEMA:
-                return False
-            if str(payload.get("model") or "") != self.model_tag:
-                return False
-            chunks = [CodeChunk.from_dict(item) for item in payload.get("chunks") or []]
-            matrix = _load_matrix(vectors_path)
-        except Exception as exc:  # noqa: BLE001 - a corrupt cache is a miss
-            LOGGER.warning("semantic cache unreadable, rebuilding: %s", exc)
-            return False
-        if matrix is None or getattr(matrix, "shape", (0, 0))[0] != len(chunks):
-            return False
-        self._chunks = chunks
-        self._matrix = matrix
-        return True
+    # ------------------------------------------------------------ digest cache
+    def _digest_cache_path(self) -> Path:
+        return self.cache_dir / DIGEST_CACHE_NAME
 
-    def _write_cache(self, vectors_path: Path, chunks_path: Path) -> bool:
+    def _load_digest_cache(self) -> dict[str, list[Any]]:
+        try:
+            payload = json.loads(
+                self._digest_cache_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return {
+            str(key): value for key, value in payload.items()
+            if isinstance(value, list)
+        }
+
+    def _save_digest_cache(self, digests: dict[str, list[Any]]) -> None:
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            _save_matrix(vectors_path, self._matrix)
+            self._digest_cache_path().write_text(
+                json.dumps(digests, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            # The digest cache only saves work; losing it costs hashing time,
+            # never correctness.
+            return
+
+    def _probe_legacy_cache(
+        self, files: list[tuple[str, Path]],
+    ) -> tuple[CacheStatus, Path] | None:
+        """Look for this corpus cached under an older schema-3 filename.
+
+        Only a fingerprint match counts: the cache directory holds many corpora
+        that share one model tag, so scanning by tag alone would mislabel another
+        repository's cache as ours and block a legitimate first build.
+        """
+
+        for fingerprint in legacy_repo_fingerprints(files):
+            _vectors, chunks = self._cache_paths(fingerprint)
+            if not chunks.is_file():
+                continue
+            try:
+                payload = json.loads(chunks.read_text(encoding="utf-8"))
+            except PermissionError:
+                return CacheStatus.ACCESS_DENIED, chunks
+            except (OSError, ValueError):
+                return CacheStatus.CORRUPT, chunks
+            if not isinstance(payload, dict):
+                return CacheStatus.CORRUPT, chunks
+            schema = payload.get("schema")
+            if isinstance(schema, str) and schema != INDEX_SCHEMA:
+                return CacheStatus.SCHEMA_MISMATCH, chunks
+            return CacheStatus.IDENTITY_UNKNOWN, chunks
+        return None
+
+    # ------------------------------------------------------------------- cache
+    def _load_cache(self, vectors_path: Path, chunks_path: Path) -> CacheStatus:
+        """Validate the cache and classify *why* it is unusable.
+
+        Returning a status (instead of a bool) is the fix for COST-12: a corrupt
+        cache used to be indistinguishable from an absent one, so the next step
+        silently rebuilt it with paid embedding calls.
+        """
+
+        if not chunks_path.is_file():
+            return CacheStatus.MISSING
+        if not vectors_path.is_file():
+            # The chunk manifest is written last; its presence without vectors
+            # is a half-published pair, not an ordinary miss.
+            return CacheStatus.CORRUPT
+        try:
+            payload = json.loads(chunks_path.read_text(encoding="utf-8"))
+        except PermissionError:
+            return CacheStatus.ACCESS_DENIED
+        except (OSError, ValueError) as exc:
+            LOGGER.warning("semantic cache unreadable: %s", type(exc).__name__)
+            return CacheStatus.CORRUPT
+        if not isinstance(payload, dict):
+            return CacheStatus.CORRUPT
+        if payload.get("schema") != INDEX_SCHEMA:
+            return CacheStatus.SCHEMA_MISMATCH
+        if payload.get("input_format") != INDEX_FORMAT:
+            return CacheStatus.IDENTITY_UNKNOWN
+        if str(payload.get("model") or "") != self.model_tag:
+            return CacheStatus.MODEL_MISMATCH
+        # A model name is not a deployment version: only an exact match (or
+        # unknown == unknown) may reuse embeddings built by another run.
+        if str(payload.get("model_deployment") or "unknown") != self.model_deployment:
+            return CacheStatus.MODEL_MISMATCH
+        raw_chunks = payload.get("chunks")
+        if not isinstance(raw_chunks, list):
+            return CacheStatus.CORRUPT
+        recorded_digest = payload.get("input_digest")
+        recorded_vectors = payload.get("vectors_sha256")
+        if not isinstance(recorded_digest, str) or not isinstance(recorded_vectors, str):
+            return CacheStatus.IDENTITY_UNKNOWN
+        if _chunks_digest(raw_chunks) != recorded_digest:
+            return CacheStatus.CORRUPT
+        try:
+            if sha256_bytes(vectors_path.read_bytes()) != recorded_vectors:
+                return CacheStatus.CORRUPT
+            matrix = _load_matrix(vectors_path)
+        except PermissionError:
+            return CacheStatus.ACCESS_DENIED
+        except Exception as exc:  # noqa: BLE001 - a corrupt cache is not a miss
+            LOGGER.warning("semantic vectors unreadable: %s", type(exc).__name__)
+            return CacheStatus.CORRUPT
+        chunks = []
+        try:
+            chunks = [CodeChunk.from_dict(item) for item in raw_chunks]
+        except (TypeError, ValueError, KeyError):
+            return CacheStatus.CORRUPT
+        shape = getattr(matrix, "shape", (0, 0))
+        if shape[0] != len(chunks) or shape[1] != payload.get("vector_dim"):
+            return CacheStatus.CORRUPT
+        self._chunks = chunks
+        self._matrix = matrix
+        self._cache_identity = {
+            "input_digest": recorded_digest,
+            "vectors_sha256": recorded_vectors,
+            "vector_dim": int(shape[1]),
+            "vector_dtype": str(payload.get("vector_dtype") or "unknown"),
+            "model_deployment": str(payload.get("model_deployment") or "unknown"),
+            "created_at": payload.get("created_at"),
+        }
+        return CacheStatus.VALID
+
+    def _write_cache(self, vectors_path: Path, chunks_path: Path) -> bool:
+        """Publish the pair with the chunk manifest as the commit marker.
+
+        The vectors land first (via ``os.replace``), the manifest last. A crash
+        between the two leaves a visible half-pair that :meth:`_load_cache`
+        classifies as ``CORRUPT`` instead of an innocent ``MISSING``, so the
+        next run reports it rather than silently paying for a rebuild.
+        """
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            vectors_tmp = vectors_path.with_name(
+                vectors_path.name[: -len(".npz")] + ".tmp.npz")
+            _save_matrix(vectors_tmp, self._matrix)
+            os.replace(vectors_tmp, vectors_path)
+            chunk_payload = [chunk.to_dict() for chunk in self._chunks]
+            shape = getattr(self._matrix, "shape", (0, 0))
             payload = {
                 "schema": INDEX_SCHEMA,
+                "input_format": INDEX_FORMAT,
                 "model": self.model_tag,
                 "embedding_model": getattr(self.client, "embedding_model", ""),
+                "model_deployment": self.model_deployment,
                 "repo_fingerprint": self._fingerprint,
+                "input_digest": _chunks_digest(chunk_payload),
+                "vector_dim": int(shape[1]) if len(shape) > 1 else 0,
+                "vector_dtype": "float32",
+                "vectors_sha256": sha256_bytes(vectors_path.read_bytes()),
+                "vectors_bytes": vectors_path.stat().st_size,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "chunk_count": len(self._chunks),
-                "chunks": [chunk.to_dict() for chunk in self._chunks],
+                "chunks": chunk_payload,
             }
-            chunks_path.write_text(
+            chunks_tmp = chunks_path.with_name(chunks_path.name + ".tmp")
+            chunks_tmp.write_text(
                 json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(chunks_tmp, chunks_path)
+            self._cache_identity = {
+                "input_digest": payload["input_digest"],
+                "vectors_sha256": payload["vectors_sha256"],
+                "vector_dim": payload["vector_dim"],
+                "vector_dtype": payload["vector_dtype"],
+                "model_deployment": payload["model_deployment"],
+                "created_at": payload["created_at"],
+            }
             return True
         except OSError as exc:
             LOGGER.warning("semantic cache write failed: %s", exc)
@@ -430,7 +707,17 @@ class SemanticCodeIndex:
         recall_k = min(self.recall_k, len(self._chunks))
         began = time.perf_counter()
         try:
-            query_vector = self.client.embed_texts([text])[0]
+            # The query is public advisory text, not target source: it gets its
+            # own export decision at the client boundary.
+            query_vector = self.client.embed_texts(
+                [text], contains_source=False)[0]
+        except (RemoteCallDenied, SpendBlocked) as exc:
+            return {
+                "status": "remote_denied",
+                "reason": str(getattr(exc, "reason", type(exc).__name__)),
+                "results": [],
+                "telemetry": self.telemetry_snapshot(),
+            }
         except Exception as exc:  # noqa: BLE001 - fail-open
             return {
                 "status": "embedding_failed",
@@ -448,8 +735,15 @@ class SemanticCodeIndex:
         try:
             order = self.client.rerank(
                 text, [chunk.embed_input for chunk in candidates],
-                top_n=max(1, int(top_k)))
+                top_n=max(1, int(top_k)), contains_source=True)
             ranked = [(candidates[idx], score) for idx, score in order]
+        except (RemoteCallDenied, SpendBlocked) as exc:
+            # A denied rerank still has usable vector order, but the trace must
+            # say "blocked", not "unavailable": the two have different owners.
+            rerank_status = "blocked"
+            rerank_reason = str(getattr(exc, "reason", type(exc).__name__))
+            ranked = [(chunk, vector_scores.get(index, 0.0))
+                      for index, chunk in enumerate(candidates)][: max(1, int(top_k))]
         except Exception as exc:  # noqa: BLE001 - degrade to vector order
             rerank_status = "unavailable"
             rerank_reason = type(exc).__name__
@@ -628,7 +922,9 @@ def _load_matrix(path: Path) -> Any:
 
 
 __all__ = [
+    "CacheStatus",
     "CodeChunk",
+    "INDEX_FORMAT",
     "INDEX_SCHEMA",
     "SemanticCodeIndex",
     "chunk_file",

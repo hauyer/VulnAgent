@@ -140,6 +140,18 @@ class Settings(BaseSettings):
 
     storage_backend: str = "memory"
     sqlite_path: str = "artifacts/vulnagent.db"
+    #: Read-only tree of producer-written behavioral-regression receipts
+    #: (``<root>/<candidate_id>.json`` + ``<root>/expectations/<candidate_id>.json``).
+    #: The fix gate reads it and never writes it; a missing receipt is
+    #: ``unavailable``, never a pass.
+    behavior_receipts_root: str = "artifacts/behavior_receipts"
+    #: Opt-in T0-T4 gate. When true, a receipt is accepted only if the frozen
+    #: commitment, build binding and byte-pinned observation manifest also exist
+    #: and agree. Default false keeps historical receipt-only trees readable.
+    behavior_require_observation_bundle: bool = False
+    #: Comma-separated producer ids trusted for strict acceptance. Empty means
+    #: the strict path rejects every producer instead of treating empty as "all".
+    behavior_trusted_producers: str = ""
 
     # V0.7 research track (0day-capability harness). Default OFF so the
     # course track is byte-for-byte unaffected; enabling it mounts the
@@ -189,11 +201,54 @@ class Settings(BaseSettings):
     research_budget_tokens: int = 400_000
     research_budget_kernel_actions: int = 200
 
+    # ---- Remote model governance (COST-01/02, 2026-12-12 audit) ----
+    # A feature switch says "this stage wants retrieval"; it never authorizes a
+    # paid third-party call. These flags are the authorization layer, and they
+    # default closed: no embedding, rerank, chat export or source upload happens
+    # unless the operator opts in per operation.
+    remote_model_calls_enabled: bool = False
+    remote_embedding_enabled: bool = False
+    remote_rerank_enabled: bool = False
+    remote_code_upload_enabled: bool = False
+    # Strict budget semantics: a missing/unusable ledger blocks the call instead
+    # of degrading to "unmetered". A provider response without usage is still
+    # recorded as unknown (never zero) and pauses further strict-budget calls.
+    model_budget_enforced: bool = True
+    model_require_usage_reporting: bool = True
+    # Deterministic request/byte ceilings are reserved *before* sending. Token
+    # budgets have no trustworthy pre-send upper bound: they are charged from the
+    # provider-reported total and block the next paid request once negative.
+    model_daily_request_budget: int = 1_500
+    model_daily_upload_bytes: int = 64_000_000
+    model_daily_token_budget: int = 1_000_000
+    # Cumulative caps for this machine. ``None`` keeps the historical behaviour
+    # of reusing the daily numbers; set them when the lifetime cap must differ
+    # (a cumulative budget is usually much larger than one day's).
+    model_account_request_budget: int | None = None
+    model_account_upload_bytes: int | None = None
+    model_account_token_budget: int | None = None
+    model_task_request_budget: int = 30
+    model_task_token_budget: int = 50_000
+    model_batch_request_budget: int = 150
+    # No trusted pre-send token upper bound exists, so N concurrent attempts can
+    # each pass the same balance check. This caps how many are in flight per
+    # scope at once (0 = unlimited). Set ``model_require_token_upper_bound`` to
+    # refuse unbounded calls outright instead of merely bounding the overshoot.
+    model_max_inflight_attempts_per_scope: int = 2
+    model_require_token_upper_bound: bool = False
+    model_spend_ledger_path: str = "_external/model_spend.sqlite3"
+    # One logical call may retry, but never more than this many HTTP attempts
+    # (429 waits included) before the call is abandoned.
+    embedding_max_total_http_attempts: int = 2
+
     # Neural code retrieval (dense recall + cross-encoder rerank). Disabled by
     # default: the historical offline test suite must never reach the gateway
     # implicitly, and CLIs opt in with ``--semantic-search`` / ``--neural-rerank``.
     semantic_retrieval_enabled: bool = False
     embedding_model: str = "bge-m3"
+    # Deployment identity (image digest / revision) when the gateway exposes
+    # one. Empty means "unknown": caches then only match other unknown builds.
+    embedding_model_deployment: str = ""
     rerank_model: str = "bge-reranker-v2-m3"
     embedding_timeout_seconds: float = 60.0
     semantic_index_max_chunks: int = 4_000
@@ -310,6 +365,21 @@ class Settings(BaseSettings):
     def _require_positive_embedding_timeout(cls, value: float) -> float:
         if value <= 0:
             raise ValueError("embedding timeout must be positive")
+        return value
+
+    @field_validator(
+        "model_daily_request_budget",
+        "model_daily_upload_bytes",
+        "model_daily_token_budget",
+        "model_task_request_budget",
+        "model_task_token_budget",
+        "model_batch_request_budget",
+        "embedding_max_total_http_attempts",
+    )
+    @classmethod
+    def _require_positive_model_budget(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 1:
+            raise ValueError("model budget limits must be positive integers")
         return value
 
     @field_validator("embedding_model", "rerank_model")

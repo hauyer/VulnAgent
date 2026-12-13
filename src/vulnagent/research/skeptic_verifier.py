@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
-from vulnagent.llm.base import LLMMessage, LLMToolDefinition
+from vulnagent.llm.base import LLMMessage, LLMToolDefinition, LLMUsage
 
 __all__ = [
     "REFUTATION_KINDS",
@@ -139,6 +139,9 @@ class SkepticReview:
     elapsed_seconds: float = 0.0
     budget_exhausted: int = 0
     timed_out: int = 0
+    # Provider usage for every logical call this review issued. Without this the
+    # Skeptic spent quota the run manifest never counted (COST-04).
+    usage_records: list[LLMUsage] = field(default_factory=list)
 
     @property
     def telemetry(self) -> dict[str, Any]:
@@ -154,6 +157,9 @@ class SkepticReview:
             "demoted": len(self.demoted_ids),
             "tool_calls": self.tool_calls,
             "model_calls": self.model_calls,
+            "metered_calls": sum(
+                1 for usage in self.usage_records if usage.available),
+            "usage_records": len(self.usage_records),
             "elapsed_seconds": round(self.elapsed_seconds, 2),
             "budget_exhausted": self.budget_exhausted,
             "timed_out": self.timed_out,
@@ -302,6 +308,16 @@ class SkepticVerifier:
         self.prefetch_excerpt = bool(prefetch_excerpt)
         self.excerpt_radius = max(1, int(excerpt_radius))
         self.excerpt_max_chars = max(200, int(excerpt_max_chars))
+        # Per-review buffer; assigned to ``SkepticReview.usage_records`` at the
+        # end so the run manifest can account these calls.
+        self._usage_records: list[LLMUsage] = []
+
+    def _note_usage(self, response: Any) -> None:
+        """Keep provider usage from one logical call (never inferred tokens)."""
+
+        usage = getattr(response, "usage", None)
+        if isinstance(usage, LLMUsage):
+            self._usage_records.append(usage)
 
     def _excerpt_for(self, candidate: SkepticCandidate) -> str:
         """Entry/sink windows read from disk, for the model to quote from."""
@@ -342,6 +358,7 @@ class SkepticVerifier:
         if self.llm is None:
             review.errors.append("no_llm")
             return review
+        self._usage_records = []
         selected = list(candidates)[: self.max_top]
         started = time.monotonic()
         deadline = started + self.total_timeout_seconds
@@ -385,13 +402,33 @@ class SkepticVerifier:
             if verdict.demotable:
                 review.demoted_ids.append(candidate.candidate_id)
         review.elapsed_seconds = time.monotonic() - started
+        review.usage_records = list(self._usage_records)
         return review
 
     async def _ask(self, prompt: str, budget: int) -> str:
-        """One bounded call; returns the final content or ``""``."""
+        """One bounded call; returns the final content or ``""``.
+
+        ``generate_with_usage`` is preferred when the provider exposes it, so
+        the tokens this reviewer spends become part of the run's usage ledger
+        instead of silently disappearing from the manifest (COST-04).
+        """
         kwargs: dict[str, Any] = {"max_tokens": budget}
         if self.reasoning_effort is not None:
             kwargs["reasoning_effort"] = self.reasoning_effort
+        metered = getattr(self.llm, "generate_with_usage", None)
+        if callable(metered):
+            try:
+                response = await asyncio.wait_for(
+                    metered(prompt, **kwargs),
+                    timeout=self.per_candidate_timeout_seconds,
+                )
+            except (TypeError, ValueError):
+                response = await asyncio.wait_for(
+                    metered(prompt),
+                    timeout=self.per_candidate_timeout_seconds,
+                )
+            self._note_usage(response)
+            return str(getattr(response, "text", response) or "")
         try:
             raw = await asyncio.wait_for(
                 self.llm.generate(prompt, **kwargs),
@@ -441,6 +478,7 @@ class SkepticVerifier:
             )
         except Exception:  # noqa: BLE001 - fall back to the JSON-text path
             return None
+        self._note_usage(response)
         calls = getattr(response, "tool_calls", ()) or ()
         for call in calls:
             if getattr(call, "name", "") != "submit_verdict":
