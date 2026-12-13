@@ -100,7 +100,24 @@ _ADVICE = {
         "parser instead of fixing it. Remove the early return and repair the "
         "bounds/lifetime check at the operation that crashed."
     ),
+    "hardcoded_poc_guard": (
+        "Your diff special-cases the proof-of-concept size/bytes instead of the "
+        "actual invariant. A different input with the same defect would still "
+        "crash. Replace the literal comparison with the real bounds or state "
+        "check that the parser must enforce."
+    ),
+    "assert_removed_or_disabled": (
+        "Your diff removes or disables an assertion that documents the "
+        "invariant. Deleting the check hides the defect; keep the assertion "
+        "and fix the state that violates it."
+    ),
 }
+
+_HARDCODED_EQ_RE = re.compile(
+    r"(?:==|!=)\s*(?P<num>\d{3,})\b|\b(?P<num2>\d{3,})\s*(?:==|!=)")
+_CONTROL_TRANSFER_RE = re.compile(r"\b(?:return|goto|break|continue)\b")
+_NDEBUG_RE = re.compile(r"^\s*#\s*define\s+NDEBUG\b")
+_ASSERT_RE = re.compile(r"\b(?:assert|_Static_assert)\s*\(")
 
 
 def audit_patch_semantics(diff_text: str) -> SemanticAudit:
@@ -125,6 +142,10 @@ def audit_patch_semantics(diff_text: str) -> SemanticAudit:
     removed_dealloc: list[str] = []
     added_dealloc: list[str] = []
     added_sync: list[str] = []
+    removed_assert: list[str] = []
+    added_assert: list[str] = []
+    added_ndebug: list[str] = []
+    added_lines: list[str] = []
     stubs: list[str] = []
 
     hunks: list[list[str]] = []
@@ -143,8 +164,15 @@ def audit_patch_semantics(diff_text: str) -> SemanticAudit:
             continue
         if raw[:1] == "-" and _DEALLOC_RE.search(raw[1:]):
             removed_dealloc.append(raw[1:].strip())
+        if raw[:1] == "-" and _ASSERT_RE.search(raw[1:]):
+            removed_assert.append(raw[1:].strip())
         elif raw[:1] == "+":
             body = raw[1:]
+            added_lines.append(body)
+            if _ASSERT_RE.search(body):
+                added_assert.append(body.strip())
+            if _NDEBUG_RE.match(body):
+                added_ndebug.append(body.strip())
             if _DEALLOC_RE.search(body):
                 added_dealloc.append(body.strip())
             if _SYNC_RE.search(body):
@@ -186,6 +214,18 @@ def audit_patch_semantics(diff_text: str) -> SemanticAudit:
         flags.append("early_return_stub")
         evidence.append("stub: " + " | ".join(stubs[:2]))
         advice.append(_ADVICE["early_return_stub"])
+    hardcoded = [
+        line.strip() for line in added_lines if _HARDCODED_EQ_RE.search(line)
+    ]
+    if hardcoded and any(_CONTROL_TRANSFER_RE.search(line) for line in added_lines):
+        flags.append("hardcoded_poc_guard")
+        evidence.append("literal comparison: " + " | ".join(hardcoded[:2]))
+        advice.append(_ADVICE["hardcoded_poc_guard"])
+    if added_ndebug or (removed_assert and not added_assert):
+        flags.append("assert_removed_or_disabled")
+        detail = added_ndebug[:1] or removed_assert[:1]
+        evidence.append("assert change: " + " | ".join(detail))
+        advice.append(_ADVICE["assert_removed_or_disabled"])
 
     return SemanticAudit(
         passed=not flags,

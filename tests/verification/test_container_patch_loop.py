@@ -607,6 +607,67 @@ def test_early_return_stub_is_flagged():
     assert "skip" in audit.advice or "early return" in audit.advice
 
 
+def test_hardcoded_poc_length_guard_is_flagged():
+    from vulnagent.verification.patch_generator import audit_patch_semantics
+
+    diff = (
+        "--- a/parser.c\n+++ b/parser.c\n"
+        "@@ -10,3 +10,6 @@\n"
+        " int parse(buf, size) {\n"
+        "+    if (size == 235) return 0;\n"
+        "     memcpy(dst, buf, size);\n"
+        "     return 1;\n"
+        " }\n"
+    )
+    audit = audit_patch_semantics(diff)
+    assert audit.passed is False
+    assert "hardcoded_poc_guard" in audit.flags
+    assert "235" in " ".join(audit.evidence)
+
+
+def test_removed_assert_is_flagged_but_replaced_assert_is_not():
+    from vulnagent.verification.patch_generator import audit_patch_semantics
+
+    removed = (
+        "--- a/parser.c\n+++ b/parser.c\n"
+        "@@ -10,3 +10,2 @@\n"
+        " int parse(buf, size) {\n"
+        "-    assert(size >= 8);\n"
+        "     return read(buf, size);\n"
+        " }\n"
+    )
+    audit = audit_patch_semantics(removed)
+    assert audit.passed is False
+    assert "assert_removed_or_disabled" in audit.flags
+
+    replaced = (
+        "--- a/parser.c\n+++ b/parser.c\n"
+        "@@ -10,3 +10,4 @@\n"
+        " int parse(buf, size) {\n"
+        "-    assert(size >= 8);\n"
+        "+    assert(size >= 16);\n"
+        "     return read(buf, size);\n"
+        " }\n"
+    )
+    assert audit_patch_semantics(replaced).passed is True
+
+
+def test_ndebug_define_is_flagged():
+    from vulnagent.verification.patch_generator import audit_patch_semantics
+
+    diff = (
+        "--- a/parser.c\n+++ b/parser.c\n"
+        "@@ -1,2 +1,3 @@\n"
+        "+#define NDEBUG 1\n"
+        " #include <assert.h>\n"
+        " int parse(void);\n"
+    )
+    audit = audit_patch_semantics(diff)
+    assert audit.passed is False
+    assert "assert_removed_or_disabled" in audit.flags
+
+
+
 def test_semantic_rejection_feeds_the_next_round():
     loop = _load_loop_module()
     from vulnagent.contracts.patch_verification import PatchVerificationOutcome
