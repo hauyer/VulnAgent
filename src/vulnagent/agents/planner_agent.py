@@ -6,6 +6,7 @@ from typing import Any
 from vulnagent.agents.base import BaseAgent
 from vulnagent.contracts import (
     ANALYSIS_MODE_KEY,
+    ANALYSIS_MODE_COURSE_TASK,
     ANALYSIS_MODE_RESEARCH,
     AgentMessage,
     AgentMessageType,
@@ -81,6 +82,10 @@ class PlannerAgent(BaseAgent):
         if task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_RESEARCH:
             selected_agents = ["fuzz", "verification", "reviewer", "report"]
             requested_capabilities = ["fuzz.execute", "verification.verify", "report.generate"]
+        if task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_COURSE_TASK:
+            analyzer = "course_task"
+            selected_agents = [analyzer, "verification", "reviewer", "report"]
+            requested_capabilities = ["verification.verify", "report.generate"]
         prepare_without_model = (
             task.target.metadata.get(ANALYSIS_MODE_KEY) == ANALYSIS_MODE_RESEARCH
             and task.target.metadata.get("execute") is not True

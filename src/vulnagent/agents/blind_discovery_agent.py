@@ -150,6 +150,8 @@ class BlindDiscoveryAgent(BaseAgent):
         seed_dir = Path(str(meta.get("seed_dir", self.workdir / "seeds")))
         return AgentTargetSpec(
             opaque_case_id=str(meta.get("opaque_case_id", task.task_id)),
+            task_id=task.task_id,
+            target_id=task.target.target_id,
             target_path=Path(str(meta.get("target_path", task.target.path))),
             target_sha256=meta.get("target_sha256"),
             seed_dir=seed_dir,

@@ -34,9 +34,12 @@ _TAINT_STATUS = "taint_status"
 #: * ``report/generator.py`` projects the SAME information under
 #:   ``content["taint_reachability"]`` keyed by the stage's ``status``, so it
 #:   never spells ``taint_status``.
+#: * ``research/hypothesis_portfolio.py`` reads the annotation only to order
+#:   open leads; it never rejects or filters a lead by taint status.
 _ANNOTATION_FILES = {
     "research/hypothesis.py",
     "research/hypothesis_generator.py",
+    "research/hypothesis_portfolio.py",
     "automation/discovery.py",
 }
 
@@ -45,6 +48,7 @@ _ANNOTATION_FILES = {
 _REQUIRED_ANNOTATION_SITES = {
     "research/hypothesis.py",
     "research/hypothesis_generator.py",
+    "research/hypothesis_portfolio.py",
     "automation/discovery.py",
 }
 

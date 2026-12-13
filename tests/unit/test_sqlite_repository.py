@@ -366,13 +366,13 @@ async def test_profile_services_restore_completed_context_after_restart(
     persisted_evidence_ids: set[str] = set()
     original_atomic_save = SQLiteRepository.save_context_with_evidence
 
-    def capture_atomic_save(repository, context):
+    def capture_atomic_save(repository, context, *, lease=None):
         checkpoint_snapshots.append((
             context.task.status.value,
             len(context.messages),
             len(context.evidence),
         ))
-        snapshot = original_atomic_save(repository, context)
+        snapshot = original_atomic_save(repository, context, lease=lease)
         persisted_evidence_ids.update(
             item.evidence_id for item in repository.list_by_task(
                 context.task.task_id,
@@ -454,6 +454,232 @@ def test_sqlite_task_lease_is_exclusive_and_expired_owner_can_be_replaced(
     assert not first.refresh_task_lease(task.task_id, "owner-a", lease_seconds=1.0)
     assert not first.release_task_lease(task.task_id, "owner-a")
     assert second.release_task_lease(task.task_id, "owner-b")
+
+
+# --------------------------------------------------------------------------- #
+# P0-05: generation-bound leases keep a superseded writer from committing
+# --------------------------------------------------------------------------- #
+def _lease_task(repository: SQLiteRepository) -> Task:
+    return repository.create_task(
+        Target(target_id="fenced-target", path="unused.py",
+               target_type=TargetType.SOURCE)
+    )
+
+
+def _clock_pair(*repositories: SQLiteRepository) -> list[float]:
+    now = [1000.0]
+    for repository in repositories:
+        repository._clock = lambda: now[0]
+    return now
+
+
+def test_expired_writer_cannot_overwrite_new_owner(tmp_path: Path) -> None:
+    from vulnagent.contracts import TaskLeaseLostError
+
+    database = tmp_path / "fenced.db"
+    first = SQLiteRepository(database)
+    second = SQLiteRepository(database)
+    now = _clock_pair(first, second)
+    task = _lease_task(first)
+
+    lease_a = first.acquire_write_lease(task.task_id, "owner-a", lease_seconds=10)
+    assert lease_a is not None and lease_a.generation == 1
+    first.save_owned_context_with_evidence(
+        AnalysisContext(task=task, metadata={"version": "A"}), lease=lease_a,
+    )
+
+    now[0] += 11
+    lease_b = second.acquire_write_lease(task.task_id, "owner-b", lease_seconds=10)
+    assert lease_b is not None and lease_b.generation > lease_a.generation
+    second.save_owned_context_with_evidence(
+        AnalysisContext(task=task, metadata={"version": "B"}), lease=lease_b,
+    )
+
+    with pytest.raises(TaskLeaseLostError):
+        first.save_owned_context_with_evidence(
+            AnalysisContext(task=task, metadata={"version": "A"}), lease=lease_a,
+        )
+
+    saved = second.get_context(task.task_id)
+    assert saved is not None and saved.metadata["version"] == "B"
+    assert first.release_write_lease(lease_a) is False
+    assert second.release_write_lease(lease_b) is True
+
+
+def test_stale_writer_cannot_advance_task_or_overwrite_terminal(tmp_path: Path) -> None:
+    from vulnagent.contracts import TaskLeaseLostError
+
+    database = tmp_path / "fenced-stage.db"
+    first = SQLiteRepository(database)
+    second = SQLiteRepository(database)
+    now = _clock_pair(first, second)
+    task = _lease_task(first)
+
+    lease_a = first.acquire_write_lease(task.task_id, "owner-a", lease_seconds=10)
+    assert lease_a is not None
+    now[0] += 11
+    lease_b = second.acquire_write_lease(task.task_id, "owner-b", lease_seconds=60)
+    assert lease_b is not None
+
+    with pytest.raises(TaskLeaseLostError):
+        first.update_task_with_context(
+            AnalysisContext(task=task), status=TaskStatus.PROFILING, lease=lease_a,
+        )
+    with pytest.raises(TaskLeaseLostError):
+        first.update_task_with_context(
+            AnalysisContext(task=task), status=TaskStatus.FAILED, lease=lease_a,
+        )
+
+    stored = second.get_task(task.task_id)
+    assert stored is not None and stored.status is TaskStatus.CREATED
+
+
+def test_same_owner_string_with_old_generation_is_rejected(tmp_path: Path) -> None:
+    from vulnagent.contracts import TaskLeaseLostError
+
+    repository = SQLiteRepository(tmp_path / "fenced-same-owner.db")
+    now = _clock_pair(repository)
+    task = _lease_task(repository)
+
+    first = repository.acquire_write_lease(task.task_id, "same-owner", lease_seconds=10)
+    assert first is not None
+    assert repository.release_write_lease(first) is True
+    second = repository.acquire_write_lease(task.task_id, "same-owner", lease_seconds=10)
+    assert second is not None and second.generation == first.generation + 1
+
+    with pytest.raises(TaskLeaseLostError):
+        repository.save_owned_context_with_evidence(
+            AnalysisContext(task=task), lease=first,
+        )
+    assert repository.refresh_task_lease(
+        task.task_id, "same-owner", lease_seconds=10, generation=first.generation,
+    ) is False
+    assert repository.refresh_task_lease(
+        task.task_id, "same-owner", lease_seconds=10, generation=second.generation,
+    ) is True
+
+
+def test_unleased_write_is_refused_while_another_owner_runs(tmp_path: Path) -> None:
+    from vulnagent.contracts import TaskLeaseLostError
+
+    repository = SQLiteRepository(tmp_path / "fenced-unleased.db")
+    _clock_pair(repository)
+    task = _lease_task(repository)
+    assert repository.acquire_write_lease(
+        task.task_id, "owner-a", lease_seconds=60) is not None
+
+    with pytest.raises(TaskLeaseLostError):
+        repository.save_context_with_evidence(AnalysisContext(task=task))
+
+
+def test_legacy_single_row_writes_are_fenced_too(tmp_path: Path) -> None:
+    """save_context/update_task must not overwrite a live lease owner.
+
+    The atomic bundle APIs were already fenced; these two narrower entry points
+    used to write straight through, which let an unleased instance replace the
+    active owner's Task and Context.
+    """
+
+    from vulnagent.contracts import TaskLeaseLostError
+
+    first = SQLiteRepository(tmp_path / "fenced-legacy.db")
+    second = SQLiteRepository(tmp_path / "fenced-legacy.db")
+    _clock_pair(first)
+    task = _lease_task(first)
+    lease = second.acquire_write_lease(task.task_id, "owner-b", lease_seconds=60)
+    assert lease is not None
+
+    with pytest.raises(TaskLeaseLostError):
+        first.save_context(AnalysisContext(task=task, metadata={"version": "A"}))
+    with pytest.raises(TaskLeaseLostError):
+        first.update_task(task.task_id, metadata={"version": "A"})
+    with pytest.raises(TaskLeaseLostError):
+        first.replace_metadata(task.task_id, {"version": "A"})
+
+    # The owner can still write, and its own credential keeps working.
+    stored = second.save_context(
+        AnalysisContext(task=task, metadata={"version": "B"}), lease=lease)
+    assert stored.metadata["version"] == "B"
+    assert second.update_task(
+        task.task_id, metadata={"phase": "owner"}, lease=lease).metadata["phase"] == "owner"
+
+
+def test_lease_task_identity_cannot_be_swapped(tmp_path: Path) -> None:
+    from vulnagent.contracts import TaskLease, TaskLeaseLostError
+
+    repository = SQLiteRepository(tmp_path / "fenced-identity.db")
+    _clock_pair(repository)
+    task = _lease_task(repository)
+    other = _lease_task(repository)
+    lease = repository.acquire_write_lease(task.task_id, "owner-a", lease_seconds=60)
+    assert lease is not None
+
+    borrowed = TaskLease(task_id=other.task_id, owner_id=lease.owner_id,
+                         generation=lease.generation)
+    with pytest.raises(TaskLeaseLostError):
+        repository.save_owned_context_with_evidence(
+            AnalysisContext(task=other), lease=borrowed,
+        )
+
+
+def test_old_database_is_migrated_once_with_a_generation_column(tmp_path: Path) -> None:
+    database = tmp_path / "legacy-lease.db"
+    connection = sqlite3.connect(database)
+    connection.executescript(
+        """
+        CREATE TABLE task_leases (
+            task_id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            lease_until REAL NOT NULL
+        );
+        INSERT INTO task_leases(task_id, owner_id, lease_until)
+        VALUES ('legacy-task', 'owner-old', 0.0);
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    first = SQLiteRepository(database)
+    second = SQLiteRepository(database)
+    now = _clock_pair(first, second)
+    _ = now
+
+    with first._connect() as connection:
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(task_leases)")]
+    assert columns.count("generation") == 1
+
+    lease = first.acquire_write_lease("legacy-task", "owner-new", lease_seconds=30)
+    assert lease is not None and lease.generation == 1
+
+
+def test_lease_expiry_within_a_write_is_rolled_back(tmp_path: Path) -> None:
+    """The second ownership check must roll the whole write back."""
+    from vulnagent.contracts import TaskLeaseLostError
+
+    repository = SQLiteRepository(tmp_path / "fenced-midwrite.db")
+    now = _clock_pair(repository)
+    task = _lease_task(repository)
+    lease = repository.acquire_write_lease(task.task_id, "owner-a", lease_seconds=10)
+    assert lease is not None
+
+    original = repository._write_context_bundle
+
+    def expire_then_write(connection, snapshot):
+        original(connection, snapshot)
+        # simulate a long write during which the lease expired
+        now[0] += 11
+
+    repository._write_context_bundle = expire_then_write
+    try:
+        with pytest.raises(TaskLeaseLostError):
+            repository.save_owned_context_with_evidence(
+                AnalysisContext(task=task, metadata={"version": "expired"}),
+                lease=lease,
+            )
+    finally:
+        repository._write_context_bundle = original
+
+    assert repository.get_context(task.task_id) is None
 
 
 @pytest.mark.asyncio
@@ -1727,9 +1953,11 @@ async def test_orchestrator_recovers_only_durable_completed_fuzz_result(
                 message for message in resumed.messages
                 if message.message_type is AgentMessageType.FUZZ_RESULT
             )
-            assert restored_message.payload["metadata"]["diagnostic"].endswith(
-                "…[truncated]"
-            )
+            # P1-05: the merged fact keeps its full text; only the display
+            # projection is bounded. The projection lives in the runtime trace
+            # (see tests/unit/test_output_guard.py), not in the Task metadata.
+            assert len(
+                restored_message.payload["metadata"]["diagnostic"]) == 8000
             restored_receipt = next(
                 item for item in resumed.evidence
                 if item.source == "agent_runtime.fuzz_result_checkpoint"

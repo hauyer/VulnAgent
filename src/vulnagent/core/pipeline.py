@@ -1,8 +1,12 @@
 """Single-stage agent execution and context aggregation."""
 
+from copy import deepcopy
 from dataclasses import dataclass
+from typing import Any
 
 from vulnagent.agents.base import BaseAgent
+from vulnagent.utils.task_progress import observe_stage_progress
+from vulnagent.utils.collaboration import record_quality_advice_messages
 from vulnagent.contracts import (
     AgentResult,
     AnalysisContext,
@@ -22,8 +26,36 @@ class PipelineStage:
 class Pipeline:
     """Execute one runtime-selected stage and aggregate its result."""
 
-    async def execute_stage(self, stage: PipelineStage, context: AnalysisContext) -> AgentResult:
-        return await stage.agent.run(context.task, context)
+    async def execute_stage(
+        self, stage: PipelineStage, context: AnalysisContext, *,
+        metadata_updates: dict[str, Any] | None = None,
+        allowed_metadata: tuple[str, ...] = (),
+    ) -> AgentResult:
+        """Give the agent an isolated input. Only stage-owned metadata may return."""
+        inputs = context.model_copy(deep=True)
+
+        def record(item, persist):
+            # The budget is a recovery input for durable progress, even when
+            # the stage never returns. Do not publish any other draft writes.
+            keys = [key for key in ("task_budget", "verification_reserve_ms")
+                    if key in allowed_metadata and key in inputs.metadata]
+            previous = context.metadata.copy()
+            context.metadata.update({key: deepcopy(inputs.metadata[key]) for key in keys})
+            try:
+                persist(item)
+            except BaseException:
+                context.metadata = previous
+                raise
+            if not any(e.evidence_id == item.evidence_id for e in inputs.evidence):
+                inputs.evidence.append(item.model_copy(deep=True))
+
+        with observe_stage_progress(record):
+            result = await stage.agent.run(inputs.task, inputs)
+        if metadata_updates is not None:
+            for key in allowed_metadata:
+                if key in inputs.metadata:
+                    metadata_updates[key] = deepcopy(inputs.metadata[key])
+        return result
 
     @staticmethod
     def merge(
@@ -33,7 +65,8 @@ class Pipeline:
         replace_findings: bool = False,
         stage_route: str | None = None,
     ) -> None:
-        context.messages.extend(result.messages)
+        """Preflight the entire result before publishing any of its collections."""
+        result = result.model_copy(deep=True)
         if replace_findings:
             missing_ids = Pipeline._undeclared_finding_drops(context.findings, result)
             if missing_ids:
@@ -42,9 +75,7 @@ class Pipeline:
                     "Finding replacement dropped candidates without declaration "
                     f"(route={route}): missing ids={missing_ids}"
                 )
-            context.findings = result.findings
-        else:
-            context.findings.extend(result.findings)
+        evidence = list(context.evidence)
         existing_evidence = {item.evidence_id: item for item in context.evidence}
         for item in result.evidence:
             previous = existing_evidence.get(item.evidence_id)
@@ -56,8 +87,12 @@ class Pipeline:
                         f"Evidence ID conflicts during Pipeline merge: {item.evidence_id}"
                     )
                 continue
-            context.evidence.append(item)
+            evidence.append(item)
             existing_evidence[item.evidence_id] = item
+        context.messages.extend(result.messages)
+        record_quality_advice_messages(context, result.messages)
+        context.findings = result.findings if replace_findings else [*context.findings, *result.findings]
+        context.evidence = evidence
         context.verifications.extend(result.verifications)
         context.reports.extend(result.reports)
         context.artifacts.extend(result.artifacts)
@@ -90,6 +125,8 @@ class Pipeline:
         # demanding a second, redundant one.
         for item in result.findings:
             duplicates = (item.metadata or {}).get("duplicate_ids") or ()
+            if not isinstance(duplicates, (list, tuple, set)):
+                raise ValueError("duplicate_ids must be a sequence of finding ids")
             declared.update(str(duplicate) for duplicate in duplicates)
         output_ids = {item.vulnerability_id for item in result.findings}
         missing: list[str] = []

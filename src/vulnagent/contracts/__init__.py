@@ -11,7 +11,7 @@ from .course_task import (
 )
 from .evidence import Evidence, EvidenceRepository, EvidenceType
 from .evidence_v2 import EvidenceV2
-from .errors import ContractValidationError, ModuleExecutionError, ModuleTimeoutError, ToolUnavailableError, VulnAgentError
+from .errors import ContractValidationError, ModuleExecutionError, ModuleTimeoutError, TaskLeaseLostError, ToolUnavailableError, VulnAgentError
 from .events import DomainEvent, EventType
 from .fuzz import (
     FuzzEngine,
@@ -43,6 +43,7 @@ from .task import (
     TaskRepository,
     TaskStatus,
 )
+from .task_lease import TaskLease
 from .tool import (
     ArtifactRef,
     NormalizedToolFinding,

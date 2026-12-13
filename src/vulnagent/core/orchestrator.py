@@ -1,7 +1,9 @@
 """System-level task lifecycle owner for the V0.2 agent runtime."""
 
 import asyncio
+from contextlib import ExitStack, contextmanager
 import logging
+import time
 from uuid import uuid4
 from typing import Any, Awaitable, Callable, Iterable
 
@@ -17,9 +19,12 @@ from vulnagent.contracts import (
     EventType,
     ModuleExecutionError,
     Task,
+    TaskLease,
+    TaskLeaseLostError,
     TaskRepository,
     TaskStatus,
 )
+from vulnagent.contracts.common import utc_now
 from vulnagent.core.event_bus import EventBus
 from vulnagent.core.context_store import ContextRepository, InMemoryContextStore
 from vulnagent.core.state_manager import StateManager
@@ -36,6 +41,7 @@ from vulnagent.core.checkpoint import (
     validate_in_progress_verification_checkpoint,
 )
 from vulnagent.utils.task_progress import bind_task_progress_recorder
+from vulnagent.utils.terminal_snapshot import bind_terminal_reports
 from vulnagent.agent_runtime.fuzz_recovery import (
     DISCOVERY_FUZZ_RESULT_CHECKPOINT_SCHEMA,
     FUZZ_RESULT_CHECKPOINT_SOURCE,
@@ -108,6 +114,10 @@ class Orchestrator:
         # 防止同一个 task_id 同时进入两次运行流程。
         self._running_task_ids: set[str] = set()
         self._lease_lost_task_ids: set[str] = set()
+        #: Fencing credential of the execution that owns each running Task.
+        #: Every checkpoint/terminal write presents it so the storage adapter
+        #: can refuse a superseded writer inside its own transaction.
+        self._write_leases: dict[str, TaskLease] = {}
         self._partial_evidence_event_ids: dict[str, set[str]] = {}
 
     async def run(
@@ -132,26 +142,42 @@ class Orchestrator:
                 f"Unknown task: {task_id}"
             )
 
+        # Do not start work that cannot be committed as a unit. Independent
+        # durable adapters cannot roll one another back after a failed write.
+        repositories = (self.task_manager, self.evidence_store, self.context_repository)
+        shared = self.task_manager is self.evidence_store is self.context_repository
+        if not (
+            shared and callable(getattr(self.task_manager, "update_task_with_context", None))
+            and callable(getattr(self.context_repository, "save_context_with_evidence", None))
+        ) and not all(callable(getattr(repo, "memory_transaction", None)) for repo in repositories):
+            raise RuntimeError("Task, context and evidence require a shared atomic commit boundary")
+
         lease_store = self._task_lease_store()
         lease_owner = f"orchestrator:{uuid4().hex}"
-        lease_acquired = False
+        lease: TaskLease | None = None
         if lease_store is not None:
-            lease_acquired = bool(lease_store.acquire_task_lease(
+            acquired = lease_store.acquire_task_lease(
                 task_id, lease_owner, lease_seconds=90.0,
-            ))
-            if not lease_acquired:
+            )
+            lease = acquired if isinstance(acquired, TaskLease) else None
+            if acquired is None or acquired is False:
                 raise TaskLeaseBusyError(f"Task is owned by another execution: {task_id}")
+            if lease is None:
+                # A boolean-only adapter cannot fence later writes; build the
+                # best available credential so the write path stays uniform.
+                lease = TaskLease(task_id, lease_owner, 1)
+            self._write_leases[task_id] = lease
             # Re-read after taking the cross-process lease to avoid acting on
             # a stale status snapshot observed before another process finished.
             task = self.task_manager.get_task(task_id)
             if task is None:
-                lease_store.release_task_lease(task_id, lease_owner)
+                self._release_task_lease(lease_store, lease)
                 raise KeyError(f"Unknown task: {task_id}")
 
         lease_heartbeat: asyncio.Task | None = None
-        if lease_acquired:
+        if lease is not None:
             lease_heartbeat = asyncio.create_task(
-                self._maintain_task_lease(task_id, lease_owner, lease_store),
+                self._maintain_task_lease(task_id, lease, lease_store),
                 name=f"vulnagent-lease-{task_id}",
             )
 
@@ -203,8 +229,9 @@ class Orchestrator:
                     await lease_heartbeat
                 except asyncio.CancelledError:
                     pass
-            if lease_acquired and lease_store is not None:
-                lease_store.release_task_lease(task_id, lease_owner)
+            self._write_leases.pop(task_id, None)
+            if lease is not None and lease_store is not None:
+                self._release_task_lease(lease_store, lease)
             self._lease_lost_task_ids.discard(task_id)
             self._partial_evidence_event_ids.pop(task_id, None)
             raise
@@ -396,23 +423,6 @@ class Orchestrator:
                     f"{outcome.termination_reason}"
                 )
 
-            # ----------------------------------
-            # 5. Evidence persistence
-            # ----------------------------------
-
-            for evidence in context.evidence:
-                self.evidence_store.save(evidence)
-
-                if evidence.evidence_id not in self._partial_evidence_event_ids.get(
-                    task_id, set(),
-                ):
-                    self._publish(
-                        EventType.EVIDENCE_ADDED,
-                        task_id,
-                        evidence.created_by,
-                        {"evidence_id": evidence.evidence_id},
-                    )
-
             if outcome.execution_failed:
                 failure = ModuleExecutionError(
                     "Agent runtime execution failed: "
@@ -424,11 +434,6 @@ class Orchestrator:
                     context, "failed",
                     termination=termination, failure=failure,
                 )
-                self._publish_task_failed(
-                    context,
-                    failure,
-                )
-                self._save_context(context)
                 return context
 
             # ----------------------------------
@@ -443,8 +448,6 @@ class Orchestrator:
                 termination=termination,
             )
 
-            self._save_context(context)
-
             return context
 
         except asyncio.CancelledError as exc:
@@ -458,18 +461,17 @@ class Orchestrator:
                 "execution_failed": True,
                 "error": str(cancellation),
             })
-            self._finalise_report(
-                context, "failed",
-                termination=cancelled_termination, failure=cancellation,
+            self._close_after_exception(context, cancelled_termination, cancellation)
+            raise
+
+        except TaskLeaseLostError:
+            # A superseded execution must NOT run the failure bookkeeping: that
+            # would overwrite the Task another instance now owns as FAILED.
+            logger.error(
+                "Task %s lost its write lease; stopping without any further write",
+                task_id,
             )
-            self._publish_task_failed(context, cancellation)
-            try:
-                self._save_context(context)
-            except Exception:
-                logger.exception(
-                    "Unable to persist cancelled context for task %s",
-                    context.task.task_id,
-                )
+            self._lease_lost_task_ids.add(task_id)
             raise
 
         except Exception as exc:
@@ -495,24 +497,7 @@ class Orchestrator:
                 "execution_failed": True,
                 "error": str(exc),
             })
-            self._finalise_report(
-                context, "failed",
-                termination=abnormal_termination, failure=exc,
-            )
-
-            self._publish_task_failed(
-                context,
-                exc,
-            )
-
-            try:
-                self._save_context(context)
-            except Exception:
-                logger.exception(
-                    "Unable to persist failed context for task %s",
-                    context.task.task_id,
-                )
-
+            self._close_after_exception(context, abnormal_termination, exc)
             raise
 
         finally:
@@ -522,8 +507,9 @@ class Orchestrator:
                     await lease_heartbeat
                 except asyncio.CancelledError:
                     pass
-            if lease_acquired and lease_store is not None:
-                lease_store.release_task_lease(task_id, lease_owner)
+            self._write_leases.pop(task_id, None)
+            if lease is not None and lease_store is not None:
+                self._release_task_lease(lease_store, lease)
             self._lease_lost_task_ids.discard(task_id)
             self._partial_evidence_event_ids.pop(task_id, None)
             # 无论成功失败，都必须释放运行标记。
@@ -540,18 +526,60 @@ class Orchestrator:
             return store
         return None
 
+    @staticmethod
+    def _release_task_lease(
+        lease_store: Any,
+        lease: TaskLease,
+    ) -> None:
+        """Release exactly this execution's lease generation."""
+        try:
+            lease_store.release_task_lease(
+                lease.task_id, lease.owner_id, generation=lease.generation,
+            )
+        except TypeError:
+            # Adapter predating the fencing token: release by owner only.
+            lease_store.release_task_lease(lease.task_id, lease.owner_id)
+
+    def _current_write_lease(
+        self,
+        task_id: str,
+    ) -> TaskLease | None:
+        """Return the credential this execution presents on every write."""
+        if task_id in self._lease_lost_task_ids:
+            raise TaskLeaseLostError("task write lease was lost")
+        return self._write_leases.get(task_id)
+
+    def _lease_write_kwargs(self, task_id: str) -> dict[str, Any]:
+        """Lease keyword arguments for a fenced storage write (empty if none)."""
+        lease = self._current_write_lease(task_id)
+        return {} if lease is None else {"lease": lease}
+
     async def _maintain_task_lease(
         self,
         task_id: str,
-        owner_id: str,
+        lease: TaskLease,
         lease_store: Any,
     ) -> None:
-        """Renew the durable execution lease and stop work if ownership is lost."""
+        """Renew the durable execution lease and stop work if ownership is lost.
+
+        The renewal interval is derived from the granted lease, not fixed: a
+        shortened lease (fixtures, tests, alternate deployments) would otherwise
+        expire between renewals and the writer would be fenced out of its own
+        checkpoints.
+        """
+        renew_seconds = 90.0
+        expires_at = float(getattr(lease, "expires_at", 0.0) or 0.0)
         while True:
-            await asyncio.sleep(20.0)
+            interval = 20.0
+            if expires_at > 0:
+                interval = min(
+                    20.0, max(0.05, (expires_at - time.time()) / 3.0),
+                )
+            await asyncio.sleep(interval)
             try:
                 owned = lease_store.refresh_task_lease(
-                    task_id, owner_id, lease_seconds=90.0,
+                    task_id, lease.owner_id, lease_seconds=renew_seconds,
+                    generation=lease.generation,
                 )
             except Exception:
                 logger.exception("Unable to renew Task lease for %s", task_id)
@@ -561,20 +589,24 @@ class Orchestrator:
                 self.runtime.cancel_task(task_id)
                 logger.error("Task execution lease lost; cancellation requested for %s", task_id)
                 return
+            expires_at = time.time() + renew_seconds
 
     def get_context(
         self,
         task_id: str,
     ) -> AnalysisContext | None:
-        """Return the latest known context for a task."""
+        """Return the latest COMMITTED context as an isolated copy.
 
-        context = self._contexts.get(task_id)
-        if context is not None:
-            return context
+        A cached snapshot used to be returned once and never refreshed, so a
+        long-lived API process kept serving the state it first saw even after
+        another instance committed a newer one.  Public reads therefore always
+        re-read the repository; the in-flight context stays internal.
+        """
+
         persisted = self.context_repository.get_context(task_id)
-        if persisted is not None:
-            self._contexts[task_id] = persisted
-        return persisted
+        if persisted is None:
+            return None
+        return persisted.model_copy(deep=True)
 
     def attach_metadata(
         self,
@@ -586,19 +618,16 @@ class Orchestrator:
         A running Task's checkpoint identity hashes its whole metadata map; a
         write after the identity is bound would make the next resume fail with
         ``identity_mismatch``. Refuse instead of drifting silently.
+
+        The merge is a compare-and-swap on ``updated_at``: two API instances
+        attaching different keys used to read the same snapshot and the later
+        writer silently dropped the earlier key.  On a conflict the snapshot is
+        re-read and the merge retried.
         """
 
         if not isinstance(metadata, dict):
             raise TypeError("metadata must be a dict")
-        task = self.task_manager.get_task(task_id)
-        if task is None:
-            raise KeyError(f"Unknown task: {task_id}")
-        if not self.state_manager.is_terminal(task.status):
-            raise RuntimeError(
-                "Metadata can only be attached to a terminal Task: "
-                f"{task_id} ({task.status.value})"
-            )
-        return self.task_manager.update_task(task_id, metadata=dict(metadata))
+        return self._cas_metadata(task_id, metadata=dict(metadata), remove_keys=())
 
     def detach_metadata(
         self,
@@ -607,29 +636,85 @@ class Orchestrator:
     ) -> Task:
         """Remove metadata keys from a terminal Task (migration rollback only)."""
 
-        task = self.task_manager.get_task(task_id)
-        if task is None:
-            raise KeyError(f"Unknown task: {task_id}")
-        if not self.state_manager.is_terminal(task.status):
-            raise RuntimeError(
-                "Metadata can only be detached from a terminal Task: "
-                f"{task_id} ({task.status.value})"
+        return self._cas_metadata(task_id, metadata=None, remove_keys=tuple(keys))
+
+    _METADATA_CAS_ATTEMPTS = 8
+
+    def _cas_metadata(
+        self,
+        task_id: str,
+        *,
+        metadata: dict[str, Any] | None,
+        remove_keys: tuple[str, ...],
+    ) -> Task:
+        """Apply one metadata edit with a bounded compare-and-swap retry loop."""
+        swap = getattr(self.task_manager, "compare_and_swap_metadata", None)
+        last_seen: Task | None = None
+        for _ in range(self._METADATA_CAS_ATTEMPTS):
+            task = self.task_manager.get_task(task_id)
+            if task is None:
+                raise KeyError(f"Unknown task: {task_id}")
+            if not self.state_manager.is_terminal(task.status):
+                verb = "attached to" if metadata is not None else "detached from"
+                raise RuntimeError(
+                    f"Metadata can only be {verb} a terminal Task: "
+                    f"{task_id} ({task.status.value})"
+                )
+            if not callable(swap):
+                break
+            updated = swap(
+                task_id,
+                expected_updated_at=task.updated_at,
+                metadata=metadata,
+                remove_keys=remove_keys,
             )
-        replace = getattr(self.task_manager, "replace_metadata", None)
-        if not callable(replace):
-            raise RuntimeError("Task repository cannot remove metadata keys")
-        removed = set(keys)
-        remaining = {
-            key: value
-            for key, value in task.metadata.items()
-            if key not in removed
-        }
-        return replace(task_id, remaining)
+            if updated is not None:
+                return updated
+            last_seen = task
+        if not callable(swap):
+            # Repositories without CAS still get a single transactional write.
+            if metadata is not None:
+                return self.task_manager.update_task(
+                    task_id, metadata=metadata,
+                    **self._lease_write_kwargs(task_id))
+            replace = getattr(self.task_manager, "replace_metadata", None)
+            if not callable(replace):
+                raise RuntimeError("Task repository cannot remove metadata keys")
+            base = last_seen or self.task_manager.get_task(task_id)
+            remaining = {
+                key: value for key, value in (base.metadata if base else {}).items()
+                if key not in set(remove_keys)
+            }
+            return replace(task_id, remaining)
+        raise RuntimeError(
+            "Concurrent metadata update kept conflicting; retry later: "
+            f"{task_id}"
+        )
+
+    @staticmethod
+    @contextmanager
+    def _memory_transactions(*repositories):
+        """Acquire process-local adapters in a fixed order for rollback on errors."""
+        with ExitStack() as stack:
+            for repository in repositories:
+                transaction = getattr(repository, "memory_transaction", None)
+                if callable(transaction):
+                    stack.enter_context(transaction())
+            yield
+
+    def _save_evidence(self, context: AnalysisContext) -> None:
+        for evidence in context.evidence:
+            stored = self.evidence_store.save(evidence.model_copy(deep=True))
+            if stored.evidence_id != evidence.evidence_id:
+                raise ValueError("Evidence stored under a different ID; refusing dangling reference")
 
     def _save_context(self, context: AnalysisContext) -> None:
         """Persist referenced Evidence before the shared context snapshot."""
-        if context.task.task_id in self._lease_lost_task_ids:
-            raise RuntimeError("Task execution lease was lost; checkpoint write refused")
+        task_id = context.task.task_id
+        if task_id in self._lease_lost_task_ids:
+            raise TaskLeaseLostError(
+                "Task execution lease was lost; checkpoint write refused")
+        lease_kwargs = self._lease_write_kwargs(task_id)
         atomic_save = getattr(
             self.context_repository, "save_context_with_evidence", None,
         )
@@ -637,13 +722,14 @@ class Orchestrator:
             self.context_repository is self.evidence_store
             and callable(atomic_save)
         ):
-            snapshot = atomic_save(context)
-            self._contexts[context.task.task_id] = snapshot
+            snapshot = atomic_save(context, **lease_kwargs)
+            self._contexts[task_id] = snapshot
             return
-        for evidence in context.evidence:
-            self.evidence_store.save(evidence)
-        snapshot = self.context_repository.save_context(context)
-        self._contexts[context.task.task_id] = snapshot
+        with self._memory_transactions(self.evidence_store, self.context_repository):
+            self._save_evidence(context)
+            snapshot = self.context_repository.save_context(
+                context, **lease_kwargs)
+        self._contexts[task_id] = snapshot
 
     def _persist_partial_evidence(
         self,
@@ -651,10 +737,12 @@ class Orchestrator:
         evidence: Any,
     ) -> None:
         """Durably link intermediate stage Evidence before its Agent returns."""
+        evidence = evidence.model_copy(deep=True)
         if evidence.task_id != context.task.task_id:
             raise ValueError("intermediate Evidence belongs to another Task")
         if context.task.task_id in self._lease_lost_task_ids:
-            raise RuntimeError("Task execution lease was lost; progress write refused")
+            raise TaskLeaseLostError(
+                "Task execution lease was lost; progress write refused")
         previous = next(
             (item for item in context.evidence if item.evidence_id == evidence.evidence_id),
             None,
@@ -665,39 +753,24 @@ class Orchestrator:
             raise ValueError(
                 f"intermediate Evidence ID conflicts with Task context: {evidence.evidence_id}"
             )
-        atomic_save = getattr(
-            self.context_repository, "save_context_with_evidence", None,
-        )
-        if (
-            self.context_repository is self.evidence_store
-            and callable(atomic_save)
-        ):
-            candidate = context.model_copy(deep=True)
-            if previous is None:
-                candidate.evidence.append(evidence)
-            snapshot = atomic_save(candidate)
-            if previous is None:
-                context.evidence.append(evidence)
-            self._contexts[context.task.task_id] = snapshot
-        else:
-            persisted = self.evidence_store.save(evidence)
-            if persisted.evidence_id != evidence.evidence_id:
-                raise ValueError(
-                    "intermediate Evidence was semantically deduplicated under a "
-                    "different ID; refusing to persist a broken Context reference"
-                )
-            if previous is None:
-                context.evidence.append(evidence)
-            self._save_context(context)
-        self._publish(
-            EventType.EVIDENCE_ADDED,
-            context.task.task_id,
-            evidence.created_by,
-            {"evidence_id": evidence.evidence_id, "intermediate": True},
-        )
+        if previous is not None:
+            return
+        pending = context.model_copy(deep=True)
+        pending.evidence.append(evidence)
+        self._save_context(pending)
+        context.evidence.append(evidence)
         self._partial_evidence_event_ids.setdefault(
             context.task.task_id, set(),
         ).add(evidence.evidence_id)
+        try:
+            self._publish(
+                EventType.EVIDENCE_ADDED,
+                context.task.task_id,
+                evidence.created_by,
+                {"evidence_id": evidence.evidence_id, "intermediate": True},
+            )
+        except Exception:
+            logger.exception("Progress notification failed after commit for %s", context.task.task_id)
 
     def is_running(
         self,
@@ -756,6 +829,7 @@ class Orchestrator:
         return self.task_manager.update_task(
             task.task_id,
             metadata={"execution_profile": profile},
+            **self._lease_write_kwargs(task.task_id),
         )
 
     @staticmethod
@@ -1548,28 +1622,19 @@ class Orchestrator:
         }
         context.metadata["termination"] = termination
         context.metadata["terminal_state"] = "failed"
-        self._contexts[task.task_id] = context
-        # Persist FAILED together with the classified refusal Context. If the
-        # context repository itself is damaged, the lifecycle transition still
-        # uses the configured TaskManager fallback and does not mask failure.
-        self._finalise_report(
-            context, "failed", termination=termination, failure=failure,
-        )
-        if context.task.status is TaskStatus.FAILED and self.recovery_reporter is not None:
+        if self.recovery_reporter is not None:
+            draft = context.model_copy(deep=True)
+            draft.task.status = TaskStatus.FAILED
+            draft.task.error = str(failure)
+            draft.task.metadata["termination"] = termination
             try:
-                await self.recovery_reporter(context)
+                await self.recovery_reporter(draft)
+                context.messages = draft.messages
+                context.reports = draft.reports
+                context.artifacts = draft.artifacts
             except Exception:
-                logger.exception(
-                    "Unable to generate recovery-refusal report for Task %s",
-                    task.task_id,
-                )
-        try:
-            self._save_context(context)
-        except Exception:
-            logger.exception(
-                "Unable to persist recovery refusal for Task %s", task.task_id,
-            )
-        self._publish_task_failed(context, failure)
+                logger.exception("Unable to generate recovery-refusal report for %s", task.task_id)
+        self._close_after_exception(context, termination, failure)
 
     def _validated_recovery_context(
         self,
@@ -1651,7 +1716,8 @@ class Orchestrator:
         """Validate and persist one lifecycle transition."""
 
         if context.task.task_id in self._lease_lost_task_ids:
-            raise RuntimeError("Task execution lease was lost; Task update refused")
+            raise TaskLeaseLostError(
+                "Task execution lease was lost; Task update refused")
 
         self.state_manager.validate(
             context.task.status,
@@ -1670,6 +1736,8 @@ class Orchestrator:
                 status=status,
                 error=error,
                 metadata=metadata,
+                expected_status=context.task.status,
+                **self._lease_write_kwargs(context.task.task_id),
             )
             context.task = updated
             self._contexts[context.task.task_id] = snapshot
@@ -1680,54 +1748,8 @@ class Orchestrator:
             status=status,
             error=error,
             metadata=metadata,
+            **self._lease_write_kwargs(context.task.task_id),
         )
-
-    def _mark_failed(
-        self,
-        context: AnalysisContext,
-        exc: Exception,
-        *,
-        metadata: dict[str, Any] | None = None,
-    ) -> None:
-        """Best-effort transition of an active task to FAILED."""
-
-        current = context.task.status
-
-        if current is TaskStatus.FAILED:
-            return
-
-        if self.state_manager.is_terminal(
-            current
-        ):
-            return
-
-        if not self.state_manager.can_transition(
-            current,
-            TaskStatus.FAILED,
-        ):
-            logger.error(
-                "Task cannot transition to FAILED",
-                extra={
-                    "task_id": context.task.task_id,
-                    "status": current.value,
-                },
-            )
-            return
-
-        try:
-            self._advance(
-                context,
-                TaskStatus.FAILED,
-                error=str(exc),
-                metadata=metadata,
-            )
-
-        except Exception:
-            # 不允许失败状态持久化异常覆盖最初的业务异常。
-            logger.exception(
-                "Unable to persist FAILED state for task %s",
-                context.task.task_id,
-            )
 
     def _finalise_report(
         self,
@@ -1737,80 +1759,94 @@ class Orchestrator:
         termination: dict[str, Any] | None,
         failure: Exception | None = None,
     ) -> None:
-        """Stage-D: ONE place that freezes the task terminal state and rewrites
-        the embedded reports to match.
-
-        Success (``terminal="completed"``), stage-level execution failure and
-        abnormal exception exit all flow through here so the embedded
-        ``task`` snapshot, ``termination``, ``risk_summary`` and ``conclusion``
-        are recomputed from the now-terminal ``AnalysisContext`` -- an old
-        summary that still reads "task completed" must not survive a failed or
-        aborted run.
-
-        The actual report re-render is delegated to the injected
-        :data:`report_finalizer` port (core must not import report).  When the
-        port is absent we fall back to re-binding the embedded ``task``
-        snapshot.  A finalizer failure is logged and never masks the already
-        persisted terminal task state.
-        """
-        termination = dict(termination or {})
-        context.metadata["termination"] = termination
-        context.metadata["terminal_state"] = terminal
-
-        if terminal == "completed":
-            self._advance(
-                context,
-                TaskStatus.COMPLETED,
-                metadata={"termination": termination},
-            )
-        else:
-            # failure may be None on a synthetic stage-failure; derive a
-            # diagnostic error string so FAILED always carries a reason.
-            error_exc = failure or ModuleExecutionError(
-                termination.get("error") or "task ended in failed state"
-            )
-            self._mark_failed(
-                context,
-                error_exc,
-                metadata={"termination": termination},
-            )
-
-        finalizer = self.report_finalizer
-        if finalizer is not None:
+        """Prepare, render and grade an isolated terminal snapshot before publication."""
+        task_id = context.task.task_id
+        if task_id in self._lease_lost_task_ids:
+            raise TaskLeaseLostError(
+                "Task execution lease was lost; terminal write refused")
+        previous_status = context.task.status
+        status = TaskStatus(terminal)
+        self.state_manager.validate(context.task.status, status)
+        pending = context.model_copy(deep=True)
+        reason = dict(termination or {})
+        reason["execution_failed"] = status is TaskStatus.FAILED
+        pending.metadata.update(termination=reason, terminal_state=terminal)
+        error = None
+        if status is TaskStatus.FAILED:
+            error = str(failure or reason.get("error") or "task ended in failed state")
+        updates: dict[str, Any] = {"termination": reason}
+        if not pending.task.metadata.get("run_id"):
+            updates["run_id"] = f"run-{task_id[:13]}-{utc_now().strftime('%Y%m%d%H%M%S')}"
+        pending.task.status = status
+        pending.task.error = error
+        pending.task.metadata.update(updates)
+        if self.report_finalizer is not None:
             try:
-                finalizer(context)
-            except Exception:
-                logger.exception(
-                    "report finalizer failed for task %s; task terminal "
-                    "state already persisted",
-                    context.task.task_id,
-                )
-        else:
-            # Best-effort fallback (no injected port): at least re-bind the
-            # embedded task snapshot so API/CLI projections share the terminal
-            # task.  Risk-summary re-render is owned by the injected port.
-            for report in context.reports:
-                if isinstance(report.content.get("task"), dict):
-                    report.content["task"] = context.task.model_dump(mode="json")
+                self.report_finalizer(pending)
+            except Exception as exc:
+                if status is TaskStatus.COMPLETED:
+                    raise
+                # A stale success report must never accompany a failed task.
+                logger.exception("Cannot render failure report for %s", task_id)
+                pending.reports.clear()
+                pending.metadata["report_error"] = type(exc).__name__
+        if status is TaskStatus.COMPLETED:
+            updates["evidence_grade"] = self._evidence_grade(pending)
+            pending.task.metadata.update(updates)
 
-        # AUD-07: freeze the evidence grade AFTER the finalizer so it reads the
-        # terminal reports' own ``limitations.evidence_complete`` fact.  Only a
-        # COMPLETED task gets a grade; FAILED/aborted tasks stay ``unknown``
-        # when they later reach the ledger (review_pending, never eligible).
-        if terminal == "completed":
-            grade = self._evidence_grade(context)
-            context.task = self.task_manager.update_task(
-                context.task.task_id,
-                metadata={"evidence_grade": grade},
+        advance = getattr(self.task_manager, "update_task_with_context", None)
+        if self.task_manager is self.evidence_store is self.context_repository and callable(advance):
+            _, snapshot = advance(
+                pending, status=status, error=error, metadata=updates,
+                expected_status=previous_status,
+                **self._lease_write_kwargs(task_id),
             )
-            for report in context.reports:
-                if isinstance(report.content.get("task"), dict):
-                    report.content["task"] = context.task.model_dump(mode="json")
-            if grade == "incomplete":
-                logger.warning(
-                    "Task %s completed with an incomplete evidence chain",
-                    context.task.task_id,
+        else:
+            with self._memory_transactions(self.task_manager, self.evidence_store, self.context_repository):
+                pending.task = self.task_manager.update_task(
+                    task_id, status=status, error=error, metadata=updates,
+                    **self._lease_write_kwargs(task_id),
                 )
+                bind_terminal_reports(pending)
+                self._save_evidence(pending)
+                snapshot = self.context_repository.save_context(
+                    pending, **self._lease_write_kwargs(task_id))
+        self._contexts[task_id] = snapshot
+        context.task = snapshot.task
+        context.metadata = snapshot.metadata
+        context.messages = snapshot.messages
+        context.reports = snapshot.reports
+
+        # Notifications are not a reason to attempt a second terminal transition.
+        for evidence in snapshot.evidence:
+            if evidence.evidence_id not in self._partial_evidence_event_ids.get(task_id, set()):
+                try:
+                    self._publish(
+                        EventType.EVIDENCE_ADDED, task_id, evidence.created_by,
+                        {"evidence_id": evidence.evidence_id},
+                    )
+                except Exception:
+                    logger.exception("Evidence notification failed after commit for %s", task_id)
+        if failure is not None:
+            try:
+                self._publish_task_failed(context, failure)
+            except Exception:
+                logger.exception("Failure notification failed after commit for %s", task_id)
+
+    def _close_after_exception(
+        self, context: AnalysisContext, reason: dict[str, Any], error: Exception,
+    ) -> None:
+        """Preserve the last valid checkpoint and never mask the original exception."""
+        task_id = context.task.task_id
+        try:
+            current = self.task_manager.get_task(task_id)
+            if current is not None and not self.state_manager.is_terminal(current.status):
+                self._finalise_report(context, "failed", termination=reason, failure=error)
+            else:
+                self._contexts.pop(task_id, None)
+        except Exception:
+            logger.exception("Unable to persist failure for task %s", task_id)
+            self._contexts.pop(task_id, None)
 
     @staticmethod
     def _termination_snapshot(outcome: Any) -> dict[str, Any]:

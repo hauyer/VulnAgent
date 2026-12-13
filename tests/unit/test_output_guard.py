@@ -1,10 +1,14 @@
-"""P0-2: structured-output guard and visible-text budget."""
+"""P0-2 / P1-05: visible-text budget is a preview, never an edit of the fact."""
+
+import hashlib
 
 import pytest
 
 from vulnagent.agent_runtime.output_guard import (
+    DEFAULT_PREVIEW_CHARS,
     DISCOVERY_ROUTES,
     OutputGuard,
+    TextPreview,
 )
 from vulnagent.contracts import (
     AgentMessage,
@@ -78,42 +82,103 @@ def _result(task_id: str) -> AgentResult:
     )
 
 
-def test_guard_truncates_visible_text_and_records_each_cut() -> None:
+def test_long_text_yields_a_bounded_preview_and_records_each_cut() -> None:
     guard = OutputGuard(max_text_chars=100)
     result = _result("task-1")
 
     guarded = guard.guard(result)
 
-    assert len(guarded.messages[0].payload["note"]) <= 100 + len("…[truncated]")
-    assert len(guarded.findings[0].description) <= 100 + len("…[truncated]")
-    assert len(guarded.evidence[0].description) <= 100 + len("…[truncated]")
-    assert guarded.messages[0].payload["short"] == "keep"
-    # Structured identity is untouched.
-    assert guarded.findings[0].vulnerability_id == "vuln-1"
-    assert guarded.evidence[0].evidence_id == "ev-1"
+    previews = guard.previews_by_location()
+    note = previews["message:msg-1/payload/note"]
+    assert note.truncated is True
+    assert note.original_chars == 6000
+    assert note.text.endswith("…[truncated]")
+    assert len(note.text) <= 100 + len("…[truncated]")
+    assert note.content_sha256 == hashlib.sha256(("x" * 6000).encode()).hexdigest()
     assert len(guard.truncations) >= 4
+    assert all(item.original_chars > item.truncated_to for item in guard.truncations)
+    assert guarded.metadata["visible_previews"]
 
 
-def test_guard_leaves_short_output_untouched() -> None:
-    guard = OutputGuard(max_text_chars=10000)
+def test_artifacts_are_never_rewritten() -> None:
+    guard = OutputGuard(max_text_chars=100)
     result = _result("task-2")
 
     guarded = guard.guard(result)
 
-    assert guard.truncations == []
-    assert guarded.messages[0].payload["note"] == result.messages[0].payload["note"]
+    assert guarded.findings[0].model_dump() == result.findings[0].model_dump()
+    assert guarded.evidence[0].model_dump() == result.evidence[0].model_dump()
+    assert guarded.messages[0].payload == result.messages[0].payload
+    # Same objects, not merely equal copies.
+    assert guarded.findings[0] is result.findings[0]
+    assert guarded.evidence[0] is result.evidence[0]
+    assert guarded.messages[0] is result.messages[0]
 
 
-def test_guard_preserves_schema_validation() -> None:
-    guard = OutputGuard(max_text_chars=50)
+def test_short_text_is_previewed_without_truncation() -> None:
+    guard = OutputGuard(max_text_chars=10000)
     result = _result("task-3")
+    result.findings[0].description = "short"
+    result.evidence[0].description = "short"
+    result.evidence[0].data = {"snippet": "short"}
+
+    guard.guard(result)
+
+    assert guard.truncations == []
+    assert guard.previews_by_location()["finding:vuln-1/description"].truncated is False
+
+
+@pytest.mark.parametrize(
+    "length,truncated",
+    [
+        (DEFAULT_PREVIEW_CHARS - 1, False),
+        (DEFAULT_PREVIEW_CHARS, False),
+        (DEFAULT_PREVIEW_CHARS + 1, True),
+        (20000, True),
+    ],
+)
+def test_default_budget_boundary(length: int, truncated: bool) -> None:
+    guard = OutputGuard()
+    long_text = "y" * length
+    result = _result("task-4")
+    result.findings[0].description = long_text
 
     guarded = guard.guard(result)
 
-    # The guarded copy is still a valid AgentResult / schema object.
-    assert guarded.findings[0].status.value == "candidate"
-    assert guarded.evidence[0].evidence_type is EvidenceType.SOURCE_LOCATION
-    assert guarded.success is True
+    preview = guard.previews_by_location()["finding:vuln-1/description"]
+    assert preview.truncated is truncated
+    assert preview.original_chars == length
+    assert preview.content_sha256 == hashlib.sha256(long_text.encode()).hexdigest()
+    # The fact keeps its full length regardless of the display budget.
+    assert len(guarded.findings[0].description) == length
+
+
+def test_chinese_and_newlines_survive_the_projection() -> None:
+    guard = OutputGuard(max_text_chars=10)
+    text = "第一行\n第二行中文内容\r\n结尾"
+    result = _result("task-5")
+    result.findings[0].description = text
+
+    guarded = guard.guard(result)
+
+    preview = guard.previews_by_location()["finding:vuln-1/description"]
+    assert preview.truncated is True
+    assert preview.text.startswith(text[:10])
+    assert guarded.findings[0].description == text
+
+
+def test_nested_containers_are_walked_with_stable_locations() -> None:
+    guard = OutputGuard(max_text_chars=5)
+    result = _result("task-6")
+    result.findings[0].metadata = {"outer": {"inner": ["ab", "cdefghij"]}}
+    result.evidence[0].data = {"list": [{"deep": "0123456789"}]}
+
+    guard.guard(result)
+
+    locations = set(guard.previews_by_location())
+    assert "finding:vuln-1/metadata/outer/inner[1]" in locations
+    assert "evidence:ev-1/data/list[0]/deep" in locations
+    assert guard.previews_by_location()["evidence:ev-1/data/list[0]/deep"].truncated is True
 
 
 def test_discovery_routes_are_covered() -> None:
@@ -123,8 +188,8 @@ def test_discovery_routes_are_covered() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Runtime integration: a discovery agent with a bloated visible body must be
-# bounded before it can enter the context / trace.
+# Runtime integration: a discovery agent with a bloated visible body is bounded
+# in the trace, while the context keeps the full evidence.
 # ---------------------------------------------------------------------------
 
 
@@ -165,7 +230,7 @@ class BloatedSourceAgent(BaseAgent):
 
 
 @pytest.mark.asyncio
-async def test_runtime_bounds_discovery_visible_text() -> None:
+async def test_runtime_bounds_display_without_editing_the_context() -> None:
     from vulnagent.agent_runtime import AgentRuntime, AgentSuite, RuntimePolicy
     from vulnagent.agents import (
         BinaryAnalysisAgent,
@@ -208,8 +273,12 @@ async def test_runtime_bounds_discovery_visible_text() -> None:
 
     assert result.execution_failed is False
     assert result.context.findings
-    assert len(result.context.findings[0].description) <= 200 + len("…[truncated]")
+    # The fact keeps its full body; only the trace carries a bounded preview.
+    assert len(result.context.findings[0].description) == 9000
     truncations = result.state["runtime_metadata"].get("output_truncations")
     assert truncations
     assert truncations[0]["original_chars"] == 9000
     assert truncations[0]["truncated_to"] == 200
+    previews = result.state["runtime_metadata"].get("visible_previews")
+    assert previews
+    assert all(len(item["content_sha256"]) == 64 for item in previews)

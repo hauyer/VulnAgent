@@ -1,5 +1,6 @@
 """Task lifecycle persistence."""
 
+from collections.abc import Iterable
 from typing import Any
 
 from vulnagent.contracts import Target, Task, TaskStatus
@@ -38,6 +39,10 @@ class InMemoryTaskManager:
 
         # 调用者也拿副本。
         return task.model_copy(deep=True)
+
+    def memory_transaction(self):
+        """Join a process-local bundle commit."""
+        return self._storage.transaction()
 
     def get_task(
         self,
@@ -129,3 +134,31 @@ class InMemoryTaskManager:
         updated.updated_at = utc_now()
         self._storage.save(task_id, updated.model_copy(deep=True))
         return updated.model_copy(deep=True)
+
+    def compare_and_swap_metadata(
+        self,
+        task_id: str,
+        *,
+        expected_updated_at: Any,
+        metadata: dict[str, Any] | None = None,
+        remove_keys: Iterable[str] = (),
+    ) -> Task | None:
+        """Merge/remove metadata only if the snapshot is still the expected one.
+
+        Returns ``None`` when another writer already moved the snapshot, so the
+        caller can re-read and retry instead of overwriting the concurrent edit.
+        """
+        with self._storage.transaction():
+            task = self.get_task(task_id)
+            if task is None:
+                raise KeyError(f"Unknown task: {task_id}")
+            if task.updated_at != expected_updated_at:
+                return None
+            updated = task.model_copy(deep=True)
+            if metadata is not None:
+                updated.metadata.update(metadata)
+            for key in remove_keys:
+                updated.metadata.pop(key, None)
+            updated.updated_at = utc_now()
+            self._storage.save(task_id, updated.model_copy(deep=True))
+            return updated.model_copy(deep=True)

@@ -263,7 +263,9 @@ async def test_research_stage_persists_progress_evidence_before_agent_returns(
         message for message in context.messages
         if message.message_type.value == "fuzz_result"
     )
-    assert fuzz_message.payload["metadata"]["diagnostic"].endswith("…[truncated]")
+    # P1-05: context keeps the full fact; only the display projection is bounded.
+    assert len(fuzz_message.payload["metadata"]["diagnostic"]) == 8000
+    assert "…[truncated]" not in fuzz_message.payload["metadata"]["diagnostic"]
     evidence_events = [
         event for event in orchestrator.event_bus.list_by_task(task.task_id)
         if event.event_type is EventType.EVIDENCE_ADDED

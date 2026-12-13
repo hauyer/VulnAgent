@@ -95,6 +95,9 @@ def test_runtime_routes_blind_discovery(tmp_path: Path) -> None:
     assert cand.location.file_path == "quickjs.c"  # from stack frame only
     # Discovery may not set a final status; independent verification decided.
     assert cand.status is VulnerabilityStatus.REJECTED
+    # Candidate identity must be the Task's target, never the file name.
+    assert cand.task_id == spec.opaque_case_id
+    assert cand.target_id == spec.opaque_case_id
     assert cand.evidence_ids
     assert cand.metadata["isolation_capabilities"]  # enforced facts recorded
 

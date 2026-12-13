@@ -1,23 +1,32 @@
-"""Structured-output guard and visible-text budget (P0-2).
+"""Structured-output guard and visible-text budget (P0-2 / P1-05).
 
 The evolution guide's second conclusion: separate *thinking* from *speaking*.
 Discovery agents must emit only schema-structured artifacts
 (``VulnerabilityCandidate`` / ``Evidence``), and their visible free text must
-stay bounded so long analysis output cannot rot the context window.  This
-guard is applied by the runtime to every agent result before merge:
+stay bounded so long analysis output cannot rot the context window.
 
-* ``findings`` / ``evidence`` stay schema-valid (they are Pydantic contracts);
-* free text inside message payloads and structured descriptions is shortened
-  to the visible budget;
-* every truncation is recorded for tracing (never silently dropped).
+Bounding a PREVIEW is not the same as editing the FACT.  Earlier this guard
+trimmed ``Evidence.data`` / ``Finding.description`` / message payloads in place,
+which silently rewrote the very artifact the report cites.  It now produces a
+display projection beside the unchanged artifacts:
+
+* ``findings`` / ``evidence`` / ``messages`` are returned **byte-identical**
+  (same objects, same ids, same descriptions, same data, same metadata);
+* each long text location yields a :class:`TextPreview` (bounded text, original
+  length, truncation flag, sha256 of the ORIGINAL text);
+* every cut is still recorded in :attr:`OutputGuard.truncations` for tracing.
+
+A consumer that wants a short string reads the preview; a consumer that needs
+the fact reads the artifact and its digest.
 """
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any
 
-from vulnagent.contracts import AgentMessage, AgentResult
+from vulnagent.contracts import AgentResult
 
 # Routes whose results are discovery products subject to the structured
 # output rule (candidate + evidence only, bounded visible text).
@@ -34,6 +43,12 @@ DISCOVERY_ROUTES = frozenset(
 )
 
 _TRUNCATION_MARK = "…[truncated]"
+DEFAULT_PREVIEW_CHARS = 4000
+
+
+def text_sha256(text: str) -> str:
+    """Digest of the ORIGINAL text a preview was derived from."""
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,96 +60,102 @@ class TruncationRecord:
     truncated_to: int
 
 
+@dataclass(frozen=True, slots=True)
+class TextPreview:
+    """Bounded DISPLAY text for one location; never a replacement for the fact."""
+
+    location: str
+    text: str
+    original_chars: int
+    truncated: bool
+    content_sha256: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "location": self.location,
+            "text": self.text,
+            "original_chars": self.original_chars,
+            "truncated": self.truncated,
+            "content_sha256": self.content_sha256,
+        }
+
+
 @dataclass(slots=True)
 class OutputGuard:
-    """Enforce bounded visible text while keeping artifacts schema-valid."""
+    """Build bounded display previews while leaving artifacts untouched."""
 
-    max_text_chars: int = 4000
+    max_text_chars: int = DEFAULT_PREVIEW_CHARS
     truncations: list[TruncationRecord] = field(default_factory=list)
+    previews: list[TextPreview] = field(default_factory=list)
 
     def guard(
         self, result: AgentResult, *, persisted_evidence_ids: frozenset[str] = frozenset(),
     ) -> AgentResult:
-        """Guard visible output while retaining previously persisted Evidence."""
+        """Collect previews for one result; the returned artifacts are unchanged.
+
+        ``persisted_evidence_ids`` is accepted for call-site compatibility: a
+        preview is read-only, so an already-persisted Evidence object is safe to
+        preview like any other (it is never modified).
+        """
         self.truncations.clear()
-        messages = [self._guard_message(item) for item in result.messages]
-        findings = [self._guard_finding(item) for item in result.findings]
-        evidence = [
-            item if item.evidence_id in persisted_evidence_ids
-            else self._guard_evidence(item)
-            for item in result.evidence
-        ]
-        return AgentResult(
-            agent_name=result.agent_name,
-            success=result.success,
-            messages=messages,
-            findings=findings,
-            evidence=evidence,
-            verifications=result.verifications,
-            reports=result.reports,
-            artifacts=result.artifacts,
-            error=result.error,
-        )
+        self.previews.clear()
+        for message in result.messages:
+            self._walk(message.payload, f"message:{message.message_id}/payload")
+        for finding in result.findings:
+            self._walk(finding.description, f"finding:{finding.vulnerability_id}/description")
+            self._walk(finding.metadata, f"finding:{finding.vulnerability_id}/metadata")
+        for evidence in result.evidence:
+            self._walk(evidence.description, f"evidence:{evidence.evidence_id}/description")
+            self._walk(evidence.data, f"evidence:{evidence.evidence_id}/data")
+        metadata = dict(result.metadata)
+        metadata["visible_previews"] = [item.as_dict() for item in self.previews]
+        return result.model_copy(update={"metadata": metadata})
 
-    def _guard_message(self, message: AgentMessage) -> AgentMessage:
-        payload = self._trim_text(
-            message.payload,
-            f"message:{message.message_id}/payload",
-        )
-        return message.model_copy(update={"payload": payload})
+    def previews_by_location(self) -> dict[str, TextPreview]:
+        return {item.location: item for item in self.previews}
 
-    def _guard_finding(self, finding: Any) -> Any:
-        description = self._trim(
-            finding.description,
-            f"finding:{finding.vulnerability_id}/description",
-        )
-        metadata = self._trim_text(
-            finding.metadata,
-            f"finding:{finding.vulnerability_id}/metadata",
-        )
-        return finding.model_copy(
-            update={"description": description, "metadata": metadata}
-        )
-
-    def _guard_evidence(self, evidence: Any) -> Any:
-        description = self._trim(
-            evidence.description,
-            f"evidence:{evidence.evidence_id}/description",
-        )
-        data = self._trim_text(
-            evidence.data,
-            f"evidence:{evidence.evidence_id}/data",
-        )
-        return evidence.model_copy(
-            update={"description": description, "data": data}
-        )
-
-    def _trim_text(self, value: Any, location: str) -> Any:
+    def _walk(self, value: Any, location: str) -> None:
         if isinstance(value, str):
-            return self._trim(value, location)
+            self._preview(value, location)
+            return
         if isinstance(value, dict):
-            return {
-                key: self._trim_text(item, f"{location}/{key}")
-                for key, item in value.items()
-            }
-        if isinstance(value, list):
-            return [
-                self._trim_text(item, f"{location}[{index}]")
-                for index, item in enumerate(value)
-            ]
-        return value
+            for key, item in value.items():
+                self._walk(item, f"{location}/{key}")
+            return
+        if isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                self._walk(item, f"{location}[{index}]")
 
-    def _trim(self, text: str, location: str) -> str:
-        if len(text) <= self.max_text_chars:
-            return text
-        self.truncations.append(
-            TruncationRecord(
+    def _preview(self, text: str, location: str) -> None:
+        original = len(text)
+        truncated = original > self.max_text_chars
+        if truncated:
+            self.truncations.append(
+                TruncationRecord(
+                    location=location,
+                    original_chars=original,
+                    truncated_to=self.max_text_chars,
+                )
+            )
+        self.previews.append(
+            TextPreview(
                 location=location,
-                original_chars=len(text),
-                truncated_to=self.max_text_chars,
+                text=(
+                    f"{text[:self.max_text_chars]}{_TRUNCATION_MARK}"
+                    if truncated else text
+                ),
+                original_chars=original,
+                truncated=truncated,
+                content_sha256=text_sha256(text),
             )
         )
-        return f"{text[:self.max_text_chars]}{_TRUNCATION_MARK}"
 
 
-__all__ = ["DISCOVERY_ROUTES", "OutputGuard", "TruncationRecord"]
+__all__ = [
+    "DISCOVERY_ROUTES",
+    "DEFAULT_PREVIEW_CHARS",
+    "OutputGuard",
+    "TextPreview",
+    "TruncationRecord",
+    "text_sha256",
+]

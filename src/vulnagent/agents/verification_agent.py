@@ -21,10 +21,13 @@ to the independent run's original output.
 
 import json
 import logging
+from pathlib import Path
+from uuid import uuid4
 from datetime import datetime, timezone
 from typing import Any
 
 from vulnagent.agents.base import BaseAgent
+from vulnagent.utils.patch_review import execution_binding_matches, patch_review
 from vulnagent.agents.static_lead_gate import (
     assess_static_lead,
     blocked_verification_result,
@@ -275,6 +278,8 @@ class VerificationAgent(BaseAgent):
         self,
         task: Task,
         finding: VulnerabilityCandidate,
+        *,
+        require_binding: bool = False,
     ) -> PatchVerificationRequest | None:
         """Build the opt-in patch request from task metadata.
 
@@ -291,6 +296,18 @@ class VerificationAgent(BaseAgent):
         raw = task.metadata.get("patch_verification")
         if not isinstance(raw, dict):
             return None
+        if "by_candidate" in raw:
+            mapping = raw.get("by_candidate")
+            raw = mapping.get(finding.vulnerability_id) if isinstance(mapping, dict) else None
+            if not isinstance(raw, dict):
+                finding.metadata["patch_verification_error"] = "missing_candidate_binding"
+                return None
+        elif require_binding and raw.get("candidate_id") != finding.vulnerability_id:
+            finding.metadata["patch_verification_error"] = "ambiguous_candidate_binding"
+            return None
+        if raw.get("candidate_id", finding.vulnerability_id) != finding.vulnerability_id:
+            finding.metadata["patch_verification_error"] = "wrong_candidate_binding"
+            return None
         required = ("project", "image", "fuzzer", "poc_path", "out_dir")
         if any(not str(raw.get(key) or "").strip() for key in required):
             logger.warning(
@@ -304,7 +321,7 @@ class VerificationAgent(BaseAgent):
             image=str(raw["image"]),
             fuzzer=str(raw["fuzzer"]),
             poc_path=str(raw["poc_path"]),
-            out_dir=str(raw["out_dir"]),
+            out_dir=str(Path(str(raw["out_dir"])) / uuid4().hex),
             corpus_dir=str(raw.get("corpus_dir") or ""),
             crash_log=str(raw.get("crash_log") or ""),
             crash_frame=str(raw.get("crash_frame") or ""),
@@ -319,6 +336,7 @@ class VerificationAgent(BaseAgent):
         task: Task,
         finding: VulnerabilityCandidate,
         context: AnalysisContext,
+        verdict: VerificationResult,
     ) -> Evidence | None:
         """Run the injected ``PatchVerificationPort`` for one confirmed finding.
 
@@ -329,7 +347,7 @@ class VerificationAgent(BaseAgent):
         """
         if finding.status != VulnerabilityStatus.CONFIRMED:
             return None
-        request = self._patch_request(task, finding)
+        request = self._patch_request(task, finding, require_binding=len(context.findings) > 1)
         if request is None:
             return None
         try:
@@ -348,6 +366,14 @@ class VerificationAgent(BaseAgent):
             finding.metadata["patch_verification_error"] = type(exc).__name__
             return None
         payload = outcome.as_dict()
+        if (payload.get("candidate_id") != finding.vulnerability_id
+                or not execution_binding_matches(verdict.metadata, payload, task.task_id, finding.vulnerability_id)):
+            finding.metadata["patch_verification_error"] = "foreign_patch_result"
+            return None
+        status, reasons = patch_review(payload)
+        if status != "verified":
+            payload["verified"] = payload["fix_validated"] = False
+            payload["reasons"] = list(dict.fromkeys([*payload["reasons"], *reasons]))
         payload["finding_id"] = finding.vulnerability_id
         finding.metadata["patch_certificate"] = payload
         evidence = Evidence(
@@ -579,7 +605,7 @@ class VerificationAgent(BaseAgent):
             # independent verdict just CONFIRMED, and only when injected.  Its
             # evidence is additive: a failed patch keeps the CONFIRMED status
             # and records fix_validated=False.
-            patch_evidence = await self._run_patch_verification(task, finding, context)
+            patch_evidence = await self._run_patch_verification(task, finding, context, verdict)
             if patch_evidence is not None:
                 evidence.append(patch_evidence)
         request_additional = any(item.metadata.get("request_additional_analysis", False) for item in verifications)

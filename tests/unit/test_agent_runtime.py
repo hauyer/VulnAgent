@@ -168,6 +168,18 @@ class ExplodingSourceAuditor:
         )
 
 
+class BudgetRefusingAuditor:
+    """Auditor that hits the spend guard before any remote request is sent."""
+
+    async def audit(
+        self,
+        result: SourceAnalysisResult,
+    ) -> list[VulnerabilityCandidate]:
+        from vulnagent.llm.spend_ledger import SpendBlocked
+
+        raise SpendBlocked("quota_missing_or_exhausted", scope="day:2026-12-12")
+
+
 class PrivateTraceAgent(BaseAgent):
     """Agent attempting to place a reserved private field in trace."""
 
@@ -323,6 +335,7 @@ def build_runtime(
     supervisor=None,
     policy=None,
     events=None,
+    llm=None,
 ) -> AgentRuntime:
     """Create one fully injected mock AgentRuntime."""
 
@@ -361,6 +374,7 @@ def build_runtime(
         supervisor=supervisor,
         policy=policy,
         publish_event=publisher,
+        llm=llm,
     )
 
 
@@ -1360,9 +1374,66 @@ async def test_agent_exception_falls_back_to_report_with_trace() -> None:
     assert result.execution_failed is True
 
 
-# ============================================================
-# Finding authority tests
-# ============================================================
+async def test_runtime_binds_the_task_budget_scope_for_the_stage() -> None:
+    """P0-04: every paid call inside a stage also charges the task scope."""
+
+    from vulnagent.llm.call_context import current_task_spend_scopes
+
+    class ScopeAuditor:
+        seen: list[tuple[str, ...]] = []
+
+        async def audit(self, result):
+            self.seen.append(current_task_spend_scopes())
+            return []
+
+    class Ledger:
+        seeded: list[str] = []
+
+        def ensure_task_scope(self, task_scope: str) -> str:
+            self.seeded.append(task_scope)
+            return f"task:{task_scope}"
+
+    auditor, ledger = ScopeAuditor(), Ledger()
+    task = make_task()
+
+    await build_runtime(source_auditor=auditor, llm=type("L", (), {"spend_ledger": ledger})()).run(
+        task, AnalysisContext(task=task))
+
+    assert set(ledger.seeded) == {"task"}
+    assert auditor.seen == [("task:task",)]
+
+
+async def test_budget_refusal_is_not_collapsed_into_a_generic_failure() -> None:
+    """P1: a refused paid call must stay distinguishable from a crash."""
+
+    task = make_task()
+
+    result = await build_runtime(
+        source_auditor=BudgetRefusingAuditor()
+    ).run(
+        task,
+        AnalysisContext(task=task),
+    )
+
+    error_messages = [
+        message
+        for message in result.context.messages
+        if message.message_type is AgentMessageType.ERROR
+    ]
+    refusal = error_messages[-1].payload["refusal"]
+    assert refusal["code"] == "budget_exhausted"
+    assert refusal["scope"] == "day:2026-12-12"
+    assert refusal["sent"] is False
+
+    metadata = result.state["runtime_metadata"]
+    assert metadata["refusal_code"] == "budget_exhausted"
+    assert "remote call refused" in result.termination_reason
+    assert metadata["last_agent_error"]["refusal"]["reason"] == (
+        "quota_missing_or_exhausted")
+    # The refusal is an accounting fact, not a crash: the report fallback
+    # still runs, but the task is marked failed by the existing rule.
+    assert result.context.reports
+    assert result.execution_failed is True
 
 
 async def test_task_budget_exhaustion_before_fuzz_has_a_distinct_stop_code() -> None:

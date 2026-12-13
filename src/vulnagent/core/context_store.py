@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from vulnagent.contracts import AnalysisContext
+from vulnagent.storage.memory import InMemoryStorage
 
 
 class ContextRepository(Protocol):
@@ -19,11 +20,15 @@ class InMemoryContextStore:
     """Process-local context adapter used by tests and the default profile."""
 
     def __init__(self) -> None:
-        self._contexts: dict[str, AnalysisContext] = {}
+        self._contexts = InMemoryStorage[AnalysisContext]()
+
+    def memory_transaction(self):
+        """Join a process-local bundle commit."""
+        return self._contexts.transaction()
 
     def save_context(self, context: AnalysisContext) -> AnalysisContext:
         snapshot = context.model_copy(deep=True)
-        self._contexts[context.task.task_id] = snapshot
+        self._contexts.save(context.task.task_id, snapshot)
         return snapshot.model_copy(deep=True)
 
     def get_context(self, task_id: str) -> AnalysisContext | None:

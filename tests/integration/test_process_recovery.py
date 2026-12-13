@@ -574,7 +574,11 @@ async def main():
         (root / "task-id.txt").write_text(task.task_id, encoding="utf-8")
         # Shorten only the fixture's lease to exercise genuine expiry without
         # modifying the production 90-second lease or editing its SQLite row.
-        lease_for_task = 35.0 if mode == "start" else 0.75
+        # Production lease duration. A live run must keep its own lease
+        # valid while a stage executes; tests that need a takeover force
+        # the crashed owner's deadline with ``_expire_task_lease`` instead
+        # of sleeping on a sub-second lease.
+        lease_for_task = 35.0
         original_lease = SQLiteRepository.acquire_task_lease
         def short_lease(self, task_id, owner_id, *, lease_seconds=300.0):
             return original_lease(
@@ -730,6 +734,24 @@ if mode in {
     ], services=services))
 asyncio.run(main())
 '''
+
+
+def _expire_task_lease(root: Path, task_id: str) -> None:
+    """Move a crashed owner's lease past its deadline, deterministically.
+
+    A crashed writer cannot release its lease, so a takeover has to wait for
+    the stored deadline.  Tests used to shorten the granted lease to a
+    fraction of a second and sleep, which no longer works now that every
+    write is fenced: the live run would lose its own lease mid-stage.  The
+    fixture therefore runs with the production duration and forces the
+    deadline here, which is exactly the durable state a crashed owner leaves
+    behind once its lease expires.
+    """
+    with sqlite3.connect(root / "tasks.db") as db:
+        db.execute(
+            "UPDATE task_leases SET lease_until = 0 WHERE task_id = ?",
+            (task_id,),
+        )
 
 
 def _run_recovery_worker(
@@ -1018,13 +1040,7 @@ def test_formal_task_recovers_completed_longhaul_facts_after_os_process_exit(
     first = run("longhaul_partial_start")
     assert first.returncode == 81, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    while time.time() < float(row[0]):
-        time.sleep(min(0.05, max(0.0, float(row[0]) - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = run("longhaul_partial_cli_resume")
     assert resumed.returncode == 3, resumed.stderr
@@ -1084,13 +1100,7 @@ def test_formal_task_resumes_longhaul_campaign_through_fuzz_agent_after_os_exit(
     first = _run_recovery_worker(tmp_path, "longhaul_resume_start")
     assert first.returncode == 81, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    while time.time() < float(row[0]):
-        time.sleep(min(0.05, max(0.0, float(row[0]) - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = _run_recovery_worker(tmp_path, "longhaul_resume_cli_resume")
     assert resumed.returncode == 0, resumed.stderr
@@ -1127,14 +1137,7 @@ def test_pre_execution_recovery_rejects_noninitial_event_sequence(
     first = _run_recovery_worker(tmp_path, "model_policy_bad_sequence_exit")
     assert first.returncode == 76, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     refused = _run_recovery_worker(tmp_path, "resume_bad_sequence_refuse")
     assert refused.returncode == 0, refused.stderr
@@ -1180,13 +1183,7 @@ def test_formal_task_recovers_completed_initial_episode_after_os_process_exit(
     first = run("initial_episode_partial_start")
     assert first.returncode == 82, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    while time.time() < float(row[0]):
-        time.sleep(min(0.05, max(0.0, float(row[0]) - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = run("initial_episode_partial_cli_resume")
     assert resumed.returncode == 3, resumed.stderr
@@ -1257,13 +1254,7 @@ def test_formal_task_preserves_initial_episode_before_unstarted_decision(
     first = run("initial_episode_unstarted_next_decision")
     assert first.returncode == 82, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    while time.time() < float(row[0]):
-        time.sleep(min(0.05, max(0.0, float(row[0]) - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = run("initial_episode_partial_cli_resume")
     assert resumed.returncode == 3, resumed.stderr
@@ -1329,13 +1320,7 @@ def test_formal_task_refuses_initial_episode_recovery_after_artifact_tampering(
     )
     (workspace / input_relative).write_bytes(b"tampered crash input")
 
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    while time.time() < float(row[0]):
-        time.sleep(min(0.05, max(0.0, float(row[0]) - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = run("initial_episode_partial_cli_resume")
     assert resumed.returncode == 3, resumed.stderr
@@ -1374,13 +1359,7 @@ def test_formal_task_refuses_initial_episode_if_later_action_started(
     first = run("initial_episode_later_action_start")
     assert first.returncode == 82, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    while time.time() < float(row[0]):
-        time.sleep(min(0.05, max(0.0, float(row[0]) - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = run("initial_episode_partial_cli_resume")
     assert resumed.returncode == 3, resumed.stderr
@@ -1425,14 +1404,7 @@ def test_completed_discovery_result_recovers_without_reexecuting_engine(
     first = run("engine_exit")
     assert first.returncode == 74, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = run("resume_engine_checkpoint")
     assert resumed.returncode == 0, resumed.stderr
@@ -1489,14 +1461,7 @@ def test_pre_dispatch_process_exit_restarts_only_unstarted_research_route(
     first = _run_recovery_worker(tmp_path, "pre_dispatch_exit")
     assert first.returncode == 75, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = _run_recovery_worker(tmp_path, "resume_pre_dispatch")
     assert resumed.returncode == 0, resumed.stderr
@@ -1540,14 +1505,7 @@ def test_pre_execution_model_policy_evidence_replays_after_validation(
     first = _run_recovery_worker(tmp_path, "model_policy_exit")
     assert first.returncode == 76, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = _run_recovery_worker(tmp_path, "resume_pre_dispatch")
     assert resumed.returncode == 0, resumed.stderr
@@ -1606,14 +1564,7 @@ def test_discovery_after_ingest_still_refuses_pre_execution_replay(
     first = _run_recovery_worker(tmp_path, "ingest_exit")
     assert first.returncode == 77, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     refused = _run_recovery_worker(tmp_path, "resume_refuse")
     assert refused.returncode == 0, refused.stderr
@@ -1669,14 +1620,7 @@ def test_live_runner_keeps_recovery_waitable_instead_of_finalizing_task(
     first = _run_recovery_worker(tmp_path, "ingest_exit")
     assert first.returncode == 77, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     active = _run_recovery_worker(tmp_path, "resume_active_runner")
     assert active.returncode == 0, active.stderr
@@ -1706,14 +1650,7 @@ def test_completed_verification_result_recovers_without_replaying_verifier(
     first = _run_recovery_worker(tmp_path, "verification_start")
     assert first.returncode == 79, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = _run_recovery_worker(tmp_path, "verification_resume")
     assert resumed.returncode == 0, resumed.stderr
@@ -1751,14 +1688,7 @@ def test_incomplete_verification_without_receipt_fails_closed_without_replay(
     first = _run_recovery_worker(tmp_path, "verification_no_receipt_start")
     assert first.returncode == 80, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     refused = _run_recovery_worker(tmp_path, "verification_cli_refuse")
     assert refused.returncode == 3, refused.stderr
@@ -1798,14 +1728,7 @@ def test_verification_receipt_recovers_through_formal_cli_and_exports_same_task(
     first = _run_recovery_worker(tmp_path, "verification_start")
     assert first.returncode == 79, first.stderr
     task_id = (tmp_path / "task-id.txt").read_text(encoding="utf-8")
-    with sqlite3.connect(tmp_path / "tasks.db") as db:
-        row = db.execute(
-            "SELECT lease_until FROM task_leases WHERE task_id = ?", (task_id,),
-        ).fetchone()
-    assert row is not None
-    expiry = float(row[0])
-    while time.time() < expiry:
-        time.sleep(min(0.05, max(0.0, expiry - time.time())))
+    _expire_task_lease(tmp_path, task_id)
 
     resumed = _run_recovery_worker(tmp_path, "verification_cli_resume")
     assert resumed.returncode == 0, resumed.stderr

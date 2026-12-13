@@ -35,3 +35,16 @@ def persist_task_progress(evidence: Evidence) -> None:
 def task_progress_recorder_bound() -> bool:
     """Return whether this coroutine is inside an Orchestrator-owned Task."""
     return _RECORDER.get() is not None
+
+
+@contextmanager
+def observe_stage_progress(
+    observe: Callable[[Evidence, Callable[[Evidence], None]], None],
+) -> Iterator[None]:
+    """Let an isolated stage mirror progress accepted by the existing recorder."""
+    recorder = _RECORDER.get()
+    if recorder is None:
+        yield
+        return
+    with bind_task_progress_recorder(lambda item: observe(item, recorder)):
+        yield

@@ -166,12 +166,6 @@ async def run_task(task_id: str, request: Request) -> Task:
         raise HTTPException(status_code=500, detail="Task execution failed") from exc
     task = request.app.state.task_manager.get_task(task_id)
     assert task is not None
-    if not task.metadata.get("run_id"):
-        # Record the run id for result-archive traceability (roadmap §9).
-        task = request.app.state.task_manager.update_task(
-            task_id,
-            metadata={"run_id": _run_id_for(task_id)},
-        )
     return task
 
 
@@ -191,12 +185,6 @@ async def cancel_task(task_id: str, request: Request) -> CancelTaskResponse:
             detail="The active task stage does not support cooperative cancellation",
         )
     return CancelTaskResponse(task_id=task_id, status="cancelling")
-
-
-def _run_id_for(task_id: str) -> str:
-    from vulnagent.contracts.common import utc_now
-
-    return f"run-{task_id[:13]}-{utc_now().strftime('%Y%m%d%H%M%S')}"
 
 
 @router.get("/{task_id}/events", response_model=list[DomainEvent])

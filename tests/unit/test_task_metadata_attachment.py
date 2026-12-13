@@ -96,3 +96,105 @@ def test_detach_metadata_refuses_a_running_task() -> None:
         orchestrator.detach_metadata(task.task_id, ["drop-a"])
 
     assert task_manager.get_task(task.task_id).metadata == {"keep": "value", "drop-a": 1}
+
+
+# ---------------------------------------------------------------------------
+# P1-06: two API instances attaching different keys must both survive.
+# ---------------------------------------------------------------------------
+
+
+def _sqlite_pair(tmp_path):
+    from vulnagent.bootstrap import build_profile_application
+    from vulnagent.settings import Settings
+
+    settings = Settings(
+        storage_backend="sqlite",
+        sqlite_path=str(tmp_path / "state.db"),
+    )
+    first = build_profile_application(settings)
+    second = build_profile_application(
+        Settings(storage_backend="sqlite", sqlite_path=str(tmp_path / "state.db"))
+    )
+    return settings, first, second
+
+
+def _sealed_task(orchestrator, task_manager) -> str:
+    task = task_manager.create_task(_target(), metadata={"keep": "value"})
+    task_manager.update_task(task.task_id, status=TaskStatus.COMPLETED)
+    return task.task_id
+
+
+def test_two_instances_attaching_different_keys_keep_both(tmp_path) -> None:
+    _, first, second = _sqlite_pair(tmp_path)
+    task_id = _sealed_task(first.orchestrator, first.task_manager)
+
+    first.orchestrator.attach_metadata(task_id, {"origin": "scanner"})
+    second.orchestrator.attach_metadata(task_id, {"review": "manual"})
+
+    stored = first.task_manager.get_task(task_id)
+    assert stored.metadata == {"keep": "value", "origin": "scanner", "review": "manual"}
+
+
+def test_lost_update_is_detected_by_compare_and_swap(tmp_path) -> None:
+    _, first, second = _sqlite_pair(tmp_path)
+    task_id = _sealed_task(first.orchestrator, first.task_manager)
+    stale = first.task_manager.get_task(task_id)
+
+    first.orchestrator.attach_metadata(task_id, {"origin": "scanner"})
+    cas = second.task_manager.compare_and_swap_metadata(
+        task_id,
+        expected_updated_at=stale.updated_at,
+        metadata={"review": "manual"},
+    )
+
+    assert cas is None
+    stored = second.task_manager.get_task(task_id)
+    assert stored.metadata == {"keep": "value", "origin": "scanner"}
+
+
+def test_compare_and_swap_rejects_an_unknown_task(tmp_path) -> None:
+    _, _, second = _sqlite_pair(tmp_path)
+    with pytest.raises(KeyError):
+        second.task_manager.compare_and_swap_metadata(
+            "missing-task", expected_updated_at=None, metadata={"a": 1},
+        )
+
+
+def test_detach_metadata_keeps_a_concurrent_attach(tmp_path) -> None:
+    _, first, second = _sqlite_pair(tmp_path)
+    task_id = _sealed_task(first.orchestrator, first.task_manager)
+    first.orchestrator.attach_metadata(task_id, {"drop-me": 1, "keep": "value"})
+
+    first.orchestrator.detach_metadata(task_id, ["drop-me"])
+    second.orchestrator.attach_metadata(task_id, {"origin": "scanner"})
+
+    stored = first.task_manager.get_task(task_id)
+    assert stored.metadata == {"keep": "value", "origin": "scanner"}
+
+
+def test_conflicting_write_is_retried_after_re_reading(monkeypatch) -> None:
+    task_manager, orchestrator = _orchestrator()
+    task = task_manager.create_task(_target(), metadata={"keep": "value"})
+    task_manager.update_task(task.task_id, status=TaskStatus.COMPLETED)
+
+    real = task_manager.compare_and_swap_metadata
+    calls = {"n": 0}
+
+    def flaky(task_id, *, expected_updated_at, metadata=None, remove_keys=()):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # Simulate another instance committing right before our write.
+            task_manager.update_task(task_id, metadata={"concurrent": True})
+            return None
+        return real(
+            task_id, expected_updated_at=expected_updated_at,
+            metadata=metadata, remove_keys=remove_keys,
+        )
+
+    monkeypatch.setattr(task_manager, "compare_and_swap_metadata", flaky)
+    attached = orchestrator.attach_metadata(task.task_id, {"origin": "scanner"})
+
+    assert calls["n"] == 2
+    assert attached.metadata == {
+        "keep": "value", "concurrent": True, "origin": "scanner",
+    }

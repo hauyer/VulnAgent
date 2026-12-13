@@ -9,3 +9,5 @@ class ModuleTimeoutError(VulnAgentError):
     """Bounded operation timed out."""
 class ContractValidationError(VulnAgentError):
     """Data violated a public contract."""
+class TaskLeaseLostError(VulnAgentError):
+    """The current execution no longer owns the task it is trying to write."""

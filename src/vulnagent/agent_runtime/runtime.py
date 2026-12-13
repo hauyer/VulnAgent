@@ -22,8 +22,11 @@ from vulnagent.contracts import (
 from vulnagent.core.pipeline import Pipeline, PipelineStage
 from vulnagent.core.trace_safety import ensure_public_trace_payload
 from vulnagent.llm.base import BaseLLM
+from vulnagent.llm.call_context import agent_scope, run_scope, task_spend_scopes
+from vulnagent.llm.refusals import classify_refusal
 from vulnagent.llm.task_deadline import task_deadline_scope
 from vulnagent.utils.ids import new_message_id
+from vulnagent.utils.collaboration import retain_collaboration
 from vulnagent.utils.task_budget import remaining_task_deadline_ms
 
 from .policies import RuntimePolicy
@@ -39,6 +42,20 @@ from vulnagent.prompts import delegation_spec
 EventPublisher = Callable[[DomainEvent], None]
 RouteObserver = Callable[[AgentRoute], None]
 ContextCheckpoint = Callable[[AnalysisContext], None]
+
+_STAGE_METADATA = {
+    AgentRoute.CODE_AUDIT: ("fact_graph",),
+    AgentRoute.FUZZ: ("task_budget", "verification_reserve_ms"),
+    AgentRoute.VERIFICATION: ("patch_certificate_ids",),
+}
+
+_MESSAGE_OWNERS = {
+    AgentMessageType.PLAN: AgentRoute.PLANNER,
+    AgentMessageType.FUZZ_RESULT: AgentRoute.FUZZ,
+    AgentMessageType.VERIFICATION_RESULT: AgentRoute.VERIFICATION,
+    AgentMessageType.REVIEW_RESULT: AgentRoute.REVIEWER,
+    AgentMessageType.REPORT_RESULT: AgentRoute.REPORT,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +133,7 @@ class AgentRuntime:
         self.publish_event = publish_event
         self.tool_registry = tool_registry or ToolRegistry()
         self.llm = llm
+        self._task_budget_scopes: dict[str, str] = {}
         required = {
             AgentRoute.PLANNER.value,
             AgentRoute.SOURCE_ANALYSIS.value,
@@ -553,6 +571,12 @@ class AgentRuntime:
                     "termination_reason"
                 ] = decision.reason
 
+            metadata["dispatch_decision"] = {
+                "proposed": getattr(proposed.route, "value", str(proposed.route)),
+                "route": decision.route.value,
+                "reason": decision.reason[:500],
+                "fallback": decision.fallback_used,
+            }
             self._record_observation_plan(metadata, context, decision)
             if isinstance(metadata.get("observation_loop"), dict):
                 observation = dict(metadata["observation_loop"])
@@ -695,6 +719,12 @@ class AgentRuntime:
                 )
                 if resume_request is None:
                     context.messages.append(request)
+                    selected = state["runtime_metadata"].get("dispatch_decision", {})
+                    context.metadata.setdefault("dispatch_log", []).append({
+                        **(selected if selected.get("route") == route.value else {}),
+                        "task_id": task.task_id, "request_id": request.message_id,
+                        "route": route.value, "agent": agent.name, "step": state["step_count"] + 1,
+                    })
             self._persist_runtime_checkpoint(
                 context, state, phase="in_progress", route=route,
             )
@@ -704,14 +734,41 @@ class AgentRuntime:
             cooperative_cancel = False
             structured_fuzz_failure = False
             structured_fuzz_failure_reason = ""
+            updates: dict[str, Any] = {}
+            truncations: list = []
+            previews: list = []
             try:
                 if is_recovered_result:
                     result = recovered_result
                 else:
                     with task_deadline_scope(context.metadata.get("task_execution")):
-                        result = await self.pipeline.execute_stage(
-                            PipelineStage(self._task_status(route), agent), context,
-                        )
+                        # Announce the Agent so remote spend is attributed to the
+                        # role that actually issued the call, not to the process;
+                        # bind the task budget scope for the same duration.
+                        ledger = getattr(self.llm, "spend_ledger", None)
+                        task_scope = self._task_budget_scopes.get(task.task_id)
+                        if (
+                            task_scope is None
+                            and ledger is not None
+                            and hasattr(ledger, "ensure_task_scope")
+                        ):
+                            task_scope = ledger.ensure_task_scope(task.task_id)
+                            if task_scope:
+                                self._task_budget_scopes[task.task_id] = task_scope
+                        run_id = str(
+                            (task.metadata or {}).get("run_id") or ""
+                        ).strip() or None
+                        with task_spend_scopes((task_scope,)), agent_scope(
+                                agent.name), run_scope(run_id):
+                            result = await self.pipeline.execute_stage(
+                                PipelineStage(self._task_status(route), agent),
+                                context,
+                                metadata_updates=updates,
+                                allowed_metadata=_STAGE_METADATA.get(route, ()),
+                            )
+                if result.agent_name != agent.name:
+                    raise ModuleExecutionError("Unexpected agent result identity")
+                result = result.model_copy(deep=True)
                 cooperative_cancel = self._is_cooperative_cancel(route, result)
                 fuzz_result_payload = next(
                     (
@@ -760,8 +817,29 @@ class AgentRuntime:
                 for message in result.messages:
                     ensure_public_trace_payload(message.payload)
                 self._validate_finding_authority(route, result, context)
-                result, truncations = self._guard_output(route, result, context)
+                result, truncations, previews = self._guard_output(route, result, context)
+                # Progress evidence may have been committed while the agent ran.
+                # Start from that boundary, then stage the whole result and graph.
+                pending = context.model_copy(deep=True)
+                pending.metadata.update(updates)
+                self.pipeline.merge(
+                    pending, result,
+                    replace_findings=route is AgentRoute.VERIFICATION,
+                    stage_route=route.value,
+                )
+                pending.metadata["fact_graph"] = (
+                    LayeredFactGraph.project_from_context(pending).to_dict()
+                )
             except Exception as exc:
+                refusal = classify_refusal(exc)
+                if refusal is not None:
+                    metadata_refusal = {
+                        "route": route.value,
+                        "agent": agent.name,
+                        **refusal,
+                    }
+                else:
+                    metadata_refusal = None
                 error_message = AgentMessage(
                     message_id=new_message_id(),
                     task_id=task.task_id,
@@ -772,6 +850,9 @@ class AgentRuntime:
                         "route": route.value,
                         "error": "agent execution failed",
                         "error_type": type(exc).__name__,
+                        **(
+                            {"refusal": refusal} if refusal is not None else {}
+                        ),
                     },
                 )
 
@@ -807,17 +888,26 @@ class AgentRuntime:
                 )
 
                 metadata["force_fallback_reason"] = (
-                    "agent execution failed: "
+                    f"remote call refused ({metadata_refusal['code']}): "
                     f"{route.value}"
+                    if metadata_refusal is not None
+                    else f"agent execution failed: {route.value}"
                 )
 
                 metadata["execution_failed"] = True
+                if metadata_refusal is not None:
+                    metadata["refusal"] = metadata_refusal
+                    metadata["refusal_code"] = metadata_refusal["code"]
 
                 metadata["last_agent_error"] = {
                     "route": route.value,
                     "agent": agent.name,
                     "error": "agent execution failed",
                     "error_type": type(exc).__name__,
+                    **(
+                        {"refusal": metadata_refusal}
+                        if metadata_refusal is not None else {}
+                    ),
                 }
 
                 next_state = {
@@ -833,19 +923,6 @@ class AgentRuntime:
                     context, next_state, phase="ready", route=route,
                 )
                 return next_state
-            self.pipeline.merge(
-                context,
-                result,
-                replace_findings=route is AgentRoute.VERIFICATION,
-                stage_route=route.value,
-            )
-            # Refresh the three-layer Fact-Intent Graph projection over the
-            # merged shared context so Commander routing, checkpoints, and
-            # resumed workers read compact Layer-1/Layer-2 views without
-            # duplicating raw evidence payloads.
-            context.metadata["fact_graph"] = (
-                LayeredFactGraph.project_from_context(context).to_dict()
-            )
             history = [*state["route_history"], route.value]
             completed = list(state["completed_agents"])
             if not cooperative_cancel and not structured_fuzz_failure:
@@ -886,6 +963,18 @@ class AgentRuntime:
                     }
                     for item in truncations
                 ]
+            if previews:
+                # Display projection only: the artifacts themselves are untouched.
+                metadata["visible_previews"] = [
+                    {
+                        "location": item.location,
+                        "original_chars": item.original_chars,
+                        "truncated": item.truncated,
+                        "content_sha256": item.content_sha256,
+                    }
+                    for item in previews
+                    if item.truncated
+                ]
             messages = [
                 *state["messages"],
                 *([] if (
@@ -901,6 +990,7 @@ class AgentRuntime:
             # budget, old messages collapse into one pointer-style summary
             # and the context view is kept consistent with the trace.
             if len(messages) > self.policy.context_compaction_threshold:
+                retain_collaboration(pending, messages[:-self.policy.context_keep_recent_messages])
                 messages = compact_history(
                     messages,
                     task_id=task.task_id,
@@ -909,7 +999,7 @@ class AgentRuntime:
                         keep_recent=self.policy.context_keep_recent_messages,
                     ),
                 )
-                context.messages = messages
+                pending.messages = messages
                 metadata["context_compacted"] = True
             next_state = {
                 **state,
@@ -922,8 +1012,12 @@ class AgentRuntime:
                 "runtime_metadata": metadata,
             }
             self._persist_runtime_checkpoint(
-                context, next_state, phase="ready", route=route,
+                pending, next_state, phase="ready", route=route,
             )
+            # No await between the successful checkpoint and publication.
+            for field in ("metadata", "messages", "findings", "evidence",
+                          "verifications", "reports", "artifacts"):
+                setattr(context, field, getattr(pending, field))
             self._emit_result_events(task.task_id, route, result)
             self._emit(
                 EventType.AGENT_FINISHED,
@@ -1043,11 +1137,12 @@ class AgentRuntime:
     ) -> tuple[Any, list]:
         """Apply the P0-2 structured-output guard to discovery products.
 
-        Discovery agents keep schema-structured results; only their visible
-        free text is bounded.  Truncations are returned for trace metadata.
+        Discovery agents keep schema-structured results; visible text is bounded
+        only in a preview projection, never in the artifact itself.  Truncations
+        are returned for trace metadata.
         """
         if route.value not in DISCOVERY_ROUTES:
-            return result, []
+            return result, [], []
         guard = OutputGuard(max_text_chars=self.policy.max_visible_text_chars)
         guarded = guard.guard(
             result,
@@ -1055,10 +1150,40 @@ class AgentRuntime:
                 item.evidence_id for item in context.evidence
             ),
         )
-        return guarded, list(guard.truncations)
+        return guarded, list(guard.truncations), list(guard.previews)
 
     @staticmethod
     def _validate_finding_authority(route: AgentRoute, result, context: AnalysisContext) -> None:
+        task = context.task
+        for group in (result.messages, result.evidence, result.findings,
+                      result.verifications, result.reports):
+            if any(item.task_id != task.task_id for item in group):
+                raise ModuleExecutionError("Agent result belongs to another task")
+        if any(item.target_id != task.target.target_id for item in result.findings):
+            raise ModuleExecutionError("Agent finding belongs to another target")
+        if result.reports and route is not AgentRoute.REPORT:
+            raise ModuleExecutionError("Only the report route may publish reports")
+        if result.verifications and route is not AgentRoute.VERIFICATION:
+            raise ModuleExecutionError("Only verification may publish verdicts")
+        if route is not AgentRoute.VERIFICATION and any(
+            item.data.get("kind") == "patch_certificate" for item in result.evidence
+        ):
+            raise ModuleExecutionError("Only verification may publish patch certificates")
+        available = {e.evidence_id for e in (*context.evidence, *result.evidence)}
+        for message in result.messages:
+            if _MESSAGE_OWNERS.get(message.message_type, route) is not route:
+                raise ModuleExecutionError("Agent message exceeds route authority")
+            if message.sender != result.agent_name:
+                raise ModuleExecutionError("Agent message sender mismatch")
+            if not set(message.evidence_ids) <= available:
+                raise ModuleExecutionError("Agent message references missing evidence")
+        original = {item.vulnerability_id for item in context.findings}
+        returned = {item.vulnerability_id for item in result.findings}
+        if len(returned) != len(result.findings):
+            raise ModuleExecutionError("Duplicate finding identity within stage")
+        for item in result.findings:
+            if not item.evidence_ids or not set(item.evidence_ids) <= available:
+                raise ModuleExecutionError("Candidate lacks stored evidence")
         discovery = {
             AgentRoute.SOURCE_ANALYSIS,
             AgentRoute.BINARY_ANALYSIS,
@@ -1066,27 +1191,26 @@ class AgentRuntime:
             AgentRoute.LLM_VULNERABILITY,
         }
         if route in discovery:
-            if result.verifications or result.reports:
-                raise ModuleExecutionError(
-                    "Discovery agent cannot emit verification results or reports"
-                )
-            available_evidence = {item.evidence_id for item in [*context.evidence, *result.evidence]}
+            if original & returned:
+                raise ModuleExecutionError("Discovery cannot replace existing candidates")
             for finding in result.findings:
                 if finding.status.value != "candidate":
                     raise ModuleExecutionError(f"Discovery agent cannot emit final status: {finding.status.value}")
-                if not finding.evidence_ids or not set(finding.evidence_ids).issubset(available_evidence):
-                    raise ModuleExecutionError(f"Discovery candidate lacks stored evidence: {finding.vulnerability_id}")
-            return
-        if route is AgentRoute.COURSE_TASK:
-            if result.findings or result.verifications or result.reports:
-                raise ModuleExecutionError(
-                    "CourseTaskAgent cannot emit vulnerability findings, "
-                    "verification results, or reports"
-                )
-            if any(item.task_id != context.task.task_id for item in result.evidence):
-                raise ModuleExecutionError("CourseTaskAgent emitted foreign Evidence")
             return
         if route is AgentRoute.VERIFICATION:
+            if not returned <= original:
+                raise ModuleExecutionError("Verification introduced an unknown candidate")
+            # Require a fresh verdict for every survivor. Prior rounds cannot
+            # authorize this round, even when they happened to agree.
+            verdicts = {item.vulnerability_id: item for item in result.verifications}
+            if len(verdicts) != len(result.verifications) or set(verdicts) != returned:
+                raise ModuleExecutionError("Verification requires one verdict per survivor")
+            for finding in result.findings:
+                verdict = verdicts[finding.vulnerability_id]
+                if verdict.status != finding.status:
+                    raise ModuleExecutionError("Finding and verification disagree")
+                if not set(verdict.evidence_ids) <= available:
+                    raise ModuleExecutionError("Verification references missing evidence")
             allowed = {"confirmed", "rejected", "uncertain"}
             invalid = [item.status.value for item in result.findings if item.status.value not in allowed]
             if invalid:

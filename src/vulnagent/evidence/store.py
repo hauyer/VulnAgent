@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
 
 from vulnagent.contracts import Evidence
 from vulnagent.storage.memory import InMemoryStorage
@@ -31,6 +32,17 @@ class InMemoryEvidenceStore:
 
     def add(self, evidence: Evidence) -> Evidence:
         return self.save(evidence)
+
+    @contextmanager
+    def memory_transaction(self):
+        """Restore both the content index and rows if a bundle fails."""
+        with self._storage.transaction():
+            before = self._fingerprints.copy()
+            try:
+                yield
+            except BaseException:
+                self._fingerprints = before
+                raise
 
     def save(self, evidence: Evidence) -> Evidence:
         """Persist evidence, returning an existing semantic duplicate when present.
