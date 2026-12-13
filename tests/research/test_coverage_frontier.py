@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from vulnagent.research.coverage_frontier import (
+    ContainerSymbolizer,
     FrontierBudgetGovernor,
     build_print_coverage_cmd,
     extract_covered_lines,
@@ -15,6 +16,7 @@ from vulnagent.research.coverage_frontier import (
     rank_frontier_from_llvm_cov,
     verify_frontier_delta,
 )
+from vulnagent.sandbox.warm_arvo_container import LLVMCovResult
 
 
 def test_parse_and_map_coverage_does_not_invent_unmapped_lines() -> None:
@@ -175,3 +177,37 @@ def test_budget_governor_switches_only_after_measured_plateau() -> None:
     stalled = governor.observe(20, 70)
     assert stalled["mode"] == "frontier_branch_flip"
     assert stalled["reason"] == "plateau"
+
+
+def test_container_symbolizer_returns_status_not_fake_zero(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "x.c").write_text(
+        "int f(char *p) {\n    if (p[0]) { sink(p); }\n}\n", encoding="utf-8")
+    payload = {"data": [{"files": [{
+        "filename": "/src/demo/x.c",
+        "branches": [[2, 5, 2, 20, 1, 0, 0, 0, 4]],
+        "segments": [[2, 5, 1, True, True, False]],
+    }]}]}
+
+    class FakeRuntime:
+        def collect_llvm_coverage(self, *, timeout: float) -> LLVMCovResult:
+            return LLVMCovResult(
+                status="ok", report=payload, report_path="cov.json",
+                profraw_bytes=12, restored_normal_build=True)
+
+    symbolizer = ContainerSymbolizer(FakeRuntime(), source)
+    collected = symbolizer.collect()
+    assert collected["status"] == "ok"
+    assert collected["branches"] == 1
+    ranked = symbolizer.rank()
+    assert ranked["status"] == "ok"
+    assert ranked["frontiers"][0]["line"] == 2
+
+    class FailedRuntime:
+        def collect_llvm_coverage(self, *, timeout: float) -> LLVMCovResult:
+            return LLVMCovResult(status="failed", error="build_failed")
+
+    failed = ContainerSymbolizer(FailedRuntime(), source).rank()
+    assert failed["status"] == "failed"
+    assert failed["frontiers"] == []
