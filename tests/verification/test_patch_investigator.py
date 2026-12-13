@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from vulnagent.llm.remote_policy import RemoteCallDenied
 from vulnagent.research.code_browser import WorkspaceCodeBrowser
 from vulnagent.verification.patch_investigator import (
     PatchEdit,
@@ -281,5 +282,58 @@ def test_generator_returns_only_a_compiled_suggestion(tmp_path: Path) -> None:
     assert result.verified is False
     assert result.applies_cleanly is False
     assert "INVESTIGATOR_ROUND=1" in result.note
+    trace = json.loads((tmp_path / "work" / "round-1" / "investigation.json")
+                       .read_text(encoding="utf-8"))
+    assert trace["status"] == "ok"
+    assert trace["trace"][0]["tool"] == "read_lines"
+
+
+class _ReasoningLLM:
+    """First turn spends its budget on reasoning; later turns must recover."""
+
+    def __init__(self, responses: list[object]) -> None:
+        self.responses = list(responses)
+        self.calls: list[dict[str, object]] = []
+
+    async def generate(self, prompt: str, **kwargs: object):
+        self.calls.append(dict(kwargs))
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return SimpleNamespace(text=item)
+
+
+def test_agent_does_not_retry_a_policy_refusal(tmp_path: Path) -> None:
+    """A budget/authorization refusal is terminal and must stay visible."""
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    llm = _ReasoningLLM([RemoteCallDenied("model_calls_disabled", operation="chat")])
+    agent = PatchInvestigationAgent(investigator, llm, max_steps=3)
+    result = asyncio.run(agent.run("investigate"))
+    assert result["status"] == "refused"
+    assert result["refusal"]["code"] == "remote_denied"
+    assert len(llm.calls) == 1
+
+
+def test_agent_escalates_token_bound_instead_of_failing_on_empty_content(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    investigator = PatchInvestigator(
+        root, WorkspaceCodeBrowser(root), work_dir=tmp_path / "work")
+    llm = _ReasoningLLM([
+        "",
+        RuntimeError("provider closed the stream"),
+        '{"tool":"read_lines","arguments":{"path":"code.c","start":1,"end":10}}',
+        "not json",
+    ])
+    agent = PatchInvestigationAgent(investigator, llm, max_steps=2)
+    result = asyncio.run(agent.run("investigate"))
+    assert result["trace"][0] == {
+        "step": 1, "status": "empty_content", "attempt": 0}
+    assert [call.get("max_tokens") for call in llm.calls[:3]] == [4096, 4096, 8192]
+    assert llm.calls[0]["extra_body"] == {"enable_thinking": False}
+    assert "read_lines" in [item.get("tool") for item in result["trace"]]
 
 

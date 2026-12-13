@@ -87,10 +87,40 @@
 
 未完成：
 
-- 没有真实 `REMOTE_*` 凭据，`"escalation"` 只完成构造与预算注册，未发出一次真实强推理请求；Battle 1/2/3 真配对均未开始。
+- 该段记录的是 S5 当时的离线状态：当时没有真实 `REMOTE_*` 凭据，`"escalation"`
+  只完成构造与预算注册。Battle 1 的两靶真配对已在 S6 补跑；`"escalation"` 仍未被
+  真实调用，Battle 2/3 真跑仍未开始。
 - research 孤岛审计升级为 `research-islands/2`：35 个无非 research 直接 importer，其中 17 个经 research 内部依赖可达、18 个仅测试引用、0 个完全无引用；18 个 `test_only` 模块未删除/归档，避免把静态未引用误判成无用。
 - 全仓 pytest 已用修复后的代码重跑：**6007 passed / 12 skipped / 0 failed**（1997.97 秒，日志 `artifacts/experiments/pytest_full_20261213_final3.log`）；前端 `npm run lint`、`npm run build`、`npm run test:frontend`（20 passed）通过。
 
+## S6：Battle 1 真配对实测（2026-12-13 夜）
+
+已完成（真实付费调用，账本可查）：
+
+- 40617 与 42123 的 `legacy` vs `investigator` 配对已跑；调查臂带暖容器
+  `runtime` 注入与压力门回灌，`max_rounds=4`（42123 调查臂 3 轮）。
+- 修复两处调查臂阻塞：`max_tokens=2048` 在 reasoning 模型上只回思维链（4/4 轮无 diff）
+  改为 4096/4096/8192 阶梯；`root_cause_memo` 必填键未展开（4/4 轮被拒）改为显式
+  `required` 与拒绝回传。每轮轨迹落 `investigation.json`。
+- 结果：**没有任何补丁拿到 `verified=true`**。40617 legacy 0/4 消除 PoC，调查臂主跑
+  0/3（第 4 轮预算耗尽）；补轨迹的单轮调查消除了 PoC，但补丁对所有 APP1 过宽早退，
+  压力门仍返回 `clean`，T0–T4 因无功能基线拒绝认证。42123 两臂首轮即给出同一边界检查
+  补丁，PoC 4/4 与 3/3 均消除、leak clean，但因 `ft_baseline=null` 全部拒绝认证。
+- 用量 100 次 / 427,244 tokens（约 0.43 点），硬顶 3M 未触达；`escalation` 未调用。
+
+未完成：
+
+- 覆盖/功能基线缺失是当前最大阻塞：没有可信 `ft_baseline` 或 `BehaviorReceipt`，
+  任何补丁都无法 certified；这不是模型能力问题，也不能用“PoC 不崩”替代。
+- 压力门只能测“补丁是否仍被同一类变体击穿”，不能测“补丁是否把功能关掉”；
+  40617 的单轮调查补丁就是反例。
+- 暖容器 `probe_runtime_values` 已可用，但两靶的所有轮次都没有调用它（工具轨迹只有
+  read_lines/search_text/inspect_build_and_harness）；VA_PROBE 的“被使用率”仍需单独
+  设计提示或强制前置。
+- Battle 2、Battle 3 与终验封板、Word/PPT 刷新仍未开始。
+
+详见 `battle1_patch_paired_2026-12-13.md`。
+
 ## 一句话结论
 
-离线硬底座已补齐：Battle 1 压力门在 42123/40617 真容器上跑出“干净/创可贴”两种结论，Battle 2 合成靶机 0/3→3/3 闭环，Battle 3 微沙箱/调用图/Repo Atlas 接线并冻结 8 个零重叠仓库，Battle 4 强推理 provider、研究主链接线、独立预算和 1.5 轮仲裁完成离线验证；同时修复了闭包导致的 `code_audit` checkpoint 身份回归。仍缺真实远程配对、20 项目留出集、300s 难靶和 18 个 test-only 模块的逐项迁移；这些不能写成全部完成。
+离线硬底座已补齐：Battle 1 压力门在 42123/40617 真容器上跑出“干净/创可贴”两种结论，Battle 2 合成靶机 0/3→3/3 闭环，Battle 3 微沙箱/调用图/Repo Atlas 接线并冻结 8 个零重叠仓库，Battle 4 强推理 provider、研究主链接线、独立预算和 1.5 轮仲裁完成离线验证；同时修复了闭包导致的 `code_audit` checkpoint 身份回归。Battle 1 真配对已实跑（40617/42123 两臂 0 个 certified，42123 PoC 全消除但无覆盖基线），Battle 2/3 真跑、20 项目留出集和 18 个 test-only 模块的逐项迁移仍未开始；这些不能写成全部完成。

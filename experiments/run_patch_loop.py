@@ -336,6 +336,8 @@ async def main_async(args: argparse.Namespace) -> int:
             source_context = source_context + "\n\n" + extra
 
     generator = PatchGenerator(mock=False)
+    warm = None
+    stress_tester = None
     if args.generator == "investigator":
         # Read-only export of the vulnerable source; the investigator never
         # writes into the image and the container validator still owns the
@@ -346,10 +348,41 @@ async def main_async(args: argparse.Namespace) -> int:
             InvestigatorPatchGenerator,
         )
 
+        if args.runtime_probe or args.stress_gate:
+            # The same warm container serves both the investigator's runtime
+            # probe and the stress gate: it mounts the exported tree, so edits
+            # the investigator writes on disk are what gets rebuilt and fuzzed.
+            from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
+
+            warm = WarmArvoContainer(
+                image=args.image,
+                project=args.project,
+                fuzzer=args.fuzzer,
+                source_root=source_root,
+                work_dir=out_root / "warm-ws",
+                corpus_dir=args.corpus,
+                startup_timeout=300.0,
+            ).start()
+        if args.stress_gate:
+            from vulnagent.verification.patch_stress_tester import (
+                PatchStressTester,
+            )
+
+            stress_tester = PatchStressTester(
+                warm,
+                poc_path=args.poc,
+                work_dir=out_root / "stress-work",
+                fuzz_seconds=args.stress_fuzz_seconds,
+                max_variants=args.stress_variants,
+                run_timeout=args.stress_timeout,
+            )
+
         generator = InvestigatorPatchGenerator(
             source_root,
             out_root / "investigator-work",
             browser=WorkspaceCodeBrowser(source_root),
+            runtime=warm if args.runtime_probe else None,
+            runtime_poc=args.poc if args.runtime_probe else "",
         )
     # Single implementation shared with the production graph: the experiment
     # only drives the multi-round prompting policy, the container work happens
@@ -437,9 +470,36 @@ async def main_async(args: argparse.Namespace) -> int:
         rounds.append(record)
         print(json.dumps(record, ensure_ascii=False))
         final = (round_index, outcome)
-        if outcome.verified:
+        stress_record: dict[str, object] | None = None
+        if stress_tester is not None and outcome.verified:
+            # Attack the patch the investigator actually left on disk. The tree
+            # is caller-owned here, so the gate never resets it.
+            stress = stress_tester.run(anchored, apply_patch=False)
+            stress_record = stress.as_dict()
+            (round_dir / "stress.json").write_text(
+                json.dumps(stress_record, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            record["stress"] = stress_record
+            print(json.dumps({"stress_status": stress_record.get("status")},
+                             ensure_ascii=False))
+        stress_clean = (stress_record is None
+                        or stress_record.get("status") == "clean")
+        if outcome.verified and stress_clean:
             break
         feedback = feedback_for(outcome)
+        if stress_record is not None and not stress_clean:
+            feedback = (
+                "STRESS GATE: the container build and the original PoC pass, but "
+                "the patch is a bandaid: boundary variants derived from the real "
+                "PoC still crash the patched build "
+                f"(status={stress_record.get('status')}, "
+                f"crashed={stress_record.get('variants_crashed')}/"
+                f"{stress_record.get('variants_total')}, "
+                "layer_b=" + json.dumps(
+                    stress_record.get("layer_b") or {}, ensure_ascii=False) + ").\n"
+                "Do not only guard the observed comparison; close the whole "
+                "length/overflow precondition that lets this class of input reach "
+                "the unsafe operation.\n") + feedback
         if outcome.patched_build_sha256 and (
                 outcome.patched_build_sha256 == previous_build_sha):
             feedback = (
@@ -458,6 +518,15 @@ async def main_async(args: argparse.Namespace) -> int:
             crash_cleared="poc_still_triggers" not in set(outcome.reasons),
         )
 
+    last_stress = next(
+        (item.get("stress") for item in reversed(rounds) if item.get("stress")),
+        None,
+    )
+    strict_verified = bool(
+        final
+        and final[1].verified
+        and (not last_stress or last_stress.get("status") == "clean")
+    )
     summary = {
         "task": args.task,
         "project": args.project,
@@ -468,8 +537,13 @@ async def main_async(args: argparse.Namespace) -> int:
         "crash_frame": args.crash_frame,
         "root_cause": args.root_cause,
         "model": getattr(llm, "model", ""),
+        "generator": args.generator,
+        "runtime_probe": bool(args.runtime_probe),
+        "stress_gate": bool(args.stress_gate),
+        "stress_status": (last_stress or {}).get("status", ""),
         "rounds": rounds,
         "verified": bool(final and final[1].verified),
+        "strict_verified": strict_verified,
         "final_certificate": (
             final[1].certificate_path if final else ""
         ),
@@ -477,8 +551,9 @@ async def main_async(args: argparse.Namespace) -> int:
     (out_root / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"verified": summary["verified"],
+                      "strict_verified": strict_verified,
                       "rounds": len(rounds)}, ensure_ascii=False))
-    return 0 if summary["verified"] else 2
+    return 0 if strict_verified else 2
 
 
 def read_file_from_image(image: str, project: str, rel_path: str) -> str:
@@ -558,6 +633,17 @@ def build_parser() -> argparse.ArgumentParser:
                         help="legacy = one-shot diff prompt; investigator = bounded read-only tool loop")
     parser.add_argument("--provider", default="deepseek")
     parser.add_argument("--model", default="")
+    parser.add_argument(
+        "--runtime-probe", action="store_true",
+        help="give the investigator a warm container to read real runtime values",
+    )
+    parser.add_argument(
+        "--stress-gate", action="store_true",
+        help="attack each verified patch with boundary variants before accepting it",
+    )
+    parser.add_argument("--stress-fuzz-seconds", type=int, default=30)
+    parser.add_argument("--stress-variants", type=int, default=24)
+    parser.add_argument("--stress-timeout", type=int, default=300)
     return parser
 
 

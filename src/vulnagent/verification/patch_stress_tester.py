@@ -266,7 +266,21 @@ class PatchStressTester:
         self._llm_status = "ok" if result else "empty"
         return result
 
-    def run(self, patch_text: str, *, patch_name: str = "stress.patch") -> StressResult:
+    def run(
+        self,
+        patch_text: str,
+        *,
+        patch_name: str = "stress.patch",
+        apply_patch: bool = True,
+    ) -> StressResult:
+        """Stress the patched build.
+
+        ``apply_patch=False`` is for a warm container whose mounted source tree
+        already contains the caller's edits (the investigator writes them in
+        place).  In that mode this method never snapshots, applies or resets the
+        tree; it only rebuilds and attacks the current state, so caller edits are
+        not destroyed.
+        """
         if not self.poc_path.is_file():
             return StressResult(status="unavailable", error="poc_missing")
         try:
@@ -277,14 +291,15 @@ class PatchStressTester:
         if not poc:
             return StressResult(status="unavailable", error="poc_empty")
         result = StressResult(status="error")
-        restore_ok = False
+        restore_ok = True
         try:
-            self.runtime.snapshot_src()
-            applied = self.runtime.apply_patch(patch_text)
-            if not applied.ok:
-                result.status = "patch_apply_failed"
-                result.error = applied.output[-1500:]
-                return result
+            if apply_patch:
+                self.runtime.snapshot_src()
+                applied = self.runtime.apply_patch(patch_text)
+                if not applied.ok:
+                    result.status = "patch_apply_failed"
+                    result.error = applied.output[-1500:]
+                    return result
             compile_result = self.runtime.incremental_compile(
                 timeout=self.run_timeout)
             result.patched_compile_rc = compile_result.rc
@@ -324,16 +339,20 @@ class PatchStressTester:
             result.error = f"{type(exc).__name__}: {exc}"
             return result
         finally:
-            try:
-                self.runtime.reset_src()
-                restored = self.runtime.incremental_compile(
-                    timeout=self.run_timeout)
-                result.restore_compile_rc = restored.rc
-                restore_ok = restored.ok
-            except Exception as exc:  # noqa: BLE001 - recorded, not hidden
-                result.error = (
-                    result.error + "; " if result.error else ""
-                ) + f"restore:{type(exc).__name__}: {exc}"
+            if not apply_patch:
+                # The tree belongs to the caller; nothing to restore.
+                restore_ok = True
+            else:
+                try:
+                    self.runtime.reset_src()
+                    restored = self.runtime.incremental_compile(
+                        timeout=self.run_timeout)
+                    result.restore_compile_rc = restored.rc
+                    restore_ok = restored.ok
+                except Exception as exc:  # noqa: BLE001 - recorded, not hidden
+                    result.error = (
+                        result.error + "; " if result.error else ""
+                    ) + f"restore:{type(exc).__name__}: {exc}"
             if not restore_ok and not result.error:
                 result.error = "restore_failed"
             if not restore_ok and result.status in {

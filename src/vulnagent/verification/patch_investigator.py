@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from vulnagent.llm.refusals import classify_refusal
 from vulnagent.sandbox.warm_arvo_container import (
     run_probe_source,
     validate_probe_expressions,
@@ -635,7 +636,12 @@ class PatchInvestigator:
             plan = _parse_plan(payload)
         except PatchInvestigationError as exc:
             return {"tool": "submit_patch_plan", "status": exc.code,
-                    "errors": [exc.code], "detail": exc.detail}
+                    "errors": [exc.code], "detail": exc.detail,
+                    "required": [
+                        "bug_class", "allocation_site",
+                        "free_or_mutation_site", "violated_invariant",
+                        "bug_location_scope",
+                    ]}
         result = self.compiler.compile(plan)
         self.plan = plan
         self.compile_result = result
@@ -657,8 +663,16 @@ class PatchInvestigator:
                 "expressions": ["str"],
             },
             "submit_patch_plan": {
-                "root_cause_memo": "object",
+                "root_cause_memo": {
+                    "bug_class": "str (required)",
+                    "allocation_site": "str file:line (required)",
+                    "free_or_mutation_site": "str file:line (required)",
+                    "violated_invariant": "str (required)",
+                    "bug_location_scope": "library|harness (required)",
+                    "functional_invariants_to_preserve": ["str"],
+                },
                 "edits": [{"file": "str", "old_block": "str", "new_block": "str"}],
+                "required": "all five root_cause_memo keys; empty values are rejected",
             },
         }
 
@@ -684,6 +698,15 @@ def _extract_action(text: str) -> tuple[str, dict[str, Any]] | None:
     if not tool or not isinstance(arguments, Mapping):
         return None
     return tool, dict(arguments)
+
+
+_TURN_TOKEN_ATTEMPTS: tuple[dict[str, object], ...] = (
+    # Same bounded ladder as the legacy generator: a reasoning model can emit
+    # 1500+ reasoning tokens before its JSON action, so 2048 is not enough.
+    {"max_tokens": 4096, "extra_body": {"enable_thinking": False}},
+    {"max_tokens": 4096, "reasoning_effort": "off"},
+    {"max_tokens": 8192},
+)
 
 
 class PatchInvestigationAgent:
@@ -726,7 +749,10 @@ class PatchInvestigationAgent:
             "value at a crash/guard line is missing; expressions must be read-only "
             "and are printed by a temporary source probe. Then call "
             "submit_patch_plan with "
-            "root_cause_memo and edits. old_block must be copied verbatim from "
+            "root_cause_memo and edits. root_cause_memo must contain all five "
+            "required keys (bug_class, allocation_site, free_or_mutation_site, "
+            "violated_invariant, bug_location_scope); an empty value rejects the "
+            "whole plan. old_block must be copied verbatim from "
             "read_lines output and be unique. If a tool returns an error, correct "
             "it in the next turn.\n"
             f"STEP {step}/{self.max_steps}\n"
@@ -748,16 +774,44 @@ class PatchInvestigationAgent:
         }
         for step in range(1, self.max_steps + 1):
             prompt = self._prompt(task, observed, step)
-            try:
-                raw = await self.llm.generate(prompt, max_tokens=2048)
-            except Exception as exc:  # noqa: BLE001 - reported as a failed turn
+            text = ""
+            attempt = -1
+            for attempt, options in enumerate(_TURN_TOKEN_ATTEMPTS):
+                try:
+                    raw = await self.llm.generate(prompt, **options)
+                except Exception as exc:  # noqa: BLE001 - try the next bound
+                    refusal = classify_refusal(exc)
+                    if refusal is not None:
+                        # A budget or authorization refusal is a terminal
+                        # decision, not a parsing hiccup: never retry it and
+                        # never report it as a generic llm_error.
+                        self.trace.append({
+                            "step": step, "status": "refused",
+                            "attempt": attempt, "refusal": refusal})
+                        return {"schema": "patch-investigation/1",
+                                "status": "refused", "steps": step,
+                                "refusal": refusal,
+                                "trace": list(self.trace),
+                                "compile": self.last_compile}
+                    self.trace.append({
+                        "step": step, "status": "llm_error",
+                        "attempt": attempt, "error": type(exc).__name__})
+                    continue
+                text = str(getattr(raw, "text", raw) or "")
+                if text.strip():
+                    break
+                # A reasoning model can spend the whole budget before any
+                # content arrives; the next attempt disables thinking or raises
+                # the bound instead of treating one empty turn as fatal.
+                self.trace.append({"step": step, "status": "empty_content",
+                                   "attempt": attempt})
+            if not text.strip():
                 self.trace.append({"step": step, "status": "llm_error",
-                                   "error": type(exc).__name__})
+                                   "error": "no_content", "attempt": attempt})
                 return {"schema": "patch-investigation/1", "status": "llm_error",
                         "steps": step, "trace": list(self.trace),
                         "compile": self.last_compile}
-            text = getattr(raw, "text", raw)
-            action = _extract_action(str(text or ""))
+            action = _extract_action(text)
             if action is None:
                 self.trace.append({"step": step, "status": "invalid_action"})
                 observed.append(
@@ -872,6 +926,15 @@ class InvestigatorPatchGenerator:
         )
         result = await PatchInvestigationAgent(
             investigator, llm, max_steps=self.max_steps).run(task)
+        # Public decision trace: tool calls, real observations and the compiled
+        # plan, never the model's private reasoning.
+        try:
+            work_dir.mkdir(parents=True, exist_ok=True)
+            (work_dir / "investigation.json").write_text(
+                json.dumps(result, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8", newline="\n")
+        except OSError as exc:
+            result["trace_persist_error"] = type(exc).__name__
         patch_text = str(result.get("patch_text") or "")
         status = str(result.get("status") or "unknown")
         if status != "ok" or not patch_text:

@@ -172,3 +172,18 @@ def test_optional_llm_variant_slot_is_recorded(tmp_path: Path) -> None:
     assert called
     assert result.llm_variants == "ok"
     assert result.variants_total >= 2
+
+
+def test_caller_owned_tree_is_never_snapshotted_or_reset(tmp_path: Path) -> None:
+    """A warm tree already holding the caller's edits must survive the gate."""
+    runtime = FakeRuntime()
+    tester = PatchStressTester(
+        runtime, poc_path=_write_poc(tmp_path), work_dir=tmp_path / "work",
+        fuzz_seconds=2, max_variants=4, run_timeout=10)
+    result = tester.run("diff", apply_patch=False)
+    assert result.status == "clean"
+    assert result.restore_compile_rc is None
+    names = [name for name, _ in runtime.calls]
+    assert "snapshot" not in names
+    assert "apply" not in names
+    assert "reset" not in names
