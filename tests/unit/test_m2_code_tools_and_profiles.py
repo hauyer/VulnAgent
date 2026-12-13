@@ -212,6 +212,46 @@ def test_directional_tool_profiles_and_json_safe_truncation(tmp_path: Path) -> N
     assert parsed["tool"] == "code.list_entrypoints"
 
 
+def test_repo_map_and_call_trace_are_mounted_browser_tools(tmp_path: Path) -> None:
+    _build_polyglot_workspace(tmp_path)
+    browser = WorkspaceCodeBrowser(tmp_path)
+
+    atlas = browser.repo_map()
+    assert atlas["status"] == "ok"
+    assert atlas["total_files"] > 0
+    assert atlas["packages"]
+
+    traced = browser.trace_calls("upload_file", direction="down", max_hops=2)
+    assert traced["status"] == "ok"
+    symbols = [path["symbols"] for path in traced["paths"]]
+    assert ["upload_file", "save_blob"] in symbols
+
+    tools = browser.as_async_tools()
+    assert "code.repo_map" in tools
+    assert "code.trace_calls" in tools
+    assert "code.prove_micro_poc" in tools
+    unavailable = asyncio.run(tools["code.prove_micro_poc"](
+        kind="path_traversal", payload="../x", expectation="blocked"))
+    assert unavailable["status"] == "unavailable"
+
+
+def test_micro_poc_tool_is_mounted_only_with_a_sandbox_runtime(tmp_path: Path) -> None:
+    _build_polyglot_workspace(tmp_path)
+    browser = WorkspaceCodeBrowser(tmp_path)
+    browser.micro_poc_runtime = lambda probe: {
+        "guard_blocked": False, "probe": probe.kind,
+    }
+
+    tools = browser.as_async_tools()
+    assert "code.prove_micro_poc" in tools
+    result = asyncio.run(tools["code.prove_micro_poc"](
+        kind="path_traversal", payload="../../etc/passwd", expectation="allowed",
+    ))
+    assert result["status"] == "confirmed"
+    assert result["confirmed"] is True
+
+
+
 def test_research_tools_registry_registers_and_invokes_m2_tools(tmp_path: Path) -> None:
     _build_polyglot_workspace(tmp_path)
     reg = ToolRegistry()

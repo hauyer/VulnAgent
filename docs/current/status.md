@@ -90,7 +90,7 @@
   `artifacts/experiments/capability-audit-20261213/pytest-full-final2-20261213.log`。
   Phase 1 已把课程严格合规独立根因推进到 **10/10**、官方原件缺失 **0**；`arvo:37575`
   由真实 iPhone 种子源码引导手工构造并在台账标 `human_ai_collab`，不冒充自主发现；全仓
-  5908 基线未在本轮重跑。Wave L1 已实现只读调查工具与确定性 Search-Replace 多文件编译（未做真实 ARVO 配对）；L2 只实现覆盖解析与前沿排序（未接容器）；L3 只实现 `repo_atlas.py` 与孤岛盘点；L4 未完成；台账过线不等同于闭环产出率提升。
+  5908 基线未在本轮重跑。Wave L1 已实现只读调查工具与确定性 Search-Replace 多文件编译（未做真实 ARVO 配对）；L2 只实现覆盖解析与前沿排序（未接容器）；L3 只实现 `repo_atlas.py` 与孤岛盘点；L4 未完成；台账过线不等同于闭环产出率提升。2026-12-13 已在 `42123`/`40617` 上取得真实容器 T0-T4 strict 证书（`t0_t4_container_acceptance_2026-12-13.md`），但补丁来自上游修复提交，不是自主生成。
 
 ## 5. 维护规则
 

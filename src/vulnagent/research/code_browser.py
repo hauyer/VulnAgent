@@ -139,6 +139,9 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
         "code.resolve_callee",
         "code.inspect_function_ops",
         "code.semantic_search",
+        "code.repo_map",
+        "code.trace_calls",
+        "code.prove_micro_poc",
     }),
     "bottom_up": frozenset({
         "code.list_files",
@@ -149,6 +152,8 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
         "code.find_callers",
         "code.inspect_function_ops",
         "code.semantic_search",
+        "code.trace_calls",
+        "code.repo_map",
     }),
     "top_down": frozenset({
         "code.list_files",
@@ -160,6 +165,8 @@ _TOOL_PROFILES: dict[str, frozenset[str]] = {
         "code.diff_sibling_routes",
         "code.resolve_callee",
         "code.semantic_search",
+        "code.trace_calls",
+        "code.repo_map",
     }),
 }
 
@@ -388,6 +395,11 @@ class WorkspaceCodeBrowser:
         # the constructor so every existing browser construction stays valid and
         # the semantic tool only exists when somebody actually wired it.
         self.semantic_index: Any | None = None
+        # Optional no-network sandbox runtime for micro-PoC guard probes. The
+        # tool is only mounted when this is present; a browser alone cannot
+        # execute a target.
+        self.micro_poc_runtime: Any | None = None
+        self._repo_atlas_cache: dict[str, Any] | None = None
 
     def warm_file_index(self) -> tuple[tuple[str, Path], ...]:
         """Populate and freeze the repository file index for concurrent readers."""
@@ -1971,6 +1983,18 @@ class WorkspaceCodeBrowser:
                 "use it when you know WHAT the code does but not WHAT it is named. Args: "
                 '{"query":"natural language description of the code behaviour","top_k":10}'
             ),
+            "code.repo_map": (
+                "Zero-LLM package atlas: package roots, manifests, entrypoints, middleware and sink counts. Args: "
+                '{"query":"optional subsystem hint","max_packages":12}'
+            ),
+            "code.trace_calls": (
+                "Trace caller/callee chains across Python and JS/TS functions. Args: "
+                '{"symbol":"funcName","direction":"down|up","max_hops":4,"max_paths":12}'
+            ),
+            "code.prove_micro_poc": (
+                "Run one harmless guard probe in the injected no-network sandbox; only an observed guard_blocked boolean counts. Args: "
+                '{"kind":"path_traversal|command_injection|ssrf|template_injection|insecure_deserialization","payload":"probe","expectation":"blocked|allowed"}'
+            ),
         }
         if include_symbol_tools:
             descriptions["code.get_outline"] = (
@@ -1989,8 +2013,10 @@ class WorkspaceCodeBrowser:
                 "List security-relevant operations, I/O/DB/exec sinks, and guards inside one function with exact 1-based lines. Args: "
                 '{"relpath":"path/to/file","symbol":"funcName","occurrence":1,"max_ops":25}'
             )
-        return {k: v for k, v in descriptions.items()
-                if k in allowed and (include_semantic or k != "code.semantic_search")}
+        return {
+            k: v for k, v in descriptions.items()
+            if k in allowed and (include_semantic or k != "code.semantic_search")
+        }
 
     @staticmethod
     def tool_schemas(
@@ -2068,6 +2094,38 @@ class WorkspaceCodeBrowser:
                 },
                 "required": ["query"],
             },
+            "code.repo_map": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Optional subsystem hint"},
+                    "max_packages": {"type": "integer"},
+                },
+            },
+            "code.trace_calls": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Function or method name"},
+                    "direction": {"type": "string", "enum": ["down", "up"]},
+                    "max_hops": {"type": "integer"},
+                    "max_paths": {"type": "integer"},
+                },
+                "required": ["symbol"],
+            },
+            "code.prove_micro_poc": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "path_traversal", "command_injection", "ssrf",
+                            "template_injection", "insecure_deserialization",
+                        ],
+                    },
+                    "payload": {"type": "string"},
+                    "expectation": {"type": "string", "enum": ["blocked", "allowed"]},
+                },
+                "required": ["kind", "payload", "expectation"],
+            },
         }
         if include_symbol_tools:
             schemas["code.get_outline"] = {
@@ -2111,8 +2169,10 @@ class WorkspaceCodeBrowser:
                 },
                 "required": ["relpath", "symbol"],
             }
-        return {k: v for k, v in schemas.items()
-                if k in allowed and (include_semantic or k != "code.semantic_search")}
+        return {
+            k: v for k, v in schemas.items()
+            if k in allowed and (include_semantic or k != "code.semantic_search")
+        }
 
     def as_async_tools(
         self,
@@ -2377,6 +2437,29 @@ class WorkspaceCodeBrowser:
             )
             return {k: v for k, v in full.items() if k != "ops"}
 
+        async def _repo_map(**kwargs: Any) -> dict[str, Any]:
+            query = str(kwargs.get("query") or kwargs.get("hint") or "")
+            max_packages = int(kwargs.get("max_packages") or kwargs.get("limit") or 12)
+            return await asyncio.to_thread(
+                self.repo_map, query=query, max_packages=max_packages)
+
+        async def _trace_calls(**kwargs: Any) -> dict[str, Any]:
+            symbol = str(
+                kwargs.get("symbol") or kwargs.get("name") or kwargs.get("function") or "")
+            direction = str(kwargs.get("direction") or "down")
+            max_hops = int(kwargs.get("max_hops") or kwargs.get("hops") or 4)
+            max_paths = int(kwargs.get("max_paths") or kwargs.get("limit") or 12)
+            return await asyncio.to_thread(
+                self.trace_calls, symbol,
+                direction=direction, max_hops=max_hops, max_paths=max_paths)
+
+        async def _prove_micro_poc(**kwargs: Any) -> dict[str, Any]:
+            kind = str(kwargs.get("kind") or "")
+            payload = str(kwargs.get("payload") or "")
+            expectation = str(kwargs.get("expectation") or "")
+            return await asyncio.to_thread(
+                self.prove_micro_poc, kind, payload, expectation)
+
         tools: dict[str, Any] = {
             "code.list_files": _list_files,
             "code.search_text": _search_text,
@@ -2384,6 +2467,9 @@ class WorkspaceCodeBrowser:
             "code.find_callers": _find_callers,
             "code.diff_sibling_routes": _diff_sibling_routes,
             "code.list_entrypoints": _list_entrypoints,
+            "code.repo_map": _repo_map,
+            "code.trace_calls": _trace_calls,
+            "code.prove_micro_poc": _prove_micro_poc,
         }
         if include_semantic:
             async def _semantic_search(**kwargs: Any) -> dict[str, Any]:
@@ -2404,6 +2490,64 @@ class WorkspaceCodeBrowser:
             tools["code.resolve_callee"] = _resolve_callee
             tools["code.inspect_function_ops"] = _inspect_function_ops
         return {k: v for k, v in tools.items() if k in allowed}
+
+    def repo_map(self, *, query: str = "", max_packages: int = 12) -> dict[str, Any]:
+        """Return the deterministic zero-LLM package/entry/sink atlas."""
+        from vulnagent.research.repo_atlas import build_repo_atlas
+
+        cache_key = str(query or "")
+        if self._repo_atlas_cache is None or self._repo_atlas_cache.get("query") != cache_key:
+            atlas = build_repo_atlas(self.root, query=cache_key)
+            self._repo_atlas_cache = {
+                "query": cache_key,
+                "atlas": atlas,
+            }
+        atlas = self._repo_atlas_cache["atlas"]
+        limit = max(1, min(int(max_packages), 50))
+        return {
+            "status": "ok",
+            "query": cache_key,
+            "total_files": atlas.total_files,
+            "packages": [pkg.as_dict() for pkg in atlas.top(limit)],
+            "atlas_text": atlas.to_prompt(max_chars=6000),
+        }
+
+    def trace_calls(
+        self,
+        symbol: str,
+        *,
+        direction: str = "down",
+        max_hops: int = 4,
+        max_paths: int = 12,
+    ) -> dict[str, Any]:
+        """Trace caller/callee chains over the deterministic Python + JS graph."""
+        from vulnagent.research.call_graph import trace_call_chain
+
+        return trace_call_chain(
+            self.root,
+            symbol,
+            direction=direction,
+            max_hops=max_hops,
+            max_paths=max_paths,
+        )
+
+    def prove_micro_poc(
+        self, kind: str, payload: str, expectation: str,
+    ) -> dict[str, Any]:
+        """Run one guarded probe through the injected sandbox runtime."""
+        if self.micro_poc_runtime is None:
+            return {
+                "status": "unavailable",
+                "reason": "micro_poc_runtime_not_configured",
+            }
+        from vulnagent.research.micro_poc_prover import MicroPoCProver, MicroProbe
+
+        try:
+            probe = MicroProbe(
+                kind=kind, payload=payload, expectation=expectation)
+        except ValueError as exc:
+            return {"status": "invalid_probe", "error": str(exc)[:200]}
+        return MicroPoCProver(self.micro_poc_runtime).prove(probe).as_dict()
 
     def semantic_search(self, query: str, *, top_k: int = 10) -> dict[str, Any]:
         """Delegate a behavioural query to the injected dense index (if any)."""
