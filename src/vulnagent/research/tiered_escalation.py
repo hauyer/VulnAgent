@@ -60,6 +60,30 @@ class EscalationPolicy:
 
 
 @dataclass(slots=True)
+class EscalationCallBudget:
+    """Per-task hard cap for expensive strong-reasoning escalations."""
+
+    max_calls: int = 3
+    used: int = 0
+
+    def __post_init__(self) -> None:
+        if self.max_calls < 1:
+            raise ValueError("max_calls must be >= 1")
+        if self.used < 0:
+            raise ValueError("used must be >= 0")
+
+    def try_acquire(self) -> bool:
+        if self.used >= self.max_calls:
+            return False
+        self.used += 1
+        return True
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.max_calls - self.used)
+
+
+@dataclass(slots=True)
 class EscalationOutcome:
     """Structured public record of trigger assessment and optional arbitration."""
 
@@ -187,6 +211,7 @@ async def maybe_run_tiered_escalation(
     *,
     policy: EscalationPolicy | None = None,
     guard_verdicts: Sequence[str] = (),
+    budget: EscalationCallBudget | None = None,
 ) -> EscalationOutcome:
     """Selectively run ONE bounded arbitration call when triggers fire and an LLM is supplied."""
     pol = policy or EscalationPolicy()
@@ -209,6 +234,14 @@ async def maybe_run_tiered_escalation(
             reasons=reasons,
             escalated=False,
             digest_chars=len(digest),
+        )
+    if budget is not None and not budget.try_acquire():
+        return EscalationOutcome(
+            triggered=True,
+            reasons=reasons,
+            escalated=False,
+            digest_chars=len(digest),
+            error="escalation_budget_exhausted",
         )
 
     schema_note = (
@@ -262,6 +295,7 @@ async def maybe_run_tiered_escalation(
 
 
 __all__ = [
+    "EscalationCallBudget",
     "EscalationOutcome",
     "EscalationPolicy",
     "TIERED_ESCALATION_SCHEMA",
