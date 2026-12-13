@@ -250,10 +250,14 @@ async def test_directional_tool_profile_isolation_and_mitm_recovery(tmp_path: Pa
     assert "code.list_entrypoints" not in sys_a
     assert "code.resolve_callee" not in sys_a
     assert "code.diff_sibling_routes" not in sys_a
+    assert "code.trace_calls" in sys_a
+    assert "code.repo_map" in sys_a
 
     assert "code.list_entrypoints" in sys_b
     assert "code.resolve_callee" in sys_b
     assert "code.diff_sibling_routes" in sys_b
+    assert "code.trace_calls" in sys_b
+    assert "code.repo_map" in sys_b
     assert "code.find_callers" not in sys_b
     assert "code.inspect_function_ops" not in sys_b
 
