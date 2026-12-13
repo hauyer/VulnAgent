@@ -1049,3 +1049,49 @@ def test_seed_evolution_is_callable_with_the_run_info(tmp_path):
     runner = ArvoCaseRunner("arvo:1", tmp_path / "out", seed_evolution=True)
     event, crashes = runner._maybe_seed_evolution(_sg_info())
     assert event is None and crashes == []
+
+
+def test_empty_judge_path_is_unavailable_not_a_false_rejection(
+        tmp_path, monkeypatch):
+    """An empty judge path used to run ``python "" poc`` and look like a
+    substantive rejection. It must be an explicit unavailable verdict."""
+    out = tmp_path / "out"
+    runner = ArvoCaseRunner(
+        "arvo:1", out, judge_py="", command_runner=_RecordingRunner())
+    runner.project = "proj"
+    minimized = tmp_path / "minimized.bin"
+    minimized.write_bytes(b"poc")
+    monkeypatch.setattr(runner, "_minimize", lambda _poc, _info: minimized)
+
+    def _fake_reproduce(_poc, *, fuzzer):
+        (out / "reproduce.log").write_text(
+            "SUMMARY: AddressSanitizer: heap-buffer-overflow "
+            "/src/proj/a.c:1:1 in f\n",
+            encoding="utf-8")
+        runner.step_status["reproduce"] = {"status": "ok"}
+        return 1, "target_crash"
+
+    monkeypatch.setattr(runner, "_reproduce_pristine", _fake_reproduce)
+    module = sys.modules[ArvoCaseRunner.__module__]
+    monkeypatch.setattr(module, "baseline_crashes", lambda *_a, **_k: {})
+
+    outcome = runner._gate_and_judge(
+        tmp_path / "poc", {"fuzzer": "/out/fuzzer"})
+
+    assert outcome["acceptance"] == "judge_unavailable"
+    assert "judge_path_missing" in outcome["notes"]
+    assert runner.runner.calls == []
+    judge_log = out / "container_ws" / "judge" / "judge_stdout.txt"
+    assert "judge_path_missing" in judge_log.read_text(encoding="utf-8")
+
+
+def test_cli_refuses_an_empty_judge_path_before_any_run(tmp_path):
+    """The CLI must fail before a real campaign when no judge is resolvable."""
+    from vulnagent.benchmark import course_arvo_campaign as module
+
+    with pytest.raises(SystemExit) as exc:
+        module.main([
+            "--task", "arvo:1", "--out-dir", str(tmp_path / "out"),
+            "--judge", "",
+        ])
+    assert exc.value.code == 2

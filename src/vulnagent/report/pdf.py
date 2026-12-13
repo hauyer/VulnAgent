@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from vulnagent.report.patch_certificates import read_patch_block
+
 
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
@@ -318,6 +320,39 @@ def write_report_pdf(
     # AUD-16: structured termination code + one-sentence explanation.
     for label, value in termination_text_rows(risk):
         story.append(para(f"{label}：{value}", muted))
+
+    collaboration = _mapping(report.get("collaboration"))
+    plan = _mapping(collaboration.get("plan"))
+    review = _mapping(collaboration.get("review"))
+    story.append(para("计划、派发与结构复核", heading))
+    story.append(para("计划　" + " / ".join(map(str, _list(plan.get("requested")) or ["未记录"]))))
+    for row in _list(collaboration.get("dispatches")):
+        if isinstance(row, dict):
+            story.append(para(f"{row.get('route')} · {row.get('reason') or '未记录'}", muted))
+    story.append(para("复核　" + str(review.get("status", "未记录"))))
+    for note in [*_list(review.get("notes")), *_list(review.get("advisories"))]:
+        story.append(para(note, muted))
+    patches = _mapping(report.get("patch_certificates"))
+    patches = read_patch_block(dict(patches)) if patches else {}
+    if patches.get("policy") == "patch-review/2":
+        story.append(para(
+            f"完整补丁验收通过 {patches.get('verified_count', 0)} 项"
+            f"（其中严格原件齐备 {patches.get('strict_verified_count', 0)} 项），"
+            f"部分检查通过 {patches.get('partial_count', 0)} 项"))
+        for row in _list(patches.get("certificates")):
+            projection = _mapping(row.get("acceptance_projection"))
+            historical = _mapping(projection.get("historical_claim"))
+            current = _mapping(projection.get("current_acceptance"))
+            missing = _list(projection.get("missing_originals"))
+            story.append(para(f"{row['candidate_id']} · {row['review_status']} · "
+                              + ", ".join(row["review_reasons"]), muted))
+            story.append(para(
+                "历史声明：" + ("曾标记通过" if historical.get("recorded_verified") is True
+                                else "未声明通过")
+                + "；当前验收：" + str(current.get("review_status") or "未记录")
+                + "；缺失原件：" + ("、".join(map(str, missing)) if missing else "无"),
+                muted,
+            ))
 
     # AUD-06b: the course requires the report to disclose model version,
     # parameters and call mode.  Missing values are printed as 未记录 (never

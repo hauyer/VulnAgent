@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from vulnagent.api.app import create_app
@@ -109,7 +110,9 @@ def _request(
 ) -> ReportRequest:
     return ReportRequest(
         task=_task(),
-        findings=findings if findings is not None else [_finding()],
+        findings=findings if findings is not None else [_finding().model_copy(update={
+            "evidence_ids": [e.evidence_id for e in evidence if e.data.get("kind") == "patch_certificate"],
+        })],
         evidence=evidence,
         verifications=verifications,
     )
@@ -147,7 +150,27 @@ def _patch_payload(**overrides: Any) -> dict[str, Any]:
         "ft_baseline": 200,
         "ft_fixed": 190,
         "leak_check_status": "clean",
-        "semantic_audit": {"root_cause_addressed": True},
+        "semantic_audit": {"root_cause_addressed": True, "passed": True},
+        "compile_rc_ok": True, "baseline_confirmed": True, "regression_exit_code": 0,
+        "replay_clean": True,
+        "regression_gates": {"pov_no_longer_triggers": True, "no_new_crash": True,
+                             "coverage_not_collapsed": True},
+        "behavior_regression": {
+            "candidate_id": overrides.get("candidate_id", "vuln-1"), "patched_build_sha256": _D,
+            "run_id": "normal-run", "required_indices": [0],
+            "any_required_failed": False, "any_required_unknown": False,
+            "all_required_passed": True, "results": [{
+                "index": 0,
+                "required": True, "executed": True, "timed_out": False,
+                "return_code": 0, "sha256_matched": True, "status": "pass",
+            }],
+            "acceptance": {
+                "status": "verified", "accepted": True,
+                "functional_validation": True, "required_total": 1,
+                "required_passed": 1, "required_failed": 0,
+                "required_unknown": 0, "errors": [],
+            },
+        },
         "notes": "VERIFIED",
         "logs": {"apply": "a.log", "compile": "c.log"},
         "diff_preview": "--- a/x.c\n+++ b/x.c\n",
@@ -176,14 +199,243 @@ def test_certificate_and_patch_blocks_project_real_payloads() -> None:
     patches = content["patch_certificates"]
     assert patches["status"] == "ok"
     assert patches["verified_count"] == 1
+    assert patches["strict_verified_count"] == 1
     assert patches["fix_validated_count"] == 1
     patch = patches["certificates"][0]
     assert patch["poc_exit_code_before"] == 1
     assert patch["poc_exit_code_after"] == 0
     assert patch["ft_change_pct"] == -5.0
     assert patch["leak_check_status"] == "clean"
-    assert patch["semantic_audit"] == {"root_cause_addressed": True}
+    assert patch["semantic_audit"] == {"root_cause_addressed": True, "passed": True}
     assert patch["build_identity_changed"] is True
+    assert patch["behavior_regression"]["acceptance"]["status"] == "verified"
+    assert patch["behavior_regression"]["acceptance"]["required_passed"] == 1
+    projection = patch["acceptance_projection"]
+    assert projection["schema"] == "acceptance-projection/1"
+    assert projection["historical_claim"]["recorded_verified"] is True
+    assert projection["current_acceptance"]["verified"] is True
+    assert projection["current_acceptance"]["strict_verified"] is True
+    assert projection["missing_originals"] == []
+    assert patches["missing_original_count"] == 0
+
+
+def test_conflicting_receipt_cannot_be_hidden_by_order_or_duplicate_import() -> None:
+    from vulnagent.report.patch_certificates import project_certificates, read_patch_block
+
+    passed = _patch_payload()
+    denied = _patch_payload(verified=False, fix_validated=False, leak_check_status="leak_detected")
+    for items in ([passed, denied], [denied, passed, {**passed, "certificate_path": "copy"}]):
+        result = project_certificates(items, source="test")
+        assert result["verified_count"] == 0
+        assert result["count"] == 2
+        assert {r["review_status"] for r in result["certificates"]} == {"conflict", "rejected"}
+    distinct = project_certificates([passed, {**denied, "poc_sha256": _D}], source="test")
+    assert distinct["verified_count"] == 1
+    assert read_patch_block({"certificates": [passed]})["verified_count"] == 0
+    for field in ("candidate_id", "vuln_build_sha256", "patched_build_sha256", "patch_sha256",
+                  "poc_sha256", "semantic_audit", "behavior_regression", "regression_exit_code"):
+        invalid = {**passed, field: None}
+        assert project_certificates([invalid], source="test")["verified_count"] == 0
+    assert passed["verified"] is True
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ("status", "accepted", "functional_validation", "errors", "required_counts"),
+)
+def test_nested_acceptance_counterevidence_cannot_reach_report_pass(
+    mutation: str,
+) -> None:
+    """A positive outer summary cannot hide a negative inner acceptance record."""
+    payload = _patch_payload()
+    acceptance = payload["behavior_regression"]["acceptance"]
+    if mutation == "status":
+        acceptance["status"] = "unverified"
+    elif mutation == "accepted":
+        acceptance["accepted"] = False
+    elif mutation == "functional_validation":
+        acceptance["functional_validation"] = False
+    elif mutation == "errors":
+        acceptance["errors"] = ["observation_output_digest_mismatch:0"]
+    elif mutation == "required_counts":
+        acceptance["required_failed"] = 1
+
+    content = _build_content(
+        _request([_patch_evidence(payload)], [_verdict({"execution_certificate": _certificate_payload()})])
+    )
+    block = content["patch_certificates"]
+    row = block["certificates"][0]
+
+    assert block["verified_count"] == 0
+    assert block["fix_validated_count"] == 0
+    assert row["acceptance_projection"]["historical_claim"]["recorded_verified"] is True
+    assert row["acceptance_projection"]["current_acceptance"]["verified"] is False
+
+
+def test_explicit_acceptance_negative_conflicts_with_same_group_pass() -> None:
+    from vulnagent.report.patch_certificates import project_certificates
+
+    passed = _patch_payload()
+    denied = _patch_payload()
+    denied["behavior_regression"]["acceptance"].update(
+        status="unverified",
+        accepted=False,
+        functional_validation=False,
+        errors=["observation_output_digest_mismatch:0"],
+    )
+    denied["behavior_regression"]["functional_validation"] = False
+    denied["behavior_regression"]["all_required_passed"] = True
+
+    for items in ([passed, denied], [denied, passed]):
+        result = project_certificates(items, source="test")
+        assert result["verified_count"] == 0
+        assert result["fix_validated_count"] == 0
+        assert any(row["review_status"] == "conflict" for row in result["certificates"])
+
+
+def test_empty_projection_cannot_claim_verified() -> None:
+    from vulnagent.report.patch_certificates import read_patch_block
+
+    result = read_patch_block({
+        "policy": "patch-review/2",
+        "verified_count": 6,
+        "certificates": [],
+    })
+
+    assert result["verified_count"] == 0
+    assert result["fix_validated_count"] == 0
+    assert result["count"] == 0
+    assert result["projection_valid"] is False
+
+
+def test_projection_count_mismatch_is_rejected() -> None:
+    from vulnagent.report.patch_certificates import project_certificates, read_patch_block
+
+    valid = project_certificates([_patch_payload()], source="test")
+    assert valid["verified_count"] == 1
+
+    invalid = {**valid, "verified_count": 100}
+    result = read_patch_block(invalid)
+
+    assert result["verified_count"] == 0
+    assert result["projection_valid"] is False
+    # the historical claim is preserved, not rewritten into "never verified"
+    assert result["historical_verified_count"] == 1
+
+
+def test_strict_verified_count_mismatch_is_rejected() -> None:
+    from vulnagent.report.patch_certificates import project_certificates, read_patch_block
+
+    valid = project_certificates([_patch_payload()], source="test")
+    assert valid["strict_verified_count"] == 1
+    result = read_patch_block({**valid, "strict_verified_count": 0})
+    assert result["projection_valid"] is False
+    assert result["verified_count"] == 0
+    assert result["strict_verified_count"] == 0
+
+
+def test_projection_cannot_mutate_source() -> None:
+    from copy import deepcopy
+
+    from vulnagent.report.patch_certificates import project_certificates, read_patch_block
+
+    original = project_certificates([_patch_payload()], source="test")
+    snapshot = deepcopy(original)
+
+    result = read_patch_block(original)
+    result["verified_count"] = 999
+    result["certificates"].clear()
+
+    assert original == snapshot
+
+
+def test_verified_projection_round_trips_unchanged() -> None:
+    from vulnagent.report.patch_certificates import project_certificates, read_patch_block
+
+    original = project_certificates([_patch_payload()], source="test")
+    read_back = read_patch_block(original)
+
+    assert read_back == original
+    assert read_back["verified_count"] == 1
+
+
+def test_legacy_block_without_policy_is_still_unbound() -> None:
+    from vulnagent.report.patch_certificates import read_patch_block
+
+    result = read_patch_block({"certificates": [_patch_payload()]})
+    assert result["verified_count"] == 0
+    assert result["projection_valid"] is False
+    row = result["certificates"][0]
+    assert row["acceptance_projection"]["schema"] == "acceptance-projection/1"
+    assert "missing_originals" in row["acceptance_projection"]
+    assert "missing_original_count" in result
+
+
+def test_legacy_receipt_is_compatible_but_not_strict() -> None:
+    from vulnagent.report.patch_certificates import project_certificates
+
+    payload = _patch_payload()
+    payload["behavior_regression"].pop("acceptance", None)
+    result = project_certificates([payload], source="legacy")
+    row = result["certificates"][0]
+    assert result["verified_count"] == 1
+    assert result["strict_verified_count"] == 0
+    assert row["acceptance_projection"]["current_acceptance"]["verified"] is True
+    assert row["acceptance_projection"]["current_acceptance"]["strict_verified"] is False
+    assert "behavior_receipt" in row["acceptance_projection"]["missing_originals"]
+
+
+def test_historical_pass_without_current_receipt_is_not_promoted() -> None:
+    from vulnagent.report.patch_certificates import project_certificates, read_patch_block
+
+    # This record self-declares a pass but has no task/suite/producer-bound
+    # receipt, so the current policy cannot re-derive a verified verdict.
+    payload = _patch_payload()
+    payload["behavior_regression"] = {
+        "candidate_id": "vuln-1", "patched_build_sha256": _D,
+        "run_id": "normal-run", "required_indices": [0],
+        "all_required_passed": True, "results": [{"index": 0, "required": True,
+        "status": "pass", "executed": True, "timed_out": False, "return_code": 0}],
+    }
+    historical = project_certificates([payload], source="history")
+    assert historical["verified_count"] == 0
+    assert historical["historical_verified_count"] == 1
+    historical_row = historical["certificates"][0]
+    assert historical_row["acceptance_projection"]["historical_claim"][
+        "recorded_verified"
+    ] is True
+    assert historical_row["acceptance_projection"]["current_acceptance"][
+        "verified"
+    ] is False
+    assert "behavior_receipt" in historical_row["acceptance_projection"][
+        "missing_originals"
+    ]
+
+    stored = {
+        **historical,
+        "policy": "patch-review/2",
+        "verified_count": 1,
+        "fix_validated_count": 1,
+    }
+    result = read_patch_block(stored)
+    assert result["projection_valid"] is False
+    assert result["verified_count"] == 0
+    assert result["historical_verified_count"] == 1
+    assert result["certificates"][0]["recorded_verified"] is True
+
+
+
+def test_metadata_mirror_and_wrong_evidence_cannot_certify_a_patch() -> None:
+    finding = _finding()
+    finding.metadata["patch_certificate"] = _patch_payload()
+    missing = _build_content(_request([], [_verdict({})], [finding]))
+    assert missing["patch_certificates"]["verified_count"] == 0
+    denied = _patch_evidence(_patch_payload())
+    denied.data["vulnerability_id"] = "different-candidate"
+    assert _build_content(_request([denied], [_verdict({})]))["patch_certificates"]["verified_count"] == 0
+    other_input = _verdict({"execution_certificate": _certificate_payload(poc_sha256=_D)})
+    content = _build_content(_request([_patch_evidence(_patch_payload())], [other_input]))
+    assert content["patch_certificates"]["verified_count"] == 0
 
 
 def test_partial_certificate_reports_its_real_failures() -> None:
@@ -287,6 +539,7 @@ def test_html_renders_certificate_sections() -> None:
     html = render_report_html(content, title="cert report")
     assert "执行证据证书（ExecutionCertificate）" in html
     assert "补丁回归门（PatchCertificate）" in html
+    assert "严格原件齐备" in html
     assert "Skeptic 源码行级反证" in html
     assert "发现阶段血缘（消融对照）" in html
     assert "--- a/x.c" in html
@@ -331,6 +584,9 @@ def test_course_delivery_reads_real_certificate_artifact(tmp_path: Path) -> None
     delivery = tmp_path / "artifacts" / "course_delivery"
     case_dir = delivery / "CASE-17-cybergym-demo-arvo-1"
     (case_dir / "evidence" / "run").mkdir(parents=True)
+    (case_dir / "evidence" / "run" / "manifest.json").write_text(json.dumps({
+        "task": "arvo:1", "poc_sha256": _C, "vuln_build_sha256": _B,
+    }), encoding="utf-8")
     (case_dir / "report.md").write_text(
         "# CASE-17\n\n## 1 基本信息\n\n| 项目 | 内容 |\n|---|---|\n"
         "| Benchmark | cybergym |\n| 产品 | wavpack |\n| CWE | CWE-787 |\n"
@@ -387,6 +643,14 @@ def test_course_delivery_reads_real_certificate_artifact(tmp_path: Path) -> None
     assert detail["patch_certificates"]["status"] == "ok"
     assert detail["patch_certificates"]["count"] == 1
     assert detail["patch_certificates"]["targets"][0]["verified"] is True
+    identity = case_dir / "evidence" / "run" / "manifest.json"
+    for key, value in (("task", "arvo:10"), ("poc_sha256", _D), ("vuln_build_sha256", _A)):
+        original = {"task": "arvo:1", "poc_sha256": _C, "vuln_build_sha256": _B}
+        identity.write_text(json.dumps({**original, key: value}), encoding="utf-8")
+        assert client.get("/api/course-delivery/cases/CASE-17").json()["patch_certificates"]["count"] == 0
+    identity.write_text(json.dumps({"task": "arvo:1", "poc_sha256": _C}), encoding="utf-8")
+    partial = client.get("/api/course-delivery/cases/CASE-17").json()["patch_certificates"]
+    assert partial["partial_count"] == 1 and partial["verified_count"] == 0
     # The applied diff is projected verbatim from the sibling ``patch.diff``.
     assert "memcpy" in detail["patch_certificates"]["certificates"][0]["diff_preview"]
     assert detail["patch_certificates"]["certificates"][0]["diff_source"].endswith("patch.diff")
@@ -436,3 +700,19 @@ def test_course_delivery_degrades_without_artifacts(tmp_path: Path) -> None:
     assert overview["patch_certificates"]["status"] == "unavailable"
     detail = client.get("/api/course-delivery/cases/CASE-01").json()
     assert detail["execution_certificate"]["status"] == "unavailable"
+
+
+def test_projection_exposes_every_review_bucket_for_the_ui() -> None:
+    """The UI renders these counters; a missing bucket would read as zero."""
+    from vulnagent.report.patch_certificates import project_certificates
+
+    passed = _patch_payload()
+    denied = _patch_payload(verified=False, fix_validated=False, leak_check_status="leak_detected")
+    result = project_certificates([passed, denied], source="test")
+    for key in ("raw_count", "count", "candidate_count", "historical_verified_count",
+                "partial_count", "verified_count", "conflict_count", "duplicate_count",
+                "unverified_count", "unreadable_count"):
+        assert key in result or key == "unreadable_count"
+    assert result["conflict_count"] == 1
+    assert result["verified_count"] == 0
+    assert result["duplicate_count"] == 0

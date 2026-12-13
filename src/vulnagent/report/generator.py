@@ -20,6 +20,9 @@ from vulnagent.contracts import (
     VulnerabilityStatus,
 )
 from vulnagent.cases.case_pack import build_case_pack_from_context
+from vulnagent.utils.collaboration import collaboration_summary
+from vulnagent.utils.patch_review import execution_binding_matches
+from vulnagent.report.patch_certificates import project_certificates
 from vulnagent.cases.mock_policy import is_mock_profile
 from vulnagent.evidence.graph import build_evidence_graph
 from vulnagent.report.remediation import DISCLAIMER, guidance_for, normalize_cwe, remediation_priority
@@ -46,10 +49,18 @@ _UNVERIFIED_NOTE = "该发现尚未经过独立验证，不能作为确认结论
 UNVERIFIED_STATUS = "unverified"
 
 
-def generate_report(context: AnalysisContext) -> dict[str, Any]:
-    """Compatibility helper for callers that hold an ``AnalysisContext``."""
+def generate_report(context: AnalysisContext | ReportRequest) -> dict[str, Any]:
+    """Rebuild the structured report from formal facts.
+
+    Accepts either a live ``AnalysisContext`` (compatibility helper) or an
+    already-assembled ``ReportRequest`` (what ``ReportGenerator`` receives);
+    both must project the SAME facts rather than crash on the wrong shape.
+    """
+    if isinstance(context, ReportRequest):
+        return _build_content(context)
     return _build_content(ReportRequest(
         task=context.task,
+        collaboration=collaboration_summary(context),
         findings=context.findings,
         evidence=context.evidence,
         verifications=context.verifications,
@@ -309,7 +320,7 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
             request.findings, verifications_by_finding,
         ),
         "patch_certificates": _build_patch_certificates(
-            request.findings, verifications_by_finding, request.evidence,
+            request.findings, verifications_by_finding, request.evidence, request.task.task_id,
         ),
         "skeptic_reviews": _build_skeptic_reviews(
             request.findings, request.evidence,
@@ -344,6 +355,27 @@ def _build_content(request: ReportRequest) -> dict[str, Any]:
         }
     }
 
+    collaboration = request.collaboration or {"review": {"status": "unrecorded"}}
+    review_status = collaboration["review"]["status"]
+    content["collaboration"] = collaboration
+    content["limitations"]["review_status"] = review_status
+    quality_advice = collaboration.get("quality_advice")
+    if isinstance(quality_advice, dict):
+        content["limitations"]["quality_advice_pending_count"] = quality_advice.get(
+            "pending_count", 0
+        )
+        content["limitations"]["quality_advice_conflict_ids"] = list(
+            quality_advice.get("conflict_ids") or []
+        )
+    needs_review = bool(missing_evidence_ids) or review_status in {
+        "needs_review", "stale", "invalid", "unavailable",
+    } or (bool(request.findings) and review_status != "passed")
+    if isinstance(quality_advice, dict) and quality_advice.get("conflict_ids"):
+        needs_review = True
+    content["limitations"]["requires_review"] = needs_review
+    if needs_review and request.collaboration:
+        summary = content["risk_summary"]
+        summary["headline"] = "需人工复核 · " + summary["headline"]
     scan_projection = _llm_scan_projection(request.evidence)
     if scan_projection is not None:
         # Derived from the scanner's TOOL_RESULT Evidence, not from Task
@@ -2070,57 +2102,33 @@ def _build_patch_certificates(
     findings: list[VulnerabilityCandidate],
     verifications_by_finding: dict[str, VerificationResult],
     evidence: list[Evidence],
+    task_id: str,
 ) -> dict[str, Any]:
-    """Project ``patch-certificate/1`` outcomes from formal evidence only.
-
-    A certificate reaches this projection through exactly one path: the
-    opt-in ``PatchVerificationPort`` run inside ``VerificationAgent`` wrote a
-    ``kind == "patch_certificate"`` Evidence and mirrored it onto
-    ``finding.metadata["patch_certificate"]``.  A run that never opted in shows
-    an ``unavailable`` block rather than an empty success.
-    """
-    certificates: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    """Only project bound formal records. Metadata mirrors are not independent evidence."""
+    by_id = {f.vulnerability_id: f for f in findings if f.task_id == task_id}
+    rows = []
     for item in evidence:
-        data = item.data if isinstance(item.data, dict) else {}
-        if data.get("kind") != "patch_certificate":
+        if item.task_id != task_id or item.data.get("kind") != "patch_certificate":
             continue
-        payload = data.get("patch_certificate")
+        payload = item.data.get("patch_certificate")
         if not isinstance(payload, dict):
             continue
-        vulnerability_id = str(
-            payload.get("candidate_id") or data.get("vulnerability_id") or ""
-        )
-        key = f"{vulnerability_id}:{payload.get('patch_sha256', '')}"
-        if key in seen:
+        candidate = payload.get("candidate_id")
+        if not isinstance(candidate, str) or candidate not in by_id:
             continue
-        seen.add(key)
-        certificates.append(_patch_certificate_block(payload, item))
-    for finding in findings:
-        payload = finding.metadata.get("patch_certificate")
-        if not isinstance(payload, dict):
-            continue
-        vulnerability_id = str(payload.get("candidate_id") or finding.vulnerability_id)
-        key = f"{vulnerability_id}:{payload.get('patch_sha256', '')}"
-        if key in seen:
-            continue
-        seen.add(key)
-        certificates.append(_patch_certificate_block(payload, None))
-    verified = [item for item in certificates if item["verified"]]
-    return {
-        "status": "ok" if certificates else "unavailable",
-        "reason": (
-            ""
-            if certificates
-            else "no patch certificate: the task did not enable patch verification"
-        ),
-        "count": len(certificates),
-        "verified_count": len(verified),
-        "fix_validated_count": len(
-            [item for item in certificates if item["fix_validated"]]
-        ),
-        "certificates": certificates,
-    }
+        verdict = verifications_by_finding.get(candidate)
+        row = _patch_certificate_block(payload, item)
+        if (item.created_by != "verification" or item.evidence_type is not EvidenceType.VERIFICATION_RESULT
+                or item.evidence_id not in by_id[candidate].evidence_ids
+                or item.data.get("vulnerability_id", candidate) != candidate
+                or payload.get("finding_id", candidate) != candidate
+                or not verdict or verdict.task_id != task_id
+                or _effective_status(by_id[candidate], verdict) != "confirmed"
+                or not execution_binding_matches(verdict.metadata, payload, task_id, candidate)):
+            row["binding_error"] = "unbound_verification_evidence"
+        rows.append(row)
+    return project_certificates(rows, source="verification_evidence")
+
 
 
 def _patch_certificate_block(
@@ -2136,15 +2144,17 @@ def _patch_certificate_block(
     return {
         "candidate_id": payload.get("candidate_id", ""),
         "schema": payload.get("schema", ""),
-        "simulated": bool(payload.get("simulated", False)),
-        "applied": bool(payload.get("applied", False)),
-        "verified": bool(payload.get("verified", False)),
-        "fix_validated": bool(payload.get("fix_validated", False)),
+        "simulated": payload.get("simulated", False),
+        **{key: payload.get(key) for key in (
+            "applied", "verified", "fix_validated", "compile_rc_ok", "baseline_confirmed",
+            "regression_exit_code", "behavior_regression", "replay_clean", "regression_gates",
+            "new_crashes_on_fixed", "run_id",
+        )},
         "patch_sha256": payload.get("patch_sha256", ""),
         "poc_sha256": payload.get("poc_sha256", ""),
         "vuln_build_sha256": payload.get("vuln_build_sha256", ""),
         "patched_build_sha256": payload.get("patched_build_sha256", ""),
-        "build_identity_changed": bool(payload.get("build_identity_changed", False)),
+        "build_identity_changed": payload.get("build_identity_changed", False),
         "poc_exit_code_before": payload.get("poc_exit_code_before"),
         "poc_exit_code_after": payload.get("poc_exit_code_after"),
         "ft_baseline": ft_baseline,

@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from vulnagent.report.patch_certificates import project_certificates
+from vulnagent.utils.patch_review import sha256_identity
 
 router = APIRouter(prefix="/course-delivery", tags=["course-delivery"])
 
@@ -207,10 +209,20 @@ def _case_summary(case_dir: Path, row: dict[str, Any]) -> dict[str, Any]:
 def _load_cases(delivery_root: Path) -> list[tuple[Path, dict[str, Any]]]:
     rows = _parse_index_rows(_read_text(delivery_root / "INDEX.md"))
     cases: list[tuple[Path, dict[str, Any]]] = []
+    numbers: set[int] = set()
+    folders: set[Path] = set()
     for row in rows:
         case_dir = delivery_root / row["folder"]
-        if case_dir.is_dir():
-            cases.append((case_dir, row))
+        if not case_dir.is_dir():
+            continue
+        resolved = case_dir.resolve()
+        if resolved.parent != delivery_root.resolve() or not resolved.name.startswith("CASE-"):
+            continue
+        if row["number"] in numbers or resolved in folders:
+            continue
+        numbers.add(row["number"])
+        folders.add(resolved)
+        cases.append((case_dir, row))
     return cases
 
 
@@ -259,122 +271,54 @@ def _certificate_for_case(report: dict[str, Any], folder: str) -> dict[str, Any]
     return None
 
 
-def _patch_certificates(root: Path) -> dict[str, Any]:
-    """Read every real ``patch-certificate/1`` on disk (read-only).
-
-    Each ``artifacts/patch_loop_2026-12/<target>/round-N/`` folder carries one
-    certificate; the newest verified round is what a reader cares about, so the
-    projection keeps every round and marks whether *any* round verified.
-    """
+def _patch_certificates(root: Path, *, case_dir: Path | None = None) -> dict[str, Any]:
+    """Read original certificates. Paths locate files but never establish ownership."""
     base = root.joinpath(*_PATCH_LOOP_DIR)
-    certificates: list[dict[str, Any]] = []
-    if base.is_dir():
-        for path in sorted(base.rglob("patch_certificate.json")):
-            payload = _read_json(path)
-            if not isinstance(payload, dict):
-                continue
-            payload = dict(payload)
-            payload["certificate_path"] = str(path.relative_to(root)).replace("\\", "/")
-            payload["target"] = path.parent.parent.name
-            payload["round"] = path.parent.name
-            # ``patch-certificate/1`` records hashes and gate booleans, not the
-            # diff itself; the sibling ``patch.diff`` is the real applied patch.
-            diff_path = path.parent / "patch.diff"
-            if diff_path.is_file():
-                try:
-                    payload["diff_preview"] = diff_path.read_text(
-                        encoding="utf-8", errors="replace"
-                    )[:4000]
-                    payload["diff_source"] = str(
-                        diff_path.relative_to(root)
-                    ).replace("\\", "/")
-                except OSError:
-                    payload["diff_preview"] = ""
-            certificates.append(payload)
-    by_target: dict[str, dict[str, Any]] = {}
-    for item in certificates:
-        target = str(item.get("target") or "")
-        bucket = by_target.setdefault(target, {
-            "target": target,
-            "rounds": 0,
-            "verified": False,
-            "best_round": "",
-            "patch_sha256": "",
-            "ft_baseline": None,
-            "ft_fixed": None,
-            "poc_exit_code_before": None,
-            "poc_exit_code_after": None,
-        })
-        bucket["rounds"] += 1
-        if item.get("verified"):
-            bucket["verified"] = True
-            bucket["best_round"] = item.get("round", "")
-            bucket["patch_sha256"] = item.get("patch_sha256", "")
-            bucket["ft_baseline"] = item.get("ft_baseline")
-            bucket["ft_fixed"] = item.get("ft_fixed")
-            bucket["poc_exit_code_before"] = item.get("poc_exit_code_before")
-            bucket["poc_exit_code_after"] = item.get("poc_exit_code_after")
-    return {
-        "status": "ok" if certificates else "unavailable",
-        "reason": "" if certificates else "no patch_certificate.json on disk",
-        "source": "/".join(_PATCH_LOOP_DIR),
-        "count": len(certificates),
-        "verified_count": len(
-            [item for item in certificates if item.get("verified")]
-        ),
-        "targets": sorted(by_target.values(), key=lambda item: item["target"]),
-        "certificates": certificates,
-    }
+    manifest = _read_json(case_dir / "evidence" / "run" / "manifest.json") if case_dir else None
+    manifest = manifest if isinstance(manifest, dict) else {}
+    candidate = manifest.get("candidate_id") or manifest.get("task")
+    poc = sha256_identity(manifest.get("poc_sha256"))
+    baseline = sha256_identity(manifest.get("vuln_build_sha256"))
+    source = "/".join(_PATCH_LOOP_DIR)
+    if case_dir and (
+        not isinstance(candidate, str) or not candidate.strip() or not poc
+        or ("vuln_build_sha256" in manifest and not baseline)
+    ):
+        return {**project_certificates([], source=source), "reason": "缺少可核对的候选、输入或构建身份"}
+    certificates = []
+    unreadable = 0
+    for path in sorted(base.rglob("patch_certificate.json")) if base.is_dir() else ():
+        payload = _read_json(path)
+        if not isinstance(payload, dict):
+            unreadable += 1
+            continue
+        if case_dir and (
+            payload.get("candidate_id") != candidate
+            or sha256_identity(payload.get("poc_sha256")) != poc
+            or (baseline and sha256_identity(payload.get("vuln_build_sha256")) != baseline)
+        ):
+            continue
+        payload["certificate_path"] = path.relative_to(root).as_posix()
+        if case_dir and not baseline:
+            payload["case_build_unbound"] = True
+        payload["round"] = path.parent.name if path.parent.name.startswith("round-") else ""
+        diff = path.parent / "patch.diff"
+        if diff.is_file():
+            payload["diff_preview"] = _read_text(diff, limit=4000)
+            payload["diff_source"] = diff.relative_to(root).as_posix()
+        certificates.append(payload)
+    result = project_certificates(certificates, source=source)
+    result["unreadable_count"] = unreadable
+    if case_dir:
+        result["association"] = "candidate_input_build" if baseline else "candidate_input_only"
+    return result
 
-
-def _patch_certificates_for_case(
-    projection: dict[str, Any], folder: str
-) -> dict[str, Any]:
-    """Narrow the on-disk patch projection to the certificates for one case.
-
-    ``patch_loop_2026-12`` names its folders after the target (``arvo-395207094``,
-    plus ``_run2`` suffix variants) while delivery cases name a whole folder
-    (``CASE-17-cybergym-wavpack-arvo-395207094``).  A certificate belongs to the
-    case when its target name appears in the case folder; anything else stays
-    out so a case never borrows another target's evidence.
-    """
-    matched: list[dict[str, Any]] = []
-    for item in projection.get("certificates") or []:
-        target = str(item.get("target") or "")
-        if target and target in folder:
-            matched.append(item)
-    targets = [
-        item
-        for item in projection.get("targets") or []
-        if str(item.get("target") or "") in folder
-    ]
-    if not matched:
-        return {
-            "status": "unavailable",
-            "reason": "no patch certificate on disk for this case",
-            "source": projection.get("source", ""),
-            "count": 0,
-            "verified_count": 0,
-            "targets": [],
-            "certificates": [],
-        }
-    matched.sort(key=lambda item: (not item.get("verified"), str(item.get("round") or "")))
-    return {
-        "status": "ok",
-        "reason": "",
-        "source": projection.get("source", ""),
-        "count": len(matched),
-        "verified_count": len([item for item in matched if item.get("verified")]),
-        "targets": targets,
-        "certificates": matched,
-    }
 
 
 def build_manifest(delivery_root: Path) -> dict[str, Any]:
     """Project the delivery bundle into a deterministic JSON manifest.
 
-    Both the delivery API and the legacy course-case tab read this manifest,
-    so their headline counts cannot drift apart.
+    These are submission totals only. Qualification belongs to the case ledger.
     """
     loaded = _load_cases(delivery_root)
     summaries = [_case_summary(case_dir, row) for case_dir, row in loaded]
@@ -444,10 +388,13 @@ def course_delivery_overview(request: Request) -> dict[str, Any]:
                 submitted_0day += 1
 
     def _requirement(required: int, actual: int) -> dict[str, Any]:
+        # Preserve legacy inventory fields without claiming course credit.
         return {
             "required": required,
             "actual": actual,
-            "satisfied": actual >= required,
+            "satisfied": False,
+            "status": "unverified",
+            "basis": "submissions_only",
         }
 
     return {
@@ -458,6 +405,9 @@ def course_delivery_overview(request: Request) -> dict[str, Any]:
             ),
             "submitted_benchmark": submitted_benchmark,
             "submitted_0day": submitted_0day,
+            "submitted_other": submitted_0day,
+            "project_labels": len(by_project),
+            "cwe_types": len(by_cwe),
             "by_benchmark": dict(sorted(by_benchmark.items())),
             "by_disposition": dict(sorted(by_disposition.items())),
             "with_reasoning_trace": with_reasoning,
@@ -723,9 +673,7 @@ def course_delivery_case(case_id: str, request: Request) -> dict[str, Any]:
         "status": "unavailable",
         "reasons": ["no certificate row for this case in the audit artifact"],
     }
-    patches = _patch_certificates_for_case(
-        _patch_certificates(_repository_root(request)), case_dir.name
-    )
+    patches = _patch_certificates(_repository_root(request), case_dir=case_dir)
 
     return {
         "meta": {

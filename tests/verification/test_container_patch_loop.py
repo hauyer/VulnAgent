@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pytest
 from pathlib import Path
+from vulnagent.verification.behavior_regression import BehaviorReceipt, LegalSampleResult
 
 from vulnagent.verification.container_patch_validator import (
     ContainerPatchValidator,
@@ -111,9 +113,23 @@ def _poc_and_corpus(tmp_path: Path) -> tuple[Path, Path]:
     return poc, corpus
 
 
-def _run(tmp_path: Path, runner: FakeRunner):
+def _normal_behavior(candidate_id, build):
+    return BehaviorReceipt(candidate_id, build, "normal-run", (0,), (LegalSampleResult(
+        index=0, path="normal.csv", required=True, status="pass",
+        reason="output checked", executed=True, return_code=0, sha256_matched=True,
+    ),))
+
+
+def _run(
+    tmp_path: Path, runner: FakeRunner, *, behavior_reader=_normal_behavior,
+    task_id: str = "", require_observation_bundle: bool = False,
+):
     poc, corpus = _poc_and_corpus(tmp_path)
-    validator = ContainerPatchValidator(runner=runner)
+    validator = ContainerPatchValidator(
+        runner=runner,
+        behavior_reader=behavior_reader,
+        require_observation_bundle=require_observation_bundle,
+    )
     return validator.validate(
         image="n132/arvo:1-vul",
         fuzzer="fuzz_wavpack",
@@ -123,7 +139,291 @@ def _run(tmp_path: Path, runner: FakeRunner):
         out_dir=tmp_path / "out",
         project="wavpack",
         candidate_id="arvo:1",
+        task_id=task_id,
     )
+
+
+@pytest.mark.parametrize("original,replacement", [
+    ("COMPILE_RC=0", "COMPILE_RC=1"),
+    ("REG_RC=0", "REG_RC=124"),
+    ("REG_RC=0", ""),
+    ("POC_BEFORE_RC=1", "POC_BEFORE_RC=0"),
+    ("POC_BEFORE_RC=1", "POC_BEFORE_RC=124"),
+    ("ERROR: AddressSanitizer", "no baseline signal"),
+    ("POC_RC=0\nREG_RC", "REG_RC"),
+    ("POC_RC=0\nREG_RC", "POC_RC=0\nPOC_RC=1\nREG_RC"),
+])
+def test_incomplete_execution_cannot_verify(tmp_path, original, replacement):
+    class Broken(FakeRunner):
+        def __call__(self, argv, *, timeout=0.0):
+            code, output = super().__call__(argv, timeout=timeout)
+            return code, output.replace(original, replacement)
+    result = _run(tmp_path, Broken())
+    assert result.verified is result.regression.fix_validated is False
+    assert not result.certificate["verified"]
+
+
+def test_missing_normal_behavior_blocks_verification(tmp_path):
+    outcome = _run(tmp_path, FakeRunner(), behavior_reader=None)
+    assert outcome.certificate["behavior_regression"]["declared"] is False
+    assert not outcome.verified
+
+
+def test_missing_receipt_is_reported_as_unavailable_not_as_pass(tmp_path):
+    outcome = _run(tmp_path, FakeRunner(), behavior_reader=None)
+    behavior = outcome.certificate["behavior_regression"]
+    assert behavior["status"] == "unavailable"
+    assert behavior["reason"] == "trusted_behavior_receipt_missing"
+    assert behavior["functional_validation"] is False
+    assert behavior["all_required_passed"] is False
+
+
+def test_unreadable_receipt_reason_is_preserved(tmp_path):
+    from vulnagent.verification.behavior_receipts import BehaviorReceiptUnavailable
+
+    def broken(candidate, build):
+        raise BehaviorReceiptUnavailable("suite_identity_mismatch")
+
+    outcome = _run(tmp_path, FakeRunner(), behavior_reader=broken)
+    behavior = outcome.certificate["behavior_regression"]
+    assert (behavior["status"], behavior["reason"]) == ("unavailable", "suite_identity_mismatch")
+    assert outcome.verified is False
+
+
+def test_production_task_uses_the_strict_receipt_loader(tmp_path):
+    seen: list[str] = []
+
+    class BoundReader:
+        def __call__(self, candidate, build):
+            raise AssertionError("two-argument loader must not be used")
+
+        def load_bound(self, candidate, build, *, task_id):
+            seen.append(task_id)
+            return _normal_behavior(candidate, build)
+
+    outcome = _run(
+        tmp_path, FakeRunner(), behavior_reader=BoundReader(), task_id="task-1")
+    assert seen == ["task-1"]
+    assert outcome.certificate["behavior_regression"]["functional_validation"] is True
+
+
+def test_receipt_bound_to_another_build_cannot_validate(tmp_path):
+    def shifted(candidate, build):
+        return _normal_behavior(candidate, VUL_SHA)
+
+    outcome = _run(tmp_path, FakeRunner(), behavior_reader=shifted)
+    behavior = outcome.certificate["behavior_regression"]
+    assert behavior["reason"] == "receipt_build_identity_mismatch"
+    assert behavior["functional_validation"] is False
+    assert outcome.verified is False
+
+
+def test_strict_bundle_loader_is_used_only_when_opted_in(tmp_path):
+    seen: list[tuple[str, str, str]] = []
+
+    class BundleReader:
+        def __call__(self, candidate, build):
+            raise AssertionError("legacy loader must not be used")
+
+        def load_bound(self, candidate, build, *, task_id):
+            raise AssertionError("bound loader must not be used")
+
+        def load_verified(self, candidate, build, *, task_id):
+            seen.append((candidate, build, task_id))
+            return _normal_behavior(candidate, build)
+
+    outcome = _run(
+        tmp_path, FakeRunner(), behavior_reader=BundleReader(),
+        task_id="task-1", require_observation_bundle=True,
+    )
+    assert seen == [("arvo:1", PATCHED_SHA, "task-1")]
+    assert outcome.certificate["behavior_regression"]["functional_validation"] is True
+
+
+def test_strict_certificate_carries_acceptance_projection(tmp_path):
+    class BundleReader:
+        def load_verified(self, candidate, build, *, task_id):
+            return _normal_behavior(candidate, build)
+
+        def probe_summary(self, candidate, build, *, task_id):
+            return {
+                "status": "verified", "accepted": True,
+                "required_total": 1, "required_passed": 1,
+                "required_failed": 0, "required_unknown": 0,
+                "errors": [],
+            }
+
+    outcome = _run(
+        tmp_path, FakeRunner(), behavior_reader=BundleReader(),
+        task_id="task-1", require_observation_bundle=True,
+    )
+    behavior = outcome.certificate["behavior_regression"]
+    assert behavior["functional_validation"] is True
+    assert behavior["acceptance"]["status"] == "verified"
+    assert behavior["acceptance"]["required_passed"] == 1
+
+
+def test_strict_projection_failure_never_promotes(tmp_path):
+    class BundleReader:
+        def load_verified(self, candidate, build, *, task_id):
+            return _normal_behavior(candidate, build)
+
+        def probe_summary(self, candidate, build, *, task_id):
+            return {
+                "status": "unverified", "accepted": False,
+                "required_total": 1, "required_passed": 0,
+                "required_failed": 0, "required_unknown": 1,
+                "errors": ["observation_output_digest_mismatch:0"],
+            }
+
+    outcome = _run(
+        tmp_path, FakeRunner(), behavior_reader=BundleReader(),
+        task_id="task-1", require_observation_bundle=True,
+    )
+    behavior = outcome.certificate["behavior_regression"]
+    assert behavior["functional_validation"] is False
+    assert behavior["status"] == "unverified"
+    assert outcome.verified is False
+
+
+
+def test_strict_bundle_mode_refuses_to_fall_back_to_a_weaker_reader(tmp_path):
+    outcome = _run(
+        tmp_path, FakeRunner(), behavior_reader=_normal_behavior,
+        task_id="task-1", require_observation_bundle=True,
+    )
+    behavior = outcome.certificate["behavior_regression"]
+    assert behavior["functional_validation"] is False
+    assert behavior["reason"] == "strict_behavior_bundle_loader_or_task_missing"
+    assert outcome.verified is False
+
+
+@pytest.mark.parametrize("skip_blank,expected", [(True, True), (False, False)])
+def test_normal_csv_behavior_rejects_early_return(tmp_path, skip_blank, expected):
+    from types import SimpleNamespace
+    from vulnagent.verification.behavior_regression import build_legal_sample_result
+
+    def check(candidate, build):
+        assert candidate == "arvo:1" and build == PATCHED_SHA
+        sample = "2\n\n3"
+        total = 0
+        for line in sample.splitlines():
+            if not line:
+                if skip_blank:
+                    continue
+                break
+            total += int(line)
+        declared = {"path": "totals.csv", "required": True,
+                    "oracle": {"kind": "json_output", "expected_values": {"sum": 5}}}
+        observed = SimpleNamespace(executed=True, timed_out=False, return_code=0,
+                                   stdout=json.dumps({"sum": total}), stderr="")
+        sample_result = build_legal_sample_result(index=0, recorded=declared, outcome=observed,
+                                                  sha256_matched=True)
+        return BehaviorReceipt(candidate, build, "csv-run", (0,), (sample_result,))
+
+    result = _run(tmp_path, FakeRunner(), behavior_reader=check)
+    assert result.certificate["behavior_regression"]["all_required_passed"] is expected
+    assert result.verified is expected
+
+
+@pytest.mark.parametrize("changes", [
+    {"candidate_id": "other"}, {"patched_build_sha256": VUL_SHA},
+    {"run_id": ""}, {"required_indices": (0, 1)}, {"required_indices": (0, 0)},
+])
+def test_wrong_or_incomplete_behavior_receipt_cannot_validate(tmp_path, changes):
+    from dataclasses import replace
+    result = _run(tmp_path, FakeRunner(), behavior_reader=lambda candidate, build:
+                  replace(_normal_behavior(candidate, build), **changes))
+    assert not result.verified
+    assert not result.certificate["fix_validated"]
+
+
+def _behavior_payload(
+    results: list[dict],
+    *,
+    declared: object = (0,),
+    all_required_passed: bool = True,
+) -> dict:
+    """Build a certificate payload whose receipts may lie about their own flags."""
+    return {
+        "candidate_id": "arvo:1",
+        "patched_build_sha256": PATCHED_SHA,
+        "behavior_regression": {
+            "candidate_id": "arvo:1",
+            "patched_build_sha256": PATCHED_SHA,
+            "run_id": "normal-run",
+            "required_indices": list(declared) if isinstance(declared, (list, tuple)) else declared,
+            "all_required_passed": all_required_passed,
+            "any_required_failed": False,
+            "any_required_unknown": False,
+            "results": results,
+        },
+    }
+
+
+def _sample(index=0, *, required=True, status="pass", **extra):
+    row = {
+        "index": index, "path": f"normal-{index}.csv", "required": required,
+        "status": status, "reason": "fixture", "executed": True,
+        "timed_out": False, "return_code": 0, "sha256_matched": True,
+        "produced_files": {},
+    }
+    row.update(extra)
+    return row
+
+
+@pytest.mark.parametrize("payload", [
+    # duplicate required index (same slot reported twice)
+    _behavior_payload([_sample(0), _sample(0)]),
+    # duplicate OPTIONAL index -- previously accepted
+    _behavior_payload([_sample(0), _sample(1, required=False),
+                       _sample(1, required=False, status="fail")], declared=(0,)),
+    # required/optional index conflict -- previously accepted
+    _behavior_payload([_sample(0), _sample(0, required=False, status="fail")]),
+    # declared required sample missing from the results
+    _behavior_payload([_sample(0)], declared=(0, 1)),
+    # required sample claims all_required_passed but reports unknown
+    _behavior_payload([_sample(0, status="unknown")]),
+    # required sample failed
+    _behavior_payload([_sample(0, status="fail")]),
+    # required sample timed out
+    _behavior_payload([_sample(0, timed_out=True)]),
+    # required sample never executed
+    _behavior_payload([_sample(0, executed=False)]),
+    # bool is not an index
+    _behavior_payload([_sample(True)], declared=(0,)),
+    # negative index
+    _behavior_payload([_sample(-1)], declared=(-1,)),
+    # empty required set
+    _behavior_payload([_sample(0)], declared=()),
+    # status outside the closed vocabulary
+    _behavior_payload([_sample(0, status="maybe")]),
+    # build identity is not the rebuilt artifact
+    {**_behavior_payload([_sample(0)]), "patched_build_sha256": VUL_SHA},
+])
+def test_behavior_receipt_sample_identity_is_enforced(payload):
+    from vulnagent.utils.patch_review import behavior_supported
+
+    assert behavior_supported(payload) is False
+
+
+def test_behavior_receipt_accepts_optional_failure_when_required_pass():
+    from vulnagent.utils.patch_review import behavior_supported
+
+    assert behavior_supported(_behavior_payload(
+        [_sample(0), _sample(1, required=False, status="fail")],
+        declared=(0,),
+    )) is True
+
+
+def test_behavior_receipt_accepts_complete_required_set():
+    from vulnagent.utils.patch_review import behavior_supported
+
+    assert behavior_supported(_behavior_payload(
+        [_sample(0), _sample(1), _sample(2, required=False)],
+        declared=(0, 1),
+    )) is True
+
 
 
 def test_parse_init_stats_fail_closed():
@@ -245,9 +545,8 @@ def test_leak_check_unavailable_is_recorded_not_faked_clean(tmp_path: Path):
         (tmp_path / "out" / "patch_certificate.json").read_text(encoding="utf-8"))
     assert certificate["leak_check_status"] == "unavailable_in_container"
     assert "LeakSanitizer" in certificate["leak_check_reason"]
-    # an unavailable LSan is not a detected leak: the honest state is recorded
-    # and the crash/coverage gates still decide
-    assert certificate["verified"] is True
+    assert certificate["verified"] is False
+    assert certificate["fix_validated"] is False
 
 
 def test_clean_leak_check_is_recorded_on_a_verified_fix(tmp_path: Path):

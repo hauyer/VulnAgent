@@ -17,8 +17,9 @@ build, and three conditions must hold before the fix is accepted:
    (default 10%); a patch that silently removes reachable coverage is not a
    safe fix.
 
-If and only if all three hold does :attr:`PatchRegressionResult.fix_validated`
-become ``True`` and the verdict label become
+All three are required alongside an independently checked baseline, execution
+results, leak and semantic checks and successful normal behavior. Only then can
+:attr:`PatchRegressionResult.fix_validated` become ``True`` and the verdict label become
 ``reproduced_and_fixed``. Any failure (including an *unknown* signal, e.g. a
 missing ``ft`` measurement) leaves ``fix_validated=False`` and rolls the
 verdict back to ``fault_reproduced_fix_unvalidated`` -- matching the Batch D
@@ -156,7 +157,7 @@ class PatchRegressionResult:
             ``None`` means we could not measure it (fail-closed: treated as
             not-passing).
         ft_baseline / ft_fixed: recorded feature/edge counts, when measured.
-        fix_validated: all three gates passed.
+        fix_validated: all replay, execution, leak, semantic and functional checks passed.
         verdict_label: ``reproduced_and_fixed`` only when
             ``fix_validated`` is True; otherwise
             ``fault_reproduced_fix_unvalidated``.
@@ -216,7 +217,8 @@ class PatchRegressionGate:
         notes: str = "",
         oracle_functional_ok: bool | None = None,
         leak_status: str = LEAK_NOT_RUN,
-        semantic_passed: bool = True,
+        semantic_passed: bool | None = None,
+        execution_evidence_ok: bool = False,
     ) -> PatchRegressionResult:
         """Evaluate the post-patch regression gates.
 
@@ -233,13 +235,9 @@ class PatchRegressionGate:
             Pre-fix and post-fix libFuzzer feature/edge counts. ``None`` when
             not measured (treated as fail-closed).
         oracle_functional_ok:
-            Stage D wiring for the executable BehaviorOracle suite: ``False``
-            means the functional oracle actively failed on the fixed build and
-            blocks validation; ``None`` (default) means the suite was not run by
-            this caller -- this gate currently has no production consumer, so a
-            missing oracle leaves the legacy three-condition semantics in place
-            rather than failing an un-wired prototype. The authoritative fix gate
-            (``ReplayVerifier``) fail-closes on a missing oracle.
+            Only an explicit positive functional result supports a validated fix.
+        execution_evidence_ok:
+            The producer verified baseline, build, replay and regression exits.
         leak_status:
             ``clean`` / ``leak_detected`` / ``unavailable_in_container`` /
             ``not_run``. A detected leak blocks validation outright; an
@@ -251,14 +249,12 @@ class PatchRegressionGate:
         pov_ok = pov_triggers_on_fixed is False
         crashes_ok = new_crashes_on_fixed is False
         cov_ok = self._coverage_ok(ft_baseline, ft_fixed)
-        # Stage D: an actively-failed behavior oracle blocks validation; a
-        # not-yet-wired oracle (None) does not fail the prototype gate.
-        oracle_ok = oracle_functional_ok is not False
-        leaks_ok = leak_status != LEAK_DETECTED
+        oracle_ok = oracle_functional_ok is True
+        leaks_ok = leak_status == LEAK_CLEAN
 
         fix_validated = bool(
             pov_ok and crashes_ok and cov_ok is True and oracle_ok
-            and leaks_ok and semantic_passed
+            and leaks_ok and semantic_passed is True and execution_evidence_ok is True
         )
 
         if fix_validated:
@@ -268,9 +264,13 @@ class PatchRegressionGate:
 
         extra = []
         if not leaks_ok:
-            extra.append("leak_detected")
+            extra.append("leak_detected" if leak_status == LEAK_DETECTED else "leak_check_unavailable")
+        if not oracle_ok:
+            extra.append("normal_behavior_not_confirmed")
+        if execution_evidence_ok is not True:
+            extra.append("execution_evidence_incomplete")
         if not semantic_passed:
-            extra.append("semantic_audit_failed")
+            extra.append("semantic_audit_failed" if semantic_passed is False else "semantic_audit_unavailable")
         merged_notes = "; ".join(x for x in (notes, ",".join(extra)) if x)
 
         return PatchRegressionResult(
@@ -299,12 +299,8 @@ class PatchRegressionGate:
         produce (``pov_replayed_crash`` / ``new_crashes`` / ``ft``) without
         importing the concrete replay verifier, keeping this gate decoupled.
         """
-        pov_triggers = bool(
-            getattr(fixed_replay_result, "pov_replayed_crash", False)
-        )
-        new_crashes = bool(
-            getattr(fixed_replay_result, "new_crashes", False)
-        )
+        pov_triggers = getattr(fixed_replay_result, "pov_replayed_crash", None) is not False
+        new_crashes = getattr(fixed_replay_result, "new_crashes", None) is not False
         ft_fixed = getattr(fixed_replay_result, "ft", None)
         if ft_fixed is not None:
             ft_fixed = int(ft_fixed)
@@ -314,4 +310,8 @@ class PatchRegressionGate:
             new_crashes_on_fixed=new_crashes,
             ft_baseline=ft_baseline,
             ft_fixed=ft_fixed,
+            oracle_functional_ok=getattr(fixed_replay_result, "oracle_functional_ok", None),
+            semantic_passed=getattr(fixed_replay_result, "semantic_passed", None),
+            execution_evidence_ok=getattr(fixed_replay_result, "execution_evidence_ok", False),
+            leak_status=getattr(fixed_replay_result, "leak_status", LEAK_NOT_RUN),
         )

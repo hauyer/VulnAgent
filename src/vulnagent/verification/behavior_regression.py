@@ -34,6 +34,8 @@ credited on top of it.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Protocol
 
@@ -48,7 +50,25 @@ __all__ = [
     "sample_to_identity_entry",
     "build_legal_sample_result",
     "LegalSampleResult",
+    "BehaviorReceipt",
+    "BehaviorExpectation",
+    "BEHAVIOR_RECEIPT_SCHEMA",
+    "BEHAVIOR_SUITE_SCHEMA",
+    "behavior_suite_identity",
+    "behavior_receipt_errors",
 ]
+
+#: Frozen identities.  A receipt produced under an older schema is not accepted
+#: by :func:`behavior_receipt_errors`; bump deliberately when the contract moves.
+BEHAVIOR_SUITE_SCHEMA = "behavior-suite/1"
+BEHAVIOR_RECEIPT_SCHEMA = "behavior-receipt/2"
+
+_HEX = frozenset("0123456789abcdef")
+
+
+def _is_sha256(value: object) -> bool:
+    text = str(value or "").strip().lower()
+    return len(text) == 64 and all(ch in _HEX for ch in text)
 
 #: Per-sample verdict strings.  ``unknown`` is a first-class outcome (the sample
 #: could not be evaluated), never silently folded into "pass".
@@ -276,6 +296,140 @@ def build_legal_sample_result(
         executed=True, timed_out=False, return_code=outcome.return_code,
         sha256_matched=sha256_matched, produced_files=sealed_files,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class BehaviorReceipt:
+    """Trusted regression observations and the predeclared required sample set.
+
+    A receipt is produced by the regression PRODUCER (the side that ran the legal
+    suite) and read back read-only by the fix gate.  ``task_id``,
+    ``suite_sha256``, ``producer_id`` and ``observation_manifest_sha256`` bind it
+    to one task, one predeclared suite, one producer and one artifact manifest, so
+    a receipt cannot be replayed onto a different candidate or build.
+    """
+
+    candidate_id: str
+    patched_build_sha256: str
+    run_id: str
+    required_indices: tuple[int, ...]
+    results: tuple[LegalSampleResult, ...]
+    task_id: str = ""
+    suite_sha256: str = ""
+    producer_id: str = ""
+    observation_manifest_sha256: str = ""
+    schema: str = BEHAVIOR_RECEIPT_SCHEMA
+
+    def __post_init__(self) -> None:
+        indices = tuple(self.required_indices)
+        if len(set(indices)) != len(indices):
+            raise ValueError("required_indices must be unique")
+        if any(type(i) is not int or i < 0 for i in indices):
+            raise ValueError("required_indices must be non-negative integers")
+
+    def as_dict(self) -> dict[str, Any]:
+        """Preserve producer identity instead of stamping the requested candidate."""
+        return {
+            **aggregate_legal_regression(list(self.results)),
+            "schema": self.schema,
+            "task_id": self.task_id,
+            "candidate_id": self.candidate_id,
+            "patched_build_sha256": self.patched_build_sha256,
+            "suite_sha256": self.suite_sha256,
+            "producer_id": self.producer_id,
+            "observation_manifest_sha256": self.observation_manifest_sha256,
+            "run_id": self.run_id,
+            "required_indices": list(self.required_indices),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class BehaviorExpectation:
+    """What the fix gate expects a trustworthy receipt to be bound to."""
+
+    task_id: str
+    candidate_id: str
+    patched_build_sha256: str
+    suite_sha256: str
+    required_indices: tuple[int, ...] = ()
+    allowed_producer_ids: tuple[str, ...] = ()
+    excluded_run_ids: tuple[str, ...] = ()
+
+
+def behavior_suite_identity(spec: BehaviorRegressionSpec) -> str:
+    """Identity of the PREDECLARED legal suite (no file paths, no run data).
+
+    The identity is computed before any execution and travels with the expected
+    receipt, so a receipt cannot quietly swap in a smaller or weaker suite after
+    the numbers looked bad.
+    """
+    samples = list(spec.samples)
+    if not samples:
+        raise ValueError("behavior suite must declare at least one legal sample")
+    if not spec.required_samples:
+        raise ValueError("behavior suite must declare at least one required sample")
+    entries = []
+    for index, sample in enumerate(samples):
+        digest = str(sample.sha256 or "").strip().lower()
+        if digest and not _is_sha256(digest):
+            raise ValueError(
+                f"legal sample {index} sha256 must be a full 64-hex digest or empty"
+            )
+        oracle = sample.oracle if isinstance(sample.oracle, dict) else {}
+        entries.append({
+            "index": index,
+            "input_sha256": digest,
+            "required": bool(sample.required),
+            "expected_behavior": str(sample.expected_behavior or "clean_exit_with_output"),
+            "oracle": oracle,
+        })
+    payload = json.dumps(
+        {"schema": BEHAVIOR_SUITE_SCHEMA, "samples": entries},
+        sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def behavior_receipt_errors(
+    receipt: BehaviorReceipt, expected: BehaviorExpectation,
+) -> tuple[str, ...]:
+    """Every reason the receipt must NOT be trusted for this candidate.
+
+    An empty tuple is the only trustworthy case; anything else means the fix may
+    not be credited.  Unknown / missing values fail closed (they are reported,
+    not treated as a match).
+    """
+    errors: list[str] = []
+    if receipt.schema != BEHAVIOR_RECEIPT_SCHEMA:
+        errors.append("unsupported_receipt_schema")
+    if not expected.task_id or receipt.task_id != expected.task_id:
+        errors.append("task_identity_mismatch")
+    if not expected.candidate_id or receipt.candidate_id != expected.candidate_id:
+        errors.append("candidate_identity_mismatch")
+    if (
+        not _is_sha256(expected.patched_build_sha256)
+        or not _is_sha256(receipt.patched_build_sha256)
+        or receipt.patched_build_sha256.strip().lower()
+        != expected.patched_build_sha256.strip().lower()
+    ):
+        errors.append("build_identity_mismatch")
+    if not _is_sha256(expected.suite_sha256) or not _is_sha256(receipt.suite_sha256) \
+            or receipt.suite_sha256.strip().lower() != expected.suite_sha256.strip().lower():
+        errors.append("suite_identity_mismatch")
+    run_id = str(receipt.run_id or "").strip()
+    if not run_id:
+        errors.append("missing_run_id")
+    elif run_id in {str(item).strip() for item in expected.excluded_run_ids}:
+        errors.append("non_independent_run")
+    producer = str(receipt.producer_id or "").strip()
+    allowed = {str(item).strip() for item in expected.allowed_producer_ids}
+    if not allowed or not producer or producer not in allowed:
+        errors.append("untrusted_producer")
+    if not _is_sha256(receipt.observation_manifest_sha256):
+        errors.append("missing_observation_identity")
+    if tuple(receipt.required_indices) != tuple(expected.required_indices):
+        errors.append("required_set_mismatch")
+    return tuple(errors)
 
 
 def aggregate_legal_regression(

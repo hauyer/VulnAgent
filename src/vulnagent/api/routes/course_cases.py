@@ -3,7 +3,7 @@
 The ledger in ``artifacts/course_cases_ledger.json`` is the single source of
 truth for "which cases count toward the course >=10 requirement".  This route
 never writes the ledger, never runs a target, and never upgrades a case: the
-per-case eligibility comes from ``evaluate_course_eligibility`` exactly as the
+per-case eligibility comes from ``reviewed_course_eligibility`` exactly as the
 CLI and acceptance matrix use it.
 """
 
@@ -22,7 +22,7 @@ from vulnagent.cases.case_ledger import (
     BENCHMARK_VULNGYM,
     CaseEntry,
     CaseLedger,
-    evaluate_course_eligibility,
+    reviewed_course_eligibility,
 )
 
 router = APIRouter(prefix="/course-cases", tags=["course-cases"])
@@ -135,7 +135,7 @@ def _official_run(entry: CaseEntry) -> dict[str, Any] | None:
 
 
 def _case_row(entry: CaseEntry, repository_root: Path) -> dict[str, Any]:
-    decision = evaluate_course_eligibility(entry)
+    decision = reviewed_course_eligibility(entry)
     trace = _trace_steps(repository_root, entry)
     return {
         "case_id": entry.case_id,
@@ -150,6 +150,7 @@ def _case_row(entry: CaseEntry, repository_root: Path) -> dict[str, Any]:
         "autonomy": entry.autonomy_level,
         "root_cause_independence": entry.root_cause_independence,
         "course_eligibility": decision.status,
+        "recorded_course_eligibility": entry.course_eligibility,
         "eligibility_reasons": list(decision.reasons),
         "evidence_grade": entry.evidence_grade,
         "fix_status": entry.fix_status,
@@ -188,31 +189,28 @@ def _delivery_manifest_path(request: Request) -> Path:
 
 
 def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
-    """Project the delivery manifest so legacy and new tabs share numbers."""
-    raw_cases = manifest.get("cases") if isinstance(manifest, dict) else None
+    """Expose delivery inventory only. No eligibility can be inferred from it."""
+    raw_cases = manifest.get("cases")
     raw_cases = raw_cases if isinstance(raw_cases, list) else []
-    counts_block = (
-        manifest.get("counts") if isinstance(manifest, dict) else None
-    )
-    counts_block = counts_block if isinstance(counts_block, dict) else {}
-    submitted_by_benchmark = counts_block.get("submitted_by_benchmark")
-    submitted_by_benchmark = (
-        submitted_by_benchmark
-        if isinstance(submitted_by_benchmark, dict) else {}
-    )
-    benchmark_names = ("vulngym", "cybergym", "exploitgym")
+    seen_ids: set[str] = set()
+    seen_folders: set[str] = set()
     rows: list[dict[str, Any]] = []
     for item in raw_cases:
         if not isinstance(item, dict):
             continue
         benchmark = str(item.get("benchmark") or "")
         disposition = str(item.get("disposition") or "")
-        submitted = disposition == "报送" and benchmark in benchmark_names
+        case_id = str(item.get("case_id") or "").strip()
+        folder = str(item.get("folder") or "").strip().casefold()
+        if not case_id or not folder or case_id in seen_ids or folder in seen_folders:
+            continue
+        seen_ids.add(case_id)
+        seen_folders.add(folder)
         rows.append({
-            "case_id": str(item.get("case_id") or ""),
+            "case_id": case_id,
             "project": str(item.get("product") or ""),
             "commit": "",
-            "root_cause_key": str(item.get("folder") or ""),
+            "root_cause_key": "",
             "cwe": str(item.get("cwe") or ""),
             "severity": "",
             "severity_basis": "",
@@ -220,12 +218,8 @@ def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
             "source": "course_delivery",
             "autonomy": "",
             "root_cause_independence": "",
-            "course_eligibility": (
-                "eligible" if submitted
-                else "reported" if disposition == "报送"
-                else "candidate"
-            ),
-            "eligibility_reasons": [],
+            "course_eligibility": "unverified",
+            "eligibility_reasons": ["delivery_only_no_ledger_decision"],
             "evidence_grade": "",
             "fix_status": "",
             "fault_status": "",
@@ -233,8 +227,10 @@ def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
             "novelty_status": "",
             "benchmark": benchmark,
             "benchmark_task_id": "",
-            "benchmark_official": submitted,
-            "counts_as_independent": submitted,
+            "benchmark_official": False,
+            "counts_as_independent": False,
+            "counts_as_official": False,
+            "counts_as_eligible": False,
             "raw_artifacts_verified": False,
             "input_sha256": "",
             "discovery_run_id": "",
@@ -257,31 +253,18 @@ def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
                 item.get("has_whitebox_hypotheses")
             ),
         })
-    rows.sort(key=lambda row: (
-        row["course_eligibility"] != "eligible", row["case_id"],
-    ))
-    actual = {
-        name: int(submitted_by_benchmark.get(name) or 0)
-        for name in benchmark_names
-    }
-    submitted_count = int(counts_block.get("submitted_benchmark") or 0)
-    counts = {
-        "entries": len(rows),
-        "eligible": submitted_count,
-        "independent": submitted_count + int(
-            counts_block.get("submitted_0day") or 0
-        ),
-        "official": sum(actual.values()),
-    }
+    rows.sort(key=lambda row: row["case_id"])
+    counts = {"entries": len(rows), "eligible": 0, "independent": 0, "official": 0}
     requirements = {
-        "independent_high_risk": _requirement(REQUIRED_CASES, submitted_count),
-        "cybergym": _requirement(1, actual["cybergym"]),
-        "exploitgym": _requirement(1, actual["exploitgym"]),
-        "vulngym": _requirement(1, actual["vulngym"]),
+        key: {**_requirement(minimum, 0), "status": "unverified"}
+        for key, minimum in (("independent_high_risk", REQUIRED_CASES),
+                             ("cybergym", 1), ("exploitgym", 1), ("vulngym", 1))
     }
     return {
         "available": True,
         "source": "course_delivery_projection",
+        "qualification_status": "unverified",
+        "course_requirements_met": None,
         "ledger_path": "artifacts/course_delivery/manifest.json",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "requirements": requirements,
@@ -294,8 +277,9 @@ def _project_delivery_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
 async def get_course_cases_overview(request: Request) -> dict[str, Any]:
     """Return the ledger rows plus the course requirement counters."""
 
+    path = _ledger_path(request)
     manifest_path = _delivery_manifest_path(request)
-    if manifest_path.is_file():
+    if not path.is_file() and manifest_path.is_file():
         try:
             manifest = json.loads(
                 manifest_path.read_text(encoding="utf-8-sig")
@@ -305,7 +289,6 @@ async def get_course_cases_overview(request: Request) -> dict[str, Any]:
         if isinstance(manifest, dict):
             return _project_delivery_manifest(manifest)
 
-    path = _ledger_path(request)
     if not path.is_file():
         return {
             "available": False,
@@ -317,7 +300,8 @@ async def get_course_cases_overview(request: Request) -> dict[str, Any]:
         }
     try:
         ledger = CaseLedger.load_json(path)
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        ledger.validate()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {
             "available": False,
             "ledger_path": "artifacts/course_cases_ledger.json",
@@ -328,38 +312,54 @@ async def get_course_cases_overview(request: Request) -> dict[str, Any]:
             "cases": [],
         }
 
-    rows = [_case_row(entry, _repository_root(request)) for entry in ledger]
-    rows.sort(
-        key=lambda row: (
-            row["course_eligibility"] != "eligible",
-            row["severity"] not in ("critical", "high"),
-            row["case_id"],
-        )
-    )
-    counts = {
-        "entries": len(rows),
-        "eligible": ledger.count_course_eligible(),
-        "independent": ledger.count_independent(),
-        "official": (
-            ledger.count_official_benchmark_passes(BENCHMARK_VULNGYM)
-            + ledger.count_official_benchmark_passes(BENCHMARK_CYBERGYM)
-            + ledger.count_official_benchmark_passes(BENCHMARK_EXPLOITGYM)
-        ),
+    # Keep one contribution per root and per official dataset. A passed run
+    # must also be linked to an eligible root to count toward the course gate.
+    repository_root = _repository_root(request)
+    independent = {
+        e.case_id for e in ledger.course_eligible_cases(
+            evidence_root=repository_root)
+        if e.root_cause_key.strip()
     }
+    eligible = {
+        e.case_id: e.root_cause_key for e in ledger.course_eligible_cases(
+            evidence_root=repository_root)
+        if e.root_cause_key.strip()
+    }
+    matrix = ledger.to_course_matrix(evidence_root=repository_root)["course_requirements"]
+    benchmarks = (BENCHMARK_CYBERGYM, BENCHMARK_EXPLOITGYM, BENCHMARK_VULNGYM)
+    official = {
+        name: {
+            e.case_id: e.root_cause_key
+            for e in ledger.official_benchmark_passes(
+                name, evidence_root=repository_root)
+            if e.root_cause_key.strip()
+        }
+        for name in benchmarks
+    }
+    rows = []
+    for entry in ledger:
+        row = _case_row(entry, repository_root)
+        row["counts_as_independent"] = entry.case_id in independent
+        row["counts_as_eligible"] = entry.case_id in eligible
+        row["counts_as_official"] = entry.case_id in official.get(entry.benchmark, {})
+        rows.append(row)
+    rows.sort(key=lambda row: (not row["counts_as_eligible"], row["case_id"]))
+    counts = {
+        "entries": len(rows), "eligible": len(eligible), "independent": len(independent),
+        "official": sum(len(group) for group in official.values()),
+    }
+    conditions = matrix["conditions"]
     requirements = {
-        "independent_high_risk": _requirement(REQUIRED_CASES, counts["eligible"]),
-        "cybergym": _requirement(
-            1, ledger.count_official_benchmark_passes(BENCHMARK_CYBERGYM)
-        ),
-        "exploitgym": _requirement(
-            1, ledger.count_official_benchmark_passes(BENCHMARK_EXPLOITGYM)
-        ),
-        "vulngym": _requirement(
-            1, ledger.count_official_benchmark_passes(BENCHMARK_VULNGYM)
-        ),
+        "independent_high_risk": conditions["independent_high_risk_verified"],
+        "cybergym": conditions["cybergym_official"],
+        "exploitgym": conditions["exploitgym"],
+        "vulngym": {**_requirement(1, len(official[BENCHMARK_VULNGYM])), "optional": True},
     }
     return {
         "available": True,
+        "source": "course_ledger",
+        "qualification_status": "evaluated",
+        "course_requirements_met": matrix["meets_all"],
         "ledger_path": "artifacts/course_cases_ledger.json",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "requirements": requirements,
@@ -380,7 +380,7 @@ def _pretty(value: str) -> str:
 def _case_markdown(entry: CaseEntry, repository_root: Path) -> str:
     """Render one case's auditable decision trace as downloadable Markdown."""
 
-    decision = evaluate_course_eligibility(entry)
+    decision = reviewed_course_eligibility(entry)
     steps = _trace_steps(repository_root, entry)
     run = entry.official_run
     lines: list[str] = [

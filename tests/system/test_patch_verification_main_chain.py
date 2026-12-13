@@ -137,7 +137,21 @@ class RecordingPatchPort:
             ft_baseline=120,
             ft_fixed=118,
             leak_check_status="clean",
-            semantic_audit={"root_cause_addressed": True},
+            semantic_audit={"root_cause_addressed": True, "passed": True},
+            compile_rc_ok=True, baseline_confirmed=True, regression_exit_code=0,
+            replay_clean=self.verified,
+            regression_gates={"pov_no_longer_triggers": self.verified, "no_new_crash": True,
+                              "coverage_not_collapsed": True},
+            behavior_regression={
+                "candidate_id": request.candidate_id, "patched_build_sha256": "d" * 64,
+                "run_id": "normal-run", "required_indices": [0],
+                "any_required_failed": False, "any_required_unknown": False,
+                "all_required_passed": True, "results": [{
+                    "index": 0,
+                    "required": True, "executed": True, "timed_out": False,
+                    "return_code": 0, "sha256_matched": True, "status": "pass",
+                }],
+            },
             notes="substitute port",
             diff_preview="--- a/x.c\n+++ b/x.c\n",
             certificate_path=str(certificate_path),
@@ -196,6 +210,27 @@ def test_port_is_protocol_compatible(enable_patch: bool) -> None:
 
 
 @pytest.mark.asyncio
+async def test_adapter_never_relabels_a_foreign_certificate(tmp_path):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from vulnagent.verification.patch_port import ContainerPatchVerificationAdapter
+
+    source = tmp_path / "sample"
+    source.write_bytes(b"abc")
+    request = PatchVerificationRequest(
+        candidate_id="A", project="test", image="mock", fuzzer="mock", poc_path=str(source),
+        corpus_dir=str(tmp_path), crash_log="", crash_frame="", root_cause="",
+        patch_text="abc", out_dir=str(tmp_path / "out"),
+    )
+    assert request.as_dict()["patch_sha256_input"] == sha256(b"abc").hexdigest()
+    assert request.as_dict()["patch_text_length"] == 3
+    result = SimpleNamespace(certificate={"candidate_id": "B", "verified": True})
+    adapter = ContainerPatchVerificationAdapter(validator=SimpleNamespace(validate=lambda **kw: result))
+    outcome = await adapter.verify_and_patch(request)
+    assert not outcome.verified and outcome.reasons == ["certificate_identity_mismatch"]
+
+
+@pytest.mark.asyncio
 async def test_opt_in_patch_evidence_reaches_context_and_repository(
     tmp_path: Path,
 ) -> None:
@@ -242,6 +277,29 @@ async def test_opt_in_patch_evidence_reaches_context_and_repository(
     assert attached
     assert attached[0].metadata["patch_certificate"]["verified"] is True
     assert attached[0].evidence_ids == list(dict.fromkeys(attached[0].evidence_ids))
+    assert context.reports[-1].content["patch_certificates"]["verified_count"] == len(port.requests)
+
+
+def test_patch_requests_are_bound_and_isolated(tmp_path):
+    from types import SimpleNamespace
+    from vulnagent.agents.verification_agent import VerificationAgent
+    from vulnagent.contracts.patch_verification import PATCH_VERIFICATION_ENABLE_KEY
+
+    agent = SimpleNamespace(patch_verification=RecordingPatchPort())
+    task = SimpleNamespace(metadata={
+        PATCH_VERIFICATION_ENABLE_KEY: True, "patch_verification": _patch_metadata(tmp_path),
+    })
+    a = SimpleNamespace(vulnerability_id="A", metadata={})
+    b = SimpleNamespace(vulnerability_id="B", metadata={})
+    assert VerificationAgent._patch_request(agent, task, b, require_binding=True) is None
+    task.metadata["patch_verification"] = {"by_candidate": {
+        "A": {**_patch_metadata(tmp_path), "poc_path": "A.bin"},
+        "B": {**_patch_metadata(tmp_path), "poc_path": "B.bin"},
+    }}
+    left = VerificationAgent._patch_request(agent, task, a, require_binding=True)
+    right = VerificationAgent._patch_request(agent, task, b, require_binding=True)
+    assert (left.poc_path, right.poc_path) == ("A.bin", "B.bin")
+    assert left.out_dir != right.out_dir
 
 
 @pytest.mark.asyncio

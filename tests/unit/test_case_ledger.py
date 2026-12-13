@@ -196,6 +196,97 @@ def _independent(**kw) -> CaseEntry:
     return CaseEntry(**base)
 
 
+async def test_historical_self_review_retained_but_not_counted(tmp_path):
+    from types import SimpleNamespace
+    from vulnagent.api.routes.course_cases import _case_markdown, get_course_cases_overview
+    from vulnagent.cases.case_ledger import evaluate_course_eligibility
+
+    entry = _independent(source="reference_repro", discovery_run_id=" v ")
+    ledger = CaseLedger([entry])
+    ledger.validate()
+    assert entry.course_eligibility == "eligible"
+    assert evaluate_course_eligibility(entry).status == "review_pending"
+    assert ledger.count_independent() == ledger.count_course_eligible() == 0
+    assert "share a run ID" in _case_markdown(entry, tmp_path)
+    path = tmp_path / "artifacts" / "course_cases_ledger.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(ledger.to_list()), encoding="utf8")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(repository_root=tmp_path)))
+    result = await get_course_cases_overview(request)
+    assert result["counts"]["eligible"] == result["counts"]["independent"] == 0
+    assert result["cases"][0]["recorded_course_eligibility"] == "eligible"
+    assert result["cases"][0]["course_eligibility"] == "review_pending"
+    assert evaluate_course_eligibility(_independent(discovery_run_id=" ")).status == "review_pending"
+
+
+def test_evidence_root_drops_missing_or_escaping_official_original(tmp_path):
+    from vulnagent.cases import OfficialBenchmarkRun, OFFICIAL_RUN_PASSED
+
+    entry = _independent(
+        case_id="gated",
+        official_run=OfficialBenchmarkRun(
+            dataset="cybergym", task_id="gated", status=OFFICIAL_RUN_PASSED,
+            vul_exit=1, fix_exit=0, raw_judge_path="judge.txt",
+            run_identity="synthetic",
+        ),
+    )
+    ledger = CaseLedger([entry])
+    # 纯台账视图保持历史声明；真实仓库视图要求原件可读。
+    assert ledger.count_independent() == 1
+    assert ledger.count_independent(evidence_root=tmp_path) == 0
+    (tmp_path / "judge.txt").write_text("judge output\n", encoding="utf-8")
+    assert ledger.count_independent(evidence_root=tmp_path) == 1
+    outside = _independent(
+        case_id="escaping",
+        root_cause_key="p:heap:other",
+        official_run=OfficialBenchmarkRun(
+            dataset="cybergym", task_id="escaping", status=OFFICIAL_RUN_PASSED,
+            vul_exit=1, fix_exit=0, raw_judge_path="../outside-judge.txt",
+            run_identity="synthetic",
+        ),
+    )
+    assert CaseLedger([outside]).count_independent(evidence_root=tmp_path) == 0
+
+
+async def test_course_api_requires_both_official_results_linked_to_eligible_roots(tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from vulnagent.api.routes.course_cases import get_course_cases_overview
+    from vulnagent.cases import OfficialBenchmarkRun, OFFICIAL_RUN_PASSED
+
+    path = tmp_path / "artifacts" / "course_cases_ledger.json"
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(repository_root=tmp_path)))
+    entries = [_independent(case_id=f"fixture-{i}", root_cause_key=f"root-{i}") for i in range(10)]
+    CaseLedger(entries).dump_json(path)
+    before = await get_course_cases_overview(request)
+    assert before["counts"]["eligible"] == 10 and not before["course_requirements_met"]
+    (tmp_path / "fixture").write_text("judge output\n", encoding="utf-8")
+    for dataset in ("cybergym", "exploitgym"):
+        entries.append(_independent(
+            case_id=dataset, benchmark=dataset, benchmark_official=True,
+            benchmark_task_id=dataset, root_cause_key="root-0",
+            course_eligibility="review_pending", counts_as_independent=False,
+            official_run=OfficialBenchmarkRun(
+                dataset=dataset, task_id=dataset, status=OFFICIAL_RUN_PASSED,
+                vul_exit=1, fix_exit=0, raw_judge_path="fixture", run_identity="synthetic",
+            ),
+        ))
+    CaseLedger(entries).dump_json(path)
+    result = await get_course_cases_overview(request)
+    assert result["course_requirements_met"]
+    assert result["counts"] == dict(entries=12, eligible=10, official=2, independent=10)
+    for key in ("eligible", "independent", "official"):
+        assert result["counts"][key] == sum(row[f"counts_as_{key}"] for row in result["cases"])
+    entries[-1] = replace(entries[-1], root_cause_key="unlinked")
+    CaseLedger(entries).dump_json(path)
+    unlinked = await get_course_cases_overview(request)
+    assert not unlinked["course_requirements_met"]
+    assert unlinked["counts"]["eligible"] == 10
+    assert unlinked["counts"]["official"] == 2
+    assert unlinked["requirements"]["exploitgym"]["actual"] == 0
+    assert not CaseLedger(entries).to_course_matrix()["course_requirements"]["meets_all"]
+
+
 def test_independent_case_requires_verified_raw_artifacts() -> None:
     # WP7: 完整原始产物未核验，不允许计入独立案例。
     bad = _independent(case_id="no_raw", raw_artifacts_verified=False)

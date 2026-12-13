@@ -37,6 +37,12 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
+from vulnagent.utils.patch_review import behavior_supported
+from vulnagent.verification.behavior_receipts import (
+    BehaviorReceiptUnavailable,
+    summarize_unavailable,
+)
+from vulnagent.verification.behavior_regression import BehaviorReceipt
 
 from vulnagent.verification.patch_generator import (
     PatchGenerator,
@@ -99,8 +105,8 @@ def parse_init_stats(output: str) -> tuple[int | None, int | None]:
 
 def _rc_after(output: str, marker: str) -> int | None:
     """Return the integer printed after ``marker`` (``None`` when absent)."""
-    match = re.search(re.escape(marker) + r"(-?\d+)", output or "")
-    return int(match.group(1)) if match else None
+    values = re.findall(r"^" + re.escape(marker) + r"(-?\d+)\r?$", output or "", re.M)
+    return int(values[0]) if len(values) == 1 else None
 
 
 @dataclass(slots=True)
@@ -163,10 +169,14 @@ class ContainerPatchValidator:
         gate: PatchRegressionGate | None = None,
         runner: Callable[..., tuple[int, str]] | None = None,
         timeouts: dict[str, float] | None = None,
+        behavior_reader: Callable[[str, str], BehaviorReceipt] | None = None,
+        require_observation_bundle: bool = False,
     ) -> None:
         self.docker = docker
         self.gate = gate or PatchRegressionGate()
         self.runner = runner or self._subprocess_runner
+        self.behavior_reader = behavior_reader
+        self.require_observation_bundle = bool(require_observation_bundle)
         self.timeouts = dict(DEFAULT_PATCH_TIMEOUTS)
         if timeouts:
             self.timeouts.update({k: float(v) for k, v in timeouts.items()})
@@ -233,6 +243,7 @@ class ContainerPatchValidator:
         project: str,
         candidate_id: str = "patch",
         max_regression_inputs: int = 400,
+        task_id: str = "",
     ) -> ContainerPatchOutcome:
         """Run the real apply/build/replay/regression pipeline once.
 
@@ -249,8 +260,7 @@ class ContainerPatchValidator:
             raise FileNotFoundError(f"corpus dir not found: {corpus_dir}")
 
         patch_path = out_dir / "patch.diff"
-        if not patch_text.rstrip().endswith("\n"):
-            patch_text = patch_text.rstrip("\n") + "\n"
+        patch_text = patch_text.rstrip("\n") + "\n"
         patch_path.write_text(patch_text, encoding="utf-8", newline="\n")
         poc_path = out_dir / "poc.bin"
         poc_path.write_bytes(poc.read_bytes())
@@ -341,8 +351,11 @@ class ContainerPatchValidator:
             container_name=f"{run_id}-base", log_name="poc_before.log",
         )
         ft_baseline = parse_init_stats(out_base)[1]
-        before_match = re.search(r"POC_BEFORE_RC=(\d+)", out_base)
-        poc_rc_before = int(before_match.group(1)) if before_match else None
+        poc_rc_before = _rc_after(out_base, "POC_BEFORE_RC=")
+        baseline_confirmed = bool(
+            rc_id == 0 and rc_base == 0 and vuln_sha and ft_baseline
+            and poc_rc_before in (1, 134, 139) and _SANITIZER_ERROR_RE.search(out_base)
+        )
 
         # 2) everything that mutates /src or /out happens in ONE container so
         #    the rebuilt binary is the one that gets replayed.
@@ -402,12 +415,12 @@ class ContainerPatchValidator:
         match = _SHA_LINE_RE.search(tail)
         if match:
             patched_sha = match.group(1)
-        poc_rc_match = re.search(r"POC_RC=(\d+)", out_all)
-        poc_rc = int(poc_rc_match.group(1)) if poc_rc_match else None
+        poc_rc = _rc_after(out_all, "POC_RC=")
+        regression_rc = _rc_after(out_all, "REG_RC=")
 
         compile_log = (out_dir / "compile.log").read_text(
             encoding="utf-8", errors="replace") if (out_dir / "compile.log").is_file() else ""
-        compile_ok = "COMPILE_RC=0" in out_all
+        compile_ok = rc_all == 0 and _rc_after(out_all, "COMPILE_RC=") == 0 and bool(compile_log.strip())
         build_identity_changed = bool(
             patched_sha and vuln_sha and patched_sha != vuln_sha)
         if applies and compile_ok and not build_identity_changed:
@@ -419,7 +432,7 @@ class ContainerPatchValidator:
         poc_after = (out_dir / "poc_after.log").read_text(
             encoding="utf-8", errors="replace") if (out_dir / "poc_after.log").is_file() else ""
         replay_clean = bool(
-            poc_rc == 0 and not _SANITIZER_ERROR_RE.search(poc_after))
+            poc_rc == 0 and poc_after.strip() and not _SANITIZER_ERROR_RE.search(poc_after))
 
         regression_log_path = out_dir / "corpus_regression.log"
         regression_text = regression_log_path.read_text(
@@ -432,11 +445,76 @@ class ContainerPatchValidator:
                                  ("leak_corpus.log", "LEAK_CORPUS_RC=")):
             log_file = out_dir / log_name
             leak_runs.append((
-                _rc_after(out_all, marker),
+                _rc_after(out_all, marker) if log_file.is_file() else None,
                 log_file.read_text(encoding="utf-8", errors="replace")
                 if log_file.is_file() else "",
             ))
         leak = classify_leak_output(leak_runs)
+        execution_ok = bool(
+            applies and compile_ok and baseline_confirmed and build_identity_changed
+            and regression_rc == 0 and regression_text.strip() and replay_clean
+        )
+        # Only an injected independent reader can supply functional evidence.
+        # No task-provided pass flag or generated expectation is accepted.
+        behavior = summarize_unavailable("trusted_behavior_receipt_missing")
+        verified_loader = getattr(self.behavior_reader, "load_verified", None)
+        strict_loader = getattr(self.behavior_reader, "load_bound", None)
+        summary_loader = getattr(self.behavior_reader, "probe_summary", None)
+        strict_used = False
+        if self.require_observation_bundle and (
+            self.behavior_reader is None or not task_id or not callable(verified_loader)
+        ):
+            # Opt-in strict mode must not silently fall back to a weaker reader.
+            behavior = summarize_unavailable(
+                "strict_behavior_bundle_loader_or_task_missing")
+        elif execution_ok and self.behavior_reader is not None:
+            try:
+                if task_id and self.require_observation_bundle and callable(verified_loader):
+                    strict_used = True
+                    receipt = verified_loader(
+                        candidate_id, patched_sha, task_id=task_id)
+                elif task_id and callable(strict_loader):
+                    receipt = strict_loader(
+                        candidate_id, patched_sha, task_id=task_id)
+                else:
+                    receipt = self.behavior_reader(candidate_id, patched_sha)
+            except BehaviorReceiptUnavailable as exc:
+                behavior = summarize_unavailable(exc.reason)
+                behavior["detail"] = exc.detail
+            except Exception as exc:  # noqa: BLE001 - recorded, never a pass
+                behavior = summarize_unavailable("trusted_behavior_receipt_unreadable")
+                behavior["detail"] = type(exc).__name__
+            else:
+                if isinstance(receipt, BehaviorReceipt):
+                    if receipt.patched_build_sha256.strip().lower() != str(
+                            patched_sha or "").strip().lower():
+                        behavior = summarize_unavailable(
+                            "receipt_build_identity_mismatch")
+                    elif strict_used and callable(summary_loader):
+                        try:
+                            projection = summary_loader(
+                                candidate_id, patched_sha, task_id=task_id)
+                        except Exception as exc:  # noqa: BLE001 - fail closed
+                            behavior = summarize_unavailable(
+                                "strict_acceptance_projection_failed")
+                            behavior["detail"] = type(exc).__name__
+                        else:
+                            if projection.get("accepted") is True:
+                                behavior = receipt.as_dict()
+                                behavior["acceptance"] = projection
+                                behavior["functional_validation"] = True
+                            else:
+                                behavior = dict(projection)
+                                behavior["functional_validation"] = False
+                    else:
+                        behavior = receipt.as_dict()
+                        behavior["functional_validation"] = True
+                else:
+                    behavior = summarize_unavailable("trusted_behavior_receipt_missing")
+        functional = behavior_supported({
+            "candidate_id": candidate_id, "patched_build_sha256": patched_sha,
+            "behavior_regression": behavior,
+        })
 
         regression = self.gate.evaluate(
             candidate_id=candidate_id,
@@ -451,6 +529,8 @@ class ContainerPatchValidator:
             ),
             leak_status=leak.status,
             semantic_passed=semantic.passed,
+            execution_evidence_ok=execution_ok,
+            oracle_functional_ok=functional,
         )
 
         refs_build = str((out_dir / "compile.log").resolve())
@@ -459,7 +539,7 @@ class ContainerPatchValidator:
         refs_regression = tuple(
             str(p.resolve()) for p in (regression_log_path,))
         validation = PatchValidation(
-            applies_cleanly=bool(applies and build_identity_changed),
+            applies_cleanly=bool(applies and compile_ok and build_identity_changed),
             fixes_crash=bool(replay_clean),
             introduces_regressions=not regression.fix_validated,
             build_evidence_ref=refs_build,
@@ -489,6 +569,10 @@ class ContainerPatchValidator:
             "patched_build_sha256": patched_sha,
             "build_identity_changed": build_identity_changed,
             "compile_rc_ok": compile_ok,
+            "applied": applies,
+            "baseline_confirmed": baseline_confirmed,
+            "regression_exit_code": regression_rc,
+            "behavior_regression": behavior,
             "poc_exit_code_before": poc_rc_before,
             "poc_exit_code_after": poc_rc,
             "replay_clean": replay_clean,
@@ -506,7 +590,7 @@ class ContainerPatchValidator:
             "leak_check_status": leak.status,
             "leak_check_reason": leak.reason,
             "semantic_audit": semantic_dict,
-            "notes": notes_extra or promoted.note,
+            "notes": notes_extra or (promoted.note if promoted.verified else regression.notes),
             "logs": {
                 "apply": str((out_dir / "apply.log").resolve()),
                 "compile": refs_build,
@@ -530,7 +614,7 @@ class ContainerPatchValidator:
             "certificate": str((out_dir / "patch_certificate.json").resolve()),
         }
         return ContainerPatchOutcome(
-            applies_cleanly=bool(applies and build_identity_changed),
+            applies_cleanly=bool(applies and compile_ok and build_identity_changed),
             patched_build_sha256=patched_sha,
             vuln_build_sha256=vuln_sha,
             poc_exit_code=poc_rc,

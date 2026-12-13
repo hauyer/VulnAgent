@@ -39,6 +39,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
+from vulnagent.utils.patch_review import sha256_identity
+
 __all__ = [
     "OracleStatus",
     "RunObservation",
@@ -138,6 +140,30 @@ def _hashing(observations: list[RunObservation]) -> list[RunObservation]:
     return observations
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject a JSON object that repeats a key (ambiguous business output)."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _json_token(value: Any) -> str:
+    """Stable structural representation of a JSON value for strict comparison.
+
+    ``True`` and ``1`` therefore compare unequal, and ``5`` and ``5.0`` are
+    distinguishable, so a type change cannot slide through on Python equality.
+    """
+    return json.dumps(
+        value,
+        sort_keys=True,
+        allow_nan=False,
+        separators=(",", ":"),
+    )
+
+
 # --------------------------------------------------------------------------- #
 # concrete oracle families
 # --------------------------------------------------------------------------- #
@@ -186,7 +212,23 @@ class ExitCodeOracle:
 
 
 class JsonOutputOracle:
-    """stdout must parse as JSON and carry the declared fields/values."""
+    """stdout must parse as a JSON object carrying every declared assertion.
+
+    Strictness rules (P0-01) -- a functional assertion may never pass by
+    omission:
+
+    * every field named in ``expected_values`` is ALSO a required field, so a
+      caller that only supplies expectations cannot skip the missing-field
+      check;
+    * values compare by JSON structure, not Python ``==`` -- ``{"ok": 1}`` does
+      not satisfy ``{"ok": true}`` and ``5.0`` does not satisfy ``5``;
+    * duplicate object keys, ``NaN``/``Infinity`` and a non-object root are
+      contradictions (``fail``), never silently tolerated;
+    * EVERY assigned observation must satisfy the assertion -- one good sample
+      can never mask a broken one;
+    * an observation that did not execute / timed out / produced no stdout is
+      unmeasured (``unknown``), and unknown never becomes a default pass.
+    """
 
     kind = ORACLE_KIND_JSON_OUTPUT
 
@@ -196,65 +238,93 @@ class JsonOutputOracle:
         required_fields: list[str] | None = None,
         expected_values: dict[str, Any] | None = None,
     ) -> None:
-        self.required_fields = tuple(required_fields or ())
-        self.expected_values = dict(expected_values or {})
-        if not self.required_fields and not self.expected_values:
+        fields = [] if required_fields is None else required_fields
+        values = {} if expected_values is None else expected_values
+
+        if not isinstance(fields, list):
+            raise ValueError("required_fields must be a list of field names")
+        if not isinstance(values, dict):
+            raise ValueError("expected_values must be a JSON object")
+
+        keys: list[Any] = [*fields, *values.keys()]
+        if not keys:
             raise ValueError(
                 "JsonOutputOracle needs required_fields or expected_values")
+        if any(not isinstance(key, str) or not key.strip() for key in keys):
+            raise ValueError("invalid JSON field name in oracle declaration")
+
+        # An expected value implies the field must exist on the observed object.
+        self.required_fields = tuple(dict.fromkeys(keys))
+
+        try:
+            self.expected_values = json.loads(_json_token(values))
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise ValueError("invalid JSON expectation") from exc
 
     def evaluate(
         self,
         observations: list[RunObservation],
         produced_files: dict[str, str | None],
     ) -> OracleVerdict:
-        ran = [o for o in observations if o.executed]
-        if not ran:
-            return OracleVerdict(
-                self.kind, OracleStatus.UNKNOWN,
-                ("no fixed-build observation executed; JSON oracle cannot be "
-                 "evaluated",),
-            )
-        produced = [o for o in ran if (o.stdout or "").strip()]
-        if not produced:
-            return OracleVerdict(
-                self.kind, OracleStatus.UNKNOWN,
-                ("no executed observation produced stdout; the JSON oracle "
-                 "cannot be evaluated (output non-empty alone never counts)",),
-            )
-        for obs in produced:
-            text = (obs.stdout or "").strip()
+        failed: list[str] = []
+        unknown: list[str] = []
+
+        for observation in observations:
+            if (
+                observation.executed is not True
+                or observation.timed_out is not False
+                or type(observation.return_code) is not int
+                or not isinstance(observation.stdout, str)
+                or not observation.stdout.strip()
+            ):
+                unknown.append(
+                    f"{observation.label}: incomplete observation")
+                continue
+
             try:
-                data = json.loads(text)
-            except (ValueError, json.JSONDecodeError):
-                continue
-            if not isinstance(data, dict):
-                continue
-            missing = [f for f in self.required_fields if f not in data]
-            wrong = [
-                k for k, v in self.expected_values.items()
-                if k in data and data[k] != v
-            ]
-            if not missing and not wrong:
-                return OracleVerdict(
-                    self.kind, OracleStatus.PASS,
-                    (f"{obs.label}: stdout JSON carries declared "
-                     f"fields/values",),
+                data = json.loads(
+                    observation.stdout,
+                    object_pairs_hook=_unique_object,
                 )
-            reasons: list[str] = []
-            if missing:
-                reasons.append(
-                    f"{obs.label}: JSON missing required fields: {missing}")
-            if wrong:
-                reasons.append(
-                    f"{obs.label}: JSON field values contradict declared "
-                    f"expectation: {wrong}")
-            return OracleVerdict(self.kind, OracleStatus.FAIL, tuple(reasons))
-        # The build DID produce stdout (e.g. a fuzzer banner) but not the
-        # declared JSON structure: an active contradiction, not "unmeasured".
+                # Reject NaN / Infinity and any other non-standard JSON value.
+                _json_token(data)
+            except (ValueError, TypeError, RecursionError):
+                failed.append(
+                    f"{observation.label}: stdout is not the declared JSON "
+                    f"structure (unparseable, duplicate keys or non-standard "
+                    f"numeric value)")
+                continue
+
+            if not isinstance(data, dict):
+                failed.append(
+                    f"{observation.label}: expected a JSON object")
+                continue
+
+            missing = [
+                key for key in self.required_fields if key not in data
+            ]
+            wrong = [
+                key
+                for key, expected in self.expected_values.items()
+                if key in data
+                and _json_token(data[key]) != _json_token(expected)
+            ]
+            if missing or wrong:
+                failed.append(
+                    f"{observation.label}: missing={missing}, wrong={wrong}")
+
+        if failed:
+            return OracleVerdict(
+                self.kind, OracleStatus.FAIL, tuple(failed + unknown))
+        if unknown or not observations:
+            return OracleVerdict(
+                self.kind, OracleStatus.UNKNOWN,
+                tuple(unknown or ["no observation to evaluate"]),
+            )
         return OracleVerdict(
-            self.kind, OracleStatus.FAIL,
-            ("fixed build produced stdout but none of it was the declared JSON "
-             "structure (banner output is not functional correctness)",),
+            self.kind, OracleStatus.PASS,
+            (f"all {len(observations)} observation(s) satisfied the declared "
+             f"JSON assertion",),
         )
 
 
@@ -299,16 +369,29 @@ class OutputFileOracle:
                     (f"output file '{self.path}' missing although sha256 "
                      f"identity was declared ({self.sha256[:16]}...)",),
                 )
-            if not (
-                recorded == self.sha256
-                or self.sha256.startswith(recorded)
-                or recorded.startswith(self.sha256)
-            ):
+            # P0-03: only a complete 64-hex SHA-256 proves content identity.
+            # A short preview / file name / size is location information, never
+            # an identity, so either side lacking a full digest is unmeasured.
+            expected = sha256_identity(self.sha256)
+            actual = sha256_identity(recorded)
+            if not expected:
+                return OracleVerdict(
+                    self.kind, OracleStatus.UNKNOWN,
+                    (f"output file '{self.path}': declared identity is not a "
+                     "full 64-hex SHA-256; content identity cannot be proven",),
+                )
+            if not actual:
+                return OracleVerdict(
+                    self.kind, OracleStatus.UNKNOWN,
+                    (f"output file '{self.path}': observed identity "
+                     f"'{str(recorded)[:16]}' is not a full 64-hex SHA-256; "
+                     "content identity cannot be proven",),
+                )
+            if actual != expected:
                 return OracleVerdict(
                     self.kind, OracleStatus.FAIL,
                     (f"output file '{self.path}' content hash mismatch "
-                     f"(recorded={recorded[:16]}, expected="
-                     f"{self.sha256[:16]})",),
+                     f"(recorded={actual[:16]}, expected={expected[:16]})",),
                 )
         return OracleVerdict(
             self.kind, OracleStatus.PASS,
@@ -421,9 +504,11 @@ def build_oracle(spec: dict[str, Any]) -> BehaviorOracle:
                 "defaulting to {0} would confirm a fix on process exit alone")
         return ExitCodeOracle({int(c) for c in codes})
     if kind == ORACLE_KIND_JSON_OUTPUT:
+        # Pass the raw declarations through: silently coercing them (e.g. a
+        # string "version" into ["v", "e", ...]) would hide a broken config.
         return JsonOutputOracle(
-            required_fields=list(spec.get("required_fields") or []),
-            expected_values=dict(spec.get("expected_values") or {}),
+            required_fields=spec.get("required_fields"),
+            expected_values=spec.get("expected_values"),
         )
     if kind == ORACLE_KIND_OUTPUT_FILE:
         return OutputFileOracle(
@@ -466,8 +551,10 @@ def evaluate_oracle_suite(
             continue
         try:
             oracles.append(build_oracle(raw))
-        except ValueError as exc:
-            build_failures.append(str(exc))
+        except (ValueError, TypeError, OverflowError) as exc:
+            # A malformed declaration is unmeasurable, never a pass.
+            build_failures.append(
+                f"invalid oracle specification: {type(exc).__name__}: {exc}")
     verdicts: list[OracleVerdict] = []
     for oracle in oracles:
         try:

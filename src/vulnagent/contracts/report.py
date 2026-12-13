@@ -9,6 +9,7 @@ from .vulnerability import VulnerabilityCandidate
 
 class ReportRequest(ContractModel):
     task: Task
+    collaboration: dict[str, Any] = Field(default_factory=dict)
     findings: list[VulnerabilityCandidate] = Field(default_factory=list)
     evidence: list[Evidence] = Field(default_factory=list)
     verifications: list[VerificationResult] = Field(default_factory=list)

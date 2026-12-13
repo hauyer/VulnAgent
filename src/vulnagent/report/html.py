@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from vulnagent.report.patch_certificates import read_patch_block
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -617,11 +618,34 @@ def _execution_certificates_panel(raw: Any) -> str:
     )
 
 
+def _collaboration_panel(raw: Any) -> str:
+    block = _mapping(raw)
+    plan = _mapping(block.get("plan"))
+    review = _mapping(block.get("review"))
+    requested = " → ".join(map(str, _list(plan.get("requested"))))
+    routes = "".join(
+        f"<li><b>{_escape(row.get('route'))}</b> {_escape(row.get('reason'))}</li>"
+        for row in _list(block.get("dispatches")) if isinstance(row, dict)
+    )
+    notes = "".join(
+        f"<li>{_escape(note)}</li>"
+        for note in [*_list(review.get("notes")), *_list(review.get("advisories"))]
+    )
+    return (
+        '<section class="panel"><h2>计划、派发与结构复核</h2>'
+        f'<p>计划　{_escape(requested or "未记录")}</p>'
+        f'<p>模型建议用途　{_escape(plan.get("advisory_use", "未记录"))}</p>'
+        f'<ol>{routes}</ol><p>复核　{_escape(review.get("status", "未记录"))}</p>'
+        f'<ul>{notes}</ul></section>'
+    )
+
+
 def _patch_certificates_panel(raw: Any) -> str:
     """Stage 4.2: ``patch-certificate/1`` projection (opt-in loop)."""
     block = _mapping(raw)
     if not block:
         return ""
+    block = read_patch_block(dict(block))
     cards: list[str] = []
     for item in _list(block.get("certificates")):
         cert = _mapping(item)
@@ -634,12 +658,23 @@ def _patch_certificates_panel(raw: Any) -> str:
             )
             for name, path in logs.items()
         ) or '<tr><td colspan="2" class="empty">无日志</td></tr>'
+        projection = _mapping(cert.get("acceptance_projection"))
+        historical = _mapping(projection.get("historical_claim"))
+        current = _mapping(projection.get("current_acceptance"))
+        history_text = (
+            "曾标记通过" if historical.get("recorded_verified") is True
+            else "未声明通过"
+        )
+        current_text = str(current.get("review_status") or "未记录")
+        missing = [str(item) for item in _list(projection.get("missing_originals"))]
+        missing_text = "、".join(missing) if missing else "无"
         diff = str(cert.get("diff_preview") or "")
         cards.append(
             """
 <article class="finding"><div class="finding-head"><div><h3><code>{cid}</code></h3></div>
 <div class="badges">{verified}{simulated}</div></div>
 <div class="facts"><span><b>PoC 退出码</b> {before}→{after}</span><span><b>ft 边数</b> {ftb}→{ftf}（{pct}）</span><span><b>build identity 变化</b> {changed}</span><span><b>LSan</b> {lsan}</span></div>
+<div class="facts"><span><b>历史声明</b> {history}</span><span><b>当前验收</b> {current}</span><span><b>缺失原件</b> {missing}</span></div>
 <div class="facts"><span><b>语义审计</b> {audit}</span><span><b>patch sha256</b> <code>{patch}</code></span></div>
 <p>{notes}</p>
 <details><summary>构建 / 复现 / 回归日志</summary><table><tbody>{logs}</tbody></table></details>
@@ -659,9 +694,15 @@ def _patch_certificates_panel(raw: Any) -> str:
                 pct=_escape(cert.get("ft_change_pct")),
                 changed=_escape(cert.get("build_identity_changed")),
                 lsan=_escape(cert.get("leak_check_status")),
+                history=_escape(history_text),
+                current=_escape(current_text),
+                missing=_escape(missing_text),
                 audit=_escape(audit_text),
                 patch=_escape(str(cert.get("patch_sha256") or "")[:32]),
-                notes=_escape(cert.get("notes") or ""),
+                notes=_escape(" · ".join([
+                    str(cert.get("review_status", "unverified")),
+                    *map(str, _list(cert.get("review_reasons"))),
+                ])),
                 logs=log_rows,
                 diff=_escape(diff[:4000]),
             )
@@ -671,11 +712,12 @@ def _patch_certificates_panel(raw: Any) -> str:
     )
     return """
 <section class="panel"><h2>补丁回归门（PatchCertificate）</h2>
-<div class="facts"><span><b>补丁证书</b> {count}</span><span><b>verified</b> {verified}</span><span><b>fix_validated</b> {fixed}</span></div>
+<div class="facts"><span><b>补丁证书</b> {count}</span><span><b>verified</b> {verified}</span><span><b>严格原件齐备</b> {strict}</span><span><b>fix_validated</b> {fixed}</span></div>
 <p class="muted">补丁验证是显式 opt-in 能力；未开启时此处为空，绝不视为“修复已验证”。</p></section>
 {body}""".format(
         count=_escape(block.get("count", 0)),
         verified=_escape(block.get("verified_count", 0)),
+        strict=_escape(block.get("strict_verified_count", 0)),
         fixed=_escape(block.get("fix_validated_count", 0)),
         body=body,
     )
@@ -808,6 +850,7 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
 </section>
 <section class="panel"><h2>任务与风险摘要</h2><p>{headline}</p><p><b>目标路径：</b><code>{target_path}</code></p><p><b>创建时间：</b>{created_at}</p></section>
 {termination_panel}
+{collaboration_panel}
 {model_info_panel}
 {binary_protection_panel}
 {coverage_panel}
@@ -840,6 +883,7 @@ table{{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}}th,td
         target_path=_escape(_display_path(target.get("path"))),
         created_at=_escape(task.get("created_at")),
         model_info_panel=_model_info_panel(report),
+        collaboration_panel=_collaboration_panel(report.get("collaboration")),
         binary_protection_panel=_binary_protection_panel(report.get("binary_protection_analysis")),
         coverage_panel=_coverage_panel(report.get("coverage")),
         execution_certificates_panel=_execution_certificates_panel(

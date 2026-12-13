@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from vulnagent.contracts import ReportResult
 from vulnagent.acceptance.batches import project_batch
 from vulnagent.report import render_report_html, write_report_pdf
+from vulnagent.report.patch_certificates import read_patch_block
 
 router = APIRouter(prefix="/tasks", tags=["reports"])
 
@@ -20,17 +21,43 @@ def _safe_filename_part(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", value)[:96] or "report"
 
 
+def _task_and_context(task_id: str, request: Request):
+    """Read the Task and its Context from ONE consistent snapshot.
+
+    Reading them separately can pair a Task observed mid-run with a Report
+    committed after it finished.  Repositories that can serve a single read
+    snapshot are preferred; others fall back to two reads on the same instance.
+    """
+    store = request.app.state.task_manager
+    snapshot_reader = getattr(store, "read_task_snapshot", None)
+    if callable(snapshot_reader):
+        try:
+            snapshot = snapshot_reader(task_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Task/report snapshot is inconsistent: {exc}",
+            ) from exc
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return snapshot
+    task = store.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task, request.app.state.orchestrator.get_context(task_id)
+
+
 def _enriched_report(task_id: str, request: Request) -> ReportResult:
     """Return the latest report with read-only review and acceptance projections."""
-    if request.app.state.task_manager.get_task(task_id) is None:
-        raise HTTPException(status_code=404, detail="Task not found")
-    context = request.app.state.orchestrator.get_context(task_id)
+    current_task, context = _task_and_context(task_id, request)
     if context is None or not context.reports:
         raise HTTPException(status_code=404, detail="Report not generated")
     report = context.reports[-1].model_copy(deep=True)
-    current_task = request.app.state.task_manager.get_task(task_id)
-    if current_task is not None:
-        report.content["task"] = current_task.model_dump(mode="json")
+    patches = report.content.get("patch_certificates")
+    if isinstance(patches, dict):
+        report.content["patch_certificates"] = read_patch_block(patches)
+    report.content["task"] = current_task.model_dump(mode="json")
+
     annotations = request.app.state.review_annotations.list_for_task(task_id)
     report.content["human_review"] = {
         "annotation_count": len(annotations),

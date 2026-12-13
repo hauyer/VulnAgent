@@ -31,6 +31,8 @@ def test_all_three_conditions_pass_validates_fix() -> None:
         new_crashes_on_fixed=False,
         ft_baseline=1000,
         ft_fixed=950,  # 5% drop < 10% tolerance
+        oracle_functional_ok=True, semantic_passed=True,
+        leak_status="clean", execution_evidence_ok=True,
     )
     assert result.pov_no_longer_triggers is True
     assert result.no_new_crash is True
@@ -101,6 +103,8 @@ def test_evaluate_from_replay_adapts_duck_typed_result() -> None:
         pov_replayed_crash=False,
         new_crashes=False,
         ft=980,
+        oracle_functional_ok=True, semantic_passed=True,
+        leak_status="clean", execution_evidence_ok=True,
     )
     result = gate.evaluate_from_replay(
         candidate_id="v-9",

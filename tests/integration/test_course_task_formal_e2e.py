@@ -383,6 +383,36 @@ def test_formal_cli_course_task_persists_evidence_and_report(tmp_path, monkeypat
     assert (repo / "artifacts" / "course_runs" / task.task_id / "vulngym" / "manifest.json").is_file()
 
 
+def test_cli_preserves_blocked_course_result_after_compaction(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    class Blocked(_FakeCourseExecutor):
+        async def execute(self, task):
+            result = await super().execute(task)
+            return result.model_copy(update={"execution_state": CourseExecutionState.BLOCKED})
+
+    monkeypatch.setattr(cli, "REPOSITORY_ROOT", tmp_path)
+    task_dir = tmp_path / "benchmark" / "tasks" / "01-vulngym"
+    task_dir.mkdir(parents=True)
+    output = tmp_path / "out"
+    services = build_application(
+        build_mock_capabilities(), llm=MockLLM(), course_task_executor=Blocked(),
+        settings=Settings(_env_file=None, storage_backend="memory", vulnagent_profile="research",
+                          llm_provider="mock", reasoner_provider="mock"),
+    )
+    services.runtime.policy = replace(services.runtime.policy,
+                                      context_compaction_threshold=3, context_keep_recent_messages=1)
+    code = cli.run_pipeline([
+        "--course-dataset", "vulngym", "--course-task-dir", str(task_dir), "--execute",
+        "--provider", "deepseek", "--out", str(output),
+    ], services=services)
+    assert code == 2
+    verdict = json.loads((output / "verdict.json").read_text(encoding="utf8"))
+    assert verdict["course_task"]["execution_state"] == "blocked"
+    assert verdict["report"]["content"]["collaboration"]["plan"]["requested"][0] == "course_task"
+    assert "blocked" in (output / "conclusion.md").read_text(encoding="utf8")
+
+
 def test_course_cli_exit_code_distinguishes_execution_and_evaluation():
     assert cli._course_task_exit_code({
         "execution_state": "blocked",

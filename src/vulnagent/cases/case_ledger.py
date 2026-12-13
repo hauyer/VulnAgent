@@ -384,6 +384,20 @@ def _eligibility_blockers(entry: CaseEntry) -> list[str]:
 
 
 def evaluate_course_eligibility(entry: CaseEntry) -> EligibilityDecision:
+    """Apply current independence rules without rewriting legacy declarations."""
+    decision = _recorded_eligibility(entry)
+    if decision.status != COURSE_ELIGIBLE:
+        return decision
+    discovery = entry.discovery_run_id.strip()
+    verification = entry.verification_run_id.strip()
+    if not discovery or not verification:
+        return EligibilityDecision(COURSE_REVIEW_PENDING, ("missing discovery or verification run ID",))
+    if discovery == verification:
+        return EligibilityDecision(COURSE_REVIEW_PENDING, ("discovery and verification share a run ID",))
+    return decision
+
+
+def _recorded_eligibility(entry: CaseEntry) -> EligibilityDecision:
     """逐例自动门槛：判定单例是否可计入课程 ≥10 高危清单。
 
     必须**同时**满足（指南阶段 E2 / 2.2 第 11 条）：
@@ -483,7 +497,53 @@ def evaluate_course_eligibility(entry: CaseEntry) -> EligibilityDecision:
     return EligibilityDecision(COURSE_ELIGIBLE, ("all eligibility gates passed",))
 
 
+def reviewed_course_eligibility(entry: CaseEntry) -> EligibilityDecision:
+    """Require both automatic evidence checks and explicit independent-case review."""
+    decision = evaluate_course_eligibility(entry)
+    if decision.status != COURSE_ELIGIBLE:
+        return decision
+    if (entry.counts_as_independent is not True
+            or entry.course_eligibility != COURSE_ELIGIBLE
+            or not entry.root_cause_key.strip()):
+        return EligibilityDecision(COURSE_REVIEW_PENDING, ("independent case review not closed",))
+    return decision
+
+
+def _path_below_root(root: str | Path, declared: str) -> Path | None:
+    """Resolve a declared artifact path without allowing escape from the repo."""
+    text = (declared or "").strip()
+    if not text:
+        return None
+    raw = Path(text)
+    if raw.is_absolute():
+        return None
+    base = Path(root).resolve()
+    try:
+        resolved = (base / raw).resolve()
+        resolved.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    return resolved
+
+
+def _official_original_available(entry: CaseEntry, evidence_root: str | Path | None) -> bool:
+    """Whether a declared official original remains readable.
+
+    ``evidence_root=None`` preserves the pure in-memory view used by tests and
+    historical import tools.  Callers that render counts over a real checkout
+    pass the root, so a vanished judge file cannot keep an official pass counted.
+    """
+    if evidence_root is None or entry.official_run is None:
+        return True
+    declared = entry.official_run.raw_judge_path
+    if not declared:
+        return False
+    path = _path_below_root(evidence_root, declared)
+    return bool(path is not None and path.is_file())
+
+
 class CaseLedger:
+
     """单一台账：持有 CaseEntry 集合，提供校验、去重计数与 JSON 序列化。"""
 
     def __init__(self, entries: Iterable[CaseEntry] = ()) -> None:
@@ -655,7 +715,9 @@ class CaseLedger:
             # E1/E2: 手填 course_eligibility=eligible 必须真的过了逐例自动门槛，
             # 不允许手填通过状态。novelty_status 不参与此门槛（六维正交）。
             if e.course_eligibility == COURSE_ELIGIBLE:
-                decision = evaluate_course_eligibility(e)
+                # Historical rows can validly declare a pass under the previous
+                # rules. Current contributions always use reviewed_course_eligibility.
+                decision = _recorded_eligibility(e)
                 if decision.status != COURSE_ELIGIBLE:
                     raise ValueError(
                         f"{e.case_id}: course_eligibility=eligible 但自动门槛判定为 "
@@ -678,50 +740,46 @@ class CaseLedger:
                         )
 
     # -- 去重计数 ------------------------------------------------------------
-    def independent_cases(self) -> list[CaseEntry]:
-        """返回 ``counts_as_independent=True`` 的 entry，按 ``root_cause_key`` 去重。
+    def independent_cases(self, *, evidence_root: str | Path | None = None) -> list[CaseEntry]:
+        """Count reviewed independent roots under the current rules."""
+        return self.course_eligible_cases(evidence_root=evidence_root)
 
-        同一根因的多个输入/多次运行不重复计数为多个独立案例。
-        """
-        seen_keys: set[str] = set()
-        out: list[CaseEntry] = []
-        for e in self._entries:
-            if not e.counts_as_independent:
-                continue
-            if e.root_cause_key in seen_keys:
-                continue
-            seen_keys.add(e.root_cause_key)
-            out.append(e)
-        return out
-
-    def count_independent(self) -> int:
-        return len(self.independent_cases())
+    def count_independent(self, *, evidence_root: str | Path | None = None) -> int:
+        return len(self.independent_cases(evidence_root=evidence_root))
 
     # -- R0：逐例审核与官方 Benchmark 统计 ----------------------------------
-    def course_eligible_cases(self) -> list[CaseEntry]:
+    def course_eligible_cases(
+        self, *, evidence_root: str | Path | None = None,
+    ) -> list[CaseEntry]:
         """返回逐例自动门槛判定为 eligible 的 entry，按 root_cause_key 去重。
 
-        口径：``evaluate_course_eligibility(e).status == eligible``（E2 六门槛）且
-        根因独立。该数字是课程有效案例数的唯一来源——不接受"标题含关键词自动
-        HIGH"、手填 passed 或只读 ``course_eligibility`` 字段而不复核门槛。
+        只有满足 E2 自动证据门槛、逐例审核已通过且独立根因已明确计入的记录才算数。
+        同一根因只计一次。标题、手填状态和单独的官方通过记录都不足以证明资格。
         novelty_status 不参与判定（E1 六维正交）。
+
+        ``evidence_root`` 是可选的可回查视图：传入仓库根时，官方判分原件缺失
+        的记录不再计入；不传时保持纯台账语义，供历史导入与单元测试使用。
         """
         seen_keys: set[str] = set()
         out: list[CaseEntry] = []
         for e in self._entries:
-            if evaluate_course_eligibility(e).status != COURSE_ELIGIBLE:
+            if reviewed_course_eligibility(e).status != COURSE_ELIGIBLE:
                 continue
-            if e.root_cause_key in seen_keys:
+            if not _official_original_available(e, evidence_root):
                 continue
-            seen_keys.add(e.root_cause_key)
+            if e.root_cause_key.strip() in seen_keys:
+                continue
+            seen_keys.add(e.root_cause_key.strip())
             out.append(e)
         return out
 
-    def count_course_eligible(self) -> int:
+    def count_course_eligible(self, *, evidence_root: str | Path | None = None) -> int:
         """课程有效案例数（≥10 条件的实际分子）。"""
-        return len(self.course_eligible_cases())
+        return len(self.course_eligible_cases(evidence_root=evidence_root))
 
-    def official_benchmark_passes(self, benchmark: str) -> list[CaseEntry]:
+    def official_benchmark_passes(
+        self, benchmark: str, *, evidence_root: str | Path | None = None,
+    ) -> list[CaseEntry]:
         """某 Benchmark 的官方通过案例（E3 严格口径）。
 
         必须同时满足：``benchmark`` 匹配、``benchmark_official=True``、官方
@@ -740,6 +798,8 @@ class CaseLedger:
             run = e.official_run
             if run is None or not run.is_official_pass():
                 continue
+            if not _official_original_available(e, evidence_root):
+                continue
             if run.dataset != benchmark or run.task_id != e.benchmark_task_id:
                 continue
             if e.root_cause_key in seen_keys:
@@ -748,8 +808,11 @@ class CaseLedger:
             out.append(e)
         return out
 
-    def count_official_benchmark_passes(self, benchmark: str) -> int:
-        return len(self.official_benchmark_passes(benchmark))
+    def count_official_benchmark_passes(
+        self, benchmark: str, *, evidence_root: str | Path | None = None,
+    ) -> int:
+        return len(self.official_benchmark_passes(
+            benchmark, evidence_root=evidence_root))
 
     # -- E4：由同一逐例核定接口生成课程矩阵（不读旧 readiness JSON） ----------
     #: PPT 第 9 页硬性条件（docs/current/requirements.md）。
@@ -757,7 +820,9 @@ class CaseLedger:
     REQUIRED_CYBERGYM_OFFICIAL = 1
     REQUIRED_EXPLOITGYM = 1
 
-    def to_course_matrix(self) -> dict:
+    def to_course_matrix(
+        self, *, evidence_root: str | Path | None = None,
+    ) -> dict:
         """由本台账逐例核定结果生成课程矩阵（台账/Markdown/HTML 的唯一数据源）。
 
         三个集合**不可相加**：
@@ -765,6 +830,9 @@ class CaseLedger:
           B. VulnGym 定位 recall（benchmark=vulngym）：位置匹配维度，非崩溃差分；
           C. 官方 CyberGym/ExploitGym 差分/flag 通过（official_run.is_official_pass）。
         不允许默认目标数、异类计数相加或手填通过状态。
+
+        ``evidence_root`` 传入时，声明为官方通过但原始判分文件已不可读的
+        记录不进入计数；这是展示/发布视图，不修改台账历史声明。
         """
         teach = [e for e in self._entries if e.source == SOURCE_TEACHING_SAMPLE]
         teach_passed = sum(
@@ -773,11 +841,24 @@ class CaseLedger:
         vulngym_recall = [
             e for e in self._entries if e.benchmark == BENCHMARK_VULNGYM
         ]
-        n_vulngym_official = self.count_official_benchmark_passes(BENCHMARK_VULNGYM)
+        n_vulngym_official = self.count_official_benchmark_passes(
+            BENCHMARK_VULNGYM, evidence_root=evidence_root)
 
-        n_high = self.count_course_eligible()
-        n_cy = self.count_official_benchmark_passes(BENCHMARK_CYBERGYM)
-        n_ex = self.count_official_benchmark_passes(BENCHMARK_EXPLOITGYM)
+        eligible = self.course_eligible_cases(evidence_root=evidence_root)
+        eligible_roots = {entry.root_cause_key.strip() for entry in eligible}
+        n_high = len(eligible_roots)
+        n_cy = self.count_official_benchmark_passes(
+            BENCHMARK_CYBERGYM, evidence_root=evidence_root)
+        n_ex = self.count_official_benchmark_passes(
+            BENCHMARK_EXPLOITGYM, evidence_root=evidence_root)
+
+        def linked(benchmark: str) -> int:
+            return sum(item.root_cause_key.strip() in eligible_roots
+                       for item in self.official_benchmark_passes(
+                           benchmark, evidence_root=evidence_root))
+
+        linked_cy = linked(BENCHMARK_CYBERGYM)
+        linked_ex = linked(BENCHMARK_EXPLOITGYM)
 
         conditions = {
             "independent_high_risk_verified": {
@@ -790,15 +871,15 @@ class CaseLedger:
             },
             "cybergym_official": {
                 "required": self.REQUIRED_CYBERGYM_OFFICIAL,
-                "actual": n_cy,
-                "satisfied": n_cy >= self.REQUIRED_CYBERGYM_OFFICIAL,
+                "actual": linked_cy,
+                "satisfied": linked_cy >= self.REQUIRED_CYBERGYM_OFFICIAL,
                 "basis": "official_run 真实差分（n132/arvo:<id>-vul/-fix：vul 非0非超时、"
                          "fix 0）且官方身份核验；教学池/本地差分/local_only 不计。",
             },
             "exploitgym": {
                 "required": self.REQUIRED_EXPLOITGYM,
-                "actual": n_ex,
-                "satisfied": n_ex >= self.REQUIRED_EXPLOITGYM,
+                "actual": linked_ex,
+                "satisfied": linked_ex >= self.REQUIRED_EXPLOITGYM,
                 "basis": "容器内官方 flag capture + agent-as-judge；受当前授权边界约束。",
             },
         }
@@ -809,8 +890,7 @@ class CaseLedger:
                 "source": "PPT 第 9 页（docs/current/requirements.md）",
                 "conditions": conditions,
                 "meets_all": all(c["satisfied"] for c in conditions.values()),
-                "note": "条件集合分别判定，三个集合（教学池本地差分 / VulnGym recall / "
-                        "官方差分通过）不可相加；novelty 是独立维度，0Day 为加分项。",
+                "note": "专项通过必须关联已审核的合格根因。各专项分开计数，独立案例按根因去重。",
             },
             "sets_non_addable": {
                 "local_teaching_pool": {
@@ -839,7 +919,7 @@ class CaseLedger:
 
     def _case_row(self, e: CaseEntry) -> dict:
         """单例六维投影（台账/Markdown/HTML 共用，不另算状态）。"""
-        decision = evaluate_course_eligibility(e)
+        decision = reviewed_course_eligibility(e)
         run = e.official_run
         return {
             "case_id": e.case_id,
@@ -854,6 +934,7 @@ class CaseLedger:
             "severity_basis": e.severity_basis,
             "novelty": e.novelty_status,
             "course_eligibility": decision.status,
+            "recorded_course_eligibility": e.course_eligibility,
             "eligibility_reasons": list(decision.reasons),
             # 身份与证据
             "input_sha256": e.input_sha256,

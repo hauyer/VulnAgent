@@ -49,6 +49,45 @@ def _write_index(root: Path, rows: list[tuple[int, str, str, str]]) -> None:
     (root / "INDEX.md").write_text(_INDEX_HEADER + body, encoding="utf-8")
 
 
+def test_empty_and_duplicate_submissions_never_qualify(tmp_path: Path) -> None:
+    from vulnagent.api.routes.course_delivery_api import build_manifest
+
+    root = tmp_path / "artifacts" / "course_delivery"
+    (root / "CASE-01-empty").mkdir(parents=True)
+    _write_index(root, [(1, "CASE-01-empty", "vulngym", "")] * 10)
+    manifest = build_manifest(root)
+    manifest["counts"]["submitted_benchmark"] = 99
+    manifest["cases"] *= 10
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with _client(tmp_path) as client:
+        summary = client.get("/api/course-delivery/overview").json()
+        assert summary["counts"]["submitted_benchmark"] == 1
+        assert not summary["requirements"]["total_benchmark"]["satisfied"]
+        payload = client.get("/api/course-cases/overview").json()
+        assert payload["qualification_status"] == "unverified"
+        assert payload["course_requirements_met"] is None
+        assert payload["counts"] == dict(entries=1, eligible=0, independent=0, official=0)
+        row, = payload["cases"]
+        assert not row["benchmark_official"] and not row["counts_as_independent"]
+        assert not row["root_cause_key"] and row["course_eligibility"] == "unverified"
+        (root.parent / "course_cases_ledger.json").write_text("[]", encoding="utf-8")
+        assert client.get("/api/course-cases/overview").json()["source"] == "course_ledger"
+        (root.parent / "course_cases_ledger.json").write_text("corrupted", encoding="utf-8")
+        assert not client.get("/api/course-cases/overview").json()["available"]
+
+
+def test_distinct_reported_folders_do_not_certify_qualification(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts" / "course_delivery"
+    rows = [(i, f"CASE-{i:02d}-empty", "vulngym", "") for i in range(1, 11)]
+    for _, folder, *_ in rows:
+        (root / folder).mkdir(parents=True)
+    _write_index(root, rows)
+    with _client(tmp_path) as client:
+        data = client.get("/api/course-delivery/overview").json()
+    assert data["counts"]["submitted_benchmark"] == 10
+    assert all(not item["satisfied"] for item in data["requirements"].values())
+
+
 def test_course_delivery_overview_projects_submitted_benchmarks(tmp_path: Path) -> None:
     root = tmp_path / "artifacts" / "course_delivery"
     root.mkdir(parents=True)

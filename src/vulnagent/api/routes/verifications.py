@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from vulnagent.contracts import VerificationResult
+from vulnagent.report.patch_certificates import read_patch_block
 
 router = APIRouter(prefix="/tasks", tags=["verifications"])
 
@@ -61,7 +62,7 @@ async def get_certificates(task_id: str, request: Request) -> dict[str, Any]:
             execution if isinstance(execution, dict) else dict(_EMPTY_CERTIFICATES)
         ),
         "patch_certificates": (
-            patches if isinstance(patches, dict) else dict(_EMPTY_PATCHES)
+            read_patch_block(patches) if isinstance(patches, dict) else dict(_EMPTY_PATCHES)
         ),
         "stage_lineage": content.get("stage_lineage"),
         "skeptic_reviews": content.get("skeptic_reviews"),

@@ -92,17 +92,38 @@ class SimulatedPatchVerification:
 
 
 class ContainerPatchVerificationAdapter:
-    """Real adapter: one bounded round of the existing container patch loop."""
+    """Real adapter: one bounded round of the existing container patch loop.
 
-    def __init__(self, validator: Any = None, *, patch_generator: Any = None) -> None:
+    ``behavior_reader`` is forwarded to the default validator so the fix gate
+    reads functional-regression receipts from an injected independent source;
+    nothing supplied by the task itself is trusted.
+    """
+
+    def __init__(
+        self,
+        validator: Any = None,
+        *,
+        patch_generator: Any = None,
+        behavior_reader: Any = None,
+        require_observation_bundle: bool = False,
+    ) -> None:
+        if validator is not None and behavior_reader is not None:
+            raise ValueError(
+                "pass behavior_reader only when this adapter builds its validator"
+            )
         if validator is None:
             from vulnagent.verification.container_patch_validator import (
                 ContainerPatchValidator,
             )
 
-            validator = ContainerPatchValidator()
+            validator = ContainerPatchValidator(
+                behavior_reader=behavior_reader,
+                require_observation_bundle=require_observation_bundle,
+            )
         self.validator = validator
         self.patch_generator = patch_generator
+        self.behavior_reader = behavior_reader
+        self.require_observation_bundle = bool(require_observation_bundle)
 
     def _generator(self) -> Any:
         if self.patch_generator is not None:
@@ -145,6 +166,9 @@ class ContainerPatchVerificationAdapter:
                 reasons=["no_patch_text"],
             )
 
+        input_digest = _sha256_file(request.poc_path)
+        task_id = str(
+            getattr(getattr(context, "task", None), "task_id", "") or "").strip()
         outcome = self.validator.validate(
             image=request.image,
             fuzzer=request.fuzzer,
@@ -154,8 +178,20 @@ class ContainerPatchVerificationAdapter:
             out_dir=out_dir,
             project=request.project,
             candidate_id=request.candidate_id,
+            task_id=task_id,
         )
         certificate = dict(getattr(outcome, "certificate", {}) or {})
+        if certificate and (
+            certificate.get("candidate_id") != request.candidate_id
+            or not input_digest or certificate.get("poc_sha256") != input_digest
+            or certificate.get("patch_sha256") != _sha256_text(patch_text.rstrip("\n") + "\n")
+            or certificate.get("vuln_build_sha256", "") != outcome.vuln_build_sha256
+            or certificate.get("patched_build_sha256", "") != outcome.patched_build_sha256
+        ):
+            return PatchVerificationOutcome(
+                candidate_id=request.candidate_id, reasons=["certificate_identity_mismatch"],
+                notes="The recorded patch evidence did not match this request.",
+            )
         regression = getattr(outcome, "regression", None)
         logs = {
             "apply": str(outcome.artifact_paths.get("apply_log", "")),
@@ -181,8 +217,14 @@ class ContainerPatchVerificationAdapter:
             candidate_id=request.candidate_id,
             simulated=False,
             applied=bool(outcome.applies_cleanly),
-            verified=bool(outcome.verified),
-            fix_validated=bool(regression and regression.fix_validated),
+            verified=outcome.verified is True and certificate.get("verified") is True,
+            compile_rc_ok=certificate.get("compile_rc_ok"),
+            baseline_confirmed=certificate.get("baseline_confirmed"),
+            regression_exit_code=certificate.get("regression_exit_code"),
+            replay_clean=certificate.get("replay_clean"),
+            regression_gates=dict(certificate.get("regression_gates") or {}),
+            behavior_regression=dict(certificate.get("behavior_regression") or {}),
+            fix_validated=bool(regression and regression.fix_validated and certificate.get("fix_validated") is True),
             patch_sha256=str(certificate.get("patch_sha256") or ""),
             poc_sha256=str(certificate.get("poc_sha256") or ""),
             vuln_build_sha256=str(outcome.vuln_build_sha256 or ""),

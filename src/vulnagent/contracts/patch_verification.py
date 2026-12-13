@@ -19,6 +19,7 @@ Two hard rules are encoded here rather than in the adapter:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Any, Protocol, runtime_checkable
 
 __all__ = [
@@ -67,7 +68,8 @@ class PatchVerificationRequest:
             "crash_log": self.crash_log,
             "crash_frame": self.crash_frame,
             "root_cause": self.root_cause,
-            "patch_sha256_input": len(self.patch_text),
+            "patch_sha256_input": sha256(self.patch_text.encode("utf-8")).hexdigest() if self.patch_text else "",
+            "patch_text_length": len(self.patch_text),
             "out_dir": self.out_dir,
             "max_rounds": self.max_rounds,
         }
@@ -98,6 +100,12 @@ class PatchVerificationOutcome:
     diff_preview: str = ""
     certificate_path: str = ""
     reasons: list[str] = field(default_factory=list)
+    compile_rc_ok: bool | None = None
+    baseline_confirmed: bool | None = None
+    regression_exit_code: int | None = None
+    replay_clean: bool | None = None
+    regression_gates: dict[str, bool | None] = field(default_factory=dict)
+    behavior_regression: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         """Read-only projection; field names mirror ``patch-certificate/1``."""
@@ -124,6 +132,12 @@ class PatchVerificationOutcome:
             "diff_preview": self.diff_preview,
             "certificate_path": self.certificate_path,
             "reasons": list(self.reasons),
+            "compile_rc_ok": self.compile_rc_ok,
+            "baseline_confirmed": self.baseline_confirmed,
+            "regression_exit_code": self.regression_exit_code,
+            "replay_clean": self.replay_clean,
+            "regression_gates": dict(self.regression_gates),
+            "behavior_regression": dict(self.behavior_regression),
         }
 
 
