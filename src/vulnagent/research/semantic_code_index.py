@@ -433,6 +433,8 @@ class SemanticCodeIndex:
             "cache_identity": {},
             "requires_rebuild": False,
             "chunks": 0,
+            "chunks_before_bm25": 0,
+            "chunks_after_bm25": 0,
             "files_scanned": 0,
             "build_seconds": 0.0,
             "embed_calls": 0,
@@ -535,17 +537,25 @@ class SemanticCodeIndex:
         if not per_file:
             return self._fail("no_chunks")
         chunks = _select_within_budget(per_file, self.max_chunks)
-        if self._prefilter_active and len(chunks) > self.bm25_prefilter_top_k:
-            before = len(chunks)
-            chunks = _bm25_prefilter_chunks(
-                chunks, self.prefilter_query, self.bm25_prefilter_top_k)
+        chunks_before = len(chunks)
+        if self._prefilter_active:
+            # Record the selection even when the corpus is already smaller than
+            # the cap: ``before == after`` is a real observation, not "BM25 was
+            # never configured". The old telemetry left this ``None`` and made
+            # manifests look like the prefilter had not run.
+            if chunks_before > self.bm25_prefilter_top_k:
+                chunks = _bm25_prefilter_chunks(
+                    chunks, self.prefilter_query, self.bm25_prefilter_top_k)
             self.telemetry["bm25_prefilter"] = {
                 "query_sha256": sha256_bytes(
                     self.prefilter_query.encode("utf-8")),
                 "top_k": self.bm25_prefilter_top_k,
-                "before": before,
+                "before": chunks_before,
                 "after": len(chunks),
+                "active": True,
             }
+        self.telemetry["chunks_before_bm25"] = chunks_before
+        self.telemetry["chunks_after_bm25"] = len(chunks)
         chunks.sort(key=lambda c: (c.relpath, c.start_line))
         try:
             with ChunkVectorCache(
@@ -739,6 +749,25 @@ class SemanticCodeIndex:
             "model_deployment": str(payload.get("model_deployment") or "unknown"),
             "created_at": payload.get("created_at"),
         }
+        # A cache hit must expose the same build telemetry as the original
+        # build. Otherwise a manifest silently reports 0 BM25/block-cache
+        # activity merely because the vectors came from disk.
+        build = payload.get("build_telemetry")
+        if isinstance(build, dict):
+            for key in (
+                "chunks_before_bm25",
+                "chunks_after_bm25",
+                "bm25_prefilter",
+                "block_cache_hits",
+                "block_cache_misses",
+                "block_embed_texts",
+            ):
+                if key in build:
+                    self.telemetry[key] = build[key]
+        if not self.telemetry.get("chunks_before_bm25"):
+            self.telemetry["chunks_before_bm25"] = len(chunks)
+        if not self.telemetry.get("chunks_after_bm25"):
+            self.telemetry["chunks_after_bm25"] = len(chunks)
         return CacheStatus.VALID
 
     def _write_cache(self, vectors_path: Path, chunks_path: Path) -> bool:
@@ -771,6 +800,19 @@ class SemanticCodeIndex:
                 "vectors_bytes": vectors_path.stat().st_size,
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "chunk_count": len(self._chunks),
+                # Build-time cost/prefilter facts are part of the cache identity
+                # payload: a later cache hit can then report the true BM25 and
+                # block-cache numbers instead of zeros.
+                "build_telemetry": {
+                    "chunks_before_bm25": int(
+                        self.telemetry.get("chunks_before_bm25") or len(self._chunks)),
+                    "chunks_after_bm25": int(
+                        self.telemetry.get("chunks_after_bm25") or len(self._chunks)),
+                    "bm25_prefilter": self.telemetry.get("bm25_prefilter"),
+                    "block_cache_hits": int(self.telemetry.get("block_cache_hits") or 0),
+                    "block_cache_misses": int(self.telemetry.get("block_cache_misses") or 0),
+                    "block_embed_texts": int(self.telemetry.get("block_embed_texts") or 0),
+                },
                 "chunks": chunk_payload,
             }
             chunks_tmp = chunks_path.with_name(chunks_path.name + ".tmp")

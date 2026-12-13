@@ -43,6 +43,7 @@ REFUTATION_KINDS = (
     "input_sanitizer",
     "unreachable_param",
     "test_or_dead_code",
+    "runtime_probe_refuted",
     "none",
 )
 _QUOTE_WINDOW = 2
@@ -88,6 +89,11 @@ class SkepticCandidate:
     sink_file: str = ""
     sink_line: int = 0
     claim_brief: str = ""
+    #: Runtime arbitration already performed by the real MicroPoC sandbox.
+    #: Only ``confirmed``/``refuted`` skip the LLM; ``unavailable``, timeout,
+    #: invalid probes and empty values must still go through the Skeptic.
+    runtime_status: str = ""
+    runtime_evidence: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +109,7 @@ class SkepticVerdict:
     quote_verified: bool = False
     downgraded: bool = False
     reason: str = ""
+    source: str = "llm"
 
     @property
     def demotable(self) -> bool:
@@ -124,6 +131,7 @@ class SkepticVerdict:
             "quote_verified": self.quote_verified,
             "downgraded": self.downgraded,
             "reason": self.reason,
+            "source": self.source,
         }
 
 
@@ -141,6 +149,7 @@ class SkepticReview:
     timed_out: int = 0
     arbitration_calls: int = 0
     arbitration_corrected: int = 0
+    runtime_skipped: int = 0
     # Provider usage for every logical call this review issued. Without this the
     # Skeptic spent quota the run manifest never counted (COST-04).
     usage_records: list[LLMUsage] = field(default_factory=list)
@@ -167,6 +176,7 @@ class SkepticReview:
             "timed_out": self.timed_out,
             "arbitration_calls": self.arbitration_calls,
             "arbitration_corrected": self.arbitration_corrected,
+            "runtime_skipped": self.runtime_skipped,
             "errors": list(self.errors[-4:]),
         }
 
@@ -249,7 +259,7 @@ def build_skeptic_prompt(
         "Answer with ONE JSON object and nothing else:",
         '{"verdict": "supported|refuted|uncertain", '
         '"refutation_kind": "auth_guard|input_sanitizer|unreachable_param|'
-        'test_or_dead_code|none", "evidence_file": "path", '
+        'test_or_dead_code|runtime_probe_refuted|none", "evidence_file": "path", '
         '"evidence_line": 123, "evidence_quote": "exact substring of that line"}',
         "Rules: cite evidence only from the files above; evidence_quote must be "
         "copied character-for-character from the cited line; a refutation "
@@ -267,6 +277,7 @@ class SkepticVerifier:
         llm: Any = None,
         browser: Any = None,
         max_top: int = 8,
+        max_contested: int = 5,
         max_tool_calls: int = 4,
         max_output_tokens: int = 3072,
         retry_max_output_tokens: int = 4096,
@@ -283,6 +294,7 @@ class SkepticVerifier:
         self.llm = llm
         self.browser = browser
         self.max_top = max(1, int(max_top))
+        self.max_contested = max(0, min(int(max_contested), self.max_top))
         self.max_tool_calls = max(0, int(max_tool_calls))
         # Measured on the BUPT gateway: deepseek-v4-flash always emits
         # ``reasoning_content`` (4-11k characters) and the gateway honours
@@ -369,7 +381,37 @@ class SkepticVerifier:
             review.errors.append("no_llm")
             return review
         self._usage_records = []
-        selected = list(candidates)[: self.max_top]
+        selected: list[SkepticCandidate] = []
+        for candidate in list(candidates)[: self.max_top]:
+            status = str(candidate.runtime_status or "").strip().lower()
+            if status == "confirmed":
+                review.verdicts[candidate.candidate_id] = SkepticVerdict(
+                    candidate_id=candidate.candidate_id,
+                    verdict=VERDICT_SUPPORTED,
+                    quote_verified=True,
+                    reason="micro_poc_runtime_confirmed",
+                    source="micro_poc",
+                )
+                review.runtime_skipped += 1
+                continue
+            if status == "refuted":
+                verdict = SkepticVerdict(
+                    candidate_id=candidate.candidate_id,
+                    verdict=VERDICT_REFUTED,
+                    refutation_kind="runtime_probe_refuted",
+                    quote_verified=True,
+                    reason="micro_poc_runtime_refuted",
+                    source="micro_poc",
+                )
+                review.verdicts[candidate.candidate_id] = verdict
+                review.runtime_skipped += 1
+                if verdict.demotable:
+                    review.demoted_ids.append(candidate.candidate_id)
+                continue
+            selected.append(candidate)
+        # Only the still-contested candidates pay for an LLM review; runtime
+        # adjudication already settled confirmed/refuted candidates.
+        selected = selected[: self.max_contested]
         started = time.monotonic()
         deadline = started + self.total_timeout_seconds
         semaphore = asyncio.Semaphore(self.max_concurrency)

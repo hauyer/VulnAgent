@@ -97,6 +97,12 @@ class MultiPerspectiveConfig:
     threat_surface_cache_dir: str | Path | None = None
     enable_frontier_exchange: bool = True
     enable_tiered_escalation: bool = False
+    #: Convergence gate: a real micro-PoC ``confirmed`` plus a cross-file trace
+    #: stops the branch immediately; two consecutive zero-growth turns stop it
+    #: before the fixed max_turns. ``unavailable``/timeout never counts.
+    enable_early_stop_confirmed_micro_poc: bool = True
+    early_stop_zero_growth_turns: int = 2
+    enable_observation_compaction: bool = True
     #: Turn-0 deterministic repository atlas.  The browser already builds the
     #: package/entry/sink map; injecting it into every branch avoids paying a
     #: model round to rediscover the same layout.
@@ -795,6 +801,11 @@ async def run_multi_perspective_exploration(
             prefix_stable_prompt=cfg.prefix_stable_prompt,
             enable_auto_fact_grounding=cfg.enable_auto_fact_grounding,
             enable_dead_end_memory=cfg.enable_dead_end_memory,
+            enable_observation_compaction=cfg.enable_observation_compaction,
+            source_root=str(request.source_root),
+            enable_early_stop_confirmed_micro_poc=(
+                cfg.enable_early_stop_confirmed_micro_poc),
+            early_stop_zero_growth_turns=cfg.early_stop_zero_growth_turns,
             max_tokens_budget=per_branch_tokens,
             max_cost_budget=per_branch_cost,
             max_wall_seconds=cfg.max_wall_seconds,

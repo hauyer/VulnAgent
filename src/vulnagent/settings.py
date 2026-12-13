@@ -267,8 +267,18 @@ class Settings(BaseSettings):
     embedding_timeout_seconds: float = 60.0
     semantic_index_max_chunks: int = 4_000
     semantic_index_recall_k: int = 80
+    #: BM25 prefilter over the chunk corpus before paid embeddings. 250 keeps
+    #: lexical recall high while avoiding a full 4k-chunk embedding build on
+    #: large repositories; ``0`` restores the historical unfiltered path.
+    semantic_bm25_prefilter_top_k: int = 250
     semantic_prebrief_top_k: int = 10
     semantic_cache_dir: str = "_external/semantic_cache"
+    #: Model-facing observation diet. These are *view* switches only: raw tool
+    #: outputs and evidence bytes are never modified. Zero-growth early stop is
+    #: opt-in for the multi-perspective explorer; the ordinary single loop keeps
+    #: its legacy stall-stop-loss semantics.
+    enable_observation_compaction: bool = True
+    early_stop_zero_growth_turns: int = 2
     # The gateway meters *requests* (~30/min) and hard-caps 32 inputs per
     # embedding call, so the client paces itself just under the request budget.
     embedding_batch_size: int = 32
@@ -380,6 +390,13 @@ class Settings(BaseSettings):
     def _require_positive_embedding_timeout(cls, value: float) -> float:
         if value <= 0:
             raise ValueError("embedding timeout must be positive")
+        return value
+
+    @field_validator("early_stop_zero_growth_turns")
+    @classmethod
+    def _require_non_negative_zero_growth(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 0:
+            raise ValueError("early_stop_zero_growth_turns must be >= 0")
         return value
 
     @field_validator(

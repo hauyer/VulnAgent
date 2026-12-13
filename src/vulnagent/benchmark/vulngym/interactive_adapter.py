@@ -840,6 +840,8 @@ async def _run_dual_parallel_localization(
     skeptic_top_k: int = 8,
     neural_reranker: Any | None = None,
     semantic_telemetry: dict[str, Any] | None = None,
+    enable_observation_compaction: bool = True,
+    early_stop_zero_growth_turns: int = 2,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     from vulnagent.benchmark.course_vulngym_localize import (
@@ -900,6 +902,8 @@ async def _run_dual_parallel_localization(
             enable_read_memory=enable_read_memory,
             enable_frontier_exchange=enable_frontier_exchange,
             ensemble_passes=max(1, int(ensemble_passes)),
+            enable_observation_compaction=bool(enable_observation_compaction),
+            early_stop_zero_growth_turns=max(0, int(early_stop_zero_growth_turns)),
         ),
         browser=browser,
         secondary_llm=llm_secondary,
@@ -1391,6 +1395,12 @@ async def _run_dual_parallel_localization(
                 sink_file=rec["key"][2],
                 sink_line=rec["key"][3],
                 claim_brief=str(rec.get("note") or ""),
+                runtime_status=str(rec.get("micro_poc_status") or ""),
+                runtime_evidence=(
+                    dict(rec.get("micro_poc_evidence") or {})
+                    if isinstance(rec.get("micro_poc_evidence"), dict)
+                    else {}
+                ),
             )
             for rec in scored_primary[:skeptic_top_k]
         ])
@@ -1887,6 +1897,8 @@ async def interactive_localize_with_code_browser(
     enable_title_prebrief: bool = True,
     enable_verifier: bool = False,
     verifier_max_turns: int = 3,
+    enable_observation_compaction: bool = True,
+    early_stop_zero_growth_turns: int = 2,
     reranker: Any | None = None,
     localization_strategy: str = "single_explorer",
     dual_max_turns: int = 7,
@@ -2093,6 +2105,8 @@ async def interactive_localize_with_code_browser(
             skeptic_top_k=skeptic_top_k,
             neural_reranker=neural_reranker,
             semantic_telemetry=semantic_telemetry,
+            enable_observation_compaction=enable_observation_compaction,
+            early_stop_zero_growth_turns=early_stop_zero_growth_turns,
         )
 
     loop = InteractiveAgentLoop(
@@ -2116,6 +2130,9 @@ async def interactive_localize_with_code_browser(
             max_stalled_turns=2,
             max_output_tokens=2560,
             enable_read_coverage_memory=enable_read_memory,
+            source_root=str(source_root),
+            enable_observation_compaction=bool(enable_observation_compaction),
+            early_stop_zero_growth_turns=max(0, int(early_stop_zero_growth_turns)),
         ),
         worker_name="vulngym_code_browser",
     )

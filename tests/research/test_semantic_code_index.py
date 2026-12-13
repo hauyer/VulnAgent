@@ -626,6 +626,14 @@ def test_bm25_prefilter_reduces_4000_chunks_to_250_and_keeps_target() -> None:
     assert selected.index(target) < 20
 
 
+def test_settings_default_bm25_prefilter_is_250() -> None:
+    from vulnagent.settings import Settings
+
+    assert Settings().semantic_bm25_prefilter_top_k == 250
+    assert Settings().enable_observation_compaction is True
+    assert Settings().early_stop_zero_growth_turns == 2
+
+
 def test_bm25_prefilter_disabled_is_a_noop() -> None:
     chunks = [_chunk(index, f"f{index}", "def f(): pass") for index in range(20)]
     assert _bm25_prefilter_chunks(chunks, "anything", 0) == chunks
@@ -645,5 +653,20 @@ def test_index_records_real_bm25_prefilter_telemetry(tmp_path: Path) -> None:
     bm25 = telemetry["bm25_prefilter"]
     assert bm25["before"] > 2
     assert bm25["after"] == 2
+    assert telemetry["chunks_before_bm25"] == bm25["before"]
+    assert telemetry["chunks_after_bm25"] == 2
     assert telemetry["chunks"] == 2
     assert len(index._chunks) == 2
+
+    # A cache hit must replay the BM25/build facts instead of reporting zero.
+    cached = SemanticCodeIndex(
+        repo, WorkspaceCodeBrowser(repo), FakeRetrieval(),
+        cache_dir=tmp_path / "cache", max_chunks=50,
+        prefilter_query="shell command execution from user input",
+        bm25_prefilter_top_k=2,
+    )
+    telemetry2 = cached.ensure_indexed()
+    assert telemetry2["cache_hit"] is True
+    assert telemetry2["chunks_before_bm25"] == bm25["before"]
+    assert telemetry2["chunks_after_bm25"] == 2
+    assert telemetry2["bm25_prefilter"]["after"] == 2

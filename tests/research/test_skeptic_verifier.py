@@ -70,7 +70,35 @@ def _candidate(cid: str = "c1") -> SkepticCandidate:
     )
 
 
-def test_quote_on_disk_requires_the_window_and_exact_text():
+def test_runtime_adjudicated_candidates_skip_llm_and_only_five_contested_are_reviewed():
+    llm = StubLLM(["{}"] * 20)
+    verifier = SkepticVerifier(llm=llm, browser=FakeBrowser({}), max_top=8, max_contested=5)
+    candidates = [
+        SkepticCandidate(
+            candidate_id=f"runtime-{index}",
+            runtime_status="confirmed" if index == 0 else "refuted",
+        )
+        for index in range(2)
+    ] + [
+        SkepticCandidate(
+            candidate_id=f"contested-{index}",
+            entry_file="src/routes/download.ts",
+            entry_line=3,
+            sink_file="src/routes/download.ts",
+            sink_line=6,
+            claim_brief="still contested",
+        )
+        for index in range(8)
+    ]
+    review = asyncio.run(verifier.review(candidates))
+    assert review.runtime_skipped == 2
+    assert review.model_calls == 5
+    assert review.verdicts["runtime-0"].source == "micro_poc"
+    assert review.verdicts["runtime-0"].verdict == "supported"
+    assert review.verdicts["runtime-1"].verdict == "refuted"
+    assert "runtime-1" in review.demoted_ids
+    assert any(key.startswith("contested-") for key in review.verdicts)
+
     browser = FakeBrowser({"a.ts": SOURCE})
     ok, why = verify_quote_on_disk(
         browser, evidence_file="a.ts", evidence_line=5,
@@ -423,7 +451,7 @@ def test_skeptic_never_exceeds_configured_concurrency():
         browser=FakeBrowser({"src/routes/download.ts": SOURCE}),
     ).review(candidates))
     assert state["peak"] <= 3
-    assert len(review.verdicts) == 8
+    assert len(review.verdicts) == 5
 
 
 def test_review_records_provider_usage_for_the_run_ledger():

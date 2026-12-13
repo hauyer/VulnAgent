@@ -63,6 +63,7 @@ from .working_memory import (
     format_prioritized_observations_with_visible,
     normalize_file_key,
 )
+from .observation_compactor import ObservationCompactor
 
 AsyncToolFn = Callable[..., Awaitable[Any] | Any]
 FrontierExchangeFn = Callable[
@@ -86,6 +87,12 @@ class InteractiveLoopConfig:
     observation_budget_chars: int = 24_000
     overlap_skip_threshold: float = 0.75
     enable_read_coverage_memory: bool = True
+    enable_observation_compaction: bool = True
+    source_root: str = ""
+    enable_early_stop_confirmed_micro_poc: bool = True
+    # Opt-in: only multi-perspective explorer branches enable this. The ordinary
+    # single-branch loop must keep its stall-stop-loss semantics unchanged.
+    early_stop_zero_growth_turns: int = 0
     enable_auto_fact_grounding: bool = True
     enable_dead_end_memory: bool = True
     prefix_stable_prompt: bool = True
@@ -103,6 +110,8 @@ class InteractiveLoopConfig:
             raise ValueError("max_tool_output_chars must be >= 256")
         if self.max_stalled_turns < 1:
             raise ValueError("max_stalled_turns must be positive")
+        if self.early_stop_zero_growth_turns < 0:
+            raise ValueError("early_stop_zero_growth_turns must be >= 0")
         if self.max_recent_observations < 1:
             raise ValueError("max_recent_observations must be positive")
         if self.observation_budget_chars < 512:
@@ -249,6 +258,76 @@ def _sum_usage(
     )
     cost = sum(float(u.cost or 0.0) for u in usage_records)
     return p_tok, c_tok, o_tok, t_tok, cost
+
+
+def _trace_is_cross_file(payload: Mapping[str, Any]) -> bool:
+    """A real ``trace_calls`` result crossing at least two files."""
+
+    if str(payload.get("status") or "").lower() not in {"", "ok"}:
+        return False
+    files: set[str] = set()
+    for path in payload.get("paths") or []:
+        if not isinstance(path, Mapping):
+            continue
+        for item in path.get("files") or []:
+            if isinstance(item, Mapping):
+                file_name = str(item.get("file") or "").strip()
+                if file_name:
+                    files.add(file_name)
+    return len(files) >= 2
+
+
+def _micro_poc_confirmed(payload: Mapping[str, Any]) -> bool:
+    """Only a real sandbox ``confirmed`` result counts; unavailable/timeout do not."""
+
+    return (
+        str(payload.get("status") or "").lower() == "confirmed"
+        and payload.get("confirmed") is True
+    )
+
+
+@dataclass(slots=True)
+class EarlyStopGate:
+    """Cross-branch convergence signal for one interactive branch.
+
+    A zero-growth turn means the graph gained neither a node nor an edge. When
+    ``zero_growth_limit`` is positive, consecutive zero-growth turns stop the
+    branch before ``max_turns`` (the multi-perspective explorer opts in). A
+    cross-file trace plus a real micro-PoC ``confirmed`` result stops it
+    immediately; ``unavailable``/``refuted``/timeout never satisfy this gate.
+    """
+
+    zero_growth_limit: int = 0
+    cross_file_trace: bool = False
+    micro_poc_confirmed: bool = False
+    zero_growth_turns: int = 0
+    turns_observed: int = 0
+    previous_nodes: int = -1
+    previous_edges: int = -1
+
+    def observe_tool(self, tool_name: str, payload: Mapping[str, Any]) -> None:
+        if tool_name == "code.trace_calls" and _trace_is_cross_file(payload):
+            self.cross_file_trace = True
+        elif tool_name == "code.prove_micro_poc" and _micro_poc_confirmed(payload):
+            self.micro_poc_confirmed = True
+
+    def observe_turn(self, *, nodes: int, edges: int) -> str:
+        self.turns_observed += 1
+        if self.previous_nodes >= 0 and nodes == self.previous_nodes and edges == self.previous_edges:
+            self.zero_growth_turns += 1
+        elif self.previous_nodes >= 0:
+            self.zero_growth_turns = 0
+        self.previous_nodes = int(nodes)
+        self.previous_edges = int(edges)
+        if self.cross_file_trace and self.micro_poc_confirmed:
+            return "micro_poc_confirmed"
+        if (
+            self.zero_growth_limit > 0
+            and self.turns_observed >= 2
+            and self.zero_growth_turns >= self.zero_growth_limit
+        ):
+            return "zero_growth"
+        return ""
 
 
 class InteractiveAgentLoop:
@@ -424,6 +503,14 @@ class InteractiveAgentLoop:
             )
 
         if self._should_use_native_tools():
+            compactor = (
+                ObservationCompactor(
+                    self.config.source_root or None,
+                    max_chars=self.config.max_tool_output_chars,
+                )
+                if self.config.enable_observation_compaction
+                else None
+            )
             return await self._run_native_tool_loop(
                 objective=objective,
                 initial_context=initial_context,
@@ -432,6 +519,10 @@ class InteractiveAgentLoop:
                 dead_ends=dead_ends,
                 system_prompt=system_prompt,
                 finish_schema_hint=finish_schema_hint,
+                compactor=compactor,
+                early_stop_gate=EarlyStopGate(
+                    zero_growth_limit=self.config.early_stop_zero_growth_turns,
+                ),
                 frontier_exchange=frontier_exchange,
             )
 
@@ -455,6 +546,17 @@ class InteractiveAgentLoop:
         final_answer: dict[str, Any] = {}
         stop_reason = "max_turns"
         started_monotonic = time.monotonic()
+        compactor = (
+            ObservationCompactor(
+                self.config.source_root or None,
+                max_chars=self.config.max_tool_output_chars,
+            )
+            if self.config.enable_observation_compaction
+            else None
+        )
+        early_stop_gate = EarlyStopGate(
+            zero_growth_limit=self.config.early_stop_zero_growth_turns,
+        )
 
         sys_prompt = self._build_system_prompt(system_prompt, finish_schema_hint)
         budget_ctl = _TurnBudgetController(self.config)
@@ -655,6 +757,27 @@ class InteractiveAgentLoop:
                         req_start = int(canonical_args.get("start_line") or 1)
                         req_end = int(canonical_args.get("end_line") or (req_start + 79))
                         if req_file and req_start >= 1 and req_end >= req_start:
+                            pointer = (
+                                compactor.duplicate_read_pointer(
+                                    turn, req_file, req_start, req_end)
+                                if compactor is not None
+                                else None
+                            )
+                            if pointer is not None:
+                                duplicate_skips += 1
+                                read_calls_total += 1
+                                recent_observations.append({
+                                    "tool": tool_name,
+                                    "args": args_dict,
+                                    **pointer,
+                                })
+                                turn_calls_summary.append({
+                                    "tool": tool_name,
+                                    "args_digest": sig[:12],
+                                    "status": "already_read_pointer",
+                                    "args_preview": _compact_call_label(tool_name, args_dict),
+                                })
+                                continue
                             # Visibility-aware overlap check: ONLY block when the
                             # requested lines are STILL visible in this turn's prompt.
                             vis_ratio = visible_memory.overlap_ratio(req_file, req_start, req_end)
@@ -756,6 +879,8 @@ class InteractiveAgentLoop:
                             )
                             if delivered is not None:
                                 memory.record_read(*delivered)
+                                if compactor is not None:
+                                    compactor.record_read(turn, *delivered)
                         if self.config.enable_auto_fact_grounding:
                             n_nodes, n_edges = self._auto_ground_tool_result(
                                 tool_name,
@@ -766,6 +891,14 @@ class InteractiveAgentLoop:
                             )
                             auto_grounded_nodes += n_nodes
                             auto_grounded_edges += n_edges
+                    if isinstance(parsed_out, Mapping):
+                        early_stop_gate.observe_tool(tool_name, parsed_out)
+                        if compactor is not None:
+                            observation = compactor.compact(
+                                tool_name, output_text, parsed_out)
+                            compactor.note_result(observation)
+                            if observation.applied == "structured":
+                                output_text = observation.text
                 executed_ledger.append(_compact_call_label(tool_name, args_dict))
                 recent_observations.append({
                     "tool": tool_name,
@@ -804,6 +937,13 @@ class InteractiveAgentLoop:
                     confidence=confidence,
                 )
             )
+            convergence = early_stop_gate.observe_turn(
+                nodes=graph.node_count, edges=graph.edge_count)
+            if convergence == "micro_poc_confirmed" and not self.config.enable_early_stop_confirmed_micro_poc:
+                convergence = ""
+            if convergence:
+                stop_reason = f"converged_{convergence}"
+                break
             if budget_ctl.record_turn(stalled=stalled):
                 stop_reason = "stall_stop_loss"
                 if graph.node_count > 1 or total_tool_calls > 0:
@@ -868,6 +1008,13 @@ class InteractiveAgentLoop:
             "completion_tokens": o_tok,
             "total_tokens": t_tok,
             "cache_hit_ratio": cache_hit_ratio,
+            "observation_compaction": compactor.stats() if compactor else {"enabled": False},
+            "early_stop": {
+                "turns_observed": early_stop_gate.turns_observed,
+                "zero_growth_turns": early_stop_gate.zero_growth_turns,
+                "cross_file_trace": early_stop_gate.cross_file_trace,
+                "micro_poc_confirmed": early_stop_gate.micro_poc_confirmed,
+            },
             "total_cost": round(total_cost, 6),
             "elapsed_seconds": elapsed_seconds,
         }
@@ -912,6 +1059,8 @@ class InteractiveAgentLoop:
         dead_ends: DeadEndLedger,
         system_prompt: str,
         finish_schema_hint: str,
+        compactor: ObservationCompactor,
+        early_stop_gate: EarlyStopGate,
         frontier_exchange: FrontierExchangeFn | None = None,
     ) -> InteractiveLoopResult:
         """Execute strictly append-only native multi-turn ``messages[] + tools=[]`` loop.
@@ -1339,24 +1488,41 @@ class InteractiveAgentLoop:
                     req_start = int(canonical_args.get("start_line") or 1)
                     req_end = int(canonical_args.get("end_line") or (req_start + 79))
                     if req_file and req_start >= 1 and req_end >= req_start:
-                        # In append-only native mode, every prior read stays visible in history.
-                        ov = memory.overlap_ratio(req_file, req_start, req_end)
-                        if ov >= self.config.overlap_skip_threshold:
-                            overlap_skips += 1
+                        pointer = (
+                            compactor.duplicate_read_pointer(
+                                turn, req_file, req_start, req_end)
+                            if compactor is not None
+                            else None
+                        )
+                        if pointer is not None:
+                            duplicate_skips += 1
                             read_calls_total += 1
-                            skipped_payload = {
-                                "tool": tool_name,
-                                "status": "overlap_skipped",
-                                "overlap_ratio": round(ov, 3),
-                                "note": "Already read earlier in this conversation. " + memory.unread_hint(req_file),
-                            }
+                            skipped_payload = pointer
                             turn_calls_summary.append({
                                 "tool": tool_name,
                                 "args_digest": sig[:12],
-                                "status": "overlap_skipped",
-                                "overlap_ratio": round(ov, 3),
+                                "status": "already_read_pointer",
                                 "args_preview": _compact_call_label(tool_name, args_dict),
                             })
+                        else:
+                            # In append-only native mode, every prior read stays visible in history.
+                            ov = memory.overlap_ratio(req_file, req_start, req_end)
+                            if ov >= self.config.overlap_skip_threshold:
+                                overlap_skips += 1
+                                read_calls_total += 1
+                                skipped_payload = {
+                                    "tool": tool_name,
+                                    "status": "overlap_skipped",
+                                    "overlap_ratio": round(ov, 3),
+                                    "note": "Already read earlier in this conversation. " + memory.unread_hint(req_file),
+                                }
+                                turn_calls_summary.append({
+                                    "tool": tool_name,
+                                    "args_digest": sig[:12],
+                                    "status": "overlap_skipped",
+                                    "overlap_ratio": round(ov, 3),
+                                    "args_preview": _compact_call_label(tool_name, args_dict),
+                                })
                 if skipped_payload is None and sig in seen_signatures:
                     duplicate_skips += 1
                     if is_code_read:
@@ -1406,6 +1572,8 @@ class InteractiveAgentLoop:
                             )
                             if delivered is not None:
                                 memory.record_read(*delivered)
+                                if compactor is not None:
+                                    compactor.record_read(turn, *delivered)
                         if self.config.enable_auto_fact_grounding:
                             n_nodes, n_edges = self._auto_ground_tool_result(
                                 tool_name,
@@ -1416,6 +1584,13 @@ class InteractiveAgentLoop:
                             )
                             auto_grounded_nodes += n_nodes
                             auto_grounded_edges += n_edges
+                        early_stop_gate.observe_tool(tool_name, parsed_out)
+                        if compactor is not None:
+                            observation = compactor.compact(
+                                tool_name, output_text, parsed_out)
+                            compactor.note_result(observation)
+                            if observation.applied == "structured":
+                                output_text = observation.text
                 tool_messages_to_append.append((tc, output_text))
                 turn_calls_summary.append({
                     "tool": tool_name,
@@ -1464,6 +1639,13 @@ class InteractiveAgentLoop:
                     phase="trace",
                 )
             )
+            convergence = early_stop_gate.observe_turn(
+                nodes=graph.node_count, edges=graph.edge_count)
+            if convergence == "micro_poc_confirmed" and not self.config.enable_early_stop_confirmed_micro_poc:
+                convergence = ""
+            if convergence:
+                stop_reason = f"converged_{convergence}"
+                break
             if budget_ctl.record_turn(stalled=stalled):
                 stop_reason = "stall_stop_loss"
                 break
@@ -1621,6 +1803,13 @@ class InteractiveAgentLoop:
             "completion_tokens": o_tok,
             "total_tokens": t_tok,
             "cache_hit_ratio": cache_hit_ratio,
+            "observation_compaction": compactor.stats() if compactor else {"enabled": False},
+            "early_stop": {
+                "turns_observed": early_stop_gate.turns_observed,
+                "zero_growth_turns": early_stop_gate.zero_growth_turns,
+                "cross_file_trace": early_stop_gate.cross_file_trace,
+                "micro_poc_confirmed": early_stop_gate.micro_poc_confirmed,
+            },
             "total_cost": round(total_cost, 6),
             "elapsed_seconds": elapsed_seconds,
         }

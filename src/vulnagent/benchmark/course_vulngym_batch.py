@@ -1223,6 +1223,25 @@ class SourceCache:
 # Per-advisory localization
 # ---------------------------------------------------------------------------
 
+def _semantic_prefilter_query(public: Mapping[str, Any]) -> str:
+    """One bounded lexical query for the chunk-level BM25 prefilter.
+
+    It deliberately uses only public advisory facts and the same token scan as
+    the prompt builder. No repository text is uploaded here; the query is sent
+    to the local BM25 scorer, while the remaining selected chunks still pass
+    through the existing remote-upload policy.
+    """
+
+    title = str(public.get("vuln_title") or "").strip()
+    category = " ".join(
+        str(public.get(key) or "").strip()
+        for key in ("vuln_category_l1", "vuln_category_l2")
+    ).strip()
+    hints = " ".join(scan_hints_for_public(public)[:12])
+    query = " ".join(part for part in (title, category, hints) if part)
+    return query[:1200]
+
+
 @dataclass(slots=True)
 class EntryResult:
     entry_id: str
@@ -1731,6 +1750,8 @@ class CourseVulnGymBatchRunner:
         retrieval_client: Any | None = None,
         enable_verifier: bool = True,
         verifier_max_turns: int = 3,
+        enable_observation_compaction: bool = True,
+        early_stop_zero_growth_turns: int = 2,
         answers_dir: Path | None = None,
         cache_dir: str | Path | list[str | Path] | None = None,
         allow_downloads: bool = False,
@@ -1851,6 +1872,12 @@ class CourseVulnGymBatchRunner:
             "index_builds": 0,
             "cache_hits": 0,
             "chunks": 0,
+            "chunks_before_bm25": 0,
+            "chunks_after_bm25": 0,
+            "bm25_prefilter": None,
+            "block_cache_hits": 0,
+            "block_cache_misses": 0,
+            "block_embed_texts": 0,
             "prebrief_calls": 0,
             "tool_calls": 0,
             "rerank_calls": 0,
@@ -1868,6 +1895,9 @@ class CourseVulnGymBatchRunner:
         self.enable_title_prebrief = bool(enable_title_prebrief)
         self.enable_verifier = bool(enable_verifier)
         self.verifier_max_turns = max(1, min(int(verifier_max_turns), 4))
+        self.enable_observation_compaction = bool(enable_observation_compaction)
+        self.early_stop_zero_growth_turns = max(
+            0, int(early_stop_zero_growth_turns))
         self.provider_name = provider_name
         self.llm = llm
         self.model_call_recorder = model_call_recorder or ModelCallRecorder()
@@ -2282,7 +2312,10 @@ class CourseVulnGymBatchRunner:
                     else False
                 )
                 semantic_index = await self._semantic_index_for_async(
-                    src_root, task_scope=f"{self.run_id}:{entry_id}")
+                    src_root,
+                    task_scope=f"{self.run_id}:{entry_id}",
+                    prefilter_query=_semantic_prefilter_query(public),
+                )
                 neural_reranker = self._neural_reranker_for(
                     src_root, task_scope=f"{self.run_id}:{entry_id}")
                 interactive_findings, interactive_trace = (
@@ -2299,6 +2332,8 @@ class CourseVulnGymBatchRunner:
                         enable_title_prebrief=self.enable_title_prebrief,
                         enable_verifier=effective_verifier,
                         verifier_max_turns=self.verifier_max_turns,
+                        enable_observation_compaction=self.enable_observation_compaction,
+                        early_stop_zero_growth_turns=self.early_stop_zero_growth_turns,
                         localization_strategy=self.localization_strategy,
                         dual_max_turns=self.dual_max_turns,
                         ensemble_passes=self.ensemble_passes,
@@ -3228,6 +3263,7 @@ class CourseVulnGymBatchRunner:
 
     async def _semantic_index_for_async(
         self, source_root: str | Path, *, task_scope: str | None = None,
+        prefilter_query: str = "",
     ) -> Any | None:
         """Build/reuse the index off the event loop (COST-15).
 
@@ -3240,10 +3276,15 @@ class CourseVulnGymBatchRunner:
             self._semantic_index_lock = asyncio.Lock()
         async with self._semantic_index_lock:
             return await asyncio.to_thread(
-                self._semantic_index_for, source_root, task_scope=task_scope)
+                self._semantic_index_for,
+                source_root,
+                task_scope=task_scope,
+                prefilter_query=prefilter_query,
+            )
 
     def _semantic_index_for(
         self, source_root: str | Path, *, task_scope: str | None = None,
+        prefilter_query: str = "",
     ) -> Any | None:
         from vulnagent.research.code_browser import WorkspaceCodeBrowser
         from vulnagent.research.semantic_code_index import SemanticCodeIndex
@@ -3256,7 +3297,13 @@ class CourseVulnGymBatchRunner:
         if client is None:
             return None
         root_key = str(Path(source_root).resolve())
-        key = f"{root_key}|{task_scope or ''}"
+        query = str(prefilter_query or "").strip()
+        top_k = max(0, int(getattr(
+            self._settings, "semantic_bm25_prefilter_top_k", 250)))
+        key = (
+            f"{root_key}|{task_scope or ''}|bm25:{top_k}:"
+            f"{hashlib.sha256(query.encode('utf-8')).hexdigest()[:16]}"
+        )
         if key in self._semantic_indexes:
             return self._semantic_indexes[key]
         settings = self._settings
@@ -3269,6 +3316,8 @@ class CourseVulnGymBatchRunner:
             max_chunks=settings.semantic_index_max_chunks,
             recall_k=settings.semantic_index_recall_k,
             embed_batch_size=settings.embedding_batch_size,
+            prefilter_query=query,
+            bm25_prefilter_top_k=top_k,
         )
         telemetry = index.ensure_indexed()
         self._semantic_summary["index_builds"] += 0 if telemetry.get("cache_hit") else 1
@@ -3285,6 +3334,19 @@ class CourseVulnGymBatchRunner:
                 statuses.append(str(cache_status))
         if telemetry.get("cache_identity"):
             self._semantic_summary["cache_identity"] = telemetry["cache_identity"]
+        # Preserve the real BM25/block-cache facts on both fresh builds and
+        # cache hits. These are additive counters, not replacements of the
+        # existing chunk aggregate.
+        for field_name in (
+            "chunks_before_bm25",
+            "chunks_after_bm25",
+            "bm25_prefilter",
+            "block_cache_hits",
+            "block_cache_misses",
+            "block_embed_texts",
+        ):
+            if field_name in telemetry:
+                self._semantic_summary[field_name] = telemetry[field_name]
         if telemetry.get("requires_rebuild"):
             self._semantic_summary["requires_rebuild"] = True
         if telemetry.get("status") != "ready":
@@ -4527,6 +4589,8 @@ class CourseVulnGymBatchRunner:
                     else False
                 ),
                 "verifier_max_turns": self.verifier_max_turns,
+                "enable_observation_compaction": self.enable_observation_compaction,
+                "early_stop_zero_growth_turns": self.early_stop_zero_growth_turns,
                 "tail_fallback_cap": self.tail_fallback_cap,
                 "semantic_search": self.semantic_search,
                 "neural_rerank": self.neural_rerank,
@@ -4902,6 +4966,10 @@ def main(argv: list[str] | None = None) -> int:
         settings=settings,
         enable_verifier=args.enable_verifier,
         verifier_max_turns=args.verifier_max_turns,
+        enable_observation_compaction=getattr(
+            settings, "enable_observation_compaction", True),
+        early_stop_zero_growth_turns=getattr(
+            settings, "early_stop_zero_growth_turns", 2),
         cache_dir=args.offline_cache,
         allow_downloads=args.allow_downloads,
         case_history_root=args.case_history_root,
