@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canStopTask, createStopRequest, createTaskReader, emptyDetails } from "./taskDetails.js";
 import {
   ArrowLeft,
   ChevronDown,
@@ -13,6 +14,7 @@ import { CourseCases } from "./components/course/CourseCases.js";
 import { CourseExamples } from "./components/course/CourseExamples.js";
 import { CourseRuns } from "./components/course/CourseRuns.js";
 import { CourseLegacy } from "./components/course/CourseLegacy.js";
+import { UsageCenter } from "./components/course/UsageCenter.js";
 import { cx } from "./components/course/ui.js";
 const DashboardView = lazy(() => import("./components/DashboardView.js").then((m) => ({ default: m.DashboardView })));
 const AgentTopologyView = lazy(() => import("./components/AgentTopologyView.js").then((m) => ({ default: m.AgentTopologyView })));
@@ -30,12 +32,8 @@ import {
   CourseCasesOverview,
   CourseDeliveryOverview,
   CourseSuiteOverview,
-  DomainEvent,
-  Evidence,
-  ReportResult,
   StageReport,
   Task,
-  VulnerabilityCandidate,
 } from "./types.js";
 
 const PAGE_META: Record<ActiveTab, { title: string; subtitle: string }> = {
@@ -44,6 +42,7 @@ const PAGE_META: Record<ActiveTab, { title: string; subtitle: string }> = {
   cases: { title: "案例与推理剧场", subtitle: "推理时间轴、事实图与差分验证" },
   examples: { title: "样例库", subtitle: "三库扩展样例与运行状态" },
   runs: { title: "实时任务控制台", subtitle: "任务、事件与产出" },
+  usage: { title: "模型用量中心", subtitle: "授权、预算、计量与对账边界" },
   legacy: { title: "旧版实验台", subtitle: "上一版课程页面（对照保留）" },
   testlab: { title: "漏洞测试实验室", subtitle: "旧版：源码 / 二进制 / 加壳" },
   acceptance: { title: "验收矩阵", subtitle: "旧版：A/B/C 组验收" },
@@ -57,7 +56,7 @@ const PAGE_META: Record<ActiveTab, { title: string; subtitle: string }> = {
   api: { title: "API 控制台", subtitle: "旧版：接口调试" },
 };
 
-const COURSE_TABS: ActiveTab[] = ["overview", "benchmarks", "cases", "examples", "runs", "legacy"];
+const COURSE_TABS: ActiveTab[] = ["overview", "benchmarks", "cases", "examples", "runs", "usage", "legacy"];
 
 function initialTabFromUrl(): ActiveTab {
   try {
@@ -102,11 +101,19 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>(initialTabFromUrl);
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | undefined>(undefined);
 
-  const [events, setEvents] = useState<DomainEvent[]>([]);
-  const [findings, setFindings] = useState<VulnerabilityCandidate[]>([]);
-  const [evidence, setEvidence] = useState<Evidence[]>([]);
-  const [report, setReport] = useState<ReportResult | null>(null);
-
+  const [reader] = useState(() => createTaskReader());
+  const [stopRequest] = useState(() => createStopRequest());
+  const launchPending = useRef(false);
+  const [details, setDetails] = useState(() => emptyDetails(""));
+  const [detailRevision, refreshDetails] = React.useReducer((n: number) => n + 1, 0);
+  const taskListRequest = useRef(0);
+  const courseRequest = useRef(0);
+  const activeTask = tasks.find(task => task.task_id === activeTaskId) ?? null;
+  const selectedId = activeTask?.task_id;
+  const detailKey = JSON.stringify([selectedId, activeTask?.metadata?.run_id, activeTask?.updated_at, detailRevision]);
+  const withReport = activeTask?.status === "completed" || activeTask?.status === "failed" || activeTab === "report";
+  const { events, findings, evidence, report, unavailable } =
+    details.key === detailKey ? details : emptyDetails(detailKey);
   const [suite, setSuite] = useState<CourseSuiteOverview | null>(null);
   const [cases, setCases] = useState<CourseCasesOverview | null>(null);
   const [delivery, setDelivery] = useState<CourseDeliveryOverview | null>(null);
@@ -131,11 +138,14 @@ export default function App() {
   };
 
   const fetchTasks = useCallback(async (): Promise<Task[]> => {
+    const revision = ++taskListRequest.current;
     try {
       const res = await fetch("/api/tasks?limit=100&exclude_noise=true");
       if (res.ok) {
         const data: Task[] = await res.json();
+        if (revision !== taskListRequest.current) return [];
         setTasks(data);
+        refreshDetails();
         const meaningful = data.filter((task) => !isNoiseTask(task));
         setActiveTaskId((current) => {
           if (current && meaningful.some((task) => task.task_id === current)) return current;
@@ -150,6 +160,7 @@ export default function App() {
   }, []);
 
   const loadCourseData = useCallback(async () => {
+    const revision = ++courseRequest.current;
     try {
       const [suiteRes, casesRes, deliveryRes, stageRes] = await Promise.all([
         fetch("/api/course-suite/overview"),
@@ -157,54 +168,34 @@ export default function App() {
         fetch("/api/course-delivery/overview"),
         fetch("/api/stage-report/latest"),
       ]);
-      if (suiteRes.ok) setSuite(await suiteRes.json());
-      if (casesRes.ok) setCases(await casesRes.json());
-      if (deliveryRes.ok) setDelivery(await deliveryRes.json());
-      if (stageRes.ok) setStageReport(await stageRes.json());
+      const [nextSuite, nextCases, nextDelivery, nextStage] = await Promise.all(
+        [suiteRes, casesRes, deliveryRes, stageRes].map(res => res.ok ? res.json().catch(() => null) : null),
+      );
+      if (revision !== courseRequest.current) return;
+      setSuite(nextSuite);
+      setCases(nextCases);
+      setDelivery(nextDelivery);
+      setStageReport(nextStage);
     } catch (err) {
+      if (revision !== courseRequest.current) return;
+      setCases(null);
+      setDelivery(null);
       console.error("Failed to load course data:", err);
     } finally {
+      if (revision !== courseRequest.current) return;
       setCourseLoading(false);
     }
   }, []);
 
-  const refreshReport = useCallback(async (taskId: string): Promise<void> => {
-    try {
-      const response = await fetch(`/api/tasks/${taskId}/report`);
-      if (response.ok) {
-        setReport(await response.json());
-      } else {
-        setReport(null);
-      }
-    } catch (error) {
-      console.error("Failed to refresh report:", error);
-      setReport(null);
-    }
-  }, []);
+  useEffect(() => {
+    if (selectedId) void reader.load(selectedId, detailKey, withReport, setDetails);
+    else setDetails(emptyDetails(""));
+    return reader.invalidate;
+  }, [reader, selectedId, detailKey, withReport]);
 
-  const fetchActiveTaskData = useCallback(
-    async (taskId: string, includeReport = false) => {
-      try {
-        const [eventsRes, findingsRes, evidenceRes] = await Promise.all([
-          fetch(`/api/tasks/${taskId}/events`),
-          fetch(`/api/tasks/${taskId}/findings`),
-          fetch(`/api/tasks/${taskId}/evidence`),
-        ]);
-        if (eventsRes.ok) setEvents(await eventsRes.json());
-        if (findingsRes.ok) setFindings(await findingsRes.json());
-        if (evidenceRes.ok) setEvidence(await evidenceRes.json());
-        if (includeReport) {
-          await refreshReport(taskId);
-        } else {
-          setReport(null);
-        }
-      } catch (err) {
-        console.error("Failed to fetch task details:", err);
-      }
-    },
-    [refreshReport],
-  );
-
+  useEffect(() => {
+    setSelectedEvidenceId(undefined);
+  }, [selectedId]);
   useEffect(() => {
     const init = async () => {
       setIsLoading(true);
@@ -215,19 +206,6 @@ export default function App() {
   }, [fetchTasks, loadCourseData]);
 
   useEffect(() => {
-    if (activeTaskId) {
-      const selected = tasks.find((task) => task.task_id === activeTaskId);
-      void fetchActiveTaskData(activeTaskId, selected?.status === "completed");
-    }
-  }, [activeTaskId, fetchActiveTaskData, tasks]);
-
-  useEffect(() => {
-    if (activeTab === "report" && activeTaskId) {
-      void refreshReport(activeTaskId);
-    }
-  }, [activeTab, activeTaskId, refreshReport]);
-
-  useEffect(() => {
     const timer = window.setInterval(() => {
       void loadCourseData();
     }, 30_000);
@@ -236,17 +214,12 @@ export default function App() {
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
-    const refreshed = await Promise.all([fetchTasks(), loadCourseData()]);
-    const nextTasks = refreshed[0] as Task[];
-    if (activeTaskId) {
-      const selected = nextTasks.find((task) => task.task_id === activeTaskId);
-      await fetchActiveTaskData(activeTaskId, selected?.status === "completed");
-    }
+    await Promise.all([fetchTasks(), loadCourseData()]);
     setIsRefreshing(false);
   };
 
   const handleTriggerRun = async () => {
-    if (!activeTaskId || isRunning) return;
+    if (!activeTaskId || isRunning || launchPending.current) return;
     const taskId = activeTaskId;
     const selected = tasks.find((task) => task.task_id === taskId);
     if (selected?.status !== "created") {
@@ -256,6 +229,7 @@ export default function App() {
       });
       return;
     }
+    launchPending.current = true;
     setIsRunning(true);
     setRunningTaskId(taskId);
     setIsCancelling(false);
@@ -265,19 +239,20 @@ export default function App() {
       if (!res.ok) throw new Error(await readApiError(res, "Pipeline run failed"));
       const finishedTask: Task = await res.json();
       await fetchTasks();
-      await fetchActiveTaskData(taskId, true);
       if (finishedTask.status === "failed") {
         const wasCancelled = finishedTask.metadata?.termination?.termination_reason === "cancelled";
         setNotice({
           kind: "error",
-          text: wasCancelled ? "任务已取消；已生成的证据和报告已保留。" : finishedTask.error || "任务执行失败。",
+          text: `任务 ${taskId} ${wasCancelled ? "已取消" : finishedTask.error || "执行失败"}`,
         });
       } else {
-        setNotice({ kind: "success", text: "多智能体审计已完成，证据链与报告已刷新。" });
+        setNotice({ kind: "success", text: "已完成任务 " + taskId });
       }
     } catch (err) {
       setNotice({ kind: "error", text: err instanceof Error ? err.message : "Pipeline run failed" });
     } finally {
+      launchPending.current = false;
+      stopRequest.clear();
       setIsRunning(false);
       setRunningTaskId(null);
       setIsCancelling(false);
@@ -285,18 +260,18 @@ export default function App() {
   };
 
   const handleCancelRun = async () => {
-    if (!runningTaskId || isCancelling) return;
+    if (!canStopTask(selectedId, runningTaskId, isCancelling)) return;
     setIsCancelling(true);
     try {
-      const response = await fetch(`/api/tasks/${runningTaskId}/cancel`, { method: "POST" });
+      const response = await stopRequest.send(selectedId, runningTaskId);
+      if (!response) return;
       if (!response.ok) throw new Error(await readApiError(response, "Task cancellation failed"));
-      setNotice({ kind: "error", text: "已请求停止任务，正在保存当前证据。" });
+      setNotice({ kind: "success", text: "已请求停止任务 " + selectedId + "，等待任务结束。" });
     } catch (err) {
       setIsCancelling(false);
       setNotice({ kind: "error", text: err instanceof Error ? err.message : "Task cancellation failed" });
     }
   };
-
   const handleLaunchNewTask = async (
     targetPath: string,
     targetType: "source" | "binary",
@@ -305,6 +280,8 @@ export default function App() {
     _preserveScroll = false,
     targetMetadata?: Record<string, unknown>,
   ): Promise<boolean> => {
+    if (isRunning || launchPending.current) return false;
+    launchPending.current = true;
     setIsRunning(true);
     setRunningTaskId(null);
     setIsCancelling(false);
@@ -330,7 +307,6 @@ export default function App() {
       if (!runResponse.ok) throw new Error(await readApiError(runResponse, "Pipeline run failed"));
       const finishedTask: Task = await runResponse.json();
       await fetchTasks();
-      await fetchActiveTaskData(newTask.task_id, true);
       if (finishedTask.status === "failed") {
         setNotice({ kind: "error", text: finishedTask.error || "任务执行失败。" });
         return false;
@@ -341,6 +317,8 @@ export default function App() {
       setNotice({ kind: "error", text: err instanceof Error ? err.message : "Failed to launch task" });
       return false;
     } finally {
+      launchPending.current = false;
+      stopRequest.clear();
       setIsRunning(false);
       setRunningTaskId(null);
       setIsCancelling(false);
@@ -359,35 +337,19 @@ export default function App() {
     return meaningful;
   }, [tasks, activeTaskId]);
 
-  const activeTask =
-    visibleTasks.find((task) => task.task_id === activeTaskId) ||
-    visibleTasks[0] ||
-    tasks.find((task) => task.task_id === activeTaskId) ||
-    null;
-
   const handleInspectEvidence = (evidenceId: string) => {
     setSelectedEvidenceId(evidenceId);
     setActiveTab("evidence");
   };
 
-  const handleOpenLabTask = async (taskId: string) => {
+  const openLabTask = async (taskId: string, tab: ActiveTab) => {
     const refreshed = await fetchTasks();
-    const selected = refreshed.find((task) => task.task_id === taskId);
-    if (!selected) return;
+    if (!refreshed.some(task => task.task_id === taskId)) return;
     setActiveTaskId(taskId);
-    await fetchActiveTaskData(taskId, selected.status === "completed");
-    setActiveTab("evidence");
+    setActiveTab(tab);
   };
-
-  const handleOpenLabDossier = async (taskId: string) => {
-    const refreshed = await fetchTasks();
-    const selected = refreshed.find((task) => task.task_id === taskId);
-    if (!selected) return;
-    setActiveTaskId(taskId);
-    await fetchActiveTaskData(taskId, selected.status === "completed");
-    setActiveTab("vulnerabilities");
-  };
-
+  const handleOpenLabTask = (taskId: string) => openLabTask(taskId, "evidence");
+  const handleOpenLabDossier = (taskId: string) => openLabTask(taskId, "vulnerabilities");
   const selectTab = (tab: ActiveTab) => {
     setActiveTab(tab);
     try {
@@ -402,10 +364,7 @@ export default function App() {
 
   const handleSelectTask = (taskId: string) => {
     setActiveTaskId(taskId);
-    const selected = tasks.find((task) => task.task_id === taskId);
-    void fetchActiveTaskData(taskId, selected?.status === "completed");
   };
-
   const handleOpenCase = (caseId: string) => {
     setSelectedCaseId(caseId);
     selectTab("cases");
@@ -488,7 +447,7 @@ export default function App() {
             findings={findings}
             evidenceList={evidence}
             onInspectEvidence={handleInspectEvidence}
-            onReviewSaved={() => refreshReport(activeTask.task_id)}
+            onReviewSaved={async () => refreshDetails()}
           />
         );
       case "poc":
@@ -505,10 +464,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, activeTask, events, evidence, findings, isRunning, report, selectedEvidenceId]);
 
+  const ledger = cases?.source === "course_ledger" && cases.qualification_status === "evaluated" ? cases : null;
   const courseContent = (
     <>
       {activeTab === "overview" && (
         <CourseOverview
+          ledger={ledger}
           delivery={delivery}
           loading={courseLoading}
           onOpenCases={() => selectTab("cases")}
@@ -538,6 +499,8 @@ export default function App() {
       {activeTab === "examples" && <CourseExamples />}
       {activeTab === "runs" && (
         <CourseRuns
+          key={selectedId}
+          runningTaskId={runningTaskId}
           tasks={visibleTasks}
           activeTask={activeTask}
           events={events}
@@ -545,7 +508,7 @@ export default function App() {
           evidenceCount={evidence.length}
           loading={isLoading}
           isRunning={isRunning}
-          canCancel={Boolean(runningTaskId)}
+          canCancel={canStopTask(selectedId, runningTaskId, isCancelling)}
           onSelectTask={handleSelectTask}
           onOpenTab={selectTab}
           onRun={handleTriggerRun}
@@ -553,6 +516,7 @@ export default function App() {
           onRefresh={handleRefresh}
         />
       )}
+      {activeTab === "usage" && <UsageCenter />}
       {activeTab === "legacy" && <CourseLegacy onOpenTab={selectTab} />}
     </>
   );
@@ -562,13 +526,9 @@ export default function App() {
       <CourseSidebar
         activeTab={activeTab}
         onSelect={selectTab}
-        submittedBenchmark={delivery?.counts.submitted_benchmark ?? 0}
-        required={delivery?.requirements.total_benchmark.required ?? 10}
-        official={[
-          delivery?.requirements.vulngym,
-          delivery?.requirements.cybergym,
-          delivery?.requirements.exploitgym,
-        ].filter((item) => item?.satisfied).length}
+        eligible={ledger?.counts.eligible ?? null}
+        required={ledger?.requirements.independent_high_risk.required ?? 10}
+        official={ledger?.counts.official ?? null}
         taskCount={visibleTasks.length}
       />
 
@@ -668,6 +628,11 @@ export default function App() {
         )}
 
         <main className="flex-1 px-4 py-5 sm:px-6">
+          {activeTask && unavailable.length > 0 && (isLegacyTab || activeTab === "runs") && (
+            <p role="status" className="mb-3 text-xs text-amber-800">
+              任务 {selectedId} 的部分数据不可用（{unavailable.join("、")}），请刷新重试。
+            </p>
+          )}
           {isLegacyTab && (
             <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-2.5">
               <button
@@ -686,6 +651,7 @@ export default function App() {
           )}
           {isLegacyTab ? (
             <Suspense
+              key={selectedId}
               fallback={
                 <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-xs font-semibold text-slate-500">
                   正在按需加载旧版模块...

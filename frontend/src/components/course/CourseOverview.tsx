@@ -2,8 +2,6 @@ import React from "react";
 import {
   ArrowUpRight,
   BookOpenCheck,
-  CheckCircle2,
-  Clock3,
   FolderGit2,
   Layers,
   ShieldCheck,
@@ -11,11 +9,12 @@ import {
   Target,
   TrendingUp,
 } from "lucide-react";
-import { CourseDeliveryOverview } from "../../types.js";
+import { CourseCasesOverview, CourseDeliveryOverview } from "../../types.js";
 import { Badge, Surface, cx } from "./ui.js";
 import { CertificateStatsCard } from "./EvidenceCertificates.js";
 
 interface CourseOverviewProps {
+  ledger: CourseCasesOverview | null;
   delivery: CourseDeliveryOverview | null;
   loading: boolean;
   onOpenCases: () => void;
@@ -60,6 +59,7 @@ const BarList: React.FC<{ entries: Array<[string, number]>; tone: "teal" | "indi
 };
 
 export const CourseOverview: React.FC<CourseOverviewProps> = ({
+  ledger,
   delivery,
   loading,
   onOpenCases,
@@ -73,8 +73,7 @@ export const CourseOverview: React.FC<CourseOverviewProps> = ({
   const cweEntries = Object.entries(byCwe).sort((a, b) => b[1] - a[1]).slice(0, 8);
   const projectEntries = Object.entries(byProject).sort((a, b) => b[1] - a[1]).slice(0, 8);
   const submittedBenchmark = counts?.submitted_benchmark ?? 0;
-  const required = requirements?.total_benchmark.required ?? 10;
-  const satisfied = requirements?.total_benchmark.satisfied ?? submittedBenchmark >= required;
+  const evaluated = ledger?.source === "course_ledger" && ledger.qualification_status === "evaluated";
   const featured = (delivery?.cases ?? [])
     .filter((item) => item.disposition === "报送" && (item.has_fact_graph || item.reasoning_steps > 0))
     .slice(0, 6);
@@ -87,26 +86,26 @@ export const CourseOverview: React.FC<CourseOverviewProps> = ({
 
   const metrics = [
     {
-      label: "报送独立 Benchmark 案例",
+      label: "Benchmark 报送",
       value: submittedBenchmark,
-      hint: `另有 ${counts?.submitted_0day ?? 0} 例自主 0day，合计 ${counts?.submitted_total ?? 0} 例`,
+      hint: `其他报送 ${counts?.submitted_other ?? counts?.submitted_0day ?? 0} 例，合计 ${counts?.submitted_total ?? 0} 例`,
       icon: ShieldCheck,
     },
     {
-      label: "具备完整推理轨迹",
+      label: "检出步骤或事实图",
       value: counts?.with_reasoning_trace ?? 0,
       hint: "含交互轨迹 / 决策流水线 / 白盒推理",
       icon: BookOpenCheck,
     },
     {
       label: "覆盖 CWE 类型",
-      value: Object.keys(byCwe).length,
+      value: counts?.cwe_types ?? Object.keys(byCwe).length,
       hint: "按报告基本信息表归一统计",
       icon: Layers,
     },
     {
-      label: "覆盖真实项目",
-      value: Object.keys(byProject).length,
+      label: "产品标签数",
+      value: counts?.project_labels ?? Object.keys(byProject).length,
       hint: "产品维度去重",
       icon: FolderGit2,
     },
@@ -133,8 +132,7 @@ export const CourseOverview: React.FC<CourseOverviewProps> = ({
               {HERO_CHAIN.join(" → ")}
             </p>
             <p className="mt-3 max-w-xl text-[11px] leading-relaxed text-slate-400">
-              每个案例都能回放到具体步骤：谁读了多少行源码、假设如何演进、反证检查了什么、
-              官方差分判分结果是什么，而不是一次无法复核的模型结论。
+              交付包展示已登记的材料。独立根因和专项结果按台账核验，两个统计范围可能不同。
             </p>
             <div className="mt-5 flex flex-wrap gap-2">
               <button
@@ -159,35 +157,25 @@ export const CourseOverview: React.FC<CourseOverviewProps> = ({
           <div className="w-full shrink-0 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 lg:w-[280px]">
             <div className="flex items-center justify-between">
               <span className="font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-slate-400">
-                报送独立 Benchmark
+                台账合格独立案例
               </span>
-              <Badge tone={satisfied ? "green" : "amber"} dot>
-                {satisfied ? "已达标" : "进行中"}
+              <Badge tone={evaluated && ledger.course_requirements_met ? "green" : "amber"} dot>
+                {!evaluated ? "待核验" : ledger.course_requirements_met ? "台账条件满足" : "台账条件未满足"}
               </Badge>
             </div>
             <div className="mt-2 flex items-end gap-1.5">
               <span className="font-mono text-4xl font-black leading-none text-slate-900">
-                {submittedBenchmark}
+                {evaluated ? ledger.counts.eligible : "—"}
               </span>
-              <span className="pb-1 font-mono text-base font-bold text-slate-400">/ {required}</span>
+              <span className="pb-1 font-mono text-base font-bold text-slate-400">/ {evaluated ? ledger.requirements.independent_high_risk.required : 10}</span>
             </div>
-            <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-200/70">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-teal-400 to-emerald-500 transition-[width] duration-700"
-                style={{ width: `${Math.min(100, Math.round((submittedBenchmark / Math.max(1, required)) * 100))}%` }}
-              />
-            </div>
+            <p className="mt-3 text-[10px] text-slate-500">以下为交付包报送数，专项核验见三基准页。</p>
             <div className="mt-3 grid grid-cols-3 gap-2">
               {benchmarkCells.map((cell) => (
                 <div key={cell.key} className="rounded-xl border border-slate-200 bg-white px-2 py-1.5">
                   <div className="truncate text-[9px] font-semibold text-slate-400">{cell.label}</div>
                   <div className="mt-0.5 flex items-center gap-1 font-mono text-[11px] font-bold text-slate-700">
-                    {cell.value?.satisfied ? (
-                      <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                    ) : (
-                      <Clock3 className="h-3 w-3 text-amber-500" />
-                    )}
-                    {cell.value?.actual ?? 0}/{cell.value?.required ?? 1}
+                    {cell.value?.actual ?? "—"} 例
                   </div>
                 </div>
               ))}
@@ -208,7 +196,7 @@ export const CourseOverview: React.FC<CourseOverviewProps> = ({
                 <Icon className="h-4 w-4 text-slate-300" />
               </div>
               <div className="mt-2 font-mono text-3xl font-black text-slate-900">
-                {loading && !delivery ? "—" : metric.value}
+                {!delivery ? "—" : metric.value}
               </div>
               <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">{metric.hint}</p>
             </Surface>

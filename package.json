@@ -10,7 +10,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:frontend": "node --test tests/frontend/task-identity.test.cjs tests/frontend/model-usage.test.cjs"
   },
   "dependencies": {
     "lucide-react": "^1.16.0",

@@ -32,5 +32,7 @@ jobs:
       - run: npm ci
       - name: Frontend typecheck
         run: npm run lint
+      - name: Frontend state and course projections
+        run: npm run test:frontend
       - name: Frontend build
         run: npm run build

@@ -26,6 +26,7 @@ interface CourseRunsProps {
   evidenceCount: number;
   loading: boolean;
   isRunning: boolean;
+  runningTaskId: string | null;
   canCancel: boolean;
   onSelectTask: (taskId: string) => void;
   onOpenTab: (tab: ActiveTab) => void;
@@ -102,6 +103,7 @@ export const CourseRuns: React.FC<CourseRunsProps> = ({
   evidenceCount,
   loading,
   isRunning,
+  runningTaskId,
   canCancel,
   onSelectTask,
   onOpenTab,
@@ -190,12 +192,13 @@ export const CourseRuns: React.FC<CourseRunsProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-3 py-2 text-xs font-bold text-white hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Play className="h-3.5 w-3.5" />
-                {isRunning ? "执行中" : "启动任务"}
+                {isRunning ? (runningTaskId === activeTask.task_id ? "执行中" : "其他任务执行中") : "启动任务"}
               </button>
-              {isRunning && canCancel && (
+              {isRunning && canCancel && runningTaskId === activeTask.task_id && (
                 <button
                   type="button"
                   onClick={onCancel}
+                  title={`停止任务 ${activeTask.task_id}`}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
                 >
                   <Square className="h-3.5 w-3.5" />

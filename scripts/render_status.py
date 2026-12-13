@@ -21,6 +21,10 @@ from datetime import date
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from vulnagent.cases.case_ledger import CaseLedger  # noqa: E402
+from vulnagent.cases.course_evidence_audit import audit_case_evidence  # noqa: E402
 MANIFEST = REPO_ROOT / "artifacts" / "course_delivery" / "manifest.json"
 LEDGER = REPO_ROOT / "artifacts" / "course_cases_ledger.json"
 STATUS = REPO_ROOT / "docs" / "current" / "status.md"
@@ -81,12 +85,41 @@ def render_table() -> str:
             if isinstance(row.get("missing_fields"), int)
             and row["missing_fields"] >= 8
         ]
-        lines += ["", f"- 缺失必填字段 ≥ 8 的案例：{len(missing)} 个。"]
-        for folder, count in missing[:20]:
-            lines.append(f"  - `{folder}`：{count} 项缺失（文档字段未提供，不推定）")
+        lines += ["", f"- 缺失必填字段 ≥ 8 的案例：{len(missing)} 个"
+                         "（字段缺失仅表示清单不全，原件仍须逐案核对）。"]
     if isinstance(ledger, list):
         keys = Counter(str(row.get("key") or "") for row in ledger if isinstance(row, dict))
-        lines += ["", f"- 案例台账条目：{len(ledger)} 条（`course_cases_ledger.json`）。"]
+        try:
+            case_ledger = CaseLedger.load_json(LEDGER)
+            case_ledger.validate()
+            audit = audit_case_evidence(
+                case_ledger,
+                REPO_ROOT,
+                manifest=manifest if isinstance(manifest, dict) else None,
+            )
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            case_ledger = None
+            audit = None
+        if audit is not None:
+            counts = audit["counts"]
+            lines += [
+                "",
+                f"- 案例台账条目：{len(ledger)} 条；严格合格独立根因 "
+                f"{counts['strict_eligible_roots']}/{counts['course_requirement']}；"
+                f"原件可回查后 "
+                f"{counts['strict_eligible_roots_with_available_originals']}/"
+                f"{counts['course_requirement']}；"
+                f"历史声明合格 {counts['recorded_eligible']}；"
+                f"官方判分原件缺失 {counts['official_originals_missing']}。",
+            ]
+            missing = audit["official_originals_missing"]
+            for item in missing:
+                lines.append(
+                    f"  - `{item['case_id']}` 原件 {item['status']}："
+                    f"`{item['declared']}`（不替换、不计入发布视图）"
+                )
+        else:
+            lines += ["", f"- 案例台账条目：{len(ledger)} 条（`course_cases_ledger.json`）。"]
         dupes = [key for key, hit in keys.items() if key and hit > 1]
         if dupes:
             lines.append(f"  - 重复 key：{', '.join(sorted(dupes))}")

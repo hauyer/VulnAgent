@@ -1,6 +1,6 @@
 # 当前项目文档索引
 
-更新：2026-11-14。此目录同时保存现行依据和历史快照。先按本页选择文档；带日期的旧审查、计划、案例清单和阶段报告只说明生成时的工作区，不覆盖最新状态。
+更新：2026-12-13。此目录同时保存现行依据和历史快照。先按本页选择文档；带日期的旧审查、计划、案例清单和阶段报告只说明生成时的工作区，不覆盖最新状态。
 
 ## 当前权威入口
 
@@ -15,6 +15,10 @@
 - [课程要求](requirements.md)：按用户提供的《课程考核.pptx》转写。课程测试集和 Benchmark 仍按用户安排暂缓。
 - [项目目标](project_goal.md)：当前研究范围与授权边界。
 - [项目现状](status.md)：带日期的实现状态和证据限制。
+- [能力改造与验证边界（2026-12-13）](capability_overhaul_2026-12-13.md)：报告判据、课程原件回查、评价口径与后续边界。
+- [课程案例证据审计（2026-12-13）](../../artifacts/experiments/capability-audit-20261213/case_evidence_audit/case_evidence_audit.md)：逐案严格资格、官方判分原件摘要与缺失候选；只读，不替换台账。
+- [证据与预算感知假设组合调度（2026-12-13）](hypothesis_portfolio_2026-12-13.md)：研究回合中按静态证据、动态 support/oppose、失败记忆和实测预算差选择下一条假设；只排序，不改终态。
+- [官方 judge 路径完整性修复（2026-12-13）](judge_path_integrity_2026-12-13.md)：Stage 5 的 12/27 个 `judge_rejected` 是空 judge 路径造成的假阴性；修复后记录 `judge_unavailable`，历史 manifest 只审计不重写。
 - [面向前沿能力的闭环开发规范（2026-10-30 更新）](frontier_capability_development_guide_2026-10-22.md)：现行完整工程蓝图，含前沿项目对照、模型路由/辅助推理、Provider 鲁棒性、上下文证据、端点定位、无人值守闭环、分阶段实现与验收；计划不代表已实现。
 - [自主研究方向探测与选择](autonomous_direction_triage_2026-10-21.md)：Discovery 内 RAR5 / 7z / xz 的实测 triage 接线、证据边界和限制。
 - [研究记忆缓存设计（2026-10-26）](research_memory_cache_2026-10-26.md)：身份绑定、空间上限、TTL、复用规则与权威边界。

@@ -15,6 +15,7 @@ import {
   PatchCertificateRecord,
   PatchCertificatesProjection,
   TaskCertificatesProjection,
+  reviewPresentation,
 } from "../../types.js";
 import { Badge, CopyText, Tone, cx, shortSha } from "./ui.js";
 
@@ -51,6 +52,32 @@ const KeyValue: React.FC<{ label: string; children: React.ReactNode }> = ({ labe
 
 const fmtNumber = (value?: number | null, suffix = ""): string =>
   typeof value === "number" ? `${value}${suffix}` : "—";
+
+/**
+ * One badge vocabulary for patch acceptance.
+ *
+ * A certificate carrying `verified: true` is NOT enough: `review_status` decides
+ * the claim, so a rejection or a conflict is never rendered as a pass.  A
+ * simulated record is labelled as simulated regardless of its other flags.
+ */
+export const PatchReviewBadge: React.FC<{ record: PatchCertificateRecord }> = ({ record }) => {
+  const presentation = reviewPresentation(record.review_status, {
+    simulated: record.simulated === true,
+  });
+  return (
+    <Badge tone={presentation.tone} dot>
+      {presentation.label}
+    </Badge>
+  );
+};
+
+export const projectionWarning = (record: PatchCertificateRecord): string | null => {
+  if (record.projection_valid !== false) return null;
+  const count = typeof record.original_record_count === "number"
+    ? `（原始 ${record.original_record_count} 条）`
+    : "";
+  return `投影不自洽${count}：已按当前证据重新计算，不沿用历史统计。`;
+};
 
 /** Collapsible hash card for one `execution-certificate/1` payload. */
 export const ExecutionCertificateCard: React.FC<{ entry: CertificateAuditEntry }> = ({ entry }) => {
@@ -119,18 +146,31 @@ export const PatchRegressionCard: React.FC<{ record: PatchCertificateRecord }> =
       ? "未记录"
       : semantic.passed === false
         ? `拦截 ${semanticFlags.join("/") || ""}`.trim()
-        : "通过";
+        : semantic.passed === true ? "通过" : "未记录";
   const pct =
     typeof record.ft_baseline === "number" && record.ft_baseline > 0 && typeof record.ft_fixed === "number"
       ? Math.round(((record.ft_fixed - record.ft_baseline) / record.ft_baseline) * 10000) / 100
       : null;
+  const warning = projectionWarning(record);
+  const acceptance = record.behavior_regression?.acceptance;
+  const acceptanceTone: Tone =
+    acceptance?.status === "verified" && acceptance.accepted
+      ? "green"
+      : acceptance?.status === "unverified"
+        ? "amber"
+        : "slate";
+  const acceptanceErrors = acceptance?.errors ?? [];
+  const projection = record.acceptance_projection;
+  const missingOriginals = projection?.missing_originals ?? [];
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex flex-wrap items-center gap-2">
-        {record.verified ? (
-          <Badge tone="green" dot><ShieldCheck className="h-3 w-3" />verified</Badge>
-        ) : (
-          <Badge tone="amber" dot><ShieldX className="h-3 w-3" />未通过</Badge>
+        <PatchReviewBadge record={record} />
+        {record.recorded_verified === true && record.review_status !== "verified" && (
+          <Badge tone="slate" className="px-1.5 py-0 text-[9px]">历史记录曾标记通过</Badge>
+        )}
+        {record.counted_with && (
+          <Badge tone="slate" className="px-1.5 py-0 text-[9px]">并入 {shortSha(record.counted_with, 10)}</Badge>
         )}
         <span className="font-mono text-[10px] font-bold text-slate-700">
           {record.candidate_id ?? record.target ?? "—"}
@@ -145,6 +185,69 @@ export const PatchRegressionCard: React.FC<{ record: PatchCertificateRecord }> =
           回归明细 / diff
         </button>
       </div>
+      {warning && <p className="mt-2 break-words text-xs text-amber-800">{warning}</p>}
+      {acceptance && (
+        <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone={acceptanceTone} className="px-1.5 py-0 text-[9px]">
+              严格验收 {acceptance.status}
+            </Badge>
+            <span className="text-[10px] text-slate-600">
+              必测 {acceptance.required_passed ?? 0}/{acceptance.required_total ?? 0} pass · 失败{" "}
+              {acceptance.required_failed ?? 0} · 未知 {acceptance.required_unknown ?? 0}
+            </span>
+            <span className="text-[10px] text-slate-500">
+              功能有效 {acceptance.functional_validation ? "true" : "false"}
+            </span>
+          </div>
+          {acceptanceErrors.length > 0 && (
+            <p className="mt-1 break-words font-mono text-[9px] text-amber-800">
+              {acceptanceErrors.slice(0, 4).join(" · ")}
+              {acceptanceErrors.length > 4 ? ` · +${acceptanceErrors.length - 4}` : ""}
+            </p>
+          )}
+        </div>
+      )}
+      {projection && (
+        <div className="mt-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-600">
+            <span>
+              <b>历史声明</b>{" "}
+              {projection.historical_claim.recorded_verified ? "曾标记通过" : "未声明通过"}
+            </span>
+            <span>
+              <b>当前验收</b> {projection.current_acceptance.review_status}
+              {projection.current_acceptance.verified ? " / verified" : " / 不计通过"}
+              {projection.current_acceptance.verified
+                ? projection.current_acceptance.strict_verified
+                  ? " / 严格"
+                  : " / 非严格"
+                : ""}
+            </span>
+            <span className={missingOriginals.length ? "text-amber-800" : "text-emerald-700"}>
+              <b>缺失原件</b> {missingOriginals.length ? missingOriginals.join("、") : "无"}
+            </span>
+          </div>
+          {projection.current_acceptance.reasons.length > 0 && (
+            <p className="mt-1 break-words font-mono text-[9px] text-amber-800">
+              {projection.current_acceptance.reasons.slice(0, 4).join(" · ")}
+              {projection.current_acceptance.reasons.length > 4
+                ? ` · +${projection.current_acceptance.reasons.length - 4}`
+                : ""}
+            </p>
+          )}
+        </div>
+      )}
+      {record.review_status === "conflict" && (
+        <p className="mt-2 break-words text-xs text-amber-800">
+          同一候选/输入出现互相矛盾的记录，等待人工裁定，不按通过计数。
+          {(record.conflicting_records ?? []).length > 0 &&
+            ` 冲突记录：${(record.conflicting_records ?? []).map((id) => shortSha(id, 10)).join("、")}`}
+        </p>
+      )}
+      {record.review_reasons?.length ? (
+        <p className="mt-2 break-words text-xs text-amber-800">{record.review_reasons.join(" · ")}</p>
+      ) : null}
       <div className="mt-2 grid gap-2 sm:grid-cols-4">
         <KeyValue label="PoC before→after">
           {fmtNumber(record.poc_exit_code_before)}→{fmtNumber(record.poc_exit_code_after)}
@@ -228,12 +331,17 @@ export const CaseEvidencePanel: React.FC<{ detail: CourseDeliveryCaseDetail | nu
           <h3 className="text-sm font-bold text-slate-900">补丁回归门（PatchCertificate）</h3>
           {patches?.status ? <CertificateBadge status={patches.status} /> : null}
           <span className="ml-auto font-mono text-[9px] text-slate-400">
-            verified {patches?.verified_count ?? 0} / {patches?.count ?? 0}
+            完整验收 {patches?.policy === "patch-review/2" ? patches.verified_count : "待核"} · 严格原件齐备{" "}
+            {patches?.policy === "patch-review/2" ? patches.strict_verified_count ?? "—" : "—"} · 部分检查{" "}
+            {patches?.partial_count ?? "—"}
           </span>
         </div>
+        {patches?.association === "candidate_input_only" && (
+          <p className="mt-2 text-xs text-amber-800">候选和输入一致，交付材料缺少原构建哈希，尚未核对构建身份。</p>
+        )}
         {visiblePatches.length > 0 ? (
           <div className="mt-3 space-y-2">
-            {visiblePatches.slice(0, 6).map((record, index) => (
+            {visiblePatches.map((record, index) => (
               <PatchRegressionCard key={`${record.certificate_path ?? record.candidate_id}-${index}`} record={record} />
             ))}
           </div>
@@ -260,6 +368,19 @@ export const CertificateStatsCard: React.FC<{
     { label: "partial", value: counts.partial ?? 0, tone: "amber" as Tone },
     { label: "unavailable", value: counts.unavailable ?? 0, tone: "slate" as Tone },
   ];
+  const reviewRows = [
+    { label: "原始证书", value: patches?.raw_count },
+    { label: "去重记录", value: patches?.count },
+    { label: "独立候选", value: patches?.candidate_count },
+    { label: "历史通过", value: patches?.historical_verified_count },
+    { label: "缺失原件", value: patches?.missing_original_count },
+    { label: "部分检查", value: patches?.partial_count },
+    { label: "完整通过", value: patches?.verified_count },
+    { label: "严格原件齐备", value: patches?.strict_verified_count },
+    { label: "冲突", value: patches?.conflict_count },
+    { label: "重复", value: patches?.duplicate_count },
+    { label: "无法读取", value: patches?.unreadable_count },
+  ];
   return (
     <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -282,16 +403,26 @@ export const CertificateStatsCard: React.FC<{
           </div>
         ))}
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2">
-          <div className="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-400">patch verified</div>
+          <div className="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-400">严格修复验收</div>
           <div className="mt-0.5 text-lg font-black text-slate-900">
-            {patches?.verified_count ?? 0}
-            <span className="ml-1 text-[10px] font-bold text-slate-400">/ {patches?.count ?? 0}</span>
+            {patches?.policy === "patch-review/2" ? patches.strict_verified_count ?? 0 : "待核"}
+            <span className="ml-1 text-[10px] font-bold text-slate-400">项</span>
           </div>
         </div>
       </div>
+      <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5">
+        {reviewRows.map((row) => (
+          <div key={row.label} className="rounded-lg border border-slate-100 bg-white px-2 py-1.5">
+            <div className="text-[9px] text-slate-400">{row.label}</div>
+            <div className="font-mono text-[12px] font-bold text-slate-800">
+              {typeof row.value === "number" ? row.value : "—"}
+            </div>
+          </div>
+        ))}
+      </div>
       <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
-        数字来自 artifacts/certificate_audit_2026-12/certificates.json 与
-        artifacts/patch_loop_2026-12/**/patch_certificate.json；前端不估算、不补零。
+        计数全部来自后端投影；「历史通过」只表示旧记录曾声明通过，
+        「完整通过」才表示当前证据完整。缺字段显示破折号，不按 0 处理。
       </p>
     </div>
   );
@@ -315,8 +446,9 @@ export const TaskCertificatesPanel: React.FC<{ data: TaskCertificatesProjection 
           <Badge tone="green">complete {execution.counts?.complete ?? 0}</Badge>
           <Badge tone="amber">partial {execution.counts?.partial ?? 0}</Badge>
           <Badge tone="slate">unavailable {execution.counts?.unavailable ?? 0}</Badge>
-          <Badge tone={patches.verified_count > 0 ? "green" : "slate"}>
-            patch verified {patches.verified_count}/{patches.count}
+          <Badge tone={patches.policy === "patch-review/2" && (patches.strict_verified_count ?? 0) > 0 ? "green" : "slate"}>
+            完整补丁验收 {patches.policy === "patch-review/2" ? patches.verified_count : "待核"} · 严格{" "}
+            {patches.policy === "patch-review/2" ? patches.strict_verified_count ?? "—" : "—"}
           </Badge>
         </div>
         <div className="mt-3 space-y-2">

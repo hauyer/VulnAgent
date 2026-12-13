@@ -1,6 +1,6 @@
 # VulnAgent 开发 Agent 指南
 
-更新：2026-10-21。本文件面向修改本仓库的开发人员和 Coding Agent，规定正式主链、模块边界、扩展方式与完成标准。适用于整个仓库；更具体的子目录规则只能在其范围内补充，不能绕过公共契约和状态权限。
+更新：2026-12-12。本文件面向修改本仓库的开发人员和 Coding Agent，规定正式主链、模块边界、扩展方式与完成标准。适用于整个仓库；更具体的子目录规则只能在其范围内补充，不能绕过公共契约和状态权限。
 
 ## 1. 项目定位与阅读入口
 
@@ -11,6 +11,8 @@ VulnAgent 是面向自有或明确授权软件目标的多智能体漏洞研究�
 - [README.md](README.md)：安装、启动和基本入口。
 - [项目目标](docs/current/project_goal.md)、[项目现状](docs/current/status.md)：目标与带日期的证据边界。
 - [整体整改开发文档](docs/current/architecture_repair_plan_2026-10-16.md)：孤岛、重复流程和后续迁移方案。
+- [P0 加固记录](docs/current/p0_hardening_2026-12-12.md)、[P1/P2 可信度升级记录](docs/current/p1_p2_upgrade_2026-12-12.md)：判定严格化、租约、收据身份、展示投影与离线评价的当前证据边界。
+- [模型用量治理记录](docs/current/model_usage_governance_2026-12-12.md)：远程调用授权、持久化配额、usage 状态机、`model-usage/2` 清单与缓存身份的当前边界。
 - [现行课程要求](docs/current/requirements.md)：用户指定 PPT 的要求；旧课程文档和历史版本标题不代表当前目标。
 
 本文不维护阶段完成率、案例数量和测试通过数；这些数据放入带版本与运行身份的状态/实验记录。代码与文档不一致时，先核对实际调用与产物，再修正文档，不把计划补写成已完成。
@@ -130,6 +132,8 @@ Agent 使用 `BaseAgent.run(task, context) → AgentResult`。结果经 Pipeline
 
 Task 的 COMPLETED 只表示流程结束；不能据此推断发现漏洞、修复通过或课程通过。故障重现、根因支持、修复验证和课程判定分别记录。Reviewer、Report、CLI、UI 和模型不得升级漏洞状态。
 
+任务写入必须携带 `TaskLease`（`task_id` / `owner_id` / `generation`）。SQLite 在同一写事务内、写入前后各校验一次代次与有效期；未携带租约的写入只在当前无人持锁时允许（初始化、历史导入）。失去租约的执行不得再写 Task/Context，也不得把任务写成 FAILED。续租间隔按实际授予的租约时长推导；需要模拟“崩溃后过期”的测试应把 `task_leases.lease_until` 置 0，不要授予亚秒租约来省时间。
+
 ## 8. Evidence First
 
 正式候选必须引用实际 Evidence 对象，不能只生成 ID。原始输入、日志、栈、Sanitizer、源码/构建身份需可回查；文件哈希、run_id、task_id、target_id、candidate_id 的语义保持一致。
@@ -140,6 +144,12 @@ Longhaul checkpoint 还必须绑定执行 Runner 的稳定配置。用于 checkp
 
 `MODEL_REASONING_SUMMARY` 只能辅助解释。缺日志不等于无故障，缺覆盖不等于覆盖为 0，未知根因不等于独立漏洞；保留 unknown、unavailable、deferred 等真实状态。
 
+判定严格性：`JsonOutputOracle` 按 JSON 结构比较（`true`≠`1`，`5`≠`5.0`），`expected_values` 隐含必填字段，重复键与 NaN 一律 `fail`；无观测、未执行、超时为 `unknown`。文件身份只用完整 64-hex SHA-256，短摘要只作展示、不构成身份。读取证书投影先经 `read_patch_block` 校验内部统计自洽，不自洽即降级为未验证并标记 `projection_valid=false`。
+
+功能回归收据 `BehaviorReceipt`（schema `behavior-receipt/2`）必须绑定任务、候选、修补后构建、**预登记套件身份**（`behavior_suite_identity`，在修复前计算、不含文件路径）、生产者与观测清单摘要；`behavior_receipt_errors` 返回空才是可信。修复门只读注入的只读收据源（`ReadOnlyBehaviorReceipts`），缺失即 `{"status": "unavailable", "reason": "trusted_behavior_receipt_missing", "functional_validation": false}`；任务元数据里的自报通过标记一律不读。
+
+展示截断不是事实编辑：`OutputGuard` 只产出 `TextPreview`（原文长度、是否截断、原文 sha256）与 `runtime_metadata["visible_previews"]`，`Evidence.data`、`Finding.description/metadata`、消息 payload 必须逐字节保持不变。
+
 ## 9. 独立复核与报告
 
 复用 `verification/` 现有规则。不同项目/平台的构建与运行通过注入端口适配，不另建一个较弱的“是否有 ASan”判定器。
@@ -147,6 +157,10 @@ Longhaul checkpoint 还必须绑定执行 Runner 的稳定配置。用于 checkp
 复核要校验输入和源码身份、实际退出状态、故障机制与位置，适用时做同输入修复对照。缺固定版、构建/环境失败、异常退出或未知信号不能视为正常修复；预算内无崩溃不能自动反驳漏洞假设。
 
 报告只消费正式上下文。CLI conclusion、HTML/PDF 和界面是同一报告的投影；不能另算最终状态、独立案例数或验收通过率。参考复现、预置样例、人机协同、自主发现按来源标注。
+
+Reviewer 的判定输出是结构化问题，不是自然语言：`ReviewIssue(code, severity)` 中 severity 只有 `blocking` / `advisory`，code 必须在固定编码表内；`review_passed` 等价于"没有 blocking 问题"。外来任务的判定视为缺失而不是匹配；严重度未分级、根因共享、旧复核身份不一致只能是 advisory。界面按 `review_status` 统一词表（verified/partial/rejected/conflict/unverified/duplicate/unavailable/stale/simulated）渲染，禁止仅凭 `verified === true` 或"非 verified 即失败"的二分显示。
+
+终端任务的元数据附加/移除必须走比较交换（`compare_and_swap_metadata`，以 `updated_at` 为版本令牌，SQLite 在 `BEGIN IMMEDIATE` 内比较后写），冲突时重读重试；不允许先读后整写覆盖并发修改的键。
 
 ## 10. 工具执行与资源边界
 
@@ -183,6 +197,28 @@ Longhaul checkpoint 还必须绑定执行 Runner 的稳定配置。用于 checkp
 ## 12. 模型与第三方依赖
 
 业务模块依赖 `BaseLLM`，具体 Provider 由 `llm/` 与 bootstrap 配置；不在新模块复制厂商 HTTP 客户端或自动选第一个本地模型。模型输出按结构校验，失败有明确分类、有限重试和真实降级记录。
+
+### 12.1 远程调用与用量（强制）
+
+- **能力开关不等于付费授权。** 所有远程模型调用必须先经 `llm/remote_policy.RemoteCallPolicy.require()`：`chat / embedding / rerank` 分别授权，目标源码出境还需 `allow_source_upload`。默认配置全关；只有显式设置 `REMOTE_*` 才能打开。
+- **先预留，后发送。** 一次逻辑调用可以有多次 HTTP 尝试，但每次尝试都必须在 `llm/spend_ledger.SpendLedger` 里原子预留请求数与字节数，并在结束后 `settle`/`mark_pending`。聊天与向量/精排共用这一发送边界：`OpenAICompatibleLLM._post_with_retries` 每次尝试先授权再预留，`LLMRouter.from_settings` 负责注入策略与账本。超时不等于服务端没执行，额度不得直接退还。`SpendBlocked` 与 `RemoteCallDenied` 不得被降级逻辑吞掉。
+- **Token 配额事后扣减、超额阻断。** 没有可信的发送前 token 上界：`reserve()` 先扣 `tokens_reserved`，`settle()`/`reconcile()` 只按“预留−实耗”的差量调整，未知用量保留预留额，不能按零退回；余额 `<=0`（`NULL` 表示未配置）时 `reserve()` 拒绝下一次付费请求。`settle`/`reconcile`/`release` 都必须在 `BEGIN IMMEDIATE` 内读状态、条件更新并校验 `rowcount`，重复调用返回 `False` 且不再改预算。`MODEL_REQUIRE_USAGE_REPORTING=true` 时，未核对请求会阻断该作用域的新增付费调用。`MODEL_MAX_INFLIGHT_ATTEMPTS_PER_SCOPE` 只限制在途请求数量，不构成 Token 超支上限；`MODEL_REQUIRE_TOKEN_UPPER_BOUND=true` 时直接拒绝无上界请求（默认 false，这是产品行为）。快照必须分开给出已结算、在途、待核对与可用额度，`settled_unmetered` 的预留额计入待核对，不能消失。
+- **作用域必须是 JSON 成员匹配。** `attempts.scopes` 是 JSON 数组；在途计数、未核对阻断、单作用域快照与消耗统计一律用 `EXISTS (SELECT 1 FROM json_each(a.scopes) WHERE value = ? COLLATE BINARY)`，禁止 `LIKE '%"key"%'`（CJK 会被转义，`_`/`%` 是通配符）。长期应规范化为关系表。
+- **预算与归属来自同一上下文。** 任务作用域经 `call_context.task_spend_scopes()` 进入预留，归属也必须从同一上下文写 `task_scope`/`run_id`；缺少运行身份写 `unattributed`，不得按时间、模型名或日志顺序推断。运行时用 `run_scope(task.metadata["run_id"])` 绑定。
+- **用量汇总以账本和客户端遥测为事实。** 批次清单不得只读主检索客户端：`_retrieval_clients()`/`_retrieval_telemetry()` 聚合每个任务客户端（按对象去重），两处摘要共用结果，并给出 `tasks` 明细。只有通过校验的 `total_tokens` 才算完整调用；`LLMUsage.available` 或单个 `prompt_tokens` 不是总量。HTTP 尝试、成功、失败、重试、超时、结果未知分别计数，缺结果记录时成功数为 `null`。未运行的 operation 写 `usage_complete=null`/`status=not_called`，不能让只用聊天的运行显示 partial。运行/任务成本按账本的 `run_id`/`task_scope` 核对，attempt id 是主键，重试是新行而不是重复扣费。
+- **任务级预算覆盖所有付费调用。** 运行时在阶段内用 `task_spend_scopes()` 绑定 `task:<task_id>`，`SpendLedger.ensure_task_scope()` 按配置 seed；聊天与检索适配器都通过 `effective_scopes()` 合并 account/day/task，并在每次预留前把 `day:*` 滚到当前 UTC 日（`refresh_day_scope()`），长生命周期客户端不会继续使用旧日期预算。
+- **未知不等于零。** provider 未返回 usage 时记 `unknown_usage_responses`，清单给 `null`；只有明确回报的 0 才是 0。解析统一走 `llm/usage_accounting.reported_tokens()`。
+- **计量单位不可混加。** 本地估算（USD/CNY）与平台点数分列；缓存命中 token 是输入 token 的子集，不能再次累加。清单结构见 `model-usage/2`。
+- **错误正文不进遥测。** HTTP 失败只记录状态类别（`safe_http_error`）；响应正文只在进程内用于解析重试等待，随即丢弃。
+- **缓存异常不得自动花钱。** 缓存损坏、schema/模型不符、身份未知必须报告并停止，只有 `missing` 才允许在授权与预算通过后重建。缓存身份包含模型部署版本：`EMBEDDING_MODEL_DEPLOYMENT` 为空表示未知，只与另一个未知匹配。
+- **配额有不同生命周期。** `account:local-gateway` 是本机累计上限（不按日重置），`day:<UTC 日期>` 每次启动按当天重新 seed；任务/批次作用域由拥有者创建。`ensure_quota()` 按“限额差量”重定基：提高限额只补差额，降低限额按差额扣减，**余额允许为负且不得 `MAX(0, ...)`**，否则恢复限额会凭空补回已消费额度；`calls_limit/bytes_limit/tokens_limit` 记在 `quotas` 表里，旧库由 `_migrate_quota_limits()` 补列、`_migrate_quota_balances()` 移除阻止负余额的旧 CHECK。`MODEL_ACCOUNT_*` 留空时沿用日预算数值（兼容旧配置）。
+- **拒绝与普通故障分开。** `SpendBlocked`/`RemoteCallDenied`/`BudgetExhaustedError` 经 `llm/refusals.classify_refusal()` 变成结构化 `refusal`（`code` / `reason` / `scope` / `sent=false`），写进 `AgentMessage` payload、`runtime_metadata["refusal_code"]` 与终止原因；它们不得与解析失败、超时等普通故障合并成同一句“agent execution failed”。
+- **Agent 归因来自运行时声明。** `AgentRuntime` 在执行阶段用 `llm/call_context.agent_scope()` 声明当前 Agent，适配器把 `metadata.agent` 写进账本；没有声明时记 `unattributed`，不按时间或模型猜测。用量中心的 `agents` 数组只投影这个字段。
+- **人工对账入口唯一且留痕。** `POST /api/usage/reconcile`（前端“填入账单 Token”）只接受 `pending_reconciliation`/`settled_unmetered` 的请求，写入人读到的真实 Token 并按作用域扣减；`attempt_id` 不存在返回 404，已结算返回 409。`GET /api/usage` 仍是只读：打开缺失账本不会建库。
+- **快照必须一致。** `SpendLedger.report_snapshot()` 在同一个读事务里取配额、尝试状态、模型聚合与待核对清单；用量中心不得把多次独立查询拼成一份“当前状态”。
+- **用量中心是只读投影。** `GET /api/usage` 与前端 `usage` 页只展示账本与 Manifest 的真实记录；账本不存在就显示未创建，平台点数恒为“未获得”，不得由本地推算填充。前端用 `usageConsistencyProblems()` 交叉校验明细与总计、页面与账本未结算数，不一致必须显式提示而不是静默取值。
+
+- 新增远程消费者必须同时接入：策略检查 → 配额预留 → usage 解析 → 清单投影 → 一条离线测试（`httpx.MockTransport` + 临时 SQLite）。
 
 增加依赖前说明它解决的实际问题、接入位置、版本/许可证和缺失时行为；优先复用已有能力。引入依赖不等于接入完成，不为一个小能力引入第二套 Agent/配置/存储框架。
 
@@ -246,6 +282,8 @@ npm run build
 ```
 
 这些是工程门禁，课程测试仍遵守第 11 节安排。文档改动只需链接、一致性和差异检查，无需启动目标。外部工具/模型不应被普通单测隐式调用；使用替代端口验证接线，真实环境验证另行记录。多个测试进程使用不同 `--basetemp`，仓库默认临时目录不能并发共用。
+
+pytest 缓存插件必须保留：用 `-o cache_dir=<仓库外临时目录>` 重定向，不要用 `-p no:cacheprovider`。`tests/unit/test_workspace_pollution_guard.py` 会在缓存目录位于工作树内时正确失败。
 
 ## 19. 完成标准与交付说明
 

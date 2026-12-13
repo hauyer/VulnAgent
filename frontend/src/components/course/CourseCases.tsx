@@ -30,7 +30,7 @@ const BENCHMARK_FILTERS: Array<{ id: string; label: string }> = [
   { id: "vulngym", label: "VulnGym" },
   { id: "cybergym", label: "CyberGym" },
   { id: "exploitgym", label: "ExploitGym" },
-  { id: "other", label: "其他 0day" },
+  { id: "other", label: "其他案例" },
 ];
 
 const benchmarkTone = (benchmark?: string | null): Tone => {
@@ -222,7 +222,7 @@ export const CourseCases: React.FC<CourseCasesProps> = ({
           </div>
           <h1 className="mt-1 text-2xl font-black tracking-tight text-slate-900">案例与推理剧场</h1>
           <p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-500">
-            以统一交付包为唯一事实源：逐个案例回放推理时间轴、三层事实图、独立差分验证与证据清单。
+            按交付包浏览现有步骤、事实图与证据清单。报送状态与台账资格分开展示。
           </p>
         </div>
         <div className="flex items-center gap-2">

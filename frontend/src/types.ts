@@ -188,6 +188,36 @@ export interface SoftwareCodeDossier {
 export interface ReportResult {
   task_id: string;
   content: {
+    collaboration?: {
+      plan?: {
+        requested?: string[];
+        not_dispatched?: string[];
+        additional_routes?: string[];
+        advisory_use?: string;
+        rationale?: string;
+        /** `null`/absent means adoption was not measured, not 0%. */
+        model_adoption_rate?: number | null;
+      };
+      dispatches?: Array<{ route: string; reason?: string; fallback?: boolean; request_id: string }>;
+      review?: {
+        status: string;
+        notes?: string[];
+        advisories?: string[];
+        blocking_count?: number | null;
+        advisory_count?: number | null;
+        issue_count?: number | null;
+      };
+      advisories?: {
+        suggestion_count?: number;
+        accepted_count?: number;
+        rejected_count?: number;
+        unknown_count?: number;
+        decision_coverage?: number | null;
+        adoption_rate?: number | null;
+        accepted_completion_rate?: number | null;
+      } | null;
+    };
+    patch_certificates?: PatchCertificatesProjection;
     compliance_notice?: string;
     task: Task;
     summary: {
@@ -277,7 +307,8 @@ export type ActiveTab =
   | "trace"
   | "api"
   | "testlab"
-  | "acceptance";
+  | "acceptance"
+  | "usage";
 
 export interface AgentNodeInfo {
   id: string;
@@ -560,6 +591,8 @@ export interface CourseCaseRow {
   benchmark_task_id: string;
   benchmark_official: boolean;
   counts_as_independent: boolean;
+  counts_as_official?: boolean;
+  counts_as_eligible?: boolean;
   raw_artifacts_verified: boolean;
   input_sha256: string;
   discovery_run_id: string;
@@ -572,6 +605,9 @@ export interface CourseCaseRow {
 }
 
 export interface CourseCasesOverview {
+  source?: "course_ledger" | "course_delivery_projection";
+  qualification_status?: "evaluated" | "unverified";
+  course_requirements_met?: boolean | null;
   available: boolean;
   ledger_path: string;
   generated_at: string;
@@ -897,6 +933,9 @@ export interface CourseDeliveryOverview {
     submitted_total: number;
     submitted_benchmark: number;
     submitted_0day: number;
+    submitted_other?: number;
+    project_labels?: number;
+    cwe_types?: number;
     by_benchmark: Record<string, number>;
     by_disposition: Record<string, number>;
     with_reasoning_trace: number;
@@ -991,6 +1030,64 @@ export interface DeliveryEvidenceFile {
 
 export type CertificateBucket = "complete" | "partial" | "unavailable";
 
+/**
+ * One vocabulary for every patch/acceptance badge in the UI.
+ *
+ * The backend already distinguishes "verified", "partial", "conflict",
+ * "duplicate" and "unverified"; the frontend must not collapse that into a
+ * single boolean (`verified === true`) and print "通过" for everything else.
+ */
+export type PatchReviewStatus =
+  | "verified"
+  | "partial"
+  | "rejected"
+  | "conflict"
+  | "unverified"
+  | "duplicate"
+  | "unavailable"
+  | "stale"
+  | "simulated";
+
+export type ReviewTone = "green" | "amber" | "red" | "slate";
+
+export interface ReviewPresentation {
+  /** Normalised status used for the badge/keys. */
+  status: PatchReviewStatus;
+  /** Chinese label shown to the operator. */
+  label: string;
+  tone: ReviewTone;
+  /** True only for a complete, current acceptance. */
+  accepted: boolean;
+}
+
+const REVIEW_PRESENTATION: Record<PatchReviewStatus, Omit<ReviewPresentation, "status">> = {
+  verified: { label: "完整验收通过", tone: "green", accepted: true },
+  partial: { label: "部分检查通过", tone: "amber", accepted: false },
+  rejected: { label: "检查未通过", tone: "red", accepted: false },
+  conflict: { label: "复核冲突", tone: "amber", accepted: false },
+  unverified: { label: "证据不足", tone: "slate", accepted: false },
+  duplicate: { label: "重复记录", tone: "slate", accepted: false },
+  unavailable: { label: "未获得验收", tone: "slate", accepted: false },
+  stale: { label: "验收已过期", tone: "amber", accepted: false },
+  simulated: { label: "模拟数据", tone: "slate", accepted: false },
+};
+
+/** Map any backend status string to the shared badge vocabulary. */
+export const reviewPresentation = (
+  status?: string | null,
+  hints: { simulated?: boolean } = {},
+): ReviewPresentation => {
+  if (hints.simulated) {
+    return { status: "simulated", ...REVIEW_PRESENTATION.simulated };
+  }
+  const key = (status ?? "").trim().toLowerCase();
+  if (key in REVIEW_PRESENTATION) {
+    return { status: key as PatchReviewStatus, ...REVIEW_PRESENTATION[key as PatchReviewStatus] };
+  }
+  return { status: "unverified", ...REVIEW_PRESENTATION.unverified };
+};
+
+
 export interface CertificateAuditEntry {
   case: string;
   status: CertificateBucket | string;
@@ -1012,7 +1109,62 @@ export interface CertificateAuditProjection {
   cases: CertificateAuditEntry[];
 }
 
+export interface BehaviorAcceptanceProjection {
+  schema?: string;
+  status: "verified" | "unverified" | "unavailable" | string;
+  accepted: boolean;
+  functional_validation: boolean;
+  declared?: boolean;
+  required_total?: number;
+  required_passed?: number;
+  required_failed?: number;
+  required_unknown?: number;
+  optional_total?: number;
+  optional_failed?: number;
+  errors?: string[];
+}
+
+export interface BehaviorRegressionProjection {
+  declared?: boolean;
+  all_required_passed?: boolean;
+  any_required_failed?: boolean;
+  any_required_unknown?: boolean;
+  status?: string;
+  reason?: string;
+  functional_validation?: boolean;
+  acceptance?: BehaviorAcceptanceProjection;
+}
+
+export interface PatchAcceptanceProjection {
+  schema?: string;
+  historical_claim: {
+    recorded_verified: boolean;
+    recorded_fix_validated?: boolean;
+  };
+  current_acceptance: {
+    review_status: string;
+    verified: boolean;
+    fix_validated: boolean;
+    /** True only when the strict originals (e.g. behavior receipt) are present. */
+    strict_verified?: boolean;
+    reasons: string[];
+  };
+  missing_originals: string[];
+}
+
 export interface PatchCertificateRecord {
+  acceptance_projection?: PatchAcceptanceProjection;
+  recorded_verified?: boolean;
+  review_status?: PatchReviewStatus | string;
+  review_reasons?: string[];
+  /** False when a stored projection was not self-consistent and was recomputed. */
+  projection_valid?: boolean;
+  /** Why a projection was rejected (e.g. inconsistent_or_unbound_projection). */
+  projection_policy?: string;
+  original_record_count?: number;
+  original_source?: string;
+  conflicting_records?: string[];
+  counted_with?: string;
   schema?: string;
   candidate_id?: string;
   project?: string;
@@ -1032,8 +1184,10 @@ export interface PatchCertificateRecord {
   coverage_drop_tolerance?: number | null;
   new_crashes_on_fixed?: boolean | null;
   regression_gates?: Record<string, boolean>;
+  behavior_regression?: BehaviorRegressionProjection;
   fix_validated?: boolean;
   verified?: boolean;
+  simulated?: boolean;
   notes?: string;
   logs?: Record<string, string>;
   leak_check_status?: string;
@@ -1047,11 +1201,27 @@ export interface PatchCertificateRecord {
 }
 
 export interface PatchCertificatesProjection {
+  policy?: string;
+  association?: string;
+  historical_verified_count?: number;
+  partial_count?: number;
+  raw_count?: number;
+  unreadable_count?: number;
+  conflict_count?: number;
+  duplicate_count?: number;
+  unverified_count?: number;
+  candidate_count?: number;
+  verified_candidate_count?: number;
+  missing_original_count?: number;
+  /** Complete acceptance with every strict original present. */
+  strict_verified_count?: number;
   status: "ok" | "unavailable" | string;
   reason?: string;
   source?: string;
   count: number;
   verified_count: number;
+  /** Number of distinct independent candidates that reached complete acceptance. */
+  fix_validated_count?: number;
   targets: Array<{
     target: string;
     rounds: number;
@@ -1084,6 +1254,7 @@ export interface TaskExecutionCertificate {
 
 export interface TaskPatchCertificate {
   candidate_id: string;
+  acceptance_projection?: PatchAcceptanceProjection;
   schema?: string;
   simulated: boolean;
   applied: boolean;
@@ -1101,6 +1272,7 @@ export interface TaskPatchCertificate {
   ft_change_pct?: number | null;
   leak_check_status?: string;
   semantic_audit: Record<string, unknown>;
+  behavior_regression?: BehaviorRegressionProjection;
   diff_preview?: string;
   logs: Record<string, string>;
   certificate_path?: string;
@@ -1118,10 +1290,12 @@ export interface TaskCertificatesProjection {
     certificates: TaskExecutionCertificate[];
   };
   patch_certificates: {
+    policy?: string;
     status: string;
     reason?: string;
     count: number;
     verified_count: number;
+    strict_verified_count?: number;
     fix_validated_count: number;
     certificates: TaskPatchCertificate[];
   };

@@ -2,7 +2,6 @@ import React from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
-  CheckCircle2,
   Clock3,
   FolderOpen,
   Info,
@@ -120,7 +119,7 @@ const RunTable: React.FC<{ run: CourseSuiteRun | null; title: string }> = ({ run
             </tr>
           )}
           {run?.results.map((result) => {
-            const state = result.evaluation_state === "passed" ? "passed" : result.execution_state;
+            const state = result.evaluation_state || result.execution_state;
             return (
               <tr key={`${run.suite_run_id}-${result.dataset}`} className="border-b border-slate-50 last:border-0">
                 <td className="px-5 py-3 font-bold text-slate-800">{benchmarkLabel(result.dataset)}</td>
@@ -157,7 +156,9 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
   const latest = suite?.latest;
   const blockers = suite?.latest_preflight?.blockers ?? [];
   const official = (benchmark: string) =>
-    cases?.cases.find((row) => row.benchmark === benchmark && row.official_run?.is_official_pass);
+    cases?.source === "course_ledger"
+      ? cases.cases.find((row) => row.benchmark === benchmark && row.counts_as_official)
+      : undefined;
   const submittedCases = (benchmark: string) =>
     (delivery?.cases ?? []).filter(
       (item) => item.benchmark === benchmark && item.disposition === "报送",
@@ -196,7 +197,7 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
           const meta = META[dataset];
           const picked = pickResult(suite, dataset);
           const result = picked?.result;
-          const state = result?.evaluation_state === "passed" ? "passed" : result?.execution_state ?? "not_run";
+          const state = result?.evaluation_state || result?.execution_state || "not_run";
           const officialCase = official(dataset);
           const submitted = submittedCases(dataset);
           return (
@@ -248,13 +249,11 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
                 <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
                   <div className="flex items-center justify-between">
                     <div className="font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-400">
-                      已通过案例直达
+                      报送材料直达
                     </div>
-                    {officialCase?.official_run?.is_official_pass ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                    ) : (
-                      <Clock3 className="h-3.5 w-3.5 text-slate-300" />
-                    )}
+                    <span className="text-[10px] text-slate-500">
+                      {officialCase ? "台账有官方通过记录" : "未检出官方通过记录"}
+                    </span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {submitted.length === 0 && (
@@ -396,12 +395,11 @@ export const CourseBenchmarks: React.FC<CourseBenchmarksProps> = ({
               </li>
               <li className="flex gap-2">
                 <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-                CyberGym 与 ExploitGym 是同一个 Ghostscript 漏洞：官方条件分开判定，10 例口径只算 1 个独立根因。
+                同一根因的多项官方结果按专项分别核验，独立案例总量只计一次。
               </li>
               <li className="flex gap-2">
                 <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400" />
-                页内所有报送计数与案例状态均来自 <span className="font-mono text-[10px]">artifacts/course_delivery/</span> 的
-                单源只读投影；Suite 官方记录仅展示历史产物，不在此另算分。
+                报送材料来自交付包，专项核验来自独立台账。两者未逐例关联时不能互相推断。
               </li>
             </ul>
             <button

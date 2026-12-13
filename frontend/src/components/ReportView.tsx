@@ -41,7 +41,10 @@ export const ReportView: React.FC<ReportViewProps> = ({ report, task }) => {
   }
 
   const { content } = report;
-  const reportFindings = content.findings.map((item) => item.finding);
+  const reportFindings = content.findings.filter(item => item.verification?.status === "confirmed").map(item => item.finding);
+  const collaboration = content.collaboration;
+  const review = collaboration?.review;
+  const patches = content.patch_certificates;
   const recommendations = Array.from(
     new Set(content.findings.flatMap((item) => item.remediation.guidance)),
   );
@@ -63,6 +66,12 @@ export const ReportView: React.FC<ReportViewProps> = ({ report, task }) => {
 
 ## Executive Summary
 ${content.risk_summary.headline}
+
+## Structural Review
+${review?.status ?? "unrecorded"}
+${[...(review?.notes || []), ...(review?.advisories || [])].join("\n")}
+Plan · ${collaboration?.plan?.requested?.join(" → ") || "unrecorded"}
+Dispatches · ${collaboration?.dispatches?.map(row => row.route).join(" → ") || "unrecorded"}
 
 ## Risk Metrics
 - Total Candidates Evaluated: ${counts.total}
@@ -221,6 +230,60 @@ ${acceptanceBatches.map((batch) => `- ${batch.batch_id}: execution ${batch.compl
           <div className="p-5 rounded-xl bg-[#f5eed9] border border-[#dfd6bf] text-sm text-[#2b3638] leading-relaxed">
             {content.risk_summary.headline}
           </div>
+          <section className="rounded-xl border border-[#dfd6bf] p-4 text-xs leading-6">
+            <h4 className="font-bold">计划、派发与结构复核 · {review?.status ?? "未记录"}</h4>
+            <p>计划　{collaboration?.plan?.requested?.join(" → ") || "未记录"}</p>
+            <p>派发　{collaboration?.dispatches?.map(row => row.route).join(" → ") || "未记录"}</p>
+            {collaboration?.plan?.advisory_use === "explanation_only" && <p>模型建议用于解释，未计为路由采纳。</p>}
+            {review?.notes?.map((note, i) => <p key={i} className="text-red-800">{note}</p>)}
+            {review?.advisories?.map((note, i) => <p key={i} className="text-amber-800">{note}</p>)}
+            {review && review.blocking_count != null && (
+              <p className="text-[#586e75]">
+                阻断问题 {review.blocking_count} 项 · 建议性问题 {review.advisory_count ?? "—"} 项
+              </p>
+            )}
+            <details>
+              <summary className="cursor-pointer">查看派发依据</summary>
+              {collaboration?.dispatches?.map(row => <p key={row.request_id}>{row.route} · {row.reason || "未记录"}</p>)}
+            </details>
+            <details>
+              <summary className="cursor-pointer">协作质量（可折叠）</summary>
+              <div className="mt-1 space-y-1 text-[#586e75]">
+                <p>计划代理　{collaboration?.plan?.requested?.length ? "已请求 " + collaboration.plan.requested.join("、") : "未记录"}</p>
+                <p>未派发　{collaboration?.plan?.not_dispatched?.join("、") || "无"}</p>
+                <p>额外路由　{collaboration?.plan?.additional_routes?.join("、") || "无"}</p>
+                <p>路由依据　{collaboration?.plan?.rationale || "未记录"}</p>
+                <p>
+                  复核代理　{review?.status ?? "未记录"} · 阻断 {review?.blocking_count ?? "—"} ·
+                  建议 {review?.advisory_count ?? "—"}
+                </p>
+                <p>
+                  模型建议采纳率　
+                  {typeof collaboration?.plan?.model_adoption_rate === "number"
+                    ? `${Math.round(collaboration.plan.model_adoption_rate * 100)}%（仅有记录的采纳关系）`
+                    : "—（未测量）"}
+                </p>
+              </div>
+            </details>
+            {patches?.policy === "patch-review/2" && (
+              <div className="mt-1">
+                <p>
+                  补丁验收：完整通过 {patches.verified_count} 项 · 严格原件齐备{" "}
+                  {patches.strict_verified_count ?? "—"} 项 · 部分检查 {patches.partial_count ?? "—"} 项 ·
+                  复核冲突 {patches.conflict_count ?? "—"} 项 · 待核（证据不足）{patches.unverified_count ?? "—"} 项
+                </p>
+                {(patches.conflict_count ?? 0) > 0 && (
+                  <p className="text-amber-800">存在互相矛盾的补丁记录，未计为已修复，需要人工裁定。</p>
+                )}
+                {(patches.verified_count ?? 0) > 0 && (patches.strict_verified_count ?? 0) === 0 && (
+                  <p className="text-amber-800">历史兼容记录缺少严格验收原件，不能视为严格通过。</p>
+                )}
+                {(patches.verified_count ?? 0) === 0 && (
+                  <p className="text-amber-800">本报告没有完整通过的功能修复验收，修复状态保持「待核」。</p>
+                )}
+              </div>
+            )}
+          </section>
         </div>
 
         {/* Severity & Metrics Scoreboard */}
@@ -449,7 +512,7 @@ ${acceptanceBatches.map((batch) => `- ${batch.batch_id}: execution ${batch.compl
         <div className="space-y-4">
           <h3 className="text-sm font-bold text-[#2b3638] uppercase tracking-wider font-mono flex items-center gap-2">
             <AlertOctagon className="w-4 h-4 text-[#dc322f]" />
-            {t("repConfirmedFindings")}
+            {language === "zh" ? "候选与复核结果" : "Findings and verification"}
           </h3>
 
           <div className="space-y-4">
@@ -461,7 +524,7 @@ ${acceptanceBatches.map((batch) => `- ${batch.batch_id}: execution ${batch.compl
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded text-xs font-mono font-bold bg-[#fce8e6] text-[#dc322f] border border-[#f5b8b5]">
-                      {f.severity || "CRITICAL"}
+                      {f.severity || "UNKNOWN"} · {verification?.status || "unverified"}
                     </span>
                     <span className="text-sm font-bold text-[#2b3638]">{f.title}</span>
                   </div>

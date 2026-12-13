@@ -17,7 +17,7 @@
 
 <!-- status-table:begin (generated, do not edit by hand) -->
 
-- 运行身份：git HEAD `a4bc531`；生成日期 2026-12-11；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
+- 运行身份：git HEAD `053c789e`；生成日期 2026-12-13；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
 
 | 口径 | 数量 | 说明 |
 |---|---|---|
@@ -29,8 +29,10 @@
 | 目录案例：vulngym | 17 | 按 benchmark 字段统计 |
 | 目录案例：其他（0day / 已知漏洞） | 13 | 按 benchmark 字段统计 |
 
-- 缺失必填字段 ≥ 8 的案例：6 个（CASE-19/20/29/39/40/41，文档字段未提供，不推定）。
-- 案例台账条目：21 条（`course_cases_ledger.json`）。
+- 缺失必填字段 ≥ 8 的案例：6 个（字段缺失仅表示清单不全，原件仍须逐案核对）。
+
+- 案例台账条目：21 条；严格合格独立根因 2/10；原件可回查后 1/10；历史声明合格 5；官方判分原件缺失 1。
+  - `course_cybergym_arvo44034_20261108` 原件 missing：`artifacts/course_suite/20261108T091240Z-b0a217e4/cybergym/official_judge/judge_stdout.txt`（不替换、不计入发布视图）
 
 <!-- status-table:end -->
 
@@ -42,6 +44,8 @@
 - **预算内无崩溃不等于漏洞不存在**；构建失败、环境不可用、异常退出都不能记为“修复通过”。
 - **VulnGym 泛化有限**：`uncovered20` 配对 scoped 召回最高 7/20 (35%)、Top-5 命中 4/20
   （±5 行严格口径）；`full_dataset` 口径仅 8/184 (4.3%)，不足以声称通用定位能力。
+- **V3 指标口径已修正**：`Hit@5` 不再只按有正例的 5 组计算；P6 清单指定 scoped 文件为
+  476 行 / 9 正例，训练与留出仍有 5 个项目组重叠，不能作为跨项目留出证据。
 - **ExploitGym** 只有单靶机镜像，多靶机泛化未实测。
 - **arvo:23619 复测在本机不可执行**：本地只有 `61235` 的 vul/fix 镜像，且禁止 `docker pull`；
   只保留离线单测与历史日志归因，不计入复测。
@@ -69,15 +73,24 @@
 - **补丁能力已进主链**：`PatchVerificationPort` 注入 `ApplicationServices`，仅在
   `metadata["enable_patch_verification"]=True` 且候选已 `CONFIRMED` 时调用；`experiments/run_patch_loop.py`
   改为复用同一端口（`55b373e`）。
-- **Stage 5 真实矩阵**（2 靶 × 3 臂 × n=3 × 180s，`artifacts/stage5_ablation_matrix_2026-12/table.md`）：
-  wavpack `all_on` 1/3 通过（8.3s，cov 1139），`no_archive_seeds` 0/3 且三轮 cov 恒 0，
-  `no_dict` 0/3（cov 1077/1120/1148）；jsoncpp 九轮 0s 由种子直接触发且 judge 拒绝，三臂不可区分。
-  两靶两臂归因均为 `no_observable_effect_in_budget`（通过数相同、覆盖区间重叠）。
+- **Stage 5 真实矩阵**（3 靶 × 3 臂 × n=3 × 180s，`artifacts/stage5_ablation_matrix_2026-12/table.md`）：
+  **12/27 个 `judge_rejected` 是空 judge 路径造成的假阴性**，审计为 `judge_unavailable`
+  （`judge_path_audit.md`）：wavpack `all_on` 1 通过 + 1 harness_noise + 1 unavailable，
+  `no_archive_seeds` 0/3 且三轮 cov 恒 0，`no_dict` 1 真拒绝 + 2 unavailable；jsoncpp 9/9
+  未执行官方 judge，不能写成 0/3 或“harness 自拒绝”。修复后空路径记录 `judge_unavailable`，
+  CLI 在启动前直接拒绝；此前“jsoncpp 九轮 0 通过”的结论作废，该靶仍未评估。
 - **Stage 3 特征与复核**：11 维 `candidate_features` 已落盘；Skeptic 改为强制工具调用后
   单次 1.3–1.8s、结构化非空（原 12.1s / 空 content），整例 8 候选 7.8s；全量消退融尚未取得。
   默认 reranker 仍为 `heuristic`，`vulngym_linear_v2` 仅 5 正例、GroupKFold hit@5=0.20。
 - **`_discover` 仍是 11,190 行**（`automation/discovery.py`）；已抽出 9 段到 `automation/stages/`，
   未达到 ≤400 行目标，按“先连通再拆分”保留现状。
+- **2026-12-13 能力修复后全仓验收（未提交工作树）**：全仓 **5908 passed / 12 skipped / 0 failed**
+  （1799.57s）；契约与架构门禁 112 passed；前端 `tsc --noEmit` 与 `vite build` rc=0。
+  本轮包含 `hypothesis-portfolio/1` 假设排序、官方 judge 空路径修复、补丁严格验收计数与
+  课程原件回查；证据、接线与限制见 `capability_overhaul_2026-12-13.md`、`hypothesis_portfolio_2026-12-13.md`、
+  `judge_path_integrity_2026-12-13.md`，最终日志在
+  `artifacts/experiments/capability-audit-20261213/pytest-full-final2-20261213.log`。
+  这不等于真实闭环产出率已提升，也不等于课程 10 例要求已满足；课程严格/原件可回查为 2/10、1/10。
 
 ## 5. 维护规则
 

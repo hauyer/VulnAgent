@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpen,
   ChevronDown,
+  Coins,
   FlaskConical,
   LayoutDashboard,
   ListChecks,
@@ -15,9 +16,9 @@ import { cx } from "./ui.js";
 interface CourseSidebarProps {
   activeTab: ActiveTab;
   onSelect: (tab: ActiveTab) => void;
-  submittedBenchmark: number;
+  eligible: number | null;
   required: number;
-  official: number;
+  official: number | null;
   taskCount: number;
 }
 
@@ -31,19 +32,21 @@ const NAV: Array<{
   { id: "cases", label: "案例与推理剧场", hint: "时间轴 · 事实图 · 差分验证", icon: ListChecks },
   { id: "benchmarks", label: "三基准实验台", hint: "VulnGym · CyberGym · ExploitGym", icon: Target },
   { id: "runs", label: "实时任务控制台", hint: "任务、事件与产出", icon: Activity },
+  { id: "usage", label: "模型用量中心", hint: "授权 · 预算 · 计量 · 对账", icon: Coins },
 ];
 
 export const CourseSidebar: React.FC<CourseSidebarProps> = ({
   activeTab,
   onSelect,
-  submittedBenchmark,
+  eligible,
   required,
   official,
   taskCount,
 }) => {
-  const pct = required > 0 ? Math.min(100, Math.round((submittedBenchmark / required) * 100)) : 0;
+  const pct = required > 0 ? Math.min(100, Math.round(((eligible ?? 0) / required) * 100)) : 0;
   const legacyActive =
-    activeTab !== "overview" && activeTab !== "cases" && activeTab !== "benchmarks" && activeTab !== "runs";
+    activeTab !== "overview" && activeTab !== "cases" && activeTab !== "benchmarks" &&
+    activeTab !== "runs" && activeTab !== "usage";
 
   return (
     <aside className="hidden w-[248px] shrink-0 flex-col border-r border-slate-200/80 bg-white text-slate-700 lg:flex">
@@ -95,7 +98,7 @@ export const CourseSidebar: React.FC<CourseSidebarProps> = ({
                   </span>
                   {item.id === "cases" && (
                     <span className="ml-auto rounded-full bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-700">
-                      {submittedBenchmark}/{required}
+                      {eligible ?? "待核验"}/{required}
                     </span>
                   )}
                 </button>
@@ -106,13 +109,13 @@ export const CourseSidebar: React.FC<CourseSidebarProps> = ({
 
         <div>
           <div className="mb-2 px-2 font-mono text-[9px] font-bold uppercase tracking-[0.24em] text-slate-400">
-            课程要求
+            台账核验
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
             <div className="flex items-end justify-between">
-              <span className="text-[10px] font-semibold text-slate-500">报送独立 Benchmark</span>
+              <span className="text-[10px] font-semibold text-slate-500">合格独立案例</span>
               <span className="font-mono text-sm font-black text-teal-700">
-                {submittedBenchmark}
+                {eligible ?? "待核验"}
                 <span className="text-[10px] font-normal text-slate-400"> / {required}</span>
               </span>
             </div>
@@ -123,8 +126,8 @@ export const CourseSidebar: React.FC<CourseSidebarProps> = ({
               />
             </div>
             <div className="mt-2 flex items-center justify-between text-[9px] text-slate-400">
-              <span>官方基准达标</span>
-              <span className="font-mono text-slate-600">{official} / 3</span>
+              <span>专项官方通过记录</span>
+              <span className="font-mono text-slate-600">{official ?? "待核验"}</span>
             </div>
             <div className="mt-1 flex items-center justify-between text-[9px] text-slate-400">
               <span>最近任务</span>
