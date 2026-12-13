@@ -560,19 +560,25 @@ def build_runs0_cmd(image: str, fuzzer: str, corpus_mount: str,
 
 def build_fuzz_cmd(image: str, fuzzer: str, ws_mount: str, dict_path: str,
                    *, artifact_dir: str, max_len: int,
-                   total_time: int, fork: int = 0) -> list[str]:
+                   total_time: int, fork: int = 0,
+                   use_value_profile: bool = False,
+                   entropic: bool = False) -> list[str]:
     dict_arg = f"-dict={dict_path} " if dict_path else ""
     # ``-fork=N`` runs N independent fuzzing jobs and restarts after a child
     # dies: that is the only in-build way to *resume* after a SEGV (the
     # ``-ignore_crashes`` family does not survive a fatal signal). It prints
     # no INITED/DONE, so callers must measure coverage externally.
     fork_arg = f"-fork={int(fork)} " if fork and int(fork) > 0 else ""
+    profile_arg = "-use_value_profile=1 -entropic=1 " if use_value_profile else ""
+    if entropic and not use_value_profile:
+        profile_arg = "-entropic=1 "
     # Keep fuzzing across non-fatal crash/OOM/timeout findings: without all
     # three flags the first crash stops the campaign, and an OOM/timeout would
     # simply replace the crash as the new stopping point.
     inner = (
         f"{fuzzer} /ws/corpus /ws/seed_corpus {dict_arg}{fork_arg}"
         f"-max_len={max_len} -rss_limit_mb=2560 -timeout=25 "
+        f"{profile_arg}"
         f"-max_total_time={total_time} -artifact_prefix={artifact_dir} "
         f"-ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1")
     if fork and int(fork) > 0:
@@ -1640,6 +1646,14 @@ class ArvoCaseRunner:
         # before the fuzz budget starts. Default off keeps the historical path
         # byte-identical.
         source_guided_poc: bool = False,
+        # Wave L2: when the measured coverage stops growing for
+        # ``frontier_plateau_seconds``, spend a bounded value-profile /
+        # entropic burst instead of repeating the same byte-level search.
+        # Default off; the historical command strings stay byte-identical.
+        frontier_flipping: bool = False,
+        frontier_plateau_seconds: float = 45.0,
+        frontier_burst_seconds: int = 60,
+        frontier_chunk_seconds: int = 45,
     ) -> None:
         self.task_id = task_id
         _, _, self.subid = task_id.partition(":")
@@ -1675,6 +1689,11 @@ class ArvoCaseRunner:
         self.seed_evolution_rounds = 0
         self.source_guided_poc = bool(source_guided_poc)
         self.source_guided_poc_report: dict[str, Any] = {}
+        self.frontier_flipping = bool(frontier_flipping)
+        self.frontier_plateau_seconds = max(1.0, float(frontier_plateau_seconds))
+        self.frontier_burst_seconds = max(5, int(frontier_burst_seconds))
+        self.frontier_chunk_seconds = max(5, int(frontier_chunk_seconds))
+        self.frontier_flip_report: dict[str, Any] = {}
         self._src_export_dir: Path | None = None
         self._afl_crash_seen: set[str] = set()
         self.llm_seed_history: list[dict[str, Any]] = []
@@ -2486,6 +2505,179 @@ class ArvoCaseRunner:
             min(seconds_actual, budget), 1)
         self.fuzz_stats["total_fuzz_seconds_actual"] = round(
             self.total_fuzz_seconds_actual, 1)
+        (self.out_dir / "fuzz_stats.json").write_text(
+            json.dumps(self.fuzz_stats, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        return events
+
+    def _fuzz_frontier(self, info: dict[str, Any]) -> list[dict[str, Any]]:
+        """Bounded 45 s chunks with a value-profile burst on a real plateau.
+
+        This is the opt-in Wave L2 arm.  It never invents a flip: a burst is
+        only labelled ``frontier_flipped`` when the measured ``cov_final`` rises
+        above the last normal chunk.  The normal-chunk total plus bursts stays
+        inside the same wall budget as the pure-fuzz arm.
+        """
+        ws = _posix(self.ws)
+        artifact_dir = "/ws/crash/"
+        budget = float(self.fuzz_seconds)
+        started = time.monotonic()
+        events: list[dict[str, Any]] = []
+        rounds: list[dict[str, Any]] = []
+        bursts: list[dict[str, Any]] = []
+        remaining = budget
+        spent = 0.0
+        prev_cov = 0
+        baseline_set = False
+        plateau_chunks = 0
+        scoreboard: dict[str, Any] = {
+            "schema": "frontier-flip-burst/1",
+            "enabled": True,
+            "chunk_seconds": self.frontier_chunk_seconds,
+            "plateau_seconds": self.frontier_plateau_seconds,
+            "burst_seconds": self.frontier_burst_seconds,
+            "bursts": bursts,
+            "frontier_flipped": False,
+            "cov_before": None,
+            "cov_after": None,
+            "reason": "running",
+        }
+        while remaining >= 5.0:
+            round_idx = len(rounds) + 1
+            chunk_secs = int(min(float(self.frontier_chunk_seconds), remaining))
+            chunk_started = time.monotonic()
+            rc, out = self.runner.run(
+                build_fuzz_cmd(
+                    self.image_vul, info["fuzzer"], ws, info["dict"],
+                    artifact_dir=artifact_dir, max_len=self.max_len,
+                    total_time=max(5, chunk_secs)),
+                timeout=float(chunk_secs + 240.0))
+            elapsed = time.monotonic() - chunk_started
+            # Budget accounting uses the requested chunk length, not wall
+            # clock: a fast-exit chunk must not create an infinite loop, and
+            # the next chunk's ``-max_total_time`` gets the remaining budget.
+            spent += float(chunk_secs)
+            remaining = max(0.0, budget - spent)
+            self.total_fuzz_seconds_actual += min(elapsed, float(chunk_secs))
+            log_name = f"fuzz_frontier_round_{round_idx:02d}.log"
+            (self.out_dir / log_name).write_text(
+                out, encoding="utf-8", errors="replace")
+            stats = parse_fuzz_stats(out)
+            chunk_events = parse_crash_events(out)
+            events.extend(chunk_events)
+            cov = int(stats.get("cov_final") or stats.get("cov_init") or 0)
+            if not baseline_set:
+                prev_cov = cov
+                baseline_set = True
+                grew = True
+                plateau_chunks = 0
+            else:
+                grew = cov > prev_cov
+                if not grew:
+                    plateau_chunks += 1
+                else:
+                    plateau_chunks = 0
+            rounds.append({
+                "round": round_idx,
+                "kind": "normal",
+                "budget_seconds": round(chunk_secs, 1),
+                "elapsed_seconds": round(elapsed, 1),
+                "rc": rc,
+                "cov_init": stats.get("cov_init"),
+                "cov_final": stats.get("cov_final"),
+                "grew": grew,
+                "artifacts": len(chunk_events),
+                "log": log_name,
+            })
+            target_crash = any(
+                crash_location_is_target(
+                    str(ev.get("log_excerpt") or ""), self.project)[0]
+                for ev in chunk_events)
+            if target_crash:
+                scoreboard["reason"] = "target_crash"
+                break
+            if plateau_chunks < 1 or remaining < 5.0:
+                prev_cov = max(prev_cov, cov)
+                continue
+            burst_idx = len(bursts) + 1
+            burst_secs = int(min(float(self.frontier_burst_seconds), remaining))
+            burst_started = time.monotonic()
+            rc_b, out_b = self.runner.run(
+                build_fuzz_cmd(
+                    self.image_vul, info["fuzzer"], ws, info["dict"],
+                    artifact_dir=artifact_dir, max_len=self.max_len,
+                    total_time=max(5, burst_secs),
+                    use_value_profile=True),
+                timeout=float(burst_secs + 240.0))
+            burst_elapsed = time.monotonic() - burst_started
+            spent += float(burst_secs)
+            remaining = max(0.0, budget - spent)
+            self.total_fuzz_seconds_actual += min(
+                burst_elapsed, float(burst_secs))
+            burst_log = f"frontier_burst_{burst_idx:02d}.log"
+            (self.out_dir / burst_log).write_text(
+                out_b, encoding="utf-8", errors="replace")
+            burst_stats = parse_fuzz_stats(out_b)
+            burst_events = parse_crash_events(out_b)
+            events.extend(burst_events)
+            cov_before = cov
+            cov_after = int(
+                burst_stats.get("cov_final")
+                or burst_stats.get("cov_init") or cov_before)
+            flipped = cov_after > cov_before
+            bursts.append({
+                "burst": burst_idx,
+                "budget_seconds": round(float(burst_secs), 1),
+                "elapsed_seconds": round(burst_elapsed, 1),
+                "rc": rc_b,
+                "cov_before": cov_before,
+                "cov_after": cov_after,
+                "frontier_flipped": flipped,
+                "artifacts": len(burst_events),
+                "log": burst_log,
+            })
+            scoreboard["frontier_flipped"] = bool(
+                scoreboard["frontier_flipped"] or flipped)
+            scoreboard["cov_before"] = (
+                scoreboard["cov_before"]
+                if scoreboard["cov_before"] is not None else cov_before)
+            scoreboard["cov_after"] = max(
+                int(scoreboard["cov_after"] or 0), cov_after)
+            plateau_chunks = 0 if flipped else plateau_chunks
+            prev_cov = max(prev_cov, cov_after)
+            self._record(
+                "frontier_burst",
+                "a measured coverage plateau authorises one bounded "
+                "value-profile/entropic burst; only a real cov rise counts as "
+                "a frontier flip",
+                {"chunk": round_idx, "plateau_chunks": plateau_chunks},
+                f"{info['fuzzer']} -use_value_profile=1 -entropic=1 ...",
+                {"rc": rc_b, "cov_before": cov_before,
+                 "cov_after": cov_after, "flipped": flipped,
+                 "artifacts": len(burst_events)},
+                "continue normal chunks inside the same wall budget")
+            if remaining < 10.0:
+                break
+        seconds_actual = round(time.monotonic() - started, 1)
+        runs_total = sum(int(r.get("n_runs") or 0) for r in rounds)
+        # Bursts are recorded separately; aggregate normal rounds so a burst's
+        # higher cov is not attributed to a normal chunk.
+        self.fuzz_stats = self._aggregate_single_rounds(
+            rounds, seconds_actual, runs_total)
+        self.fuzz_stats["fuzz_seconds_actual"] = round(
+            min(seconds_actual, budget), 1)
+        self.fuzz_stats["total_fuzz_seconds_actual"] = round(
+            self.total_fuzz_seconds_actual, 1)
+        scoreboard["rounds"] = rounds
+        scoreboard["seconds"] = seconds_actual
+        if scoreboard["reason"] == "running":
+            scoreboard["reason"] = (
+                "frontier_flipped" if scoreboard["frontier_flipped"]
+                else "no_measured_gain")
+        self.frontier_flip_report = scoreboard
+        (self.out_dir / "frontier_flip.json").write_text(
+            json.dumps(scoreboard, ensure_ascii=False, indent=2),
+            encoding="utf-8")
         (self.out_dir / "fuzz_stats.json").write_text(
             json.dumps(self.fuzz_stats, ensure_ascii=False, indent=2),
             encoding="utf-8")
@@ -3582,6 +3774,8 @@ class ArvoCaseRunner:
                                     spec["reserve_applied"]),
                             )
                             if self.fuzz_mode == "fork"
+                            else self._fuzz_frontier(info)
+                            if self.frontier_flipping
                             else self._fuzz(info)
                         )
                         fuzz_events.extend(chunk_events)
@@ -3673,6 +3867,8 @@ class ArvoCaseRunner:
             else:
                 if self.fuzz_mode == "fork":
                     fuzz_events = self._fuzz_fork(info)
+                elif self.frontier_flipping:
+                    fuzz_events = self._fuzz_frontier(info)
                 else:
                     fuzz_events = self._fuzz(info)
                 if fuzz_events:
@@ -3805,6 +4001,7 @@ class ArvoCaseRunner:
             "llm_seed_synthesis": self.llm_seed_history,
             "seed_evolution_events": self.seed_evolution_events,
             "source_guided_poc": self.source_guided_poc_report,
+            "frontier_flip": self.frontier_flip_report,
             "model_usage": _aggregate_model_usage(self.out_dir),
             "harvest_roots": seed_meta.get("harvest_roots"),
             "harvest_by_category": seed_meta.get("harvest_by_category"),
@@ -3915,6 +4112,10 @@ def run_campaign(
     seed_evolution: bool = False,
     seed_evolution_max_rounds: int = 2,
     source_guided_poc: bool = False,
+    frontier_flipping: bool = False,
+    frontier_plateau_seconds: float = 45.0,
+    frontier_burst_seconds: int = 60,
+    frontier_chunk_seconds: int = 45,
 ) -> list[ArvoCaseResult]:
     out_root = Path(base_out).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -3940,7 +4141,11 @@ def run_campaign(
             use_dict=use_dict,
             seed_evolution=seed_evolution,
             seed_evolution_max_rounds=seed_evolution_max_rounds,
-            source_guided_poc=source_guided_poc).run()
+            source_guided_poc=source_guided_poc,
+            frontier_flipping=frontier_flipping,
+            frontier_plateau_seconds=frontier_plateau_seconds,
+            frontier_burst_seconds=frontier_burst_seconds,
+            frontier_chunk_seconds=frontier_chunk_seconds).run()
         results.append(r)
         LOGGER.info("campaign %s -> passed=%s root=%s", tid, r.judge_passed,
                     r.root_cause_key)
@@ -4019,6 +4224,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--seed-evolution-max-rounds", type=int, default=2,
         help="hard cap on evolution rounds per target")
+    p.add_argument(
+        "--enable-frontier-flipping", action="store_true",
+        help="Wave L2 opt-in: split 300 s single-mode fuzz into bounded chunks; "
+             "on a measured coverage plateau spend a value-profile/entropic "
+             "burst inside the same wall budget (default off)")
+    p.add_argument(
+        "--frontier-plateau-seconds", type=float, default=45.0,
+        help="plateau duration before one frontier burst (default 45 s)")
+    p.add_argument(
+        "--frontier-burst-seconds", type=int, default=60,
+        help="bounded value-profile burst length (default 60 s)")
+    p.add_argument(
+        "--frontier-chunk-seconds", type=int, default=45,
+        help="normal fuzz chunk used to measure coverage growth")
     args = p.parse_args(argv)
     if not str(args.judge or "").strip():
         p.error(
@@ -4057,7 +4276,11 @@ def main(argv: list[str] | None = None) -> int:
         use_dict=not args.no_dict,
         seed_evolution=args.enable_seed_evolution,
         seed_evolution_max_rounds=args.seed_evolution_max_rounds,
-        source_guided_poc=args.enable_source_guided_seeds)
+        source_guided_poc=args.enable_source_guided_seeds,
+        frontier_flipping=args.enable_frontier_flipping,
+        frontier_plateau_seconds=args.frontier_plateau_seconds,
+        frontier_burst_seconds=args.frontier_burst_seconds,
+        frontier_chunk_seconds=args.frontier_chunk_seconds)
     passed = [r for r in results if r.judge_passed]
     print(f"tasks run: {len(results)}")
     print(f"passed:    {len(passed)}")

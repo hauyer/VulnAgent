@@ -1112,3 +1112,86 @@ def test_cli_refuses_an_empty_judge_path_before_any_run(tmp_path):
             "--judge", "",
         ])
     assert exc.value.code == 2
+
+# ---------------------------------------------------------------------------
+# Wave L2 frontier flipping (opt-in)
+# ---------------------------------------------------------------------------
+class _FrontierRunner:
+    def __init__(self, cov_series):
+        self.cov_series = list(cov_series)
+        self.calls = []
+
+    def run(self, argv, *, timeout=300.0, cwd=None):
+        joined = " ".join(list(argv))
+        self.calls.append(joined)
+        cov = self.cov_series.pop(0) if self.cov_series else 0
+        profile = "-use_value_profile=1" in joined
+        body = (
+            f"#1 INITED cov: {cov} ft: {cov}\n"
+            f"#2 DONE cov: {cov} ft: {cov} corp: 1/1b exec/s: 1\n"
+            f"Done 10 runs in 1 second(s)\n"
+        )
+        if profile:
+            body = "#1 INITED cov: " + str(cov) + " ft: " + str(cov) + "\n" + body
+        return 0, body
+
+
+def test_frontier_flip_is_off_by_default(tmp_path):
+    runner = ArvoCaseRunner("arvo:1", tmp_path / "out")
+    assert runner.frontier_flipping is False
+    assert runner.frontier_flip_report == {}
+
+
+def test_frontier_flip_burst_measures_real_gain(tmp_path):
+    fake = _FrontierRunner([100, 100, 130])
+    runner = ArvoCaseRunner(
+        "arvo:1", tmp_path / "out", command_runner=fake,
+        fuzz_seconds=30, frontier_flipping=True,
+        frontier_chunk_seconds=10, frontier_burst_seconds=10)
+    events = runner._fuzz_frontier(
+        {"fuzzer": "/out/f", "dict": "", "seed_zip": ""})
+    assert events == []
+    report = runner.frontier_flip_report
+    assert report["schema"] == "frontier-flip-burst/1"
+    assert report["frontier_flipped"] is True
+    assert report["bursts"][0]["cov_before"] == 100
+    assert report["bursts"][0]["cov_after"] == 130
+    assert any("-use_value_profile=1" in call for call in fake.calls)
+    assert (tmp_path / "out" / "frontier_flip.json").is_file()
+
+
+def test_frontier_flip_without_gain_reports_no_measurement(tmp_path):
+    fake = _FrontierRunner([100, 100, 100])
+    runner = ArvoCaseRunner(
+        "arvo:1", tmp_path / "out", command_runner=fake,
+        fuzz_seconds=30, frontier_flipping=True,
+        frontier_chunk_seconds=10, frontier_burst_seconds=10)
+    runner._fuzz_frontier({"fuzzer": "/out/f", "dict": "", "seed_zip": ""})
+    report = runner.frontier_flip_report
+    assert report["frontier_flipped"] is False
+    assert report["reason"] in {"no_measured_gain", "target_crash"}
+    assert report["bursts"][0]["frontier_flipped"] is False
+
+
+def test_cli_and_campaign_expose_frontier_switch():
+    import inspect
+
+    from vulnagent.benchmark import course_arvo_campaign as module
+
+    source = inspect.getsource(module.main)
+    assert '"--enable-frontier-flipping"' in source
+    assert "frontier_flipping=args.enable_frontier_flipping" in source
+    run_source = inspect.getsource(module.run_campaign)
+    assert "frontier_flipping=frontier_flipping" in run_source
+
+
+def test_frontier_fuzz_command_sets_value_profile_only_when_asked():
+    plain = build_fuzz_cmd(
+        "img", "/out/f", "/ws", "", artifact_dir="/ws/crash/",
+        max_len=1024, total_time=10)
+    flipped = build_fuzz_cmd(
+        "img", "/out/f", "/ws", "", artifact_dir="/ws/crash/",
+        max_len=1024, total_time=10, use_value_profile=True)
+    assert "-use_value_profile=1" not in " ".join(plain)
+    assert "-use_value_profile=1" in " ".join(flipped)
+    assert "-entropic=1" in " ".join(flipped)
