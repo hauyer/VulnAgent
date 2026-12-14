@@ -445,8 +445,6 @@ async def main_async(args: argparse.Namespace) -> int:
     receipt_reader = None
     baseline_build_sha = ""
     if args.behavior_receipts:
-        if args.generator != "investigator":
-            raise SystemExit("--behavior-receipts requires --generator investigator")
         if not args.baseline_dir and not args.baseline_local_dir:
             raise SystemExit(
                 "--behavior-receipts requires --baseline-dir or --baseline-local-dir")
@@ -492,38 +490,27 @@ async def main_async(args: argparse.Namespace) -> int:
     generator = PatchGenerator(mock=False)
     warm = None
     stress_tester = None
-    if args.generator == "investigator":
-        # Read-only export of the vulnerable source; the investigator never
-        # writes into the image and the container validator still owns the
-        # authoritative build.
+    source_root = None
+    gate_requested = bool(
+        args.runtime_probe or args.stress_gate or args.behavior_receipts)
+    if gate_requested or args.generator == "investigator":
+        # Read-only export of the vulnerable source. The investigator never
+        # writes into the image; legacy only needs it as a warm mount.
         source_root = export_source_tree(args.image, args.project, out_root)
-        from vulnagent.research.code_browser import WorkspaceCodeBrowser
-        from vulnagent.verification.patch_investigator import (
-            InvestigatorPatchGenerator,
-        )
+    if gate_requested:
+        from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
 
-        if args.runtime_probe or args.stress_gate or args.behavior_receipts:
-            # The same warm container serves the runtime probe, the stress
-            # gate and the behavior observations: it mounts the exported tree,
-            # so edits the investigator writes on disk are what gets rebuilt.
-            from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
-
-            warm = WarmArvoContainer(
-                image=args.image,
-                project=args.project,
-                fuzzer=args.fuzzer,
-                source_root=source_root,
-                work_dir=out_root / "warm-ws",
-                corpus_dir=(suite.root if suite is not None else args.corpus),
-                startup_timeout=300.0,
-            ).start()
+        warm = WarmArvoContainer(
+            image=args.image,
+            project=args.project,
+            fuzzer=args.fuzzer,
+            source_root=source_root,
+            work_dir=out_root / "warm-ws",
+            corpus_dir=(suite.root if suite is not None else args.corpus),
+            startup_timeout=300.0,
+        ).start()
         if suite is not None:
             baseline_build_sha = warm.binary_sha256()
-            # Pristine snapshot: every round starts from the unmodified export,
-            # applies exactly the diff under test, and is rolled back after the
-            # stress gate.  Otherwise the second round would compile the first
-            # round's edits and both the receipt and the stress result would be
-            # about a tree the validator never saw.
             warm.snapshot_src()
         if args.stress_gate:
             from vulnagent.verification.patch_stress_tester import (
@@ -538,6 +525,11 @@ async def main_async(args: argparse.Namespace) -> int:
                 max_variants=args.stress_variants,
                 run_timeout=args.stress_timeout,
             )
+    if args.generator == "investigator":
+        from vulnagent.research.code_browser import WorkspaceCodeBrowser
+        from vulnagent.verification.patch_investigator import (
+            InvestigatorPatchGenerator,
+        )
 
         generator = InvestigatorPatchGenerator(
             source_root,
