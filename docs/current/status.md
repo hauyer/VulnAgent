@@ -17,7 +17,7 @@
 
 <!-- status-table:begin (generated, do not edit by hand) -->
 
-- 运行身份：git HEAD `501c2750`；生成日期 2026-12-13；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
+- 运行身份：git HEAD `d8c91efa`；生成日期 2026-12-14；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
 
 | 口径 | 数量 | 说明 |
 |---|---|---|

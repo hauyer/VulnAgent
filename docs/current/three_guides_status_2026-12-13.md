@@ -127,3 +127,66 @@
 ## 一句话结论
 
 离线硬底座已补齐：Battle 1 压力门在 42123/40617 真容器上跑出“干净/创可贴”两种结论，Battle 2 合成靶机 0/3→3/3 闭环，Battle 3 微沙箱/调用图/Repo Atlas 接线并冻结 8 个零重叠仓库，Battle 4 强推理 provider、研究主链接线、独立预算和 1.5 轮仲裁完成离线验证；同时修复了闭包导致的 `code_audit` checkpoint 身份回归。Battle 1 真配对已实跑（40617/42123 两臂 0 个 certified，42123 PoC 全消除但无覆盖基线），Battle 2/3 真跑、20 项目留出集和 18 个 test-only 模块的逐项迁移仍未开始；这些不能写成全部完成。
+
+## S7：自动功能基线补齐后的 Battle 1 复测（2026-12-13 深夜）
+
+已完成（真实容器 + 真实付费调用，账本与证书可查）：
+
+- 新增 `verification/arvo_behavior.py`：从镜像合法资产筛选 2–8 个 `rc=0` 且无 sanitizer
+  的干净样本，`-runs=0` 冻结 `ft_baseline` 并注册 `SuiteCommitment`；补丁后在暖容器
+  独立 `run_id` 生产 T0–T4 收据，`run_patch_loop.py` 注入 `ReadOnlyBehaviorReceipts`。
+- 42123：调查臂第 1 轮第 8 步自主生成越界检查补丁，`poc 1→0`、`ft 2190→2192`、
+  收据 `accepted`、压力门 `clean`，`verified=true / fix_validated=true`。
+- 40617：第 1 轮无效（`ds < 8` 在 `ds` 被改写后恒假），第 2 轮强制 `probe_runtime_values`
+  后空编辑，第 3 轮自动升级 `deepseek-v4.1-flash` 修出 `if (len < 2 || len > ds) return;`
+  （置于 `ds = len - 2` 之前），`poc 1→0`、`ft 633→633`、收据 `accepted`、压力门
+  `clean`，`verified=true / fix_validated=true`。
+- 40617 的 `ds -= 2` 关解析器伪补丁仍被覆盖率门拒绝（`ft 633→175`），证明
+  “rc=0 + 合法样本不崩”不足以认证。
+- 395207094（wavpack）与 18140（jsoncpp）：干净基线分别 `ft=1318~1321` 与 `304`，
+  但模型两轮均未修成（空计划/预算耗尽/升级配额耗尽），`verified=false`。
+  失败原因是没找到正确修复点，不是门禁缺基线。
+- 调查循环补齐：重复 diff 短路、失败轮强制探针、提交截止、`plan_has_no_edits` /
+  `edit_is_noop` 不终止、主模型连续失败自动升级。
+- 门禁：`tests/verification/test_arvo_behavior.py` + `test_patch_investigator.py` 24 passed；
+  `tests/contracts` + `tests/architecture` 112 passed。全仓回归未在本轮重跑完。
+- 用量：账户本轮 `804,662` tokens（约 0.80 点），`escalation` 30 次配额用尽
+  （136,682/300k）；2 条陈旧 `reserved` 仍需回收/对账。
+
+未完成/限制：
+
+- 任务级预算未绑定（S8 已修正）：实验调用账本 `task_scope=unattributed`，`B1_TASK_TOKENS` 不是
+  真正硬顶；实际硬顶是 `account:local-gateway` 3M。
+- wavpack 的 `ft_baseline` 跨运行漂移 3 个 feature，跨运行固定基线尚未成立。
+- Battle 2/3 与终版 Word/PPT 仍未开始。
+
+详见 `battle1_patch_paired_2026-12-13.md` 第 8 节。
+
+## S8：环境扩额与 v3 复测（2026-12-14 凌晨）
+
+- 按新环境把 `escalation` 提到 1.2M/80、任务 500k/50、日 14M/2000，并把在途上限
+  恢复为 2；`SpendLedger` 增加 900 秒在途 TTL，陈旧 `reserved` 不再永久阻塞。
+- `run_patch_loop` 已真实绑定 `task:<id>`/`run_id`/`agent`；`task:arvo_18140` 与
+  `task:arvo_395207094` 都落到 50 次/500k 的配额，修正了 S7 “任务预算未绑定”的限制。
+- 395207094 / 18140 各跑 4 轮（14 步、2 轮升级），仍未得到补丁：
+  - 18140：第 1 轮无意义空行补丁 `poc_after=1`；第 2 轮 `probe_runtime_values`
+    `compile_failed`；第 3 轮升级模型只返回 reasoning，第 4 轮任务 50 次配额耗尽被拒。
+  - 395207094：第 1 轮 `edit_path_unsafe`（现已改为可重试）；第 2 轮探针连续
+    `compile_failed`；第 3/4 轮升级模型同样 reasoning-only、`llm_error`。
+- 失败是模型侧（escalation 的 6–10k reasoning tokens 占满 4096/8192 上限）与探针
+  编译反馈问题，不是覆盖率/收据门缺失。当前真实闭环仍为 2/4：42123、40617
+  `strict_verified=true`，395207094、18140 `verified=false`。
+- 本轮 99 次调用、656,444 tokens（约 0.66 点）；账户剩余 945,021/3M，
+  `escalation` 剩余 753,889/1.2M。
+
+详见 `battle1_patch_paired_2026-12-13.md` 8.8。
+
+## S9：整夜 P1–P6 汇总（2026-12-14）
+
+- P1/P2：真实重跑在首个模型请求前被 `usage_unresolved` 阻断；6 靶配对 0/6 执行，不是 0/6 修成。
+- P3：18140 显式 judge 干净矩阵 9/9；395 新 PoC 官方差分 3/3 且独立复现，但同根因不入台账；300s 三靶前沿翻转 0/9。
+- P4：嵌入 Token 实测/外推 -19.41% / -94.42%；Chat 仅 -0.26% 且压缩器 0 触发，不能归因；KV 暖缓存 82.27%。
+- P5：8 仓零重叠 A/B 有效，recall 4/8→5/8、Top-5 3/8→4/8、候选净 +13；L3/L4 实际调用 0；uncovered20 VNext 无效，不能引用 1/20 或 2.31×。
+- P6：27 条台账不变、严格合格独立根因仍 10/10；42123/40617 自主证书已入 patch-loop 投影，`strict_verified_count=2`。
+- 完整正负结果与成本边界见 `overnight_results_2026-12-14.md`。
+

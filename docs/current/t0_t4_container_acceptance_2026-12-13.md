@@ -25,7 +25,7 @@ python experiments/run_t0_t4_container_acceptance.py \
 | 漏洞构建 SHA-256 | `dfc780608d210ab6d83797a29214040d5190965fb05ec7ea02862d007f7dd8d9` |
 | 修复构建 SHA-256 | `d46b91ceb3ce5b7b0273b31c0a5ee4911182ac4c13211a26859c6af554a73eed` |
 | PoC 退出码 | 1 → 0 |
-| 覆盖特征数 | 5749 → 5750 |
+| 覆盖特征数 | 5749 → 5751 |
 | LSan | clean |
 | 行为套件 | 2/2 required pass，`suite_sha256=7c0277798b23bc77bd0cee24ae95496451e1c2667f639deb70e50247b584ea3a` |
 | 观测清单 SHA-256 | `9bef8af8a945df8da17825089937660664e2e1dde3148488837d325180847fe0` |
@@ -46,7 +46,7 @@ python experiments/run_t0_t4_container_acceptance.py \
 | 覆盖特征数 | 463 → 463 |
 | LSan | clean |
 | 行为套件 | 2/2 required pass，`suite_sha256=a4937b6ef39d763eadfcf52865b95a0ac4e639ace2dbb3c78037876f8b6c0b25` |
-| 观测清单 SHA-256 | `50f22ceb54701e2838437a81ff2f5fa03db99d73c9dd8e1099e5d94417d9e020` |
+| 观测清单 SHA-256（`behavior-receipt/2`） | `8fb7e3034433977a96245ddf6bea1fc1919cc11501f5ef99f79ee30381be21de` |
 | 终态 | `verified=true`，`fix_validated=true` |
 
 证书：`artifacts/experiments/t0t4_script_40617_v2_20261213/patch_certificate.json`。行为收据：`artifacts/experiments/behavior_40617_real_20261213/tree_v2/arvo-40617.json`。
