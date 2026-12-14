@@ -1,6 +1,8 @@
-# 整夜实测结果（P1–P6，2026-12-14）
+# 整夜实测结果（P1–P6 + P7/路线 B，2026-12-14）
 
 本文件只汇总已经落盘、可回查的实测事实。它不把计划写成完成，不把被闸门阻断的运行写成能力结论，也不把历史补丁证书算作本轮新产出。所有金额只作估算，平台实际点数未返回时明确留空。
+
+> **阅读顺序**：P1–P6 是 P7 封板前的历史记录；P7 之后又执行了“路线 B”两枪补打。P2 的“0/6 未执行”与 P5 的“uncovered20 invalid_partial”已被本文末节“路线 B 补打”中的真实重跑取代。冲突时以末节和 `artifacts/overnight_20261214/route_b_p5_complete/route_b_p5_summary.md` 为准。
 
 ## P1：自动功能/覆盖基线与 T0–T4 接线
 
@@ -84,8 +86,48 @@
 - 19 个 `test_only` 全部被标为 `candidate_review`，不是自动删除候选；其中 `frontier_branch_flipper` 是 P3 动态接入模块，`chunk_vector_cache` 是生产可达，均不能按静态审计误删。
 - 本轮**没有删除或移动任何模块**：没有同时满足“0 生产调用、0 公共契约导出、已被 L1–L4 完全取代、测试也不再依赖”的模块。`tests/contracts` 与 `tests/architecture` 继续作为删除前的硬门禁；无证据不删。
 
+## 路线 B 补打（P7 封板后，2026-12-14）
+
+**状态：两枪均真实执行完毕；B-1 六靶补齐，B-2 实验 A/B 均 20/20 或 8/8 完整落盘。质量结论是混合的，B 显著回退，不能包装成胜利。**
+
+### B-1：显式对账 + 分支 deadline + 六靶双臂
+
+- 提交 `8ac8eb40`：新增 `scripts/reconcile_spend_ledger.py`，默认只读列出 `pending_reconciliation` / `settled_unmetered`；显式 `--attempt-id ... --tokens unknown|<int>` 才调用 `SpendLedger.reconcile`。`unknown` 不退款、不把未知写成 0。新增 2 条 CLI 单测和 2 条 branch deadline 单测。
+- 提交 `42baebe1`：legacy 臂也可请求 `runtime_probe` / `stress_gate` / `behavior_receipts`，共享同一 warm suite；该接入证据是 42123 legacy 实跑，没有补离线单测。
+- 六靶 12 臂全部执行：**本轮新 strict 证书 1 张**（`42123-legacy-v2`，`ft 2190→2192`，`poc_exit_code_after=0`，`stress_status=clean`）；**新增 strict 目标 0**。唯一有 strict 的靶仍为 **2/6**（42123、40617）；strict 臂 **3/12**，其中 2 张复用既有 investigator 证书。
+- `40617-legacy-v2` 4 轮：round 2/4 apply fail；round 3 发布 receipt，`ft_fixed=633`、`poc_exit_code_after=1`，strict false。`395207094` legacy/investigator 均 4 轮 no diff，strict false。`18140` legacy receipt 后 PoC 仍触发；`44574`/`37575` 均 4 轮 no diff。
+- `44574`/`37575` 没有 route-B 账本 attempt 行，成本标为 `unavailable`，不是 0。
+- 完整总表：`artifacts/overnight_20261214/route_b_p2_complete/route_b_battle1_6targets.md`。
+
+### B-2 实验 A：8 仓严格零重叠（有效）
+
+- `project_overlap=[]`；8/8 Repo Atlas、8/8 语义索引 `ready`、BM25=250、ChunkVectorCache、bge-reranker-v2-m3 全部真实生效。run `20261214T135552-f198da`，30.0m。
+- 新 A：**5/8 recall、4/8 Top-5、6/40=15.0% slot 精确率、135 候选、Chat 501,966、Retrieval 63,373、KV 80.18%、30.0m**。
+- 对旧基线：**净纠错 +7、新增误放行 28**；对旧 P5 B：**净纠错 -6、新增误放行 23**，召回/Top-5 持平、精确率低 2 个 slot。**新引擎没有超过旧 P5 B，且比旧 B（12.83m）慢。**
+- L3 真执行：`trace_calls=113`、`trace_paths=592`、`middleware_calls=64`、`routes_with_args=5`；微复现 `runs=19`、`control_accepted=19`、`target_confirmed=0`、`target_refuted=0`、`attack_blocked=19`、`score_changed=0`。Skeptic `reviewed=38`、`supported=2`、`uncertain=36`、`demoted=0`、`arbitration=0`。
+- 比较文件：`exp_a_vs_baseline.json`、`exp_a_vs_p5_b.json`。
+
+### B-2 实验 B：uncovered20 完整重跑（完整但质量回退）
+
+- 同一 20 个 entry ID，独立 `--case-history-root`；run `20261214T144821-527201`，**20/20 processed、0 failed、253 findings**，142.08m。
+- 四版横评：R1 **5/20、Top-5 4/20、42.6m**；R3 **7/20、Top-5 3/20、91.9m**；P6 **7/20、Top-5 6/20、8/100=8.0%、179.73m、3,671,983 tokens、KV 50.89%**；VNext **2/20、Top-5 2/20、3/94=3.19%、142.08m、2,028,720 tokens、KV 80.55%**。
+- 所以：**召回 7→2、Top-5 6→2、精确率 8.0%→3.19%；相对 P6 只有 1.26× 提速，不是 2–3×；Token 降 44.7%。**
+- 配置不对等：P6 为 `10/7/2 + secondary=deepseek-v4.1-flash`；本轮为 `8/5/1 + no secondary`，并启用 `early_stop_zero_growth_turns=2`。20 条 trace 中 15 条 `converged_zero_growth`、1 条 `budget_exhausted`、1 条 `stall_stop_loss`、2 条 `max_turns`、1 条 `finished`。这是召回回退的主因之一；不能把 2/20 当作“同配置新引擎更差”的最终结论。
+- 语义检索只部分生效：`index_builds=16`、`cache_hits=4`、`rerank_calls=16`；Flowise/paperclip/openclaw 3 个大仓被 task 级配额阻断，`semantic_retrieval.status=unavailable`。paperclip 记录为 `30/30 calls`；只提高了 token 预算，没有同时提高 `MODEL_TASK_CALL_BUDGET`，这是本次未覆盖的配置缺口。
+- L3/L4 真执行：`trace_calls=214`、`trace_paths=896`、`middleware_calls=126`、`micro_poc_runs=46`、`control_accepted=46`、`target_confirmed=0`、`target_refuted=0`、`attack_blocked=46`、`l3_score_changed=0`；Skeptic `reviewed=85`、`supported=5`、`refuted=1`、`uncertain=79`、`demoted=1`、`arbitration_calls=0`。
+- 通用 `MicroSandboxRuntime` 是隔离守卫探针，**从不执行目标程序**；46 次 `control_accepted` 只证明探针可运行，目标级 `confirmed/refuted` 均为 0，不改变排名、不冒充目标漏洞。
+- 命中的 2 个报告：`GHSA-2X8M-83VC-6WV4`（entry-00475）、`GHSA-XFQJ-R5QW-8G4J`（entry-00442）。3 个语义被阻断大仓没有贡献命中，因此不能把 2/20 全部归因于这 3 个阻断。
+
+### 路线 B 账本与合规
+
+- 总账本：**852 attempts / 4,101,266 tokens / 全部 settled / 0 pending / 0 settled_unmetered**；`account:local-gateway` 剩 `1,898,734/6,000,000` tokens、3,148/4,000 calls；按 5.5M 硬上限剩 **1,398,734**。
+- 分模型：`deepseek-v4-flash` 551/2,418,387；`bge-m3` 225/1,667,294；`bge-reranker-v2-m3` 69/0；`deepseek-v4.1-flash` 7/15,585。B 单次运行：415 attempts / 2,034,522 tokens。
+- 只有 A/B manifest 有 USD 估算：A `$0.03805`、B `$0.15631`；B-1 没有统一价格元数据，不能把 USD 估算当平台点数。
+- 没有新增满足 CaseLedger 严门的高危案例：台账 **27 条**、严格独立根因 **10/10**、官方原件 **12/12 可查、缺失 0**。B-1 只增加 1 张 strict 证书，没有新增 strict 目标，不登记新案例。
+- 详细汇总：`artifacts/overnight_20261214/route_b_p5_complete/route_b_p5_summary.md` / `.json`。
+
 ## 结论
 
-整夜最可靠的正向结果是：42123/40617 两张自主 T0–T4 严格证书、P3 18140 的 9/9 显式 judge 干净矩阵、395 的新 PoC 独立复现（同根因不计数）、P4 的 94.42% 嵌入 Token 降幅，以及 P5 8 仓 +1 recall / +1 Top-5。
+整夜最可靠的正向结果是：42123/40617 两张自主 T0–T4 严格证书、B-1 的 42123 legacy 新 strict 证书（但未增加 strict 目标）、P3 18140 的 9/9 显式 judge 干净矩阵、395 的新 PoC 独立复现（同根因不计数）、P4 的 94.42% 嵌入 Token 降幅，以及 P5 8 仓 +1 recall / +1 Top-5。
 
-最需要先修的负向事实是：一次取消的未归属调用会让整个 account scope 进入 `usage_unresolved`，使 P1/P2 的 6 靶配对、P5 的 uncovered20 在后半程空转；任务级 50k 配额又让 P5 的语义索引全部被拒。先修这两条，再谈更大规模配对和“不牺牲准确率”的 Token 收益。
+路线 B 的诚实结论：账本对账/分支 deadline 已修，A 的 8/8 语义检索与 L3 调用链真实跑通；但新引擎在 A 没有超过旧 P5 B，B 在低成本配置下从 P6 的 7/20 回退到 2/20，且仅 1.26× 提速。下一步必须先修 task call 配额/并发阻断，再用 P6 的 `10/7/2 + secondary` 配置重跑，才能判断 L3/L4 的真实质量增益；在此之前不能宣称“不牺牲准确率”的 Token 收益。
