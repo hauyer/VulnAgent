@@ -68,11 +68,17 @@ def test_l3_runs_trace_and_real_sandbox_without_a_model(tmp_path):
     assert stats["trace_calls"] >= 1
     assert stats["middleware_calls"] == 1
     assert stats["micro_poc_runs"] == 1
-    assert stats["micro_poc_confirmed"] == 1
+    assert stats["micro_poc_control_accepted"] == 1
+    assert stats["micro_poc_target_confirmed"] == 0
+    assert stats["micro_poc_target_refuted"] == 0
+    assert stats["score_changed"] == 0
     assert browser.trace_calls_seen >= 1 and browser.runtime_probes == 2
-    assert records[0]["micro_poc_status"] == "confirmed"
-    assert records[0]["skeptic_runtime_status"] == "confirmed"
-    assert records[0]["score"] > 3.0
+    assert records[0]["micro_poc_status"] == "control_accepted"
+    assert records[0].get("skeptic_runtime_status") is None
+    assert records[0]["score"] == 3.0
+    assert records[0]["micro_poc_evidence"]["target_access"] is False
+    assert records[0]["micro_poc_evidence"]["scope"] == (
+        "generic_guard_control_not_target")
     assert "call_chain: download -> writeFile" in records[0]["l3_guard_context"]
 
 
@@ -98,7 +104,7 @@ def test_l3_keeps_middleware_candidate_contested(tmp_path):
     )
 
     assert records[0]["l3_effective_middleware"] == ["isAdmin"]
-    assert records[0]["skeptic_runtime_status"] == ""
+    assert records[0].get("skeptic_runtime_status") is None
     assert "route_middleware@1: isAdmin" in records[0]["l3_guard_context"]
 
 
@@ -111,12 +117,17 @@ def test_skeptic_prompt_carries_deterministic_guard_context():
         sink_line=3,
         claim_brief="query name reaches writeFile",
         guard_context="call_chain: download -> writeFile | route_middleware@1: isAdmin",
-        runtime_evidence={"status": "unavailable", "kind": "path_traversal"},
+        runtime_evidence={
+            "status": "unavailable",
+            "kind": "path_traversal",
+            "scope": "generic_guard_control_not_target",
+        },
     )
     prompt = build_skeptic_prompt(candidate, claimed="2: const name = ...")
     assert "Deterministic on-disk guard context" in prompt
     assert "call_chain: download -> writeFile" in prompt
     assert "Sandbox control: status=unavailable" in prompt
+    assert "it never accesses the target" in prompt
 
 
 def test_runtime_confirmed_candidate_skips_llm_and_is_supported():

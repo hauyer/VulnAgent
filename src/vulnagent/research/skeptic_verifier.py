@@ -265,10 +265,15 @@ def build_skeptic_prompt(
     if candidate.runtime_evidence:
         status = str(candidate.runtime_evidence.get("status") or "")
         kind = str(candidate.runtime_evidence.get("kind") or "")
-        if status and status != "confirmed":
+        if status and status not in {"confirmed", "refuted"}:
             parts.append(
                 f"Sandbox control: status={status} kind={kind} "
                 f"observed={json.dumps(candidate.runtime_evidence.get('observed') or {}, ensure_ascii=False)[:240]}"
+            )
+        if candidate.runtime_evidence.get("scope") == "generic_guard_control_not_target":
+            parts.append(
+                "Sandbox control scope: generic isolated guard probe; it never "
+                "accesses the target and is not a target-vulnerability verdict."
             )
     parts.extend([
         "Answer with ONE JSON object and nothing else:",

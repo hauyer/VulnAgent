@@ -142,11 +142,13 @@ def apply_deterministic_l3(
     """Run zero-LLM trace + middleware + MicroPoC enrichment before reranking.
 
     The stage never invents a verdict: a missing symbol, a missing runtime or a
-    failed sandbox process leaves the candidate's ranking untouched. Only a
-    real ``confirmed`` benign probe adds a small rank bonus, and only a
-    ``refuted`` benign probe demotes it. Attack-shaped values that the generic
-    sandbox itself rejects are recorded as ``attack_blocked`` and do not
-    masquerade as a target guard.
+    failed sandbox process leaves the candidate's ranking untouched. The
+    injected ``MicroSandboxRuntime`` is a *generic, isolated* guard probe and
+    never executes the target; therefore its benign control is reported as
+    ``control_accepted``/``control_rejected`` telemetry only. It cannot confirm
+    or refute a target vulnerability, and it never changes rank or skips the
+    Skeptic. Attack-shaped values that the generic sandbox itself rejects are
+    recorded as ``attack_blocked`` and do not masquerade as a target guard.
     """
     from vulnagent.research.call_graph import inspect_middleware_chain
     from vulnagent.research.micro_poc_prover import MicroPoCProver, MicroProbe
@@ -158,9 +160,12 @@ def apply_deterministic_l3(
         "middleware_calls": 0,
         "middleware_routes_with_args": 0,
         "micro_poc_runs": 0,
-        "micro_poc_confirmed": 0,
-        "micro_poc_refuted": 0,
+        "micro_poc_control_accepted": 0,
+        "micro_poc_control_rejected": 0,
         "micro_poc_unavailable": 0,
+        "micro_poc_target_confirmed": 0,
+        "micro_poc_target_refuted": 0,
+        "micro_poc_scope": "generic_guard_control_not_target",
         "attack_blocked": 0,
         "score_changed": 0,
     }
@@ -220,28 +225,28 @@ def apply_deterministic_l3(
         control = MicroPoCProver(runtime).prove(
             MicroProbe(kind=kind, payload=_L3_CONTROL_PAYLOAD[kind],
                        expectation="allowed"))
-        rec["micro_poc_evidence"] = control.as_dict()
-        rec["micro_poc_status"] = control.status
-        stats["micro_poc_runs"] += 1
+        evidence = control.as_dict()
+        evidence["prover_status"] = str(evidence.get("status") or "")
+        evidence["scope"] = "generic_guard_control_not_target"
+        evidence["target_access"] = False
         if control.status == "confirmed":
-            stats["micro_poc_confirmed"] += 1
-            rec["score"] = round(float(rec.get("score") or 0.0) + 0.8, 4)
-            stats["score_changed"] += 1
-            # Only a no-middleware path candidate is safe to auto-arbitrate;
-            # every other candidate still pays for the adversarial reviewer.
-            rec["skeptic_runtime_status"] = (
-                "confirmed"
-                if kind == "path_traversal"
-                and not rec.get("l3_effective_middleware")
-                else ""
-            )
+            # The probe expectation matched: the generic sandbox accepted a
+            # harmless value. This proves the probe ran, not that the target
+            # lacks a guard. No rank bonus, no Skeptic skip.
+            evidence["status"] = "control_accepted"
+            rec["micro_poc_status"] = "control_accepted"
+            stats["micro_poc_control_accepted"] += 1
         elif control.status == "refuted":
-            stats["micro_poc_refuted"] += 1
-            rec["score"] = round(float(rec.get("score") or 0.0) - 1.2, 4)
-            rec["skeptic_runtime_status"] = "refuted"
-            stats["score_changed"] += 1
+            # The generic sandbox rejected a harmless value; the control itself
+            # is unusable. It is not evidence about the target's guard.
+            evidence["status"] = "control_rejected"
+            rec["micro_poc_status"] = "control_rejected"
+            stats["micro_poc_control_rejected"] += 1
         else:
+            rec["micro_poc_status"] = "unavailable"
             stats["micro_poc_unavailable"] += 1
+        rec["micro_poc_evidence"] = evidence
+        stats["micro_poc_runs"] += 1
         # Attack-shaped control: record whether the generic sandbox itself
         # rejects it. This is telemetry, not a target guard and not a verdict.
         attack_payload = {
@@ -1587,9 +1592,9 @@ async def _run_dual_parallel_localization(
 
     # Deterministic L3 enrichment (zero LLM): every Top-10 candidate gets a real
     # call-chain trace and middleware extraction; the Top-5 subset that maps to
-    # a probeable sink family runs a bounded benign control in the real
-    # MicroSandboxRuntime. This happens before the adversarial reviewer so the
-    # reviewer receives on-disk guard context instead of a prose-only claim.
+    # a probeable sink family runs a bounded harmless control in the real
+    # MicroSandboxRuntime. The runtime is isolated from the target, so its
+    # control is telemetry, never a vulnerability verdict or a rank change.
     l3_telemetry = apply_deterministic_l3(
         scored_primary,
         browser,
@@ -1627,6 +1632,10 @@ async def _run_dual_parallel_localization(
             browser=browser,
             max_top=skeptic_top_k,
             max_tool_calls=4,
+            # Match the ledger's default per-scope in-flight cap (2). The old
+            # default 3 plus three concurrent Skeptic calls made one candidate
+            # per entry die as ``SpendBlocked: inflight_limit``.
+            max_concurrency=2,
             # The locator note is one sentence: without the actual code the
             # reviewer can only answer ``uncertain`` and the stage stays inert.
             prefetch_excerpt=True,
@@ -2056,6 +2065,10 @@ async def _run_dual_parallel_localization(
             "neural_rerank_score": rec.get("neural_rerank_score"),
             "neural_rank": rec.get("neural_rank"),
             "heuristic_rank": rec.get("heuristic_rank"),
+            # Quoted on-disk context is the actual L3 evidence the Skeptic saw;
+            # persist it so an offline audit can prove it was not synthesized.
+            "l3_guard_context": str(rec.get("l3_guard_context") or "")[:650],
+            "micro_poc_status": str(rec.get("micro_poc_status") or ""),
         })
     # Avoid duplicating top-level fact_graph/read_coverage/dead_ends inside decision_traces.
     mp_compact = {
