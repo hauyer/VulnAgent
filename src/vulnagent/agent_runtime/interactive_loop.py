@@ -37,6 +37,7 @@ from vulnagent.llm.base import (
     llm_provider_identity,
 )
 from vulnagent.llm.budget import BudgetExhaustedError
+from vulnagent.llm.task_deadline import request_deadline_scope
 from vulnagent.llm.observability import (
     ModelCallRecorder,
     new_model_call_id,
@@ -100,6 +101,10 @@ class InteractiveLoopConfig:
     max_tokens_budget: int | None = None
     max_cost_budget: float | None = None
     max_wall_seconds: float | None = None
+    #: Keep this much wall-clock head-room before a new model request. The
+    #: explorer's outer ``asyncio.wait_for`` must never cancel a request that
+    #: was already sent; this buffer is strictly larger than transport jitter.
+    model_call_buffer_seconds: float = 15.0
 
     def __post_init__(self) -> None:
         if self.max_turns < 1:
@@ -124,6 +129,8 @@ class InteractiveLoopConfig:
             raise ValueError("max_cost_budget must be positive")
         if self.max_wall_seconds is not None and self.max_wall_seconds <= 0:
             raise ValueError("max_wall_seconds must be positive")
+        if self.model_call_buffer_seconds <= 0:
+            raise ValueError("model_call_buffer_seconds must be positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +385,31 @@ class InteractiveAgentLoop:
         self._observability_run_id = observability_run_id or f"interactive-{worker_name}"
         self._observability_task_id = observability_task_id
         self._model_purpose = model_purpose
+        # Set at the beginning of each run; the request deadline helper reads
+        # elapsed wall time from this exact controller.
+        self._active_budget_ctl: _TurnBudgetController | None = None
+
+    def _next_model_request_deadline(self) -> float | None:
+        """Return a safe per-call deadline, or ``0.0`` when no call may start.
+
+        The outer branch waits for ``branch_timeout_seconds``. The loop's wall
+        budget is deliberately smaller; before every request we additionally
+        reserve ``model_call_buffer_seconds`` so an in-flight HTTP request is
+        not cancelled by that outer timeout.
+        """
+        controller = self._active_budget_ctl
+        wall = self.config.max_wall_seconds
+        if controller is None or wall is None:
+            return None
+        remaining = float(wall) - controller.elapsed()
+        buffer = float(self.config.model_call_buffer_seconds)
+        # Legacy tiny-wall tests deliberately exercise the graceful deadline
+        # convergence path; there is no outer branch there to protect.
+        if wall <= buffer:
+            return None
+        if remaining <= buffer:
+            return 0.0
+        return max(1.0, remaining - buffer)
 
     def _should_use_native_tools(self) -> bool:
         if not self.config.use_native_tools or self.llm is None:
@@ -560,6 +592,7 @@ class InteractiveAgentLoop:
 
         sys_prompt = self._build_system_prompt(system_prompt, finish_schema_hint)
         budget_ctl = _TurnBudgetController(self.config)
+        self._active_budget_ctl = budget_ctl
 
         def _usage_totals() -> tuple[int, int, int, int, float]:
             return _sum_usage(usage_records)
@@ -1168,6 +1201,7 @@ class InteractiveAgentLoop:
             return _sum_usage(usage_records)
 
         budget_ctl = _TurnBudgetController(self.config)
+        self._active_budget_ctl = budget_ctl
 
         async def _call_native(
             turn_idx: int,
@@ -1179,6 +1213,9 @@ class InteractiveAgentLoop:
             call_started_iso = utc_now_iso()
             call_clock = time.monotonic()
             digest_src = "\n".join(f"{m.role}:{m.content[:200]}" for m in messages)
+            request_deadline = self._next_model_request_deadline()
+            if request_deadline is not None and request_deadline <= 0:
+                return None, "request_deadline_buffer_exhausted", True
             try:
                 call_kw: dict[str, Any] = {
                     "tools": active_tools,
@@ -1194,7 +1231,8 @@ class InteractiveAgentLoop:
                         for p in sig.parameters.values()
                     ):
                         call_kw["tool_choice"] = tool_choice
-                resp = await self.llm.chat_with_tools(messages, **call_kw)
+                with request_deadline_scope(request_deadline):
+                    resp = await self.llm.chat_with_tools(messages, **call_kw)
                 usage_records.append(resp.usage)
                 self._record_observability_call(
                     turn=turn_idx,
@@ -2089,14 +2127,18 @@ class InteractiveAgentLoop:
         for attempt in range(self.config.max_json_retries + 1):
             call_started_iso = utc_now_iso()
             call_clock = time.monotonic()
+            request_deadline = self._next_model_request_deadline()
+            if request_deadline is not None and request_deadline <= 0:
+                return None, "request_deadline_buffer_exhausted", True
             try:
-                response = await self.llm.generate_with_usage(
-                    current_prompt,
-                    system_prompt=system_prompt,
-                    max_tokens=self.config.max_output_tokens,
-                    temperature=self.config.temperature,
-                    response_format={"type": "json_object"},
-                )
+                with request_deadline_scope(request_deadline):
+                    response = await self.llm.generate_with_usage(
+                        current_prompt,
+                        system_prompt=system_prompt,
+                        max_tokens=self.config.max_output_tokens,
+                        temperature=self.config.temperature,
+                        response_format={"type": "json_object"},
+                    )
                 self._record_observability_call(
                     turn=attempt + 1,
                     protocol_mode="json_text",

@@ -803,6 +803,15 @@ async def run_multi_perspective_exploration(
             enable_micro_poc=cfg.enable_micro_poc_tool,
             enable_repo_map=cfg.enable_repo_atlas,
         )
+        branch_wall_seconds = (
+            min(
+                float(cfg.max_wall_seconds),
+                max(1.0, float(cfg.branch_timeout_seconds) - 15.0),
+            )
+            if cfg.max_wall_seconds is not None
+            else max(1.0, float(cfg.branch_timeout_seconds) - 15.0)
+        )
+        call_buffer_seconds = min(15.0, max(0.5, branch_wall_seconds / 2.0))
         loop_cfg = InteractiveLoopConfig(
             max_turns=max(1, int(cfg.max_turns_per_agent)),
             max_tool_calls_per_turn=cfg.max_tool_calls_per_turn,
@@ -821,7 +830,8 @@ async def run_multi_perspective_exploration(
             early_stop_zero_growth_turns=cfg.early_stop_zero_growth_turns,
             max_tokens_budget=per_branch_tokens,
             max_cost_budget=per_branch_cost,
-            max_wall_seconds=cfg.max_wall_seconds,
+            max_wall_seconds=branch_wall_seconds,
+            model_call_buffer_seconds=call_buffer_seconds,
         )
         loop = InteractiveAgentLoop(
             branch_llm,

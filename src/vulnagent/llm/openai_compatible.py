@@ -39,7 +39,10 @@ from vulnagent.llm.call_context import (
 from vulnagent.llm.effort import ReasoningEffort
 from vulnagent.llm.remote_policy import RemoteCallPolicy
 from vulnagent.llm.spend_ledger import SpendBlocked, SpendLedger, new_attempt_id
-from vulnagent.llm.task_deadline import remaining_model_budget_seconds
+from vulnagent.llm.task_deadline import (
+    remaining_model_budget_seconds,
+    remaining_request_budget_seconds,
+)
 from vulnagent.llm.usage_accounting import reported_tokens
 
 
@@ -608,6 +611,7 @@ class OpenAICompatibleLLM(BaseLLM):
         self, client: httpx.AsyncClient, payload: dict[str, Any], *,
         attempts: list[LLMProviderAttempt], started: float,
         contains_source: bool | None = None,
+        deadline_seconds: float | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         """Issue bounded, classified retries for a pure model request.
 
@@ -628,7 +632,12 @@ class OpenAICompatibleLLM(BaseLLM):
         total_retry_delay = 0.0
 
         def retry_fits(delay: float) -> bool:
-            remaining = self.request_deadline_seconds - (monotonic() - started)
+            deadline = (
+                float(deadline_seconds)
+                if deadline_seconds is not None
+                else float(self.request_deadline_seconds)
+            )
+            remaining = deadline - (monotonic() - started)
             return (
                 delay <= remaining
                 and total_retry_delay + delay <= self.max_total_retry_delay_seconds
@@ -1139,11 +1148,20 @@ class OpenAICompatibleLLM(BaseLLM):
                 category="task_budget_exhausted",
                 retryable=False,
             )
-        effective_deadline = (
-            min(self.request_deadline_seconds, task_remaining)
-            if task_remaining is not None
-            else self.request_deadline_seconds
-        )
+        request_remaining = remaining_request_budget_seconds()
+        if request_remaining is not None and request_remaining <= 0:
+            raise LLMProviderError(
+                f"{self.provider} request skipped because the branch request "
+                "deadline is exhausted",
+                category="request_deadline_exhausted",
+                retryable=False,
+            )
+        deadline_candidates = [self.request_deadline_seconds]
+        if task_remaining is not None:
+            deadline_candidates.append(task_remaining)
+        if request_remaining is not None:
+            deadline_candidates.append(request_remaining)
+        effective_deadline = min(deadline_candidates)
         timeout = httpx.Timeout(
             min(self.timeout_seconds, effective_deadline),
             connect=min(self.connect_timeout_seconds, effective_deadline),
@@ -1166,6 +1184,7 @@ class OpenAICompatibleLLM(BaseLLM):
                         data, request_id = await self._post_with_retries(
                             client, payload, attempts=attempts, started=call_started,
                             contains_source=contains_source,
+                            deadline_seconds=effective_deadline,
                         )
             await self._record_circuit_result(category=None)
         except LLMProviderError as exc:
