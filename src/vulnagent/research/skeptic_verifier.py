@@ -94,6 +94,10 @@ class SkepticCandidate:
     #: invalid probes and empty values must still go through the Skeptic.
     runtime_status: str = ""
     runtime_evidence: dict[str, Any] = field(default_factory=dict)
+    #: Zero-LLM on-disk guard context (call chain + middleware + sandbox
+    #: observation) assembled by the deterministic L3 stage. It is quoted as
+    #: evidence, never as a model conclusion.
+    guard_context: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +259,17 @@ def build_skeptic_prompt(
     if claimed:
         parts.append("Locator excerpt:")
         parts.append(claimed.strip()[: max(0, int(max_claimed_chars))])
+    if candidate.guard_context:
+        parts.append("Deterministic on-disk guard context (quoted, not a verdict):")
+        parts.append(candidate.guard_context.strip()[:650])
+    if candidate.runtime_evidence:
+        status = str(candidate.runtime_evidence.get("status") or "")
+        kind = str(candidate.runtime_evidence.get("kind") or "")
+        if status and status != "confirmed":
+            parts.append(
+                f"Sandbox control: status={status} kind={kind} "
+                f"observed={json.dumps(candidate.runtime_evidence.get('observed') or {}, ensure_ascii=False)[:240]}"
+            )
     parts.extend([
         "Answer with ONE JSON object and nothing else:",
         '{"verdict": "supported|refuted|uncertain", '
@@ -555,7 +570,12 @@ class SkepticVerifier:
             f"Entry: {candidate.entry_file}:{candidate.entry_line}\n"
             f"Sink: {candidate.sink_file}:{candidate.sink_line}\n"
             f"Previous JSON: {json.dumps(previous, ensure_ascii=False)[:1200]}\n"
-            'Return one JSON object: {"verdict":"refuted|uncertain",'
+            + (
+                "Deterministic on-disk guard context:\n"
+                f"{candidate.guard_context.strip()[:650]}\n"
+                if candidate.guard_context else ""
+            )
+            + 'Return one JSON object: {"verdict":"refuted|uncertain",'
             '"refutation_kind":"auth_guard|input_sanitizer|unreachable_param|'
             'test_or_dead_code|none","evidence_file":"...","evidence_line":1,'
             '"evidence_quote":"..."}'

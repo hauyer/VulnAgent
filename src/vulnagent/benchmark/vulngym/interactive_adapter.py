@@ -41,6 +41,224 @@ _SINK_CALL_RE = re.compile(
 )
 
 
+_L3_PROBE_KIND_BY_CATEGORY = {
+    "path": "path_traversal",
+    "traversal": "path_traversal",
+    "file": "path_traversal",
+    "directory": "path_traversal",
+    "zip": "path_traversal",
+    "ssrf": "ssrf",
+    "server-side request": "ssrf",
+    "url": "ssrf",
+    "command": "command_injection",
+    "exec": "command_injection",
+    "shell": "command_injection",
+    "template": "template_injection",
+    "ssti": "template_injection",
+    "deserial": "insecure_deserialization",
+    "prototype": "insecure_deserialization",
+    "proto": "insecure_deserialization",
+}
+
+#: A benign control value per sandbox kind. The generic ``MicroSandboxRuntime``
+#: answers whether this value is accepted by a bounded parser, not whether the
+#: target has a guard. A rejected *benign* value is therefore the only
+#: trustworthy ``refuted`` signal; an attack-shaped value being rejected is
+#: recorded separately as ``attack_blocked`` and never demotes a candidate.
+_L3_CONTROL_PAYLOAD = {
+    "path_traversal": "public/readme.txt",
+    "command_injection": "echo",
+    "ssrf": "https://example.com/",
+    "template_injection": "Hello",
+    "insecure_deserialization": '{"probe": 1}',
+}
+
+
+def _l3_probe_kind(rec: dict[str, Any], category_text: str) -> str:
+    """Map a sink family + advisory category to one sandbox probe kind."""
+    text = " ".join([
+        str(rec.get("sink_category") or ""),
+        str(category_text or ""),
+        str(rec.get("note") or ""),
+    ]).lower()
+    for token, kind in _L3_PROBE_KIND_BY_CATEGORY.items():
+        if token in text:
+            return kind
+    return ""
+
+
+def _l3_symbol_at(source_root: Path, relpath: str, line: int) -> str:
+    """Return the enclosing function/method name for a candidate endpoint."""
+    try:
+        raw_lines = (source_root / relpath).read_text(
+            encoding="utf-8", errors="replace").splitlines()
+        symbols = extract_symbol_outline(relpath, raw_lines, max_symbols=2000)
+    except OSError:
+        return ""
+    matched = find_enclosing_symbol(
+        symbols,
+        int(line),
+        kinds=("function", "method"),
+        decorator_lookahead=5,
+        skip_generic_names=True,
+    )
+    return str((matched or {}).get("name") or "").strip()
+
+
+def _l3_guard_context(rec: dict[str, Any], middleware_count: int) -> str:
+    """Compact on-disk guard context for the Skeptic (no model-generated text)."""
+    parts: list[str] = []
+    chains = rec.get("l3_call_chain") or {}
+    for path in list(chains.get("paths") or [])[:2]:
+        symbols = [str(s) for s in (path.get("symbols") or [])][:5]
+        if symbols:
+            parts.append("call_chain: " + " -> ".join(symbols))
+    middleware = rec.get("l3_middleware") or {}
+    for item in list(middleware.get("route") or [])[:3]:
+        arg = str(item.get("arg") or "").strip()
+        if arg:
+            parts.append(f"route_middleware@{item.get('line')}: {arg[:120]}")
+    for item in list(middleware.get("global") or [])[:3]:
+        text = str(item.get("text") or "").strip()
+        if text:
+            parts.append(f"global_middleware@{item.get('line')}: {text[:120]}")
+    if middleware_count and not any(
+        str(item.get("arg") or "").strip()
+        for item in list(middleware.get("route") or [])
+    ):
+        parts.append("middleware_present_but_no_route_argument_guarantee")
+    return " | ".join(parts)[:650]
+
+
+def apply_deterministic_l3(
+    records: list[dict[str, Any]],
+    browser: Any,
+    source_root: Path,
+    *,
+    category_text: str = "",
+    max_trace: int = 10,
+    max_probe: int = 5,
+) -> dict[str, Any]:
+    """Run zero-LLM trace + middleware + MicroPoC enrichment before reranking.
+
+    The stage never invents a verdict: a missing symbol, a missing runtime or a
+    failed sandbox process leaves the candidate's ranking untouched. Only a
+    real ``confirmed`` benign probe adds a small rank bonus, and only a
+    ``refuted`` benign probe demotes it. Attack-shaped values that the generic
+    sandbox itself rejects are recorded as ``attack_blocked`` and do not
+    masquerade as a target guard.
+    """
+    from vulnagent.research.call_graph import inspect_middleware_chain
+    from vulnagent.research.micro_poc_prover import MicroPoCProver, MicroProbe
+
+    stats: dict[str, Any] = {
+        "enabled": True,
+        "trace_calls": 0,
+        "trace_paths": 0,
+        "middleware_calls": 0,
+        "middleware_routes_with_args": 0,
+        "micro_poc_runs": 0,
+        "micro_poc_confirmed": 0,
+        "micro_poc_refuted": 0,
+        "micro_poc_unavailable": 0,
+        "attack_blocked": 0,
+        "score_changed": 0,
+    }
+    for rec in records[:max(0, int(max_trace))]:
+        ep_f, ep_l, co_f, co_l = rec["key"]
+        for file, line, tag in ((ep_f, ep_l, "entry"), (co_f, co_l, "sink")):
+            symbol = _l3_symbol_at(source_root, file, line)
+            if not symbol:
+                continue
+            try:
+                traced = browser.trace_calls(
+                    symbol, direction="down", max_hops=3, max_paths=6)
+            except Exception as exc:  # noqa: BLE001 - enrichment never fatal
+                traced = {"status": "error", "error": type(exc).__name__}
+            paths = list(traced.get("paths") or [])
+            if tag == "entry":
+                rec["l3_call_chain"] = {
+                    "status": str(traced.get("status") or ""),
+                    "symbol": symbol,
+                    "edge_count": int(traced.get("edge_count") or 0),
+                    "paths": paths[:4],
+                }
+            stats["trace_calls"] += 1
+            stats["trace_paths"] += len(paths)
+        try:
+            middleware = inspect_middleware_chain(source_root, ep_f, ep_l)
+        except Exception as exc:  # noqa: BLE001 - textual helper, never fatal
+            middleware = {"status": "error", "global": [], "route": [],
+                          "error": type(exc).__name__}
+        rec["l3_middleware"] = middleware
+        stats["middleware_calls"] += 1
+        if middleware.get("route"):
+            stats["middleware_routes_with_args"] += 1
+        route_args = [
+            str(item.get("arg") or "").strip()
+            for item in list(middleware.get("route") or [])
+            if str(item.get("arg") or "").strip()
+        ]
+        rec["l3_effective_middleware"] = route_args[:6]
+        rec["l3_guard_context"] = _l3_guard_context(rec, len(route_args))
+
+    for rec in records[:max(0, int(max_probe))]:
+        kind = _l3_probe_kind(rec, category_text)
+        if not kind:
+            continue
+        runtime = getattr(browser, "micro_poc_runtime", None)
+        if runtime is None:
+            rec["micro_poc_status"] = "unavailable"
+            rec["micro_poc_evidence"] = {
+                "schema": "micro-poc/1",
+                "status": "unavailable",
+                "kind": kind,
+                "error": "micro_poc_runtime_not_configured",
+            }
+            stats["micro_poc_unavailable"] += 1
+            continue
+        control = MicroPoCProver(runtime).prove(
+            MicroProbe(kind=kind, payload=_L3_CONTROL_PAYLOAD[kind],
+                       expectation="allowed"))
+        rec["micro_poc_evidence"] = control.as_dict()
+        rec["micro_poc_status"] = control.status
+        stats["micro_poc_runs"] += 1
+        if control.status == "confirmed":
+            stats["micro_poc_confirmed"] += 1
+            rec["score"] = round(float(rec.get("score") or 0.0) + 0.8, 4)
+            stats["score_changed"] += 1
+            # Only a no-middleware path candidate is safe to auto-arbitrate;
+            # every other candidate still pays for the adversarial reviewer.
+            rec["skeptic_runtime_status"] = (
+                "confirmed"
+                if kind == "path_traversal"
+                and not rec.get("l3_effective_middleware")
+                else ""
+            )
+        elif control.status == "refuted":
+            stats["micro_poc_refuted"] += 1
+            rec["score"] = round(float(rec.get("score") or 0.0) - 1.2, 4)
+            rec["skeptic_runtime_status"] = "refuted"
+            stats["score_changed"] += 1
+        else:
+            stats["micro_poc_unavailable"] += 1
+        # Attack-shaped control: record whether the generic sandbox itself
+        # rejects it. This is telemetry, not a target guard and not a verdict.
+        attack_payload = {
+            "path_traversal": "../../../../etc/passwd",
+            "command_injection": "echo; id",
+            "ssrf": "http://127.0.0.1:9/",
+            "template_injection": "{{7*7}}",
+            "insecure_deserialization": "!!python/object/apply:os.system",
+        }[kind]
+        attack = MicroPoCProver(runtime).prove(
+            MicroProbe(kind=kind, payload=attack_payload, expectation="blocked"))
+        rec["micro_poc_attack"] = attack.as_dict()
+        if attack.status == "confirmed":
+            stats["attack_blocked"] += 1
+    return stats
+
+
 def sink_kind_at(source_root: Path, rel_path: str, line: int) -> str:
     """Return the sink family (``memcpy``/``exec``/...) called on ``rel_path:line``.
 
@@ -1367,6 +1585,22 @@ async def _run_dual_parallel_localization(
                 "reason": type(exc).__name__,
             }
 
+    # Deterministic L3 enrichment (zero LLM): every Top-10 candidate gets a real
+    # call-chain trace and middleware extraction; the Top-5 subset that maps to
+    # a probeable sink family runs a bounded benign control in the real
+    # MicroSandboxRuntime. This happens before the adversarial reviewer so the
+    # reviewer receives on-disk guard context instead of a prose-only claim.
+    l3_telemetry = apply_deterministic_l3(
+        scored_primary,
+        browser,
+        source_root,
+        category_text=f"{cat_l1} {cat_l2}",
+        max_trace=10,
+        max_probe=5,
+    )
+    if l3_telemetry.get("score_changed"):
+        scored_primary.sort(key=lambda r: (-float(r["score"]), r["key"]))
+
     # Stage 3B: an adversarial reviewer may *propose* a refutation, but only a
     # quote Python re-reads on disk inside ``evidence_line ± 2`` is accepted.
     # Demoted candidates are moved to the tail, never deleted, so the decision
@@ -1405,12 +1639,13 @@ async def _run_dual_parallel_localization(
                 sink_file=rec["key"][2],
                 sink_line=rec["key"][3],
                 claim_brief=str(rec.get("note") or ""),
-                runtime_status=str(rec.get("micro_poc_status") or ""),
+                runtime_status=str(rec.get("skeptic_runtime_status") or ""),
                 runtime_evidence=(
                     dict(rec.get("micro_poc_evidence") or {})
                     if isinstance(rec.get("micro_poc_evidence"), dict)
                     else {}
                 ),
+                guard_context=str(rec.get("l3_guard_context") or ""),
             )
             for rec in scored_primary[:skeptic_top_k]
         ])
@@ -1852,6 +2087,7 @@ async def _run_dual_parallel_localization(
         "semantic_search_telemetry": dict(semantic_telemetry or {}),
         "candidate_features": candidate_features,
         "skeptic_telemetry": skeptic_telemetry,
+        "l3_telemetry": l3_telemetry,
         "line_snap_count": line_snap_count,
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,
