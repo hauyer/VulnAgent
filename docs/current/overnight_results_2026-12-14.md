@@ -113,7 +113,7 @@
 - 四版横评：R1 **5/20、Top-5 4/20、42.6m**；R3 **7/20、Top-5 3/20、91.9m**；P6 **7/20、Top-5 6/20、8/100=8.0%、179.73m、3,671,983 tokens、KV 50.89%**；VNext **2/20、Top-5 2/20、3/94=3.19%、142.08m、2,028,720 tokens、KV 80.55%**。
 - 所以：**召回 7→2、Top-5 6→2、精确率 8.0%→3.19%；相对 P6 只有 1.26× 提速，不是 2–3×；Token 降 44.7%。**
 - 配置不对等：P6 为 `10/7/2 + secondary=deepseek-v4.1-flash`；本轮为 `8/5/1 + no secondary`，并启用 `early_stop_zero_growth_turns=2`。20 条 trace 中 15 条 `converged_zero_growth`、1 条 `budget_exhausted`、1 条 `stall_stop_loss`、2 条 `max_turns`、1 条 `finished`。这是召回回退的主因之一；不能把 2/20 当作“同配置新引擎更差”的最终结论。
-- 语义检索只部分生效：`index_builds=16`、`cache_hits=4`、`rerank_calls=16`；Flowise/paperclip/openclaw 3 个大仓被 task 级配额阻断，`semantic_retrieval.status=unavailable`。paperclip 记录为 `30/30 calls`；只提高了 token 预算，没有同时提高 `MODEL_TASK_CALL_BUDGET`，这是本次未覆盖的配置缺口。
+- 语义检索只部分生效：`index_builds=16`、`cache_hits=4`、`rerank_calls=16`；Flowise/paperclip/openclaw 3 个大仓被 task 级配额阻断，`semantic_retrieval.status=unavailable`。paperclip 的 task scope 为 `calls_left=26/30`、`tokens_left=259,892/300,000`，并未耗尽 token；更像默认并发在途上限 2 触发 `SpendBlocked`。只提高了 token 预算，没有同时提高 `MODEL_TASK_CALL_BUDGET`/并发重试，这是本次未覆盖的配置缺口。
 - L3/L4 真执行：`trace_calls=214`、`trace_paths=896`、`middleware_calls=126`、`micro_poc_runs=46`、`control_accepted=46`、`target_confirmed=0`、`target_refuted=0`、`attack_blocked=46`、`l3_score_changed=0`；Skeptic `reviewed=85`、`supported=5`、`refuted=1`、`uncertain=79`、`demoted=1`、`arbitration_calls=0`。
 - 通用 `MicroSandboxRuntime` 是隔离守卫探针，**从不执行目标程序**；46 次 `control_accepted` 只证明探针可运行，目标级 `confirmed/refuted` 均为 0，不改变排名、不冒充目标漏洞。
 - 命中的 2 个报告：`GHSA-2X8M-83VC-6WV4`（entry-00475）、`GHSA-XFQJ-R5QW-8G4J`（entry-00442）。3 个语义被阻断大仓没有贡献命中，因此不能把 2/20 全部归因于这 3 个阻断。
