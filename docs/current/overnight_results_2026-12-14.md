@@ -47,7 +47,7 @@
 **状态：代码已提交 `c7993a09`；嵌入侧降幅明确，Chat 侧节省未归因。**
 
 - BM25=250 + ChunkVectorCache、ObservationCompactor、早停、Skeptic 跳过已实证候选均已接线，目标测试 **411 passed / 1 skipped**；`tests/research tests/contracts tests/architecture` **907 passed / 1 skipped**。
-- 嵌入 Token：50 chunk 实测 **53,734 → 43,314**（-19.41%）；按完整语料/BM25-250 线性外推 **3,879,861 → 216,570**（**-94.42%**）。这是按 chunk 的外推，不是全量真实调用。
+- 嵌入 Token：50 chunk 实测 **53,734 → 43,314**（-19.39%）；按完整语料/BM25-250 线性外推 **3,879,861 → 216,570**（**-94.42%**）。这是按 chunk 的外推，不是全量真实调用。
 - Chat 3 题严格 A/B：total **73,753 → 73,559**（-194，-0.26%），prompt -332，completion +138；`ObservationCompactor` 在 6 个分支 `compacted=0`、`read_pointers=0`，所以这点差异**不能归因于压缩器**。
 - KV：after 首次冷序 **70.35% < 75%**；顺序平衡后的暖缓存 **82.27%**，baseline **82.94%**，差 -0.67pp，达到 ≥75% 且 `prefix_stable_prompt=true`。
 - P4 账本 `p4_spend_valid.sqlite3`：**71 次 / 350,714 tokens**，上限 380,000，剩余 29,286；未触发 `SpendBlocked`。
