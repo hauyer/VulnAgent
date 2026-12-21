@@ -182,6 +182,31 @@ def test_escalation_provider_is_registered_with_its_own_budget_scope() -> None:
     assert "escalation:strong-reasoner" in provider.spend_scopes
 
 
+def test_deepseek_escalation_uses_enable_thinking_switch_on_off_effort() -> None:
+    from vulnagent.llm.openai_compatible import DeepSeekAdapter
+    from vulnagent.llm.effort import ReasoningEffort
+
+    settings = Settings(
+        _env_file=None,
+        escalation_api_key="test-escalation-key",
+        escalation_base_url="https://gateway.invalid/v1",
+        escalation_model="deepseek-v4.1-flash",
+        escalation_token_budget=123456,
+        escalation_request_budget=7,
+    )
+    provider = LLMRouter.from_settings(settings).get("escalation")
+    assert isinstance(provider, DeepSeekAdapter)
+    payload = provider._build_base_payload(
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=64,
+        temperature=0.0,
+        response_format=None,
+        thinking=None,
+        reasoning_effort=ReasoningEffort.OFF.value,
+    )
+    assert payload["enable_thinking"] is False
+
+
 def test_escalation_provider_requires_key_model_and_base_url() -> None:
     settings = Settings(_env_file=None, escalation_api_key="only-key")
     with pytest.raises(KeyError, match="Unknown LLM provider"):

@@ -137,9 +137,19 @@ class LLMRouter:
                 ),
             )
         if settings.escalation_api_key and settings.escalation_model and settings.escalation_base_url:
+            # A DeepSeek-family escalation model on an OpenAI-compatible
+            # gateway needs the same real ``enable_thinking`` switch as the
+            # primary DeepSeek adapter; the generic base class only sends
+            # ``thinking``/``reasoning_effort``, which this gateway ignores for
+            # ``deepseek-v4.1-flash`` and leaves hidden thinking enabled.
+            escalation_cls = (
+                DeepSeekAdapter
+                if str(settings.escalation_model).strip().lower().startswith("deepseek")
+                else OpenAICompatibleLLM
+            )
             router.register(
                 "escalation",
-                OpenAICompatibleLLM(
+                escalation_cls(
                     api_key=settings.escalation_api_key,
                     base_url=settings.escalation_base_url,
                     model=settings.escalation_model,
