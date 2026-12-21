@@ -8,9 +8,13 @@ while ``course_vulngym_localize.py`` preserves 100% backward-compatible exports.
 from __future__ import annotations
 
 import asyncio
+import logging
+import math
 import re
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
+
+LOGGER = logging.getLogger(__name__)
 
 from vulnagent.benchmark.course_vulngym import normalize_course_path
 from vulnagent.research.sink_catalog import SINK_BY_NAME
@@ -1080,6 +1084,8 @@ async def _run_dual_parallel_localization(
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
     enable_generic_micro_probe: bool = False,
+    enable_target_micro_exec: bool = True,
+    target_micro_exec_top_k: int = 8,
     escalation_llm: Any | None = None,
     enable_tiered_escalation: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -1619,6 +1625,48 @@ async def _run_dual_parallel_localization(
     if l3_telemetry.get("score_changed"):
         scored_primary.sort(key=lambda r: (-float(r["score"]), r["key"]))
 
+    # Real target-code micro-execution (benign vs adversarial differential in
+    # an isolated read-only copy of the target). Unlike the generic probe
+    # above, this executes the target's own isolateable function and records
+    # the adversarial marker reaching an intercepted sink. It defaults to the
+    # fused Top-8 only, fails closed (runtime_unavailable/inconclusive add no
+    # score), and carries its own telemetry counters.
+    target_micro_exec_telemetry: dict[str, Any] = {
+        "enabled": False,
+        "target_micro_exec_attempted": 0,
+        "target_confirmed": 0,
+        "target_refuted": 0,
+        "runtime_unavailable": 0,
+        "inconclusive": 0,
+        "score_changed": 0,
+        "scope": "real_target_code_isolated_differential",
+        "generic_micro_probe_used_for_ranking": False,
+    }
+    if enable_target_micro_exec and scored_primary:
+        from vulnagent.research.target_micro_exec import (
+            run_target_micro_exec_batch,
+        )
+
+        try:
+            _tmx_results, target_micro_exec_telemetry = (
+                run_target_micro_exec_batch(
+                    scored_primary[: max(0, int(target_micro_exec_top_k))],
+                    source_root,
+                    category_text=f"{cat_l1} {cat_l2}".strip(),
+                    max_candidates=target_micro_exec_top_k,
+                )
+            )
+            if target_micro_exec_telemetry.get("score_changed"):
+                scored_primary.sort(
+                    key=lambda r: (-float(r["score"]), r["key"]))
+        except Exception as exc:  # noqa: BLE001 - optional stage, never fatal
+            LOGGER.warning("target micro-exec failed, keeping order: %s", exc)
+            target_micro_exec_telemetry.update({
+                "enabled": True,
+                "status": "error",
+                "reason": type(exc).__name__,
+            })
+
     # Stage 3B: an adversarial reviewer may *propose* a refutation, but only a
     # quote Python re-reads on disk inside ``evidence_line ± 2`` is accepted.
     # Demoted candidates are moved to the tail, never deleted, so the decision
@@ -1636,15 +1684,61 @@ async def _run_dual_parallel_localization(
             ep_f, ep_l, co_f, co_l = rec["key"]
             return f"{ep_f}:{ep_l}->{co_f}:{co_l}"
 
+        def _skeptic_models(
+            llm: Any | None,
+            llm_secondary: Any | None,
+            escalation_llm: Any | None,
+        ) -> tuple[Any | None, Any | None]:
+            """Pick the fast reviewer and the optional 30% escalation model.
+
+            Routine exploration/skepticism runs on deepseek-v4-flash when it is
+            present in the run's model pool.  A strong deepseek-v4.1-flash (or
+            the injected escalation model) is only attached as the escalation
+            reviewer; the verifier bounds that slice to <=30% of Top-10.
+            """
+            pool = [
+                item for item in (escalation_llm, llm, llm_secondary)
+                if item is not None
+            ]
+            if not pool:
+                return None, None
+
+            def _name(item: Any) -> str:
+                return str(getattr(item, "model", "") or "").lower()
+
+            fast = next(
+                (
+                    item for item in pool
+                    if "v4-flash" in _name(item) and "4.1" not in _name(item)
+                ),
+                None,
+            )
+            if fast is None:
+                fast = llm if llm is not None else pool[0]
+            strong = next(
+                (item for item in pool if "4.1" in _name(item) and item is not fast),
+                None,
+            )
+            if strong is None and escalation_llm is not None and escalation_llm is not fast:
+                strong = escalation_llm
+            if strong is fast:
+                strong = None
+            return fast, strong
+
+        skeptic_fast_llm, skeptic_escalation_llm = _skeptic_models(
+            llm, llm_secondary, escalation_llm)
+        skeptic_timeout = 40.0
         verifier = SkepticVerifier(
-            # The reviewer is a small JSON task; the cross-model pass is also
-            # deliberately heterogeneous. The gateway's thinking models starve
-            # the answer budget with ``reasoning_content``, so the verifier now
-            # uses a forced ``submit_verdict`` function call (~1.5s/candidate).
-            llm=llm_secondary or llm,
+            # Routine candidates use the fast v4-flash path (reasoning_effort
+            # off -> enable_thinking=false on the local gateway). Only a
+            # bounded <=30% slice of Top-10 difficult/conflict candidates is
+            # escalated to the strong reviewer when one is available.
+            llm=skeptic_fast_llm,
+            escalation_llm=skeptic_escalation_llm,
             browser=browser,
             max_top=skeptic_top_k,
-            max_tool_calls=4,
+            max_contested=skeptic_top_k,
+            max_tool_calls=max(4, int(skeptic_top_k)),
             # Match the ledger's default per-scope in-flight cap (2). The old
             # default 3 plus three concurrent Skeptic calls made one candidate
             # per entry die as ``SpendBlocked: inflight_limit``.
@@ -1652,6 +1746,14 @@ async def _run_dual_parallel_localization(
             # The locator note is one sentence: without the actual code the
             # reviewer can only answer ``uncertain`` and the stage stays inert.
             prefetch_excerpt=True,
+            reasoning_effort="off",
+            enable_guard_probes=True,
+            max_guard_probes=2,
+            per_candidate_timeout_seconds=skeptic_timeout,
+            total_timeout_seconds=max(
+                90.0,
+                skeptic_timeout * math.ceil(skeptic_top_k / 2) + 10.0,
+            ),
         )
         review = await verifier.review([
             SkepticCandidate(
@@ -1680,6 +1782,15 @@ async def _run_dual_parallel_localization(
                 scored_primary, review, id_of=_skeptic_id)
             scored_primary = list(reordered)
         skeptic_telemetry = review.telemetry
+        skeptic_telemetry["model_routing"] = {
+            "fast_model": str(getattr(skeptic_fast_llm, "model", "") or ""),
+            "escalation_model": str(
+                getattr(skeptic_escalation_llm, "model", "") or ""),
+            "max_top": int(skeptic_top_k),
+            "max_contested": int(skeptic_top_k),
+            "max_guard_probes": 2,
+            "per_candidate_timeout_seconds": skeptic_timeout,
+        }
         # The reviewer's own provider usage must reach the run ledger, otherwise
         # the manifest reports fewer calls than the account was charged for.
         skeptic_usages = list(review.usage_records)
@@ -1695,6 +1806,7 @@ async def _run_dual_parallel_localization(
                 "evidence_line": verdict.evidence_line,
                 "quote_verified": verdict.quote_verified,
                 "reason": verdict.reason,
+                "three_questions": dict(verdict.three_questions),
             }
             for verdict in review.verdicts.values()
             if verdict.demotable
@@ -2114,6 +2226,7 @@ async def _run_dual_parallel_localization(
         "candidate_features": candidate_features,
         "skeptic_telemetry": skeptic_telemetry,
         "l3_telemetry": l3_telemetry,
+        "target_micro_exec_telemetry": target_micro_exec_telemetry,
         "line_snap_count": line_snap_count,
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,
@@ -2186,6 +2299,8 @@ async def interactive_localize_with_code_browser(
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
     enable_generic_micro_probe: bool = False,
+    enable_target_micro_exec: bool = True,
+    target_micro_exec_top_k: int = 8,
     escalation_llm: Any | None = None,
     enable_tiered_escalation: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -2399,6 +2514,8 @@ async def interactive_localize_with_code_browser(
             enable_trace_calls_tool=enable_trace_calls_tool,
             enable_micro_poc_tool=effective_micro_probe,
             enable_generic_micro_probe=enable_generic_micro_probe,
+            enable_target_micro_exec=enable_target_micro_exec,
+            target_micro_exec_top_k=target_micro_exec_top_k,
             escalation_llm=escalation_llm,
             enable_tiered_escalation=enable_tiered_escalation,
         )

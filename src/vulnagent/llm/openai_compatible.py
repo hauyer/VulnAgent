@@ -1633,6 +1633,23 @@ class DeepSeekAdapter(OpenAICompatibleLLM):
     reasoning_effort_field = "reasoning_effort"
     reasoning_effort_off_value = "none"
 
+    def _build_base_payload(self, **kwargs: Any) -> dict[str, Any]:
+        payload = super()._build_base_payload(**kwargs)
+        # The local DeepSeek gateway checks ``enable_thinking`` and may ignore
+        # ``reasoning_effort="none"``, leaving hidden thinking enabled. When the
+        # logical effort is explicitly off, send the provider's real switch
+        # unless the adapter or per-call extra_body already owns it. Call-level
+        # extra_body is applied later and therefore still wins over this default.
+        reasoning_effort = kwargs.get("reasoning_effort")
+        if reasoning_effort is not None:
+            if ReasoningEffort.parse(reasoning_effort) is ReasoningEffort.OFF:
+                if (
+                    "enable_thinking" not in self.extra_body
+                    and "enable_thinking" not in self._degraded_payload_fields
+                ):
+                    payload["enable_thinking"] = False
+        return payload
+
 
 class GLMAdapter(OpenAICompatibleLLM):
     """Zhipu GLM chat-completion adapter."""

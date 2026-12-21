@@ -18,12 +18,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
-from vulnagent.llm.base import LLMMessage, LLMToolDefinition, LLMUsage
+from vulnagent.llm.base import (
+    LLMMessage,
+    LLMToolCall,
+    LLMToolDefinition,
+    LLMUsage,
+)
 
 __all__ = [
     "REFUTATION_KINDS",
@@ -52,13 +58,44 @@ _SKIPPED = object()
 
 _VERDICT_TOOL = LLMToolDefinition(
     name="submit_verdict",
-    description="Submit the adjudication for this one finding.",
+    description=(
+        "Submit the structured three-question adjudication for this finding: "
+        "source-to-sink linkage, blocking-guard verification, and CWE semantics."
+    ),
     parameters={
         "type": "object",
         "properties": {
             "verdict": {
                 "type": "string",
                 "enum": ["supported", "refuted", "uncertain"],
+            },
+            "source_to_sink_linked": {
+                "type": "object",
+                "properties": {
+                    "value": {"type": "boolean"},
+                    "evidence": {
+                        "type": "string",
+                        "description": "brief line-number evidence for the linkage",
+                    },
+                },
+                "required": ["value", "evidence"],
+            },
+            "blocking_guard_verified": {
+                "type": "object",
+                "properties": {
+                    "value": {"type": "boolean"},
+                    "guard_function": {"type": "string"},
+                    "evidence_line": {"type": "integer"},
+                },
+                "required": ["value", "guard_function", "evidence_line"],
+            },
+            "cwe_semantics_match": {
+                "type": "object",
+                "properties": {
+                    "value": {"type": "boolean"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["value", "reason"],
             },
             "refutation_kind": {
                 "type": "string",
@@ -70,6 +107,9 @@ _VERDICT_TOOL = LLMToolDefinition(
         },
         "required": [
             "verdict",
+            "source_to_sink_linked",
+            "blocking_guard_verified",
+            "cwe_semantics_match",
             "refutation_kind",
             "evidence_file",
             "evidence_line",
@@ -77,6 +117,62 @@ _VERDICT_TOOL = LLMToolDefinition(
         ],
     },
 )
+
+_READ_LINES_TOOL = LLMToolDefinition(
+    name="code.read_lines",
+    description=(
+        "Read a bounded line-numbered slice of a repository file before "
+        "submitting the verdict (at most 2 probe calls total)."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "relpath": {"type": "string"},
+            "start_line": {"type": "integer"},
+            "end_line": {"type": "integer"},
+        },
+        "required": ["relpath", "start_line", "end_line"],
+    },
+)
+
+_READ_SYMBOL_TOOL = LLMToolDefinition(
+    name="code.read_symbol",
+    description="Read one named function/method with line numbers (read-only).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "relpath": {"type": "string"},
+            "symbol": {"type": "string"},
+            "occurrence": {"type": "integer"},
+            "max_lines": {"type": "integer"},
+        },
+        "required": ["relpath", "symbol"],
+    },
+)
+
+_FIND_CALLERS_TOOL = LLMToolDefinition(
+    name="code.find_callers",
+    description=(
+        "Locate definitions and cross-file call sites for a symbol to verify "
+        "a guard/authentication helper (read-only)."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "symbol": {"type": "string"},
+            "max_hits": {"type": "integer"},
+            "prefer_dir": {"type": "string"},
+            "def_file": {"type": "string"},
+        },
+        "required": ["symbol"],
+    },
+)
+_GUARD_PROBE_TOOLS = (
+    _READ_LINES_TOOL,
+    _READ_SYMBOL_TOOL,
+    _FIND_CALLERS_TOOL,
+)
+_GUARD_PROBE_TOOL_NAMES = {tool.name for tool in _GUARD_PROBE_TOOLS}
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +210,9 @@ class SkepticVerdict:
     downgraded: bool = False
     reason: str = ""
     source: str = "llm"
+    #: Normalized three-question answers when the model used the structured
+    #: protocol; empty for legacy JSON-text/stub payloads.
+    three_questions: dict[str, Any] = field(default_factory=dict)
 
     @property
     def demotable(self) -> bool:
@@ -136,6 +235,7 @@ class SkepticVerdict:
             "downgraded": self.downgraded,
             "reason": self.reason,
             "source": self.source,
+            "three_questions": dict(self.three_questions),
         }
 
 
@@ -154,6 +254,14 @@ class SkepticReview:
     arbitration_calls: int = 0
     arbitration_corrected: int = 0
     runtime_skipped: int = 0
+    #: Bounded read-only browser probe calls executed by the Skeptic before
+    #: submit_verdict (at most 2 per candidate). Separate from ``tool_calls``,
+    #: which counts deterministic quote-verification disk reads.
+    readonly_probe_calls: int = 0
+    fast_model_calls: int = 0
+    escalation_model_calls: int = 0
+    escalated_ids: list[str] = field(default_factory=list)
+    structured_verdicts: int = 0
     # Provider usage for every logical call this review issued. Without this the
     # Skeptic spent quota the run manifest never counted (COST-04).
     usage_records: list[LLMUsage] = field(default_factory=list)
@@ -171,7 +279,12 @@ class SkepticReview:
             "uncertain": counts[VERDICT_UNCERTAIN],
             "demoted": len(self.demoted_ids),
             "tool_calls": self.tool_calls,
+            "readonly_probe_calls": self.readonly_probe_calls,
             "model_calls": self.model_calls,
+            "fast_model_calls": self.fast_model_calls,
+            "escalation_model_calls": self.escalation_model_calls,
+            "escalation_candidates": len(self.escalated_ids),
+            "structured_verdicts": self.structured_verdicts,
             "metered_calls": sum(
                 1 for usage in self.usage_records if usage.available),
             "usage_records": len(self.usage_records),
@@ -233,16 +346,18 @@ def verify_quote_on_disk(
 
 
 def build_skeptic_prompt(
-    candidate: SkepticCandidate, *, claimed: str = "", max_claimed_chars: int = 500
+    candidate: SkepticCandidate,
+    *,
+    claimed: str = "",
+    max_claimed_chars: int = 500,
+    enable_guard_probes: bool = False,
 ) -> str:
-    """Compose the one-shot adjudication prompt for a single candidate.
+    """Compose the compact adjudication prompt for a single candidate.
 
-    The prompt is deliberately compact: the gateway's ``deepseek-v4*`` models
-    always emit ``reasoning_content`` and the gateway ignores both
-    ``thinking={"type":"disabled"}`` and ``reasoning_effort``, so every extra
-    paragraph of context is paid for twice (reasoning tokens *and* answer
-    budget). A measured 2,979-character prompt burned the whole 1,200-token
-    budget on reasoning and returned no content at all.
+    The three-question protocol asks the model to answer linkage, guard and
+    CWE semantics explicitly; Python still re-reads the cited line on disk so
+    a model cannot refute by assertion.  When read-only probes are enabled,
+    the model may inspect at most two symbols/caller sites before submitting.
     """
     parts = [
         "Adversarial review of one static-analysis finding: is the sink "
@@ -275,17 +390,135 @@ def build_skeptic_prompt(
                 "Sandbox control scope: generic isolated guard probe; it never "
                 "accesses the target and is not a target-vulnerability verdict."
             )
+    if enable_guard_probes:
+        parts.append(
+            "Before submit_verdict you may make at most 2 read-only tool calls "
+            "(code.read_symbol, code.find_callers, code.read_lines) to verify a "
+            "cross-file authentication or sanitizer guard. Do not request more."
+        )
     parts.extend([
         "Answer with ONE JSON object and nothing else:",
         '{"verdict": "supported|refuted|uncertain", '
+        '"source_to_sink_linked": {"value": true, "evidence": "line-number evidence"}, '
+        '"blocking_guard_verified": {"value": false, "guard_function": "", "evidence_line": 0}, '
+        '"cwe_semantics_match": {"value": true, "reason": "why CWE semantics match"}, '
         '"refutation_kind": "auth_guard|input_sanitizer|unreachable_param|'
         'test_or_dead_code|runtime_probe_refuted|none", "evidence_file": "path", '
         '"evidence_line": 123, "evidence_quote": "exact substring of that line"}',
         "Rules: cite evidence only from the files above; evidence_quote must be "
         "copied character-for-character from the cited line; a refutation "
-        "without a verifiable guard or sanitizer must be reported as uncertain.",
+        "requires an explicit verified guard function/line or unlinked source; "
+        "without a verifiable guard or sanitizer report uncertain.",
     ])
     return "\n".join(parts)
+
+
+def _as_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "yes", "1"}:
+            return True
+        if lowered in {"false", "no", "0"}:
+            return False
+    return None
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _extract_three_questions(payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    """Normalize nested or flat three-question fields.
+
+    The tool schema uses nested objects; the parser also accepts flat aliases
+    so a gateway that flattens tool arguments does not lose the arbitration.
+    """
+    keys = (
+        "source_to_sink_linked", "blocking_guard_verified",
+        "cwe_semantics_match",
+    )
+    present = any(key in payload for key in keys)
+    if not present:
+        return False, {}
+    q1_raw = payload.get("source_to_sink_linked")
+    q1_value: Any = None
+    q1_evidence = ""
+    if isinstance(q1_raw, dict):
+        q1_value = _as_bool(q1_raw.get("value", q1_raw.get("linked")))
+        q1_evidence = str(
+            q1_raw.get("evidence")
+            or q1_raw.get("evidence_line")
+            or q1_raw.get("reason")
+            or ""
+        )
+    else:
+        q1_value = _as_bool(q1_raw)
+        q1_evidence = str(
+            payload.get("source_to_sink_evidence")
+            or payload.get("linkage_evidence")
+            or ""
+        )
+    q2_raw = payload.get("blocking_guard_verified")
+    q2_value: Any = None
+    q2_guard = ""
+    q2_line = 0
+    if isinstance(q2_raw, dict):
+        q2_value = _as_bool(q2_raw.get("value", q2_raw.get("verified")))
+        q2_guard = str(
+            q2_raw.get("guard_function") or q2_raw.get("guard") or ""
+        ).strip()
+        q2_line = _as_int(
+            q2_raw.get("evidence_line")
+            or q2_raw.get("guard_evidence_line")
+            or q2_raw.get("line")
+        )
+    else:
+        q2_value = _as_bool(q2_raw)
+        q2_guard = str(
+            payload.get("guard_function") or payload.get("guard_name") or ""
+        ).strip()
+        q2_line = _as_int(
+            payload.get("guard_evidence_line")
+            or payload.get("guard_line")
+        )
+    q3_raw = payload.get("cwe_semantics_match")
+    q3_value: Any = None
+    q3_reason = ""
+    if isinstance(q3_raw, dict):
+        q3_value = _as_bool(q3_raw.get("value", q3_raw.get("match")))
+        q3_reason = str(
+            q3_raw.get("reason") or q3_raw.get("evidence") or ""
+        )
+    else:
+        q3_value = _as_bool(q3_raw)
+        q3_reason = str(
+            payload.get("cwe_reason")
+            or payload.get("cwe_semantics_reason")
+            or ""
+        )
+    normalized = {
+        "source_to_sink_linked": {
+            "value": q1_value,
+            "evidence": q1_evidence[:400],
+        },
+        "blocking_guard_verified": {
+            "value": q2_value,
+            "guard_function": q2_guard[:120],
+            "evidence_line": q2_line,
+        },
+        "cwe_semantics_match": {
+            "value": q3_value,
+            "reason": q3_reason[:400],
+        },
+    }
+    return True, normalized
 
 
 class SkepticVerifier:
@@ -310,9 +543,18 @@ class SkepticVerifier:
         excerpt_max_chars: int = 900,
         debate_enabled: bool = True,
         arbitration_max_tokens: int = 1024,
+        escalation_llm: Any = None,
+        enable_guard_probes: bool = False,
+        max_guard_probes: int = 2,
+        escalation_max_fraction: float = 0.30,
     ) -> None:
         self.llm = llm
+        self.escalation_llm = escalation_llm
         self.browser = browser
+        self.enable_guard_probes = bool(enable_guard_probes)
+        self.max_guard_probes = max(0, min(int(max_guard_probes), 2))
+        self.escalation_max_fraction = max(
+            0.0, min(float(escalation_max_fraction), 1.0))
         self.max_top = max(1, int(max_top))
         self.max_contested = max(0, min(int(max_contested), self.max_top))
         self.max_tool_calls = max(0, int(max_tool_calls))
@@ -385,6 +627,65 @@ class SkepticVerifier:
         text = "\n".join(chunks)
         return text[: self.excerpt_max_chars]
 
+    def _escalation_difficulty(self, candidate: SkepticCandidate) -> int:
+        """Heuristic difficulty/conflict score for the 70/30 model routing.
+
+        Routine candidates stay on the fast ``llm``. Only top-10 candidates
+        with runtime ambiguity, cross-file linkage or explicit guard conflict
+        are eligible for the bounded escalation slice.
+        """
+        score = 0
+        status = str(candidate.runtime_status or "").strip().lower()
+        if status in {"uncertain", "unavailable", "timeout", "error", "inconclusive"}:
+            score += 2
+        evidence_status = str(
+            (candidate.runtime_evidence or {}).get("status") or ""
+        ).strip().lower()
+        if evidence_status and evidence_status not in {"confirmed", "refuted"}:
+            score += 1
+        text = f"{candidate.claim_brief} {candidate.guard_context}".lower()
+        if any(token in text for token in (
+            "conflict", "contradict", "bypass", "ambiguous", "missing guard",
+            "guard", "sanitiz", "auth", "permission", "traversal",
+            "command injection", "ssrf",
+        )):
+            score += 1
+        if (
+            candidate.entry_file
+            and candidate.sink_file
+            and candidate.entry_file != candidate.sink_file
+        ):
+            score += 1
+        return score
+
+    def _route_llms(
+        self, selected: Sequence[SkepticCandidate]
+    ) -> list[tuple[Any, str]]:
+        """Assign each selected candidate its fast or escalation reviewer.
+
+        At most ``ceil(30%)`` of the selected (Top-10) candidates with
+        difficulty >= 2 are routed to ``escalation_llm`` when one is injected;
+        the remaining candidates always use the fast ``self.llm``.
+        """
+        routes: list[tuple[Any, str]] = [(self.llm, "fast")] * len(selected)
+        if self.escalation_llm is None or not selected:
+            return routes
+        eligible = [
+            (idx, self._escalation_difficulty(candidate))
+            for idx, candidate in enumerate(selected[:10])
+            if self._escalation_difficulty(candidate) >= 2
+        ]
+        if not eligible:
+            return routes
+        cap = max(
+            1,
+            int(math.ceil(len(selected[:10]) * self.escalation_max_fraction)),
+        )
+        ranked = sorted(eligible, key=lambda item: (-item[1], item[0]))[:cap]
+        for idx, _score in ranked:
+            routes[idx] = (self.escalation_llm, "escalation")
+        return routes
+
     async def review(
         self, candidates: Sequence[SkepticCandidate]
     ) -> SkepticReview:
@@ -432,11 +733,18 @@ class SkepticVerifier:
         # Only the still-contested candidates pay for an LLM review; runtime
         # adjudication already settled confirmed/refuted candidates.
         selected = selected[: self.max_contested]
+        routes = self._route_llms(selected)
+        for candidate, (route_llm, route_name) in zip(selected, routes):
+            if route_name == "escalation":
+                review.escalation_model_calls += 1
+                review.escalated_ids.append(candidate.candidate_id)
+            else:
+                review.fast_model_calls += 1
         started = time.monotonic()
         deadline = started + self.total_timeout_seconds
         semaphore = asyncio.Semaphore(self.max_concurrency)
 
-        async def _one(candidate: SkepticCandidate) -> Any:
+        async def _one(candidate: SkepticCandidate, judge_llm: Any) -> Any:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 review.budget_exhausted += 1
@@ -445,7 +753,8 @@ class SkepticVerifier:
                 review.model_calls += 1
                 try:
                     payload = await asyncio.wait_for(
-                        self._judge(candidate),
+                        self._judge(
+                            candidate, llm=judge_llm, review=review),
                         timeout=min(remaining, self.per_candidate_timeout_seconds),
                     )
                     if (
@@ -467,7 +776,8 @@ class SkepticVerifier:
                             try:
                                 corrected = await asyncio.wait_for(
                                     self._arbitrate(
-                                        candidate, payload, primary.reason),
+                                        candidate, payload, primary.reason,
+                                        llm=judge_llm),
                                     timeout=min(
                                         remaining, self.per_candidate_timeout_seconds),
                                 )
@@ -493,7 +803,10 @@ class SkepticVerifier:
                     review.errors.append(f"{type(exc).__name__}: {exc}")
                     return _SKIPPED
 
-        payloads = await asyncio.gather(*(_one(c) for c in selected))
+        payloads = await asyncio.gather(*(
+            _one(candidate, route_llm)
+            for candidate, (route_llm, _route_name) in zip(selected, routes)
+        ))
         # Decisions (tool budget + disk re-read) stay strictly sequential so the
         # read cap and the demotion order do not depend on completion order.
         for candidate, payload in zip(selected, payloads):
@@ -508,23 +821,26 @@ class SkepticVerifier:
                 else self._decide(candidate, payload, review)
             )
             review.verdicts[candidate.candidate_id] = verdict
+            if verdict.three_questions:
+                review.structured_verdicts += 1
             if verdict.demotable:
                 review.demoted_ids.append(candidate.candidate_id)
         review.elapsed_seconds = time.monotonic() - started
         review.usage_records = list(self._usage_records)
         return review
 
-    async def _ask(self, prompt: str, budget: int) -> str:
+    async def _ask(self, prompt: str, budget: int, *, llm: Any = None) -> str:
         """One bounded call; returns the final content or ``""``.
 
         ``generate_with_usage`` is preferred when the provider exposes it, so
         the tokens this reviewer spends become part of the run's usage ledger
         instead of silently disappearing from the manifest (COST-04).
         """
+        target_llm = llm if llm is not None else self.llm
         kwargs: dict[str, Any] = {"max_tokens": budget}
         if self.reasoning_effort is not None:
             kwargs["reasoning_effort"] = self.reasoning_effort
-        metered = getattr(self.llm, "generate_with_usage", None)
+        metered = getattr(target_llm, "generate_with_usage", None)
         if callable(metered):
             try:
                 response = await asyncio.wait_for(
@@ -540,22 +856,58 @@ class SkepticVerifier:
             return str(getattr(response, "text", response) or "")
         try:
             raw = await asyncio.wait_for(
-                self.llm.generate(prompt, **kwargs),
+                target_llm.generate(prompt, **kwargs),
                 timeout=self.per_candidate_timeout_seconds,
             )
         except (TypeError, ValueError):
             # Minimal providers accept the prompt only.
             raw = await asyncio.wait_for(
-                self.llm.generate(prompt),
+                target_llm.generate(prompt),
                 timeout=self.per_candidate_timeout_seconds,
             )
         return str(getattr(raw, "text", raw) or "")
+
+    async def _chat_with_tools(
+        self,
+        llm: Any,
+        messages: Sequence[LLMMessage],
+        *,
+        tools: Sequence[LLMToolDefinition],
+        max_tokens: int,
+        tool_choice: Any,
+    ) -> Any:
+        """Native tool call with optional logical reasoning budget."""
+
+        base_kwargs: dict[str, Any] = {
+            "tools": list(tools),
+            "max_tokens": max_tokens,
+            "tool_choice": tool_choice,
+        }
+        if self.reasoning_effort is not None:
+            try:
+                return await asyncio.wait_for(
+                    llm.chat_with_tools(
+                        messages,
+                        reasoning_effort=self.reasoning_effort,
+                        **base_kwargs,
+                    ),
+                    timeout=self.per_candidate_timeout_seconds,
+                )
+            except TypeError:
+                # Minimal test/providers may not accept reasoning_effort.
+                pass
+        return await asyncio.wait_for(
+            llm.chat_with_tools(messages, **base_kwargs),
+            timeout=self.per_candidate_timeout_seconds,
+        )
 
     async def _arbitrate(
         self,
         candidate: SkepticCandidate,
         previous: dict[str, Any],
         failure: str,
+        *,
+        llm: Any = None,
     ) -> dict[str, Any] | None:
         """One corrective call when the deterministic quote check failed.
 
@@ -583,10 +935,14 @@ class SkepticVerifier:
             + 'Return one JSON object: {"verdict":"refuted|uncertain",'
             '"refutation_kind":"auth_guard|input_sanitizer|unreachable_param|'
             'test_or_dead_code|none","evidence_file":"...","evidence_line":1,'
-            '"evidence_quote":"..."}'
+            '"evidence_quote":"...",'
+            '"source_to_sink_linked":{"value":true,"evidence":"..."},'
+            '"blocking_guard_verified":{"value":true,"guard_function":"...","evidence_line":1},'
+            '"cwe_semantics_match":{"value":true,"reason":"..."}}'
         )
         try:
-            text = await self._ask(prompt, self.arbitration_max_tokens)
+            text = await self._ask(
+                prompt, self.arbitration_max_tokens, llm=llm)
         except Exception:  # noqa: BLE001 - arbitration is best effort
             return None
         corrected = extract_json_object(text)
@@ -602,23 +958,214 @@ class SkepticVerifier:
             return None
         return corrected
 
-    async def _judge(self, candidate: SkepticCandidate) -> dict[str, Any] | None:
+    def _supports_guard_probes(self) -> bool:
+        browser = self.browser
+        if browser is None:
+            return False
+        return any(
+            callable(getattr(browser, name, None))
+            for name in ("read_lines", "read_symbol", "find_callers")
+        )
+
+    @staticmethod
+    def _normalize_tool_calls(raw_calls: Sequence[Any]) -> list[LLMToolCall]:
+        normalized: list[LLMToolCall] = []
+        for idx, call in enumerate(raw_calls or ()):
+            name = str(getattr(call, "name", "") or "")
+            args = getattr(call, "arguments", None)
+            raw_arguments = str(getattr(call, "raw_arguments", "") or "")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except (TypeError, ValueError):
+                    args = {}
+            if not isinstance(args, dict):
+                args = {}
+            call_id = str(getattr(call, "id", "") or f"probe_{idx + 1}")
+            normalized.append(LLMToolCall(
+                id=call_id,
+                name=name,
+                arguments=args,
+                raw_arguments=raw_arguments,
+            ))
+        return normalized
+
+    def _execute_guard_probe(self, name: str, args: dict[str, Any]) -> Any:
+        """Execute one bounded read-only browser probe; never writes."""
+
+        try:
+            if name == "code.read_lines":
+                fn = getattr(self.browser, "read_lines", None)
+                if not callable(fn):
+                    return {"error": "read_lines_unavailable"}
+                relpath = str(args.get("relpath") or args.get("file") or "")
+                start = max(1, _as_int(args.get("start_line") or 1))
+                end = max(start, min(
+                    _as_int(args.get("end_line") or start + 40), start + 120))
+                result = fn(relpath, start_line=start, end_line=end)
+            elif name == "code.read_symbol":
+                fn = getattr(self.browser, "read_symbol", None)
+                if not callable(fn):
+                    return {"error": "read_symbol_unavailable"}
+                relpath = str(args.get("relpath") or args.get("file") or "")
+                symbol = str(args.get("symbol") or "")
+                kwargs: dict[str, Any] = {}
+                if args.get("occurrence") not in (None, ""):
+                    kwargs["occurrence"] = max(1, _as_int(args.get("occurrence")))
+                if args.get("max_lines") not in (None, ""):
+                    kwargs["max_lines"] = max(
+                        1, min(_as_int(args.get("max_lines")), 120))
+                result = fn(relpath, symbol, **kwargs)
+            elif name == "code.find_callers":
+                fn = getattr(self.browser, "find_callers", None)
+                if not callable(fn):
+                    return {"error": "find_callers_unavailable"}
+                symbol = str(args.get("symbol") or "")
+                kwargs = {}
+                for key in ("max_hits", "prefer_dir", "def_file"):
+                    if args.get(key) not in (None, ""):
+                        kwargs[key] = args[key]
+                result = fn(symbol, **kwargs)
+            else:
+                return {"error": "tool_not_allowed"}
+        except Exception as exc:  # noqa: BLE001 - a failed probe returns error text
+            return {"error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+        if not isinstance(result, (dict, list)):
+            result = {"result": result}
+        try:
+            rendered = json.dumps(result, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            return {"error": "unserializable_result"}
+        if len(rendered) > 2400:
+            return {"truncated": True, "text": rendered[:2400]}
+        return result
+
+    async def _judge_with_probes(
+        self,
+        prompt: str,
+        llm: Any,
+        review: SkepticReview | None,
+    ) -> dict[str, Any] | None:
+        """Let the model make <=2 read-only probes before submit_verdict."""
+
+        messages: list[LLMMessage] = [LLMMessage(role="user", content=prompt)]
+        tools = [*_GUARD_PROBE_TOOLS, _VERDICT_TOOL]
+        probe_budget = max(0, min(self.max_guard_probes, 2))
+        remaining = probe_budget
+        # At most two probe rounds plus one forced submit round (three calls).
+        for _round_index in range(probe_budget + 1):
+            force_submit = remaining <= 0
+            tool_choice: Any = (
+                {"type": "function", "function": {"name": "submit_verdict"}}
+                if force_submit else "auto"
+            )
+            try:
+                response = await self._chat_with_tools(
+                    llm,
+                    messages,
+                    tools=tools,
+                    max_tokens=self.max_output_tokens,
+                    tool_choice=tool_choice,
+                )
+            except Exception:  # noqa: BLE001 - fall back to one-shot path
+                return None
+            self._note_usage(response)
+            calls = self._normalize_tool_calls(
+                list(getattr(response, "tool_calls", ()) or ()))
+            for call in calls:
+                if call.name == "submit_verdict" and "verdict" in call.arguments:
+                    return call.arguments
+            if not calls:
+                extracted = extract_json_object(
+                    getattr(response, "text", "") or "")
+                if extracted is not None and "verdict" in extracted:
+                    return extracted
+                if remaining <= 0:
+                    return None
+                messages.append(LLMMessage(
+                    role="assistant",
+                    content=str(getattr(response, "text", "") or ""),
+                ))
+                remaining = 0
+                continue
+            tool_messages: list[LLMMessage] = []
+            executed_probe = False
+            for call in calls:
+                if call.name in _GUARD_PROBE_TOOL_NAMES and remaining > 0:
+                    result = self._execute_guard_probe(
+                        call.name, dict(call.arguments))
+                    remaining -= 1
+                    executed_probe = True
+                    if review is not None:
+                        review.readonly_probe_calls += 1
+                    content = json.dumps(result, ensure_ascii=False, default=str)
+                elif call.name in _GUARD_PROBE_TOOL_NAMES:
+                    content = json.dumps({
+                        "error": "readonly_probe_budget_exhausted",
+                        "max_guard_probes": self.max_guard_probes,
+                    })
+                else:
+                    content = json.dumps({"error": "tool_not_allowed"})
+                tool_messages.append(LLMMessage(
+                    role="tool",
+                    content=content[:2400],
+                    tool_call_id=call.id,
+                    name=call.name or "tool",
+                ))
+            messages.append(LLMMessage(
+                role="assistant",
+                content=str(getattr(response, "text", "") or ""),
+                tool_calls=tuple(calls),
+            ))
+            messages.extend(tool_messages)
+            if not executed_probe and remaining > 0:
+                # The model asked for an unsupported/over-budget tool; force
+                # the final submit on the next bounded round.
+                remaining = 0
+        return None
+
+    async def _judge(
+        self,
+        candidate: SkepticCandidate,
+        *,
+        llm: Any = None,
+        review: SkepticReview | None = None,
+    ) -> dict[str, Any] | None:
         """Model stage only: one structured call, one bigger-budget retry.
 
-        Preferred transport is a *forced* single function call: measured on the
-        BUPT gateway this answers in 1.3-1.8s with ~50 characters of reasoning,
-        while the same prompt asked as free text spent 4-11k characters of
-        ``reasoning_content`` and took 9-20s (often timing out). The JSON-text
-        path is kept only for providers without native tool calling.
+        Preferred transport is a structured function call. When read-only
+        probes are enabled, the model may first inspect up to two symbols or
+        caller sites and then submit the three-question verdict. JSON-text is
+        kept as the fallback for providers without native tool calling.
         """
-        prompt = build_skeptic_prompt(candidate, claimed=self._excerpt_for(candidate))
-        if hasattr(self.llm, "chat_with_tools"):
-            payload = await self._judge_forced_tool(prompt)
-            if payload is not None:
-                return payload
+        target_llm = llm if llm is not None else self.llm
+        probes_active = (
+            self.enable_guard_probes
+            and self.max_guard_probes > 0
+            and self._supports_guard_probes()
+            and hasattr(target_llm, "chat_with_tools")
+        )
+        prompt = build_skeptic_prompt(
+            candidate,
+            claimed=self._excerpt_for(candidate),
+            enable_guard_probes=probes_active,
+        )
+        if hasattr(target_llm, "chat_with_tools"):
+            if probes_active:
+                payload = await self._judge_with_probes(
+                    prompt, target_llm, review)
+                if payload is not None:
+                    return payload
+                # The probe loop already performed the single forced submit;
+                # do not multiply calls beyond the 2-probe + 1-submit budget.
+                return None
+            else:
+                payload = await self._judge_forced_tool(prompt, target_llm)
+                if payload is not None:
+                    return payload
         payload = None
         for budget in (self.max_output_tokens, self.retry_max_output_tokens):
-            text = await self._ask(prompt, budget)
+            text = await self._ask(prompt, budget, llm=target_llm)
             candidate_payload = extract_json_object(text)
             if candidate_payload is not None and "verdict" in candidate_payload:
                 payload = candidate_payload
@@ -627,14 +1174,21 @@ class SkepticVerifier:
                 break
         return payload
 
-    async def _judge_forced_tool(self, prompt: str) -> dict[str, Any] | None:
+    async def _judge_forced_tool(
+        self, prompt: str, llm: Any = None
+    ) -> dict[str, Any] | None:
         """One forced ``submit_verdict`` call; ``None`` on any transport issue."""
+        target_llm = llm if llm is not None else self.llm
         try:
-            response = await self.llm.chat_with_tools(
+            response = await self._chat_with_tools(
+                target_llm,
                 [LLMMessage(role="user", content=prompt)],
                 tools=[_VERDICT_TOOL],
                 max_tokens=self.max_output_tokens,
-                tool_choice={"type": "function", "function": {"name": "submit_verdict"}},
+                tool_choice={
+                    "type": "function",
+                    "function": {"name": "submit_verdict"},
+                },
             )
         except Exception:  # noqa: BLE001 - fall back to the JSON-text path
             return None
@@ -655,54 +1209,135 @@ class SkepticVerifier:
         payload: dict[str, Any] | None,
         review: SkepticReview,
     ) -> SkepticVerdict:
-        """Deterministic stage: apply the rules and re-read the cited line."""
+        """Deterministic stage: apply three-question rules and disk re-check."""
         if payload is None:
             return SkepticVerdict(
                 candidate_id=candidate.candidate_id,
                 verdict=VERDICT_UNCERTAIN,
                 reason="unparsable_answer",
             )
+        three_present, three = _extract_three_questions(payload)
+        q1 = three.get("source_to_sink_linked") or {}
+        q2 = three.get("blocking_guard_verified") or {}
+        q3 = three.get("cwe_semantics_match") or {}
         verdict = str(payload.get("verdict", "")).strip().lower()
         kind = str(payload.get("refutation_kind", "none")).strip().lower()
-        if verdict not in (VERDICT_SUPPORTED, VERDICT_REFUTED, VERDICT_UNCERTAIN):
-            verdict = VERDICT_UNCERTAIN
         if kind not in REFUTATION_KINDS:
             kind = "none"
+        if verdict not in (VERDICT_SUPPORTED, VERDICT_REFUTED, VERDICT_UNCERTAIN):
+            if three_present:
+                if (q1.get("value") is True and q2.get("value") is False
+                        and q3.get("value") is True):
+                    verdict = VERDICT_SUPPORTED
+                elif q2.get("value") is True:
+                    verdict = VERDICT_REFUTED
+                    if kind == "none":
+                        kind = "auth_guard"
+                elif q1.get("value") is False:
+                    verdict = VERDICT_REFUTED
+                    if kind == "none":
+                        kind = "unreachable_param"
+                else:
+                    verdict = VERDICT_UNCERTAIN
+            else:
+                verdict = VERDICT_UNCERTAIN
         try:
             line = int(payload.get("evidence_line") or 0)
         except (TypeError, ValueError):
             line = 0
         file = str(payload.get("evidence_file") or "").strip()
         quote = str(payload.get("evidence_quote") or "")
+        if q2.get("evidence_line"):
+            q2_line = _as_int(q2.get("evidence_line"))
+            if line <= 0:
+                line = q2_line
 
-        if verdict != VERDICT_REFUTED:
+        def _base(verdict_value: str, **extra: Any) -> SkepticVerdict:
             return SkepticVerdict(
                 candidate_id=candidate.candidate_id,
-                verdict=verdict,
-                refutation_kind=kind,
+                verdict=verdict_value,
+                refutation_kind=extra.pop("refutation_kind", kind),
                 evidence_file=file,
                 evidence_line=line,
                 evidence_quote=quote,
+                three_questions=three,
+                **extra,
             )
+
+        if verdict == VERDICT_SUPPORTED:
+            if three_present and not (
+                q1.get("value") is True
+                and q2.get("value") is False
+                and q3.get("value") is True
+            ):
+                return _base(
+                    VERDICT_UNCERTAIN,
+                    downgraded=True,
+                    reason="three_question_contradiction",
+                )
+            return _base(VERDICT_SUPPORTED)
+        if verdict == VERDICT_UNCERTAIN:
+            return _base(VERDICT_UNCERTAIN)
         if kind == "none":
-            return SkepticVerdict(
-                candidate_id=candidate.candidate_id,
-                verdict=VERDICT_UNCERTAIN,
-                refutation_kind=kind,
-                evidence_file=file,
-                evidence_line=line,
-                evidence_quote=quote,
+            return _base(
+                VERDICT_UNCERTAIN,
                 downgraded=True,
                 reason="refutation_without_mechanism",
             )
+        if three_present:
+            if q2.get("value") is True:
+                if kind not in {"auth_guard", "input_sanitizer"}:
+                    return _base(
+                        VERDICT_UNCERTAIN,
+                        downgraded=True,
+                        reason="refutation_kind_mismatch_guard",
+                    )
+                if not str(q2.get("guard_function") or "").strip():
+                    return _base(
+                        VERDICT_UNCERTAIN,
+                        downgraded=True,
+                        reason="guard_function_missing",
+                    )
+                q2_line = _as_int(q2.get("evidence_line"))
+                if q2_line and int(payload.get("evidence_line") or 0) and (
+                    q2_line != int(payload.get("evidence_line") or 0)
+                ):
+                    return _base(
+                        VERDICT_UNCERTAIN,
+                        downgraded=True,
+                        reason="guard_evidence_line_mismatch",
+                    )
+                if q2_line and line <= 0:
+                    line = q2_line
+            elif q1.get("value") is False:
+                if kind not in {"unreachable_param", "test_or_dead_code"}:
+                    return _base(
+                        VERDICT_UNCERTAIN,
+                        downgraded=True,
+                        reason="refutation_kind_mismatch_unreachable",
+                    )
+                if not str(q1.get("evidence") or "").strip():
+                    return _base(
+                        VERDICT_UNCERTAIN,
+                        downgraded=True,
+                        reason="source_to_sink_evidence_missing",
+                    )
+            elif q3.get("value") is False:
+                # A CWE mismatch alone does not prove the code path safe.
+                return _base(
+                    VERDICT_UNCERTAIN,
+                    downgraded=True,
+                    reason="three_question_uncertain",
+                )
+            else:
+                return _base(
+                    VERDICT_UNCERTAIN,
+                    downgraded=True,
+                    reason="three_question_contradiction",
+                )
         if review.tool_calls >= self.max_tool_calls:
-            return SkepticVerdict(
-                candidate_id=candidate.candidate_id,
-                verdict=VERDICT_UNCERTAIN,
-                refutation_kind=kind,
-                evidence_file=file,
-                evidence_line=line,
-                evidence_quote=quote,
+            return _base(
+                VERDICT_UNCERTAIN,
                 downgraded=True,
                 reason="tool_budget_exhausted",
             )
@@ -714,25 +1349,12 @@ class SkepticVerifier:
             evidence_quote=quote,
         )
         if not ok:
-            return SkepticVerdict(
-                candidate_id=candidate.candidate_id,
-                verdict=VERDICT_UNCERTAIN,
-                refutation_kind=kind,
-                evidence_file=file,
-                evidence_line=line,
-                evidence_quote=quote,
+            return _base(
+                VERDICT_UNCERTAIN,
                 downgraded=True,
                 reason=f"deterministic_check_failed:{why}",
             )
-        return SkepticVerdict(
-            candidate_id=candidate.candidate_id,
-            verdict=VERDICT_REFUTED,
-            refutation_kind=kind,
-            evidence_file=file,
-            evidence_line=line,
-            evidence_quote=quote,
-            quote_verified=True,
-        )
+        return _base(VERDICT_REFUTED, quote_verified=True)
 
 
 def demote_verified_refutations(
