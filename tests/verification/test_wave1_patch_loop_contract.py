@@ -32,6 +32,7 @@ def _load_loop_module():
 class _Ledger:
     def __init__(self) -> None:
         self.ensured: list[str] = []
+        self.with_model_calls: list[tuple[str, float | None]] = []
 
     def ensure_task_scope(self, name: str) -> str:
         self.ensured.append(str(name))
@@ -43,7 +44,9 @@ class _FakeLLM:
         self.model = model
         self.spend_ledger = ledger
 
-    def with_model(self, model: str) -> "_FakeLLM":
+    def with_model(self, model: str, *,
+                   timeout_seconds: float | None = None) -> "_FakeLLM":
+        self.spend_ledger.with_model_calls.append((model, timeout_seconds))
         return _FakeLLM(model, self.spend_ledger)
 
     async def generate(self, _prompt: str, **_kwargs):
@@ -83,6 +86,7 @@ def _base_args(tmp_path: Path, *, arm: str, generator: str,
         auto_frames=0, context_symbol=[], out_dir=str(tmp_path / arm),
         max_rounds=max_rounds, generator=generator, arm=arm,
         provider="deepseek", model="fast", planner_model=planner_model,
+        planner_round=4, planner_timeout_seconds=120.0,
         escalation_model="", escalation_base_url="", escalation_api_key="",
         escalation_rounds=0, escalation_max_output_tokens=12288,
         runtime_probe=True, stress_gate=True, stress_fuzz_seconds=1.0,
@@ -134,12 +138,15 @@ def _install_fakes(monkeypatch, tmp_path: Path, *, state: dict):
         def run(self, patch_text: str, apply_patch: bool = True):
             state["stress_run_calls"].append(
                 {"patch_text": patch_text, "apply_patch": apply_patch})
-            payload = {
+            payload = state.get("stress_payload") or {
                 "schema": "patch-stress/2", "status": "clean",
                 "variants_total": 24, "semantic_variants_total": 9,
                 "crash_kind": "buffer-overflow",
             }
-            return SimpleNamespace(status="clean", as_dict=lambda: payload)
+            payload = dict(payload)
+            return SimpleNamespace(
+                status=str(payload.get("status", "clean")),
+                as_dict=lambda: dict(payload))
 
     class _FakeSuite:
         def __init__(self, root: Path) -> None:
@@ -203,6 +210,11 @@ def _install_fakes(monkeypatch, tmp_path: Path, *, state: dict):
         async def verify_and_patch(self, request, context):
             index = len(state["validator_outcomes"])
             sha = state["build_shas"][-1]
+            factory = state.get("outcome_factory")
+            if factory is not None:
+                outcome = factory(index, sha)
+                state["validator_outcomes"].append(outcome)
+                return outcome
             verified = index >= state.get("fail_first", 0)
             reasons = [] if verified else ["regression_gate_failed"]
             outcome = SimpleNamespace(
@@ -212,7 +224,7 @@ def _install_fakes(monkeypatch, tmp_path: Path, *, state: dict):
                 fix_validated=verified, verified=verified,
                 leak_check_status="clean", semantic_audit={},
                 reasons=reasons, notes="", certificate_path="",
-                certificate={},
+                certificate={}, logs={},
             )
             state["validator_outcomes"].append(outcome)
             return outcome
@@ -226,7 +238,15 @@ def _install_fakes(monkeypatch, tmp_path: Path, *, state: dict):
             state["generator_calls"].append({
                 "arm": "legacy", "round": round_index,
                 "model": getattr(llm, "model", ""),
+                "request_options": kwargs.get("request_options"),
+                "compact_context": kwargs.get("compact_context"),
             })
+            state.setdefault("generator_kwargs", []).append({
+                "round": round_index, **kwargs})
+            if state.get("legacy_raises"):
+                from vulnagent.llm.spend_ledger import SpendBlocked
+                raise SpendBlocked(
+                    str(state["legacy_raises"]), scope="task:test")
             await llm.generate("fake prompt")
             return SimpleNamespace(
                 diff_text=(
@@ -246,14 +266,29 @@ def _install_fakes(monkeypatch, tmp_path: Path, *, state: dict):
             self.max_steps = max_steps
             self.planner_llm = planner_llm
             self.last_round_metrics: dict = {}
-            state.setdefault("investigator_planner_models", []).append(
-                getattr(planner_llm, "model", "") if planner_llm else "")
 
         async def generate_llm_diff(self, *, llm, round_index: int, **kwargs):
             state["generator_calls"].append({
                 "arm": "investigator", "round": round_index,
                 "model": getattr(llm, "model", ""),
+                "request_options": kwargs.get("request_options"),
+                "compact_context": kwargs.get("compact_context"),
             })
+            state.setdefault("generator_kwargs", []).append({
+                "round": round_index, **kwargs})
+            state.setdefault("investigator_planner_models", []).append(
+                getattr(self.planner_llm, "model", "")
+                if self.planner_llm else "")
+            if state.get("investigator_returns_refusal"):
+                self.last_round_metrics = {
+                    "llm_calls": {
+                        "explorer": 0, "planner": 0, "total": 0,
+                        "by_model": {}},
+                    "round": round_index, "status": "refused",
+                }
+                return SimpleNamespace(
+                    diff_text="", note="INVESTIGATOR_ROUND refused",
+                    refusal=dict(state["investigator_returns_refusal"]))
             explorer_model = str(getattr(llm, "model", "") or "")
             planner_model = (
                 str(getattr(self.planner_llm, "model", "") or "")
@@ -367,13 +402,13 @@ def test_legacy_and_investigator_arms_share_guards_with_isolated_scopes(
     assert summaries["investigator"]["generator"] == "investigator"
 
 
-def test_planner_model_routes_final_submit_and_round2_repair(
+def test_planner_model_only_used_in_round4_with_compact_low_effort(
         monkeypatch, tmp_path: Path) -> None:
-    state: dict = {"fail_first": 1}
+    state: dict = {"fail_first": 3}
     loop, state = _install_fakes(monkeypatch, tmp_path, state=state)
     args = _base_args(
         tmp_path, arm="investigator", generator="investigator",
-        max_rounds=2, planner_model="deep")
+        max_rounds=4, planner_model="deep")
     rc = asyncio.run(loop.main_async(args))
     assert rc == 0
     summary = json.loads(
@@ -381,24 +416,272 @@ def test_planner_model_routes_final_submit_and_round2_repair(
     assert summary["model_routing"] == {
         "explorer": "deepseek-v4-flash",
         "planner": "deepseek-v4.1-flash",
-        "round2_repair": "planner",
+        "fast_rounds": "1-3",
+        "deep_rounds": "4+",
+        "deep_context": "compact_6k",
+        "round2_repair": "explorer",
     }
     assert summary["explorer_model"] == "deepseek-v4-flash"
     assert summary["planner_model"] == "deepseek-v4.1-flash"
-    assert len(summary["rounds"]) == 2
-    first, second = summary["rounds"]
-    assert first["round_model"] == "deepseek-v4-flash"
-    assert first["round_model_role"] == "explorer"
-    assert first["llm_calls"]["by_model"] == {
-        "deepseek-v4-flash": 1, "deepseek-v4.1-flash": 1}
-    assert second["round_model"] == "deepseek-v4.1-flash"
-    assert second["round_model_role"] == "planner_repair"
-    assert second["llm_calls"]["by_model"]["deepseek-v4.1-flash"] == 2
-    # The investigator generator received the deep planner client, and round 2
-    # ran the whole round on it.
-    assert state["investigator_planner_models"] == ["deepseek-v4.1-flash"]
+    assert summary["planner_round"] == 4
+    assert summary["planner_request_options"]["reasoning_effort"] == "low"
+    assert summary["planner_request_options"]["max_tokens"] == 8192
+    assert summary["planner_request_options"]["timeout_seconds"] == 120.0
+    assert ("deepseek-v4.1-flash", 120.0) in state["ledger"].with_model_calls
+    assert len(summary["rounds"]) == 4
+    first, second, third, fourth = summary["rounds"]
+    for item in (first, second, third):
+        assert item["round_model"] == "deepseek-v4-flash"
+        assert item["round_model_role"] == "explorer"
+        assert item["context_mode"] == "full"
+        assert item["request_options"] == {}
+        assert item["llm_calls"]["by_model"] == {"deepseek-v4-flash": 1}
+    assert fourth["round_model"] == "deepseek-v4.1-flash"
+    assert fourth["round_model_role"] == "planner_repair"
+    assert fourth["context_mode"] == "compact_deep"
+    assert fourth["request_options"] == {
+        "max_tokens": 8192, "reasoning_effort": "low"}
+    assert fourth["prompt_chars"] <= 24000
+    assert fourth["llm_calls"]["by_model"]["deepseek-v4.1-flash"] == 2
+    assert state["investigator_planner_models"] == [
+        "", "", "", "deepseek-v4.1-flash"]
     assert [item["model"] for item in state["generator_calls"]] == [
-        "deepseek-v4-flash", "deepseek-v4.1-flash"]
+        "deepseek-v4-flash", "deepseek-v4-flash", "deepseek-v4-flash",
+        "deepseek-v4.1-flash"]
+    fourth_kwargs = [item for item in state["generator_kwargs"]
+                     if item["round"] == 4][-1]
+    assert fourth_kwargs["compact_context"] is True
+    assert fourth_kwargs["request_options"] == {
+        "max_tokens": 8192, "reasoning_effort": "low"}
+
+
+def test_generate_llm_diff_propagates_spend_blocked() -> None:
+    from vulnagent.llm.spend_ledger import SpendBlocked
+    from vulnagent.verification.patch_generator import PatchGenerator
+
+    class _BlockedLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def generate(self, _prompt: str, **_kwargs):
+            self.calls += 1
+            raise SpendBlocked("usage_unresolved", scope="task:test")
+
+    llm = _BlockedLLM()
+    with pytest.raises(SpendBlocked):
+        asyncio.run(PatchGenerator(mock=False).generate_llm_diff(
+            llm=llm, project="demo", root_cause="heap-buffer-overflow",
+            crash_log="log", source_context="ctx"))
+    # It must stop at the first refusal, not retry the other bound variants.
+    assert llm.calls == 1
+
+
+def test_legacy_spend_blocked_is_recorded_as_refused_and_terminates(
+        monkeypatch, tmp_path: Path) -> None:
+    state: dict = {"legacy_raises": "usage_unresolved"}
+    loop, state = _install_fakes(monkeypatch, tmp_path, state=state)
+    args = _base_args(
+        tmp_path, arm="legacy-refused", generator="legacy",
+        max_rounds=4, planner_model="deep")
+    rc = asyncio.run(loop.main_async(args))
+    assert rc == 2
+    summary = json.loads(
+        (Path(args.out_dir) / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "refused"
+    assert summary["refusal_code"] == "usage_unresolved"
+    assert summary["refusal"]["sent"] is False
+    assert len(summary["rounds"]) == 1
+    assert summary["rounds"][0]["status"] == "refused"
+    assert summary["rounds"][0]["refusal_code"] == "usage_unresolved"
+    assert state["validator_outcomes"] == []
+    assert len(state["generator_calls"]) == 1
+
+
+def test_investigator_refusal_is_recorded_and_terminates(
+        monkeypatch, tmp_path: Path) -> None:
+    state: dict = {
+        "investigator_returns_refusal": {
+            "code": "budget_exhausted",
+            "reason": "quota_missing_or_exhausted",
+            "scope": "task:test",
+            "sent": False,
+        },
+    }
+    loop, state = _install_fakes(monkeypatch, tmp_path, state=state)
+    args = _base_args(
+        tmp_path, arm="inv-refused", generator="investigator",
+        max_rounds=4, planner_model="deep")
+    rc = asyncio.run(loop.main_async(args))
+    assert rc == 2
+    summary = json.loads(
+        (Path(args.out_dir) / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "refused"
+    assert summary["refusal_code"] == "budget_exhausted"
+    assert len(summary["rounds"]) == 1
+    assert summary["rounds"][0]["status"] == "refused"
+    assert state["validator_outcomes"] == []
+
+
+def test_investigator_generator_preserves_refusal_on_patch_result(
+        monkeypatch, tmp_path: Path) -> None:
+    from vulnagent.verification import patch_investigator
+
+    class _RefusingAgent:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def run(self, _task: str) -> dict:
+            return {
+                "schema": "patch-investigation/1",
+                "status": "refused",
+                "steps": 1,
+                "refusal": {
+                    "code": "remote_denied",
+                    "reason": "model_calls_disabled",
+                    "sent": False,
+                },
+                "llm_calls": {
+                    "explorer": 0, "planner": 0, "total": 0,
+                    "by_model": {},
+                },
+            }
+
+    monkeypatch.setattr(
+        patch_investigator, "PatchInvestigationAgent", _RefusingAgent)
+    generator = patch_investigator.InvestigatorPatchGenerator(
+        tmp_path, tmp_path / "work")
+    result = asyncio.run(generator.generate_llm_diff(
+        llm=SimpleNamespace(model="deepseek-v4-flash"),
+        project="demo", root_cause="x", crash_log="", source_context=""))
+    assert result.diff_text == ""
+    assert result.refusal["code"] == "remote_denied"
+    assert "refusal_code=remote_denied" in result.note
+    assert generator.last_round_metrics["status"] == "refused"
+    assert generator.last_round_metrics["refusal_code"] == "remote_denied"
+
+
+def test_feedback_for_leak_includes_allocation_stack(tmp_path: Path) -> None:
+    loop = _load_loop_module()
+    leak_log = tmp_path / "leak_poc.log"
+    leak_log.write_text(
+        "==1==ERROR: LeakSanitizer: detected memory leaks\n\n"
+        "Direct leak of 32 byte(s) in 1 object(s) allocated from:\n"
+        + "".join(
+            f"    #{i} 0x1000 in leak_frame_{i} /src/demo/code.c:{10 + i}\n"
+            for i in range(8))
+        + "SUMMARY: LeakSanitizer: 32 byte(s) leaked\n",
+        encoding="utf-8")
+    outcome = SimpleNamespace(
+        reasons=["leak_detected"], logs={"leak_poc": str(leak_log)},
+        applied=True, ft_baseline=100, ft_fixed=100)
+    text = loop.feedback_for(outcome)
+    assert "Direct leak of 32 byte(s)" in text
+    assert "leak_frame_0" in text and "leak_frame_4" in text
+    assert "leak_frame_5" not in text
+
+
+def test_feedback_for_regression_collapse_has_ft_and_precise_guard() -> None:
+    loop = _load_loop_module()
+    outcome = SimpleNamespace(
+        reasons=["regression_gate_failed"], logs={}, applied=True,
+        ft_baseline=633, ft_fixed=175, certificate={})
+    text = loop.feedback_for(outcome)
+    assert "633 -> 175" in text
+    assert "Do NOT suppress coverage by early-returning" in text
+    assert "out-of-bounds/underflow" in text
+
+
+def test_stress_failure_stack_is_injected_into_next_round(
+        monkeypatch, tmp_path: Path) -> None:
+    stress_error = (
+        "==1==ERROR: AddressSanitizer: SEGV on unknown address 0x0\n"
+        + "".join(
+            f"    #{i} 0x1234 in frame_{i} /src/libplist/src/jplist.c:{100 + i}\n"
+            for i in range(8))
+        + "SUMMARY: AddressSanitizer: SEGV\n")
+    layer_b_error = (
+        "==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+        + "".join(
+            f"    #{i} 0x9999 in plist_new_key /src/libplist/src/plist.c:{200 + i}\n"
+            for i in range(7))
+        + "SUMMARY: AddressSanitizer: heap-buffer-overflow\n")
+
+    def outcome_factory(_index: int, sha: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            applied=True, patched_build_sha256=sha,
+            vuln_build_sha256="a" * 64, poc_exit_code_after=0,
+            ft_baseline=633, ft_fixed=633, fix_validated=True, verified=True,
+            leak_check_status="clean", semantic_audit={}, reasons=[],
+            notes="", certificate_path="", certificate={}, logs={})
+
+    state: dict = {
+        "stress_payload": {
+            "schema": "patch-stress/2",
+            "status": "bandaid_patch_bypassed",
+            "variants_total": 24, "variants_crashed": 1,
+            "semantic_variants_total": 9,
+            "crash_kind": "buffer-overflow",
+            "bypassed_variants": [{
+                "name": "sem-len32@0=0x00000000",
+                "source": "semantic:buffer-overflow",
+                "sha256": "f" * 64, "bytes": 128, "rc": -11,
+                "poc_path": "/tmp/crash.bin", "log_tail": stress_error,
+            }],
+            "layer_b": {
+                "rc": 1, "crashed": True, "seconds": 30.0, "corpus": 24,
+                "log_tail": layer_b_error,
+            },
+        },
+        "outcome_factory": outcome_factory,
+    }
+    loop, state = _install_fakes(monkeypatch, tmp_path, state=state)
+    args = _base_args(
+        tmp_path, arm="stress-feedback", generator="investigator",
+        max_rounds=2, planner_model="deep")
+    asyncio.run(loop.main_async(args))
+    round2_kwargs = [item for item in state["generator_kwargs"]
+                     if item["round"] == 2][-1]
+    feedback = round2_kwargs["prior_observation"]
+    assert "name=sem-len32@0=0x00000000" in feedback
+    assert "source=semantic:buffer-overflow" in feedback
+    assert "bytes=128" in feedback
+    assert "ERROR: AddressSanitizer: SEGV" in feedback
+    assert "frame_0" in feedback and "frame_4" in feedback
+    assert "frame_5" not in feedback
+    assert "Layer B ERROR + top 5 frames" in feedback
+    assert "plist_new_key" in feedback
+
+
+def test_regression_ft_collapse_is_injected_into_next_round(
+        monkeypatch, tmp_path: Path) -> None:
+    calls = {"n": 0}
+
+    def outcome_factory(_index: int, sha: str) -> SimpleNamespace:
+        calls["n"] += 1
+        first = calls["n"] == 1
+        return SimpleNamespace(
+            applied=True, patched_build_sha256=sha,
+            vuln_build_sha256="a" * 64,
+            poc_exit_code_after=0 if first else 0,
+            ft_baseline=633, ft_fixed=175 if first else 633,
+            fix_validated=not first, verified=not first,
+            leak_check_status="clean", semantic_audit={},
+            reasons=["regression_gate_failed"] if first else [],
+            notes="", certificate_path="", certificate={}, logs={})
+
+    state: dict = {"outcome_factory": outcome_factory}
+    loop, state = _install_fakes(monkeypatch, tmp_path, state=state)
+    args = _base_args(
+        tmp_path, arm="ft-feedback", generator="investigator",
+        max_rounds=2, planner_model="deep")
+    asyncio.run(loop.main_async(args))
+    round2_kwargs = [item for item in state["generator_kwargs"]
+                     if item["round"] == 2][-1]
+    feedback = round2_kwargs["prior_observation"]
+    assert "633 -> 175" in feedback
+    assert "FUNCTIONAL COLLAPSE" in feedback
+    assert "Do NOT suppress coverage by early-returning" in feedback
+    assert "out-of-bounds/underflow" in feedback
 
 
 def test_resolve_model_alias_keeps_literal_names() -> None:

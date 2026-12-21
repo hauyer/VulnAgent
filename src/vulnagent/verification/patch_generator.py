@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from vulnagent.llm.refusals import classify_refusal
+
 __all__ = [
     "PatchDiffAttempt",
     "PatchResult",
@@ -346,6 +348,7 @@ class PatchResult:
     verified: bool
     simulated: bool
     note: str = ""
+    refusal: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -703,12 +706,19 @@ class PatchGenerator:
         source_context: str,
         previous_attempt: PatchDiffAttempt | None = None,
         round_index: int = 1,
+        request_options: dict[str, object] | None = None,
     ) -> PatchResult:
         """Ask a real model for one unified diff, then strip it down.
 
         The result is *always* a suggestion (``verified=False``). An answer
         without a hunk header is returned with an empty ``diff_text`` and a
         reason, so a caller cannot mistake prose for a patch.
+
+        ``request_options`` optionally pins one explicit, bounded gateway
+        payload (used by the final compact deep round: ``max_tokens=8192`` and
+        ``reasoning_effort="low"``). A policy/budget refusal (``SpendBlocked`` /
+        ``RemoteCallDenied`` / ``BudgetExhaustedError``) is terminal and is
+        re-raised; it must never be swallowed into "no unified diff".
         """
         prompt = build_patch_prompt(
             project=project,
@@ -721,17 +731,23 @@ class PatchGenerator:
         # return no content at all. Ask the gateway to disable thinking when the
         # adapter supports an ``extra_body`` passthrough; each fallback below is
         # still one bounded call.
-        attempts: tuple[dict[str, object], ...] = (
-            {"max_tokens": 4096, "extra_body": {"enable_thinking": False}},
-            {"max_tokens": 4096, "reasoning_effort": "off"},
-            {"max_tokens": 8192},
-        )
+        attempts: tuple[dict[str, object], ...]
+        if request_options:
+            attempts = (dict(request_options),)
+        else:
+            attempts = (
+                {"max_tokens": 4096, "extra_body": {"enable_thinking": False}},
+                {"max_tokens": 4096, "reasoning_effort": "off"},
+                {"max_tokens": 8192},
+            )
         raw: object = ""
         diff = ""
         for kwargs in attempts:
             try:
                 raw = await llm.generate(prompt, **kwargs)
-            except Exception:  # noqa: BLE001 - try the next bounded variant
+            except Exception as exc:  # noqa: BLE001 - refusal is terminal
+                if classify_refusal(exc) is not None:
+                    raise
                 raw = ""
                 continue
             candidate = strip_diff_fences(getattr(raw, "text", raw) or "")

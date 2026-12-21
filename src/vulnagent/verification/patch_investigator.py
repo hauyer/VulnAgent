@@ -844,6 +844,8 @@ class PatchInvestigationAgent:
         prior_observation: str = "",
         planner_llm: Any = None,
         native_submit: bool = True,
+        request_options: dict[str, object] | None = None,
+        compact_context: bool = False,
     ) -> None:
         self.investigator = investigator
         self.llm = llm
@@ -853,6 +855,8 @@ class PatchInvestigationAgent:
         self.max_result_chars = max(500, int(max_result_chars))
         self.require_probe_first = bool(require_probe_first)
         self.prior_observation = str(prior_observation or "").strip()
+        self.request_options = dict(request_options or {})
+        self.compact_context = bool(compact_context)
         self.trace: list[dict[str, Any]] = []
         self.last_compile: dict[str, Any] | None = None
         self.last_llm_calls: dict[str, Any] = {
@@ -867,7 +871,15 @@ class PatchInvestigationAgent:
 
     def _prompt(self, task: str, observed: list[str], step: int) -> str:
         schema = json.dumps(self.investigator.tool_schema(), ensure_ascii=False)
-        return (
+        prior_observation = self.prior_observation
+        observed_text = "\n".join(observed) if observed else "(none)"
+        if self.compact_context:
+            # Final deep fallback is deliberately compact: previous diff and
+            # precise failure evidence only, never a long multi-step transcript.
+            prior_observation = prior_observation[:3000]
+            if len(observed_text) > 2500:
+                observed_text = observed_text[-2500:]
+        prompt = (
             "You are a vulnerability patch investigator. Work from the vulnerable "
             "source tree and real crash evidence only. Never claim a fix is "
             "verified; container validation is a separate stage.\n"
@@ -887,8 +899,8 @@ class PatchInvestigationAgent:
             "whole plan. old_block must be copied verbatim from "
             "read_lines output and be unique. If a tool returns an error, correct "
             "it in the next turn.\n"
-            + (f"LAST REAL FAILURE (must be addressed):\n{self.prior_observation}\n"
-               if self.prior_observation else "")
+            + (f"LAST REAL FAILURE (must be addressed):\n{prior_observation}\n"
+               if prior_observation else "")
             + f"STEP {step}/{self.max_steps}\n"
             "You must call submit_patch_plan by the second-to-last step; "
             "further read-only calls after that are rejected.\n"
@@ -904,8 +916,11 @@ class PatchInvestigationAgent:
                 if self.max_steps >= 2 and step >= self.max_steps - 1
                 else ""
             )
-            + "OBSERVED:\n" + ("\n".join(observed) if observed else "(none)")
+            + "OBSERVED:\n" + observed_text
         )
+        if self.compact_context and len(prompt) > 24000:
+            prompt = prompt[:23900] + "\n...[compact context truncated]\n"
+        return prompt
 
     async def _forced_submit_arguments(
         self, prompt: str, totals: dict[str, Any],
@@ -918,15 +933,23 @@ class PatchInvestigationAgent:
         """
         submit_llm = self.planner_llm if self.planner_llm is not None else self.llm
         self._count_call(submit_llm, "planner", totals)
+        call_options: dict[str, Any] = {"max_tokens": 8192}
+        if self.request_options:
+            call_options = {
+                "max_tokens": int(self.request_options.get("max_tokens", 8192)),
+            }
+            if self.request_options.get("reasoning_effort") is not None:
+                call_options["reasoning_effort"] = str(
+                    self.request_options["reasoning_effort"])
         try:
             response = await submit_llm.chat_with_tools(
                 [LLMMessage(role="user", content=prompt)],
                 tools=[_SUBMIT_PATCH_PLAN_TOOL],
-                max_tokens=8192,
                 tool_choice={
                     "type": "function",
                     "function": {"name": "submit_patch_plan"},
                 },
+                **call_options,
             )
         except Exception as exc:  # noqa: BLE001 - refusal or transport error
             refusal = classify_refusal(exc)
@@ -1032,7 +1055,10 @@ class PatchInvestigationAgent:
             if action is None:
                 text = ""
                 attempt = -1
-                for attempt, options in enumerate(_TURN_TOKEN_ATTEMPTS):
+                turn_attempts: tuple[dict[str, object], ...] = (
+                    (dict(self.request_options),) if self.request_options
+                    else _TURN_TOKEN_ATTEMPTS)
+                for attempt, options in enumerate(turn_attempts):
                     self._count_call(self.llm, "explorer", llm_calls)
                     try:
                         raw = await self.llm.generate(prompt, **options)
@@ -1266,6 +1292,8 @@ class InvestigatorPatchGenerator:
         round_index: int = 1,
         require_probe: bool = False,
         prior_observation: str = "",
+        request_options: dict[str, object] | None = None,
+        compact_context: bool = False,
     ) -> PatchResult:
         if self.browser is None:
             from vulnagent.research.code_browser import WorkspaceCodeBrowser
@@ -1283,23 +1311,43 @@ class InvestigatorPatchGenerator:
             runtime_poc=self.runtime_poc,
         )
         feedback = ""
-        if previous_attempt is not None:
+        if compact_context:
+            previous_diff = str(
+                getattr(previous_attempt, "diff_text", "") or "")[:3500]
+            previous_feedback = str(
+                getattr(previous_attempt, "feedback", "") or "")[:4000]
             feedback = (
-                f"\nPrevious real failure feedback: "
-                f"{getattr(previous_attempt, 'feedback', '') or ''}\n"
+                f"\nPrevious diff (round "
+                f"{getattr(previous_attempt, 'round_index', round_index - 1)}):\n"
+                f"```diff\n{previous_diff}\n```\n"
+                f"Previous real failure feedback:\n{previous_feedback}\n"
                 f"Previous reasons: {getattr(previous_attempt, 'reasons', ()) or ()}"
             )
-        task = (
-            f"project={project}\nround={round_index}\n"
-            f"root_cause={root_cause}\n"
-            f"source_context={source_context[:4000]}\n{feedback}"
-        )
+            task = (
+                f"project={project}\nround={round_index}\n"
+                f"root_cause={root_cause}\n"
+                f"source_context={source_context[:1500]}\n{feedback}"
+            )
+        else:
+            if previous_attempt is not None:
+                feedback = (
+                    f"\nPrevious real failure feedback: "
+                    f"{getattr(previous_attempt, 'feedback', '') or ''}\n"
+                    f"Previous reasons: {getattr(previous_attempt, 'reasons', ()) or ()}"
+                )
+            task = (
+                f"project={project}\nround={round_index}\n"
+                f"root_cause={root_cause}\n"
+                f"source_context={source_context[:4000]}\n{feedback}"
+            )
         result = await PatchInvestigationAgent(
             investigator, llm, max_steps=self.max_steps,
             require_probe_first=require_probe,
             prior_observation=prior_observation,
             planner_llm=self.planner_llm,
-            native_submit=self.native_submit).run(task)
+            native_submit=self.native_submit,
+            request_options=request_options,
+            compact_context=compact_context).run(task)
         self.last_round_metrics = {
             "llm_calls": dict(result.get("llm_calls") or {}),
             "probe_calls": int(result.get("probe_calls", 0) or 0),
@@ -1309,6 +1357,9 @@ class InvestigatorPatchGenerator:
             "steps": int(result.get("steps", 0) or 0),
             "status": str(result.get("status") or ""),
             "round": int(round_index),
+            "refusal_code": str(
+                (result.get("refusal") or {}).get("code") or ""),
+            "compact_context": bool(compact_context),
         }
         # Public decision trace: tool calls, real observations and the compiled
         # plan, never the model's private reasoning.
@@ -1325,6 +1376,12 @@ class InvestigatorPatchGenerator:
             f"; probe_fallback={result.get('probe_fallback')}"
             if result.get("probe_fallback") else "")
         if status != "ok" or not patch_text:
+            refusal = (
+                dict(result.get("refusal"))
+                if isinstance(result.get("refusal"), Mapping) else None)
+            refusal_note = (
+                f" refusal_code={refusal.get('code')}"
+                if refusal else "")
             return PatchResult(
                 diff_text="",
                 applies_cleanly=False,
@@ -1332,11 +1389,12 @@ class InvestigatorPatchGenerator:
                 introduces_regressions=False,
                 verified=False,
                 simulated=False,
+                refusal=refusal,
                 note=(
                     f"INVESTIGATOR_ROUND={round_index}: status={status}; "
                     f"steps={result.get('steps')}; "
                     f"probe_calls={result.get('probe_calls', 0)}"
-                    f"{fallback_note}; no compiled diff"),
+                    f"{fallback_note}{refusal_note}; no compiled diff"),
             )
         return PatchResult(
             diff_text=patch_text,

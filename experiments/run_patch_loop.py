@@ -43,6 +43,7 @@ from types import SimpleNamespace
 
 from vulnagent.settings import get_settings
 from vulnagent.llm.call_context import agent_scope, run_scope, task_spend_scopes
+from vulnagent.llm.refusals import classify_refusal
 from vulnagent.contracts.patch_verification import PatchVerificationRequest
 from vulnagent.verification.patch_port import ContainerPatchVerificationAdapter
 from vulnagent.verification.patch_generator import (
@@ -62,6 +63,8 @@ _PLANNER_MODEL_ALIASES = {
     "fast": "deepseek-v4-flash",
     "deep": "deepseek-v4.1-flash",
 }
+_DEEP_PROMPT_CHAR_BUDGET = 24000
+_DEEP_REQUEST_OPTIONS = {"max_tokens": 8192, "reasoning_effort": "low"}
 
 
 def resolve_model_alias(value: str) -> str:
@@ -287,6 +290,125 @@ def asan_summary(text: str) -> str:
     return "\n".join(lines)
 
 
+def _is_asan_error_line(line: str) -> bool:
+    stripped = line.strip()
+    if "ERROR: AddressSanitizer" in stripped or "ERROR: LeakSanitizer" in stripped:
+        return True
+    return bool(re.search(
+        r"AddressSanitizer:\s*(?:SEGV|heap-|stack-|global-|use-after|DEADLYSIGNAL)",
+        stripped))
+
+
+def structured_crash_excerpt(
+        text: str, *, max_frames: int = 5, max_chars: int = 2400) -> str:
+    """Return the sanitizer ERROR line plus the first ``max_frames`` frames.
+
+    The raw log tail of a variant/fuzz crash is dominated by shadow-byte dumps
+    and libFuzzer banners; feeding it unparsed hides both the error class and
+    the real stack from the next patch round.
+    """
+    source = str(text or "")
+    if not source.strip():
+        return ""
+    lines = source.splitlines()
+    error_index: int | None = None
+    for index, line in enumerate(lines):
+        if _is_asan_error_line(line):
+            error_index = index
+            break
+    if error_index is None:
+        for index, line in enumerate(lines):
+            if "SUMMARY: AddressSanitizer" in line or "SUMMARY: LeakSanitizer" in line:
+                error_index = index
+                break
+    if error_index is None:
+        return source.strip()[-max_chars:]
+    excerpt = [lines[error_index].strip()]
+    frames = 0
+    for line in lines[error_index + 1:]:
+        stripped = line.strip()
+        if re.match(r"^#\d+\s", stripped):
+            if frames < max_frames:
+                excerpt.append(stripped)
+            frames += 1
+            if frames >= max_frames:
+                break
+        elif stripped.startswith("SUMMARY: AddressSanitizer") or stripped.startswith(
+                "SUMMARY: LeakSanitizer"):
+            break
+    result = "\n".join(excerpt)
+    return result[:max_chars]
+
+
+def leak_stack_excerpt(text: str, *, max_frames: int = 5) -> str:
+    """Extract the first LeakSanitizer allocation report and top frames."""
+    source = str(text or "")
+    lines = source.splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if "Direct leak" not in stripped and "Indirect leak" not in stripped:
+            continue
+        excerpt = [stripped]
+        frames = 0
+        for follow in lines[index + 1:]:
+            item = follow.strip()
+            if re.match(r"^#\d+\s", item):
+                if frames < max_frames:
+                    excerpt.append(item)
+                frames += 1
+                if frames >= max_frames:
+                    break
+            elif item.startswith("SUMMARY: LeakSanitizer"):
+                break
+        return "\n".join(excerpt)
+    if "LeakSanitizer" in source:
+        return structured_crash_excerpt(source, max_frames=max_frames)
+    return ""
+
+
+def format_stress_failure(stress_record: dict) -> str:
+    """Turn PatchStressTester v2 evidence into compact next-round feedback."""
+    variants = list(stress_record.get("bypassed_variants") or [])
+    layer_b = dict(stress_record.get("layer_b") or {})
+    lines = [
+        "STRESS GATE: the container build and the original PoC pass, but the "
+        "patch is a bandaid: boundary variants derived from the real PoC still "
+        "crash the patched build.",
+        f"status={stress_record.get('status')} "
+        f"crashed={stress_record.get('variants_crashed')}/"
+        f"{stress_record.get('variants_total')} "
+        f"semantic_variants_total={stress_record.get('semantic_variants_total')} "
+        f"crash_kind={stress_record.get('crash_kind') or ''} "
+        f"layer_b_crashed={bool(layer_b.get('crashed'))} "
+        f"layer_b_rc={layer_b.get('rc')}",
+    ]
+    for index, item in enumerate(variants[:2]):
+        lines.append(
+            f"Crashing variant #{index + 1}: name={item.get('name')} "
+            f"source={item.get('source')} bytes={item.get('bytes')} "
+            f"sha256={item.get('sha256')} rc={item.get('rc')} "
+            f"poc_path={item.get('poc_path')}")
+        excerpt = structured_crash_excerpt(
+            str(item.get("log_tail") or ""), max_frames=5)
+        if excerpt:
+            lines.extend(["ASan ERROR + top 5 frames:", excerpt])
+    if layer_b.get("crashed"):
+        lines.append(
+            "Layer B directed fuzz crash: "
+            f"rc={layer_b.get('rc')} seconds={layer_b.get('seconds')} "
+            f"corpus={layer_b.get('corpus')}")
+        excerpt = structured_crash_excerpt(
+            str(layer_b.get("log_tail") or ""), max_frames=5)
+        if excerpt:
+            lines.extend(["Layer B ERROR + top 5 frames:", excerpt])
+    lines.append(
+        "Do not only guard the observed comparison; close the whole "
+        "length/overflow precondition that lets this class of input reach the "
+        "unsafe operation. The saved crashing variant above is the next round's "
+        "concrete counterexample.")
+    return "\n".join(lines)
+
+
 def feedback_for(outcome) -> str:
     """Build the next-round feedback from what really happened.
 
@@ -311,6 +433,16 @@ def feedback_for(outcome) -> str:
             "the rebuilt binary passes the crash replay but LeakSanitizer reports "
             "leaked memory, so this is a leak, not a fix. Restore the release and "
             "fix the ordering/lifetime instead.")
+        for key in ("leak_poc", "leak_corpus"):
+            leak_path = logs.get(key) or ""
+            if not leak_path or not Path(leak_path).is_file():
+                continue
+            leak_text = Path(leak_path).read_text(
+                encoding="utf-8", errors="replace")
+            stack = leak_stack_excerpt(leak_text, max_frames=5)
+            if stack:
+                lines.extend([f"[{key} allocation stack]", stack])
+                break
     if not getattr(outcome, "applied", False):
         for label, key in (("apply", "apply"), ("compile", "compile")):
             path = logs.get(key) or ""
@@ -346,7 +478,9 @@ def feedback_for(outcome) -> str:
                 f"{pct:.1f}% of its features ({base} -> {fixed}). This is what "
                 "a parser-disabling 'fix' looks like: legal inputs no longer "
                 "reach the code. Keep the parsing path alive and guard only the "
-                "unsafe operation.")
+                "unsafe operation. Do NOT suppress coverage by early-returning, "
+                "truncating, or skipping legal parsing paths; add only a precise "
+                "out-of-bounds/underflow boundary guard.")
         behavior = dict((getattr(outcome, "certificate", {}) or {}).get(
             "behavior_regression") or {})
         if behavior and behavior.get("functional_validation") is False:
@@ -357,7 +491,13 @@ def feedback_for(outcome) -> str:
                              ensure_ascii=False))
         regression_log = logs.get("regression") or ""
         if regression_log and Path(regression_log).is_file():
-            lines.append(tail_text(Path(regression_log), 1200))
+            regression_text = Path(regression_log).read_text(
+                encoding="utf-8", errors="replace")
+            if "ERROR: AddressSanitizer" in regression_text:
+                lines.extend([
+                    "[regression sanitizer]",
+                    structured_crash_excerpt(regression_text, max_frames=5)])
+            lines.append(tail_text(Path(regression_log), 1000))
     return "\n".join(lines)
 
 
@@ -463,11 +603,19 @@ async def main_async(args: argparse.Namespace) -> int:
         llm = llm.with_model(requested_model)
     requested_planner = resolve_model_alias(
         getattr(args, "planner_model", ""))
+    planner_timeout = max(
+        10.0, float(getattr(args, "planner_timeout_seconds", 120.0) or 120.0))
+    planner_round = max(1, int(getattr(args, "planner_round", 4) or 4))
     planner_llm = None
     if requested_planner:
-        planner_llm = (
-            llm.with_model(requested_planner)
-            if hasattr(llm, "with_model") else llm)
+        if hasattr(llm, "with_model"):
+            try:
+                planner_llm = llm.with_model(
+                    requested_planner, timeout_seconds=planner_timeout)
+            except TypeError:
+                planner_llm = llm.with_model(requested_planner)
+        else:
+            planner_llm = llm
     generation_run_id = f"patch-loop-{uuid.uuid4().hex[:10]}"
     arm = str(getattr(args, "arm", "") or "").strip() or str(
         args.generator or "legacy")
@@ -631,6 +779,7 @@ async def main_async(args: argparse.Namespace) -> int:
     escalation_rounds_used = 0
     prior_observation = ""
     require_probe = False
+    terminal_refusal: dict | None = None
 
     for round_index in range(1, args.max_rounds + 1):
         # The prompt is part of the audit trail: a round can only be explained
@@ -639,22 +788,61 @@ async def main_async(args: argparse.Namespace) -> int:
         round_dir.mkdir(parents=True, exist_ok=True)
         if suite is not None:
             warm.reset_src()
+        is_deep_round = (
+            planner_llm is not None and round_index >= planner_round)
+        round_crash_log = crash_log
+        round_source_context = source_context
+        round_previous = previous
+        round_prior_observation = prior_observation
+        request_options: dict[str, object] | None = None
+        compact_context = False
+        if is_deep_round:
+            # Final bounded deep fallback: previous diff + precise failure
+            # summary + a tightly trimmed crash/source header only.
+            compact_context = True
+            request_options = dict(_DEEP_REQUEST_OPTIONS)
+            round_crash_log = crash_log[:2200]
+            round_source_context = source_context[:3000]
+            round_prior_observation = prior_observation[:3000]
+            if previous is not None:
+                round_previous = PatchDiffAttempt(
+                    round_index=previous.round_index,
+                    diff_text=previous.diff_text[:3500],
+                    feedback=previous.feedback[:4500],
+                    applies_cleanly=previous.applies_cleanly,
+                    compile_ok=previous.compile_ok,
+                    crash_cleared=previous.crash_cleared,
+                    note=previous.note,
+                )
         prompt = build_patch_prompt(
             project=args.project,
             root_cause=args.root_cause,
-            crash_log=crash_log,
-            source_context=source_context,
-            previous_attempt=previous,
+            crash_log=round_crash_log,
+            source_context=round_source_context,
+            previous_attempt=round_previous,
         )
+        if is_deep_round and len(prompt) > _DEEP_PROMPT_CHAR_BUDGET:
+            excess = len(prompt) - _DEEP_PROMPT_CHAR_BUDGET
+            trimmed_source = round_source_context[
+                :max(0, len(round_source_context) - excess - 64)]
+            prompt = build_patch_prompt(
+                project=args.project,
+                root_cause=args.root_cause,
+                crash_log=round_crash_log,
+                source_context=trimmed_source,
+                previous_attempt=round_previous,
+            )
+            if len(prompt) > _DEEP_PROMPT_CHAR_BUDGET:
+                prompt = prompt[:_DEEP_PROMPT_CHAR_BUDGET]
+        round_prompt_chars = len(prompt)
         (round_dir / "prompt.txt").write_text(
             prompt, encoding="utf-8", newline="\n")
-        round_llm = llm
-        round_model_role = "explorer"
-        if round_index >= 2 and planner_llm is not None:
-            # 70/30 layered routing: the deep planner owns round 2+ repair so
-            # failed attempts are re-planned by the stronger reasoning model.
-            round_llm = planner_llm
-            round_model_role = "planner_repair"
+        round_llm = planner_llm if is_deep_round else llm
+        round_model_role = "planner_repair" if is_deep_round else "explorer"
+        if args.generator == "investigator" and hasattr(generator, "planner_llm"):
+            # In fast rounds the forced submit must also stay on the stable
+            # explorer model; only the final deep round may use the planner.
+            generator.planner_llm = planner_llm if is_deep_round else None
         escalated = False
         if (escalation_llm is not None
                 and consecutive_failures >= 2
@@ -667,25 +855,34 @@ async def main_async(args: argparse.Namespace) -> int:
             print(f"[round {round_index}] escalated to "
                   f"{getattr(escalation_llm, 'model', 'escalation')}")
         elif round_model_role == "planner_repair":
-            print(f"[round {round_index}] planner repair with "
+            print(f"[round {round_index}] compact deep repair with "
                   f"{getattr(round_llm, 'model', 'planner')}")
         call_llm = (
             round_llm if args.generator == "investigator"
             else _RoundLLMCounter(round_llm))
-        with task_spend_scopes(spend_scopes), agent_scope(
-                "PatchInvestigationAgent"), run_scope(generation_run_id):
-            suggestion = await generator.generate_llm_diff(
-                llm=call_llm,
-                project=args.project,
-                root_cause=args.root_cause,
-                crash_log=crash_log,
-                source_context=source_context,
-                previous_attempt=previous,
-                round_index=round_index,
-                **({"require_probe": bool(require_probe),
-                    "prior_observation": prior_observation}
-                   if args.generator == "investigator" else {}),
-            )
+        call_kwargs: dict[str, object] = {
+            "llm": call_llm,
+            "project": args.project,
+            "root_cause": args.root_cause,
+            "crash_log": round_crash_log,
+            "source_context": round_source_context,
+            "previous_attempt": round_previous,
+            "round_index": round_index,
+        }
+        if request_options is not None:
+            call_kwargs["request_options"] = dict(request_options)
+        if args.generator == "investigator":
+            call_kwargs["require_probe"] = bool(require_probe)
+            call_kwargs["prior_observation"] = round_prior_observation
+            call_kwargs["compact_context"] = compact_context
+        generation_error: Exception | None = None
+        suggestion = None
+        try:
+            with task_spend_scopes(spend_scopes), agent_scope(
+                    "PatchInvestigationAgent"), run_scope(generation_run_id):
+                suggestion = await generator.generate_llm_diff(**call_kwargs)
+        except Exception as exc:  # refusal classification happens below
+            generation_error = exc
         round_metrics = getattr(generator, "last_round_metrics", None)
         if (args.generator == "investigator"
                 and isinstance(round_metrics, dict)
@@ -718,8 +915,43 @@ async def main_async(args: argparse.Namespace) -> int:
                 if planner_llm is not None else "")
             record.setdefault("llm_calls", dict(round_stats.get("llm_calls") or {}))
             record.setdefault("round_metrics", dict(round_stats))
+            record.setdefault(
+                "context_mode", "compact_deep" if is_deep_round else "full")
+            record.setdefault("request_options", dict(request_options or {}))
+            record.setdefault("prompt_chars", round_prompt_chars)
             return record
 
+        if generation_error is not None:
+            refusal = classify_refusal(generation_error)
+            if refusal is not None:
+                record = annotate_round({
+                    "round": round_index, "status": "refused",
+                    "refusal_code": refusal.get("code", ""),
+                    "refusal": refusal,
+                    "model": str(getattr(round_llm, "model", "") or ""),
+                    "note": f"{type(generation_error).__name__}: "
+                            f"{generation_error}"[:600],
+                })
+                rounds.append(record)
+                print(json.dumps(record, ensure_ascii=False))
+                terminal_refusal = refusal
+                break
+            raise generation_error
+        if suggestion is None:
+            continue
+        suggestion_refusal = getattr(suggestion, "refusal", None)
+        if isinstance(suggestion_refusal, dict) and suggestion_refusal:
+            record = annotate_round({
+                "round": round_index, "status": "refused",
+                "refusal_code": suggestion_refusal.get("code", ""),
+                "refusal": suggestion_refusal,
+                "model": str(getattr(round_llm, "model", "") or ""),
+                "note": str(getattr(suggestion, "note", "") or "")[:600],
+            })
+            rounds.append(record)
+            print(json.dumps(record, ensure_ascii=False))
+            terminal_refusal = dict(suggestion_refusal)
+            break
         if not suggestion.diff_text:
             rounds.append(annotate_round({
                 "round": round_index, "status": "no_diff",
@@ -886,30 +1118,7 @@ async def main_async(args: argparse.Namespace) -> int:
             break
         feedback = feedback_for(outcome)
         if stress_record is not None and not stress_clean:
-            crashed = list(stress_record.get("bypassed_variants") or [])
-            first = crashed[0] if crashed else {}
-            crash_evidence = ""
-            if first:
-                crash_evidence = (
-                    "First crashing variant: "
-                    f"name={first.get('name')} sha256={first.get('sha256')} "
-                    f"poc_path={first.get('poc_path')}\n"
-                    "ASan/log tail:\n"
-                    f"{str(first.get('log_tail') or '')[-1000:]}\n")
-            layer_b = stress_record.get("layer_b") or {}
-            feedback = (
-                "STRESS GATE: the container build and the original PoC pass, but "
-                "the patch is a bandaid: boundary variants derived from the real "
-                "PoC still crash the patched build "
-                f"(status={stress_record.get('status')}, "
-                f"crashed={stress_record.get('variants_crashed')}/"
-                f"{stress_record.get('variants_total')}, "
-                "layer_b=" + json.dumps(layer_b, ensure_ascii=False) + ").\n"
-                + crash_evidence +
-                "Do not only guard the observed comparison; close the whole "
-                "length/overflow precondition that lets this class of input reach "
-                "the unsafe operation. The saved crashing input above is the "
-                "next round's concrete counterexample.\n") + feedback
+            feedback = format_stress_failure(stress_record) + "\n" + feedback
         if outcome.patched_build_sha256 and (
                 outcome.patched_build_sha256 == previous_build_sha):
             feedback = (
@@ -932,7 +1141,7 @@ async def main_async(args: argparse.Namespace) -> int:
         consecutive_failures = 0 if success else consecutive_failures + 1
         require_probe = bool(
             not success and args.generator == "investigator" and args.runtime_probe)
-        prior_observation = "" if success else feedback[:2500]
+        prior_observation = "" if success else feedback[:6000]
 
     last_stress = next(
         (item.get("stress") for item in reversed(rounds) if item.get("stress")),
@@ -952,16 +1161,38 @@ async def main_async(args: argparse.Namespace) -> int:
         "corpus": str(Path(args.corpus).resolve()),
         "crash_frame": args.crash_frame,
         "root_cause": args.root_cause,
+        "status": (
+            "refused" if terminal_refusal is not None
+            else ("strict_verified" if strict_verified else "completed")),
+        "refusal_code": (
+            str(terminal_refusal.get("code") or "")
+            if terminal_refusal is not None else ""),
+        "refusal": dict(terminal_refusal or {}),
         "model": getattr(llm, "model", ""),
         "explorer_model": getattr(llm, "model", ""),
         "planner_model": (
             getattr(planner_llm, "model", "") if planner_llm is not None else ""),
+        "planner_round": planner_round,
+        "planner_request_options": {
+            "reasoning_effort": "low",
+            "max_tokens": 8192,
+            "timeout_seconds": planner_timeout,
+            "prompt_char_budget": _DEEP_PROMPT_CHAR_BUDGET,
+        },
         "model_routing": {
             "explorer": getattr(llm, "model", ""),
             "planner": (
                 getattr(planner_llm, "model", "")
                 if planner_llm is not None else ""),
-            "round2_repair": "planner" if planner_llm is not None else "explorer",
+            "fast_rounds": (
+                f"1-{planner_round - 1}" if planner_round > 1 else ""),
+            "deep_rounds": (
+                f"{planner_round}+" if planner_llm is not None else ""),
+            "deep_context": "compact_6k" if planner_llm is not None else "",
+            "round2_repair": (
+                "planner"
+                if planner_llm is not None and planner_round <= 2
+                else "explorer"),
         },
         "generator": args.generator,
         "arm": arm,
@@ -1074,10 +1305,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--planner-model", default="",
         help=(
-            "optional deep planner model for final submit_patch_plan and round "
-            "2+ repair; accepts 'fast' (deepseek-v4-flash), 'deep' "
+            "optional deep planner model for the final compact repair round; "
+            "accepts 'fast' (deepseek-v4-flash), 'deep' "
             "(deepseek-v4.1-flash) or a literal model name"
         ),
+    )
+    parser.add_argument(
+        "--planner-round", type=int, default=4,
+        help="first round (1-based) allowed to use the deep planner model",
+    )
+    parser.add_argument(
+        "--planner-timeout-seconds", type=float, default=120.0,
+        help="per-request timeout for the deep planner client",
     )
     parser.add_argument(
         "--runtime-probe", action="store_true",
