@@ -56,7 +56,7 @@ _FENCED_RE = re.compile(r"```([A-Za-z0-9_+-]*)[ \t]*\n?(.*?)```", re.S)
 _JS_BLOCK_RE = re.compile(r"```(?:js|javascript)?\s*\n?(.*?)```", re.S | re.I)
 _MAX_PROMPT_SOURCE_CHARS = 4200
 _MAX_INPUT_BYTES = 8000
-_MAX_LLM_OUTPUT_TOKENS = 4096
+_MAX_LLM_OUTPUT_TOKENS = 8192
 _DEFAULT_GENERATOR_TIMEOUT_SECONDS = 5.0
 _KNOWN_WORDS = frozenset(
     {
@@ -191,7 +191,7 @@ class TriggerInputGenerator:
             response = await self.llm.generate_with_usage(
                 prompt,
                 max_tokens=_MAX_LLM_OUTPUT_TOKENS,
-                thinking={"type": "disabled"},
+                reasoning_effort="low",
             )
             candidates = self._parse_candidate_items(
                 response.text, max_count=self.candidates_per_round,
