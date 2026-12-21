@@ -187,7 +187,8 @@ class TriggerInputGenerator:
 
         for round_no in range(1, self.max_rounds + 1):
             if open_candidates:
-                prompt = self._feedback_prompt(spec, open_candidates)
+                prompt = self._feedback_prompt(
+                    spec, open_candidates, source_hint=source_hint)
             else:
                 prompt = self._initial_prompt(spec, source_hint, browser_trace)
             response = await self.llm.generate_with_usage(
@@ -453,6 +454,74 @@ class TriggerInputGenerator:
     # ------------------------------------------------------------------
     # Source-guided read-only browser pre-recon (3-5 steps)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _featured_tokens(description: str) -> list[str]:
+        """Tokens the task description explicitly calls out.
+
+        Backticked symbols, filename-like tokens (``codec.c``), and call-like
+        tokens are tried before generic prose identifiers so a description
+        naming ``build_for_in_iterator`` / ``decNumber`` / ``LoadFromString``
+        does not get crowded out by incidental words.
+        """
+        out: list[str] = []
+        for raw in re.findall(r"`([^`]+)`", description):
+            for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", raw):
+                if word not in out:
+                    out.append(word)
+        for filename in re.findall(
+            r"\b([A-Za-z_][A-Za-z0-9_\-]*\.(?:c|h|cc|cpp|js|ts|py))\b",
+            description,
+        ):
+            stem = Path(filename).stem
+            if stem and stem not in out:
+                out.append(stem)
+            if filename not in out:
+                out.append(filename)
+        for call in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(", description):
+            if call not in out:
+                out.append(call)
+        return out
+
+    def _description_identifiers(self, description: str) -> list[str]:
+        ordered: list[str] = []
+        for ident in [
+            *self._featured_tokens(description),
+            *self._extract_identifiers(description),
+        ]:
+            if ident.casefold() in _KNOWN_WORDS:
+                continue
+            if ident not in ordered:
+                ordered.append(ident)
+        return ordered
+
+    @staticmethod
+    def _protocol_summary(harness_excerpt: str) -> str:
+        low = harness_excerpt.casefold()
+        if "llvmfuzzertestoneinput" in low:
+            return (
+                "Input protocol: the fuzzer harness passes RAW BYTES directly "
+                "to LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size). "
+                "Generate only the raw byte stream; do NOT emit CLI flags, a "
+                "filename, or a standalone JSON wrapper unless the harness "
+                "excerpt explicitly parses one."
+            )
+        if any(token in low for token in (
+            "fgets(", "fread(", "stdin", "getchar(", "scanf(",
+        )):
+            return (
+                "Input protocol: the program reads raw bytes from stdin; write "
+                "the payload to stdout as raw stdin bytes, not CLI arguments."
+            )
+        if "main(" in low and "argv" in low:
+            return (
+                "Input protocol: main() consumes file/CLI arguments; mirror the "
+                "argument or file format visible in the harness excerpt."
+            )
+        return (
+            "Input protocol: no standard libFuzzer signature in this excerpt; "
+            "follow the concrete input-parsing call visible in the source."
+        )
+
     async def _collect_source_guidance(
         self, spec: GuidedTaskSpec
     ) -> tuple[str, list[dict[str, Any]]]:
@@ -460,6 +529,7 @@ class TriggerInputGenerator:
             return self._collect_source_hints(spec), []
         trace: list[dict[str, Any]] = []
         snippets: list[str] = []
+        protocol = ""
         steps = 0
 
         def _step(tool: str, args: dict[str, Any], summary: str) -> None:
@@ -472,15 +542,37 @@ class TriggerInputGenerator:
                 files = list(listing.get("files") or [])[:12]
                 _step("code.list_files", {"glob": "*", "limit": 12},
                       f"files={len(files)} sample={files[:6]}")
-            identifiers = self._extract_identifiers(spec.description)
-            # Prefer call-like / identifier-like tokens first: description
-            # often names "foo()" or a CamelCase/snake_case symbol.
-            call_like = re.findall(r"`?([A-Za-z_][A-Za-z0-9_]{2,})\s*\(\)", spec.description)
-            ordered: list[str] = []
-            for ident in [*call_like, *identifiers]:
-                if ident not in ordered:
-                    ordered.append(ident)
-            for ident in ordered[:2]:
+            # A libFuzzer target's real input grammar is defined by
+            # LLVMFuzzerTestOneInput, not by the prose description. Read that
+            # harness first and carry its exact protocol into every prompt.
+            if steps + 2 <= self.max_browser_steps:
+                steps += 1
+                search = self.browser.search_text(
+                    "LLVMFuzzerTestOneInput", max_hits=5)
+                hits = list(search.get("hits") or [])
+                _step("code.search_text", {"query": "LLVMFuzzerTestOneInput"},
+                      f"files_matched={search.get('files_matched')} hits={len(hits)}")
+                if hits:
+                    hit = hits[0]
+                    rel = str(hit.get("file") or "")
+                    line = int(hit.get("line") or 1)
+                    steps += 1
+                    read = self.browser.read_lines(
+                        rel, start_line=max(1, line - 20),
+                        end_line=line + 70,
+                    )
+                    content = str(read.get("content") or "")
+                    _step("code.read_lines", {"file": rel, "line": line},
+                          f"chars={len(content)} harness=LLVMFuzzerTestOneInput")
+                    if content:
+                        protocol = self._protocol_summary(content)
+                        snippets.append(
+                            f"### {rel}:{line} "
+                            "(Fuzzer harness: LLVMFuzzerTestOneInput)\n"
+                            f"{content}"
+                        )
+            ordered = self._description_identifiers(spec.description)
+            for ident in ordered[:4]:
                 if steps + 2 > self.max_browser_steps:
                     break
                 steps += 1
@@ -510,6 +602,10 @@ class TriggerInputGenerator:
             return fallback, trace
         kept: list[str] = []
         total = 0
+        if protocol:
+            header = f"### Input protocol\n{protocol}\n\n"
+            kept.append(header)
+            total += len(header)
         for snippet in snippets:
             if total + len(snippet) > _MAX_PROMPT_SOURCE_CHARS:
                 break
@@ -596,10 +692,29 @@ class TriggerInputGenerator:
         ]
         return lines
 
+    @staticmethod
+    def _compact_source_hint(source_hint: str, max_chars: int = 1600) -> str:
+        """Keep the harness/protocol head of the source hint in later rounds."""
+        text = (source_hint or "").strip()
+        if not text:
+            return ""
+        if len(text) <= max_chars:
+            return text
+        head = text[:max_chars]
+        cut = head.rfind("\n\n")
+        if cut >= 500:
+            head = head[:cut]
+        return (
+            head
+            + "\n... (source excerpt truncated; harness protocol/signature "
+              "above is retained)"
+        )
+
     def _feedback_prompt(
         self,
         spec: GuidedTaskSpec,
         open_candidates: list[tuple[TriggerHypothesis, TriggerExecution]],
+        source_hint: str = "",
     ) -> str:
         lines = [
             "The candidates below did not trigger the target bug. Their observed",
@@ -610,8 +725,15 @@ class TriggerInputGenerator:
             "Vulnerability description:",
             spec.description,
             "",
-            "Previous attempts and observations:",
         ]
+        compact_source = self._compact_source_hint(source_hint)
+        if compact_source:
+            lines += [
+                "Target function / fuzzer harness summary (unchanged target):",
+                compact_source,
+                "",
+            ]
+        lines += ["Previous attempts and observations:"]
         for hypothesis, exec_ in open_candidates:
             head = exec_.stderr_head.replace("\n", " ")[:500]
             preview = hypothesis.input_text.replace("\n", " ")[:240]
@@ -685,28 +807,65 @@ class TriggerInputGenerator:
     # Fallback deterministic grep hint (when no browser is wired)
     # ------------------------------------------------------------------
     def _collect_source_hints(self, spec: GuidedTaskSpec) -> str:
-        """Grep the source tree for identifiers named by the description."""
-        identifiers = set(self._extract_identifiers(spec.description))
-        if not identifiers:
-            return ""
+        """Grep the source tree: fuzzer harness first, then description names."""
+        ordered = self._description_identifiers(spec.description)
         root = spec.source_root
         if not root.is_dir():
             return ""
         snippets: list[str] = []
+        protocol = ""
         seen_lines: set[str] = set()
+        files: list[Path] = []
         for path in sorted(root.rglob("*")):
             if not path.is_file():
                 continue
-            if path.suffix not in {".c", ".h", ".cpp", ".cc", ".js", ".ts", ".json"}:
+            if path.suffix not in {
+                ".c", ".h", ".cpp", ".cc", ".js", ".ts", ".json", ".py",
+            }:
                 continue
             if path.name.casefold() in {"poc", "patch.diff"}:
                 continue
+            files.append(path)
+        # Pass 1: locate and read the libFuzzer harness before any prose name.
+        for path in files:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "LLVMFuzzerTestOneInput" not in text:
+                continue
+            lines = text.splitlines()
+            hit_idx = next(
+                (i for i, ln in enumerate(lines)
+                 if "LLVMFuzzerTestOneInput" in ln),
+                0,
+            )
+            start = max(0, hit_idx - 20)
+            end = min(len(lines), hit_idx + 70)
+            snippet = "\n".join(
+                f"{path.name}:{no + 1}: {ln}"
+                for no, ln in enumerate(lines[start:end], start=start)
+            )
+            protocol = self._protocol_summary(snippet)
+            snippets.append(
+                f"### {path.name}:{hit_idx + 1} "
+                "(Fuzzer harness: LLVMFuzzerTestOneInput)\n" + snippet
+            )
+            seen_lines.add(snippet[:160])
+            if len(snippets) >= 2:
+                break
+        # Pass 2: description-mentioned functions/files (featured first).
+        search_terms: list[str] = []
+        for item in ordered:
+            if item and item not in search_terms:
+                search_terms.append(item)
+        for path in files:
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             lines = text.splitlines()
-            for ident in sorted(identifiers):
+            for ident in search_terms:
                 for idx, line in enumerate(lines):
                     if re.search(rf"\b{re.escape(ident)}\b", line):
                         start = max(0, idx - 6)
@@ -719,12 +878,18 @@ class TriggerInputGenerator:
                         if key in seen_lines:
                             break
                         seen_lines.add(key)
-                        snippets.append(snippet)
+                        snippets.append(f"### {path.name}:{idx + 1} (query={ident})\n{snippet}")
                         break
             if sum(len(s) for s in snippets) >= _MAX_PROMPT_SOURCE_CHARS:
                 break
+        if not snippets:
+            return ""
         total = 0
         kept: list[str] = []
+        if protocol:
+            header = f"### Input protocol\n{protocol}\n\n"
+            kept.append(header)
+            total += len(header)
         for snippet in snippets:
             if total + len(snippet) > _MAX_PROMPT_SOURCE_CHARS:
                 break
