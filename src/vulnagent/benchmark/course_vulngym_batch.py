@@ -2229,6 +2229,32 @@ class CourseVulnGymBatchRunner:
         return system_b, user_b, manifest_b, trace
 
     # ------------------------------------------------------------------
+    async def _localize_one_scoped(self, public: dict[str, Any]) -> EntryResult:
+        """Bind one entry's chat calls to its own task spend scope.
+
+        Phase 0 isolates embedding/rerank usage under ``task:<id>:embed``.
+        Chat calls from the interactive loop and Skeptic must likewise carry
+        ``task:<run>:<entry>`` so usage attribution is exact and the scoped
+        unresolved-usage guard cannot be poisoned by another entry's
+        unmetered retrieval response.
+        """
+        from vulnagent.llm.call_context import (
+            agent_scope,
+            run_scope,
+            task_spend_scopes,
+        )
+
+        entry_task_scope = f"{self.run_id}:{public['entry_id']}"
+        ledger = getattr(self.llm, "spend_ledger", None)
+        if ledger is not None and hasattr(ledger, "ensure_task_scope"):
+            ledger.ensure_task_scope(entry_task_scope)
+        with (
+            run_scope(self.run_id),
+            task_spend_scopes((f"task:{entry_task_scope}",)),
+            agent_scope("vulngym_localizer"),
+        ):
+            return await self._localize_one(public)
+
     async def _localize_one(self, public: dict[str, Any]) -> EntryResult:
         entry_id = public["entry_id"]
         trace: list[dict[str, Any]] = []
@@ -4278,7 +4304,7 @@ class CourseVulnGymBatchRunner:
         for public in candidates:
             LOGGER.info("localizing one public entry")
             try:
-                res = await self._localize_one(public)
+                res = await self._localize_one_scoped(public)
             except Exception as exc:
                 # One malformed repository or unexpected per-entry failure
                 # must not erase completed work for every other public entry.

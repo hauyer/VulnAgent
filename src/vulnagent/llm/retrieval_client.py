@@ -718,9 +718,17 @@ class NeuralRetrievalClient:
             scopes = list(self.spend_scopes)
             if self.spend_ledger is not None:
                 scopes = self.spend_ledger.effective_scopes(scopes)
-            for scope in current_task_spend_scopes():
-                if scope not in scopes:
-                    scopes.append(scope)
+            # A retrieval client constructed with its own task scope already
+            # owns an isolated ``task:<scope>:embed`` quota.  Do not also
+            # charge the ambient chat task scope: an unmetered rerank response
+            # would otherwise be recorded against the chat task and block its
+            # next turn via the scoped unresolved-usage guard.
+            has_own_task_scope = any(
+                str(scope).startswith("task:") for scope in scopes)
+            if not has_own_task_scope:
+                for scope in current_task_spend_scopes():
+                    if scope not in scopes:
+                        scopes.append(scope)
             self.spend_ledger.reserve(
                 attempt_id,
                 scopes,
