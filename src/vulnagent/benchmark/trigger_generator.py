@@ -193,7 +193,10 @@ class TriggerInputGenerator:
             response = await self.llm.generate_with_usage(
                 prompt,
                 max_tokens=_MAX_LLM_OUTPUT_TOKENS,
-                reasoning_effort="off",
+                # The local DeepSeek gateway honours enable_thinking=false;
+                # reasoning_effort="none" alone left v4-flash in a long
+                # hidden-reasoning path that exceeded the 300s deadline.
+                extra_body={"enable_thinking": False},
             )
             candidates = self._parse_candidate_items(
                 response.text, max_count=self.candidates_per_round,
