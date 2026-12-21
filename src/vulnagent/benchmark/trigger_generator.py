@@ -165,7 +165,9 @@ class TriggerInputGenerator:
     ) -> None:
         self.llm = llm
         self.executor = executor
-        self.work_dir = Path(work_dir)
+        # Subprocess work dirs are target-specific; absolute paths keep input
+        # artifacts reachable when the sandbox changes cwd.
+        self.work_dir = Path(work_dir).resolve()
         self.max_rounds = max(1, max_rounds)
         self.candidates_per_round = max(1, candidates_per_round)
         self.max_input_bytes = max(64, max_input_bytes)
