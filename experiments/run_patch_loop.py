@@ -67,6 +67,34 @@ _DEEP_PROMPT_CHAR_BUDGET = 24000
 _DEEP_REQUEST_OPTIONS = {"max_tokens": 8192, "reasoning_effort": "low"}
 
 
+def stress_crashed_count(stress_record: dict | None) -> int:
+    """Count observed stress crashes (variants + Layer B boolean)."""
+    if not isinstance(stress_record, dict):
+        return 0
+    count = 0
+    try:
+        count += max(0, int(stress_record.get("variants_crashed") or 0))
+    except (TypeError, ValueError):
+        pass
+    layer_b = stress_record.get("layer_b")
+    if isinstance(layer_b, dict) and layer_b.get("crashed"):
+        count += 1
+    return count
+
+
+def ft_not_collapsed(outcome: object) -> bool:
+    """True when measured suite coverage did not collapse below baseline.
+
+    Unknown baseline/fixed values are conservative: a patch cannot be kept
+    as an incremental best-so-far without measured non-collapsed coverage.
+    """
+    base = getattr(outcome, "ft_baseline", None)
+    fixed = getattr(outcome, "ft_fixed", None)
+    if not isinstance(base, (int, float)) or not isinstance(fixed, (int, float)):
+        return False
+    return float(fixed) >= float(base)
+
+
 def resolve_model_alias(value: str) -> str:
     """Resolve a routing tier alias to the concrete gateway model name."""
     text = str(value or "").strip()
@@ -780,6 +808,7 @@ async def main_async(args: argparse.Namespace) -> int:
     prior_observation = ""
     require_probe = False
     terminal_refusal: dict | None = None
+    best_incremental: dict[str, object] | None = None
 
     for round_index in range(1, args.max_rounds + 1):
         # The prompt is part of the audit trail: a round can only be explained
@@ -788,12 +817,32 @@ async def main_async(args: argparse.Namespace) -> int:
         round_dir.mkdir(parents=True, exist_ok=True)
         if suite is not None:
             warm.reset_src()
+        round_incremental_base = (
+            dict(best_incremental)
+            if bool(getattr(args, "incremental_best_patch", False))
+            and best_incremental is not None else None
+        )
         is_deep_round = (
             planner_llm is not None and round_index >= planner_round)
         round_crash_log = crash_log
         round_source_context = source_context
         round_previous = previous
         round_prior_observation = prior_observation
+        if round_incremental_base is not None:
+            inc_note = (
+                "INCREMENTAL BEST-SO-FAR BASE (round "
+                f"{round_incremental_base.get('round')}, stress crashes "
+                f"{round_incremental_base.get('variant_crashes')}): the "
+                "source snapshot already contains this best cumulative patch. "
+                "Return only the minimal ADDITIONAL edits on top of it to fix "
+                "the remaining crash(es); do not revert prior edits or "
+                "reintroduce skipped parsing paths.\n")
+            if is_deep_round:
+                round_prior_observation = (
+                    inc_note[:500] + round_prior_observation[:2500])[:3000]
+            else:
+                round_prior_observation = (
+                    inc_note + round_prior_observation)[:6000]
         request_options: dict[str, object] | None = None
         compact_context = False
         if is_deep_round:
@@ -875,6 +924,9 @@ async def main_async(args: argparse.Namespace) -> int:
             call_kwargs["require_probe"] = bool(require_probe)
             call_kwargs["prior_observation"] = round_prior_observation
             call_kwargs["compact_context"] = compact_context
+            if round_incremental_base is not None:
+                call_kwargs["base_patch_text"] = str(
+                    round_incremental_base.get("patch_text") or "")
         generation_error: Exception | None = None
         suggestion = None
         try:
@@ -919,6 +971,18 @@ async def main_async(args: argparse.Namespace) -> int:
                 "context_mode", "compact_deep" if is_deep_round else "full")
             record.setdefault("request_options", dict(request_options or {}))
             record.setdefault("prompt_chars", round_prompt_chars)
+            if round_incremental_base is not None:
+                record.setdefault(
+                    "incremental_base_round",
+                    round_incremental_base.get("round"))
+                record.setdefault(
+                    "incremental_base_sha256",
+                    hashlib.sha256(
+                        str(round_incremental_base.get("patch_text") or "")
+                        .encode("utf-8")).hexdigest())
+            record.setdefault(
+                "incremental_best_patch_enabled",
+                bool(getattr(args, "incremental_best_patch", False)))
             return record
 
         if generation_error is not None:
@@ -1116,6 +1180,45 @@ async def main_async(args: argparse.Namespace) -> int:
             record["reset_after_rc"] = getattr(reset_after, "rc", None)
         stress_clean = (stress_record is None
                         or stress_record.get("status") == "clean")
+        if bool(getattr(args, "incremental_best_patch", False)):
+            ft_ok = ft_not_collapsed(outcome)
+            stress_status = (
+                str(stress_record.get("status") or "")
+                if isinstance(stress_record, dict) else "")
+            if not ft_ok:
+                if best_incremental is not None:
+                    record["incremental_fallback"] = (
+                        "ft_collapsed_to_original_baseline")
+                best_incremental = None
+            elif (poc_clear and outcome.leak_check_status == "clean"
+                  and stress_status == "bandaid_patch_bypassed"):
+                variant_crashes = stress_crashed_count(stress_record)
+                record["incremental_variant_crashes"] = variant_crashes
+                best_crashes = (
+                    int(best_incremental.get("variant_crashes", 0))
+                    if best_incremental is not None else None)
+                if best_crashes is None or variant_crashes <= best_crashes:
+                    best_incremental = {
+                        "round": round_index,
+                        "patch_text": anchored,
+                        "variant_crashes": variant_crashes,
+                        "ft_baseline": outcome.ft_baseline,
+                        "ft_fixed": outcome.ft_fixed,
+                        "patch_sha256": patch_sha,
+                    }
+                    record["incremental_best_retained"] = True
+                    (out_root / "incremental_best_patch.diff").write_text(
+                        anchored, encoding="utf-8", newline="\n")
+                else:
+                    record["incremental_best_rejected"] = (
+                        f"variant_crashes {variant_crashes} > best "
+                        f"{best_crashes}; keeping prior best")
+            elif (best_incremental is not None
+                  and round_incremental_base is not None):
+                # The incremental attempt did not clear PoC/LSan or stress;
+                # keep the prior best snapshot as the next base unless ft
+                # collapsed or this patch is worse (same-level allowed).
+                record["incremental_best_kept"] = True
         if outcome.verified and stress_clean:
             break
         feedback = feedback_for(outcome)
@@ -1206,6 +1309,13 @@ async def main_async(args: argparse.Namespace) -> int:
         "runtime_probe": bool(args.runtime_probe),
         "stress_gate": bool(args.stress_gate),
         "behavior_receipts": bool(suite is not None),
+        "incremental_best_patch": bool(
+            getattr(args, "incremental_best_patch", False)),
+        "incremental_best_round": (
+            best_incremental.get("round") if best_incremental else None),
+        "incremental_best_variant_crashes": (
+            best_incremental.get("variant_crashes")
+            if best_incremental else None),
         "baseline_suite": (suite.as_dict() if suite is not None else None),
         "baseline_suite_sha256": (
             commitment.suite_sha256 if commitment is not None else ""),
@@ -1338,6 +1448,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--behavior-receipts", action="store_true",
         help="build a clean legal suite from the image, freeze it, and publish "
              "T0-T3 behavior receipts read by the patch gate",
+    )
+    parser.add_argument(
+        "--incremental-best-patch", action="store_true",
+        help="opt-in: keep the best stress-bypassed partial patch (PoC clear, "
+             "LSan clean, ft not collapsed) as the next round's incremental base",
     )
     parser.add_argument(
         "--baseline-dir", default="",

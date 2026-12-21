@@ -1294,14 +1294,46 @@ class InvestigatorPatchGenerator:
         prior_observation: str = "",
         request_options: dict[str, object] | None = None,
         compact_context: bool = False,
+        base_patch_text: str = "",
     ) -> PatchResult:
-        if self.browser is None:
-            from vulnagent.research.code_browser import WorkspaceCodeBrowser
-            self.browser = WorkspaceCodeBrowser(self.source_root)
+        active_source_root = self.source_root
+        active_browser = self.browser
+        incremental_base = str(base_patch_text or "").strip()
+        incremental_error = ""
         work_dir = self.work_root / f"round-{max(1, int(round_index))}"
+        if incremental_base:
+            from vulnagent.verification.patch_incremental import (
+                prepare_patched_source_copy,
+            )
+
+            patched_root, incremental_error = prepare_patched_source_copy(
+                self.source_root,
+                incremental_base,
+                self.work_root / f"round-{max(1, int(round_index))}-base-source",
+            )
+            if patched_root is not None:
+                active_source_root = patched_root
+                from vulnagent.research.code_browser import WorkspaceCodeBrowser
+                active_browser = WorkspaceCodeBrowser(
+                    patched_root, extra_denylist=("poc", "patch.diff"))
+            elif incremental_error:
+                return PatchResult(
+                    diff_text="",
+                    applies_cleanly=False,
+                    fixes_crash=False,
+                    introduces_regressions=False,
+                    verified=False,
+                    simulated=False,
+                    note=(
+                        f"INVESTIGATOR_ROUND={round_index}: "
+                        f"incremental base unavailable: {incremental_error}"),
+                )
+        if active_browser is None:
+            from vulnagent.research.code_browser import WorkspaceCodeBrowser
+            active_browser = WorkspaceCodeBrowser(active_source_root)
         investigator = PatchInvestigator(
-            self.source_root,
-            self.browser,
+            active_source_root,
+            active_browser,
             work_dir=work_dir,
             crash_log=crash_log,
             harness_files=self.harness_files,
@@ -1311,6 +1343,14 @@ class InvestigatorPatchGenerator:
             runtime_poc=self.runtime_poc,
         )
         feedback = ""
+        incremental_note = (
+            "\nINCREMENTAL REPAIR MODE: the source tree you are reading "
+            "already contains the best-so-far patch (PoC cleared, LSan clean, "
+            "ft not collapsed). Make the smallest additional edit needed to "
+            "eliminate the remaining stress-variant crash on top of it; do "
+            "not revert or rewrite unrelated prior edits.\n"
+            if incremental_base else ""
+        )
         if compact_context:
             previous_diff = str(
                 getattr(previous_attempt, "diff_text", "") or "")[:3500]
@@ -1326,7 +1366,8 @@ class InvestigatorPatchGenerator:
             task = (
                 f"project={project}\nround={round_index}\n"
                 f"root_cause={root_cause}\n"
-                f"source_context={source_context[:1500]}\n{feedback}"
+                f"source_context={source_context[:1500]}\n"
+                f"{incremental_note}{feedback}"
             )
         else:
             if previous_attempt is not None:
@@ -1338,7 +1379,8 @@ class InvestigatorPatchGenerator:
             task = (
                 f"project={project}\nround={round_index}\n"
                 f"root_cause={root_cause}\n"
-                f"source_context={source_context[:4000]}\n{feedback}"
+                f"source_context={source_context[:4000]}\n"
+                f"{incremental_note}{feedback}"
             )
         result = await PatchInvestigationAgent(
             investigator, llm, max_steps=self.max_steps,
@@ -1348,6 +1390,7 @@ class InvestigatorPatchGenerator:
             native_submit=self.native_submit,
             request_options=request_options,
             compact_context=compact_context).run(task)
+        incremental_compose_error = ""
         self.last_round_metrics = {
             "llm_calls": dict(result.get("llm_calls") or {}),
             "probe_calls": int(result.get("probe_calls", 0) or 0),
@@ -1360,6 +1403,8 @@ class InvestigatorPatchGenerator:
             "refusal_code": str(
                 (result.get("refusal") or {}).get("code") or ""),
             "compact_context": bool(compact_context),
+            "incremental_base": bool(incremental_base),
+            "incremental_compose_error": incremental_compose_error,
         }
         # Public decision trace: tool calls, real observations and the compiled
         # plan, never the model's private reasoning.
@@ -1372,6 +1417,17 @@ class InvestigatorPatchGenerator:
             result["trace_persist_error"] = type(exc).__name__
         patch_text = str(result.get("patch_text") or "")
         status = str(result.get("status") or "unknown")
+        if status == "ok" and patch_text and incremental_base:
+            from vulnagent.verification.patch_incremental import (
+                compose_cumulative_patch,
+            )
+
+            cumulative, incremental_compose_error = compose_cumulative_patch(
+                incremental_base, patch_text, self.source_root, self.work_root)
+            if cumulative:
+                patch_text = cumulative
+            else:
+                status = "incremental_compose_failed"
         fallback_note = (
             f"; probe_fallback={result.get('probe_fallback')}"
             if result.get("probe_fallback") else "")
@@ -1394,7 +1450,9 @@ class InvestigatorPatchGenerator:
                     f"INVESTIGATOR_ROUND={round_index}: status={status}; "
                     f"steps={result.get('steps')}; "
                     f"probe_calls={result.get('probe_calls', 0)}"
-                    f"{fallback_note}{refusal_note}; no compiled diff"),
+                    f"{fallback_note}{refusal_note}; no compiled diff"
+                    + (f"; incremental={incremental_compose_error}"
+                       if incremental_compose_error else "")),
             )
         return PatchResult(
             diff_text=patch_text,
