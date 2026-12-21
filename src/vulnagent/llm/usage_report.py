@@ -21,6 +21,7 @@ Rules that come straight from the cost audit:
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -334,6 +335,17 @@ def manifest_usage(
     return base
 
 
+_SKIP_MANIFEST_DIRS = frozenset({
+    ".git", "node_modules", "__pycache__", "dist", "build", "vendor",
+    "third_party", "target", "container_ws", "workspace", "corpus",
+    "seed_corpus", "warm-ws", "stress-work", "source", "decision_traces",
+    "evaluate", "history", "observation_artifacts", "agent_model_calls",
+    "independent_verify",
+})
+_SKIP_MANIFEST_PREFIXES = ("source_cache", "work_cov", "_bt_", "_pytest", "tmp")
+_MAX_MANIFEST_SCAN_DEPTH = 4
+
+
 def _load_manifests(
     repository_root: Path, *, limit: int
 ) -> list[dict[str, Any]]:
@@ -341,11 +353,24 @@ def _load_manifests(
     if not artifacts.is_dir():
         return []
     found: list[tuple[float, Path]] = []
-    for path in artifacts.rglob("manifest.json"):
-        try:
-            found.append((path.stat().st_mtime, path))
-        except OSError:  # pragma: no cover - racing deletion
+    base_parts = len(artifacts.parts)
+    for dirpath, dirnames, filenames in os.walk(artifacts, followlinks=False):
+        current = Path(dirpath)
+        depth = len(current.parts) - base_parts
+        if "manifest.json" in filenames:
+            path = current / "manifest.json"
+            try:
+                found.append((path.stat().st_mtime, path))
+            except OSError:  # pragma: no cover - racing deletion
+                pass
+        if depth >= _MAX_MANIFEST_SCAN_DEPTH:
+            dirnames[:] = []
             continue
+        dirnames[:] = [
+            name for name in dirnames
+            if name not in _SKIP_MANIFEST_DIRS
+            and not name.startswith(_SKIP_MANIFEST_PREFIXES)
+        ]
     found.sort(key=lambda item: item[0], reverse=True)
     payloads: list[dict[str, Any]] = []
     for _mtime, path in found[: max(0, int(limit))]:

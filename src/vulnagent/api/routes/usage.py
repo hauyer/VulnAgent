@@ -21,7 +21,7 @@ router = APIRouter()
 
 
 @router.get("/usage")
-async def usage_center(request: Request, manifest_limit: int = 20) -> dict:
+def usage_center(request: Request, manifest_limit: int = 20) -> dict:
     services = getattr(request.app.state, "services", None)
     if services is None:  # pragma: no cover - native preflight path
         return {
@@ -55,7 +55,7 @@ class ReconcileRequest(BaseModel):
 
 
 @router.post("/usage/reconcile")
-async def reconcile_attempt(request: Request, payload: ReconcileRequest) -> dict:
+def reconcile_attempt(request: Request, payload: ReconcileRequest) -> dict:
     services = getattr(request.app.state, "services", None)
     settings = getattr(services, "settings", None) if services else None
     if settings is None:  # pragma: no cover - defensive
