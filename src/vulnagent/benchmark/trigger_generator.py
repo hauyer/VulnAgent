@@ -193,7 +193,7 @@ class TriggerInputGenerator:
             response = await self.llm.generate_with_usage(
                 prompt,
                 max_tokens=_MAX_LLM_OUTPUT_TOKENS,
-                reasoning_effort="low",
+                reasoning_effort="off",
             )
             candidates = self._parse_candidate_items(
                 response.text, max_count=self.candidates_per_round,
