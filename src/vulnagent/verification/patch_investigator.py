@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from vulnagent.llm.base import LLMMessage, LLMToolDefinition
 from vulnagent.llm.refusals import classify_refusal
 from vulnagent.sandbox.warm_arvo_container import (
     run_probe_source,
@@ -597,11 +598,48 @@ class PatchInvestigator:
         }
         try:
             poc_name = self._ensure_runtime_poc()
+            syntax_check = getattr(self.runtime, "syntax_check_file", None)
+            if callable(syntax_check):
+                try:
+                    preflight = syntax_check(rel, timeout=min(float(timeout), 60.0))
+                except Exception as exc:  # noqa: BLE001 - advisory preflight
+                    result["syntax_check"] = {
+                        "status": "unavailable", "reason": type(exc).__name__}
+                else:
+                    pre_rc = getattr(preflight, "rc", None)
+                    pre_out = str(getattr(preflight, "output", "") or "")
+                    pre_timeout = bool(getattr(preflight, "timed_out", False))
+                    result["syntax_check"] = {
+                        "rc": pre_rc,
+                        "timed_out": pre_timeout,
+                        "ok": bool(getattr(preflight, "ok", False)),
+                        "log_tail": pre_out[-1200:],
+                    }
+                    # Fail fast only when the diagnostic is clearly about the
+                    # injected probe; a fallback clang invocation without the
+                    # project's generated include dirs must not be mistaken for
+                    # an instrumentation syntax error.
+                    probe_diagnostic = any(
+                        marker in pre_out
+                        for marker in ("VA_PROBE", "stdio.h", "cstdio",
+                                       "fprintf", rel, f":{line}")
+                    )
+                    if (not pre_timeout and pre_rc not in (None, 0, 4, 127)
+                            and probe_diagnostic):
+                        result.update({
+                            "status": "compile_failed",
+                            "compile_stage": "syntax_check",
+                            "compile_log_tail": pre_out[-3000:],
+                        })
+                        return result
+                    if pre_rc not in (None, 0, 4, 127):
+                        result["syntax_check"]["inconclusive"] = True
             compiled = self.runtime.incremental_compile(timeout=timeout)
             result["compile_rc"] = compiled.rc
             if not compiled.ok:
                 result.update({
                     "status": "compile_failed",
+                    "compile_stage": "incremental_compile",
                     "compile_log_tail": compiled.output[-3000:],
                 })
                 return result
@@ -695,6 +733,17 @@ class PatchInvestigator:
 
 def _extract_action(text: str) -> tuple[str, dict[str, Any]] | None:
     """Parse one JSON tool action; prose around the object is ignored."""
+    payload = _extract_json_object(text)
+    if payload is None:
+        return None
+    tool = str(payload.get("tool") or "").strip()
+    arguments = payload.get("arguments")
+    if not tool or not isinstance(arguments, Mapping):
+        return None
+    return tool, dict(arguments)
+
+
+def _extract_json_object(text: str) -> dict[str, Any] | None:
     raw = str(text or "").strip()
     if raw.startswith("```"):
         raw = re.sub(r"^```(?:json)?\s*", "", raw)
@@ -709,11 +758,11 @@ def _extract_action(text: str) -> tuple[str, dict[str, Any]] | None:
         return None
     if not isinstance(payload, Mapping):
         return None
-    tool = str(payload.get("tool") or "").strip()
-    arguments = payload.get("arguments")
-    if not tool or not isinstance(arguments, Mapping):
-        return None
-    return tool, dict(arguments)
+    return dict(payload)
+
+
+def _llm_model_name(llm: Any) -> str:
+    return str(getattr(llm, "model", "") or type(llm).__name__)
 
 
 _TURN_TOKEN_ATTEMPTS: tuple[dict[str, object], ...] = (
@@ -725,13 +774,63 @@ _TURN_TOKEN_ATTEMPTS: tuple[dict[str, object], ...] = (
 )
 
 
+_SUBMIT_PATCH_PLAN_TOOL = LLMToolDefinition(
+    name="submit_patch_plan",
+    description=(
+        "Submit the final structured patch plan for this round. Provide "
+        "root_cause_memo and at least one concrete edit copied from read_lines; "
+        "or set abstain_reason when no defensible fix is supported."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "root_cause_memo": {
+                "type": "object",
+                "properties": {
+                    "bug_class": {"type": "string"},
+                    "allocation_site": {"type": "string"},
+                    "free_or_mutation_site": {"type": "string"},
+                    "violated_invariant": {"type": "string"},
+                    "bug_location_scope": {
+                        "type": "string", "enum": ["library", "harness"],
+                    },
+                    "functional_invariants_to_preserve": {
+                        "type": "array", "items": {"type": "string"},
+                    },
+                },
+            },
+            "edits": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "file": {"type": "string"},
+                        "old_block": {"type": "string"},
+                        "new_block": {"type": "string"},
+                    },
+                    "required": ["file", "old_block", "new_block"],
+                },
+            },
+            "abstain_reason": {
+                "type": "string",
+                "description": "Only when no defensible fix can be supported.",
+            },
+        },
+    },
+)
+
+
 class PatchInvestigationAgent:
     """Bounded LLM loop over the read-only tools and ``submit_patch_plan``.
 
     Every model turn is one JSON action.  Python executes only the fixed tool
     allowlist, feeds the real tool result back, and stops on a compiled plan,
-    budget exhaustion, or an unparseable turn.  The model never receives a fix
-    image, answer directory, or a free-form container patch channel.
+    budget exhaustion, or an unparseable turn.  In the convergence phase a
+    native forced ``submit_patch_plan`` tool call is used when the provider
+    supports native tool calling (the same pattern as ``submit_verdict``),
+    which avoids free-text JSON failures from long-reasoning models.  The model
+    never receives a fix image, answer directory, or a free-form container
+    patch channel.
     """
 
     def __init__(
@@ -743,15 +842,28 @@ class PatchInvestigationAgent:
         max_result_chars: int = 6000,
         require_probe_first: bool = False,
         prior_observation: str = "",
+        planner_llm: Any = None,
+        native_submit: bool = True,
     ) -> None:
         self.investigator = investigator
         self.llm = llm
+        self.planner_llm = planner_llm
+        self.native_submit = bool(native_submit)
         self.max_steps = max(1, int(max_steps))
         self.max_result_chars = max(500, int(max_result_chars))
         self.require_probe_first = bool(require_probe_first)
         self.prior_observation = str(prior_observation or "").strip()
         self.trace: list[dict[str, Any]] = []
         self.last_compile: dict[str, Any] | None = None
+        self.last_llm_calls: dict[str, Any] = {
+            "explorer": 0, "planner": 0, "total": 0, "by_model": {}}
+
+    @staticmethod
+    def _count_call(llm: Any, role: str, totals: dict[str, Any]) -> None:
+        totals[role] = int(totals.get(role, 0)) + 1
+        by_model = totals.setdefault("by_model", {})
+        model = _llm_model_name(llm)
+        by_model[model] = int(by_model.get(model, 0)) + 1
 
     def _prompt(self, task: str, observed: list[str], step: int) -> str:
         schema = json.dumps(self.investigator.tool_schema(), ensure_ascii=False)
@@ -786,16 +898,72 @@ class PatchInvestigationAgent:
                 "submit_patch_plan with your best concrete edits, or, if the "
                 "evidence cannot support a defensible fix, reply exactly "
                 '{"tool":"abstain","arguments":{"reason":"<why no patch is '
-                'defensible>"}} to end this round honestly.\n'
+                'defensible>"}} to end this round honestly. If a forced '
+                "submit_patch_plan tool call is active, set abstain_reason "
+                "inside it when no defensible patch exists.\n"
                 if self.max_steps >= 2 and step >= self.max_steps - 1
                 else ""
             )
             + "OBSERVED:\n" + ("\n".join(observed) if observed else "(none)")
         )
 
+    async def _forced_submit_arguments(
+        self, prompt: str, totals: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """One forced ``submit_patch_plan`` native tool call.
+
+        Returns ``(arguments, refusal)``; ``arguments`` is ``None`` when the
+        gateway returned no usable structured payload and the caller should
+        fall back to the JSON-text path in the same step.
+        """
+        submit_llm = self.planner_llm if self.planner_llm is not None else self.llm
+        self._count_call(submit_llm, "planner", totals)
+        try:
+            response = await submit_llm.chat_with_tools(
+                [LLMMessage(role="user", content=prompt)],
+                tools=[_SUBMIT_PATCH_PLAN_TOOL],
+                max_tokens=8192,
+                tool_choice={
+                    "type": "function",
+                    "function": {"name": "submit_patch_plan"},
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - refusal or transport error
+            refusal = classify_refusal(exc)
+            if refusal is not None:
+                return None, {"refusal": refusal}
+            return None, {"error": type(exc).__name__}
+        for call in getattr(response, "tool_calls", ()) or ():
+            if getattr(call, "name", "") != "submit_patch_plan":
+                continue
+            arguments = getattr(call, "arguments", None)
+            if isinstance(arguments, Mapping) and arguments:
+                return dict(arguments), {}
+            raw_arguments = getattr(call, "raw_arguments", "")
+            if raw_arguments:
+                parsed = _extract_json_object(str(raw_arguments))
+                if parsed:
+                    return parsed, {}
+        text_payload = _extract_json_object(
+            str(getattr(response, "text", "") or ""))
+        if text_payload:
+            if "tool" not in text_payload:
+                return text_payload, {}
+            if str(text_payload.get("tool")) == "submit_patch_plan":
+                arguments = text_payload.get("arguments")
+                if isinstance(arguments, Mapping):
+                    return dict(arguments), {}
+        return None, {}
+
     async def run(self, task: str) -> dict[str, Any]:
         observed: list[str] = []
         probed = False
+        probe_calls = 0
+        probe_compile_failures = 0
+        probe_fallback = ""
+        probe_released = False
+        llm_calls: dict[str, Any] = {
+            "explorer": 0, "planner": 0, "by_model": {}}
         allowed = {
             "inspect_asan_stacks": self.investigator.inspect_asan_stacks,
             "read_lines": self.investigator.read_lines,
@@ -807,54 +975,111 @@ class PatchInvestigationAgent:
             "probe_runtime_values": self.investigator.probe_runtime_values,
             "submit_patch_plan": self.investigator.submit_patch_plan,
         }
+
+        def finalize(payload: dict[str, Any]) -> dict[str, Any]:
+            explorer_calls = int(llm_calls.get("explorer", 0))
+            planner_calls = int(llm_calls.get("planner", 0))
+            payload.setdefault("probe_calls", probe_calls)
+            payload["probe_compile_failures"] = probe_compile_failures
+            payload["probe_fallback"] = probe_fallback
+            payload["llm_calls"] = {
+                "explorer": explorer_calls,
+                "planner": planner_calls,
+                "total": explorer_calls + planner_calls,
+                "by_model": dict(llm_calls.get("by_model") or {}),
+            }
+            self.last_llm_calls = payload["llm_calls"]
+            return payload
+
         for step in range(1, self.max_steps + 1):
             prompt = self._prompt(task, observed, step)
-            text = ""
-            attempt = -1
-            for attempt, options in enumerate(_TURN_TOKEN_ATTEMPTS):
-                try:
-                    raw = await self.llm.generate(prompt, **options)
-                except Exception as exc:  # noqa: BLE001 - try the next bound
-                    refusal = classify_refusal(exc)
-                    if refusal is not None:
-                        # A budget or authorization refusal is a terminal
-                        # decision, not a parsing hiccup: never retry it and
-                        # never report it as a generic llm_error.
-                        self.trace.append({
-                            "step": step, "status": "refused",
-                            "attempt": attempt, "refusal": refusal})
-                        return {"schema": "patch-investigation/1",
+            reserve = 2 if self.max_steps < 6 else 3
+            near_end = step > self.max_steps - reserve
+            convergence_step = (
+                self.max_steps >= 2 and step >= self.max_steps - 1)
+            probe_still_required = bool(
+                self.require_probe_first and not probed and not probe_released)
+            submit_llm = (
+                self.planner_llm if self.planner_llm is not None else self.llm)
+            use_forced = bool(
+                self.native_submit and convergence_step
+                and not probe_still_required
+                and callable(getattr(submit_llm, "chat_with_tools", None)))
+            action: tuple[str, dict[str, Any]] | None = None
+            forced_transport = False
+            if use_forced:
+                forced_args, forced_meta = await self._forced_submit_arguments(
+                    prompt, llm_calls)
+                if forced_meta.get("refusal") is not None:
+                    refusal = forced_meta["refusal"]
+                    self.trace.append({
+                        "step": step, "status": "refused",
+                        "attempt": 0, "refusal": refusal})
+                    return finalize({
+                        "schema": "patch-investigation/1",
+                        "status": "refused", "steps": step,
+                        "refusal": refusal,
+                        "trace": list(self.trace),
+                        "compile": self.last_compile,
+                    })
+                if forced_args is not None:
+                    action = ("submit_patch_plan", forced_args)
+                    forced_transport = True
+                else:
+                    self.trace.append({
+                        "step": step, "status": "forced_submit_empty",
+                        "error": str(forced_meta.get("error") or "")})
+            if action is None:
+                text = ""
+                attempt = -1
+                for attempt, options in enumerate(_TURN_TOKEN_ATTEMPTS):
+                    self._count_call(self.llm, "explorer", llm_calls)
+                    try:
+                        raw = await self.llm.generate(prompt, **options)
+                    except Exception as exc:  # noqa: BLE001 - try the next bound
+                        refusal = classify_refusal(exc)
+                        if refusal is not None:
+                            # A budget or authorization refusal is terminal
+                            # and must stay visible.
+                            self.trace.append({
+                                "step": step, "status": "refused",
+                                "attempt": attempt, "refusal": refusal})
+                            return finalize({
+                                "schema": "patch-investigation/1",
                                 "status": "refused", "steps": step,
                                 "refusal": refusal,
-                                "probe_calls": int(probed),
                                 "trace": list(self.trace),
-                                "compile": self.last_compile}
-                    self.trace.append({
-                        "step": step, "status": "llm_error",
-                        "attempt": attempt, "error": type(exc).__name__})
-                    continue
-                text = str(getattr(raw, "text", raw) or "")
-                if text.strip():
-                    break
-                # A reasoning model can spend the whole budget before any
-                # content arrives; the next attempt disables thinking or raises
-                # the bound instead of treating one empty turn as fatal.
-                self.trace.append({"step": step, "status": "empty_content",
-                                   "attempt": attempt})
-            if not text.strip():
-                self.trace.append({"step": step, "status": "llm_error",
-                                   "error": "no_content", "attempt": attempt})
-                return {"schema": "patch-investigation/1", "status": "llm_error",
+                                "compile": self.last_compile,
+                            })
+                        self.trace.append({
+                            "step": step, "status": "llm_error",
+                            "attempt": attempt, "error": type(exc).__name__})
+                        continue
+                    text = str(getattr(raw, "text", raw) or "")
+                    if text.strip():
+                        break
+                    # A reasoning model can spend the whole budget before any
+                    # content arrives; the next attempt disables thinking or
+                    # raises the bound instead of treating one empty turn as
+                    # fatal.
+                    self.trace.append({"step": step, "status": "empty_content",
+                                       "attempt": attempt})
+                if not text.strip():
+                    self.trace.append({"step": step, "status": "llm_error",
+                                       "error": "no_content",
+                                       "attempt": attempt})
+                    return finalize({
+                        "schema": "patch-investigation/1",
+                        "status": "llm_error",
                         "steps": step, "trace": list(self.trace),
-                        "probe_calls": int(probed),
-                        "compile": self.last_compile}
-            action = _extract_action(text)
-            if action is None:
-                self.trace.append({"step": step, "status": "invalid_action"})
-                observed.append(
-                    f"step {step}: invalid action; return one JSON object with "
-                    '"tool" and "arguments"')
-                continue
+                        "compile": self.last_compile})
+                action = _extract_action(text)
+                if action is None:
+                    self.trace.append({"step": step, "status": "invalid_action"})
+                    observed.append(
+                        f"step {step}: invalid action; return one JSON object "
+                        'with "tool" and "arguments"')
+                    continue
             tool, arguments = action
             if tool == "abstain":
                 # Explicit, honest exit from the convergence override: no
@@ -863,12 +1088,28 @@ class PatchInvestigationAgent:
                 self.trace.append({
                     "step": step, "tool": "abstain",
                     "status": "abstained", "reason": reason})
-                return {"schema": "patch-investigation/1",
+                return finalize({
+                    "schema": "patch-investigation/1",
+                    "status": "abstained", "steps": step,
+                    "reason": reason,
+                    "trace": list(self.trace),
+                    "compile": self.last_compile})
+            if tool == "submit_patch_plan":
+                abstain_reason = str(
+                    arguments.get("abstain_reason")
+                    or (arguments.get("reason") if arguments.get("abstain") else "")
+                    or "").strip()
+                if abstain_reason:
+                    reason = abstain_reason[:400]
+                    self.trace.append({
+                        "step": step, "tool": "abstain",
+                        "status": "abstained", "reason": reason})
+                    return finalize({
+                        "schema": "patch-investigation/1",
                         "status": "abstained", "steps": step,
                         "reason": reason,
-                        "probe_calls": int(probed),
                         "trace": list(self.trace),
-                        "compile": self.last_compile}
+                        "compile": self.last_compile})
             handler = allowed.get(tool)
             if handler is None:
                 self.trace.append({"step": step, "status": "unknown_tool",
@@ -877,11 +1118,10 @@ class PatchInvestigationAgent:
                 continue
             # Reserve the last submission attempts for submit_patch_plan: one
             # rejected plan (empty/no-op) must still leave a step to fix it.
-            reserve = 2 if self.max_steps < 6 else 3
-            near_end = step > self.max_steps - reserve
+            probe_blocked = bool(
+                self.require_probe_first and not probed and not probe_released)
             if near_end and tool != "submit_patch_plan" and not (
-                    tool == "probe_runtime_values"
-                    and self.require_probe_first and not probed):
+                    tool == "probe_runtime_values" and probe_blocked):
                 self.trace.append({"step": step, "status": "submit_required",
                                    "tool": tool})
                 observed.append(
@@ -889,8 +1129,7 @@ class PatchInvestigationAgent:
                     "submit_patch_plan now instead of more reads")
                 continue
             try:
-                if tool == "submit_patch_plan" and (
-                        self.require_probe_first and not probed):
+                if tool == "submit_patch_plan" and probe_blocked:
                     # A failed round must name the real value at the crash or
                     # guard line before another plan is compiled.  The handler
                     # is not called: submitting would already rewrite the tree.
@@ -905,15 +1144,30 @@ class PatchInvestigationAgent:
                     result = handler(arguments)
                 else:
                     result = handler(**arguments)
-                if tool == "probe_runtime_values" and str(
-                        result.get("status", "ok")) == "ok":
-                    probed = True
+                if tool == "probe_runtime_values":
+                    probe_calls += 1
+                    probe_status = str(result.get("status", "ok"))
+                    if probe_status == "ok":
+                        probed = True
+                    elif probe_status == "compile_failed":
+                        probe_compile_failures += 1
+                        if probe_compile_failures >= 2:
+                            probe_released = True
+                            probe_fallback = "compile_failed_twice"
+                            result["probe_fallback"] = probe_fallback
             except TypeError as exc:
                 result = {"status": "bad_arguments", "error": str(exc)}
             except Exception as exc:  # noqa: BLE001 - tool failure is feedback
                 result = {"status": "tool_error", "error": type(exc).__name__}
             status = str(result.get("status", "ok"))
-            self.trace.append({"step": step, "tool": tool, "status": status})
+            trace_entry: dict[str, Any] = {
+                "step": step, "tool": tool, "status": status}
+            if forced_transport:
+                trace_entry["transport"] = "forced_tool"
+            if (tool == "probe_runtime_values" and status == "compile_failed"
+                    and probe_fallback):
+                trace_entry["probe_fallback"] = probe_fallback
+            self.trace.append(trace_entry)
             if tool == "submit_patch_plan" and status in {
                     "probe_required", "plan_has_no_edits", "edit_is_noop",
                     "edit_path_unsafe"}:
@@ -926,24 +1180,41 @@ class PatchInvestigationAgent:
                     "tree that changes the file (empty plans, no-op diffs and "
                     "paths outside the tree are rejected)")
                 continue
+            if tool == "probe_runtime_values" and status == "compile_failed":
+                if probe_released:
+                    observed.append(
+                        f"step {step} probe_runtime_values -> compile_failed "
+                        f"twice; probe requirement released "
+                        f"(probe_fallback={probe_fallback}). Submit a concrete "
+                        "plan now using the multi-frame read-only source and "
+                        "ASan allocation/free stacks instead of probing again.")
+                else:
+                    observed.append(
+                        f"step {step} probe_runtime_values -> compile_failed "
+                        f"(attempt {probe_compile_failures}/2). Retry "
+                        "probe_runtime_values once with a simpler read-only "
+                        "expression at the crash/guard line; after a second "
+                        "compile failure the probe requirement is released.")
+                continue
             if tool == "submit_patch_plan":
                 self.last_compile = dict(result)
                 final = "ok" if status == "ok" else status
-                return {"schema": "patch-investigation/1", "status": final,
-                        "steps": step, "trace": list(self.trace),
-                        "probe_calls": int(probed),
-                        "compile": dict(result),
-                        "patch_text": (
-                            self.investigator.compile_result.patch_text
-                            if self.investigator.compile_result is not None else "")}
+                return finalize({
+                    "schema": "patch-investigation/1", "status": final,
+                    "steps": step, "trace": list(self.trace),
+                    "compile": dict(result),
+                    "patch_text": (
+                        self.investigator.compile_result.patch_text
+                        if self.investigator.compile_result is not None else "")})
             compact = json.dumps(result, ensure_ascii=False)
             if len(compact) > self.max_result_chars:
                 compact = compact[: self.max_result_chars] + "...(truncated)"
             observed.append(f"step {step} {tool} -> {compact}")
-        return {"schema": "patch-investigation/1", "status": "budget_exhausted",
-                "steps": self.max_steps, "trace": list(self.trace),
-                "probe_calls": int(probed),
-                "compile": self.last_compile}
+        return finalize({
+            "schema": "patch-investigation/1",
+            "status": "budget_exhausted",
+            "steps": self.max_steps, "trace": list(self.trace),
+            "compile": self.last_compile})
 
 
 class InvestigatorPatchGenerator:
@@ -967,6 +1238,8 @@ class InvestigatorPatchGenerator:
         max_tool_calls: int = 40,
         runtime: Any = None,
         runtime_poc: str | Path = "",
+        planner_llm: Any = None,
+        native_submit: bool = True,
     ) -> None:
         self.source_root = Path(source_root).resolve()
         self.work_root = Path(work_root).resolve()
@@ -977,6 +1250,9 @@ class InvestigatorPatchGenerator:
         self.max_tool_calls = max(1, int(max_tool_calls))
         self.runtime = runtime
         self.runtime_poc = str(runtime_poc or "")
+        self.planner_llm = planner_llm
+        self.native_submit = bool(native_submit)
+        self.last_round_metrics: dict[str, Any] = {}
 
     async def generate_llm_diff(
         self,
@@ -1021,7 +1297,19 @@ class InvestigatorPatchGenerator:
         result = await PatchInvestigationAgent(
             investigator, llm, max_steps=self.max_steps,
             require_probe_first=require_probe,
-            prior_observation=prior_observation).run(task)
+            prior_observation=prior_observation,
+            planner_llm=self.planner_llm,
+            native_submit=self.native_submit).run(task)
+        self.last_round_metrics = {
+            "llm_calls": dict(result.get("llm_calls") or {}),
+            "probe_calls": int(result.get("probe_calls", 0) or 0),
+            "probe_compile_failures": int(
+                result.get("probe_compile_failures", 0) or 0),
+            "probe_fallback": str(result.get("probe_fallback") or ""),
+            "steps": int(result.get("steps", 0) or 0),
+            "status": str(result.get("status") or ""),
+            "round": int(round_index),
+        }
         # Public decision trace: tool calls, real observations and the compiled
         # plan, never the model's private reasoning.
         try:
@@ -1033,6 +1321,9 @@ class InvestigatorPatchGenerator:
             result["trace_persist_error"] = type(exc).__name__
         patch_text = str(result.get("patch_text") or "")
         status = str(result.get("status") or "unknown")
+        fallback_note = (
+            f"; probe_fallback={result.get('probe_fallback')}"
+            if result.get("probe_fallback") else "")
         if status != "ok" or not patch_text:
             return PatchResult(
                 diff_text="",
@@ -1044,7 +1335,8 @@ class InvestigatorPatchGenerator:
                 note=(
                     f"INVESTIGATOR_ROUND={round_index}: status={status}; "
                     f"steps={result.get('steps')}; "
-                    f"probe_calls={result.get('probe_calls', 0)}; no compiled diff"),
+                    f"probe_calls={result.get('probe_calls', 0)}"
+                    f"{fallback_note}; no compiled diff"),
             )
         return PatchResult(
             diff_text=patch_text,
@@ -1056,7 +1348,8 @@ class InvestigatorPatchGenerator:
             note=(
                 f"INVESTIGATOR_ROUND={round_index}: compiled by search-replace; "
                 f"steps={result.get('steps')}; "
-                f"probe_calls={result.get('probe_calls', 0)}; promotion requires "
+                f"probe_calls={result.get('probe_calls', 0)}"
+                f"{fallback_note}; promotion requires "
                 "container validation"),
         )
 

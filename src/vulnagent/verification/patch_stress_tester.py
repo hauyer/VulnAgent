@@ -25,13 +25,36 @@ __all__ = [
     "StressResult",
     "StressVariant",
     "build_boundary_variants",
+    "build_crash_semantic_variants",
+    "classify_crash_kind",
     "looks_like_crash",
 ]
 
 _CRASH_RE = re.compile(
     r"(AddressSanitizer|runtime error:|SUMMARY:\s*(?:AddressSanitizer|UndefinedBehaviorSanitizer)|"
     r"ERROR:\s*libFuzzer|deadly signal)", re.IGNORECASE)
+_CRASH_KINDS = ("buffer-overflow", "use-after-free", "integer-overflow")
+_CRASH_KIND_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("use-after-free", (
+        "heap-use-after-free", "stack-use-after-free", "use-after-free")),
+    ("integer-overflow", (
+        "signed-integer-overflow", "unsigned-integer-overflow",
+        "integer-overflow", "shift-exponent", "runtime error:")),
+    ("buffer-overflow", (
+        "heap-buffer-overflow", "stack-buffer-overflow",
+        "global-buffer-overflow", "buffer-overflow",
+        "container-overflow")),
+)
 _MAX_VARIANT_BYTES = 16 * 1024 * 1024
+
+
+def classify_crash_kind(crash_log: str) -> str:
+    """Map a real ASan/UBSan report to one mutation strategy family."""
+    text = str(crash_log or "").lower()
+    for kind, markers in _CRASH_KIND_PATTERNS:
+        if any(marker in text for marker in markers):
+            return kind
+    return ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,11 +98,144 @@ def _append_variant(
     variants.append(StressVariant(name=name, data=data, source=source))
 
 
+def build_crash_semantic_variants(
+    poc: bytes,
+    *,
+    crash_kind: str,
+    limit: int = 32,
+    integer_offsets: Sequence[int] = (0, 4, 8, 12, 16),
+) -> list[StressVariant]:
+    """Crash-semantics-aware boundary variants (PatchStressTester v2).
+
+    The base boundary set stays unchanged; when the real sanitizer report says
+    what class of defect exists, additional length-field, truncation and block
+    mutation variants target the invariants that class depends on.
+    """
+    raw = bytes(poc or b"")
+    if not raw:
+        return []
+    kind = str(crash_kind or "").strip().lower()
+    if kind not in _CRASH_KINDS:
+        return []
+    cap = max(1, min(int(limit), 128))
+    variants: list[StressVariant] = []
+    seen: set[str] = set()
+    length = len(raw)
+
+    def add_u32(offset: int, value: int, *, label: str = "len32") -> None:
+        if offset < 0 or offset + 4 > length:
+            return
+        if value < 0 or value > 0xFFFFFFFF:
+            return
+        mutated = bytearray(raw)
+        struct.pack_into("<I", mutated, offset, int(value))
+        _append_variant(
+            variants, seen, name=f"sem-{label}@{offset}=0x{int(value):08x}",
+            data=bytes(mutated), source=f"semantic:{kind}", limit=cap)
+
+    def add_u16(offset: int, value: int, *, label: str = "len16") -> None:
+        if offset < 0 or offset + 2 > length:
+            return
+        if value < 0 or value > 0xFFFF:
+            return
+        mutated = bytearray(raw)
+        struct.pack_into("<H", mutated, offset, int(value))
+        _append_variant(
+            variants, seen, name=f"sem-{label}@{offset}=0x{int(value):04x}",
+            data=bytes(mutated), source=f"semantic:{kind}", limit=cap)
+
+    def add_block(name: str, data: bytes) -> None:
+        _append_variant(
+            variants, seen, name=f"sem-block-{name}", data=data,
+            source=f"semantic:{kind}:block", limit=cap)
+
+    half = max(1, length // 2)
+    # Deliberately use block sizes/length cuts distinct from the legacy core
+    # variants so every semantic slot spends budget on a genuinely new input.
+    head_block = raw[: min(6, length)]
+    tail_block = raw[-min(6, length):]
+
+    if kind == "buffer-overflow":
+        # Declared length fields versus real payload length: 0/1/2/len±1/0xffff.
+        for value in (0, 1, 2, length - 1, length + 1, 0xFFFF):
+            add_u32(0, value)
+        # Stream cuts and repeated/interleaved blocks exercise over-reads; they
+        # are placed before secondary offsets so the default 24-variant budget
+        # always covers length, truncation and block categories.
+        _append_variant(
+            variants, seen, name="sem-trunc-third",
+            data=raw[: max(1, length // 3)],
+            source=f"semantic:{kind}:truncation", limit=cap)
+        add_block("repeat-head", head_block + raw)
+        add_block("interleave-half", raw[:half] + raw[:half // 2] + raw[half:])
+        for value in (0, 1, 0xFFFF):
+            add_u16(0, value)
+        _append_variant(
+            variants, seen, name="sem-trunc-half", data=raw[:half],
+            source=f"semantic:{kind}:truncation", limit=cap)
+        add_block("repeat-tail", raw + tail_block)
+        add_block("swap-halves", raw[half:] + raw[:half])
+        for offset in (4, 8, 12):
+            for value in (0, 1, length - 1, length + 1, 0xFFFF):
+                add_u32(offset, value)
+            for value in (0, 1, 0xFFFF):
+                add_u16(offset, value)
+    elif kind == "use-after-free":
+        # Duplicated/interleaved blocks and early cuts provoke double-release
+        # and stale-pointer reuse on inputs that the original PoC only reaches
+        # once.
+        add_block("repeat-head", head_block + raw)
+        add_block("repeat-tail", raw + tail_block)
+        add_block("repeat-whole", raw + raw[:half])
+        add_block("interleave-half", raw[:half] + raw[:half // 2] + raw[half:])
+        add_block("swap-halves", raw[half:] + raw[:half])
+        _append_variant(
+            variants, seen, name="sem-trunc-third",
+            data=raw[: max(1, length // 3)],
+            source=f"semantic:{kind}:truncation", limit=cap)
+        _append_variant(
+            variants, seen, name="sem-trunc-cut4",
+            data=raw[: max(1, length - 4)],
+            source=f"semantic:{kind}:truncation", limit=cap)
+        add_u32(0, 0)
+        add_u32(0, 1)
+        add_u32(0, length + 1)
+        add_u32(0, 0xFFFF)
+        for offset in (4, 8, 12):
+            for value in (0, 1, length + 1, 0xFFFF):
+                add_u32(offset, value)
+    elif kind == "integer-overflow":
+        extremes = (
+            0, 1, 2, length - 1, length + 1,
+            0x7FFF, 0xFFFF, 0x7FFFFFFF, 0xFFFFFFFF,
+        )
+        for value in extremes:
+            add_u32(0, value)
+        _append_variant(
+            variants, seen, name="sem-trunc-cut4",
+            data=raw[: max(1, length - 4)],
+            source=f"semantic:{kind}:truncation", limit=cap)
+        add_block("repeat-head", head_block + raw)
+        add_block("interleave-half", raw[:half] + raw[:half // 2] + raw[half:])
+        for value in (0, 1, 2, length - 1, length + 1, 0xFFFF):
+            add_u16(0, value)
+        for offset in integer_offsets:
+            if offset == 0:
+                continue
+            for value in (0, 1, 2, length - 1, length + 1,
+                          0x7FFF, 0xFFFF, 0x7FFFFFFF, 0xFFFFFFFF):
+                add_u32(offset, value)
+            for value in (0, 1, length + 1, 0xFFFF):
+                add_u16(offset, value)
+    return variants[:cap]
+
+
 def build_boundary_variants(
     poc: bytes,
     *,
     limit: int = 32,
     integer_offsets: Sequence[int] = (0, 4, 8, 12, 16),
+    crash_kind: str = "",
 ) -> list[StressVariant]:
     """Deterministically derive input-boundary variants from one PoC.
 
@@ -109,8 +265,6 @@ def build_boundary_variants(
     _append_variant(variants, seen, name="len-double", data=raw * 2,
                     source="length", limit=cap)
 
-    extremes = (0, 1, 0x7F, 0xFF, 0x7FFF, 0xFFFF, 0x7FFFFFFF, 0xFFFFFFFF)
-
     for numerator, denominator in ((1, 4), (1, 2), (3, 4)):
         keep = max(1, len(raw) * numerator // denominator)
         _append_variant(
@@ -129,6 +283,16 @@ def build_boundary_variants(
                     data=raw[:-1] + bytes([raw[-1] ^ 0xFF]), source="tail",
                     limit=cap)
 
+    semantic_kind = str(crash_kind or "").strip().lower()
+    if semantic_kind in _CRASH_KINDS:
+        for variant in build_crash_semantic_variants(
+                raw, crash_kind=semantic_kind, limit=cap,
+                integer_offsets=integer_offsets):
+            _append_variant(
+                variants, seen, name=variant.name, data=variant.data,
+                source=variant.source, limit=cap)
+
+    extremes = (0, 1, 0x7F, 0xFF, 0x7FFF, 0xFFFF, 0x7FFFFFFF, 0xFFFFFFFF)
     for offset in integer_offsets:
         if offset < 0 or offset + 4 > len(raw):
             continue
@@ -153,6 +317,8 @@ class StressResult:
     restore_compile_rc: int | None = None
     error: str = ""
     llm_variants: str = "not_configured"
+    crash_kind: str = ""
+    semantic_variants_total: int = 0
 
     @property
     def bypassed(self) -> bool:
@@ -160,7 +326,7 @@ class StressResult:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "schema": "patch-stress/1",
+            "schema": "patch-stress/2",
             "status": self.status,
             "variants_total": self.variants_total,
             "variants_crashed": self.variants_crashed,
@@ -170,6 +336,8 @@ class StressResult:
             "patched_compile_rc": self.patched_compile_rc,
             "restore_compile_rc": self.restore_compile_rc,
             "llm_variants": self.llm_variants,
+            "crash_kind": self.crash_kind,
+            "semantic_variants_total": self.semantic_variants_total,
             "error": self.error,
         }
 
@@ -192,6 +360,8 @@ class PatchStressTester:
         max_variants: int = 32,
         run_timeout: float = 120.0,
         llm_variant_generator: Callable[[str, bytes], Sequence[bytes]] | None = None,
+        crash_kind: str = "",
+        crash_log: str = "",
     ) -> None:
         self.runtime = runtime
         self.poc_path = Path(poc_path).resolve()
@@ -200,6 +370,14 @@ class PatchStressTester:
         self.max_variants = max(1, int(max_variants))
         self.run_timeout = max(5.0, float(run_timeout))
         self.llm_variant_generator = llm_variant_generator
+        detected = classify_crash_kind(crash_log)
+        explicit = str(crash_kind or "").strip().lower()
+        if explicit in _CRASH_KINDS:
+            self.crash_kind = explicit
+        elif detected:
+            self.crash_kind = detected
+        else:
+            self.crash_kind = ""
 
     def _run_variant(self, variant: StressVariant, *, prefix: str) -> dict[str, Any]:
         safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", variant.name).strip("_")
@@ -324,7 +502,11 @@ class PatchStressTester:
                 result.error = "original_poc_still_crashes"
                 return result
 
-            variants = build_boundary_variants(poc, limit=self.max_variants)
+            variants = build_boundary_variants(
+                poc, limit=self.max_variants, crash_kind=self.crash_kind)
+            result.crash_kind = self.crash_kind
+            result.semantic_variants_total = sum(
+                1 for item in variants if item.name.startswith("sem-"))
             llm_variants = self._llm_variants(patch_text, poc)
             if self.llm_variant_generator is not None:
                 result.llm_variants = getattr(self, "_llm_status", "unknown")

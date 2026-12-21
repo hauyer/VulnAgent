@@ -58,6 +58,43 @@ def _posix(value: str) -> str:
     return str(value).replace("\\", "/")
 
 
+_PLANNER_MODEL_ALIASES = {
+    "fast": "deepseek-v4-flash",
+    "deep": "deepseek-v4.1-flash",
+}
+
+
+def resolve_model_alias(value: str) -> str:
+    """Resolve a routing tier alias to the concrete gateway model name."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return _PLANNER_MODEL_ALIASES.get(text.lower(), text)
+
+
+class _RoundLLMCounter:
+    """Count model invocations for one loop round without changing behavior."""
+
+    def __init__(self, llm: object) -> None:
+        self._llm = llm
+        self.calls = 0
+        self.by_method: dict[str, int] = {}
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._llm, name)
+
+    async def generate(self, *args: object, **kwargs: object) -> object:
+        self.calls += 1
+        self.by_method["generate"] = self.by_method.get("generate", 0) + 1
+        return await self._llm.generate(*args, **kwargs)
+
+    async def chat_with_tools(self, *args: object, **kwargs: object) -> object:
+        self.calls += 1
+        self.by_method["chat_with_tools"] = (
+            self.by_method.get("chat_with_tools", 0) + 1)
+        return await self._llm.chat_with_tools(*args, **kwargs)
+
+
 def normalize_frame_path(frame: str) -> str:
     """Collapse ``..`` inside a frame path so it can be opened for real.
 
@@ -421,8 +458,16 @@ async def main_async(args: argparse.Namespace) -> int:
 
     router = LLMRouter.from_settings(settings)
     llm = router.get(args.provider)
-    if args.model and hasattr(llm, "with_model"):
-        llm = llm.with_model(args.model)
+    requested_model = resolve_model_alias(getattr(args, "model", ""))
+    if requested_model and hasattr(llm, "with_model"):
+        llm = llm.with_model(requested_model)
+    requested_planner = resolve_model_alias(
+        getattr(args, "planner_model", ""))
+    planner_llm = None
+    if requested_planner:
+        planner_llm = (
+            llm.with_model(requested_planner)
+            if hasattr(llm, "with_model") else llm)
     generation_run_id = f"patch-loop-{uuid.uuid4().hex[:10]}"
     arm = str(getattr(args, "arm", "") or "").strip() or str(
         args.generator or "legacy")
@@ -544,6 +589,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 fuzz_seconds=args.stress_fuzz_seconds,
                 max_variants=args.stress_variants,
                 run_timeout=args.stress_timeout,
+                crash_log=crash_log,
             )
     if args.generator == "investigator":
         from vulnagent.research.code_browser import WorkspaceCodeBrowser
@@ -558,6 +604,7 @@ async def main_async(args: argparse.Namespace) -> int:
             runtime=warm if args.runtime_probe else None,
             runtime_poc=args.poc if args.runtime_probe else "",
             max_steps=args.investigator_steps,
+            planner_llm=planner_llm,
         )
     # Single implementation shared with the production graph: the experiment
     # only drives the multi-round prompting policy, the container work happens
@@ -602,20 +649,33 @@ async def main_async(args: argparse.Namespace) -> int:
         (round_dir / "prompt.txt").write_text(
             prompt, encoding="utf-8", newline="\n")
         round_llm = llm
+        round_model_role = "explorer"
+        if round_index >= 2 and planner_llm is not None:
+            # 70/30 layered routing: the deep planner owns round 2+ repair so
+            # failed attempts are re-planned by the stronger reasoning model.
+            round_llm = planner_llm
+            round_model_role = "planner_repair"
         escalated = False
         if (escalation_llm is not None
                 and consecutive_failures >= 2
                 and escalation_rounds_used < args.escalation_rounds):
             round_llm = escalation_llm
+            round_model_role = "escalation"
             escalation_rounds_used += 1
             escalated = True
         if escalated:
             print(f"[round {round_index}] escalated to "
                   f"{getattr(escalation_llm, 'model', 'escalation')}")
+        elif round_model_role == "planner_repair":
+            print(f"[round {round_index}] planner repair with "
+                  f"{getattr(round_llm, 'model', 'planner')}")
+        call_llm = (
+            round_llm if args.generator == "investigator"
+            else _RoundLLMCounter(round_llm))
         with task_spend_scopes(spend_scopes), agent_scope(
                 "PatchInvestigationAgent"), run_scope(generation_run_id):
             suggestion = await generator.generate_llm_diff(
-                llm=round_llm,
+                llm=call_llm,
                 project=args.project,
                 root_cause=args.root_cause,
                 crash_log=crash_log,
@@ -626,9 +686,45 @@ async def main_async(args: argparse.Namespace) -> int:
                     "prior_observation": prior_observation}
                    if args.generator == "investigator" else {}),
             )
+        round_metrics = getattr(generator, "last_round_metrics", None)
+        if (args.generator == "investigator"
+                and isinstance(round_metrics, dict)
+                and round_metrics.get("llm_calls")):
+            round_stats = dict(round_metrics)
+        else:
+            counter = (
+                call_llm if isinstance(call_llm, _RoundLLMCounter) else None)
+            model_name = str(getattr(round_llm, "model", "") or "")
+            total_calls = counter.calls if counter is not None else 0
+            round_stats = {
+                "llm_calls": {
+                    "explorer": total_calls,
+                    "planner": 0,
+                    "total": total_calls,
+                    "by_model": (
+                        {model_name: total_calls} if model_name else {}),
+                },
+            }
+            if counter is not None:
+                round_stats["by_method"] = dict(counter.by_method)
+
+        def annotate_round(record: dict[str, object]) -> dict[str, object]:
+            record.setdefault(
+                "round_model", str(getattr(round_llm, "model", "") or ""))
+            record.setdefault("round_model_role", round_model_role)
+            record.setdefault(
+                "planner_model",
+                str(getattr(planner_llm, "model", "") or "")
+                if planner_llm is not None else "")
+            record.setdefault("llm_calls", dict(round_stats.get("llm_calls") or {}))
+            record.setdefault("round_metrics", dict(round_stats))
+            return record
+
         if not suggestion.diff_text:
-            rounds.append({"round": round_index, "status": "no_diff",
-                           "note": suggestion.note})
+            rounds.append(annotate_round({
+                "round": round_index, "status": "no_diff",
+                "model": str(getattr(round_llm, "model", "") or ""),
+                "note": suggestion.note}))
             print(f"[round {round_index}] model returned no unified diff")
             previous = PatchDiffAttempt(
                 round_index=round_index,
@@ -653,12 +749,13 @@ async def main_async(args: argparse.Namespace) -> int:
                 anchored, encoding="utf-8")
         patch_sha = hashlib.sha256(anchored.encode("utf-8")).hexdigest()
         if patch_sha in seen_patch_shas:
-            record = {
+            record = annotate_round({
                 "round": round_index, "status": "duplicate_patch",
                 "patch_sha256": patch_sha,
                 "note": "byte-identical to an earlier round; no container run",
                 "escalated": escalated,
-            }
+                "model": str(getattr(round_llm, "model", "") or ""),
+            })
             rounds.append(record)
             print(json.dumps(record, ensure_ascii=False))
             consecutive_failures += 1
@@ -687,17 +784,18 @@ async def main_async(args: argparse.Namespace) -> int:
                 known_build_shas=seen_build_shas)
         print(json.dumps({"receipt": receipt_prep}, ensure_ascii=False))
         if warm_build_sha and warm_build_sha in seen_build_shas:
-            record = {
+            record = annotate_round({
                 "round": round_index,
                 "status": "duplicate_build",
                 "escalated": escalated,
+                "model": str(getattr(round_llm, "model", "") or ""),
                 "patch_sha256": patch_sha,
                 "patched_build_sha256": warm_build_sha,
                 "note": (
                     "the rebuilt binary is byte-identical to an earlier round "
                     "or the vulnerable baseline; the container validator was "
                     "not run"),
-            }
+            })
             rounds.append(record)
             print(json.dumps(record, ensure_ascii=False))
             consecutive_failures += 1
@@ -735,9 +833,10 @@ async def main_async(args: argparse.Namespace) -> int:
             ),
             context=SimpleNamespace(task=SimpleNamespace(task_id=args.task)),
         )
-        record = {
+        record = annotate_round({
             "round": round_index,
             "escalated": escalated,
+            "model": str(getattr(round_llm, "model", "") or ""),
             "patch_sha256": patch_sha,
             "applies_cleanly": outcome.applied,
             "patched_build_sha256": outcome.patched_build_sha256,
@@ -755,7 +854,7 @@ async def main_async(args: argparse.Namespace) -> int:
             "receipt_build_match": bool(
                 warm_build_sha
                 and warm_build_sha == outcome.patched_build_sha256),
-        }
+        })
         rounds.append(record)
         print(json.dumps(record, ensure_ascii=False))
         final = (round_index, outcome)
@@ -854,6 +953,16 @@ async def main_async(args: argparse.Namespace) -> int:
         "crash_frame": args.crash_frame,
         "root_cause": args.root_cause,
         "model": getattr(llm, "model", ""),
+        "explorer_model": getattr(llm, "model", ""),
+        "planner_model": (
+            getattr(planner_llm, "model", "") if planner_llm is not None else ""),
+        "model_routing": {
+            "explorer": getattr(llm, "model", ""),
+            "planner": (
+                getattr(planner_llm, "model", "")
+                if planner_llm is not None else ""),
+            "round2_repair": "planner" if planner_llm is not None else "explorer",
+        },
         "generator": args.generator,
         "arm": arm,
         "run_id": generation_run_id,
@@ -962,6 +1071,14 @@ def build_parser() -> argparse.ArgumentParser:
                              "task:<target>:<arm>:<run_id> (defaults to --generator)")
     parser.add_argument("--provider", default="deepseek")
     parser.add_argument("--model", default="")
+    parser.add_argument(
+        "--planner-model", default="",
+        help=(
+            "optional deep planner model for final submit_patch_plan and round "
+            "2+ repair; accepts 'fast' (deepseek-v4-flash), 'deep' "
+            "(deepseek-v4.1-flash) or a literal model name"
+        ),
+    )
     parser.add_argument(
         "--runtime-probe", action="store_true",
         help="give the investigator a warm container to read real runtime values",

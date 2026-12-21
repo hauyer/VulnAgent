@@ -35,12 +35,128 @@ __all__ = [
     "WarmArvoContainerError",
     "ExecResult",
     "LLVMCovResult",
+    "DETERMINISTIC_FUZZER_ARGS",
+    "summarize_ft_samples",
+    "parse_inited_samples",
     "validate_probe_expressions",
     "run_probe_source",
 ]
 
 LOGGER = logging.getLogger(__name__)
 
+DETERMINISTIC_FUZZER_ARGS = "-seed=1 -jobs=1 -runs=0"
+_INITED_LINE_RE = re.compile(r"INITED\s+cov:\s*(\d+)\s+ft:\s*(\d+)")
+_SYNTAX_CHECK_RC_UNAVAILABLE = (4, 127)
+_SYNTAX_CHECK_SCRIPT = r"""#!/usr/bin/env bash
+set -u
+eval "$(grep '^export ' /bin/arvo 2>/dev/null || true)"
+rel="$1"
+root="/src/__PROJECT__"
+cd "$root" || exit 3
+case "$rel" in
+  *.cc|*.cpp|*.cxx|*.c++|*.hpp|*.hh|*.hxx) lang="c++" ;;
+  *) lang="c" ;;
+esac
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$root" "$rel" "$lang" <<'PY'
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+root, rel, lang = sys.argv[1], sys.argv[2], sys.argv[3]
+source = os.path.normpath(os.path.join(root, rel))
+candidates = []
+for base, dirs, files in os.walk(root):
+    depth = base[len(root):].count(os.sep)
+    if depth > 3:
+        dirs[:] = []
+        continue
+    dirs[:] = [d for d in dirs if d not in {".git", "node_modules"}]
+    if "compile_commands.json" in files:
+        candidates.append(os.path.join(base, "compile_commands.json"))
+for cc in candidates:
+    try:
+        with open(cc, encoding="utf-8", errors="replace") as handle:
+            entries = json.load(handle)
+    except Exception:
+        continue
+    if not isinstance(entries, list):
+        continue
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+            continue
+        target = entry["file"]
+        if os.path.normpath(target) != source and not os.path.normpath(target).endswith("/" + rel):
+            continue
+        raw_args = entry.get("arguments")
+        if isinstance(raw_args, list):
+            argv = [str(item) for item in raw_args]
+        elif isinstance(entry.get("command"), str):
+            argv = shlex.split(entry["command"])
+        else:
+            continue
+        cleaned = []
+        skip_next = False
+        replaced = False
+        for item in argv:
+            if skip_next:
+                skip_next = False
+                continue
+            if item == "-o":
+                skip_next = True
+                continue
+            if item in {"-c", "/c", "-fsyntax-only"}:
+                continue
+            candidate = os.path.normpath(item)
+            if candidate == source or (item.endswith(rel) and not item.startswith("-")):
+                cleaned.append(rel)
+                replaced = True
+                continue
+            cleaned.append(item)
+        if not replaced:
+            cleaned.append(rel)
+        cleaned.append("-fsyntax-only")
+        try:
+            proc = subprocess.run(
+                cleaned, cwd=entry.get("directory") or root,
+                capture_output=True, text=True, errors="replace")
+        except Exception as exc:
+            sys.stderr.write("syntax_check_exec_error: %s\n" % type(exc).__name__)
+            sys.exit(4)
+        sys.stdout.write(proc.stdout or "")
+        sys.stderr.write(proc.stderr or "")
+        sys.exit(proc.returncode)
+compiler = os.environ.get("CXX" if lang == "c++" else "CC") or (
+    "clang++" if lang == "c++" else "clang")
+includes = []
+for base, dirs, files in os.walk(root):
+    depth = base[len(root):].count(os.sep)
+    if depth > 4:
+        dirs[:] = []
+        continue
+    dirs[:] = [d for d in dirs if d not in {".git", "node_modules"}]
+    if os.path.basename(base) == "include":
+        includes.append("-I" + os.path.relpath(base, root))
+argv = [compiler, "-fsyntax-only", "-x", lang, "-I.", *includes, rel]
+try:
+    proc = subprocess.run(
+        argv, cwd=root, capture_output=True, text=True, errors="replace")
+except FileNotFoundError:
+    sys.stderr.write("syntax_check_tool_missing\n")
+    sys.exit(127)
+sys.stdout.write(proc.stdout or "")
+sys.stderr.write(proc.stderr or "")
+sys.exit(proc.returncode)
+PY
+  exit $?
+fi
+compiler="${CXX:-clang++}"
+[ "$lang" = "c" ] && compiler="${CC:-clang}"
+# shellcheck disable=SC2046
+"$compiler" -fsyntax-only -x "$lang" -I. $(find . -maxdepth 4 -type d -name include -printf '-I%p ' 2>/dev/null) "$rel"
+"""
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _SHA_RE = re.compile(r"^SHA256=([0-9a-f]{64})$", re.MULTILINE)
 _PROBE_EXPR_RE = re.compile(r"^[A-Za-z0-9_\s.\[\]()+\-*/%<>&|^~!?:>]+$")
@@ -147,6 +263,40 @@ def _safe_name(value: str, *, label: str) -> str:
     if not _SAFE_NAME_RE.match(text):
         raise WarmArvoContainerError(f"unsafe {label}: {text!r}")
     return text
+
+
+def parse_inited_samples(output: str) -> list[dict[str, int]]:
+    """Return every libFuzzer ``INITED`` ``(cov, ft)`` reading in order."""
+    return [
+        {"cov": int(match.group(1)), "ft": int(match.group(2))}
+        for match in _INITED_LINE_RE.finditer(str(output or ""))
+    ]
+
+
+def summarize_ft_samples(samples: Sequence[int]) -> tuple[int | None, list[int], dict[str, Any]]:
+    """Normalise repeated ``ft`` readings and report micro-drift honestly.
+
+    The gate baseline remains the first measured ``ft`` (never silently lowered
+    to the minimum across runs), and the drift record exposes any difference so
+    a noisy sample can be diagnosed instead of being mistaken for coverage loss.
+    """
+    clean = [int(item) for item in samples if item is not None]
+    if not clean:
+        return None, [], {
+            "samples": [], "max_delta": 0, "relative": 0.0,
+            "within_10pct": True, "detected": False,
+        }
+    low, high = min(clean), max(clean)
+    delta = high - low
+    relative = (delta / high) if high > 0 else 0.0
+    drift = {
+        "samples": list(clean),
+        "max_delta": delta,
+        "relative": round(relative, 6),
+        "within_10pct": relative <= 0.10,
+        "detected": delta > 0,
+    }
+    return clean[0], list(clean), drift
 
 
 def run_probe_source(
@@ -387,6 +537,57 @@ class WarmArvoContainer:
             "&& /bin/arvo compile",
             timeout=timeout,
         )
+
+    def syntax_check_file(
+        self, relative_path: str, *, timeout: float = 120.0,
+    ) -> ExecResult:
+        """Run a fast compiler-only syntax check inside the warm container.
+
+        Prefers the project's own ``compile_commands.json`` entry and rewrites
+        it to ``-fsyntax-only`` before falling back to a bounded ``clang``
+        invocation over local ``include`` directories.  Exit codes 4/127 mean
+        the helper itself was unavailable; callers must treat those as
+        "unknown" rather than as a source syntax failure.
+        """
+        rel = str(relative_path or "").replace("\\", "/").strip()
+        if not rel or rel.startswith("/") or ".." in rel.split("/"):
+            raise WarmArvoContainerError(f"unsafe source path: {relative_path!r}")
+        script = _SYNTAX_CHECK_SCRIPT.replace("__PROJECT__", self.project)
+        self.put_bytes("va_syntax_check.sh", script.encode("utf-8"))
+        return self.exec(
+            f"bash /ws/va_syntax_check.sh {shlex.quote(rel)}", timeout=timeout)
+
+    def sample_corpus_ft(
+        self, *, samples: int = 2, timeout: float = 120.0,
+    ) -> dict[str, Any]:
+        """Read deterministic ``ft`` evidence for the mounted clean corpus.
+
+        Uses fixed libFuzzer flags (``-seed=1 -jobs=1 -runs=0``) for every
+        sample so repeated readings differ only by real build/corpus drift.
+        """
+        count = max(1, min(int(samples), 4))
+        script = (
+            'eval "$(grep \'^export \' /bin/arvo)"; '
+            f"for i in $(seq 1 {count}); do "
+            f"/out/{self.fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} "
+            "2>&1 | grep -m1 'INITED' || true; done"
+        )
+        result = self.exec(script, timeout=timeout)
+        readings = parse_inited_samples(result.output)
+        ft_values = [item["ft"] for item in readings]
+        cov_values = [item["cov"] for item in readings]
+        ft_baseline, ft_samples, drift = summarize_ft_samples(ft_values)
+        return {
+            "status": "ok" if result.ok and ft_samples else (
+                "timeout" if result.timed_out else "unavailable"),
+            "rc": result.rc,
+            "args": DETERMINISTIC_FUZZER_ARGS,
+            "ft_baseline": ft_baseline,
+            "ft_baseline_samples": ft_samples,
+            "cov_baseline_samples": cov_values,
+            "ft_drift": drift,
+            "log_tail": result.output[-1500:],
+        }
 
     def binary_sha256(self, *, timeout: float = 60.0) -> str:
         result = self.exec(f"sha256sum /out/{self.fuzzer}", timeout=timeout)

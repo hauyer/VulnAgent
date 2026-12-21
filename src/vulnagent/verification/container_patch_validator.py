@@ -103,6 +103,16 @@ def parse_init_stats(output: str) -> tuple[int | None, int | None]:
     return int(match.group(1)), int(match.group(2))
 
 
+def parse_init_samples(output: str) -> list[tuple[int, int]]:
+    """Return every ``(cov, ft)`` reading from repeated ``INITED`` lines."""
+    from vulnagent.sandbox.warm_arvo_container import parse_inited_samples
+
+    return [
+        (int(item["cov"]), int(item["ft"]))
+        for item in parse_inited_samples(output)
+    ]
+
+
 def _rc_after(output: str, marker: str) -> int | None:
     """Return the integer printed after ``marker`` (``None`` when absent)."""
     values = re.findall(r"^" + re.escape(marker) + r"(-?\d+)\r?$", output or "", re.M)
@@ -129,6 +139,8 @@ class ContainerPatchOutcome:
     step_status: dict[str, Any] = field(default_factory=dict)
     leak_check_status: str = LEAK_NOT_RUN
     semantic_audit: dict[str, Any] = field(default_factory=dict)
+    ft_baseline_samples: list[int] = field(default_factory=list)
+    ft_drift: dict[str, Any] = field(default_factory=dict)
 
     @property
     def verified(self) -> bool:
@@ -325,12 +337,18 @@ class ContainerPatchValidator:
             f"sha256sum /out/{fuzzer} | cut -d' ' -f1 | "
             "sed 's/^/SHA256=/'"
         )
+        from vulnagent.sandbox.warm_arvo_container import (
+            DETERMINISTIC_FUZZER_ARGS,
+            summarize_ft_samples,
+        )
+
         probe_corpus = (
             'eval "$(grep \'^export \' /bin/arvo)"; '
             f"/out/{fuzzer} /ws/poc.bin > /tmp/poc_before.txt 2>&1; "
             "echo POC_BEFORE_RC=$?; cat /tmp/poc_before.txt; "
-            f"/out/{fuzzer} /corpus -runs=0 2>&1 | "
-            "grep -m1 'INITED' || true"
+            "for i in 1 2; do "
+            f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} 2>&1 | "
+            "grep -m1 'INITED' || true; done"
         )
         base = [
             self.docker, "run", "--pull=never", "--rm", "--network", "none",
@@ -350,7 +368,15 @@ class ContainerPatchValidator:
             "baseline_probe", base + [probe_corpus], out_dir,
             container_name=f"{run_id}-base", log_name="poc_before.log",
         )
-        ft_baseline = parse_init_stats(out_base)[1]
+        baseline_readings = parse_init_samples(out_base)
+        ft_baseline, ft_baseline_samples, ft_drift = summarize_ft_samples(
+            [ft for _, ft in baseline_readings])
+        if ft_baseline is None:
+            ft_baseline = parse_init_stats(out_base)[1]
+            if ft_baseline is not None:
+                ft_baseline_samples = [ft_baseline]
+                _, ft_baseline_samples, ft_drift = summarize_ft_samples(
+                    ft_baseline_samples)
         poc_rc_before = _rc_after(out_base, "POC_BEFORE_RC=")
         baseline_confirmed = bool(
             rc_id == 0 and rc_base == 0 and vuln_sha and ft_baseline
@@ -372,7 +398,7 @@ class ContainerPatchValidator:
             f"sha256sum /out/{fuzzer} | cut -d' ' -f1 | sed 's/^/SHA256=/';",
             f"/out/{fuzzer} /ws/poc.bin > /ws/poc_after.log 2>&1",
             "echo POC_RC=$?",
-            f"/out/{fuzzer} /corpus -runs=0 > /ws/corpus_regression.log 2>&1",
+            f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} > /ws/corpus_regression.log 2>&1",
             "echo REG_RC=$?",
             # Leak gate: the same rebuilt binary, the same inputs, but with LSan
             # armed. A clean exit here is the only honest "clean" state; a
@@ -381,7 +407,7 @@ class ContainerPatchValidator:
             f"/out/{fuzzer} /ws/poc.bin > /ws/leak_poc.log 2>&1",
             "echo LEAK_POC_RC=$?",
             "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "
-            f"/out/{fuzzer} /corpus -runs=0 > /ws/leak_corpus.log 2>&1",
+            f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} > /ws/leak_corpus.log 2>&1",
             "echo LEAK_CORPUS_RC=$?",
             "true",
         ])
@@ -578,6 +604,8 @@ class ContainerPatchValidator:
             "replay_clean": replay_clean,
             "ft_baseline": ft_baseline,
             "ft_fixed": ft_fixed,
+            "ft_baseline_samples": list(ft_baseline_samples),
+            "ft_drift": dict(ft_drift),
             "coverage_drop_tolerance": self.gate.coverage_drop_tolerance,
             "new_crashes_on_fixed": new_crashes,
             "regression_gates": {
@@ -630,4 +658,6 @@ class ContainerPatchValidator:
             step_status=step_status,
             leak_check_status=leak.status,
             semantic_audit=semantic_dict,
+            ft_baseline_samples=list(ft_baseline_samples),
+            ft_drift=dict(ft_drift),
         )

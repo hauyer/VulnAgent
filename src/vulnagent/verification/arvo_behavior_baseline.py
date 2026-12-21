@@ -48,6 +48,11 @@ from vulnagent.verification.behavior_regression import (
     BehaviorRegressionSpec,
     LegalSampleSpec,
 )
+from vulnagent.sandbox.warm_arvo_container import (
+    DETERMINISTIC_FUZZER_ARGS,
+    parse_inited_samples,
+    summarize_ft_samples,
+)
 from vulnagent.verification.container_patch_validator import parse_init_stats
 
 __all__ = [
@@ -270,6 +275,8 @@ def select_clean_suite(
         "rejected": rejected,
         "ft_baseline": measured["ft"],
         "cov_baseline": measured["cov"],
+        "ft_baseline_samples": measured.get("ft_baseline_samples", []),
+        "ft_drift": measured.get("ft_drift", {}),
         "status": "ok" if measured["ft"] else "no_initialized_features",
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     if not measured["ft"]:
@@ -293,12 +300,21 @@ def measure_suite_on_image(
     suite_dir: Path,
     docker: str = "docker",
     timeout: float = 120.0,
+    samples: int = 2,
 ) -> dict[str, Any]:
-    """``-runs=0`` over the clean suite; require an ``INITED`` line with ft > 0."""
+    """Deterministic ``ft`` samples over the clean suite (two readings).
+
+    Fixed ``-seed=1 -jobs=1 -runs=0`` flags make repeat readings comparable;
+    the baseline remains the first reading and the drift between readings is
+    recorded instead of silently averaging or lowering the coverage gate.
+    """
     log_name = "baseline_init.log"
+    count = max(1, min(int(samples), 4))
     script = (
         'eval "$(grep \'^export \' /bin/arvo)"; '
-        f"/out/{shlex.quote(fuzzer)} /corpus -runs=0 2>&1"
+        f"for i in $(seq 1 {count}); do "
+        f"/out/{shlex.quote(fuzzer)} /corpus {DETERMINISTIC_FUZZER_ARGS} 2>&1"
+        " | grep -m1 'INITED' || true; done"
     )
     try:
         proc = _docker([
@@ -309,7 +325,15 @@ def measure_suite_on_image(
         output = (proc.stdout or "") + (proc.stderr or "")
     except subprocess.TimeoutExpired:
         output = ""
+    readings = parse_inited_samples(output)
+    cov_values = [item["cov"] for item in readings]
+    ft_values = [item["ft"] for item in readings]
     cov, ft = parse_init_stats(output)
+    if ft is None and ft_values:
+        ft = ft_values[0]
+    if cov is None and cov_values:
+        cov = cov_values[0]
+    ft_baseline, ft_samples, ft_drift = summarize_ft_samples(ft_values)
     init_line = next(
         (line.strip() for line in output.splitlines() if "INITED" in line), "")
     log_path = Path(suite_dir).resolve().parent / log_name
@@ -317,6 +341,8 @@ def measure_suite_on_image(
     return {
         "cov": cov or 0, "ft": ft or 0, "init_line": init_line,
         "log": str(log_path.resolve()),
+        "ft_baseline_samples": ft_samples,
+        "ft_drift": ft_drift,
     }
 
 
