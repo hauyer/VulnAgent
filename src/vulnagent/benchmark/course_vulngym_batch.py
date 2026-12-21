@@ -1742,6 +1742,7 @@ class CourseVulnGymBatchRunner:
         enable_repo_atlas: bool = True,
         enable_trace_calls_tool: bool = True,
         enable_micro_poc_tool: bool = True,
+        enable_generic_micro_probe: bool = False,
         enable_tiered_escalation: bool = True,
         escalation_llm: BaseLLM | None = None,
         secondary_model: str | None = None,
@@ -1756,7 +1757,7 @@ class CourseVulnGymBatchRunner:
         enable_verifier: bool = True,
         verifier_max_turns: int = 3,
         enable_observation_compaction: bool = True,
-        early_stop_zero_growth_turns: int = 2,
+        early_stop_zero_growth_turns: int = 0,
         answers_dir: Path | None = None,
         cache_dir: str | Path | list[str | Path] | None = None,
         allow_downloads: bool = False,
@@ -1848,6 +1849,9 @@ class CourseVulnGymBatchRunner:
         self.enable_repo_atlas = bool(enable_repo_atlas)
         self.enable_trace_calls_tool = bool(enable_trace_calls_tool)
         self.enable_micro_poc_tool = bool(enable_micro_poc_tool)
+        # Generic MicroSandboxRuntime probe is opt-in (--enable-generic-micro-probe):
+        # off by default because it slowed 8 repos 2.3x for zero target-level gain.
+        self.enable_generic_micro_probe = bool(enable_generic_micro_probe)
         self.enable_tiered_escalation = bool(enable_tiered_escalation)
         self.escalation_llm = escalation_llm
         # Neural retrieval is strictly opt-in: without the flag no client is
@@ -2356,6 +2360,7 @@ class CourseVulnGymBatchRunner:
                         enable_repo_atlas=self.enable_repo_atlas,
                         enable_trace_calls_tool=self.enable_trace_calls_tool,
                         enable_micro_poc_tool=self.enable_micro_poc_tool,
+                        enable_generic_micro_probe=self.enable_generic_micro_probe,
                         escalation_llm=self.escalation_llm,
                         enable_tiered_escalation=(
                             self.enable_tiered_escalation
@@ -4608,6 +4613,7 @@ class CourseVulnGymBatchRunner:
                 "verifier_max_turns": self.verifier_max_turns,
                 "enable_observation_compaction": self.enable_observation_compaction,
                 "early_stop_zero_growth_turns": self.early_stop_zero_growth_turns,
+                "enable_generic_micro_probe": self.enable_generic_micro_probe,
                 "tail_fallback_cap": self.tail_fallback_cap,
                 "semantic_search": self.semantic_search,
                 "neural_rerank": self.neural_rerank,
@@ -4872,6 +4878,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-micro-poc", dest="enable_micro_poc_tool",
                    action="store_false", default=True,
                    help="remove code.prove_micro_poc and its real sandbox runtime")
+    p.add_argument("--enable-generic-micro-probe", action="store_true",
+                   default=False,
+                   help="opt in to the generic MicroSandboxRuntime probe "
+                        "(L3 guard probe + code.prove_micro_poc); off by default "
+                        "because it adds latency without target-level gain")
     p.add_argument("--no-tiered-escalation", dest="enable_tiered_escalation",
                    action="store_false", default=True,
                    help="disable the L4 strong-reasoner escalation tier")
@@ -5011,6 +5022,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_repo_atlas=args.enable_repo_atlas,
         enable_trace_calls_tool=args.enable_trace_calls_tool,
         enable_micro_poc_tool=args.enable_micro_poc_tool,
+        enable_generic_micro_probe=args.enable_generic_micro_probe,
         enable_tiered_escalation=args.enable_tiered_escalation,
         escalation_llm=escalation_llm,
         secondary_model=args.secondary_model,
@@ -5025,7 +5037,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_observation_compaction=getattr(
             settings, "enable_observation_compaction", True),
         early_stop_zero_growth_turns=getattr(
-            settings, "early_stop_zero_growth_turns", 2),
+            settings, "early_stop_zero_growth_turns", 0),
         cache_dir=args.offline_cache,
         allow_downloads=args.allow_downloads,
         case_history_root=args.case_history_root,

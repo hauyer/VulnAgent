@@ -12,6 +12,7 @@ from pathlib import Path
 
 from vulnagent.agent_runtime.fact_graph import LayeredFactGraph
 from vulnagent.agent_runtime.interactive_loop import (
+    MIN_ZERO_GROWTH_TURNS,
     EarlyStopGate,
     InteractiveAgentLoop,
     InteractiveLoopConfig,
@@ -100,7 +101,12 @@ def test_passthrough_for_unknown_tool_and_invalid_json(tmp_path: Path) -> None:
 
 def test_early_stop_gate_requires_real_micro_poc_and_two_empty_turns() -> None:
     assert InteractiveLoopConfig().early_stop_zero_growth_turns == 0
+
+    # P0-4: positive limits are raised to the MIN_ZERO_GROWTH_TURNS floor, and
+    # zero-growth stopping additionally requires the branch to have reached a
+    # sink or route (not just a cross-file trace).
     gate = EarlyStopGate(zero_growth_limit=2)
+    assert gate.zero_growth_limit == MIN_ZERO_GROWTH_TURNS
     gate.observe_tool(
         "code.trace_calls",
         {
@@ -112,9 +118,16 @@ def test_early_stop_gate_requires_real_micro_poc_and_two_empty_turns() -> None:
         },
     )
     gate.observe_tool("code.prove_micro_poc", {"status": "unavailable", "confirmed": False})
-    assert gate.observe_turn(nodes=2, edges=1) == ""
-    assert gate.observe_turn(nodes=2, edges=1) == ""
-    assert gate.observe_turn(nodes=2, edges=1) == "zero_growth"
+    assert not gate.sink_or_route_reached
+    for _ in range(MIN_ZERO_GROWTH_TURNS + 1):
+        assert gate.observe_turn(nodes=2, edges=1) == ""
+
+    reached = EarlyStopGate(zero_growth_limit=2)
+    reached.observe_tool("code.list_entrypoints", {"status": "ok", "total_matched": 3})
+    assert reached.sink_or_route_reached
+    for _ in range(MIN_ZERO_GROWTH_TURNS):
+        assert reached.observe_turn(nodes=2, edges=1) == ""
+    assert reached.observe_turn(nodes=2, edges=1) == "zero_growth"
 
     confirmed = EarlyStopGate(zero_growth_limit=2)
     confirmed.observe_tool(

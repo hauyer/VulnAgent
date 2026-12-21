@@ -74,9 +74,13 @@ def test_task_scope_is_attached_per_controlled_call(tmp_path: Path) -> None:
     client = NeuralRetrievalClient.from_settings(
         settings, batch_scope="run-1", task_scope="run-1:entry-a")
     assert "batch:run-1" in client.spend_scopes
-    assert "task:run-1:entry-a" in client.spend_scopes
+    # Embedding calls use a dedicated ``task:<scope>:embed`` namespace so
+    # retrieval usage never consumes (or seeds) the chat task quota.
+    assert "task:run-1:entry-a:embed" in client.spend_scopes
+    assert "task:run-1:entry-a" not in client.spend_scopes
     quotas = {row["scope"] for row in client.spend_ledger.snapshot()["quotas"]}
-    assert {"task:run-1:entry-a", "batch:run-1"} <= quotas
+    assert {"task:run-1:entry-a:embed", "batch:run-1"} <= quotas
+    assert "task:run-1:entry-a" not in quotas
 
 
 def test_enabled_but_unmetered_ledger_blocks_the_send(tmp_path: Path) -> None:

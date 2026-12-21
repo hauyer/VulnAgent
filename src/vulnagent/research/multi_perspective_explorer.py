@@ -101,7 +101,7 @@ class MultiPerspectiveConfig:
     #: stops the branch immediately; two consecutive zero-growth turns stop it
     #: before the fixed max_turns. ``unavailable``/timeout never counts.
     enable_early_stop_confirmed_micro_poc: bool = True
-    early_stop_zero_growth_turns: int = 2
+    early_stop_zero_growth_turns: int = 0
     enable_observation_compaction: bool = True
     #: Turn-0 deterministic repository atlas.  The browser already builds the
     #: package/entry/sink map; injecting it into every branch avoids paying a

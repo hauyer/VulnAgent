@@ -138,6 +138,7 @@ def apply_deterministic_l3(
     category_text: str = "",
     max_trace: int = 10,
     max_probe: int = 5,
+    enable_micro_probe: bool = True,
 ) -> dict[str, Any]:
     """Run zero-LLM trace + middleware + MicroPoC enrichment before reranking.
 
@@ -149,12 +150,18 @@ def apply_deterministic_l3(
     or refute a target vulnerability, and it never changes rank or skips the
     Skeptic. Attack-shaped values that the generic sandbox itself rejects are
     recorded as ``attack_blocked`` and do not masquerade as a target guard.
+
+    ``enable_micro_probe`` gates the sandbox probe loop: the batch CLI keeps it
+    off by default (``--enable-generic-micro-probe`` opts in) because the
+    generic probe adds latency without target-level gain; trace and middleware
+    enrichment still run.
     """
     from vulnagent.research.call_graph import inspect_middleware_chain
     from vulnagent.research.micro_poc_prover import MicroPoCProver, MicroProbe
 
     stats: dict[str, Any] = {
         "enabled": True,
+        "micro_probe_enabled": bool(enable_micro_probe),
         "trace_calls": 0,
         "trace_paths": 0,
         "middleware_calls": 0,
@@ -207,7 +214,11 @@ def apply_deterministic_l3(
         rec["l3_effective_middleware"] = route_args[:6]
         rec["l3_guard_context"] = _l3_guard_context(rec, len(route_args))
 
-    for rec in records[:max(0, int(max_probe))]:
+    # Generic sandbox probes are opt-in: without the flag the loop is skipped
+    # entirely (no subprocess spawn), keeping trace/middleware enrichment.
+    for rec in (
+        records[:max(0, int(max_probe))] if enable_micro_probe else []
+    ):
         kind = _l3_probe_kind(rec, category_text)
         if not kind:
             continue
@@ -1064,10 +1075,11 @@ async def _run_dual_parallel_localization(
     neural_reranker: Any | None = None,
     semantic_telemetry: dict[str, Any] | None = None,
     enable_observation_compaction: bool = True,
-    early_stop_zero_growth_turns: int = 2,
+    early_stop_zero_growth_turns: int = 0,
     enable_repo_atlas: bool = True,
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
+    enable_generic_micro_probe: bool = False,
     escalation_llm: Any | None = None,
     enable_tiered_escalation: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -1602,6 +1614,7 @@ async def _run_dual_parallel_localization(
         category_text=f"{cat_l1} {cat_l2}",
         max_trace=10,
         max_probe=5,
+        enable_micro_probe=bool(enable_generic_micro_probe),
     )
     if l3_telemetry.get("score_changed"):
         scored_primary.sort(key=lambda r: (-float(r["score"]), r["key"]))
@@ -2157,7 +2170,7 @@ async def interactive_localize_with_code_browser(
     enable_verifier: bool = False,
     verifier_max_turns: int = 3,
     enable_observation_compaction: bool = True,
-    early_stop_zero_growth_turns: int = 2,
+    early_stop_zero_growth_turns: int = 0,
     reranker: Any | None = None,
     localization_strategy: str = "single_explorer",
     dual_max_turns: int = 7,
@@ -2172,6 +2185,7 @@ async def interactive_localize_with_code_browser(
     enable_repo_atlas: bool = True,
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
+    enable_generic_micro_probe: bool = False,
     escalation_llm: Any | None = None,
     enable_tiered_escalation: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -2207,7 +2221,13 @@ async def interactive_localize_with_code_browser(
 
     source_root = Path(root).resolve()
     browser = WorkspaceCodeBrowser(source_root)
-    if enable_micro_poc_tool:
+    # The generic MicroSandboxRuntime probe is opt-in on the hot path: when
+    # ``enable_generic_micro_probe`` is False neither the sandbox runtime nor
+    # the ``code.prove_micro_poc`` tool is installed, even if the legacy
+    # ``enable_micro_poc_tool`` switch is still True.
+    effective_micro_probe = bool(
+        enable_micro_poc_tool and enable_generic_micro_probe)
+    if effective_micro_probe:
         from vulnagent.research.micro_sandbox_runtime import MicroSandboxRuntime
 
         browser.micro_poc_runtime = MicroSandboxRuntime()
@@ -2377,7 +2397,8 @@ async def interactive_localize_with_code_browser(
             early_stop_zero_growth_turns=early_stop_zero_growth_turns,
             enable_repo_atlas=enable_repo_atlas,
             enable_trace_calls_tool=enable_trace_calls_tool,
-            enable_micro_poc_tool=enable_micro_poc_tool,
+            enable_micro_poc_tool=effective_micro_probe,
+            enable_generic_micro_probe=enable_generic_micro_probe,
             escalation_llm=escalation_llm,
             enable_tiered_escalation=enable_tiered_escalation,
         )
@@ -2388,21 +2409,21 @@ async def interactive_localize_with_code_browser(
             include_symbol_tools=enable_symbol_tools,
             include_semantic=semantic_index is not None,
             enable_trace_calls=enable_trace_calls_tool,
-            enable_micro_poc=enable_micro_poc_tool,
+            enable_micro_poc=effective_micro_probe,
             enable_repo_map=enable_repo_atlas,
         ),
         tool_descriptions=browser.tool_descriptions(
             include_symbol_tools=enable_symbol_tools,
             include_semantic=semantic_index is not None,
             enable_trace_calls=enable_trace_calls_tool,
-            enable_micro_poc=enable_micro_poc_tool,
+            enable_micro_poc=effective_micro_probe,
             enable_repo_map=enable_repo_atlas,
         ),
         tool_schemas=browser.tool_schemas(
             include_symbol_tools=enable_symbol_tools,
             include_semantic=semantic_index is not None,
             enable_trace_calls=enable_trace_calls_tool,
-            enable_micro_poc=enable_micro_poc_tool,
+            enable_micro_poc=effective_micro_probe,
             enable_repo_map=enable_repo_atlas,
         ),
         config=InteractiveLoopConfig(

@@ -61,6 +61,8 @@ from vulnagent.llm.spend_ledger import (
     SpendBlocked,
     SpendLedger,
     day_scope,
+    inflight_backoff_delays,
+    is_inflight_block,
     new_attempt_id,
 )
 from vulnagent.llm.usage_accounting import reported_tokens, usage_state
@@ -167,6 +169,8 @@ class RetrievalTelemetry:
     retry_attempts: int = 0
     denied_attempts: int = 0
     blocked_attempts: int = 0
+    # Transient ``inflight_limit`` collisions absorbed by bounded backoff.
+    inflight_backoff_waits: int = 0
 
     # Usage accounting: unknown is not zero.
     known_total_tokens: int = 0
@@ -246,6 +250,7 @@ class RetrievalTelemetry:
             "retry_attempts": self.retry_attempts,
             "denied_attempts": self.denied_attempts,
             "blocked_attempts": self.blocked_attempts,
+            "inflight_backoff_waits": self.inflight_backoff_waits,
             # Usage truth.
             "known_total_tokens": self.known_total_tokens,
             "reported_tokens": self.known_total_tokens if complete else None,
@@ -368,6 +373,7 @@ class NeuralRetrievalClient:
         max_total_http_attempts: int | None = None,
         pacer: RequestPacer | None = None,
         require_usage_reporting: bool = False,
+        inflight_retry_delays: Sequence[float] | None = None,
     ) -> None:
         if not str(base_url or "").strip():
             raise ValueError("retrieval base_url is required")
@@ -404,6 +410,13 @@ class NeuralRetrievalClient:
         self.spend_scopes = tuple(spend_scopes or ())
         self.spend_metadata = dict(spend_metadata or {})
         self.require_usage_reporting = bool(require_usage_reporting)
+        # Bounded jittered waits before giving up on a transient inflight_limit
+        # collision (<= 3 waits, <= 6 s total by default).
+        self.inflight_retry_delays: tuple[float, ...] = (
+            tuple(float(delay) for delay in inflight_retry_delays)
+            if inflight_retry_delays is not None
+            else inflight_backoff_delays()
+        )
         self.max_total_http_attempts = (
             None if max_total_http_attempts is None
             else max(1, int(max_total_http_attempts))
@@ -440,15 +453,17 @@ class NeuralRetrievalClient:
         effective_policy = policy or RemoteCallPolicy.from_settings(cfg)
         ledger = spend_ledger
         if ledger is None and bool(getattr(cfg, "model_budget_enforced", True)):
-            ledger = SpendLedger.from_settings(
-                cfg, batch_scope=batch_scope, task_scope=task_scope)
+            # The task scope is seeded below as an *embedding* quota
+            # (``task:<scope>:embed``), never as the chat ``task:<scope>`` one.
+            ledger = SpendLedger.from_settings(cfg, batch_scope=batch_scope)
         scopes: list[str] = []
         if ledger is not None:
             scopes = ["account:local-gateway", day_scope()]
             if batch_scope:
                 scopes.append(f"batch:{batch_scope}")
             if task_scope:
-                scopes.append(f"task:{task_scope}")
+                embed_scope = ledger.ensure_embed_task_scope(task_scope)
+                scopes.append(embed_scope or f"task:{task_scope}:embed")
         pacer = shared_pacer(
             f"{cfg.deepseek_base_url}|{getattr(cfg, 'embedding_model', 'bge-m3')}",
             int(getattr(cfg, "embedding_requests_per_window",
@@ -536,10 +551,26 @@ class NeuralRetrievalClient:
             # 1. Authorization is decided from the real payload, not metadata.
             self.policy.require(operation, contains_source=contains_source)
             # 2. Reserve request/bytes atomically before anything leaves.
+            #    A transient ``inflight_limit`` collision is retried with a
+            #    bounded jittered wait instead of failing the call as blocked.
             attempt_id = new_attempt_id(f"{operation}-{stage}")
-            self._reserve_attempt(
-                attempt_id, body_bytes, operation,
-                logical_call_id=logical_call_id)
+            inflight_waits = 0
+            while True:
+                try:
+                    self._reserve_attempt(
+                        attempt_id, body_bytes, operation,
+                        logical_call_id=logical_call_id)
+                    break
+                except SpendBlocked as exc:
+                    if (
+                        not is_inflight_block(exc)
+                        or inflight_waits >= len(self.inflight_retry_delays)
+                    ):
+                        raise
+                    delay = self.inflight_retry_delays[inflight_waits]
+                    inflight_waits += 1
+                    self.telemetry.inflight_backoff_waits += 1
+                    self._sleep(delay)
             attempts += 1
             self.telemetry.http_attempts += 1
             if stage == "embed":

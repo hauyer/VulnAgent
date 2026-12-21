@@ -780,7 +780,17 @@ class PatchInvestigationAgent:
             + f"STEP {step}/{self.max_steps}\n"
             "You must call submit_patch_plan by the second-to-last step; "
             "further read-only calls after that are rejected.\n"
-            "OBSERVED:\n" + ("\n".join(observed) if observed else "(none)")
+            + (
+                f"CONVERGENCE OVERRIDE — step {step}/{self.max_steps} is the "
+                "second-to-last step: stop reading and converge NOW. Call "
+                "submit_patch_plan with your best concrete edits, or, if the "
+                "evidence cannot support a defensible fix, reply exactly "
+                '{"tool":"abstain","arguments":{"reason":"<why no patch is '
+                'defensible>"}} to end this round honestly.\n'
+                if self.max_steps >= 2 and step >= self.max_steps - 1
+                else ""
+            )
+            + "OBSERVED:\n" + ("\n".join(observed) if observed else "(none)")
         )
 
     async def run(self, task: str) -> dict[str, Any]:
@@ -846,6 +856,19 @@ class PatchInvestigationAgent:
                     '"tool" and "arguments"')
                 continue
             tool, arguments = action
+            if tool == "abstain":
+                # Explicit, honest exit from the convergence override: no
+                # defensible patch can be compiled from the observations.
+                reason = str(arguments.get("reason") or "").strip()[:400]
+                self.trace.append({
+                    "step": step, "tool": "abstain",
+                    "status": "abstained", "reason": reason})
+                return {"schema": "patch-investigation/1",
+                        "status": "abstained", "steps": step,
+                        "reason": reason,
+                        "probe_calls": int(probed),
+                        "trace": list(self.trace),
+                        "compile": self.last_compile}
             handler = allowed.get(tool)
             if handler is None:
                 self.trace.append({"step": step, "status": "unknown_tool",

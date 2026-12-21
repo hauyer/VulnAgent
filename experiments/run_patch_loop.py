@@ -399,6 +399,22 @@ def prepare_behavior_receipt(
     return record, patched_sha
 
 
+def patch_loop_task_scope(target: str, arm: str, run_id: str) -> str:
+    """Build the per-run ledger task scope ``<target>:<arm>:<run_id>``.
+
+    Previously every arm and every rerun shared one ``task:arvo_<id>`` quota,
+    so a single exhausted run refused all later arms with
+    ``quota_missing_or_exhausted``. Keying the scope by arm and run id gives
+    each invocation its own seeded quota inside the same ledger, so targets
+    like 44574/37575 always land rows in the shared ledger.
+    """
+
+    clean_target = str(target or "").strip() or "unknown-target"
+    clean_arm = str(arm or "").strip() or "default"
+    clean_run = str(run_id or "").strip() or "run"
+    return f"{clean_target}:{clean_arm}:{clean_run}"
+
+
 async def main_async(args: argparse.Namespace) -> int:
     settings = get_settings()
     from vulnagent.llm.router import LLMRouter
@@ -408,9 +424,13 @@ async def main_async(args: argparse.Namespace) -> int:
     if args.model and hasattr(llm, "with_model"):
         llm = llm.with_model(args.model)
     generation_run_id = f"patch-loop-{uuid.uuid4().hex[:10]}"
+    arm = str(getattr(args, "arm", "") or "").strip() or str(
+        args.generator or "legacy")
+    task_scope_name = patch_loop_task_scope(
+        args.task, arm, generation_run_id)
     generation_ledger = getattr(llm, "spend_ledger", None)
     task_scope = (
-        generation_ledger.ensure_task_scope(args.task)
+        generation_ledger.ensure_task_scope(task_scope_name)
         if generation_ledger is not None else None)
     spend_scopes = (task_scope,) if task_scope else ()
 
@@ -835,6 +855,9 @@ async def main_async(args: argparse.Namespace) -> int:
         "root_cause": args.root_cause,
         "model": getattr(llm, "model", ""),
         "generator": args.generator,
+        "arm": arm,
+        "run_id": generation_run_id,
+        "task_scope": task_scope or "",
         "runtime_probe": bool(args.runtime_probe),
         "stress_gate": bool(args.stress_gate),
         "behavior_receipts": bool(suite is not None),
@@ -934,6 +957,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--generator", choices=("legacy", "investigator"),
                         default="legacy",
                         help="legacy = one-shot diff prompt; investigator = bounded read-only tool loop")
+    parser.add_argument("--arm", default="",
+                        help="optional arm label for the per-run ledger task scope "
+                             "task:<target>:<arm>:<run_id> (defaults to --generator)")
     parser.add_argument("--provider", default="deepseek")
     parser.add_argument("--model", default="")
     parser.add_argument(

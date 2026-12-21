@@ -293,30 +293,75 @@ def _micro_poc_confirmed(payload: Mapping[str, Any]) -> bool:
     )
 
 
+#: Opt-in zero-growth early stop must never cut a shallow branch: the minimum
+#: consecutive zero-growth turns any positive limit is raised to.
+MIN_ZERO_GROWTH_TURNS = 5
+
+#: ``code.inspect_function_ops`` op kinds that mark a real dangerous sink.
+_SINK_OP_KINDS = frozenset({
+    "exec_cmd", "dynamic_load", "io_fs", "db_store", "network",
+})
+
+
+def _payload_touches_sink(payload: Mapping[str, Any]) -> bool:
+    """True when an ``inspect_function_ops`` result names a sink operation."""
+
+    ops = payload.get("ops")
+    if isinstance(ops, list):
+        for op in ops:
+            if (
+                isinstance(op, Mapping)
+                and str(op.get("op_kind") or "") in _SINK_OP_KINDS
+            ):
+                return True
+    text = str(payload.get("ops_text") or "")
+    return any(f"[{kind}]" in text for kind in _SINK_OP_KINDS)
+
+
 @dataclass(slots=True)
 class EarlyStopGate:
     """Cross-branch convergence signal for one interactive branch.
 
     A zero-growth turn means the graph gained neither a node nor an edge. When
-    ``zero_growth_limit`` is positive, consecutive zero-growth turns stop the
-    branch before ``max_turns`` (the multi-perspective explorer opts in). A
-    cross-file trace plus a real micro-PoC ``confirmed`` result stops it
-    immediately; ``unavailable``/``refuted``/timeout never satisfy this gate.
+    ``zero_growth_limit`` is positive (explicit opt-in), consecutive zero-growth
+    turns stop the branch before ``max_turns`` — but only after the branch has
+    actually reached at least one sink or route, and never before
+    :data:`MIN_ZERO_GROWTH_TURNS` zero-growth turns (a configured smaller limit
+    is raised to the floor). A cross-file trace plus a real micro-PoC
+    ``confirmed`` result stops it immediately; ``unavailable``/``refuted``/
+    timeout never satisfy this gate.
     """
 
     zero_growth_limit: int = 0
     cross_file_trace: bool = False
     micro_poc_confirmed: bool = False
+    sink_or_route_reached: bool = False
     zero_growth_turns: int = 0
     turns_observed: int = 0
     previous_nodes: int = -1
     previous_edges: int = -1
+
+    def __post_init__(self) -> None:
+        if self.zero_growth_limit < 0:
+            self.zero_growth_limit = 0
+        elif 0 < self.zero_growth_limit < MIN_ZERO_GROWTH_TURNS:
+            self.zero_growth_limit = MIN_ZERO_GROWTH_TURNS
 
     def observe_tool(self, tool_name: str, payload: Mapping[str, Any]) -> None:
         if tool_name == "code.trace_calls" and _trace_is_cross_file(payload):
             self.cross_file_trace = True
         elif tool_name == "code.prove_micro_poc" and _micro_poc_confirmed(payload):
             self.micro_poc_confirmed = True
+        elif tool_name == "code.list_entrypoints":
+            if int(payload.get("total_matched") or 0) > 0 or str(
+                    payload.get("entries_text") or "").strip():
+                self.sink_or_route_reached = True
+        elif tool_name == "code.inspect_function_ops":
+            if _payload_touches_sink(payload):
+                self.sink_or_route_reached = True
+        elif tool_name == "code.diff_sibling_routes":
+            if isinstance(payload.get("anomalies"), list) and payload.get("anomalies"):
+                self.sink_or_route_reached = True
 
     def observe_turn(self, *, nodes: int, edges: int) -> str:
         self.turns_observed += 1
@@ -330,6 +375,7 @@ class EarlyStopGate:
             return "micro_poc_confirmed"
         if (
             self.zero_growth_limit > 0
+            and self.sink_or_route_reached
             and self.turns_observed >= 2
             and self.zero_growth_turns >= self.zero_growth_limit
         ):
@@ -1047,6 +1093,8 @@ class InteractiveAgentLoop:
                 "zero_growth_turns": early_stop_gate.zero_growth_turns,
                 "cross_file_trace": early_stop_gate.cross_file_trace,
                 "micro_poc_confirmed": early_stop_gate.micro_poc_confirmed,
+                "sink_or_route_reached": early_stop_gate.sink_or_route_reached,
+                "zero_growth_limit": early_stop_gate.zero_growth_limit,
             },
             "total_cost": round(total_cost, 6),
             "elapsed_seconds": elapsed_seconds,
@@ -1847,6 +1895,8 @@ class InteractiveAgentLoop:
                 "zero_growth_turns": early_stop_gate.zero_growth_turns,
                 "cross_file_trace": early_stop_gate.cross_file_trace,
                 "micro_poc_confirmed": early_stop_gate.micro_poc_confirmed,
+                "sink_or_route_reached": early_stop_gate.sink_or_route_reached,
+                "zero_growth_limit": early_stop_gate.zero_growth_limit,
             },
             "total_cost": round(total_cost, 6),
             "elapsed_seconds": elapsed_seconds,

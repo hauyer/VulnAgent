@@ -631,7 +631,8 @@ def test_settings_default_bm25_prefilter_is_250() -> None:
 
     assert Settings().semantic_bm25_prefilter_top_k == 250
     assert Settings().enable_observation_compaction is True
-    assert Settings().early_stop_zero_growth_turns == 2
+    # P0-4: zero-growth early stop is opt-in; the default must be off.
+    assert Settings().early_stop_zero_growth_turns == 0
 
 
 def test_bm25_prefilter_disabled_is_a_noop() -> None:

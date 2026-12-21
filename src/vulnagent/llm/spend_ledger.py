@@ -24,13 +24,14 @@ points and USD from being added together by accident.
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from vulnagent.settings import Settings
 
@@ -93,6 +94,63 @@ def day_scope(moment: datetime | None = None) -> str:
     return f"day:{stamp.date().isoformat()}"
 
 
+#: A transient ``inflight_limit`` refusal is a concurrency collision, not an
+#: exhausted budget: wait briefly (jittered) and try to reserve again before
+#: reporting the call as blocked.  The schedule is capped at three waits and
+#: six seconds in total so an interactive turn never stalls for long.
+INFLIGHT_RETRY_MAX_ATTEMPTS = 3
+INFLIGHT_RETRY_TOTAL_SECONDS = 6.0
+INFLIGHT_RETRY_BASE_SECONDS = 0.25
+INFLIGHT_RETRY_MAX_SINGLE_SECONDS = 2.0
+
+
+def inflight_backoff_delays(
+    *,
+    attempts: int = INFLIGHT_RETRY_MAX_ATTEMPTS,
+    total_seconds: float = INFLIGHT_RETRY_TOTAL_SECONDS,
+    base_seconds: float = INFLIGHT_RETRY_BASE_SECONDS,
+    max_single_seconds: float = INFLIGHT_RETRY_MAX_SINGLE_SECONDS,
+    random_source: Callable[[], float] | None = None,
+) -> tuple[float, ...]:
+    """Return a bounded, jittered wait schedule for ``inflight_limit`` blocks.
+
+    Each step grows exponentially from ``base_seconds`` up to
+    ``max_single_seconds`` and is scaled by a jitter factor in ``[0.5, 1.0)``
+    so two contenders that collided rarely wake at the same instant.  The
+    returned delays never exceed ``attempts`` entries or ``total_seconds``.
+    """
+
+    if attempts <= 0 or total_seconds <= 0:
+        return ()
+    rand = random_source or random.random
+    delays: list[float] = []
+    spent = 0.0
+    for index in range(int(attempts)):
+        remaining = total_seconds - spent
+        if remaining <= 0:
+            break
+        ceiling = min(
+            max(0.0, float(max_single_seconds)),
+            max(0.0, float(base_seconds)) * (2 ** index),
+        )
+        if ceiling <= 0:
+            break
+        draw = float(rand())
+        jitter = 0.5 + 0.5 * max(0.0, min(1.0, draw))
+        delay = min(ceiling * jitter, remaining)
+        if delay <= 0:
+            break
+        delays.append(delay)
+        spent += delay
+    return tuple(delays)
+
+
+def is_inflight_block(exc: BaseException) -> bool:
+    """True only for the transient concurrency refusal of the spend ledger."""
+
+    return isinstance(exc, SpendBlocked) and getattr(exc, "reason", "") == "inflight_limit"
+
+
 class SpendLedger:
     """SQLite-backed quota ledger shared by every process on this machine."""
 
@@ -141,6 +199,10 @@ class SpendLedger:
         self.require_token_upper_bound = bool(require_token_upper_bound)
         self._daily_limits: tuple[int, int, int] | None = None
         self._task_limits: tuple[int, int, int] | None = None
+        # Embedding/rerank calls get their own task quota namespace
+        # (``task:<scope>:embed``) so an indexing pass cannot exhaust the chat
+        # budget of the same task.
+        self._task_embed_limits: tuple[int, int, int] | None = None
         self._seeded_day: str | None = None
         self._seeded_tasks: set[str] = set()
         self._connection = sqlite3.connect(
@@ -373,7 +435,15 @@ class SpendLedger:
                         if int(inflight["n"] or 0) >= self.max_inflight_attempts:
                             raise SpendBlocked("inflight_limit", scope=key)
                 if block_on_unresolved:
-                    for key in keys:
+                    # Isolate the block to the narrowest scope this call owns:
+                    # an unresolved attempt in one task must not lock the whole
+                    # account. ``task:*`` wins over ``batch:*``; calls with no
+                    # task/batch attribution still check every scope they touch
+                    # (account/day), preserving the strict-budget default.
+                    narrow = [key for key in keys if key.startswith("task:")]
+                    if not narrow:
+                        narrow = [key for key in keys if key.startswith("batch:")]
+                    for key in (narrow or list(keys)):
                         unresolved = self._connection.execute(
                             """
                             SELECT COUNT(*) AS n FROM attempts AS a
@@ -1014,6 +1084,14 @@ class SpendLedger:
             2 ** 31 - 1,
             int(getattr(settings, "model_task_token_budget", 50_000)),
         )
+        # Embedding/rerank calls use their own task namespace and token budget
+        # (``MODEL_TASK_EMBED_TOKEN_BUDGET``, default 150k): sharing the chat
+        # task quota let a semantic-index build exhaust the answer loop's quota.
+        ledger._task_embed_limits = (
+            int(getattr(settings, "model_task_request_budget", 30)),
+            2 ** 31 - 1,
+            int(getattr(settings, "model_task_embed_token_budget", 150_000)),
+        )
         return ledger
 
     # ------------------------------------------------------- lifetime scopes
@@ -1040,6 +1118,22 @@ class SpendLedger:
             self._seeded_tasks.add(scope)
         return scope
 
+    def ensure_embed_task_scope(self, task_scope: str) -> str | None:
+        """Seed the separate embedding/rerank quota for one task.
+
+        Retrieval calls charge ``task:<scope>:embed`` instead of the chat
+        ``task:<scope>`` quota, so an index build and the interactive answer
+        loop no longer drain one shared request/token budget.
+        """
+
+        if self._task_embed_limits is None or not task_scope:
+            return None
+        scope = f"task:{task_scope}:embed"
+        if scope not in self._seeded_tasks:
+            self.ensure_quota(SpendQuota(scope, *self._task_embed_limits))
+            self._seeded_tasks.add(scope)
+        return scope
+
     def effective_scopes(self, scopes: Iterable[str]) -> list[str]:
         """Replace a stale ``day:*`` scope with the current UTC day."""
 
@@ -1051,10 +1145,16 @@ class SpendLedger:
 
 
 __all__ = [
+    "INFLIGHT_RETRY_BASE_SECONDS",
+    "INFLIGHT_RETRY_MAX_ATTEMPTS",
+    "INFLIGHT_RETRY_MAX_SINGLE_SECONDS",
+    "INFLIGHT_RETRY_TOTAL_SECONDS",
     "LEDGER_SCHEMA",
     "SpendBlocked",
     "SpendLedger",
     "SpendQuota",
     "day_scope",
+    "inflight_backoff_delays",
+    "is_inflight_block",
     "new_attempt_id",
 ]

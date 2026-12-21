@@ -239,6 +239,10 @@ class Settings(BaseSettings):
     model_account_token_budget: int | None = None
     model_task_request_budget: int = 30
     model_task_token_budget: int = 50_000
+    # Embedding/rerank calls charge a separate ``task:<scope>:embed`` quota so
+    # a semantic index build cannot exhaust the chat task budget. 150k tokens
+    # covers a BM25-prefiltered 250-chunk build on a large repository.
+    model_task_embed_token_budget: int = 150_000
     model_batch_request_budget: int = 150
     # No trusted pre-send token upper bound exists, so N concurrent attempts can
     # each pass the same balance check. This caps how many are in flight per
@@ -275,10 +279,11 @@ class Settings(BaseSettings):
     semantic_cache_dir: str = "_external/semantic_cache"
     #: Model-facing observation diet. These are *view* switches only: raw tool
     #: outputs and evidence bytes are never modified. Zero-growth early stop is
-    #: opt-in for the multi-perspective explorer; the ordinary single loop keeps
-    #: its legacy stall-stop-loss semantics.
+    #: an explicit opt-in (default 0 = off): a 2-turn cutoff halved 15/20
+    #: entries before they could reach a sink or route. When enabled, the gate
+    #: enforces a floor of 5 turns and requires at least one sink/route reached.
     enable_observation_compaction: bool = True
-    early_stop_zero_growth_turns: int = 2
+    early_stop_zero_growth_turns: int = 0
     # The gateway meters *requests* (~30/min) and hard-caps 32 inputs per
     # embedding call, so the client paces itself just under the request budget.
     embedding_batch_size: int = 32
@@ -405,6 +410,7 @@ class Settings(BaseSettings):
         "model_daily_token_budget",
         "model_task_request_budget",
         "model_task_token_budget",
+        "model_task_embed_token_budget",
         "model_batch_request_budget",
         "embedding_max_total_http_attempts",
         "escalation_max_output_tokens",

@@ -38,7 +38,13 @@ from vulnagent.llm.call_context import (
 )
 from vulnagent.llm.effort import ReasoningEffort
 from vulnagent.llm.remote_policy import RemoteCallPolicy
-from vulnagent.llm.spend_ledger import SpendBlocked, SpendLedger, new_attempt_id
+from vulnagent.llm.spend_ledger import (
+    SpendBlocked,
+    SpendLedger,
+    inflight_backoff_delays,
+    is_inflight_block,
+    new_attempt_id,
+)
 from vulnagent.llm.task_deadline import (
     remaining_model_budget_seconds,
     remaining_request_budget_seconds,
@@ -651,8 +657,24 @@ class OpenAICompatibleLLM(BaseLLM):
                 json.dumps(payload, ensure_ascii=False).encode("utf-8"))
             self._authorize_chat(export_source)
             attempt_id = new_attempt_id("chat")
-            self._reserve_chat_attempt(
-                attempt_id, body_bytes, logical_call_id)
+            # A transient ``inflight_limit`` collision (another attempt in the
+            # same scope is in flight) is retried with a bounded jittered wait
+            # instead of surfacing as a terminal budget refusal.
+            inflight_waits = 0
+            while True:
+                try:
+                    self._reserve_chat_attempt(
+                        attempt_id, body_bytes, logical_call_id)
+                    break
+                except SpendBlocked as exc:
+                    if not is_inflight_block(exc):
+                        raise
+                    delays = inflight_backoff_delays()
+                    if inflight_waits >= len(delays):
+                        raise
+                    delay = delays[inflight_waits]
+                    inflight_waits += 1
+                    await asyncio.sleep(delay)
             try:
                 response = await client.post(
                     f"{self.base_url}/chat/completions",
