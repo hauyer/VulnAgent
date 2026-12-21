@@ -966,11 +966,14 @@ async def main_async(args: argparse.Namespace) -> int:
                          "the diff only.",
             )
             consecutive_failures += 1
-            require_probe = bool(
-                args.generator == "investigator" and args.runtime_probe)
+            # The failure evidence is already structured in the next prompt;
+            # do not hard-gate submission on a runtime probe that may fail to
+            # compile and burn the whole round budget.
+            require_probe = False
             prior_observation = (
-                "The previous round produced no parsable diff. Take a runtime "
-                "probe before planning again.\n" + (suggestion.note or ""))[:2500]
+                "The previous round produced no parsable diff. Use the exact "
+                "failure evidence below and submit a concrete edit next round.\n"
+                + (suggestion.note or ""))[:2500]
             continue
         print(f"[round {round_index}] running container validation ...")
         raw_diff = suggestion.diff_text
@@ -991,7 +994,7 @@ async def main_async(args: argparse.Namespace) -> int:
             rounds.append(record)
             print(json.dumps(record, ensure_ascii=False))
             consecutive_failures += 1
-            require_probe = True
+            require_probe = False
             prior_observation = (
                 "You resubmitted a byte-identical diff. It cannot change the "
                 "build. Edit the statement that performs the unsafe operation, "
@@ -1031,8 +1034,7 @@ async def main_async(args: argparse.Namespace) -> int:
             rounds.append(record)
             print(json.dumps(record, ensure_ascii=False))
             consecutive_failures += 1
-            require_probe = bool(
-                args.generator == "investigator" and args.runtime_probe)
+            require_probe = False
             prior_observation = (
                 "Your edit rebuilt to a binary identical to an earlier round "
                 "or the vulnerable baseline, so it has no observable effect. "
@@ -1139,8 +1141,11 @@ async def main_async(args: argparse.Namespace) -> int:
 
         success = bool(outcome.verified and stress_clean)
         consecutive_failures = 0 if success else consecutive_failures + 1
-        require_probe = bool(
-            not success and args.generator == "investigator" and args.runtime_probe)
+        # Every failed validation round now carries a precise sanitizer stack,
+        # LSan stack, or ft-collapse diagnosis. Keep the probe tool available
+        # but never hard-block the next submission on it (observed deadlock:
+        # probe_required -> compile_failed on the final step -> budget_exhausted).
+        require_probe = False
         prior_observation = "" if success else feedback[:6000]
 
     last_stress = next(

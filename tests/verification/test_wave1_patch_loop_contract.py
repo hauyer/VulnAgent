@@ -650,6 +650,7 @@ def test_stress_failure_stack_is_injected_into_next_round(
     assert "frame_5" not in feedback
     assert "Layer B ERROR + top 5 frames" in feedback
     assert "plist_new_key" in feedback
+    assert round2_kwargs.get("require_probe") is False
 
 
 def test_regression_ft_collapse_is_injected_into_next_round(
