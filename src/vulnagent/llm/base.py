@@ -107,6 +107,9 @@ class LLMResponse:
     provider_fingerprint: str | None = None
     finish_reason: str | None = None
     tool_calls: tuple[LLMToolCall, ...] = ()
+    #: Number of bounded ``max_tokens`` upgrades issued because a reasoning
+    #: model hit ``finish_reason=length`` before emitting final content.
+    reasoning_token_escalation: int = 0
 
 
 @dataclass(frozen=True, slots=True)

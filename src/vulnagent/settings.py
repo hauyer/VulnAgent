@@ -37,7 +37,9 @@ class Settings(BaseSettings):
     escalation_base_url: str = ""
     escalation_model: str = ""
     escalation_timeout_seconds: float = 300.0
-    escalation_max_output_tokens: int = 1536
+    # Strong-reasoning models (e.g. deepseek-v4.1-flash) can spend >8k tokens on
+    # reasoning_content before emitting content; 1536 truncated every call.
+    escalation_max_output_tokens: int = 12288
     escalation_token_budget: int = 50_000
     escalation_request_budget: int = 30
     deepseek_input_cost_per_million: float | None = None

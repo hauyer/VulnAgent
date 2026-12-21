@@ -70,6 +70,7 @@ class LLMProviderError(RuntimeError):
         usage: LLMUsage | None = None,
         request_id: str | None = None,
         finish_reason: str | None = None,
+        reasoning_token_escalation: int = 0,
     ) -> None:
         super().__init__(message)
         self.category = category
@@ -92,6 +93,7 @@ class LLMProviderError(RuntimeError):
             and re.fullmatch(r"[A-Za-z0-9_.:-]+", finish_reason)
             else None
         )
+        self.reasoning_token_escalation = max(0, int(reasoning_token_escalation))
 
 
 class OpenAICompatibleLLM(BaseLLM):
@@ -117,6 +119,12 @@ class OpenAICompatibleLLM(BaseLLM):
     max_total_retry_delay_seconds = 120.0
     max_request_concurrency = 4
     supports_native_tools: bool = True
+    # A reasoning model that burns the whole output budget on reasoning_content
+    # returns finish_reason=length with empty content. Retrying with the same
+    # max_tokens just burns another paid attempt; escalate on this bounded
+    # ladder instead (at most two upgrades, capped at 16384 output tokens).
+    reasoning_escalation_max_upgrades = 2
+    reasoning_escalation_max_tokens_ceiling = 16_384
 
     @property
     def capabilities(self) -> LLMCapabilities:
@@ -280,6 +288,8 @@ class OpenAICompatibleLLM(BaseLLM):
         # default treats a chat request as potential source export; callers that
         # only send public advisory text may pass ``contains_source=False``.
         self.chat_contains_source = bool(chat_contains_source)
+        # Operational counter only; reasoning_content itself is never retained.
+        self.reasoning_token_escalations = 0
 
     def with_model(
         self,
@@ -618,6 +628,7 @@ class OpenAICompatibleLLM(BaseLLM):
         attempts: list[LLMProviderAttempt], started: float,
         contains_source: bool | None = None,
         deadline_seconds: float | None = None,
+        attempt_offset: int = 0,
     ) -> tuple[dict[str, Any], str | None]:
         """Issue bounded, classified retries for a pure model request.
 
@@ -650,6 +661,7 @@ class OpenAICompatibleLLM(BaseLLM):
             )
 
         for attempt_no in range(1, maximum_attempts + 1):
+            recorded_attempt = int(attempt_offset) + attempt_no
             await self._wait_for_request_slot()
             attempt_started_at = datetime.now(timezone.utc).isoformat()
             attempt_started = monotonic()
@@ -687,7 +699,7 @@ class OpenAICompatibleLLM(BaseLLM):
             except asyncio.CancelledError:
                 self._park_chat_attempt(attempt_id, "cancelled")
                 self._record_attempt(
-                    attempts, attempt=attempt_no,
+                    attempts, attempt=recorded_attempt,
                     status="cancelled_remote_outcome_unknown",
                     started_at=attempt_started_at, started=attempt_started,
                     error_category="cancelled", request_id=None,
@@ -711,7 +723,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 )
                 can_retry = bool(delay is not None and retry_fits(delay))
                 self._record_attempt(
-                    attempts, attempt=attempt_no,
+                    attempts, attempt=recorded_attempt,
                     status="transient_transport_retry" if can_retry else "failed",
                     started_at=attempt_started_at, started=attempt_started,
                     error_category=category,
@@ -737,7 +749,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 )
                 self._park_chat_attempt(attempt_id, category)
                 self._record_attempt(
-                    attempts, attempt=attempt_no, status="remote_outcome_unknown",
+                    attempts, attempt=recorded_attempt, status="remote_outcome_unknown",
                     started_at=attempt_started_at, started=attempt_started,
                     error_category=category,
                 )
@@ -749,7 +761,7 @@ class OpenAICompatibleLLM(BaseLLM):
             except httpx.PoolTimeout as exc:
                 self._settle_chat_attempt(attempt_id, None)
                 self._record_attempt(
-                    attempts, attempt=attempt_no, status="failed",
+                    attempts, attempt=recorded_attempt, status="failed",
                     started_at=attempt_started_at, started=attempt_started,
                     error_category="local_pool_timeout",
                 )
@@ -760,7 +772,7 @@ class OpenAICompatibleLLM(BaseLLM):
             except httpx.HTTPError as exc:
                 self._park_chat_attempt(attempt_id, "provider_transport_error")
                 self._record_attempt(
-                    attempts, attempt=attempt_no, status="failed",
+                    attempts, attempt=recorded_attempt, status="failed",
                     started_at=attempt_started_at, started=attempt_started,
                     error_category="provider_transport_error",
                 )
@@ -784,7 +796,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 ) if can_retry else None
                 can_retry = bool(delay is not None and retry_fits(delay))
                 self._record_attempt(
-                    attempts, attempt=attempt_no,
+                    attempts, attempt=recorded_attempt,
                     status="rate_limited_retry" if can_retry else "rate_limited",
                     started_at=attempt_started_at, started=attempt_started,
                     status_code=status_code, error_category="rate_limited",
@@ -812,7 +824,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 dropped = self._degrade_payload_fields(payload)
                 if dropped:
                     self._record_attempt(
-                        attempts, attempt=attempt_no, status="degraded_retry",
+                        attempts, attempt=recorded_attempt, status="degraded_retry",
                         started_at=attempt_started_at, started=attempt_started,
                         status_code=status_code,
                         error_category="unsupported_payload_field",
@@ -835,7 +847,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 )
                 can_retry = bool(delay is not None and retry_fits(delay))
                 self._record_attempt(
-                    attempts, attempt=attempt_no,
+                    attempts, attempt=recorded_attempt,
                     status="server_error_retry" if can_retry else "failed",
                     started_at=attempt_started_at, started=attempt_started,
                     status_code=status_code, error_category="server_error",
@@ -864,7 +876,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 )
                 category = _http_status_category(status_code)
                 self._record_attempt(
-                    attempts, attempt=attempt_no, status="failed",
+                    attempts, attempt=recorded_attempt, status="failed",
                     started_at=attempt_started_at, started=attempt_started,
                     status_code=status_code, error_category=category,
                     request_id=request_id,
@@ -879,7 +891,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 self._settle_chat_attempt(
                     attempt_id, None, state="settled_unmetered")
                 self._record_attempt(
-                    attempts, attempt=attempt_no, status="invalid_response",
+                    attempts, attempt=recorded_attempt, status="invalid_response",
                     started_at=attempt_started_at, started=attempt_started,
                     status_code=status_code, error_category="invalid_response",
                     request_id=request_id,
@@ -894,7 +906,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 self._settle_chat_attempt(
                     attempt_id, None, state="settled_unmetered")
                 self._record_attempt(
-                    attempts, attempt=attempt_no, status="invalid_response",
+                    attempts, attempt=recorded_attempt, status="invalid_response",
                     started_at=attempt_started_at, started=attempt_started,
                     status_code=status_code, error_category="invalid_response",
                     request_id=request_id,
@@ -905,7 +917,7 @@ class OpenAICompatibleLLM(BaseLLM):
                     attempts=tuple(attempts),
                 )
             self._record_attempt(
-                attempts, attempt=attempt_no, status="response_received",
+                attempts, attempt=recorded_attempt, status="response_received",
                 started_at=attempt_started_at, started=attempt_started,
                 status_code=status_code, request_id=request_id,
             )
@@ -1152,6 +1164,56 @@ class OpenAICompatibleLLM(BaseLLM):
             payload[key] = value
         return payload
 
+    def _reasoning_only_length_truncation(
+        self,
+        data: Any,
+        *,
+        wire_to_logical: Mapping[str, str] | None,
+        allow_tool_calls_without_text: bool,
+    ) -> bool:
+        """True when the response spent its whole budget on reasoning.
+
+        Only ``finish_reason == "length"`` with reasoning text and neither final
+        content nor (when allowed) a valid tool call qualifies. The reasoning
+        text itself is inspected in memory and never logged or persisted.
+        """
+
+        if not isinstance(data, dict):
+            return False
+        try:
+            choice = data["choices"][0]
+            message = choice["message"]
+        except (KeyError, IndexError, TypeError):
+            return False
+        if not isinstance(choice, dict) or not isinstance(message, dict):
+            return False
+        if choice.get("finish_reason") != "length":
+            return False
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return False
+        if allow_tool_calls_without_text and _parse_tool_calls(
+            message.get("tool_calls"), wire_to_logical=wire_to_logical,
+        ):
+            return False
+        return any(
+            isinstance(message.get(field), str) and bool(message[field].strip())
+            for field in ("reasoning_content", "reasoning")
+        )
+
+    def _escalation_time_allows(self, started: float, deadline: float) -> bool:
+        """Remaining request/task wall-clock guard before another paid send."""
+
+        if deadline - (monotonic() - started) <= 0.25:
+            return False
+        for remaining in (
+            remaining_model_budget_seconds(),
+            remaining_request_budget_seconds(),
+        ):
+            if remaining is not None and remaining <= 0:
+                return False
+        return True
+
     async def _dispatch_chat_payload(
         self,
         payload: dict[str, Any],
@@ -1191,6 +1253,7 @@ class OpenAICompatibleLLM(BaseLLM):
             write=min(self.write_timeout_seconds, effective_deadline),
             pool=min(self.pool_timeout_seconds, effective_deadline),
         )
+        escalations = 0
         try:
             client_options = _httpx_environment_options(
                 self.base_url, transport=self._transport,
@@ -1203,11 +1266,54 @@ class OpenAICompatibleLLM(BaseLLM):
                         **client_options,
                     ) as client:
                         await self._begin_after_circuit_check(client, attempts)
-                        data, request_id = await self._post_with_retries(
-                            client, payload, attempts=attempts, started=call_started,
-                            contains_source=contains_source,
-                            deadline_seconds=effective_deadline,
-                        )
+                        while True:
+                            data, request_id = await self._post_with_retries(
+                                client, payload, attempts=attempts,
+                                started=call_started,
+                                contains_source=contains_source,
+                                deadline_seconds=effective_deadline,
+                                attempt_offset=sum(
+                                    1 for item in attempts if item.attempt > 0
+                                ),
+                            )
+                            if not self._reasoning_only_length_truncation(
+                                data,
+                                wire_to_logical=wire_to_logical,
+                                allow_tool_calls_without_text=(
+                                    allow_tool_calls_without_text),
+                            ):
+                                break
+                            current_budget = int(
+                                payload.get(self.max_tokens_field) or 0)
+                            if (
+                                escalations >= self.reasoning_escalation_max_upgrades
+                                or current_budget <= 0
+                                or current_budget >= (
+                                    self.reasoning_escalation_max_tokens_ceiling)
+                            ):
+                                break
+                            next_budget = min(
+                                current_budget * 2,
+                                self.reasoning_escalation_max_tokens_ceiling,
+                            )
+                            if next_budget <= current_budget:
+                                break
+                            if not self._escalation_time_allows(
+                                call_started, effective_deadline):
+                                break
+                            payload[self.max_tokens_field] = next_budget
+                            escalations += 1
+                            self.reasoning_token_escalations += 1
+                            # Counts and budgets only; never the reasoning text.
+                            LOGGER.info(
+                                "%s reasoning-only response hit "
+                                "finish_reason=length at %s=%d; retrying with "
+                                "%s=%d (%d/%d)",
+                                self.provider, self.max_tokens_field,
+                                current_budget, self.max_tokens_field,
+                                next_budget, escalations,
+                                self.reasoning_escalation_max_upgrades,
+                            )
             await self._record_circuit_result(category=None)
         except LLMProviderError as exc:
             await self._record_circuit_result(
@@ -1303,6 +1409,7 @@ class OpenAICompatibleLLM(BaseLLM):
                 message_text, category=category, attempts=tuple(attempts),
                 usage=usage, request_id=request_id,
                 finish_reason=finish_reason,
+                reasoning_token_escalation=escalations,
             )
         provider_fingerprint = data.get("system_fingerprint")
         if (not isinstance(provider_fingerprint, str)
@@ -1316,6 +1423,7 @@ class OpenAICompatibleLLM(BaseLLM):
             provider_fingerprint=provider_fingerprint,
             finish_reason=finish_reason,
             tool_calls=parsed_tool_calls,
+            reasoning_token_escalation=escalations,
         )
 
 
