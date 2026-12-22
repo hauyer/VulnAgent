@@ -1245,7 +1245,7 @@ async def _run_dual_parallel_localization(
     ensemble_passes: int = 1,
     reranker: Any | None = None,
     enable_skeptic: bool = False,
-    skeptic_top_k: int = 10,
+    skeptic_top_k: int = 6,
     neural_reranker: Any | None = None,
     semantic_telemetry: dict[str, Any] | None = None,
     enable_observation_compaction: bool = True,
@@ -1980,10 +1980,13 @@ async def _run_dual_parallel_localization(
             max_top=skeptic_top_k,
             max_contested=skeptic_top_k,
             # The Slice-First fast path uses one verdict request per candidate:
-            # no read-only probe loop, so the v4-flash budget covers Top-10
-            # within the time cap. The prompt still checks middleware and
-            # ownership from the deterministic guard context.
-            max_tool_calls=0,
+            # no read-only probe loop, so the v4-flash budget covers Top-6
+            # within the time cap.  ``max_tool_calls`` is a zero-token local
+            # disk quote-verification budget (not a model call); leaving it at
+            # zero made ``_decide`` return ``tool_budget_exhausted`` for every
+            # candidate.  Keep guard probes disabled and restore this budget.
+            max_tool_calls=max(10, int(skeptic_top_k)),
+            max_output_tokens=1024,
             # Match the ledger's default per-scope in-flight cap (2). The old
             # default 3 plus three concurrent Skeptic calls made one candidate
             # per entry die as ``SpendBlocked: inflight_limit``.
@@ -2035,6 +2038,8 @@ async def _run_dual_parallel_localization(
             "max_top": int(skeptic_top_k),
             "max_contested": int(skeptic_top_k),
             "max_guard_probes": int(verifier.max_guard_probes),
+            "max_tool_calls": int(verifier.max_tool_calls),
+            "max_output_tokens": int(verifier.max_output_tokens),
             "per_candidate_timeout_seconds": skeptic_timeout,
         }
         # The reviewer's own provider usage must reach the run ledger, otherwise
@@ -2543,7 +2548,7 @@ async def interactive_localize_with_code_browser(
     root: str | Path,
     llm: Any,
     *,
-    max_turns: int = 6,
+    max_turns: int = 4,
     max_findings: int = 12,
     seed_hits: list[FileHit] | None = None,
     fuse_deterministic: bool = False,
@@ -2555,14 +2560,14 @@ async def interactive_localize_with_code_browser(
     enable_observation_compaction: bool = True,
     early_stop_zero_growth_turns: int = 0,
     reranker: Any | None = None,
-    localization_strategy: str = "single_explorer",
+    localization_strategy: str = "single",
     dual_max_turns: int = 7,
     enable_guard_falsifier: bool = True,
     enable_frontier_exchange: bool = True,
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
     enable_skeptic: bool = False,
-    skeptic_top_k: int = 10,
+    skeptic_top_k: int = 6,
     semantic_index: Any | None = None,
     neural_reranker: Any | None = None,
     audit_bundle: dict[str, Any] | None = None,
@@ -2664,6 +2669,15 @@ async def interactive_localize_with_code_browser(
         "packet_brief_chars": 0,
     }
     packet_brief = ""
+    prebrief_text = ""
+    prebrief_files: list[str] = []
+    # Title-prebrief files are computed before the Slice-First review so the
+    # deterministic relevance filter can use them; the same result is later
+    # injected into the explorer prompt without recomputing.
+    if enable_title_prebrief and title:
+        prebrief_text, prebrief_files = _build_title_file_prebrief(
+            title, browser, seed_hits=seed_hits,
+        )
     reviewed_findings: list[dict[str, Any]] = []
     reviewed_usage_records: list[Any] = []
     audit_has_packets = False
@@ -2699,11 +2713,14 @@ async def interactive_localize_with_code_browser(
                 "configs": int(summary.get("configs") or 0),
             },
         })
+        # Title-prebrief files were computed above (before Slice-First review).
         if enable_slice_first_review and llm is not None and audit_has_packets:
             with _task_phase_scope(task_scope_prefix, "explore"):
                 reviewed_findings, review_telemetry, reviewed_usage_records = (
                     await review_audit_bundle_with_llm(
-                        audit_bundle, source_root, llm, public)
+                        audit_bundle, source_root, llm, public,
+                        prebrief_files=prebrief_files,
+                    )
                 )
             slice_first_telemetry["review"] = review_telemetry
             slice_first_telemetry["packet_seed_added"] = int(
@@ -2854,14 +2871,8 @@ async def interactive_localize_with_code_browser(
             f"Sibling-route control anomalies detected: {sibling_diff['anomaly_count']} "
             "(already indexed in Layer-1 Fact Graph as control_gap:*)"
         )
-    prebrief_text = ""
-    prebrief_files: list[str] = []
-    if enable_title_prebrief and title:
-        prebrief_text, prebrief_files = _build_title_file_prebrief(
-            title, browser, seed_hits=seed_hits,
-        )
-        if prebrief_text:
-            hint_summary_lines.append(prebrief_text)
+    if prebrief_text:
+        hint_summary_lines.append(prebrief_text)
     # Dense semantic prebrief: two public-advisory queries (entry handler, then
     # dangerous sink) turned into function-level anchors. This is an *additive*
     # clue — it never replaces title/route slices, and it is skipped entirely
@@ -2976,6 +2987,10 @@ async def interactive_localize_with_code_browser(
             max_tool_output_chars=3600,
             max_stalled_turns=2,
             max_output_tokens=2048 if audit_has_packets else 2560,
+            # Single-explorer mode has no outer asyncio.wait_for branch; give
+            # every exploration and forced-final request a >=120s transport
+            # deadline instead of cancelling it mid-flight on the shared gateway.
+            request_deadline_seconds=180.0,
             enable_read_coverage_memory=enable_read_memory,
             source_root=str(source_root),
             enable_observation_compaction=bool(enable_observation_compaction),

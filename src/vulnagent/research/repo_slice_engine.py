@@ -71,9 +71,16 @@ _SINK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
     ("template", re.compile(
         r"(?:^|[.:])(?:render_template_string|render_template|renderTemplate|"
-        r"compile_template|eval|new\s+Function|vm\.runIn|innerHTML|"
+        r"render\w*|compile_template|mustache\w*|jinja\w*|format_map|getattr|"
+        r"eval|new\s+Function|vm\.runIn|innerHTML|"
         r"dangerouslySetInnerHTML|document\.write)\b",
         re.IGNORECASE,
+    )),
+    # Constructor names are case-sensitive: a lowercase ``template.split``
+    # variable call is not a template engine sink, while ``Template(...)`` and
+    # ``Environment(...)`` constructors are.
+    ("template", re.compile(
+        r"(?:^|[.:])(?:Template|Environment)(?![\w.])",
     )),
 )
 
@@ -409,6 +416,15 @@ class InterprocSliceEngine:
             score += 2.0
         else:
             score += 1.0
+        # Template renders in a template-rendering module are material sinks,
+        # not incidental ``getattr`` utility calls elsewhere; keep them above
+        # generic file-I/O slices in the bounded Top-N budget.
+        sink_file_low = str(sink_file or "").lower()
+        if sink_kind == "template" and any(
+            token in sink_file_low
+            for token in ("mustache", "/template", "template/", "jinja", "render")
+        ):
+            score += 3.0
         score += max(0.0, 0.6 * (self.max_hops - hop_count))
         entry_label = str(entry["label"])
         seed = "|".join([

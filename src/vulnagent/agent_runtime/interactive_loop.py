@@ -73,6 +73,75 @@ FrontierExchangeFn = Callable[
 ]
 
 
+def salvage_findings_from_fact_graph(
+    graph: LayeredFactGraph | None,
+    *,
+    max_findings: int = 6,
+) -> list[dict[str, Any]]:
+    """Build candidate coordinate pairs from verified FactGraph observations.
+
+    Used only as a fallback when the final synthesis turn times out or errors:
+    the branch must keep the real ``file:line`` coordinates already grounded by
+    read/search tools instead of returning an empty answer.
+    """
+    if graph is None or max_findings <= 0:
+        return []
+    coords: list[tuple[str, int, str]] = []
+    seen: set[tuple[str, int]] = set()
+    for node in graph.iter_nodes():
+        if node.kind != FactKind.CODE_LOCATION.value:
+            continue
+        if node.status not in {"grounded", "observed"}:
+            continue
+        meta = node.metadata or {}
+        if meta.get("stale"):
+            continue
+        rel = normalize_file_key(str(meta.get("file") or ""))
+        if not rel:
+            continue
+        try:
+            line = int(meta.get("start_line") or meta.get("line") or 0)
+        except (TypeError, ValueError):
+            continue
+        if line < 1 or (rel, line) in seen:
+            continue
+        seen.add((rel, line))
+        coords.append((rel, line, node.fact_id))
+    if not coords:
+        return []
+    # Prefer entry->sink style pairs from the same observed file; if only one
+    # coordinate exists, keep it as a self-pair rather than dropping the branch.
+    findings: list[dict[str, Any]] = []
+    by_file: dict[str, list[tuple[str, int, str]]] = {}
+    for item in coords:
+        by_file.setdefault(item[0], []).append(item)
+    ordered_files = sorted(
+        by_file, key=lambda rel: (-len(by_file[rel]), rel))
+    for rel in ordered_files:
+        items = sorted(by_file[rel], key=lambda item: item[1])
+        for idx, critical in enumerate(items):
+            entry = items[0] if len(items) > 1 and idx != 0 else (
+                items[1] if len(items) > 1 else critical
+            )
+            findings.append({
+                "repo_url": "",
+                "commit": "",
+                "origin": "interactive_code_browser:fact_graph_salvaged",
+                "note": "salvaged verified FactGraph coordinate after final-turn failure",
+                "entry_point": {"file": entry[0], "line": entry[1]},
+                "critical_operation": {"file": critical[0], "line": critical[1]},
+                "cwe": "",
+                "confidence": 0.35,
+                "guard_context": "",
+                "l3_guard_context": "",
+                "salvaged_from_fact_graph": True,
+                "fact_ids": [entry[2], critical[2]],
+            })
+            if len(findings) >= max_findings:
+                return findings
+    return findings
+
+
 @dataclass(frozen=True, slots=True)
 class InteractiveLoopConfig:
     """Explicit bounds governing one interactive worker session."""
@@ -101,6 +170,11 @@ class InteractiveLoopConfig:
     max_tokens_budget: int | None = None
     max_cost_budget: float | None = None
     max_wall_seconds: float | None = None
+    #: Explicit per-request deadline when no outer wall budget is configured
+    #: (and a floor for bounded branches).  120-180s keeps a single
+    #: deepseek-v4-flash exploration/forced-final call from being cancelled
+    #: mid-flight on the shared gateway while still bounding transport.
+    request_deadline_seconds: float | None = None
     #: Keep this much wall-clock head-room before a new model request. The
     #: explorer's outer ``asyncio.wait_for`` must never cancel a request that
     #: was already sent; this buffer is strictly larger than transport jitter.
@@ -129,6 +203,8 @@ class InteractiveLoopConfig:
             raise ValueError("max_cost_budget must be positive")
         if self.max_wall_seconds is not None and self.max_wall_seconds <= 0:
             raise ValueError("max_wall_seconds must be positive")
+        if self.request_deadline_seconds is not None and self.request_deadline_seconds <= 0:
+            raise ValueError("request_deadline_seconds must be positive")
         if self.model_call_buffer_seconds <= 0:
             raise ValueError("model_call_buffer_seconds must be positive")
 
@@ -445,8 +521,15 @@ class InteractiveAgentLoop:
         """
         controller = self._active_budget_ctl
         wall = self.config.max_wall_seconds
-        if controller is None or wall is None:
+        configured_deadline = self.config.request_deadline_seconds
+        if controller is None:
             return None
+        if wall is None:
+            return (
+                float(configured_deadline)
+                if configured_deadline is not None
+                else None
+            )
         remaining = float(wall) - controller.elapsed()
         buffer = float(self.config.model_call_buffer_seconds)
         # Legacy tiny-wall tests deliberately exercise the graceful deadline
@@ -455,7 +538,10 @@ class InteractiveAgentLoop:
             return None
         if remaining <= buffer:
             return 0.0
-        return max(1.0, remaining - buffer)
+        deadline = max(1.0, remaining - buffer)
+        if configured_deadline is not None:
+            deadline = max(deadline, float(configured_deadline))
+        return deadline
 
     def _should_use_native_tools(self) -> bool:
         if not self.config.use_native_tools or self.llm is None:
@@ -1699,7 +1785,10 @@ class InteractiveAgentLoop:
                         footer += f"\n{f_hint}"
                         frontier_hints_received += 1
                 if self.config.max_turns >= 4 and turn == self.config.max_turns - 2:
-                    footer += " [1 exploration turn left before final finish_investigation turn.]"
+                    footer += (
+                        " [CONVERGENCE: 1 exploration turn left before final; "
+                        "stop broad exploration and verify the strongest candidate pair.]"
+                    )
                 elif turn == self.config.max_turns - 1:
                     footer += " [NEXT TURN IS FINAL: call finish_investigation with your verified answer.]"
                 last_tc, last_txt = tool_messages_to_append[-1]
@@ -1853,6 +1942,26 @@ class InteractiveAgentLoop:
                     )
                 )
 
+        salvaged_count = 0
+        if not final_answer:
+            salvaged = salvage_findings_from_fact_graph(graph)
+            if salvaged:
+                salvaged_count = len(salvaged)
+                final_answer = {
+                    "findings": salvaged,
+                    "salvaged_from_fact_graph": True,
+                }
+                trace.append(
+                    InteractiveTurnRecord(
+                        turn=len(trace) + 1,
+                        action="finish",
+                        rationale=(
+                            "salvaged verified FactGraph coordinates after final turn failure"
+                        ),
+                        phase="synthesize",
+                    )
+                )
+
         p_tok, c_tok, o_tok, t_tok, total_cost = _usage_totals()
         cache_hit_ratio = round(c_tok / p_tok, 4) if p_tok > 0 else 0.0
         elapsed_seconds = round(time.monotonic() - started_monotonic, 3)
@@ -1879,6 +1988,7 @@ class InteractiveAgentLoop:
             "symbol_tool_calls": symbol_tool_calls,
             "auto_grounded_nodes": auto_grounded_nodes,
             "auto_grounded_edges": auto_grounded_edges,
+            "salvaged_from_fact_graph": salvaged_count,
             "dead_end_zero_hits": len(dead_ends.zero_hit_queries),
             "dead_end_guarded": len(dead_ends.guarded_locations),
             "frontier_hints_received": frontier_hints_received,

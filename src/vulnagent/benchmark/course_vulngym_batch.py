@@ -1732,13 +1732,13 @@ class CourseVulnGymBatchRunner:
         max_output_tokens: int = 16_384,
         use_model: bool = True,
         localization_mode: str = "window",
-        interactive_max_turns: int = 10,
-        localization_strategy: str = "single_with_verifier",
+        interactive_max_turns: int = 4,
+        localization_strategy: str = "single",
         dual_max_turns: int = 7,
         ensemble_passes: int = 1,
         reranker: Any | None = None,
         enable_skeptic: bool = False,
-        skeptic_top_k: int = 10,
+        skeptic_top_k: int = 6,
         enable_slice_first: bool = True,
         enable_repo_atlas: bool = True,
         enable_trace_calls_tool: bool = True,
@@ -1805,6 +1805,7 @@ class CourseVulnGymBatchRunner:
                 f"unsupported localization_mode: {localization_mode}")
         if localization_strategy not in {
             "dual_parallel",
+            "single",
             "single_explorer",
             "single_with_verifier",
         }:
@@ -4850,14 +4851,14 @@ def _build_parser() -> argparse.ArgumentParser:
                         "structural candidate pairs; "
                         "interactive_code_browser = multi-turn code-browser "
                         "agent reads/verifies the repository on disk")
-    p.add_argument("--interactive-max-turns", type=int, default=10,
-                   help="maximum interactive code-browser turns per entry (default: 10)")
+    p.add_argument("--interactive-max-turns", type=int, default=4,
+                   help="maximum interactive code-browser turns per entry (default: 4; v3 single default)")
     p.add_argument(
         "--localization-strategy",
-        choices=("dual_parallel", "single_explorer", "single_with_verifier"),
-        default="dual_parallel",
-        help="interactive localization strategy: dual_parallel (M4 bottom-up || top-down), "
-             "single_explorer (single loop, no verifier), or single_with_verifier (legacy)",
+        choices=("dual_parallel", "single", "single_explorer", "single_with_verifier"),
+        default="single",
+        help="interactive localization strategy: single (default single explorer, v3 fast path), "
+             "dual_parallel (M4 bottom-up || top-down), single_explorer, or single_with_verifier (legacy)",
     )
     p.add_argument(
         "--dual-max-turns",
@@ -4942,8 +4943,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "skeptic (default on; disk-verified refutations only)")
     p.add_argument("--no-skeptic", dest="enable_skeptic", action="store_false",
                    help="disable the Top-10 skeptic arbitration pass")
-    p.add_argument("--skeptic-top-k", type=int, default=10,
-                   help="how many ranked candidates the skeptic reviews (default 10)")
+    p.add_argument("--skeptic-top-k", type=int, default=6,
+                   help="how many ranked candidates the skeptic reviews (default 6)")
     p.add_argument("--slice-first", dest="enable_slice_first",
                    action="store_true", default=True,
                    help="run the deterministic AuthMatrix/Slice/ConfigSurface "

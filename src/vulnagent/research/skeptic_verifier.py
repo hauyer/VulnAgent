@@ -302,6 +302,17 @@ class SkepticReview:
             "arbitration_corrected": self.arbitration_corrected,
             "runtime_skipped": self.runtime_skipped,
             "errors": list(self.errors[-4:]),
+            "verdicts_summary": [
+                {
+                    "candidate_id": verdict.candidate_id,
+                    "verdict": verdict.verdict,
+                    "reason": verdict.reason,
+                    "refutation_kind": verdict.refutation_kind,
+                    "quote_verified": bool(verdict.quote_verified),
+                    "downgraded": bool(verdict.downgraded),
+                }
+                for verdict in self.verdicts.values()
+            ],
         }
 
 

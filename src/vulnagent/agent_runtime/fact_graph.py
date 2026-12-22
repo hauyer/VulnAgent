@@ -280,6 +280,10 @@ class LayeredFactGraph:
     def get(self, fact_id: str) -> FactNode | None:
         return self._nodes.get(fact_id)
 
+    def iter_nodes(self) -> tuple[FactNode, ...]:
+        """Return a stable snapshot of all nodes (insertion order)."""
+        return tuple(self._nodes.values())
+
     def upsert_node(self, node: FactNode) -> FactNode:
         existing = self._nodes.get(node.fact_id)
         if existing is not None:

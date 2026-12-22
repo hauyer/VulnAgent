@@ -14,7 +14,7 @@ import json
 import re
 from pathlib import Path
 import time
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from vulnagent.research.auth_matrix_analyzer import AuthMatrixAnalyzer
 from vulnagent.research.config_surface_analyzer import ConfigSurfaceAnalyzer
@@ -26,6 +26,7 @@ from vulnagent.research.program_graph import (
 from vulnagent.research.repo_slice_engine import InterprocSliceEngine
 
 __all__ = [
+    "advisory_relevance",
     "build_audit_bundle",
     "format_packet_brief",
     "packet_guard_context",
@@ -440,6 +441,198 @@ def _packet_review_entries(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
     return entries
 
 
+_ADVISORY_STOP_WORDS = {
+    "the", "and", "for", "with", "from", "this", "that", "via", "into",
+    "under", "over", "after", "before", "when", "where", "while", "using",
+    "vulnerability", "vulnerabilities", "security", "advisory", "issue",
+    "allows", "allow", "may", "can", "could", "remote", "local",
+}
+
+_AUTH_CWES = {"CWE-862", "CWE-863", "CWE-287", "CWE-306", "CWE-284", "CWE-285"}
+_TEMPLATE_CWES = {"CWE-1336", "CWE-94", "CWE-95", "CWE-1336"}
+_PATH_CWES = {"CWE-22", "CWE-23", "CWE-36", "CWE-73", "CWE-59"}
+_NETWORK_CWES = {"CWE-918"}
+
+
+def _advisory_text(public: Mapping[str, Any]) -> str:
+    return " ".join(
+        str(public.get(key) or "")
+        for key in (
+            "vuln_title", "vuln_category", "vuln_category_l1",
+            "vuln_category_l2", "category", "cwe", "cwe_guess",
+        )
+    )
+
+
+def _category_family(public: Mapping[str, Any]) -> str:
+    """Map public advisory wording to one coarse vulnerability family."""
+    text = _advisory_text(public)
+    low = text.lower()
+    if any(token in text for token in ("鉴权", "认证", "授权", "越权", "权限")) or any(
+        token in low for token in (
+            "missing auth", "authentication", "authorization", "access control",
+            "auth bypass", "privilege", "idor", "cwe-862", "cwe-863",
+            "cwe-287", "cwe-306", "cwe-284", "cwe-285",
+        )
+    ):
+        return "auth_access"
+    if any(token in text for token in ("模板", "注入")) or any(
+        token in low for token in (
+            "template", "ssti", "code injection", "command injection",
+            "sql injection", "xss", "injection", "eval", "cwe-1336",
+            "cwe-94", "cwe-95",
+        )
+    ):
+        return "injection_template"
+    if any(token in text for token in ("路径", "目录穿越", "文件读取", "文件写入")) or any(
+        token in low for token in (
+            "path traversal", "directory traversal", "arbitrary file",
+            "lfi", "cwe-22", "cwe-23", "cwe-73", "cwe-59",
+        )
+    ):
+        return "path"
+    if "ssrf" in low or "服务端请求" in text or "server-side request" in low or "cwe-918" in low:
+        return "network"
+    if any(token in text for token in ("配置", "默认配置", "默认密钥")) or any(
+        token in low for token in (
+            "config", "insecure default", "default credential", "cwe-16",
+            "cwe-1188", "cwe-489",
+        )
+    ):
+        return "config"
+    return ""
+
+
+def _packet_family(entry: Mapping[str, Any]) -> str:
+    kind = str(entry.get("kind") or "")
+    packet = entry.get("packet") or {}
+    cwe = str(packet.get("cwe_guess") or "").upper()
+    if kind == "auth_gap" or cwe in _AUTH_CWES:
+        return "auth_access"
+    if kind == "config":
+        return "config"
+    if kind == "slice":
+        sink_kind = str(packet.get("sink_kind") or "").lower()
+        if sink_kind == "template" or cwe in _TEMPLATE_CWES:
+            return "injection_template"
+        if sink_kind in {"command", "sql", "deserialization"}:
+            return "injection_other"
+        if sink_kind == "path" or cwe in _PATH_CWES:
+            return "path"
+        if sink_kind == "network" or cwe in _NETWORK_CWES:
+            return "network"
+    return ""
+
+
+def _advisory_terms(public: Mapping[str, Any]) -> list[str]:
+    text = _advisory_text(public)
+    low = text.lower()
+    project = str(public.get("project") or "").lower()
+    project_terms = {
+        tok for tok in re.findall(r"[a-z0-9]{2,}", project.replace("-", " ").replace("_", " "))
+    }
+    if project:
+        project_terms.add(project)
+        project_terms.add(project.replace("-", "_"))
+        project_terms.add(project.replace("_", "-"))
+    terms: list[str] = []
+    for token in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", low):
+        token = token.strip("_-")
+        if (
+            token
+            and token not in _ADVISORY_STOP_WORDS
+            and token not in project_terms
+            and not token.startswith("ghsa")
+            and token not in terms
+        ):
+            terms.append(token)
+    # File names in the title are high-signal anchors (e.g. ``mustache.py``).
+    for match in re.findall(r"[\w./-]+\.(?:py|js|jsx|ts|tsx|go|java|rb|php|rs|c|cc|cpp)\b", low):
+        name = match.rsplit("/", 1)[-1]
+        stem = name.rsplit(".", 1)[0]
+        for token in (match, name, stem):
+            if token and token not in terms:
+                terms.append(token)
+    # Chinese category words cannot match English paths directly; project the
+    # common families onto their canonical code vocabulary.
+    if "模板" in text or "注入" in text:
+        for token in ("template", "jinja", "mustache", "render", "injection"):
+            if token not in terms:
+                terms.append(token)
+    if any(token in text for token in ("鉴权", "认证", "授权", "越权", "权限")):
+        for token in ("auth", "permission", "authorization", "authentication", "access"):
+            if token not in terms:
+                terms.append(token)
+    return terms[:24]
+
+
+def advisory_relevance(
+    entry: Mapping[str, Any],
+    public: Mapping[str, Any],
+    prebrief_files: Sequence[str] | None = None,
+) -> float:
+    """Deterministic relevance score between one packet and the public advisory.
+
+    The score combines (1) path/symbol overlap with advisory keywords and
+    title-prebrief files, and (2) agreement between the packet kind/CWE and the
+    advisory category family.  ``0`` means the packet is unrelated and must not
+    be sent to the review model.
+    """
+    terms = _advisory_terms(public)
+    expected_family = _category_family(public)
+    packet_family = _packet_family(entry)
+    prebrief = {
+        str(item).replace("\\", "/").lstrip("./").lower()
+        for item in (prebrief_files or [])
+        if str(item).strip()
+    }
+    if not terms and not expected_family and not prebrief:
+        return 1.0
+
+    packet = entry.get("packet") or {}
+    files = [
+        str(entry.get("entry_file") or "").replace("\\", "/").lstrip("./").lower(),
+        str(entry.get("sink_file") or "").replace("\\", "/").lstrip("./").lower(),
+    ]
+    files = [item for item in files if item]
+    symbols = " ".join([
+        str(entry.get("summary") or ""),
+        str(packet.get("entry_label") or ""),
+        str(packet.get("sink_symbol") or ""),
+        str(packet.get("title") or ""),
+        str(packet.get("rule") or ""),
+        str((packet.get("route") or {}).get("path") or ""),
+        " ".join(str(x) for x in (packet.get("call_path") or [])[:8]),
+    ]).lower()
+
+    score = 0.0
+    if prebrief and any(
+        rel == pre or rel.endswith("/" + pre) or pre.endswith("/" + rel)
+        for rel in files for pre in prebrief
+    ):
+        score += 4.0
+    for term in terms:
+        if term in files or any(term in Path(rel).name for rel in files):
+            score += 3.0
+        elif term in symbols:
+            score += 1.0
+    if expected_family and packet_family:
+        if expected_family == packet_family:
+            score += 3.0
+        elif expected_family == "auth_access" and entry.get("kind") == "auth_gap":
+            score += 2.0
+        else:
+            # A keyword collision in a different sink family (for example a CLI
+            # command slice under ``namespaces/template.py``) is not relevant
+            # to a server-side template injection advisory.
+            score -= 3.0
+    # A packet from the expected family is still meaningful even when the
+    # advisory title names no file/symbol (e.g. "missing authorization").
+    if score <= 0 and expected_family and packet_family == expected_family:
+        score = 1.0
+    return round(max(0.0, score), 3)
+
+
 def _compact_window(
     root: Path, rel: str, line: int, *, radius: int = 4, max_chars: int = 440,
 ) -> str:
@@ -470,10 +663,11 @@ def _build_slice_review_prompt(
         "ungrounded claim. Check auth/ownership guards and sibling-route parallels.",
         f"Advisory: {str(public.get('vuln_title') or '')[:180]}",
         f"Category: {public.get('vuln_category_l1', '')}/{public.get('vuln_category_l2', '')}",
-        "Return ONLY a JSON array; one object per packet:",
+        "Return ONLY a JSON array containing vulnerable packets only; omit "
+        "safe/unrelated packets entirely (do not emit vulnerable=false):",
         '[{"packet_id":"...","vulnerable":true,"entry_file":"rel/path","entry_line":1,'
         '"sink_file":"rel/path","sink_line":2,"cwe":"CWE-862","confidence":0.0,'
-        '"reason":"<=160 chars"}]',
+        '"reason":"<=60 chars"}]',
     ]
     for entry in entries:
         packet = entry["packet"]
@@ -536,13 +730,18 @@ async def review_audit_bundle_with_llm(
     max_auth: int = 12,
     max_slices: int = 15,
     max_configs: int = 3,
-    batch_size: int = 7,
-    max_tokens: int = 1800,
+    batch_size: int = 6,
+    max_tokens: int = 700,
     reasoning_effort: str = "off",
+    prebrief_files: Sequence[str] | None = None,
+    max_packets: int = 6,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[Any]]:
-    """Deep-review the top bounded packets with one fast LLM per small batch.
+    """Review only advisory-relevant top packets in one compact fast call.
 
-    Only disk-validated, non-test, structured ``vulnerable=true`` answers become
+    Deterministic ``advisory_relevance`` filtering precedes any paid LLM call.
+    At most six packets are sent in a single batch (at most one LLM call) with
+    ``max_tokens=700``.  Zero relevant packets skip the model entirely.  Only
+    disk-validated, non-test, structured ``vulnerable=true`` answers become
     findings.  Paid-call policy/budget refusals propagate; ordinary transport or
     parse failures are reported in telemetry rather than silently converted to
     findings.
@@ -552,6 +751,7 @@ async def review_audit_bundle_with_llm(
         "status": "disabled",
         "packets_total": 0,
         "packets_selected": 0,
+        "packets_filtered_out": 0,
         "auth_selected": 0,
         "slice_selected": 0,
         "config_selected": 0,
@@ -571,47 +771,62 @@ async def review_audit_bundle_with_llm(
         return [], telemetry, usage_records
     root = Path(source_root).resolve()
     all_entries = _packet_review_entries(bundle)
-    selected = [
-        *all_entries[:0],
-    ]
-    auth_entries = [e for e in all_entries if e["kind"] == "auth_gap"][:max(0, max_auth)]
-    slice_entries = [e for e in all_entries if e["kind"] == "slice"][:max(0, max_slices)]
-    config_entries = [e for e in all_entries if e["kind"] == "config"][:max(0, max_configs)]
-    selected = [*auth_entries, *slice_entries, *config_entries]
+    relevance_by_id = {
+        entry["packet_id"]: advisory_relevance(entry, public, prebrief_files)
+        for entry in all_entries
+    }
+    ranked = sorted(
+        (
+            (relevance_by_id[entry["packet_id"]], entry)
+            for entry in all_entries
+            if relevance_by_id[entry["packet_id"]] > 0
+        ),
+        key=lambda item: (-item[0], -item[1]["score"], item[1]["packet_id"]),
+    )
+    cap = max(0, min(int(max_packets), int(batch_size), 6))
+    selected = [entry for _rel, entry in ranked[:cap]]
+    auth_entries = [e for e in selected if e["kind"] == "auth_gap"]
+    slice_entries = [e for e in selected if e["kind"] == "slice"]
+    config_entries = [e for e in selected if e["kind"] == "config"]
     telemetry.update({
-        "status": "ready",
+        "status": "ready" if selected else "skipped_no_relevant_packets",
         "packets_total": len(all_entries),
         "packets_selected": len(selected),
+        "packets_filtered_out": len(all_entries) - len(selected),
         "auth_selected": len(auth_entries),
         "slice_selected": len(slice_entries),
         "config_selected": len(config_entries),
         "reviewed_packet_ids": [entry["packet_id"] for entry in selected],
+        "advisory_relevance": {
+            entry["packet_id"]: relevance_by_id[entry["packet_id"]]
+            for entry in selected
+        },
     })
     if not selected:
         return [], telemetry, usage_records
 
     by_id = {entry["packet_id"]: entry for entry in selected}
-    size = max(1, int(batch_size))
-    batches = [selected[idx:idx + size] for idx in range(0, len(selected), size)]
+    # One compact review batch (at most six packets / one LLM call).
+    batches = [selected[:cap]] if cap > 0 else []
     findings: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, int, str, int]] = set()
     from vulnagent.llm.refusals import is_refusal
 
-    semaphore = asyncio.Semaphore(2)
+    semaphore = asyncio.Semaphore(1)
 
     async def _review_batch(batch: list[dict[str, Any]]) -> tuple[str, Any]:
         prompt = _build_slice_review_prompt(root, batch, public)
         async with semaphore:
             if callable(getattr(llm, "generate_with_usage", None)):
-                try:
-                    response = await llm.generate_with_usage(
-                        prompt,
-                        max_tokens=int(max_tokens),
-                        temperature=0.0,
-                        reasoning_effort=reasoning_effort,
-                    )
-                except TypeError:
-                    response = await llm.generate_with_usage(prompt)
+                # Pass reasoning_effort explicitly on every call.  Never catch a
+                # TypeError here and retry without kwargs: that would silently
+                # drop the non-thinking switch and pay for a slow reasoning run.
+                response = await llm.generate_with_usage(
+                    prompt,
+                    max_tokens=int(max_tokens),
+                    temperature=0.0,
+                    reasoning_effort=reasoning_effort,
+                )
                 return "response", response
             response = await llm.generate(
                 prompt,
@@ -674,7 +889,7 @@ async def review_audit_bundle_with_llm(
             seen_pairs.add(pair)
             guard_context = entry["guard_context"]
             cwe = str(item.get("cwe") or entry["packet"].get("cwe_guess") or "")
-            note = str(item.get("reason") or "").strip()[:160] or entry["summary"][:160]
+            note = str(item.get("reason") or "").strip()[:60] or entry["summary"][:60]
             try:
                 confidence = float(item.get("confidence", 0.7))
             except (TypeError, ValueError):

@@ -236,7 +236,7 @@ def delete_user(user_id: str):
     assert len(auth_seed["note"]) <= 160
 
 
-def test_adapter_defaults_use_slice_first_skeptic_top10() -> None:
+def test_adapter_defaults_use_slice_first_skeptic_top6() -> None:
     import inspect
 
     from vulnagent.benchmark import course_vulngym_batch as batch
@@ -244,19 +244,29 @@ def test_adapter_defaults_use_slice_first_skeptic_top10() -> None:
 
     public = inspect.signature(adapter.interactive_localize_with_code_browser)
     assert "audit_bundle" in public.parameters
-    assert public.parameters["skeptic_top_k"].default == 10
+    assert public.parameters["skeptic_top_k"].default == 6
+    assert public.parameters["localization_strategy"].default == "single"
+    assert public.parameters["max_turns"].default == 4
     dual = inspect.signature(adapter._run_dual_parallel_localization)
     assert "audit_bundle" in dual.parameters
-    assert dual.parameters["skeptic_top_k"].default == 10
+    assert dual.parameters["skeptic_top_k"].default == 6
     args = batch._build_parser().parse_args(["--vendor", "v", "--out", "o"])
     assert args.enable_skeptic is True
-    assert args.skeptic_top_k == 10
+    assert args.skeptic_top_k == 6
+    assert args.localization_strategy == "single"
+    assert args.interactive_max_turns == 4
     assert args.enable_slice_first is True
     assert args.neural_rerank is True
     runner_sig = inspect.signature(batch.CourseVulnGymBatchRunner.__init__)
-    assert runner_sig.parameters["skeptic_top_k"].default == 10
+    assert runner_sig.parameters["skeptic_top_k"].default == 6
+    assert runner_sig.parameters["localization_strategy"].default == "single"
+    assert runner_sig.parameters["interactive_max_turns"].default == 4
     assert runner_sig.parameters["enable_slice_first"].default is True
     assert args.reasoning_effort == "off"
+    dual_args = batch._build_parser().parse_args([
+        "--vendor", "v", "--out", "o", "--localization-strategy", "dual_parallel",
+    ])
+    assert dual_args.localization_strategy == "dual_parallel"
 
 
 def test_packet_brief_has_no_7000_char_cliff_and_reports_totals() -> None:
@@ -339,7 +349,7 @@ def test_slice_review_llm_validates_disk_and_propagates_refusal(tmp_path: Path) 
         async def generate_with_usage(self, prompt: str, **kwargs):
             self.prompts.append(prompt)
             assert kwargs["reasoning_effort"] == "off"
-            assert kwargs["max_tokens"] == 1800
+            assert kwargs["max_tokens"] == 700
             pid = re.search(r"PACKET (\S+)", prompt).group(1)
             payload = [{
                 "packet_id": pid, "vulnerable": True,
@@ -461,3 +471,177 @@ def test_explore_and_skeptic_scopes_are_independent(tmp_path: Path) -> None:
     # Exhausting exploration must not lock the independent Skeptic scope.
     assert ledger.reserve(
         "skeptic-1", ["task:run:entry:skeptic"], 10, tokens=10) is True
+
+
+def test_slice_review_skips_zero_relevant_packets_without_llm(tmp_path: Path) -> None:
+    import asyncio
+
+    from vulnagent.benchmark.vulngym.slice_first import (
+        advisory_relevance,
+        review_audit_bundle_with_llm,
+    )
+
+    _write(tmp_path / "app.py", "def get_item():\n    return 1\n")
+    public = {
+        "vuln_title": "Template injection via attribute access in mustache.py",
+        "vuln_category_l1": "模板注入",
+        "vuln_category_l2": "服务端模板注入 (SSTI)",
+        "project": "langchain-core",
+    }
+    bundle = {
+        "schema": "vulngym-slice-first/1",
+        "auth_gaps": [{
+            "packet_id": "auth:0", "cwe_guess": "CWE-862", "score": 2.0,
+            "route": {"method": "GET", "path": "/item", "file": "app.py", "line": 1},
+            "handler_line": 1, "missing_auth": True, "missing_ownership": False,
+            "sibling_count": 1,
+        }],
+        "slices": [], "configs": [],
+    }
+    class MustNotCallLLM:
+        async def generate_with_usage(self, prompt: str, **kwargs):
+            raise AssertionError("zero-relevant bundle must skip the model")
+
+    telemetry = asyncio.run(review_audit_bundle_with_llm(
+        bundle, tmp_path, MustNotCallLLM(), public))[1]
+    assert advisory_relevance(
+        {"kind": "auth_gap", "entry_file": "app.py", "sink_file": "app.py",
+         "packet": bundle["auth_gaps"][0], "summary": "CWE-862 missing_auth=True",
+         "score": 2.0}, public) == 0.0
+    assert telemetry["status"] == "skipped_no_relevant_packets"
+    assert telemetry["packets_selected"] == 0
+    assert telemetry["llm_calls"] == 0
+    assert telemetry["batches"] == 0
+
+
+def test_slice_review_top6_single_batch_and_no_typeerror_fallback(tmp_path: Path) -> None:
+    import asyncio
+    import json
+    import re
+    from types import SimpleNamespace
+
+    from vulnagent.benchmark.vulngym.slice_first import (
+        review_audit_bundle_with_llm,
+    )
+
+    _write(tmp_path / "utils" / "mustache.py", "def render():\n    return getattr(x, 'y')\n")
+    public = {
+        "vuln_title": "Template Injection via Attribute Access in Prompt Templates - mustache.py",
+        "vuln_category_l1": "模板注入",
+        "vuln_category_l2": "服务端模板注入 (SSTI)",
+        "project": "langchain-core",
+    }
+    slices = []
+    for idx in range(8):
+        slices.append({
+            "packet_id": f"slice-{idx}", "cwe_guess": "CWE-1336",
+            "sink_kind": "template", "score": 12.0 - idx * 0.1,
+            "entry_label": f"render_{idx}", "entry_file": "utils/mustache.py",
+            "entry_line": 1, "sink_symbol": "getattr",
+            "sink_file": "utils/mustache.py", "sink_line": 2, "hop_count": 1,
+            "unguarded": True,
+        })
+    bundle = {"schema": "vulngym-slice-first/1", "auth_gaps": [],
+              "slices": slices, "configs": []}
+
+    class FakeLLM:
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+            self.kwargs: list[dict] = []
+
+        async def generate_with_usage(self, prompt: str, **kwargs):
+            self.prompts.append(prompt)
+            self.kwargs.append(kwargs)
+            assert kwargs["reasoning_effort"] == "off"
+            assert kwargs["max_tokens"] == 700
+            pids = re.findall(r"PACKET (\S+)", prompt)
+            assert len(pids) == 6
+            return SimpleNamespace(
+                text=json.dumps([
+                    {"packet_id": pid, "vulnerable": False} for pid in pids
+                ]), usage=None)
+
+    llm = FakeLLM()
+    findings, telemetry, _ = asyncio.run(review_audit_bundle_with_llm(
+        bundle, tmp_path, llm, public,
+        prebrief_files=["utils/mustache.py"]))
+    assert findings == []
+    assert len(llm.prompts) == 1
+    assert telemetry["batches"] == 1
+    assert telemetry["llm_calls"] == 1
+    assert telemetry["packets_selected"] == 6
+    assert "<=60 chars" in llm.prompts[0]
+
+    class TypeErrorLLM:
+        calls = 0
+
+        async def generate_with_usage(self, prompt: str, **kwargs):
+            self.calls += 1
+            if kwargs:
+                raise TypeError("kwargs not accepted")
+            return SimpleNamespace(text="[]", usage=None)
+
+    strict = TypeErrorLLM()
+    _, strict_telemetry, _ = asyncio.run(review_audit_bundle_with_llm(
+        bundle, tmp_path, strict, public))
+    # No silent fallback that drops reasoning_effort/max_tokens.
+    assert strict.calls == 1
+    assert strict_telemetry["errors"]
+
+
+def test_template_sink_rules_cover_python_js_and_constructors() -> None:
+    from vulnagent.research.repo_slice_engine import _classify_sink
+
+    for name in (
+        "mustache.render", "render", "jinja2.Template", "format_map", "getattr",
+        "Template", "Environment",
+    ):
+        assert _classify_sink(name) == "template", name
+    # Lowercase variable attribute calls are not template engines.
+    assert _classify_sink("template.split") is None
+    assert _classify_sink("template.startswith") is None
+
+
+def test_skeptic_verdicts_summary_and_single_explorer_deadline_defaults() -> None:
+    from vulnagent.agent_runtime.interactive_loop import (
+        InteractiveLoopConfig,
+        salvage_findings_from_fact_graph,
+    )
+    from vulnagent.agent_runtime.fact_graph import FactKind, FactNode, LayeredFactGraph
+    from vulnagent.research.multi_perspective_explorer import MultiPerspectiveConfig
+    from vulnagent.research.skeptic_verifier import SkepticReview, SkepticVerdict
+
+    review = SkepticReview(
+        verdicts={
+            "a": SkepticVerdict(
+                candidate_id="a", verdict="refuted",
+                refutation_kind="auth_guard", quote_verified=True,
+                reason="decorator guard verified"),
+            "b": SkepticVerdict(
+                candidate_id="b", verdict="uncertain",
+                reason="tool_budget_exhausted"),
+        },
+        tool_calls=2,
+    )
+    summary = review.telemetry["verdicts_summary"]
+    assert summary == [
+        {"candidate_id": "a", "verdict": "refuted", "reason": "decorator guard verified",
+         "refutation_kind": "auth_guard", "quote_verified": True, "downgraded": False},
+        {"candidate_id": "b", "verdict": "uncertain", "reason": "tool_budget_exhausted",
+         "refutation_kind": "none", "quote_verified": False, "downgraded": False},
+    ]
+    cfg = MultiPerspectiveConfig()
+    assert cfg.strategy == "single"
+    assert cfg.max_turns_per_agent == 4
+    assert cfg.request_deadline_seconds is not None and cfg.request_deadline_seconds >= 120
+    assert cfg.max_wall_seconds is not None and cfg.max_wall_seconds >= 240
+    assert InteractiveLoopConfig(request_deadline_seconds=180.0).request_deadline_seconds == 180.0
+    graph = LayeredFactGraph()
+    graph.upsert_node(FactNode(
+        fact_id="x:1", kind=FactKind.CODE_LOCATION.value,
+        title="mustache.py:382", summary="observed",
+        status="observed",
+        metadata={"file": "utils/mustache.py", "start_line": 382}))
+    salvaged = salvage_findings_from_fact_graph(graph)
+    assert salvaged and salvaged[0]["entry_point"]["line"] == 382
+    assert salvaged[0]["origin"] == "interactive_code_browser:fact_graph_salvaged"

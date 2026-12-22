@@ -38,6 +38,7 @@ from vulnagent.agent_runtime.interactive_loop import (
     InteractiveAgentLoop,
     InteractiveLoopConfig,
     InteractiveLoopResult,
+    salvage_findings_from_fact_graph,
 )
 from vulnagent.agent_runtime.working_memory import (
     DeadEndLedger,
@@ -77,8 +78,8 @@ _WORKFLOW_HINT_RE = re.compile(
 class MultiPerspectiveConfig:
     """Bounded runtime configuration for multi-perspective code investigation."""
 
-    strategy: str = "dual_parallel"  # "dual_parallel" | "single"
-    max_turns_per_agent: int = 7
+    strategy: str = "single"  # "single" | "dual_parallel"
+    max_turns_per_agent: int = 4
     max_tool_calls_per_turn: int = 4
     max_tool_output_chars: int = 3600
     max_stalled_turns: int = 2
@@ -86,8 +87,9 @@ class MultiPerspectiveConfig:
     temperature: float = 0.0
     max_tokens_budget: int | None = None
     max_cost_budget: float | None = None
-    max_wall_seconds: float | None = 180.0
-    branch_timeout_seconds: float = 210.0
+    max_wall_seconds: float | None = 240.0
+    branch_timeout_seconds: float = 360.0
+    request_deadline_seconds: float | None = 120.0
     enable_symbol_tools: bool = True
     enable_read_memory: bool = True
     enable_auto_fact_grounding: bool = True
@@ -831,6 +833,7 @@ async def run_multi_perspective_exploration(
             max_tokens_budget=per_branch_tokens,
             max_cost_budget=per_branch_cost,
             max_wall_seconds=branch_wall_seconds,
+            request_deadline_seconds=cfg.request_deadline_seconds,
             model_call_buffer_seconds=call_buffer_seconds,
         )
         loop = InteractiveAgentLoop(
@@ -898,6 +901,11 @@ async def run_multi_perspective_exploration(
                 elapsed_seconds=time.monotonic() - b_start,
             )
         except asyncio.TimeoutError:
+            salvaged = salvage_findings_from_fact_graph(b_graph)
+            salvaged_answer = (
+                {"findings": salvaged, "salvaged_from_fact_graph": True}
+                if salvaged else {}
+            )
             return BranchExplorationOutcome(
                 agent_id=agent_id,
                 tool_profile=profile,
@@ -907,14 +915,20 @@ async def run_multi_perspective_exploration(
                 stop_reason="branch_timeout",
                 turns_executed=0,
                 tool_calls_executed=0,
-                final_answer={},
+                final_answer=salvaged_answer,
                 fact_graph=b_graph,
                 read_memory=b_read_memory,
                 dead_ends=b_dead_ends,
+                telemetry={"salvaged_from_fact_graph": len(salvaged)},
                 elapsed_seconds=time.monotonic() - b_start,
                 error=f"branch timed out after {cfg.branch_timeout_seconds}s",
             )
         except Exception as exc:
+            salvaged = salvage_findings_from_fact_graph(b_graph)
+            salvaged_answer = (
+                {"findings": salvaged, "salvaged_from_fact_graph": True}
+                if salvaged else {}
+            )
             return BranchExplorationOutcome(
                 agent_id=agent_id,
                 tool_profile=profile,
@@ -924,10 +938,11 @@ async def run_multi_perspective_exploration(
                 stop_reason="branch_error",
                 turns_executed=0,
                 tool_calls_executed=0,
-                final_answer={},
+                final_answer=salvaged_answer,
                 fact_graph=b_graph,
                 read_memory=b_read_memory,
                 dead_ends=b_dead_ends,
+                telemetry={"salvaged_from_fact_graph": len(salvaged)},
                 elapsed_seconds=time.monotonic() - b_start,
                 error=f"{type(exc).__name__}: {str(exc)[:180]}",
             )
