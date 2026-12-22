@@ -1,0 +1,2189 @@
+"""Unified deterministic multi-language program graph kernel.
+
+The graph is intentionally build-free: Python uses the standard library
+``ast`` module, while Go and C/C++ use the already-installed Tree-sitter
+wheels.  JavaScript/TypeScript grammars are not installed in the offline
+environment, so those files use a bounded deterministic fallback scanner
+that still extracts exported functions/classes, route registrations and call
+edges.  No remote model, network access or external command is used.
+
+Downstream consumers (source slicing, auth matrices, root-cause tracing and
+harness discovery) consume the stable public view exposed by
+:class:`MultiLangProgramGraph`: :meth:`extract_routes`,
+:meth:`extract_public_apis`, :meth:`shortest_call_path` and
+:meth:`collect_k_hop_slice`.
+"""
+
+from __future__ import annotations
+
+import ast
+import bisect
+from collections import deque
+from dataclasses import dataclass, field
+import hashlib
+import importlib
+import logging
+import os
+from pathlib import Path, PurePosixPath
+import posixpath
+import re
+import threading
+from typing import Any, Iterable, Sequence
+
+import networkx as nx
+
+LOGGER = logging.getLogger(__name__)
+
+__all__ = [
+    "MultiLangProgramGraph",
+    "SymbolNode",
+    "RouteSpec",
+    "PublicAPI",
+    "CallEdge",
+    "SourceSnippet",
+    "ProgramSlice",
+    "build_program_graph",
+]
+
+_SOURCE_SUFFIX_LANG: dict[str, str] = {
+    ".py": "python",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".go": "go",
+    ".c": "c",
+    ".h": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".cxx": "cpp",
+    ".hpp": "cpp",
+    ".hh": "cpp",
+    ".hxx": "cpp",
+}
+_SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv",
+    "dist", "build", "target", "coverage", ".next", "answers",
+    "ground_truth", "third_party",
+})
+_DENY_SEGMENTS = frozenset({"answers", "ground_truth"})
+_MAX_DEFAULT_FILES = 5000
+_MAX_DEFAULT_FILE_BYTES = 2 * 1024 * 1024
+_MAX_SNIPPET_LINES = 220
+_MAX_SNIPPET_CHARS = 12000
+
+_PY_ROUTE_ATTRS = frozenset({
+    "get", "post", "put", "delete", "patch", "head", "options",
+    "route", "api_route", "websocket", "add_api_route", "add_url_rule",
+    "add_route",
+})
+_PY_HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options"})
+_JS_ROUTE_METHODS = frozenset({"get", "post", "put", "delete", "patch", "options", "head"})
+_JS_KEYWORDS = frozenset({
+    "if", "for", "while", "switch", "catch", "function", "class", "return",
+    "typeof", "instanceof", "new", "throw", "try", "else", "do", "with",
+    "await", "async", "yield", "import", "export", "default", "extends",
+    "super", "this", "in", "of", "delete", "void", "case", "break",
+    "continue", "debugger", "finally", "var", "let", "const",
+})
+_GO_ROUTE_RE = re.compile(
+    r"""(?m)\b(?P<recv>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\.\s*"""
+    r"""(?P<method>HandleFunc|Handle|GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD|Any|Get|Post|Put|Delete|Patch)\s*"""
+    r"""\(\s*"(?P<path>[^"]+)"\s*(?:,\s*(?P<handler>[^)]*))?"""
+)
+
+_TS_GRAMMARS: dict[str, str] = {
+    "c": "tree_sitter_c",
+    "cpp": "tree_sitter_cpp",
+    "go": "tree_sitter_go",
+}
+_TS_TLS = threading.local()
+
+
+def _ts_parser(lang: str) -> Any | None:
+    grammar_name = _TS_GRAMMARS.get(lang)
+    if not grammar_name:
+        return None
+    try:
+        from tree_sitter import Language, Parser
+
+        grammar = importlib.import_module(grammar_name)
+        return Parser(Language(grammar.language()))
+    except Exception:  # noqa: BLE001 - optional grammar availability
+        return None
+
+
+def _ts_keepalive() -> list[Any]:
+    nodes = getattr(_TS_TLS, "nodes", None)
+    if nodes is None:
+        nodes = []
+        _TS_TLS.nodes = nodes
+    return nodes
+
+
+def _ts_text(node: Any, raw: bytes) -> str:
+    return raw[node.start_byte : node.end_byte].decode("utf-8", errors="replace").strip()
+
+
+@dataclass(frozen=True, slots=True)
+class SymbolNode:
+    """One source-level symbol or an unresolved external callee node."""
+
+    id: str
+    name: str
+    qualname: str
+    kind: str  # "function" | "method" | "class" | "route" | "external"
+    file: str
+    language: str
+    start_line: int = 0
+    end_line: int = 0
+    exported: bool = False
+    decorators: tuple[str, ...] = ()
+    signature: str = ""
+    parent_name: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "qualname": self.qualname,
+            "kind": self.kind,
+            "file": self.file,
+            "language": self.language,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "exported": self.exported,
+            "decorators": list(self.decorators),
+            "signature": self.signature,
+            "parent_name": self.parent_name,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RouteSpec:
+    """A deterministically extracted HTTP/RPC route registration."""
+
+    method: str
+    path: str
+    file: str
+    line: int
+    handler: str
+    handler_id: str
+    framework: str
+    middlewares: tuple[str, ...] = ()
+    decorators: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "method": self.method,
+            "path": self.path,
+            "file": self.file,
+            "line": self.line,
+            "handler": self.handler,
+            "handler_id": self.handler_id,
+            "framework": self.framework,
+            "middlewares": list(self.middlewares),
+            "decorators": list(self.decorators),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PublicAPI:
+    """An exported/public library entry point (function, class or method)."""
+
+    name: str
+    qualname: str
+    file: str
+    line: int
+    kind: str
+    language: str
+    exported: bool
+    node_id: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "qualname": self.qualname,
+            "file": self.file,
+            "line": self.line,
+            "kind": self.kind,
+            "language": self.language,
+            "exported": self.exported,
+            "node_id": self.node_id,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CallEdge:
+    """A directed call edge, resolved or explicitly unresolved."""
+
+    caller_id: str
+    callee_id: str
+    line: int
+    resolved: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "caller_id": self.caller_id,
+            "callee_id": self.callee_id,
+            "line": self.line,
+            "resolved": self.resolved,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SourceSnippet:
+    """Bounded source slice with full-file provenance."""
+
+    file: str
+    start_line: int
+    end_line: int
+    sha256: str
+    text: str
+    truncated: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "file": self.file,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "sha256": self.sha256,
+            "text": self.text,
+            "truncated": self.truncated,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramSlice:
+    """A bounded call path plus source snippets for each symbol on it."""
+
+    entry: str
+    sink: str
+    found: bool
+    call_path: tuple[str, ...] = ()
+    nodes: tuple[SymbolNode, ...] = ()
+    edges: tuple[CallEdge, ...] = ()
+    files: tuple[str, ...] = ()
+    snippets: tuple[SourceSnippet, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "entry": self.entry,
+            "sink": self.sink,
+            "found": self.found,
+            "call_path": list(self.call_path),
+            "nodes": [node.as_dict() for node in self.nodes],
+            "edges": [edge.as_dict() for edge in self.edges],
+            "files": list(self.files),
+            "snippets": [snippet.as_dict() for snippet in self.snippets],
+        }
+
+
+# ---------------------------------------------------------------------------
+# Internal parser records
+# ---------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class _RawSymbol:
+    key: int
+    name: str
+    qualname: str
+    kind: str
+    start_line: int
+    end_line: int
+    exported: bool = False
+    public_api: bool = False
+    parent_name: str = ""
+    decorators: tuple[str, ...] = ()
+    signature: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _RawRoute:
+    method: str
+    path: str
+    line: int
+    framework: str
+    handler_name: str
+    handler_key: int | None
+    middlewares: tuple[str, ...] = ()
+    decorators: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _RawCall:
+    caller_key: int
+    callee: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class _ImportBinding:
+    local: str
+    module: str
+    imported: str | None = None
+    is_module_alias: bool = False
+
+
+@dataclass(slots=True)
+class _RawFile:
+    file: str
+    language: str
+    source: str
+    symbols: list[_RawSymbol] = field(default_factory=list)
+    routes: list[_RawRoute] = field(default_factory=list)
+    calls: list[_RawCall] = field(default_factory=list)
+    imports: list[_ImportBinding] = field(default_factory=list)
+    error: str = ""
+    _next_key: int = 0
+
+    def add_symbol(self, **kwargs: Any) -> _RawSymbol:
+        key = self._next_key
+        self._next_key += 1
+        symbol = _RawSymbol(key=key, **kwargs)
+        self.symbols.append(symbol)
+        return symbol
+
+
+# ---------------------------------------------------------------------------
+# Shared text helpers
+# ---------------------------------------------------------------------------
+
+def _line_of(newlines: Sequence[int], position: int) -> int:
+    return bisect.bisect_right(newlines, position) + 1
+
+
+def _newline_offsets(text: str) -> list[int]:
+    return [index for index, char in enumerate(text) if char == "\n"]
+
+
+def _trim_signature(text: str, limit: int = 240) -> str:
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    return clean[:limit]
+
+
+def _normalize_callee(text: str) -> str:
+    clean = re.sub(r"\s+", "", str(text or ""))
+    clean = re.sub(r"^~", "", clean)
+    if len(clean) > 240:
+        clean = clean[:240]
+    return clean
+
+
+def _split_qualified(ref: str) -> list[str]:
+    parts = [part for part in re.split(r"::|\.", ref.strip()) if part]
+    if parts and parts[0] in {"self", "this"} and len(parts) > 1:
+        parts = parts[1:]
+    return parts
+
+
+def _source_lines(source: str) -> list[str]:
+    return source.splitlines()
+
+
+# ---------------------------------------------------------------------------
+# Python parser (stdlib ast)
+# ---------------------------------------------------------------------------
+
+def _py_dotted_name(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _py_dotted_name(node.value)
+        if base:
+            return f"{base}.{node.attr}"
+    return None
+
+
+def _const_str(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _const_str_list(node: ast.AST | None) -> tuple[str, ...]:
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        values = [_const_str(item) for item in node.elts]
+        return tuple(value for value in values if value is not None)
+    return ()
+
+
+def _python_middleware_names(expr: ast.AST | None) -> list[str]:
+    names: list[str] = []
+    if expr is None:
+        return names
+    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        for item in expr.elts:
+            names.extend(_python_middleware_names(item))
+        return names
+    if isinstance(expr, ast.Call):
+        func_name = _py_dotted_name(expr.func) or ""
+        tail = func_name.rsplit(".", 1)[-1]
+        if tail in {"Depends", "Security"} and expr.args:
+            inner = _python_middleware_names(expr.args[0])
+            names.extend(inner or ([func_name] if func_name else []))
+        elif func_name:
+            names.append(func_name)
+        return names
+    dotted = _py_dotted_name(expr)
+    if dotted:
+        names.append(dotted)
+    return names
+
+
+def _python_default_middlewares(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
+    found: list[str] = []
+    defaults = list(func.args.defaults) + [
+        item for item in func.args.kw_defaults if item is not None
+    ]
+    for default in defaults:
+        if isinstance(default, ast.Call):
+            name = _py_dotted_name(default.func) or ""
+            if name.rsplit(".", 1)[-1] in {"Depends", "Security"}:
+                found.extend(_python_middleware_names(default))
+    return tuple(dict.fromkeys(found))
+
+
+def _python_route_records(
+    decorator: ast.Call,
+    *,
+    handler_name: str,
+    handler_key: int,
+    decorators: tuple[str, ...],
+    handler_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    source_has_fastapi: bool,
+    source_has_flask: bool,
+) -> list[_RawRoute]:
+    attr = (_py_dotted_name(decorator.func) or "").rsplit(".", 1)[-1].lower()
+    if attr not in _PY_ROUTE_ATTRS:
+        return []
+    path = _const_str(decorator.args[0]) if decorator.args else None
+    methods: tuple[str, ...] = ()
+    middlewares: list[str] = list(_python_default_middlewares(handler_node))
+    handler_override: str | None = None
+    for keyword in decorator.keywords:
+        if keyword.arg in {"path", "rule"}:
+            path = _const_str(keyword.value) or path
+        elif keyword.arg == "methods":
+            methods = tuple(item.upper() for item in _const_str_list(keyword.value))
+        elif keyword.arg == "dependencies":
+            middlewares.extend(_python_middleware_names(keyword.value))
+        elif keyword.arg in {"endpoint", "view_func"}:
+            handler_override = _py_dotted_name(keyword.value)
+    path = (path or "/").strip() or "/"
+    if attr in _PY_HTTP_METHODS:
+        http_methods = (attr.upper(),)
+    elif attr == "websocket":
+        http_methods = ("WEBSOCKET",)
+    elif methods:
+        http_methods = methods
+    else:
+        http_methods = ("GET",)
+    if attr in {"add_api_route", "api_route"}:
+        framework = "fastapi" if source_has_fastapi or not source_has_flask else "flask"
+    elif attr in {"add_url_rule", "route"}:
+        framework = "flask" if source_has_flask else ("fastapi" if source_has_fastapi else "python")
+    else:
+        framework = "fastapi" if source_has_fastapi else ("flask" if source_has_flask else "python")
+    handler = handler_override or handler_name
+    return [
+        _RawRoute(
+            method=method,
+            path=path,
+            line=decorator.lineno,
+            framework=framework,
+            handler_name=handler,
+            handler_key=handler_key if handler_override in {None, handler_name} else None,
+            middlewares=tuple(dict.fromkeys(middlewares)),
+            decorators=decorators,
+        )
+        for method in dict.fromkeys(http_methods)
+    ]
+
+
+class _PyCallCollector(ast.NodeVisitor):
+    def __init__(self, raw: _RawFile, caller_key: int) -> None:
+        self.raw = raw
+        self.caller_key = caller_key
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        return
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        return
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        return
+
+    def visit_Call(self, node: ast.Call) -> None:
+        name = _py_dotted_name(node.func)
+        if name:
+            self.raw.calls.append(
+                _RawCall(caller_key=self.caller_key, callee=name, line=node.lineno)
+            )
+        self.generic_visit(node)
+
+
+def _collect_python_calls(raw: _RawFile, caller_key: int, body: Sequence[ast.stmt]) -> None:
+    collector = _PyCallCollector(raw, caller_key)
+    for stmt in body:
+        collector.visit(stmt)
+
+
+def _parse_python(rel: str, source: str) -> _RawFile:
+    raw = _RawFile(file=rel, language="python", source=source)
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, TypeError) as exc:
+        raw.error = f"{type(exc).__name__}: {exc}"
+        return raw
+
+    source_has_fastapi = "fastapi" in source.lower()
+    source_has_flask = "flask" in source.lower()
+    lines = _source_lines(source)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                raw.imports.append(_ImportBinding(
+                    local=local,
+                    module=alias.name,
+                    imported=None,
+                    is_module_alias=True,
+                ))
+        elif isinstance(node, ast.ImportFrom):
+            module = "." * int(node.level or 0) + (node.module or "")
+            for alias in node.names:
+                local = alias.asname or alias.name
+                raw.imports.append(_ImportBinding(
+                    local=local,
+                    module=module,
+                    imported=alias.name,
+                    is_module_alias=False,
+                ))
+
+    export_all: set[str] | None = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "__all__":
+                    export_all = set(_const_str_list(node.value))
+        elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == "__all__":
+                export_all = set(export_all or ()) | set(_const_str_list(node.value))
+
+    def _decorator_text(dec: ast.AST) -> str:
+        segment = ast.get_source_segment(source, dec)
+        if not segment:
+            try:
+                segment = ast.unparse(dec)
+            except Exception:  # noqa: BLE001
+                segment = ""
+        return _trim_signature(segment, 200)
+
+    def _visit_function(
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        *,
+        parent_class: str | None,
+        parent_public_class: bool,
+    ) -> None:
+        name = node.name
+        qualname = f"{parent_class}.{name}" if parent_class else name
+        kind = "method" if parent_class else "function"
+        decorators = tuple(_decorator_text(dec) for dec in node.decorator_list)
+        start_line = int(getattr(node, "lineno", 1) or 1)
+        end_line = int(getattr(node, "end_lineno", start_line) or start_line)
+        if parent_class:
+            public_api = parent_public_class and not name.startswith("_")
+        else:
+            public_api = not name.startswith("_") and (
+                export_all is None or name in export_all
+            )
+        symbol = raw.add_symbol(
+            name=name,
+            qualname=qualname,
+            kind=kind,
+            start_line=start_line,
+            end_line=end_line,
+            exported=public_api,
+            public_api=public_api,
+            parent_name=parent_class or "",
+            decorators=decorators,
+            signature=_trim_signature(lines[start_line - 1]) if start_line <= len(lines) else "",
+        )
+        for dec in node.decorator_list:
+            if isinstance(dec, ast.Call):
+                raw.routes.extend(_python_route_records(
+                    dec,
+                    handler_name=name,
+                    handler_key=symbol.key,
+                    decorators=decorators,
+                    handler_node=node,
+                    source_has_fastapi=source_has_fastapi,
+                    source_has_flask=source_has_flask,
+                ))
+        _collect_python_calls(raw, symbol.key, node.body)
+
+    def _visit_class(node: ast.ClassDef, *, parent_class: str | None) -> None:
+        name = node.name
+        qualname = f"{parent_class}.{name}" if parent_class else name
+        public_api = parent_class is None and not name.startswith("_") and (
+            export_all is None or name in export_all
+        )
+        start_line = int(getattr(node, "lineno", 1) or 1)
+        end_line = int(getattr(node, "end_lineno", start_line) or start_line)
+        raw.add_symbol(
+            name=name,
+            qualname=qualname,
+            kind="class",
+            start_line=start_line,
+            end_line=end_line,
+            exported=public_api,
+            public_api=public_api,
+            parent_name=parent_class or "",
+            decorators=tuple(_decorator_text(dec) for dec in node.decorator_list),
+            signature=_trim_signature(lines[start_line - 1]) if start_line <= len(lines) else "",
+        )
+        for child in node.body:
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _visit_function(
+                    child,
+                    parent_class=qualname,
+                    parent_public_class=public_api,
+                )
+            elif isinstance(child, ast.ClassDef):
+                _visit_class(child, parent_class=qualname)
+
+    for item in tree.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _visit_function(item, parent_class=None, parent_public_class=False)
+        elif isinstance(item, ast.ClassDef):
+            _visit_class(item, parent_class=None)
+
+    # Procedural route registrations: app.add_api_route / add_url_rule /
+    # router.add_route.  They are intentionally scanned across the module so
+    # routes registered inside an app factory are not lost.
+    seen_routes = {
+        (route.method, route.path, route.line, route.handler_name)
+        for route in raw.routes
+    }
+    for call in [node for node in ast.walk(tree) if isinstance(node, ast.Call)]:
+        func_name = _py_dotted_name(call.func) or ""
+        attr = func_name.rsplit(".", 1)[-1].lower()
+        if attr not in {"add_api_route", "add_url_rule", "add_route"}:
+            continue
+        if attr == "add_route":
+            method_str = _const_str(call.args[0]) if len(call.args) > 0 else None
+            path = _const_str(call.args[1]) if len(call.args) > 1 else None
+            handler = _py_dotted_name(call.args[2]) if len(call.args) > 2 else None
+            methods = (method_str.upper(),) if method_str else ("GET",)
+            middlewares: list[str] = []
+        else:
+            path = _const_str(call.args[0]) if call.args else None
+            handler = _py_dotted_name(call.args[1]) if len(call.args) > 1 else None
+            methods = ()
+            middlewares = []
+            for keyword in call.keywords:
+                if keyword.arg == "path":
+                    path = _const_str(keyword.value) or path
+                elif keyword.arg == "methods":
+                    methods = tuple(item.upper() for item in _const_str_list(keyword.value))
+                elif keyword.arg in {"endpoint", "view_func"}:
+                    handler = _py_dotted_name(keyword.value) or handler
+                elif keyword.arg == "dependencies":
+                    middlewares.extend(_python_middleware_names(keyword.value))
+        if not path or not handler:
+            continue
+        path = path.strip() or "/"
+        if not methods:
+            methods = ("GET",)
+        framework = "fastapi" if attr == "add_api_route" else (
+            "flask" if attr == "add_url_rule" else "starlette"
+        )
+        for method in dict.fromkeys(methods):
+            key = (method, path, call.lineno, handler)
+            if key in seen_routes:
+                continue
+            seen_routes.add(key)
+            raw.routes.append(_RawRoute(
+                method=method,
+                path=path,
+                line=call.lineno,
+                framework=framework,
+                handler_name=handler,
+                handler_key=None,
+                middlewares=tuple(dict.fromkeys(middlewares)),
+            ))
+    return raw
+
+
+# ---------------------------------------------------------------------------
+# JavaScript / TypeScript deterministic fallback parser
+# ---------------------------------------------------------------------------
+
+def _mask_js(source: str) -> str:
+    """Mask comments and string/template contents while preserving positions."""
+    chars = list(source)
+    index = 0
+    length = len(chars)
+    state = "code"
+    quote = ""
+    while index < length:
+        char = chars[index]
+        nxt = chars[index + 1] if index + 1 < length else ""
+        if state == "code":
+            if char == "/" and nxt == "/":
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                state = "line_comment"
+                continue
+            if char == "/" and nxt == "*":
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                state = "block_comment"
+                continue
+            if char in {"'", '"', "`"}:
+                quote = char
+                chars[index] = " "
+                index += 1
+                state = "string"
+                continue
+            index += 1
+            continue
+        if state == "line_comment":
+            if char == "\n":
+                state = "code"
+            else:
+                chars[index] = " "
+            index += 1
+            continue
+        if state == "block_comment":
+            if char == "*" and nxt == "/":
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                state = "code"
+                continue
+            if char != "\n":
+                chars[index] = " "
+            index += 1
+            continue
+        if state == "string":
+            if char == "\\":
+                chars[index] = " "
+                if index + 1 < length:
+                    if chars[index + 1] != "\n":
+                        chars[index + 1] = " "
+                    index += 2
+                else:
+                    index += 1
+                continue
+            if char == quote:
+                chars[index] = " "
+                index += 1
+                state = "code"
+                continue
+            if char != "\n":
+                chars[index] = " "
+            index += 1
+            continue
+    return "".join(chars)
+
+
+def _build_brace_depths(masked: str) -> list[int]:
+    depths = [0] * (len(masked) + 1)
+    depth = 0
+    for index, char in enumerate(masked):
+        depths[index] = depth
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth = max(0, depth - 1)
+    depths[len(masked)] = depth
+    return depths
+
+
+def _find_matching(masked: str, open_index: int, open_char: str, close_char: str) -> int:
+    if open_index < 0 or open_index >= len(masked) or masked[open_index] != open_char:
+        return -1
+    depth = 0
+    for index in range(open_index, len(masked)):
+        char = masked[index]
+        if char == open_char:
+            depth += 1
+        elif char == close_char:
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _split_js_args(source: str, start: int, end: int) -> list[tuple[str, int, int]]:
+    """Split a call argument list at top level, returning (text, start, end)."""
+    result: list[tuple[str, int, int]] = []
+    index = start
+    arg_start = start
+    depth = 0
+    quote = ""
+    while index < end:
+        char = source[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in {"'", '"', "`"}:
+            quote = char
+            index += 1
+            continue
+        if char == "/" and index + 1 < end and source[index + 1] in {"/", "*"}:
+            if source[index + 1] == "/":
+                next_nl = source.find("\n", index + 2, end)
+                index = end if next_nl < 0 else next_nl + 1
+                continue
+            close = source.find("*/", index + 2, end)
+            index = end if close < 0 else close + 2
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            result.append((source[arg_start:index].strip(), arg_start, index))
+            arg_start = index + 1
+        index += 1
+    tail = source[arg_start:end].strip()
+    if tail:
+        result.append((tail, arg_start, end))
+    return result
+
+
+def _parse_js_imports(raw: _RawFile, source: str) -> None:
+    for match in re.finditer(
+        r"""(?m)^\s*import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]""",
+        source,
+    ):
+        clause = match.group(1).strip()
+        module = match.group(2).strip()
+        if clause.startswith("*"):
+            alias_match = re.match(r"\*\s+as\s+([A-Za-z_$][\w$]*)", clause)
+            if alias_match:
+                raw.imports.append(_ImportBinding(
+                    local=alias_match.group(1), module=module,
+                    imported=None, is_module_alias=True,
+                ))
+            continue
+        if clause.startswith("{"):
+            body = clause.strip("{}")
+            for item in body.split(","):
+                text = item.strip()
+                if not text:
+                    continue
+                text = re.sub(r"^type\s+", "", text)
+                parts = re.split(r"\s+as\s+", text)
+                imported = parts[0].strip()
+                local = parts[1].strip() if len(parts) > 1 else imported
+                if imported and local:
+                    raw.imports.append(_ImportBinding(
+                        local=local, module=module, imported=imported,
+                    ))
+            continue
+        default_match = re.match(r"^([A-Za-z_$][\w$]*)", clause)
+        if default_match:
+            raw.imports.append(_ImportBinding(
+                local=default_match.group(1), module=module, imported="default",
+            ))
+        named_match = re.search(r"\{\s*([^}]+)\}", clause)
+        if named_match:
+            for item in named_match.group(1).split(","):
+                text = re.sub(r"^type\s+", "", item.strip())
+                if not text:
+                    continue
+                parts = re.split(r"\s+as\s+", text)
+                imported = parts[0].strip()
+                local = parts[1].strip() if len(parts) > 1 else imported
+                if imported and local:
+                    raw.imports.append(_ImportBinding(
+                        local=local, module=module, imported=imported,
+                    ))
+        namespace_match = re.search(r"\*\s+as\s+([A-Za-z_$][\w$]*)", clause)
+        if namespace_match:
+            raw.imports.append(_ImportBinding(
+                local=namespace_match.group(1), module=module,
+                imported=None, is_module_alias=True,
+            ))
+
+    for match in re.finditer(
+        r"""(?m)^\s*(?:const|let|var)\s+(\{[^}]+\}|[A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)""",
+        source,
+    ):
+        target = match.group(1).strip()
+        module = match.group(2).strip()
+        if target.startswith("{"):
+            for item in target.strip("{}").split(","):
+                text = item.strip()
+                if not text:
+                    continue
+                parts = re.split(r"\s*:\s*", text, maxsplit=1)
+                imported = parts[0].strip()
+                local = parts[1].strip() if len(parts) > 1 else imported
+                raw.imports.append(_ImportBinding(
+                    local=local, module=module, imported=imported,
+                ))
+        else:
+            raw.imports.append(_ImportBinding(
+                local=target, module=module, imported=None,
+                is_module_alias=True,
+            ))
+
+
+def _parse_js(rel: str, source: str) -> _RawFile:
+    raw = _RawFile(file=rel, language="typescript" if rel.endswith((".ts", ".tsx")) else "javascript", source=source)
+    masked = _mask_js(source)
+    depths = _build_brace_depths(masked)
+    newlines = _newline_offsets(source)
+    lines = _source_lines(source)
+    body_ranges: dict[int, tuple[int, int]] = {}
+    _parse_js_imports(raw, source)
+    framework = "fastify" if re.search(r"\bfastify\b", source) else (
+        "express" if re.search(r"\bexpress\b", source) else "js_http"
+    )
+
+    def _line(position: int) -> int:
+        return _line_of(newlines, position)
+
+    # 1. Classes and their methods.
+    class_spans: list[tuple[str, int, int, bool]] = []
+    class_re = re.compile(
+        r"(?<![\w$])(?:export\s+(?:default\s+)?)?class\s+([A-Za-z_$][\w$]*)\b"
+    )
+    for match in class_re.finditer(masked):
+        if depths[match.start()] != 0:
+            continue
+        name = match.group(1)
+        brace = masked.find("{", match.end())
+        if brace < 0 or masked.find(";", match.end(), brace) >= 0:
+            continue
+        end = _find_matching(masked, brace, "{", "}")
+        if end < 0:
+            continue
+        prefix = masked[match.start():match.end()]
+        exported = prefix.lstrip().startswith("export")
+        start_line = _line(match.start())
+        raw_symbol = raw.add_symbol(
+            name=name,
+            qualname=name,
+            kind="class",
+            start_line=start_line,
+            end_line=_line(end),
+            exported=exported,
+            public_api=False,
+            signature=_trim_signature(lines[start_line - 1]) if start_line <= len(lines) else "",
+        )
+        class_spans.append((name, brace, end, exported))
+        body_depth = depths[brace + 1] if brace + 1 < len(depths) else 1
+        method_re = re.compile(
+            r"(?m)(?:^|\n)[ \t]*(?:(?:public|private|protected|static|async|abstract|readonly|override|get|set)\s+)*"
+            r"([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^={;\n]+)?\{"
+        )
+        for method_match in method_re.finditer(masked, brace + 1, end):
+            method_name = method_match.group(1)
+            name_pos = method_match.start(1)
+            if method_name in _JS_KEYWORDS or depths[name_pos] != body_depth:
+                continue
+            method_brace = masked.rfind("{", method_match.start(), method_match.end())
+            method_end = _find_matching(masked, method_brace, "{", "}")
+            if method_end < 0 or method_end > end:
+                continue
+            method_symbol = raw.add_symbol(
+                name=method_name,
+                qualname=f"{name}.{method_name}",
+                kind="method",
+                start_line=_line(method_match.start()),
+                end_line=_line(method_end),
+                exported=exported,
+                public_api=False,
+                parent_name=name,
+                signature=_trim_signature(lines[_line(method_match.start()) - 1])
+                if _line(method_match.start()) <= len(lines) else "",
+            )
+            body_ranges[method_symbol.key] = (method_brace, method_end + 1)
+            # Constructor/methods are public only when the class is exported;
+            # that is applied after export/CommonJS discovery below.
+            raw_symbol.public_api = raw_symbol.public_api or exported
+
+    # 2. Top-level function declarations.
+    function_re = re.compile(
+        r"(?m)^[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*"
+        r"([A-Za-z_$][\w$]*)\s*\("
+    )
+    for match in function_re.finditer(masked):
+        if depths[match.start()] != 0:
+            continue
+        name = match.group(1)
+        paren = masked.find("(", match.start(), match.end())
+        close_paren = _find_matching(masked, paren, "(", ")")
+        if close_paren < 0:
+            continue
+        brace = masked.find("{", close_paren + 1)
+        if brace < 0:
+            continue
+        body_end = _find_matching(masked, brace, "{", "}")
+        if body_end < 0:
+            continue
+        prefix = masked[match.start():match.end()]
+        exported = prefix.lstrip().startswith("export")
+        start_line = _line(match.start())
+        symbol = raw.add_symbol(
+            name=name,
+            qualname=name,
+            kind="function",
+            start_line=start_line,
+            end_line=_line(body_end),
+            exported=exported,
+            public_api=False,
+            signature=_trim_signature(lines[start_line - 1]) if start_line <= len(lines) else "",
+        )
+        body_ranges[symbol.key] = (brace, body_end + 1)
+
+    # 3. Top-level arrow/function-expression bindings.
+    arrow_re = re.compile(
+        r"(?m)^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*"
+        r"(?::[^=\n]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"
+    )
+    for match in arrow_re.finditer(masked):
+        if depths[match.start()] != 0:
+            continue
+        name = match.group(1)
+        prefix = masked[match.start():match.end()]
+        exported = prefix.lstrip().startswith("export")
+        arrow_end = match.end()
+        cursor = arrow_end
+        while cursor < len(masked) and masked[cursor] in " \t\r\n":
+            cursor += 1
+        if cursor < len(masked) and masked[cursor] == "{":
+            body_end = _find_matching(masked, cursor, "{", "}")
+            if body_end < 0:
+                continue
+            body_start = cursor
+        else:
+            body_start = cursor
+            line_end = masked.find("\n", cursor)
+            body_end = len(masked) if line_end < 0 else line_end
+        start_line = _line(match.start())
+        symbol = raw.add_symbol(
+            name=name,
+            qualname=name,
+            kind="function",
+            start_line=start_line,
+            end_line=_line(body_end),
+            exported=exported,
+            public_api=False,
+            signature=_trim_signature(lines[start_line - 1]) if start_line <= len(lines) else "",
+        )
+        body_ranges[symbol.key] = (body_start, body_end + 1)
+
+    # 4. CommonJS/export-list visibility.
+    exported_names: set[str] = set()
+    for match in re.finditer(r"(?m)^\s*export\s*\{([^}]*)\}", masked):
+        for item in match.group(1).split(","):
+            text = re.sub(r"^type\s+", "", item.strip())
+            if not text:
+                continue
+            local = re.split(r"\s+as\s+", text)[0].strip()
+            if local:
+                exported_names.add(local)
+    for match in re.finditer(r"(?m)^\s*export\s+default\s+([A-Za-z_$][\w$]*)", masked):
+        exported_names.add(match.group(1))
+    for match in re.finditer(
+        r"(?m)^\s*(?:module\.)?exports\s*=\s*\{([^}]*)\}", masked
+    ):
+        for item in match.group(1).split(","):
+            text = item.strip()
+            if not text:
+                continue
+            local = re.split(r"\s*:\s*|\s+as\s+", text)[0].strip()
+            if local:
+                exported_names.add(local)
+    for match in re.finditer(
+        r"(?m)^\s*exports\.([A-Za-z_$][\w$]*)\s*=", masked
+    ):
+        exported_names.add(match.group(1))
+    has_commonjs = bool(re.search(r"\bmodule\.exports\b|\bexports\.[A-Za-z_$]", masked))
+
+    top_level = [item for item in raw.symbols if item.kind in {"function", "class"} and "." not in item.qualname]
+    for symbol in raw.symbols:
+        if symbol.kind in {"function", "class"} and "." not in symbol.qualname:
+            if symbol.name in exported_names or has_commonjs:
+                symbol.exported = True
+            if symbol.exported:
+                symbol.public_api = True
+        elif symbol.kind == "method":
+            parent = next((item for item in top_level if item.name == symbol.parent_name), None)
+            if parent is not None and parent.exported and not symbol.name.startswith("_") and symbol.name != "constructor":
+                symbol.exported = True
+                symbol.public_api = True
+
+    # 5. Route registrations.
+    seen_routes: set[tuple[str, str, int, str]] = set()
+    route_re = re.compile(
+        r"(?<![\w$])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*"
+        r"(get|post|put|delete|patch|options|head|all)\s*\("
+    )
+    for match in route_re.finditer(masked):
+        method_token = match.group(2).lower()
+        if method_token == "all":
+            method = "ANY"
+        elif method_token in _JS_ROUTE_METHODS:
+            method = method_token.upper()
+        else:
+            continue
+        open_paren = masked.find("(", match.start(), match.end())
+        close_paren = _find_matching(masked, open_paren, "(", ")")
+        if close_paren < 0:
+            continue
+        args = _split_js_args(source, open_paren + 1, close_paren)
+        if len(args) < 2:
+            continue
+        first_text = args[0][0].strip()
+        path_match = re.match(r"""^(['"`])(.*)\1$""", first_text, re.DOTALL)
+        if not path_match:
+            continue
+        path = path_match.group(2).strip()
+        if not path.startswith("/") and path != "*":
+            continue
+        handler_text, handler_start, handler_end = args[-1]
+        middlewares: list[str] = []
+        for arg_text, _arg_start, _arg_end in args[1:-1]:
+            clean = arg_text.strip()
+            if re.match(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$", clean):
+                middlewares.append(clean)
+        line = _line(match.start())
+        inline = bool(re.match(
+            r"^(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)",
+            handler_text.strip(),
+        ))
+        if inline:
+            # Isolate the callback body.  For a braced callback, record the
+            # brace span; for an expression arrow, record the expression.
+            arrow_pos = source.find("=>", handler_start, handler_end)
+            body_start = handler_start
+            body_end = handler_end
+            if arrow_pos >= 0:
+                cursor = arrow_pos + 2
+                while cursor < handler_end and source[cursor].isspace():
+                    cursor += 1
+                if cursor < handler_end and masked[cursor] == "{":
+                    matching_end = _find_matching(masked, cursor, "{", "}")
+                    if matching_end >= 0 and matching_end < handler_end:
+                        body_start, body_end = cursor, matching_end + 1
+                    else:
+                        body_start, body_end = cursor, handler_end
+                else:
+                    body_start, body_end = cursor, handler_end
+            else:
+                brace = masked.find("{", handler_start, handler_end)
+                if brace >= 0:
+                    matching_end = _find_matching(masked, brace, "{", "}")
+                    if matching_end >= 0:
+                        body_start, body_end = brace, matching_end + 1
+            handler_name = f"<inline@{line}>"
+            handler_key: int | None = raw.add_symbol(
+                name=handler_name,
+                qualname=f"<route {method} {path}@{line}>",
+                kind="route",
+                start_line=line,
+                end_line=_line(max(body_start, body_end)),
+                exported=False,
+                public_api=False,
+                signature=f"{method} {path}",
+            ).key
+            body_ranges[handler_key] = (body_start, body_end + 1)
+        else:
+            handler_name = re.sub(r"\s+", "", handler_text)
+            handler_key = None
+        route_key = (method, path, line, handler_name)
+        if route_key in seen_routes:
+            continue
+        seen_routes.add(route_key)
+        raw.routes.append(_RawRoute(
+            method=method,
+            path=path,
+            line=line,
+            framework=framework,
+            handler_name=handler_name,
+            handler_key=handler_key,
+            middlewares=tuple(dict.fromkeys(middlewares)),
+        ))
+
+    # 6. Call extraction from every function/method/route body.
+    call_re = re.compile(
+        r"(?<![\w$.])(?:new\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\("
+    )
+    for key, (body_start, body_end) in sorted(body_ranges.items()):
+        body = masked[body_start:body_end]
+        for call_match in call_re.finditer(body):
+            callee = re.sub(r"\s+", "", call_match.group(1))
+            first = callee.split(".", 1)[0]
+            if first in _JS_KEYWORDS or not callee:
+                continue
+            before = body[max(0, call_match.start() - 20):call_match.start()]
+            if re.search(r"(?:function|class)\s*\*?\s*$", before):
+                continue
+            position = body_start + call_match.start(1)
+            raw.calls.append(_RawCall(
+                caller_key=key,
+                callee=callee,
+                line=_line(position),
+            ))
+    return raw
+
+
+# ---------------------------------------------------------------------------
+# Go parser (Tree-sitter)
+# ---------------------------------------------------------------------------
+
+def _extract_go_calls(raw: _RawFile, caller_key: int, body_node: Any, raw_bytes: bytes) -> None:
+    keep = _ts_keepalive()
+    stack = [body_node]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        keep.append(node)
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            if fn is not None:
+                keep.append(fn)
+                callee = _normalize_callee(_ts_text(fn, raw_bytes))
+                if callee:
+                    raw.calls.append(_RawCall(
+                        caller_key=caller_key,
+                        callee=callee,
+                        line=node.start_point[0] + 1,
+                    ))
+        for child in reversed(getattr(node, "children", []) or []):
+            stack.append(child)
+
+
+def _parse_go(rel: str, source: str) -> _RawFile:
+    raw = _RawFile(file=rel, language="go", source=source)
+    parser = _ts_parser("go")
+    if parser is None:
+        raw.error = "tree_sitter_go_unavailable"
+        return raw
+    raw_bytes = source.encode("utf-8", errors="replace")
+    keep = _ts_keepalive()
+    keep.clear()
+    try:
+        tree = parser.parse(raw_bytes)
+        keep.append(tree)
+        root = tree.root_node
+        keep.append(root)
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            keep.append(node)
+            ntype = node.type
+            if ntype == "function_declaration":
+                name_node = node.child_by_field_name("name")
+                body_node = node.child_by_field_name("body")
+                if name_node is not None and body_node is not None:
+                    keep.extend([name_node, body_node])
+                    name = _ts_text(name_node, raw_bytes)
+                    if name:
+                        symbol = raw.add_symbol(
+                            name=name,
+                            qualname=name,
+                            kind="function",
+                            start_line=node.start_point[0] + 1,
+                            end_line=node.end_point[0] + 1,
+                            exported=name[:1].isupper(),
+                            public_api=name[:1].isupper(),
+                            signature=_ts_text(node, raw_bytes).splitlines()[0][:240],
+                        )
+                        _extract_go_calls(raw, symbol.key, body_node, raw_bytes)
+            elif ntype == "method_declaration":
+                name_node = node.child_by_field_name("name")
+                receiver_node = node.child_by_field_name("receiver")
+                body_node = node.child_by_field_name("body")
+                if name_node is not None and body_node is not None:
+                    keep.extend([name_node, body_node])
+                    receiver = ""
+                    if receiver_node is not None:
+                        keep.append(receiver_node)
+                        match = re.search(r"\*?([A-Za-z_]\w*)\s*\)", _ts_text(receiver_node, raw_bytes))
+                        if match:
+                            receiver = match.group(1)
+                    name = _ts_text(name_node, raw_bytes)
+                    if name:
+                        qualname = f"{receiver}.{name}" if receiver else name
+                        public = bool(name[:1].isupper())
+                        symbol = raw.add_symbol(
+                            name=name,
+                            qualname=qualname,
+                            kind="method" if receiver else "function",
+                            start_line=node.start_point[0] + 1,
+                            end_line=node.end_point[0] + 1,
+                            exported=public,
+                            public_api=public,
+                            parent_name=receiver,
+                            signature=_ts_text(node, raw_bytes).splitlines()[0][:240],
+                        )
+                        _extract_go_calls(raw, symbol.key, body_node, raw_bytes)
+            elif ntype == "type_spec":
+                name_node = node.child_by_field_name("name")
+                type_node = node.child_by_field_name("type")
+                if name_node is not None and type_node is not None:
+                    keep.extend([name_node, type_node])
+                    if type_node.type in {"struct_type", "interface_type"}:
+                        name = _ts_text(name_node, raw_bytes)
+                        if name:
+                            public = bool(name[:1].isupper())
+                            raw.add_symbol(
+                                name=name,
+                                qualname=name,
+                                kind="class",
+                                start_line=node.start_point[0] + 1,
+                                end_line=node.end_point[0] + 1,
+                                exported=public,
+                                public_api=public,
+                                signature=f"type {name} {type_node.type}",
+                            )
+            else:
+                for child in reversed(getattr(node, "children", []) or []):
+                    stack.append(child)
+        for match in _GO_ROUTE_RE.finditer(source):
+            receiver = match.group("recv")
+            token = match.group("method")
+            path = match.group("path")
+            handler_text = (match.group("handler") or "").strip()
+            handler = ""
+            if handler_text:
+                first_arg = handler_text.split(",", 1)[0].strip()
+                handler_match = re.search(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*$", first_arg)
+                handler = handler_match.group(1) if handler_match else first_arg[:80]
+            if token in {"HandleFunc", "Handle"}:
+                method = "ANY"
+                framework = "go_net_http"
+            elif token in {"Any", "Get"} and token == "Any":
+                method = "ANY"
+                framework = "go_router"
+            else:
+                method = token.upper()
+                framework = "go_router"
+            raw.routes.append(_RawRoute(
+                method=method,
+                path=path,
+                line=source.count("\n", 0, match.start()) + 1,
+                framework=framework,
+                handler_name=handler,
+                handler_key=None,
+            ))
+    except Exception as exc:  # noqa: BLE001 - tree-sitter recovery failure
+        raw.error = f"{type(exc).__name__}: {exc}"
+    finally:
+        keep.clear()
+    return raw
+
+
+# ---------------------------------------------------------------------------
+# C / C++ parser (Tree-sitter)
+# ---------------------------------------------------------------------------
+
+def _extract_c_declarator(node: Any, raw_bytes: bytes) -> tuple[str, str]:
+    keep = _ts_keepalive()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current is None:
+            continue
+        keep.append(current)
+        ntype = current.type
+        if ntype == "function_declarator":
+            declarator = current.child_by_field_name("declarator")
+            if declarator is not None:
+                keep.append(declarator)
+                if declarator.type == "qualified_identifier":
+                    text = _ts_text(declarator, raw_bytes)
+                    if "::" in text:
+                        parent, name = text.rsplit("::", 1)
+                        return parent.strip(), name.strip()
+                    return "", text
+                if declarator.type in {
+                    "identifier", "field_identifier", "destructor_name", "operator_name",
+                }:
+                    return "", _ts_text(declarator, raw_bytes)
+                stack.append(declarator)
+                continue
+        if ntype in {
+            "pointer_declarator", "reference_declarator", "parenthesized_declarator",
+            "attributed_declarator", "array_declarator",
+        }:
+            inner = current.child_by_field_name("declarator")
+            if inner is not None:
+                keep.append(inner)
+                stack.append(inner)
+                continue
+        for child in reversed(getattr(current, "children", []) or []):
+            stack.append(child)
+    return "", ""
+
+
+def _extract_c_calls(raw: _RawFile, caller_key: int, body: Any, raw_bytes: bytes) -> None:
+    keep = _ts_keepalive()
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        keep.append(node)
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            if fn is not None:
+                keep.append(fn)
+                callee = _normalize_callee(_ts_text(fn, raw_bytes))
+                if callee:
+                    raw.calls.append(_RawCall(
+                        caller_key=caller_key,
+                        callee=callee,
+                        line=node.start_point[0] + 1,
+                    ))
+        for child in reversed(getattr(node, "children", []) or []):
+            stack.append(child)
+
+
+def _parse_c_cpp(rel: str, source: str, language: str) -> _RawFile:
+    raw = _RawFile(file=rel, language=language, source=source)
+    parser = _ts_parser(language)
+    if parser is None:
+        raw.error = f"tree_sitter_{language}_unavailable"
+        return raw
+    raw_bytes = source.encode("utf-8", errors="replace")
+    keep = _ts_keepalive()
+    keep.clear()
+    try:
+        tree = parser.parse(raw_bytes)
+        keep.append(tree)
+        root = tree.root_node
+        keep.append(root)
+        stack: list[tuple[Any, str]] = [(root, "")]
+        while stack:
+            node, current_class = stack.pop()
+            if node is None:
+                continue
+            keep.append(node)
+            ntype = node.type
+            if ntype in {"class_specifier", "struct_specifier"}:
+                name_node = node.child_by_field_name("name")
+                body_node = node.child_by_field_name("body")
+                class_name = current_class
+                if name_node is not None and body_node is not None:
+                    keep.extend([name_node, body_node])
+                    class_name = _ts_text(name_node, raw_bytes)
+                    if class_name:
+                        qualname = f"{current_class}::{class_name}" if current_class else class_name
+                        public = not class_name.startswith("_")
+                        raw.add_symbol(
+                            name=class_name,
+                            qualname=qualname,
+                            kind="class",
+                            start_line=node.start_point[0] + 1,
+                            end_line=node.end_point[0] + 1,
+                            exported=public,
+                            public_api=public,
+                            parent_name=current_class,
+                            signature=_trim_signature(_ts_text(node, raw_bytes).splitlines()[0])
+                            if _ts_text(node, raw_bytes) else "",
+                        )
+                if body_node is not None:
+                    for child in reversed(getattr(body_node, "children", []) or []):
+                        stack.append((child, class_name))
+                continue
+            if ntype == "function_definition":
+                declarator = node.child_by_field_name("declarator")
+                if declarator is not None:
+                    keep.append(declarator)
+                    explicit_parent, fn_name = _extract_c_declarator(declarator, raw_bytes)
+                    parent = explicit_parent or current_class
+                    if fn_name:
+                        start_line = node.start_point[0] + 1
+                        end_line = node.end_point[0] + 1
+                        header = _ts_text(node, raw_bytes)[:80].lstrip()
+                        is_static = header.startswith("static ")
+                        public = not is_static and not fn_name.startswith("_")
+                        qualname = f"{parent}::{fn_name}" if parent else fn_name
+                        symbol = raw.add_symbol(
+                            name=fn_name,
+                            qualname=qualname,
+                            kind="method" if parent else "function",
+                            start_line=start_line,
+                            end_line=end_line,
+                            exported=public,
+                            public_api=public,
+                            parent_name=parent or "",
+                            signature=_trim_signature(header),
+                        )
+                        _extract_c_calls(raw, symbol.key, node, raw_bytes)
+            else:
+                for child in reversed(getattr(node, "children", []) or []):
+                    stack.append((child, current_class))
+    except Exception as exc:  # noqa: BLE001
+        raw.error = f"{type(exc).__name__}: {exc}"
+    finally:
+        keep.clear()
+    return raw
+
+
+# ---------------------------------------------------------------------------
+# Multi-language program graph
+# ---------------------------------------------------------------------------
+
+class MultiLangProgramGraph:
+    """Build and query a deterministic multi-language call/route graph.
+
+    ``graph`` is a ``networkx.DiGraph``.  Source symbols are nodes identified
+    by stable ``file:qualname`` ids; unresolved external callees are explicit
+    ``external:<name>`` nodes so missing edges are never silently treated as
+    resolved.
+    """
+
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        max_files: int = _MAX_DEFAULT_FILES,
+        max_file_bytes: int = _MAX_DEFAULT_FILE_BYTES,
+    ) -> None:
+        self.root = Path(root).resolve()
+        if not self.root.is_dir():
+            raise ValueError(f"program graph root is not a directory: {self.root}")
+        self.max_files = max(1, int(max_files))
+        self.max_file_bytes = max(1, int(max_file_bytes))
+        self.graph: nx.DiGraph = nx.DiGraph()
+        self.files_indexed: tuple[str, ...] = ()
+        self.parse_failures: tuple[dict[str, str], ...] = ()
+        self._nodes: dict[str, SymbolNode] = {}
+        self._raw_files: list[_RawFile] = []
+        self._by_name: dict[str, list[str]] = {}
+        self._by_qualname: dict[str, list[str]] = {}
+        self._symbols_by_file: dict[str, list[SymbolNode]] = {}
+        self._key_to_id: dict[tuple[str, int], str] = {}
+        self._imports: dict[str, list[_ImportBinding]] = {}
+        self._routes: tuple[RouteSpec, ...] = ()
+        self._public_apis: tuple[PublicAPI, ...] = ()
+        self._build()
+
+    # -- construction -----------------------------------------------------
+    def _iter_files(self) -> list[tuple[str, str, Path]]:
+        found: list[tuple[str, str, Path]] = []
+        for base, dirs, files in os.walk(self.root, followlinks=False):
+            dirs[:] = sorted(
+                item for item in dirs
+                if item not in _SKIP_DIRS and item not in _DENY_SEGMENTS
+                and not item.startswith(".")
+            )
+            for filename in sorted(files):
+                if filename.startswith("."):
+                    continue
+                suffix = PurePosixPath(filename).suffix.lower()
+                language = _SOURCE_SUFFIX_LANG.get(suffix)
+                if not language:
+                    continue
+                path = Path(base) / filename
+                try:
+                    if path.is_symlink():
+                        resolved = path.resolve()
+                        if not resolved.is_relative_to(self.root):
+                            continue
+                    if not path.is_file():
+                        continue
+                    if path.stat().st_size > self.max_file_bytes:
+                        LOGGER.debug("skip oversized source file: %s", path)
+                        continue
+                except OSError:
+                    continue
+                rel = path.relative_to(self.root).as_posix()
+                if any(part in _DENY_SEGMENTS for part in PurePosixPath(rel).parts):
+                    continue
+                found.append((rel, language, path))
+                if len(found) >= self.max_files:
+                    return found
+        found.sort(key=lambda item: item[0])
+        return found
+
+    def _build(self) -> None:
+        failures: list[dict[str, str]] = []
+        files = self._iter_files()
+        self.files_indexed = tuple(rel for rel, _lang, _path in files)
+        for rel, language, path in files:
+            try:
+                source = path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                failures.append({"file": rel, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            if language == "python":
+                raw = _parse_python(rel, source)
+            elif language in {"javascript", "typescript"}:
+                raw = _parse_js(rel, source)
+            elif language == "go":
+                raw = _parse_go(rel, source)
+            else:
+                raw = _parse_c_cpp(rel, source, language)
+            if raw.error:
+                failures.append({"file": rel, "error": raw.error})
+            self._raw_files.append(raw)
+
+        # Register symbols with stable unique ids.
+        for raw in self._raw_files:
+            self._imports[raw.file] = list(raw.imports)
+            used_ids: dict[str, int] = {}
+            for item in raw.symbols:
+                base_id = f"{raw.file}:{item.qualname or item.name}"
+                count = used_ids.get(base_id, 0) + 1
+                used_ids[base_id] = count
+                node_id = base_id if count == 1 else f"{base_id}#{count}"
+                node = SymbolNode(
+                    id=node_id,
+                    name=item.name,
+                    qualname=item.qualname,
+                    kind=item.kind,
+                    file=raw.file,
+                    language=raw.language,
+                    start_line=item.start_line,
+                    end_line=item.end_line,
+                    exported=item.exported,
+                    decorators=item.decorators,
+                    signature=item.signature,
+                    parent_name=item.parent_name,
+                )
+                self._nodes[node_id] = node
+                self._key_to_id[(raw.file, item.key)] = node_id
+                self._by_name.setdefault(node.name, []).append(node_id)
+                self._by_qualname.setdefault(node.qualname, []).append(node_id)
+                self._symbols_by_file.setdefault(raw.file, []).append(node)
+                self.graph.add_node(node_id, **node.as_dict())
+        for values in self._by_name.values():
+            values.sort()
+        for values in self._by_qualname.values():
+            values.sort()
+        for values in self._symbols_by_file.values():
+            values.sort(key=lambda item: (item.start_line, item.end_line, item.id))
+
+        self._indexed_set = set(self.files_indexed)
+        # Resolve calls and add edges.
+        for raw in self._raw_files:
+            for call in raw.calls:
+                caller_id = self._key_to_id.get((raw.file, call.caller_key))
+                if not caller_id:
+                    continue
+                callee_id = self._resolve_call(raw.file, call.callee, caller_id)
+                resolved = bool(callee_id and not callee_id.startswith("external:"))
+                if not callee_id:
+                    callee_id = self._ensure_external(call.callee)
+                self._add_edge(caller_id, callee_id, call.line, resolved)
+
+        # Resolve route handlers and freeze route view.
+        routes: list[RouteSpec] = []
+        seen_routes: set[tuple[str, str, str, str, int]] = set()
+        for raw in self._raw_files:
+            for route in raw.routes:
+                handler_id = ""
+                if route.handler_key is not None:
+                    handler_id = self._key_to_id.get((raw.file, route.handler_key), "")
+                elif route.handler_name:
+                    resolved_id = self._resolve_call(raw.file, route.handler_name, None)
+                    if resolved_id and not resolved_id.startswith("external:"):
+                        handler_id = resolved_id
+                dedupe = (route.method, route.path, raw.file, route.handler_name, route.line)
+                if dedupe in seen_routes:
+                    continue
+                seen_routes.add(dedupe)
+                routes.append(RouteSpec(
+                    method=route.method,
+                    path=route.path,
+                    file=raw.file,
+                    line=route.line,
+                    handler=route.handler_name,
+                    handler_id=handler_id,
+                    framework=route.framework,
+                    middlewares=route.middlewares,
+                    decorators=route.decorators,
+                ))
+        routes.sort(key=lambda item: (item.file, item.line, item.path, item.method, item.handler))
+        self._routes = tuple(routes)
+
+        public_items: list[PublicAPI] = []
+        for raw in self._raw_files:
+            for item in raw.symbols:
+                if not item.public_api:
+                    continue
+                node_id = self._key_to_id.get((raw.file, item.key), "")
+                node = self._nodes.get(node_id)
+                if node is None:
+                    continue
+                public_items.append(PublicAPI(
+                    name=node.name,
+                    qualname=node.qualname,
+                    file=node.file,
+                    line=node.start_line,
+                    kind=node.kind,
+                    language=node.language,
+                    exported=node.exported,
+                    node_id=node.id,
+                ))
+        public_items.sort(key=lambda item: (item.file, item.line, item.qualname, item.kind))
+        self._public_apis = tuple(public_items)
+        self.parse_failures = tuple(failures)
+
+    def _ensure_external(self, callee: str) -> str:
+        node_id = f"external:{callee}"
+        if node_id not in self._nodes:
+            node = SymbolNode(
+                id=node_id,
+                name=callee,
+                qualname=callee,
+                kind="external",
+                file="",
+                language="external",
+            )
+            self._nodes[node_id] = node
+            self._by_name.setdefault(node.name, []).append(node_id)
+            self._by_qualname.setdefault(node.qualname, []).append(node_id)
+            self.graph.add_node(node_id, **node.as_dict())
+        return node_id
+
+    def _add_edge(self, caller_id: str, callee_id: str, line: int, resolved: bool) -> None:
+        if self.graph.has_edge(caller_id, callee_id):
+            edge = self.graph[caller_id][callee_id]
+            edge["line"] = min(int(edge.get("line", line)), int(line))
+            edge["call_count"] = int(edge.get("call_count", 1)) + 1
+            edge["resolved"] = bool(edge.get("resolved", False)) and resolved
+            return
+        self.graph.add_edge(
+            caller_id,
+            callee_id,
+            kind="call",
+            line=int(line),
+            resolved=bool(resolved),
+            call_count=1,
+        )
+
+    # -- reference resolution --------------------------------------------
+    def _resolve_module_file(self, caller_file: str, spec: str) -> str | None:
+        spec = str(spec or "").strip()
+        language = _SOURCE_SUFFIX_LANG.get(PurePosixPath(caller_file).suffix.lower())
+        if not spec:
+            return None
+        if language == "python":
+            if spec.startswith("."):
+                dots = len(spec) - len(spec.lstrip("."))
+                tail = spec.lstrip(".").replace(".", "/")
+                base = PurePosixPath(caller_file).parent
+                for _ in range(max(0, dots - 1)):
+                    base = base.parent
+                joined = (base / tail).as_posix() if tail else base.as_posix()
+            else:
+                joined = spec.replace(".", "/")
+            for suffix in (".py", "/__init__.py"):
+                candidate = f"{joined}{suffix}".lstrip("./")
+                if candidate in self._indexed_set:
+                    return candidate
+            if not spec.startswith(".") and joined:
+                matches = sorted(
+                    rel for rel in self._indexed_set
+                    if rel.endswith(f"/{joined}.py") or rel.endswith(f"/{joined}/__init__.py")
+                )
+                if matches:
+                    return matches[0]
+            return None
+        if language in {"javascript", "typescript"}:
+            if not spec.startswith("."):
+                return None
+            base = PurePosixPath(caller_file).parent
+            joined = posixpath.normpath((base / spec).as_posix())
+            candidates = [joined]
+            for suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+                candidates.extend([f"{joined}{suffix}"])
+            for suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+                candidates.append(f"{joined}/index{suffix}")
+            for candidate in candidates:
+                clean = candidate.lstrip("./")
+                if clean in self._indexed_set:
+                    return clean
+            return None
+        return None
+
+    def _find_in_file(self, file: str, name: str, *, prefer: str = "callable") -> str | None:
+        candidates = self._symbols_by_file.get(file, [])
+        matches = [item for item in candidates if item.name == name]
+        if not matches:
+            matches = [item for item in candidates if item.qualname == name]
+        if not matches:
+            return None
+        if prefer == "callable":
+            callable_matches = [item for item in matches if item.kind in {"function", "method"}]
+            if callable_matches:
+                matches = callable_matches
+        matches.sort(key=lambda item: (item.start_line, item.id))
+        return matches[0].id
+
+    def _find_method(self, file: str | None, class_name: str, method_name: str) -> str | None:
+        suffixes = (f"{class_name}.{method_name}", f"{class_name}::{method_name}")
+        candidates: list[SymbolNode] = []
+        for node in self._nodes.values():
+            if node.kind != "method":
+                continue
+            if file and node.file != file:
+                continue
+            if node.qualname in suffixes or node.qualname.endswith(f".{suffixes[0]}") or node.qualname.endswith(f"::{suffixes[1]}"):
+                candidates.append(node)
+        candidates.sort(key=lambda item: (item.file, item.start_line, item.id))
+        return candidates[0].id if candidates else None
+
+    def _resolve_import_binding(
+        self,
+        caller_file: str,
+        binding: _ImportBinding,
+        parts: Sequence[str],
+    ) -> str | None:
+        module_file = self._resolve_module_file(caller_file, binding.module)
+        if binding.imported == "*":
+            if module_file and parts:
+                return self._find_in_file(module_file, parts[-1])
+            return None
+        if binding.is_module_alias:
+            if not module_file:
+                return None
+            if len(parts) >= 2:
+                # Namespace import: ns.foo(); also allow nested package
+                # attribute for Python imports if the module path resolves.
+                if len(parts) > 2:
+                    middle = ".".join(parts[1:-1])
+                    nested = self._resolve_module_file(
+                        caller_file, f"{binding.module}.{middle}"
+                    )
+                    if nested:
+                        found = self._find_in_file(nested, parts[-1])
+                        if found:
+                            return found
+                return self._find_in_file(module_file, parts[-1])
+            return None
+        imported_name = binding.imported or binding.local
+        # ``from package import module``: the imported name can itself be a
+        # submodule file rather than a symbol in the package __init__.
+        if len(parts) >= 2 and imported_name:
+            nested_spec = (
+                f"{binding.module}.{imported_name}"
+                if not binding.module.endswith(".")
+                else f"{binding.module}{imported_name}"
+            )
+            nested = self._resolve_module_file(caller_file, nested_spec)
+            if nested:
+                return self._find_in_file(nested, parts[-1])
+        if imported_name == "default" and module_file:
+            candidates = self._symbols_by_file.get(module_file, [])
+            exported = [item for item in candidates if item.exported and item.kind in {"function", "class"}]
+            if exported:
+                return exported[0].id
+            functions = [item for item in candidates if item.kind in {"function", "class"}]
+            if functions:
+                return functions[0].id
+            return None
+        if module_file and imported_name:
+            found = self._find_in_file(module_file, imported_name)
+            if found:
+                if len(parts) == 1:
+                    return found
+                # Imported class/object followed by a method call.
+                node = self._nodes.get(found)
+                if node is not None and node.kind == "class":
+                    method = self._find_method(module_file, node.name, parts[-1])
+                    if method:
+                        return method
+                return self._find_in_file(module_file, parts[-1])
+        return None
+
+    def _resolve_call(
+        self,
+        file: str,
+        callee: str,
+        caller_id: str | None,
+    ) -> str | None:
+        ref = _normalize_callee(callee)
+        if not ref:
+            return None
+        if ref in self._nodes:
+            return ref
+        parts = _split_qualified(ref)
+        if not parts:
+            return None
+        caller = self._nodes.get(caller_id) if caller_id else None
+        # self.method()/this.method() stays inside the caller's class.
+        raw_first = ref.split(".", 1)[0].split("::", 1)[0]
+        if raw_first in {"self", "this"} and caller is not None:
+            class_name = caller.parent_name
+            if not class_name and "." in caller.qualname:
+                class_name = caller.qualname.rsplit(".", 1)[0]
+            elif not class_name and "::" in caller.qualname:
+                class_name = caller.qualname.rsplit("::", 1)[0]
+            if class_name:
+                found_method = self._find_method(file, class_name, parts[-1])
+                if found_method:
+                    return found_method
+        # Imported references.
+        for binding in self._imports.get(file, ()):  # deterministic source order
+            if binding.local == raw_first:
+                found = self._resolve_import_binding(file, binding, parts)
+                if found:
+                    return found
+                return None
+        # Same-file resolution.
+        if len(parts) == 1:
+            found = self._find_in_file(file, parts[0])
+            if found:
+                return found
+        else:
+            class_name = parts[-2]
+            found_method = self._find_method(file, class_name, parts[-1])
+            if found_method:
+                return found_method
+            # Qualified C++ definitions may use namespace::function; try the
+            # exact suffix in the same file.
+            for candidate in self._symbols_by_file.get(file, []):
+                if candidate.kind in {"function", "method"} and (
+                    candidate.qualname.endswith("::" + "::".join(parts))
+                    or candidate.qualname.endswith("." + ".".join(parts))
+                ):
+                    return candidate.id
+        # Same-directory Go package functions.
+        if _SOURCE_SUFFIX_LANG.get(PurePosixPath(file).suffix.lower()) == "go" and len(parts) == 1:
+            directory = PurePosixPath(file).parent.as_posix()
+            candidates = [
+                node for node in self._nodes.values()
+                if node.language == "go"
+                and node.file
+                and PurePosixPath(node.file).parent.as_posix() == directory
+                and node.name == parts[0]
+                and node.kind in {"function", "method"}
+            ]
+            candidates.sort(key=lambda item: item.id)
+            if candidates:
+                return candidates[0].id
+        # Global unique callable fallback.  Ambiguous names stay unresolved
+        # instead of guessing a cross-project edge.
+        global_matches = [
+            self._nodes[node_id]
+            for node_id in self._by_name.get(parts[-1], ())
+            if node_id in self._nodes
+            and self._nodes[node_id].kind in {"function", "method"}
+            and self._nodes[node_id].language != "external"
+        ]
+        if len(parts) >= 2:
+            class_matches = [
+                item for item in global_matches
+                if item.qualname in {
+                    f"{parts[-2]}.{parts[-1]}",
+                    f"{parts[-2]}::{parts[-1]}",
+                } or item.qualname.endswith(
+                    f".{parts[-2]}.{parts[-1]}"
+                ) or item.qualname.endswith(
+                    f"::{parts[-2]}::{parts[-1]}"
+                )
+            ]
+            if class_matches:
+                class_matches.sort(key=lambda item: item.id)
+                return class_matches[0].id
+        if len(global_matches) == 1:
+            return global_matches[0].id
+        return None
+
+    # -- public query API -------------------------------------------------
+    @property
+    def routes(self) -> tuple[RouteSpec, ...]:
+        return self._routes
+
+    @property
+    def public_apis(self) -> tuple[PublicAPI, ...]:
+        return self._public_apis
+
+    def symbols(self) -> tuple[SymbolNode, ...]:
+        return tuple(sorted(self._nodes.values(), key=lambda item: (item.kind == "external", item.file, item.start_line, item.id)))
+
+    def get_symbol(self, node_id: str) -> SymbolNode | None:
+        return self._nodes.get(node_id)
+
+    def call_edges(self) -> tuple[CallEdge, ...]:
+        edges: list[CallEdge] = []
+        for caller, callee, attrs in self.graph.edges(data=True):
+            edges.append(CallEdge(
+                caller_id=caller,
+                callee_id=callee,
+                line=int(attrs.get("line", 0)),
+                resolved=bool(attrs.get("resolved", False)),
+            ))
+        edges.sort(key=lambda item: (item.caller_id, item.line, item.callee_id))
+        return tuple(edges)
+
+    def extract_routes(self, *, framework: str | None = None) -> list[RouteSpec]:
+        if framework is None:
+            return list(self._routes)
+        wanted = framework.lower()
+        return [item for item in self._routes if item.framework.lower() == wanted]
+
+    def extract_public_apis(self, *, file: str | None = None) -> list[PublicAPI]:
+        if file is None:
+            return list(self._public_apis)
+        normalized = str(file).replace("\\", "/")
+        return [item for item in self._public_apis if item.file == normalized]
+
+    def _resolve_candidates(self, ref: str) -> list[str]:
+        text = str(ref or "").strip()
+        if not text:
+            return []
+        if text in self._nodes:
+            return [text]
+        candidates: set[str] = set()
+        for node_id in self._by_name.get(text, ()):
+            candidates.add(node_id)
+        for node_id in self._by_qualname.get(text, ()):
+            candidates.add(node_id)
+        external_id = f"external:{text}"
+        if external_id in self._nodes:
+            candidates.add(external_id)
+        return sorted(candidates)
+
+    def shortest_call_path(self, src: str, dst: str, max_hops: int = 3) -> list[str]:
+        """Return the deterministic shortest call path within ``max_hops`` edges.
+
+        ``src``/``dst`` may be node ids, qualified names, simple symbol names or
+        explicit external callee names.  An empty list means no path was found
+        within the requested bound.
+        """
+        max_hops = max(0, int(max_hops))
+        sources = self._resolve_candidates(src)
+        targets = set(self._resolve_candidates(dst))
+        if not sources or not targets:
+            return []
+        best: tuple[int, tuple[str, ...]] | None = None
+        for source in sources:
+            if source in targets:
+                candidate = (0, (source,))
+                if best is None or candidate < best:
+                    best = candidate
+                continue
+            queue: deque[tuple[str, tuple[str, ...]]] = deque([(source, (source,))])
+            visited = {source}
+            while queue:
+                current, path = queue.popleft()
+                if len(path) - 1 >= max_hops:
+                    continue
+                successors = sorted(
+                    str(item) for item in self.graph.successors(current)
+                )
+                for successor in successors:
+                    if successor in visited:
+                        continue
+                    next_path = path + (successor,)
+                    if successor in targets:
+                        candidate = (len(next_path) - 1, next_path)
+                        if best is None or candidate < best:
+                            best = candidate
+                        continue
+                    if len(next_path) - 1 < max_hops:
+                        visited.add(successor)
+                        queue.append((successor, next_path))
+        return list(best[1]) if best else []
+
+    def _snippet_for(self, node: SymbolNode) -> SourceSnippet | None:
+        if node.kind == "external" or not node.file:
+            return None
+        path = (self.root / node.file).resolve()
+        if not path.is_relative_to(self.root) or not path.is_file():
+            return None
+        try:
+            raw_bytes = path.read_bytes()
+            text = raw_bytes.decode("utf-8", errors="replace")
+        except OSError:
+            return None
+        lines = text.splitlines()
+        start = max(1, int(node.start_line or 1))
+        end = max(start, int(node.end_line or start))
+        truncated = False
+        if end - start + 1 > _MAX_SNIPPET_LINES:
+            end = start + _MAX_SNIPPET_LINES - 1
+            truncated = True
+        snippet_text = "\n".join(lines[start - 1:end])
+        if len(snippet_text) > _MAX_SNIPPET_CHARS:
+            snippet_text = snippet_text[:_MAX_SNIPPET_CHARS]
+            truncated = True
+        return SourceSnippet(
+            file=node.file,
+            start_line=start,
+            end_line=end,
+            sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            text=snippet_text,
+            truncated=truncated,
+        )
+
+    def collect_k_hop_slice(
+        self,
+        entry: str,
+        sink: str,
+        max_hops: int = 3,
+    ) -> ProgramSlice:
+        """Collect a bounded call-path slice with source snippets and hashes."""
+        path = self.shortest_call_path(entry, sink, max_hops=max_hops)
+        if not path:
+            return ProgramSlice(entry=str(entry), sink=str(sink), found=False)
+        nodes = tuple(
+            self._nodes[node_id]
+            for node_id in path
+            if node_id in self._nodes
+        )
+        edges: list[CallEdge] = []
+        for left, right in zip(path, path[1:]):
+            attrs = self.graph.get_edge_data(left, right) or {}
+            edges.append(CallEdge(
+                caller_id=left,
+                callee_id=right,
+                line=int(attrs.get("line", 0)),
+                resolved=bool(attrs.get("resolved", False)),
+            ))
+        files: list[str] = []
+        snippets: list[SourceSnippet] = []
+        for node in nodes:
+            if node.file and node.file not in files:
+                files.append(node.file)
+            snippet = self._snippet_for(node)
+            if snippet is not None:
+                snippets.append(snippet)
+        return ProgramSlice(
+            entry=str(entry),
+            sink=str(sink),
+            found=True,
+            call_path=tuple(path),
+            nodes=nodes,
+            edges=tuple(edges),
+            files=tuple(files),
+            snippets=tuple(snippets),
+        )
+
+
+def build_program_graph(
+    root: str | Path,
+    *,
+    max_files: int = _MAX_DEFAULT_FILES,
+    max_file_bytes: int = _MAX_DEFAULT_FILE_BYTES,
+) -> MultiLangProgramGraph:
+    """Convenience constructor for :class:`MultiLangProgramGraph`."""
+    return MultiLangProgramGraph(
+        root,
+        max_files=max_files,
+        max_file_bytes=max_file_bytes,
+    )
