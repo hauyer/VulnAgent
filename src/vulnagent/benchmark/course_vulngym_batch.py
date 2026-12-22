@@ -1732,13 +1732,13 @@ class CourseVulnGymBatchRunner:
         max_output_tokens: int = 16_384,
         use_model: bool = True,
         localization_mode: str = "window",
-        interactive_max_turns: int = 4,
+        interactive_max_turns: int = 3,
         localization_strategy: str = "single",
         dual_max_turns: int = 7,
         ensemble_passes: int = 1,
         reranker: Any | None = None,
         enable_skeptic: bool = False,
-        skeptic_top_k: int = 6,
+        skeptic_top_k: int = 5,
         enable_slice_first: bool = True,
         enable_repo_atlas: bool = True,
         enable_trace_calls_tool: bool = True,
@@ -2441,17 +2441,7 @@ class CourseVulnGymBatchRunner:
                     provider_final_content_received = bool(interactive_findings)
                     call_status = str(interactive_trace.get("stop_reason") or "finished")
                     parse_status = "ok" if interactive_findings else call_status
-                    for rec in raw_usages:
-                        if isinstance(rec, dict):
-                            self._record_usage(LLMUsage(
-                                prompt_tokens=rec.get("prompt_tokens"),
-                                completion_tokens=rec.get("completion_tokens"),
-                                total_tokens=rec.get("total_tokens"),
-                                cached_prompt_tokens=rec.get("cached_prompt_tokens"),
-                                cost=rec.get("cost"),
-                                currency=rec.get("currency"),
-                                cost_is_estimate=bool(rec.get("cost_is_estimate", False)),
-                            ))
+                    self._record_interactive_trace_usage(interactive_trace)
         if (self.use_model and ranked
                 and self.localization_mode != "interactive_code_browser"):
             # Redaction hard-check #2: rebuild prompt from the public spec and
@@ -3202,6 +3192,37 @@ class CourseVulnGymBatchRunner:
                 totals["cost"] += cost
                 totals["currency"] = usage.currency
             totals["priced_calls"] += 1
+
+    def _record_interactive_trace_usage(
+        self, interactive_trace: dict[str, Any]
+    ) -> None:
+        """Consume aligned usage + real provider-attempt slots from a trace.
+
+        Each usage entry is charged once; its attempt slot (if present and
+        non-empty) is counted as one logical call's real HTTP attempts. Missing
+        or empty slots deliberately stay uncounted so the manifest keeps
+        ``usage_complete=false`` rather than inventing outcomes.
+        """
+
+        raw_usages = interactive_trace.get("llm_usage_records") or []
+        raw_attempts = interactive_trace.get("provider_attempt_records") or []
+        if not isinstance(raw_attempts, list):
+            raw_attempts = []
+        for idx, rec in enumerate(raw_usages):
+            if not isinstance(rec, dict):
+                continue
+            self._record_usage(LLMUsage(
+                prompt_tokens=rec.get("prompt_tokens"),
+                completion_tokens=rec.get("completion_tokens"),
+                total_tokens=rec.get("total_tokens"),
+                cached_prompt_tokens=rec.get("cached_prompt_tokens"),
+                cost=rec.get("cost"),
+                currency=rec.get("currency"),
+                cost_is_estimate=bool(rec.get("cost_is_estimate", False)),
+            ))
+            attempt_slot = raw_attempts[idx] if idx < len(raw_attempts) else []
+            if isinstance(attempt_slot, list) and attempt_slot:
+                self._record_provider_attempts(attempt_slot)
 
     def _record_provider_attempts(
         self, records: list[dict[str, Any]]
@@ -4851,8 +4872,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "structural candidate pairs; "
                         "interactive_code_browser = multi-turn code-browser "
                         "agent reads/verifies the repository on disk")
-    p.add_argument("--interactive-max-turns", type=int, default=4,
-                   help="maximum interactive code-browser turns per entry (default: 4; v3 single default)")
+    p.add_argument("--interactive-max-turns", type=int, default=3,
+                   help="maximum interactive code-browser turns per entry (default: 3; v4 fast single path)")
     p.add_argument(
         "--localization-strategy",
         choices=("dual_parallel", "single", "single_explorer", "single_with_verifier"),
@@ -4943,8 +4964,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "skeptic (default on; disk-verified refutations only)")
     p.add_argument("--no-skeptic", dest="enable_skeptic", action="store_false",
                    help="disable the Top-10 skeptic arbitration pass")
-    p.add_argument("--skeptic-top-k", type=int, default=6,
-                   help="how many ranked candidates the skeptic reviews (default 6)")
+    p.add_argument("--skeptic-top-k", type=int, default=5,
+                   help="how many ranked candidates the skeptic reviews (default 5)")
     p.add_argument("--slice-first", dest="enable_slice_first",
                    action="store_true", default=True,
                    help="run the deterministic AuthMatrix/Slice/ConfigSurface "

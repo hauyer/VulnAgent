@@ -631,7 +631,7 @@ def test_workflow_repo_shape_and_batch_cli_flags(tmp_path: Path) -> None:
     args = parser.parse_args(["--vendor", str(tmp_path), "--out", str(tmp_path / "out")])
     assert args.localization_strategy == "single"
     assert args.dual_max_turns == 7
-    assert args.interactive_max_turns == 4
+    assert args.interactive_max_turns == 3
     assert args.enable_verifier is True
     assert args.enable_repo_atlas is True
     assert args.enable_trace_calls_tool is True

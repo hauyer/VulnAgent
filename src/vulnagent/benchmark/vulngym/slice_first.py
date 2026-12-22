@@ -16,6 +16,7 @@ from pathlib import Path
 import time
 from typing import Any, Mapping, Sequence
 
+from vulnagent.llm.base import provider_attempt_dicts
 from vulnagent.research.auth_matrix_analyzer import AuthMatrixAnalyzer
 from vulnagent.research.config_surface_analyzer import ConfigSurfaceAnalyzer
 from vulnagent.research.program_graph import (
@@ -735,6 +736,7 @@ async def review_audit_bundle_with_llm(
     reasoning_effort: str = "off",
     prebrief_files: Sequence[str] | None = None,
     max_packets: int = 6,
+    attempt_records: list[list[dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[Any]]:
     """Review only advisory-relevant top packets in one compact fast call.
 
@@ -853,6 +855,9 @@ async def review_audit_bundle_with_llm(
         usage = getattr(response, "usage", None)
         if usage is not None and hasattr(usage, "total_tokens"):
             usage_records.append(usage)
+            if attempt_records is not None:
+                attempt_records.append(provider_attempt_dicts(
+                    getattr(response, "provider_attempts", ())))
         text = str(getattr(response, "text", response) or "")
         telemetry["llm_calls"] += 1
         telemetry["batches"] += 1

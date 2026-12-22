@@ -135,6 +135,29 @@ def _l3_guard_context(rec: dict[str, Any], middleware_count: int) -> str:
     return " | ".join(parts)[:650]
 
 
+def _candidate_key(rec: dict[str, Any]) -> tuple[str, int, str, int]:
+    """Normalize both dual-path ``key`` records and single-path findings."""
+
+    raw = rec.get("key")
+    if isinstance(raw, (tuple, list)) and len(raw) == 4:
+        try:
+            return (str(raw[0] or ""), int(raw[1] or 0),
+                    str(raw[2] or ""), int(raw[3] or 0))
+        except (TypeError, ValueError):
+            pass
+    ep = rec.get("entry_point") if isinstance(rec.get("entry_point"), dict) else {}
+    co = rec.get("critical_operation") if isinstance(rec.get("critical_operation"), dict) else {}
+    try:
+        return (
+            str(ep.get("file") or ""),
+            int(ep.get("line") or 0),
+            str(co.get("file") or ""),
+            int(co.get("line") or 0),
+        )
+    except (TypeError, ValueError):
+        return ("", 0, "", 0)
+
+
 def apply_deterministic_l3(
     records: list[dict[str, Any]],
     browser: Any,
@@ -186,7 +209,7 @@ def apply_deterministic_l3(
         "score_changed": 0,
     }
     for rec in records[:max(0, int(max_trace))]:
-        ep_f, ep_l, co_f, co_l = rec["key"]
+        ep_f, ep_l, co_f, co_l = _candidate_key(rec)
         for file, line, tag in ((ep_f, ep_l, "entry"), (co_f, co_l, "sink")):
             symbol = _l3_symbol_at(source_root, file, line)
             if not symbol:
@@ -1218,6 +1241,189 @@ def _add_phase_timing(
     )
 
 
+def _run_l3_enrichment(
+    records: list[dict[str, Any]],
+    browser: Any,
+    source_root: Path,
+    *,
+    category_text: str,
+    enable_micro_probe: bool,
+    program_graph: Any,
+    phase_timings: dict[str, float],
+) -> dict[str, Any]:
+    """Shared zero-token deterministic L3 trace/middleware enrichment."""
+
+    l3_started = time.perf_counter()
+    telemetry = apply_deterministic_l3(
+        records,
+        browser,
+        source_root,
+        category_text=category_text,
+        max_trace=10,
+        max_probe=5,
+        enable_micro_probe=bool(enable_micro_probe),
+        program_graph=program_graph,
+    )
+    _add_phase_timing(phase_timings, "l3_trace", l3_started)
+    return telemetry
+
+
+def _skeptic_models(
+    llm: Any | None,
+    llm_secondary: Any | None,
+    escalation_llm: Any | None,
+) -> tuple[Any | None, Any | None]:
+    """Pick the fast reviewer and the optional bounded escalation model."""
+
+    pool = [
+        item for item in (escalation_llm, llm, llm_secondary)
+        if item is not None
+    ]
+    if not pool:
+        return None, None
+
+    def _name(item: Any) -> str:
+        return str(getattr(item, "model", "") or "").lower()
+
+    fast = next(
+        (
+            item for item in pool
+            if "v4-flash" in _name(item) and "4.1" not in _name(item)
+        ),
+        None,
+    )
+    if fast is None:
+        fast = llm if llm is not None else pool[0]
+    strong = next(
+        (item for item in pool if "4.1" in _name(item) and item is not fast),
+        None,
+    )
+    if strong is None and escalation_llm is not None and escalation_llm is not fast:
+        strong = escalation_llm
+    if strong is fast:
+        strong = None
+    return fast, strong
+
+
+def _skeptic_candidate_id(rec: dict[str, Any]) -> str:
+    ep_f, ep_l, co_f, co_l = _candidate_key(rec)
+    return f"{ep_f}:{ep_l}->{co_f}:{co_l}"
+
+
+async def _run_skeptic_review(
+    records: list[dict[str, Any]],
+    browser: Any,
+    *,
+    llm: Any | None,
+    llm_secondary: Any | None,
+    escalation_llm: Any | None,
+    enable_skeptic: bool,
+    skeptic_top_k: int,
+    task_scope_prefix: str | None,
+    phase_timings: dict[str, float],
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[Any], list[list[dict[str, Any]]]]:
+    """Shared disk-verified Skeptic arbitration with independent scope.
+
+    Demoted candidates move to the tail and are never deleted. The returned
+    usage/attempt lists stay aligned one-to-one for run-level accounting.
+    """
+
+    skeptic_telemetry: dict[str, Any] = {"enabled": False, "reviewed": 0}
+    skeptic_usages: list[Any] = []
+    skeptic_attempt_records: list[list[dict[str, Any]]] = []
+    skeptic_started = time.perf_counter()
+    if enable_skeptic and records:
+        from vulnagent.research.skeptic_verifier import (
+            SkepticCandidate,
+            SkepticVerifier,
+            demote_verified_refutations,
+        )
+
+        skeptic_fast_llm, skeptic_escalation_llm = _skeptic_models(
+            llm, llm_secondary, escalation_llm)
+        skeptic_timeout = 40.0
+        verifier = SkepticVerifier(
+            llm=skeptic_fast_llm,
+            escalation_llm=skeptic_escalation_llm,
+            browser=browser,
+            max_top=skeptic_top_k,
+            max_contested=skeptic_top_k,
+            max_tool_calls=max(10, int(skeptic_top_k)),
+            max_output_tokens=1024,
+            max_concurrency=2,
+            prefetch_excerpt=True,
+            reasoning_effort="off",
+            enable_guard_probes=False,
+            max_guard_probes=0,
+            per_candidate_timeout_seconds=skeptic_timeout,
+            total_timeout_seconds=max(
+                90.0,
+                skeptic_timeout * math.ceil(int(skeptic_top_k) / 2) + 10.0,
+            ),
+        )
+        candidates: list[Any] = []
+        for rec in records[:skeptic_top_k]:
+            ep_f, ep_l, co_f, co_l = _candidate_key(rec)
+            candidates.append(SkepticCandidate(
+                candidate_id=_skeptic_candidate_id(rec),
+                entry_file=ep_f,
+                entry_line=ep_l,
+                sink_file=co_f,
+                sink_line=co_l,
+                claim_brief=str(rec.get("note") or ""),
+                runtime_status=str(rec.get("skeptic_runtime_status") or ""),
+                runtime_evidence=(
+                    dict(rec.get("micro_poc_evidence") or {})
+                    if isinstance(rec.get("micro_poc_evidence"), dict)
+                    else {}
+                ),
+                guard_context=str(rec.get("l3_guard_context") or ""),
+            ))
+        with _task_phase_scope(task_scope_prefix, "skeptic"):
+            review = await verifier.review(candidates)
+        for rec in records:
+            verdict = review.verdicts.get(_skeptic_candidate_id(rec))
+            if verdict is not None:
+                rec["skeptic_verdict"] = verdict.as_dict()
+        if review.demoted_ids:
+            reordered, _ = demote_verified_refutations(
+                records, review, id_of=_skeptic_candidate_id)
+            records = list(reordered)
+        skeptic_telemetry = review.telemetry
+        skeptic_telemetry["model_routing"] = {
+            "fast_model": str(getattr(skeptic_fast_llm, "model", "") or ""),
+            "escalation_model": str(
+                getattr(skeptic_escalation_llm, "model", "") or ""),
+            "max_top": int(skeptic_top_k),
+            "max_contested": int(skeptic_top_k),
+            "max_guard_probes": int(verifier.max_guard_probes),
+            "max_tool_calls": int(verifier.max_tool_calls),
+            "max_output_tokens": int(verifier.max_output_tokens),
+            "per_candidate_timeout_seconds": skeptic_timeout,
+        }
+        skeptic_usages = list(review.usage_records)
+        skeptic_attempt_records = [
+            list(item) for item in (
+                getattr(review, "provider_attempt_records", None) or [])
+        ]
+        skeptic_telemetry["demotions"] = [
+            {
+                "candidate_id": verdict.candidate_id,
+                "verdict": verdict.verdict,
+                "refutation_kind": verdict.refutation_kind,
+                "evidence_file": verdict.evidence_file,
+                "evidence_line": verdict.evidence_line,
+                "quote_verified": verdict.quote_verified,
+                "reason": verdict.reason,
+                "three_questions": dict(verdict.three_questions),
+            }
+            for verdict in review.verdicts.values()
+            if verdict.demotable
+        ]
+    _add_phase_timing(phase_timings, "skeptic", skeptic_started)
+    return records, skeptic_telemetry, skeptic_usages, skeptic_attempt_records
+
+
 async def _run_dual_parallel_localization(
     public: dict[str, Any],
     source_root: Path,
@@ -1844,23 +2050,20 @@ async def _run_dual_parallel_localization(
     # a probeable sink family runs a bounded harmless control in the real
     # MicroSandboxRuntime. The runtime is isolated from the target, so its
     # control is telemetry, never a vulnerability verdict or a rank change.
-    l3_started = time.perf_counter()
-    l3_telemetry = apply_deterministic_l3(
+    l3_telemetry = _run_l3_enrichment(
         scored_primary,
         browser,
         source_root,
         category_text=f"{cat_l1} {cat_l2}",
-        max_trace=10,
-        max_probe=5,
         enable_micro_probe=bool(enable_generic_micro_probe),
         program_graph=(
             audit_bundle.get("program_graph")
             if isinstance(audit_bundle, dict) else None
         ),
+        phase_timings=phase_timings,
     )
-    _add_phase_timing(phase_timings, "l3_trace", l3_started)
     if l3_telemetry.get("score_changed"):
-        scored_primary.sort(key=lambda r: (-float(r["score"]), r["key"]))
+        scored_primary.sort(key=lambda r: (-float(r["score"]), _candidate_key(r)))
 
     # Real target-code micro-execution (benign vs adversarial differential in
     # an isolated read-only copy of the target). Unlike the generic probe
@@ -1911,158 +2114,22 @@ async def _run_dual_parallel_localization(
     # quote Python re-reads on disk inside ``evidence_line ± 2`` is accepted.
     # Demoted candidates are moved to the tail, never deleted, so the decision
     # stays auditable in the trace.
-    skeptic_telemetry: dict[str, Any] = {"enabled": False, "reviewed": 0}
-    skeptic_usages: list[Any] = []
-    skeptic_started = time.perf_counter()
-    if enable_skeptic and scored_primary:
-        from vulnagent.research.skeptic_verifier import (
-            SkepticCandidate,
-            SkepticVerifier,
-            demote_verified_refutations,
-        )
-
-        def _skeptic_id(rec: dict[str, Any]) -> str:
-            ep_f, ep_l, co_f, co_l = rec["key"]
-            return f"{ep_f}:{ep_l}->{co_f}:{co_l}"
-
-        def _skeptic_models(
-            llm: Any | None,
-            llm_secondary: Any | None,
-            escalation_llm: Any | None,
-        ) -> tuple[Any | None, Any | None]:
-            """Pick the fast reviewer and the optional 30% escalation model.
-
-            Routine exploration/skepticism runs on deepseek-v4-flash when it is
-            present in the run's model pool.  A strong deepseek-v4.1-flash (or
-            the injected escalation model) is only attached as the escalation
-            reviewer; the verifier bounds that slice to <=30% of Top-10.
-            """
-            pool = [
-                item for item in (escalation_llm, llm, llm_secondary)
-                if item is not None
-            ]
-            if not pool:
-                return None, None
-
-            def _name(item: Any) -> str:
-                return str(getattr(item, "model", "") or "").lower()
-
-            fast = next(
-                (
-                    item for item in pool
-                    if "v4-flash" in _name(item) and "4.1" not in _name(item)
-                ),
-                None,
-            )
-            if fast is None:
-                fast = llm if llm is not None else pool[0]
-            strong = next(
-                (item for item in pool if "4.1" in _name(item) and item is not fast),
-                None,
-            )
-            if strong is None and escalation_llm is not None and escalation_llm is not fast:
-                strong = escalation_llm
-            if strong is fast:
-                strong = None
-            return fast, strong
-
-        skeptic_fast_llm, skeptic_escalation_llm = _skeptic_models(
-            llm, llm_secondary, escalation_llm)
-        skeptic_timeout = 40.0
-        verifier = SkepticVerifier(
-            # Routine candidates use the fast v4-flash path (reasoning_effort
-            # off -> enable_thinking=false on the local gateway). Only a
-            # bounded <=30% slice of Top-10 difficult/conflict candidates is
-            # escalated to the strong reviewer when one is available.
-            llm=skeptic_fast_llm,
-            escalation_llm=skeptic_escalation_llm,
-            browser=browser,
-            max_top=skeptic_top_k,
-            max_contested=skeptic_top_k,
-            # The Slice-First fast path uses one verdict request per candidate:
-            # no read-only probe loop, so the v4-flash budget covers Top-6
-            # within the time cap.  ``max_tool_calls`` is a zero-token local
-            # disk quote-verification budget (not a model call); leaving it at
-            # zero made ``_decide`` return ``tool_budget_exhausted`` for every
-            # candidate.  Keep guard probes disabled and restore this budget.
-            max_tool_calls=max(10, int(skeptic_top_k)),
-            max_output_tokens=1024,
-            # Match the ledger's default per-scope in-flight cap (2). The old
-            # default 3 plus three concurrent Skeptic calls made one candidate
-            # per entry die as ``SpendBlocked: inflight_limit``.
-            max_concurrency=2,
-            # The locator note is one sentence: without the actual code the
-            # reviewer can only answer ``uncertain`` and the stage stays inert.
-            prefetch_excerpt=True,
-            reasoning_effort="off",
-            enable_guard_probes=False,
-            max_guard_probes=0,
-            per_candidate_timeout_seconds=skeptic_timeout,
-            total_timeout_seconds=max(
-                90.0,
-                skeptic_timeout * math.ceil(skeptic_top_k / 2) + 10.0,
-            ),
-        )
-        with _task_phase_scope(task_scope_prefix, "skeptic"):
-            review = await verifier.review([
-                SkepticCandidate(
-                    candidate_id=_skeptic_id(rec),
-                    entry_file=rec["key"][0],
-                    entry_line=rec["key"][1],
-                    sink_file=rec["key"][2],
-                    sink_line=rec["key"][3],
-                    claim_brief=str(rec.get("note") or ""),
-                    runtime_status=str(rec.get("skeptic_runtime_status") or ""),
-                    runtime_evidence=(
-                        dict(rec.get("micro_poc_evidence") or {})
-                        if isinstance(rec.get("micro_poc_evidence"), dict)
-                        else {}
-                    ),
-                    guard_context=str(rec.get("l3_guard_context") or ""),
-                )
-                for rec in scored_primary[:skeptic_top_k]
-            ])
-        for rec in scored_primary:
-            verdict = review.verdicts.get(_skeptic_id(rec))
-            if verdict is not None:
-                rec["skeptic_verdict"] = verdict.as_dict()
-        if review.demoted_ids:
-            reordered, _ = demote_verified_refutations(
-                scored_primary, review, id_of=_skeptic_id)
-            scored_primary = list(reordered)
-        skeptic_telemetry = review.telemetry
-        skeptic_telemetry["model_routing"] = {
-            "fast_model": str(getattr(skeptic_fast_llm, "model", "") or ""),
-            "escalation_model": str(
-                getattr(skeptic_escalation_llm, "model", "") or ""),
-            "max_top": int(skeptic_top_k),
-            "max_contested": int(skeptic_top_k),
-            "max_guard_probes": int(verifier.max_guard_probes),
-            "max_tool_calls": int(verifier.max_tool_calls),
-            "max_output_tokens": int(verifier.max_output_tokens),
-            "per_candidate_timeout_seconds": skeptic_timeout,
-        }
-        # The reviewer's own provider usage must reach the run ledger, otherwise
-        # the manifest reports fewer calls than the account was charged for.
-        skeptic_usages = list(review.usage_records)
-        # Persist *why* each candidate lost rank, including the on-disk quote
-        # check. Without this the trace only carries aggregate counts and a
-        # demotion cannot be audited after the run.
-        skeptic_telemetry["demotions"] = [
-            {
-                "candidate_id": verdict.candidate_id,
-                "verdict": verdict.verdict,
-                "refutation_kind": verdict.refutation_kind,
-                "evidence_file": verdict.evidence_file,
-                "evidence_line": verdict.evidence_line,
-                "quote_verified": verdict.quote_verified,
-                "reason": verdict.reason,
-                "three_questions": dict(verdict.three_questions),
-            }
-            for verdict in review.verdicts.values()
-            if verdict.demotable
-        ]
-    _add_phase_timing(phase_timings, "skeptic", skeptic_started)
+    (
+        scored_primary,
+        skeptic_telemetry,
+        skeptic_usages,
+        _skeptic_attempt_records,
+    ) = await _run_skeptic_review(
+        scored_primary,
+        browser,
+        llm=llm,
+        llm_secondary=llm_secondary,
+        escalation_llm=escalation_llm,
+        enable_skeptic=enable_skeptic,
+        skeptic_top_k=skeptic_top_k,
+        task_scope_prefix=task_scope_prefix,
+        phase_timings=phase_timings,
+    )
 
     # 4. Tightened enclosing anchors (Top-5 primary only, max 4) + hygienic 2-hop backtrack (max 6).
     derived: list[dict[str, Any]] = []
@@ -2524,6 +2591,11 @@ async def _run_dual_parallel_localization(
                 *(reviewed_usage_records or []),
             ]
         ],
+        "provider_attempt_records": [
+            *([[] for _ in outcome.usage_records]),
+            *_skeptic_attempt_records,
+            *([[] for _ in (reviewed_usage_records or [])]),
+        ],
     }
     if max(1, int(ensemble_passes)) >= 2:
         # Only a two-wave run has per-route provenance to disclose; a single-pass
@@ -2548,7 +2620,7 @@ async def interactive_localize_with_code_browser(
     root: str | Path,
     llm: Any,
     *,
-    max_turns: int = 4,
+    max_turns: int = 3,
     max_findings: int = 12,
     seed_hits: list[FileHit] | None = None,
     fuse_deterministic: bool = False,
@@ -2567,7 +2639,7 @@ async def interactive_localize_with_code_browser(
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
     enable_skeptic: bool = False,
-    skeptic_top_k: int = 6,
+    skeptic_top_k: int = 5,
     semantic_index: Any | None = None,
     neural_reranker: Any | None = None,
     audit_bundle: dict[str, Any] | None = None,
@@ -2680,6 +2752,7 @@ async def interactive_localize_with_code_browser(
         )
     reviewed_findings: list[dict[str, Any]] = []
     reviewed_usage_records: list[Any] = []
+    reviewed_attempt_records: list[list[dict[str, Any]]] = []
     audit_has_packets = False
     if isinstance(audit_bundle, dict):
         from vulnagent.benchmark.vulngym.slice_first import (
@@ -2720,6 +2793,7 @@ async def interactive_localize_with_code_browser(
                     await review_audit_bundle_with_llm(
                         audit_bundle, source_root, llm, public,
                         prebrief_files=prebrief_files,
+                        attempt_records=reviewed_attempt_records,
                     )
                 )
             slice_first_telemetry["review"] = review_telemetry
@@ -3109,6 +3183,12 @@ async def interactive_localize_with_code_browser(
     # Stage-2 FactGraph-grounded EndpointGroundingVerifier (adaptive trigger).
     verifier_trace: dict[str, Any] = {"status": "disabled"}
     all_usage_records = list(result.usage_records)
+    all_attempt_records: list[list[dict[str, Any]]] = [
+        list(records) for records in (
+            getattr(result, "provider_attempt_records", None) or [])
+    ]
+    while len(all_attempt_records) < len(all_usage_records):
+        all_attempt_records.append([])
     if enable_verifier:
         verifier_outcome = await verify_and_rerank_candidates(
             public=public,
@@ -3126,6 +3206,9 @@ async def interactive_localize_with_code_browser(
         validated = verifier_outcome.candidates
         verifier_trace = verifier_outcome.trace_payload
         all_usage_records.extend(verifier_outcome.usage_records)
+        all_attempt_records.extend(
+            [] for _ in getattr(verifier_outcome, "usage_records", []) or []
+        )
         seen = {
             (
                 str(item["entry_point"]["file"]),
@@ -3417,6 +3500,39 @@ async def interactive_localize_with_code_browser(
             }
     _add_phase_timing(phase_timings, "neural_rerank", neural_started)
 
+    # Shared deterministic L3 enrichment (zero LLM) + disk-verified Skeptic on
+    # the single path. L3 reuses the in-memory program_graph from the Slice-First
+    # audit bundle (zero disk rescan); Skeptic runs in its own task phase spend
+    # scope and demotes verified refutations without dropping candidates.
+    l3_telemetry = _run_l3_enrichment(
+        validated,
+        browser,
+        source_root,
+        category_text=f"{cat_l1} {cat_l2}",
+        enable_micro_probe=bool(enable_generic_micro_probe),
+        program_graph=(
+            audit_bundle.get("program_graph")
+            if isinstance(audit_bundle, dict) else None
+        ),
+        phase_timings=phase_timings,
+    )
+    (
+        validated,
+        skeptic_telemetry,
+        skeptic_usages,
+        skeptic_attempt_records,
+    ) = await _run_skeptic_review(
+        validated,
+        browser,
+        llm=llm,
+        llm_secondary=llm_secondary,
+        escalation_llm=escalation_llm,
+        enable_skeptic=enable_skeptic,
+        skeptic_top_k=skeptic_top_k,
+        task_scope_prefix=task_scope_prefix,
+        phase_timings=phase_timings,
+    )
+
     fused_added = 0
     if fuse_deterministic and len(validated) < max_findings and seed_hits:
         from vulnagent.benchmark.course_vulngym_localize import synthesize_findings
@@ -3443,6 +3559,17 @@ async def interactive_localize_with_code_browser(
             })
             fused_added += 1
 
+    combined_usages = [*all_usage_records, *reviewed_usage_records, *skeptic_usages]
+    combined_attempt_records = [
+        *all_attempt_records,
+        *reviewed_attempt_records,
+        *skeptic_attempt_records,
+    ]
+    while len(combined_attempt_records) < len(combined_usages):
+        combined_attempt_records.append([])
+    if len(combined_attempt_records) > len(combined_usages):
+        combined_attempt_records = combined_attempt_records[:len(combined_usages)]
+
     trace_payload = {
         **result.to_public_dict(),
         "fact_graph": graph.to_dict(),
@@ -3454,6 +3581,8 @@ async def interactive_localize_with_code_browser(
         "slice_first_telemetry": dict(slice_first_telemetry),
         "neural_rerank_telemetry": neural_telemetry,
         "semantic_search_telemetry": dict(semantic_telemetry or {}),
+        "skeptic_telemetry": skeptic_telemetry,
+        "l3_telemetry": l3_telemetry,
         "phase_timings_seconds": dict(phase_timings),
         "validated_finding_count": len(validated),
         "enclosing_anchor_added": enclosing_added,
@@ -3471,8 +3600,9 @@ async def interactive_localize_with_code_browser(
                 "currency": u.currency,
                 "cost_is_estimate": u.cost_is_estimate,
             }
-            for u in [*all_usage_records, *reviewed_usage_records]
+            for u in combined_usages
         ],
+        "provider_attempt_records": combined_attempt_records,
     }
     return validated, trace_payload
 

@@ -236,7 +236,7 @@ def delete_user(user_id: str):
     assert len(auth_seed["note"]) <= 160
 
 
-def test_adapter_defaults_use_slice_first_skeptic_top6() -> None:
+def test_adapter_defaults_use_slice_first_skeptic_top5() -> None:
     import inspect
 
     from vulnagent.benchmark import course_vulngym_batch as batch
@@ -244,23 +244,23 @@ def test_adapter_defaults_use_slice_first_skeptic_top6() -> None:
 
     public = inspect.signature(adapter.interactive_localize_with_code_browser)
     assert "audit_bundle" in public.parameters
-    assert public.parameters["skeptic_top_k"].default == 6
+    assert public.parameters["skeptic_top_k"].default == 5
     assert public.parameters["localization_strategy"].default == "single"
-    assert public.parameters["max_turns"].default == 4
+    assert public.parameters["max_turns"].default == 3
     dual = inspect.signature(adapter._run_dual_parallel_localization)
     assert "audit_bundle" in dual.parameters
     assert dual.parameters["skeptic_top_k"].default == 6
     args = batch._build_parser().parse_args(["--vendor", "v", "--out", "o"])
     assert args.enable_skeptic is True
-    assert args.skeptic_top_k == 6
+    assert args.skeptic_top_k == 5
     assert args.localization_strategy == "single"
-    assert args.interactive_max_turns == 4
+    assert args.interactive_max_turns == 3
     assert args.enable_slice_first is True
     assert args.neural_rerank is True
     runner_sig = inspect.signature(batch.CourseVulnGymBatchRunner.__init__)
-    assert runner_sig.parameters["skeptic_top_k"].default == 6
+    assert runner_sig.parameters["skeptic_top_k"].default == 5
     assert runner_sig.parameters["localization_strategy"].default == "single"
-    assert runner_sig.parameters["interactive_max_turns"].default == 4
+    assert runner_sig.parameters["interactive_max_turns"].default == 3
     assert runner_sig.parameters["enable_slice_first"].default is True
     assert args.reasoning_effort == "off"
     dual_args = batch._build_parser().parse_args([

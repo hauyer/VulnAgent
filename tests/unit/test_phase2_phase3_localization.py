@@ -387,7 +387,7 @@ async def test_verifier_degrades_losslessly_on_error(tmp_path: Path) -> None:
 def test_phase2_phase3_cli_flags_and_code_identity(tmp_path: Path) -> None:
     parser = _build_parser()
     defaults = parser.parse_args(["--vendor", str(tmp_path), "--out", str(tmp_path / "o")])
-    assert defaults.interactive_max_turns == 4
+    assert defaults.interactive_max_turns == 3
     assert defaults.enable_title_prebrief is True
     assert defaults.enable_verifier is True
     assert defaults.verifier_max_turns == 3

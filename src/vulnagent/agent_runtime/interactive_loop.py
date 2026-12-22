@@ -35,6 +35,7 @@ from vulnagent.llm.base import (
     LLMToolDefinition,
     LLMUsage,
     llm_provider_identity,
+    provider_attempt_dicts,
 )
 from vulnagent.llm.budget import BudgetExhaustedError
 from vulnagent.llm.task_deadline import request_deadline_scope
@@ -255,6 +256,9 @@ class InteractiveLoopResult:
     trace: list[InteractiveTurnRecord] = field(default_factory=list)
     model_errors: list[str] = field(default_factory=list)
     usage_records: list[LLMUsage] = field(default_factory=list)
+    # One real provider-attempt list per logical call in ``usage_records``.
+    # Empty/missing entries mean the transport did not expose attempt evidence.
+    provider_attempt_records: list[list[dict[str, Any]]] = field(default_factory=list)
     read_coverage: dict[str, Any] = field(default_factory=dict)
     dead_ends: dict[str, Any] = field(default_factory=dict)
     telemetry: dict[str, Any] = field(default_factory=dict)
@@ -270,6 +274,9 @@ class InteractiveLoopResult:
             "trace": [item.to_dict() for item in self.trace],
             "model_errors": list(self.model_errors),
             "llm_calls": len(self.usage_records),
+            "provider_attempt_records": [
+                list(records) for records in self.provider_attempt_records
+            ],
         }
         if self.read_coverage:
             payload["read_coverage"] = self.read_coverage
@@ -693,6 +700,7 @@ class InteractiveAgentLoop:
         trace: list[InteractiveTurnRecord] = []
         model_errors: list[str] = []
         usage_records: list[LLMUsage] = []
+        provider_attempt_records: list[list[dict[str, Any]]] = []
         recent_observations: list[dict[str, Any]] = []
         seen_signatures: set[str] = set()
         executed_ledger: list[str] = []
@@ -744,6 +752,7 @@ class InteractiveAgentLoop:
                             recent_observations=recent_observations,
                             trace=trace,
                             usage_records=usage_records,
+                            provider_attempt_records=provider_attempt_records,
                             read_memory=(
                                 memory if self.config.enable_read_coverage_memory else None
                             ),
@@ -767,6 +776,7 @@ class InteractiveAgentLoop:
             )
             parsed, err, hard_budget_exhausted = await self._request_action_checked(
                 prompt, sys_prompt, usage_records=usage_records,
+                provider_attempt_records=provider_attempt_records,
             )
             if hard_budget_exhausted:
                 model_errors.append(err)
@@ -804,6 +814,7 @@ class InteractiveAgentLoop:
                             recent_observations=recent_observations,
                             trace=trace,
                             usage_records=usage_records,
+                            provider_attempt_records=provider_attempt_records,
                             read_memory=(
                                 memory if self.config.enable_read_coverage_memory else None
                             ),
@@ -897,6 +908,7 @@ class InteractiveAgentLoop:
                             recent_observations=recent_observations,
                             trace=trace,
                             usage_records=usage_records,
+                            provider_attempt_records=provider_attempt_records,
                             read_memory=(
                                 memory if self.config.enable_read_coverage_memory else None
                             ),
@@ -1121,6 +1133,7 @@ class InteractiveAgentLoop:
                         recent_observations=recent_observations,
                         trace=trace,
                         usage_records=usage_records,
+                        provider_attempt_records=provider_attempt_records,
                     )
                 break
 
@@ -1134,6 +1147,7 @@ class InteractiveAgentLoop:
                 recent_observations=recent_observations,
                 trace=trace,
                 usage_records=usage_records,
+                provider_attempt_records=provider_attempt_records,
                 read_memory=(
                     memory if self.config.enable_read_coverage_memory else None
                 ),
@@ -1194,6 +1208,7 @@ class InteractiveAgentLoop:
             trace=trace,
             model_errors=model_errors,
             usage_records=usage_records,
+            provider_attempt_records=provider_attempt_records,
             read_coverage=memory.to_dict(),
             dead_ends=(dead_ends.to_dict() if not dead_ends.is_empty else {}),
             telemetry=telemetry,
@@ -1242,6 +1257,7 @@ class InteractiveAgentLoop:
         trace: list[InteractiveTurnRecord] = []
         model_errors: list[str] = []
         usage_records: list[LLMUsage] = []
+        provider_attempt_records: list[list[dict[str, Any]]] = []
         seen_signatures: set[str] = set()
         # A thinking model can burn the whole max_tokens budget in
         # ``reasoning_content`` and return empty ``content`` with no tool call.
@@ -1368,6 +1384,8 @@ class InteractiveAgentLoop:
                 with request_deadline_scope(request_deadline):
                     resp = await self.llm.chat_with_tools(messages, **call_kw)
                 usage_records.append(resp.usage)
+                provider_attempt_records.append(provider_attempt_dicts(
+                    getattr(resp, "provider_attempts", ())))
                 self._record_observability_call(
                     turn=turn_idx,
                     protocol_mode="native_tools",
@@ -1396,6 +1414,9 @@ class InteractiveAgentLoop:
                 usage_records.append(
                     err_usage if isinstance(err_usage, LLMUsage) else LLMUsage()
                 )
+                provider_attempt_records.append(provider_attempt_dicts(
+                    getattr(exc, "provider_attempts", None)
+                    or getattr(exc, "attempts", None)))
                 self._record_observability_call(
                     turn=turn_idx,
                     protocol_mode="native_tools",
@@ -1790,7 +1811,16 @@ class InteractiveAgentLoop:
                         "stop broad exploration and verify the strongest candidate pair.]"
                     )
                 elif turn == self.config.max_turns - 1:
-                    footer += " [NEXT TURN IS FINAL: call finish_investigation with your verified answer.]"
+                    footer += (
+                        " [NEXT TURN IS FINAL: this is the last exploration turn; "
+                        "call finish_investigation directly with your verified answer "
+                        "— do not request more tools, so no extra forced-final turn is needed.]"
+                    )
+                elif turn == self.config.max_turns:
+                    footer += (
+                        " [FINAL TURN: call finish_investigation directly now with "
+                        "your verified answer; do not request more tools.]"
+                    )
                 last_tc, last_txt = tool_messages_to_append[-1]
                 tool_messages_to_append[-1] = (last_tc, last_txt + footer)
                 for tc, content_txt in tool_messages_to_append:
@@ -1913,6 +1943,8 @@ class InteractiveAgentLoop:
                             response_format={"type": "json_object"},
                         )
                         usage_records.append(rec_resp.usage)
+                        provider_attempt_records.append(provider_attempt_dicts(
+                            getattr(rec_resp, "provider_attempts", ())))
                         parsed_rec = _parse_json_object(rec_resp.text)
                         raw_rec = parsed_rec.get("answer")
                         if isinstance(raw_rec, str) and raw_rec.strip():
@@ -2020,6 +2052,7 @@ class InteractiveAgentLoop:
             trace=trace,
             model_errors=model_errors,
             usage_records=usage_records,
+            provider_attempt_records=provider_attempt_records,
             read_coverage=memory.to_dict(),
             dead_ends=(dead_ends.to_dict() if not dead_ends.is_empty else {}),
             telemetry=telemetry,
@@ -2036,6 +2069,7 @@ class InteractiveAgentLoop:
         recent_observations: list[dict[str, Any]],
         trace: list[InteractiveTurnRecord],
         usage_records: list[LLMUsage] | None = None,
+        provider_attempt_records: list[list[dict[str, Any]]] | None = None,
         read_memory: ReadCoverageMemory | None = None,
     ) -> dict[str, Any]:
         """Give a stalled run one bounded chance to converge from the graph."""
@@ -2095,7 +2129,9 @@ class InteractiveAgentLoop:
                     )
                 parts.append("RECENT TOOL OBSERVATIONS:\n" + obs_text)
         parsed, err = await self._request_action(
-            "\n\n".join(parts), sys_prompt, usage_records=usage_records,
+            "\n\n".join(parts), sys_prompt,
+            usage_records=usage_records,
+            provider_attempt_records=provider_attempt_records,
         )
         if parsed is None:
             trace.append(
@@ -2279,6 +2315,7 @@ class InteractiveAgentLoop:
         system_prompt: str,
         *,
         usage_records: list[LLMUsage] | None = None,
+        provider_attempt_records: list[list[dict[str, Any]]] | None = None,
     ) -> tuple[dict[str, Any] | None, str, bool]:
         """Request one structured action, distinguishing hard budget exhaustion."""
         assert self.llm is not None
@@ -2311,6 +2348,9 @@ class InteractiveAgentLoop:
                 )
                 if usage_records is not None:
                     usage_records.append(response.usage)
+                    if provider_attempt_records is not None:
+                        provider_attempt_records.append(provider_attempt_dicts(
+                            getattr(response, "provider_attempts", ())))
                 if not getattr(response, "content_is_final", True):
                     raise ValueError(
                         "provider returned reasoning-only response without final content"
@@ -2328,6 +2368,10 @@ class InteractiveAgentLoop:
                     usage_records.append(
                         err_usage if isinstance(err_usage, LLMUsage) else LLMUsage()
                     )
+                    if provider_attempt_records is not None:
+                        provider_attempt_records.append(provider_attempt_dicts(
+                            getattr(exc, "provider_attempts", None)
+                            or getattr(exc, "attempts", None)))
                 last_err = f"{type(exc).__name__}: {str(exc)[:120]}"
                 if attempt < self.config.max_json_retries:
                     current_prompt = (
@@ -2344,9 +2388,11 @@ class InteractiveAgentLoop:
         system_prompt: str,
         *,
         usage_records: list[LLMUsage] | None = None,
+        provider_attempt_records: list[list[dict[str, Any]]] | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
         parsed, err, _budget_hit = await self._request_action_checked(
             prompt, system_prompt, usage_records=usage_records,
+            provider_attempt_records=provider_attempt_records,
         )
         return parsed, err
 

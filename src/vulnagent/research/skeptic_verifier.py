@@ -29,6 +29,7 @@ from vulnagent.llm.base import (
     LLMToolCall,
     LLMToolDefinition,
     LLMUsage,
+    provider_attempt_dicts,
 )
 from vulnagent.llm.refusals import classify_refusal, is_refusal
 
@@ -270,6 +271,8 @@ class SkepticReview:
     # Provider usage for every logical call this review issued. Without this the
     # Skeptic spent quota the run manifest never counted (COST-04).
     usage_records: list[LLMUsage] = field(default_factory=list)
+    # Real provider-attempt lists aligned one-to-one with ``usage_records``.
+    provider_attempt_records: list[list[dict[str, Any]]] = field(default_factory=list)
 
     @property
     def telemetry(self) -> dict[str, Any]:
@@ -623,13 +626,16 @@ class SkepticVerifier:
         # Per-review buffer; assigned to ``SkepticReview.usage_records`` at the
         # end so the run manifest can account these calls.
         self._usage_records: list[LLMUsage] = []
+        self._provider_attempt_records: list[list[dict[str, Any]]] = []
 
     def _note_usage(self, response: Any) -> None:
-        """Keep provider usage from one logical call (never inferred tokens)."""
+        """Keep provider usage and real attempt records from one logical call."""
 
         usage = getattr(response, "usage", None)
         if isinstance(usage, LLMUsage):
             self._usage_records.append(usage)
+            self._provider_attempt_records.append(provider_attempt_dicts(
+                getattr(response, "provider_attempts", ())))
 
     def _excerpt_for(self, candidate: SkepticCandidate) -> str:
         """Entry/sink windows read from disk, for the model to quote from."""
@@ -730,6 +736,7 @@ class SkepticVerifier:
             review.errors.append("no_llm")
             return review
         self._usage_records = []
+        self._provider_attempt_records = []
         selected: list[SkepticCandidate] = []
         for candidate in list(candidates)[: self.max_top]:
             status = str(candidate.runtime_status or "").strip().lower()
@@ -870,6 +877,9 @@ class SkepticVerifier:
                 review.demoted_ids.append(candidate.candidate_id)
         review.elapsed_seconds = time.monotonic() - started
         review.usage_records = list(self._usage_records)
+        review.provider_attempt_records = [
+            list(records) for records in self._provider_attempt_records
+        ]
         return review
 
     async def _ask(self, prompt: str, budget: int, *, llm: Any = None) -> str:

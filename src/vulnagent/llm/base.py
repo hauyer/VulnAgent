@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, ClassVar
 
 
@@ -45,6 +45,24 @@ class LLMProviderAttempt:
     error_category: str | None = None
     retry_delay_ms: int | None = None
     request_id: str | None = None
+
+
+def provider_attempt_dicts(attempts: Any) -> list[dict[str, Any]]:
+    """Serialize real provider-attempt records without inventing outcomes.
+
+    Accepts ``LLMProviderAttempt`` dataclasses (or already-serialized mappings)
+    and returns plain dictionaries safe for public traces and the runner's
+    attempt counter. Missing/unknown data stays an empty list so callers can
+    distinguish "no attempt evidence" from a synthesized successful attempt.
+    """
+
+    records: list[dict[str, Any]] = []
+    for item in attempts or ():
+        if isinstance(item, dict):
+            records.append(dict(item))
+        elif hasattr(item, "__dataclass_fields__"):
+            records.append(asdict(item))
+    return records
 
 
 @dataclass(frozen=True, slots=True)
