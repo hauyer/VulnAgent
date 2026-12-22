@@ -186,3 +186,45 @@ def test_fallback_grep_without_browser_also_prioritizes_harness(
     assert "LLVMFuzzerTestOneInput" in hint
     assert "RAW BYTES" in hint
     assert "parse_primitive" in hint
+
+
+def test_later_rounds_reasoning_is_opt_in_and_only_from_round_three(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "fuzz_target.c").write_text(HARNESS_C, encoding="utf-8")
+    (root / "parser.c").write_text(PARSER_C, encoding="utf-8")
+
+    class RecordingLLM(FakeLLM):
+        def __init__(self, rounds: list[str]) -> None:
+            super().__init__(rounds)
+            self.call_options: list[dict[str, Any]] = []
+            self.max_rounds = 0
+
+        async def generate_with_usage(
+            self, prompt: str, **kwargs: Any
+        ) -> LLMResponse:
+            self.call_options.append(dict(kwargs))
+            return await super().generate_with_usage(prompt, **kwargs)
+
+    rounds = [f"```text\ncandidate {index}\n```" for index in range(1, 5)]
+    llm = RecordingLLM(list(rounds))
+    gen = TriggerInputGenerator(
+        llm=llm,
+        executor=FakeNoCrashExecutor(),  # type: ignore[arg-type]
+        work_dir=tmp_path / "work",
+        max_rounds=4,
+        candidates_per_round=1,
+        later_rounds_reasoning_effort="low",
+    )
+    findings = asyncio.run(gen.generate(_spec(root)))
+    assert len(findings) == 4
+    assert len(llm.call_options) == 4
+    for index in range(2):
+        assert llm.call_options[index]["extra_body"] == {"enable_thinking": False}
+        assert "reasoning_effort" not in llm.call_options[index]
+    for index in range(2, 4):
+        assert llm.call_options[index]["reasoning_effort"] == "low"
+        assert "extra_body" not in llm.call_options[index]
+        assert llm.call_options[index]["max_tokens"] == 8192

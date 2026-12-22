@@ -162,6 +162,7 @@ class TriggerInputGenerator:
         docker_executor: ArvoDockerExecutor | None = None,
         generator_timeout_seconds: float = _DEFAULT_GENERATOR_TIMEOUT_SECONDS,
         max_browser_steps: int = 5,
+        later_rounds_reasoning_effort: str = "",
     ) -> None:
         self.llm = llm
         self.executor = executor
@@ -175,6 +176,13 @@ class TriggerInputGenerator:
         self.docker_executor = docker_executor
         self.generator_timeout_seconds = max(0.5, float(generator_timeout_seconds))
         self.max_browser_steps = max(0, min(int(max_browser_steps), 5))
+        effort = str(later_rounds_reasoning_effort or "").strip().casefold()
+        if effort and effort not in {"low", "medium", "high"}:
+            raise ValueError(
+                "later_rounds_reasoning_effort must be empty or one of "
+                "low/medium/high"
+            )
+        self.later_rounds_reasoning_effort = effort
         self.last_source_trace: list[dict[str, Any]] = []
 
     async def generate(self, spec: GuidedTaskSpec) -> list[TriggerFinding]:
@@ -191,14 +199,20 @@ class TriggerInputGenerator:
                     spec, open_candidates, source_hint=source_hint)
             else:
                 prompt = self._initial_prompt(spec, source_hint, browser_trace)
-            response = await self.llm.generate_with_usage(
-                prompt,
-                max_tokens=_MAX_LLM_OUTPUT_TOKENS,
+            call_options: dict[str, Any] = {
+                "max_tokens": _MAX_LLM_OUTPUT_TOKENS,
+            }
+            if self.later_rounds_reasoning_effort and round_no >= 3:
+                # Bounded opt-in: only after two fast no-crash rounds may a
+                # caller spend low/medium/high reasoning on later rounds.
+                call_options["reasoning_effort"] = (
+                    self.later_rounds_reasoning_effort)
+            else:
                 # The local DeepSeek gateway honours enable_thinking=false;
                 # reasoning_effort="none" alone left v4-flash in a long
                 # hidden-reasoning path that exceeded the 300s deadline.
-                extra_body={"enable_thinking": False},
-            )
+                call_options["extra_body"] = {"enable_thinking": False}
+            response = await self.llm.generate_with_usage(prompt, **call_options)
             candidates = self._parse_candidate_items(
                 response.text, max_count=self.candidates_per_round,
                 input_mode=spec.input_mode,
