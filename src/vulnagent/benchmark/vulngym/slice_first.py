@@ -9,6 +9,7 @@ locations into provable ``(entry_point, critical_operation)`` seeds.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -440,7 +441,7 @@ def _packet_review_entries(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _compact_window(
-    root: Path, rel: str, line: int, *, radius: int = 6, max_chars: int = 720,
+    root: Path, rel: str, line: int, *, radius: int = 4, max_chars: int = 440,
 ) -> str:
     if not rel or int(line) < 1:
         return ""
@@ -594,9 +595,13 @@ async def review_audit_bundle_with_llm(
     batches = [selected[idx:idx + size] for idx in range(0, len(selected), size)]
     findings: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, int, str, int]] = set()
-    for batch in batches:
+    from vulnagent.llm.refusals import is_refusal
+
+    semaphore = asyncio.Semaphore(2)
+
+    async def _review_batch(batch: list[dict[str, Any]]) -> tuple[str, Any]:
         prompt = _build_slice_review_prompt(root, batch, public)
-        try:
+        async with semaphore:
             if callable(getattr(llm, "generate_with_usage", None)):
                 try:
                     response = await llm.generate_with_usage(
@@ -607,25 +612,34 @@ async def review_audit_bundle_with_llm(
                     )
                 except TypeError:
                     response = await llm.generate_with_usage(prompt)
-                usage = getattr(response, "usage", None)
-                if usage is not None and hasattr(usage, "total_tokens"):
-                    usage_records.append(usage)
-                text = str(getattr(response, "text", response) or "")
-            else:
-                response = await llm.generate(
-                    prompt,
-                    max_tokens=int(max_tokens),
-                    temperature=0.0,
-                    reasoning_effort=reasoning_effort,
-                )
-                text = str(getattr(response, "text", response) or "")
-            telemetry["llm_calls"] += 1
+                return "response", response
+            response = await llm.generate(
+                prompt,
+                max_tokens=int(max_tokens),
+                temperature=0.0,
+                reasoning_effort=reasoning_effort,
+            )
+            return "response", response
+
+    async def _safe_review_batch(batch: list[dict[str, Any]]) -> tuple[str, Any]:
+        try:
+            return await _review_batch(batch)
         except Exception as exc:  # noqa: BLE001 - refusals propagate; other errors recorded
-            from vulnagent.llm.refusals import is_refusal
             if is_refusal(exc):
                 raise
-            telemetry["errors"].append(f"{type(exc).__name__}: {exc}"[:240])
+            return "error", f"{type(exc).__name__}: {exc}"[:240]
+
+    results = await asyncio.gather(*[_safe_review_batch(batch) for batch in batches])
+    for status, outcome in results:
+        if status == "error":
+            telemetry["errors"].append(str(outcome))
             continue
+        response = outcome
+        usage = getattr(response, "usage", None)
+        if usage is not None and hasattr(usage, "total_tokens"):
+            usage_records.append(usage)
+        text = str(getattr(response, "text", response) or "")
+        telemetry["llm_calls"] += 1
         telemetry["batches"] += 1
         parsed = _parse_review_array(text)
         if parsed is None:

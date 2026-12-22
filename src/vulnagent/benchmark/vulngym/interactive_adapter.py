@@ -1979,7 +1979,11 @@ async def _run_dual_parallel_localization(
             browser=browser,
             max_top=skeptic_top_k,
             max_contested=skeptic_top_k,
-            max_tool_calls=max(4, int(skeptic_top_k)),
+            # The Slice-First fast path uses one verdict request per candidate:
+            # no read-only probe loop, so the v4-flash budget covers Top-10
+            # within the time cap. The prompt still checks middleware and
+            # ownership from the deterministic guard context.
+            max_tool_calls=0,
             # Match the ledger's default per-scope in-flight cap (2). The old
             # default 3 plus three concurrent Skeptic calls made one candidate
             # per entry die as ``SpendBlocked: inflight_limit``.
@@ -1988,8 +1992,8 @@ async def _run_dual_parallel_localization(
             # reviewer can only answer ``uncertain`` and the stage stays inert.
             prefetch_excerpt=True,
             reasoning_effort="off",
-            enable_guard_probes=True,
-            max_guard_probes=2,
+            enable_guard_probes=False,
+            max_guard_probes=0,
             per_candidate_timeout_seconds=skeptic_timeout,
             total_timeout_seconds=max(
                 90.0,

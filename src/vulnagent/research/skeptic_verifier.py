@@ -406,6 +406,13 @@ def build_skeptic_prompt(
             "must check both global/route middleware and ownership checks; "
             "demote a finding when a real guard is located. Do not request more."
         )
+    else:
+        parts.append(
+            "For authorization/CWE-862/863/287 findings, inspect the supplied "
+            "call chain and guard context for global/route middleware and "
+            "resource ownership checks; demote a finding when a real guard is "
+            "present. Do not request tools in this fast pass."
+        )
     parts.extend([
         "Answer with ONE JSON object and nothing else:",
         '{"verdict": "supported|refuted|uncertain", '
