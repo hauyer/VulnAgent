@@ -55,7 +55,7 @@ _SKIP_DIRS = frozenset({
 _DENYLIST_SEGMENTS = frozenset({
     "answers", "ground_truth", ".env",
 })
-_MAX_FILE_BYTES = 1_024 * 1_024
+_MAX_FILE_BYTES = 4 * 1024 * 1024
 _MAX_READ_SPAN = 220
 
 _CLI_ENTRY_RE = re.compile(
