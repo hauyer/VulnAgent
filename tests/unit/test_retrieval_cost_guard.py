@@ -11,6 +11,7 @@ import pytest
 from vulnagent.llm.remote_policy import RemoteCallDenied, RemoteCallPolicy
 from vulnagent.llm.retrieval_client import NeuralRetrievalClient, RetrievalError
 from vulnagent.llm.spend_ledger import SpendBlocked, SpendLedger, SpendQuota
+from vulnagent.settings import Settings
 
 SECRET_MARKER = "sk-live-must-never-appear"
 
@@ -281,3 +282,150 @@ def test_cancellation_is_not_retried_and_not_refunded(tmp_path: Path) -> None:
     snapshot = ledger.snapshot()
     assert snapshot["quotas"][0]["calls_left"] == 9
     assert snapshot["attempt_states"] == {"pending_reconciliation": 1}
+
+
+def _retrieval_settings(tmp_path: Path, **overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "deepseek_api_key": "sk-test-not-a-real-key",
+        "deepseek_base_url": "https://gateway.invalid/v1",
+        "model_spend_ledger_path": str(tmp_path / "spend.sqlite3"),
+        "remote_model_calls_enabled": True,
+        "remote_embedding_enabled": True,
+        "remote_rerank_enabled": True,
+        "remote_code_upload_enabled": True,
+        "model_require_usage_reporting": True,
+        "model_daily_request_budget": 50,
+        "model_daily_token_budget": 10_000,
+        "model_batch_request_budget": 50,
+        "model_task_request_budget": 10,
+        "model_task_token_budget": 10_000,
+        "model_task_embed_token_budget": 1_000,
+    }
+    values.update(overrides)
+    return Settings(_env_file=None, **values)  # type: ignore[arg-type]
+
+
+def _rerank_ok() -> httpx.Response:
+    return httpx.Response(200, json={
+        "results": [{"index": 0, "relevance_score": 0.9}],
+    })
+
+
+def test_rerank_uses_isolated_task_scope_and_default_still_blocks_twice(
+    tmp_path: Path,
+) -> None:
+    """Default false keeps strict blocking, but never locks embedding."""
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/rerank"):
+            return _rerank_ok()
+        return _ok({"total_tokens": 3})
+
+    settings = _retrieval_settings(tmp_path)
+    assert settings.rerank_allow_unmetered_usage is False
+    client = NeuralRetrievalClient.from_settings(
+        settings, batch_scope="run-1", task_scope="run-1:entry-a")
+    client._transport = httpx.MockTransport(handler)
+    client._sleep = lambda _seconds: None
+    ledger = client.spend_ledger
+    assert ledger is not None
+    quotas = {row["scope"]: row for row in ledger.snapshot()["quotas"]}
+    assert "task:run-1:entry-a:embed" in quotas
+    assert "task:run-1:entry-a:rerank" in quotas
+    assert quotas["task:run-1:entry-a:rerank"]["tokens_left"] == 1_000
+
+    client.embed_texts(["semantic source"])
+    assert client.rerank("q", ["doc"]) == [(0, 0.9)]
+    with pytest.raises(SpendBlocked) as excinfo:
+        client.rerank("q", ["doc"])
+    assert excinfo.value.reason == "usage_unresolved"
+    assert excinfo.value.scope == "task:run-1:entry-a:rerank"
+    # The unmetered rerank is isolated: the second semantic embedding works.
+    client.embed_texts(["second semantic search source"])
+
+    assert calls == ["/v1/embeddings", "/v1/rerank", "/v1/embeddings"]
+    rows = ledger.attempts()
+    rerank_rows = [
+        row for row in rows
+        if row["metadata"].get("operation") == "rerank"
+    ]
+    embed_rows = [
+        row for row in rows
+        if row["metadata"].get("operation") == "embedding"
+    ]
+    assert len(rerank_rows) == 1 and len(embed_rows) == 2
+    assert "task:run-1:entry-a:rerank" in rerank_rows[0]["scopes"]
+    assert "task:run-1:entry-a:embed" not in rerank_rows[0]["scopes"]
+    assert rerank_rows[0]["state"] == "settled_unmetered"
+    assert rerank_rows[0]["tokens_reported"] is None
+    for row in embed_rows:
+        assert "task:run-1:entry-a:embed" in row["scopes"]
+        assert "task:run-1:entry-a:rerank" not in row["scopes"]
+    client.spend_ledger.close()
+
+
+def test_rerank_allow_unmetered_usage_keeps_reported_null_and_unblocks_rerank(
+    tmp_path: Path,
+) -> None:
+    """Opt-in true: repeated /rerank + second semantic.search both succeed."""
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/rerank"):
+            return _rerank_ok()  # provider omits usage intentionally
+        return _ok({"total_tokens": 3})
+
+    settings = _retrieval_settings(
+        tmp_path, rerank_allow_unmetered_usage=True)
+    client = NeuralRetrievalClient.from_settings(
+        settings, batch_scope="run-1", task_scope="run-1:entry-a")
+    client._transport = httpx.MockTransport(handler)
+    client._sleep = lambda _seconds: None
+    ledger = client.spend_ledger
+    assert ledger is not None
+
+    # First semantic.search embedding -> first neural_rerank -> second
+    # neural_rerank (same scope) -> second semantic.search embedding.
+    assert client.embed_texts(["first semantic source"]) == [[1.0, 0.0]]
+    assert client.rerank("q", ["doc"]) == [(0, 0.9)]
+    assert client.rerank("q", ["doc"]) == [(0, 0.9)]
+    assert client.embed_texts(["second semantic source"]) == [[1.0, 0.0]]
+
+    assert calls == ["/v1/embeddings", "/v1/rerank", "/v1/rerank", "/v1/embeddings"]
+    telemetry = client.telemetry_snapshot()
+    assert telemetry["rerank_http_attempts"] == 2
+    assert telemetry["rerank_http_successes"] == 2
+    assert telemetry["unknown_usage_responses"] == 2
+    assert telemetry["known_total_tokens"] == 6
+    assert telemetry["reported_tokens"] is None
+    assert telemetry["usage_complete"] is False
+
+    rows = ledger.attempts()
+    rerank_rows = [
+        row for row in rows
+        if row["metadata"].get("operation") == "rerank"
+    ]
+    assert len(rerank_rows) == 2
+    for row in rerank_rows:
+        assert row["state"] == "settled_unmetered"
+        assert row["tokens_reported"] is None  # never fabricated as 0
+        assert "task:run-1:entry-a:rerank" in row["scopes"]
+        assert "task:run-1:entry-a:embed" not in row["scopes"]
+    embed_rows = [
+        row for row in rows
+        if row["metadata"].get("operation") == "embedding"
+    ]
+    assert len(embed_rows) == 2 and all(
+        row["state"] == "settled" and row["tokens_reported"] == 3
+        for row in embed_rows
+    )
+    # Embedding quota paid 6 tokens; rerank quota stayed untouched (0 reserved).
+    quotas = {row["scope"]: row for row in ledger.snapshot()["quotas"]}
+    assert quotas["task:run-1:entry-a:embed"]["tokens_left"] == 1_000 - 6
+    assert quotas["task:run-1:entry-a:rerank"]["tokens_left"] == 1_000
+    client.spend_ledger.close()

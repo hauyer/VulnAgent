@@ -203,6 +203,7 @@ class SpendLedger:
         # (``task:<scope>:embed``) so an indexing pass cannot exhaust the chat
         # budget of the same task.
         self._task_embed_limits: tuple[int, int, int] | None = None
+        self._task_rerank_limits: tuple[int, int, int] | None = None
         self._seeded_day: str | None = None
         self._seeded_tasks: set[str] = set()
         self._connection = sqlite3.connect(
@@ -1092,6 +1093,11 @@ class SpendLedger:
             2 ** 31 - 1,
             int(getattr(settings, "model_task_embed_token_budget", 150_000)),
         )
+        # /rerank gets its own task namespace so an unmetered reranker never
+        # blocks semantic embeddings or the second retrieval pass. It shares the
+        # configured embedding-stage numeric budget unless a dedicated override
+        # is later introduced.
+        ledger._task_rerank_limits = ledger._task_embed_limits
         return ledger
 
     # ------------------------------------------------------- lifetime scopes
@@ -1119,7 +1125,7 @@ class SpendLedger:
         return scope
 
     def ensure_embed_task_scope(self, task_scope: str) -> str | None:
-        """Seed the separate embedding/rerank quota for one task.
+        """Seed the separate embedding quota for one task.
 
         Retrieval calls charge ``task:<scope>:embed`` instead of the chat
         ``task:<scope>`` quota, so an index build and the interactive answer
@@ -1131,6 +1137,22 @@ class SpendLedger:
         scope = f"task:{task_scope}:embed"
         if scope not in self._seeded_tasks:
             self.ensure_quota(SpendQuota(scope, *self._task_embed_limits))
+            self._seeded_tasks.add(scope)
+        return scope
+
+    def ensure_rerank_task_scope(self, task_scope: str) -> str | None:
+        """Seed the separate rerank quota for one task.
+
+        ``/rerank`` reserves against ``task:<scope>:rerank``, never the
+        embedding quota.  A reranker response without usage therefore cannot
+        lock semantic search or the next retrieval stage.
+        """
+
+        if self._task_rerank_limits is None or not task_scope:
+            return None
+        scope = f"task:{task_scope}:rerank"
+        if scope not in self._seeded_tasks:
+            self.ensure_quota(SpendQuota(scope, *self._task_rerank_limits))
             self._seeded_tasks.add(scope)
         return scope
 

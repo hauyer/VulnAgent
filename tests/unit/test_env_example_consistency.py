@@ -43,3 +43,12 @@ def test_account_lifetime_caps_are_documented() -> None:
         "MODEL_ACCOUNT_TOKEN_BUDGET",
     ):
         assert key in text and key in fields
+
+
+def test_rerank_unmetered_switch_is_documented_and_default_closed() -> None:
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    fields = {name.upper() for name in Settings.model_fields}
+    assert "RERANK_ALLOW_UNMETERED_USAGE" in text
+    assert "RERANK_ALLOW_UNMETERED_USAGE" in fields
+    assert "RERANK_ALLOW_UNMETERED_USAGE=false" in text
+    assert Settings(_env_file=None).rerank_allow_unmetered_usage is False

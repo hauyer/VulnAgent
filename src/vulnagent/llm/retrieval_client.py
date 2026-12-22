@@ -373,6 +373,7 @@ class NeuralRetrievalClient:
         max_total_http_attempts: int | None = None,
         pacer: RequestPacer | None = None,
         require_usage_reporting: bool = False,
+        rerank_allow_unmetered_usage: bool = False,
         inflight_retry_delays: Sequence[float] | None = None,
     ) -> None:
         if not str(base_url or "").strip():
@@ -410,6 +411,12 @@ class NeuralRetrievalClient:
         self.spend_scopes = tuple(spend_scopes or ())
         self.spend_metadata = dict(spend_metadata or {})
         self.require_usage_reporting = bool(require_usage_reporting)
+        # Conservative default: unmetered /rerank still blocks by default.
+        # When explicitly opted in, HTTP-200 rerank without usage is parked as
+        # settled_unmetered (reported_tokens stays null, never 0) and only its
+        # own task:<scope>:rerank quota is exempted from the unresolved-usage
+        # guard. Chat and embedding keep enforcing MODEL_REQUIRE_USAGE_REPORTING.
+        self.rerank_allow_unmetered_usage = bool(rerank_allow_unmetered_usage)
         # Bounded jittered waits before giving up on a transient inflight_limit
         # collision (<= 3 waits, <= 6 s total by default).
         self.inflight_retry_delays: tuple[float, ...] = (
@@ -464,6 +471,10 @@ class NeuralRetrievalClient:
             if task_scope:
                 embed_scope = ledger.ensure_embed_task_scope(task_scope)
                 scopes.append(embed_scope or f"task:{task_scope}:embed")
+                # Seed the isolated rerank quota now; _reserve_attempt maps
+                # task:*:embed -> task:*:rerank for /rerank attempts so an
+                # unmetered reranker never locks semantic embeddings.
+                ledger.ensure_rerank_task_scope(task_scope)
         pacer = shared_pacer(
             f"{cfg.deepseek_base_url}|{getattr(cfg, 'embedding_model', 'bge-m3')}",
             int(getattr(cfg, "embedding_requests_per_window",
@@ -488,6 +499,8 @@ class NeuralRetrievalClient:
             pacer=pacer,
             require_usage_reporting=bool(
                 getattr(cfg, "model_require_usage_reporting", True)),
+            rerank_allow_unmetered_usage=bool(
+                getattr(cfg, "rerank_allow_unmetered_usage", False)),
         )
 
     @property
@@ -716,19 +729,34 @@ class NeuralRetrievalClient:
         )
         try:
             scopes = list(self.spend_scopes)
+            if operation == "rerank":
+                scopes = [
+                    (
+                        f"{scope[:-len(':embed')]}:rerank"
+                        if scope.startswith("task:") and scope.endswith(":embed")
+                        else scope
+                    )
+                    for scope in scopes
+                ]
             if self.spend_ledger is not None:
                 scopes = self.spend_ledger.effective_scopes(scopes)
             # A retrieval client constructed with its own task scope already
-            # owns an isolated ``task:<scope>:embed`` quota.  Do not also
-            # charge the ambient chat task scope: an unmetered rerank response
-            # would otherwise be recorded against the chat task and block its
-            # next turn via the scoped unresolved-usage guard.
+            # owns an isolated ``task:<scope>:embed`` / ``task:<scope>:rerank``
+            # quota.  Do not also charge the ambient chat task scope: an
+            # unmetered rerank response would otherwise be recorded against
+            # the chat task and block its next turn.
             has_own_task_scope = any(
                 str(scope).startswith("task:") for scope in scopes)
             if not has_own_task_scope:
                 for scope in current_task_spend_scopes():
                     if scope not in scopes:
                         scopes.append(scope)
+            block_on_unresolved = self.require_usage_reporting
+            if operation == "rerank" and self.rerank_allow_unmetered_usage:
+                # Explicit operator opt-in: the configured reranker omits
+                # usage on HTTP 200.  Its own isolated scope stays usable, while
+                # account/day quotas and all chat/embedding guards still apply.
+                block_on_unresolved = False
             self.spend_ledger.reserve(
                 attempt_id,
                 scopes,
@@ -740,7 +768,7 @@ class NeuralRetrievalClient:
                     "model": model,
                     "logical_call_id": logical_call_id,
                 },
-                block_on_unresolved=self.require_usage_reporting,
+                block_on_unresolved=block_on_unresolved,
             )
         except SpendBlocked:
             raise

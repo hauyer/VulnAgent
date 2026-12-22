@@ -227,6 +227,11 @@ class Settings(BaseSettings):
     # recorded as unknown (never zero) and pauses further strict-budget calls.
     model_budget_enforced: bool = True
     model_require_usage_reporting: bool = True
+    # Conservative opt-in for rerankers whose gateway response legitimately
+    # omits ``usage``.  Only when true is an HTTP-200 rerank without usage
+    # recorded as ``settled_unmetered`` (reported_tokens stays null, never 0)
+    # without blocking later /rerank attempts in its isolated task scope.
+    rerank_allow_unmetered_usage: bool = False
     # Deterministic request/byte ceilings are reserved *before* sending. Token
     # budgets have no trustworthy pre-send upper bound: they are charged from the
     # provider-reported total and block the next paid request once negative.
