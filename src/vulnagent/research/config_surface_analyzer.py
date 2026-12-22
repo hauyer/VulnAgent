@@ -24,6 +24,10 @@ __all__ = [
 ]
 
 _MAX_FILE_BYTES = 1024 * 1024
+_MAX_FILES = 1500
+_MAX_TOTAL_BYTES = 8 * 1024 * 1024
+_MAX_LINE_CHARS = 2000
+_MAX_PACKETS = 300
 _SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv",
     "dist", "build", "vendor", "third_party", "_external", "artifacts",
@@ -244,6 +248,8 @@ def _iter_repo_files(root: Path) -> list[Path]:
                 files.append(path)
             elif name.startswith(".env"):
                 files.append(path)
+            if len(files) >= _MAX_FILES:
+                return files
     return files
 
 
@@ -273,6 +279,8 @@ class ConfigSurfaceAnalyzer:
         in_run_block = False
         run_indent = 0
         for index, line in enumerate(lines):
+            if len(line) > _MAX_LINE_CHARS:
+                continue
             stripped = line.strip()
             indent = len(line) - len(line.lstrip(" "))
             if _WORKFLOW_SINK_LINE.match(line):
@@ -321,6 +329,8 @@ class ConfigSurfaceAnalyzer:
         lines = _read_lines(path)
         packets: list[ConfigPacket] = []
         for index, line in enumerate(lines):
+            if len(line) > _MAX_LINE_CHARS:
+                continue
             stripped = line.strip()
             if not stripped or stripped.startswith(_COMMENT_PREFIXES):
                 continue
@@ -350,7 +360,17 @@ class ConfigSurfaceAnalyzer:
         files = _iter_repo_files(self.root)
         packets: list[ConfigPacket] = []
         workflow_files = 0
+        bytes_scanned = 0
         for path in files:
+            if len(packets) >= _MAX_PACKETS:
+                break
+            try:
+                file_bytes = path.stat().st_size
+            except OSError:
+                continue
+            if bytes_scanned + file_bytes > _MAX_TOTAL_BYTES:
+                break
+            bytes_scanned += file_bytes
             rel = path.relative_to(self.root).as_posix()
             if rel.startswith(".github/workflows/") and path.suffix.lower() in _WORKFLOW_SUFFIXES:
                 workflow_files += 1

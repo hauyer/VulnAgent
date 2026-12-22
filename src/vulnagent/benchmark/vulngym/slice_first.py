@@ -30,7 +30,7 @@ _SCHEMA = "vulngym-slice-first/1"
 def build_audit_bundle(
     source_root: str | Path,
     *,
-    max_files: int = 6000,
+    max_files: int = 1200,
     max_hops: int = 3,
     top_auth: int = 20,
     top_slices: int = 25,
