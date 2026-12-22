@@ -202,6 +202,8 @@ async def test_single_path_runs_l3_graph_reuse_skeptic_scope_and_demotes(
         task_scope_prefix="smoke:entry-1",
     )
 
+    assert float(captured["kwargs"]["per_candidate_timeout_seconds"]) >= 120.0
+    assert float(captured["kwargs"]["total_timeout_seconds"]) >= 240.0
     assert trace["l3_telemetry"]["program_graph_reused"] is True
     assert trace["l3_telemetry"]["trace_calls_browser"] == 0
     assert trace["l3_telemetry"]["trace_calls_graph"] >= 1

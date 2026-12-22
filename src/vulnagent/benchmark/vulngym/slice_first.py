@@ -665,7 +665,13 @@ def _build_slice_review_prompt(
         f"Advisory: {str(public.get('vuln_title') or '')[:180]}",
         f"Category: {public.get('vuln_category_l1', '')}/{public.get('vuln_category_l2', '')}",
         "Return ONLY a JSON array containing vulnerable packets only; omit "
-        "safe/unrelated packets entirely (do not emit vulnerable=false):",
+        "safe/unrelated packets entirely (do not emit vulnerable=false). "
+        "Line contract: entry_line MUST point to the entry route decorator / public "
+        "function or method declaration line (def / export / @router.*), and sink_line "
+        "MUST point to the exact statement performing the dangerous operation or missing "
+        "authorization check. If a packet's source window/call path actually shows "
+        "unprotected external input reaching a dangerous operation, you MUST report it "
+        "as vulnerable:true; do not return an empty array [] for such a packet.",
         '[{"packet_id":"...","vulnerable":true,"entry_file":"rel/path","entry_line":1,'
         '"sink_file":"rel/path","sink_line":2,"cwe":"CWE-862","confidence":0.0,'
         '"reason":"<=60 chars"}]',

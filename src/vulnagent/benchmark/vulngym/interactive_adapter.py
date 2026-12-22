@@ -1395,7 +1395,7 @@ async def _run_skeptic_review(
 
         skeptic_fast_llm, skeptic_escalation_llm = _skeptic_models(
             llm, llm_secondary, escalation_llm)
-        skeptic_timeout = 40.0
+        skeptic_timeout = 120.0
         verifier = SkepticVerifier(
             llm=skeptic_fast_llm,
             escalation_llm=skeptic_escalation_llm,
@@ -1411,8 +1411,8 @@ async def _run_skeptic_review(
             max_guard_probes=0,
             per_candidate_timeout_seconds=skeptic_timeout,
             total_timeout_seconds=max(
-                90.0,
-                skeptic_timeout * math.ceil(int(skeptic_top_k) / 2) + 10.0,
+                240.0,
+                skeptic_timeout * math.ceil(int(skeptic_top_k) / 2) + 30.0,
             ),
         )
         candidates: list[Any] = []
@@ -3155,7 +3155,10 @@ async def interactive_localize_with_code_browser(
             "inspect matching files immediately.\n"
             "3. Record verified file:line evidence in 'facts' each turn; check READ CODE COVERAGE and NEVER re-read overlapping slices.\n"
             "4. When finishing, return 8-14 ranked, distinct (entry_point, critical_operation) pairs covering "
-            "cross-file (caller_entry -> sink), enclosing handler definitions, and sibling CRUD/RPC handlers.\n"
+            "cross-file (caller_entry -> sink), enclosing handler definitions, and sibling CRUD/RPC handlers. "
+            "Line-number contract: entry_point.line MUST point to the entry route decorator / public function "
+            "or method declaration line (def / export / @router.*), while critical_operation.line MUST point "
+            "to the exact statement performing the dangerous operation or missing authorization check.\n"
             "5. Before emitting 'finish', perform an explicit 'critique' check: record in "
             "'counter_evidence' whether any upstream middleware/caller already enforces auth or bounds, "
             "and write a concise 'source -> missing_guard/branch -> sink' chain in each finding rationale."
