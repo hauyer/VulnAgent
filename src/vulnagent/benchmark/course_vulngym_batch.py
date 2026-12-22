@@ -2256,9 +2256,13 @@ class CourseVulnGymBatchRunner:
         ledger = getattr(self.llm, "spend_ledger", None)
         if ledger is not None and hasattr(ledger, "ensure_task_scope"):
             ledger.ensure_task_scope(entry_task_scope)
+        if ledger is not None and hasattr(ledger, "ensure_explore_task_scope"):
+            ledger.ensure_explore_task_scope(entry_task_scope)
+        if ledger is not None and hasattr(ledger, "ensure_skeptic_task_scope"):
+            ledger.ensure_skeptic_task_scope(entry_task_scope)
         with (
             run_scope(self.run_id),
-            task_spend_scopes((f"task:{entry_task_scope}",)),
+            task_spend_scopes((f"task:{entry_task_scope}:explore",)),
             agent_scope("vulngym_localizer"),
         ):
             return await self._localize_one(public)
@@ -2367,12 +2371,18 @@ class CourseVulnGymBatchRunner:
                 neural_reranker = self._neural_reranker_for(
                     src_root, task_scope=f"{self.run_id}:{entry_id}")
                 audit_bundle = self._audit_bundle_for_root(src_root)
+                audit_scan_seconds = None
+                if isinstance(audit_bundle, dict):
+                    audit_scan_seconds = float(
+                        (audit_bundle.get("summary") or {}).get("scan_seconds") or 0.0)
                 interactive_findings, interactive_trace = (
                     await interactive_localize_with_code_browser(
                         public,
                         src_root,
                         self.llm,
                         audit_bundle=audit_bundle,
+                        audit_bundle_scan_seconds=audit_scan_seconds,
+                        task_scope_prefix=f"{self.run_id}:{entry_id}",
                         max_turns=self.interactive_max_turns,
                         max_findings=min(48, self.max_findings_per_entry),
                         seed_hits=ranked,
@@ -2405,6 +2415,9 @@ class CourseVulnGymBatchRunner:
                     )
                 )
             except Exception as exc:
+                from vulnagent.llm.refusals import classify_refusal
+                if classify_refusal(exc) is not None:
+                    raise
                 LOGGER.warning(
                     "interactive code browser failed for %s: %s",
                     entry_id, exc, exc_info=True)
@@ -4822,9 +4835,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="cap non-interactive tail findings per entry; -1 keeps the historical "
              "max_findings_per_entry fill, 0 keeps only interactive findings")
     p.add_argument("--reasoning-effort",
-                   choices=("off", "low", "high", "max"), default="low",
-                   help="DeepSeek reasoning budget (default: low; high effort "
-                        "produced reasoning-only empty outputs on this task)")
+                   choices=("off", "low", "high", "max"), default="off",
+                   help="DeepSeek reasoning budget (default: off; exploration "
+                        "and batch review use fast non-thinking responses)")
     p.add_argument("--max-output-tokens", type=int, default=16_384,
                    help="maximum model output tokens per localization request")
     p.add_argument("--localization-mode",

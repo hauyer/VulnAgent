@@ -1098,6 +1098,19 @@ class SpendLedger:
         # configured embedding-stage numeric budget unless a dedicated override
         # is later introduced.
         ledger._task_rerank_limits = ledger._task_embed_limits
+        # Interactive localization separates exploration and Skeptic chat
+        # budgets so pending embed/rerank usage or an exhausted exploration
+        # budget can never lock or starve the independent Skeptic review.
+        ledger._task_explore_limits = (
+            int(getattr(settings, "model_task_explore_request_budget", 20)),
+            2 ** 31 - 1,
+            int(getattr(settings, "model_task_explore_token_budget", 45_000)),
+        )
+        ledger._task_skeptic_limits = (
+            int(getattr(settings, "model_task_skeptic_request_budget", 25)),
+            2 ** 31 - 1,
+            int(getattr(settings, "model_task_skeptic_token_budget", 20_000)),
+        )
         return ledger
 
     # ------------------------------------------------------- lifetime scopes
@@ -1121,6 +1134,34 @@ class SpendLedger:
         scope = f"task:{task_scope}"
         if scope not in self._seeded_tasks:
             self.ensure_quota(SpendQuota(scope, *self._task_limits))
+            self._seeded_tasks.add(scope)
+        return scope
+
+    def ensure_explore_task_scope(
+        self, task_scope: str, *, requests: int = 20, tokens: int = 45_000,
+    ) -> str | None:
+        """Seed the interactive exploration chat budget for one task."""
+        if not task_scope:
+            return None
+        scope = f"task:{task_scope}:explore"
+        limits = getattr(self, "_task_explore_limits", None) or (
+            int(requests), 2 ** 31 - 1, int(tokens))
+        if scope not in self._seeded_tasks:
+            self.ensure_quota(SpendQuota(scope, *limits))
+            self._seeded_tasks.add(scope)
+        return scope
+
+    def ensure_skeptic_task_scope(
+        self, task_scope: str, *, requests: int = 25, tokens: int = 20_000,
+    ) -> str | None:
+        """Seed the independent Skeptic chat budget for one task."""
+        if not task_scope:
+            return None
+        scope = f"task:{task_scope}:skeptic"
+        limits = getattr(self, "_task_skeptic_limits", None) or (
+            int(requests), 2 ** 31 - 1, int(tokens))
+        if scope not in self._seeded_tasks:
+            self.ensure_quota(SpendQuota(scope, *limits))
             self._seeded_tasks.add(scope)
         return scope
 

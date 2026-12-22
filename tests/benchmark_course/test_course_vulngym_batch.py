@@ -1999,7 +1999,8 @@ def test_course_vulngym_batch_defaults_to_deepseek_low(tmp_path: Path):
     )
 
     assert args.provider == "deepseek"
-    assert args.reasoning_effort == "low"
+    assert args.reasoning_effort == "off"
+    assert runner.reasoning_effort == "low"
     assert args.model is None
     assert args.base_url is None
     assert runner.provider_name == "deepseek"

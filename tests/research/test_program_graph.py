@@ -248,3 +248,39 @@ def test_graph_is_deterministic_and_records_syntax_failures(tmp_path: Path) -> N
     # Answers/ground-truth directories are excluded from admission.
     _write(root, "answers/leak.py", "def leaked():\n    pass\n")
     assert "answers/leak.py" not in build_program_graph(root).files_indexed
+
+
+def test_production_filter_excludes_tests_and_include_tests_opt_in(tmp_path: Path) -> None:
+    from vulnagent.research.program_graph import iter_production_files
+
+    root = _fixture_repo(tmp_path)
+    _write(root, "tests/test_api.py", "def test_x():\n    pass\n")
+    _write(root, "app/unit_tests/helper.py", "def fixture_helper():\n    pass\n")
+    _write(root, "examples/demo.py", "def demo():\n    pass\n")
+    _write(root, "scripts/tool.py", "def tool():\n    pass\n")
+    _write(root, "app/conftest.py", "def conftest():\n    pass\n")
+    _write(root, "tests/fuzzer/fuzz_gltf.cc", "void harness() {}\n")
+
+    graph = build_program_graph(root)
+    indexed = set(graph.files_indexed)
+    assert "app/api.py" in indexed
+    assert "tests/test_api.py" not in indexed
+    assert "app/unit_tests/helper.py" not in indexed
+    assert "examples/demo.py" not in indexed
+    assert "scripts/tool.py" not in indexed
+    assert "app/conftest.py" not in indexed
+
+    opt_in = build_program_graph(root, include_tests=True)
+    assert "tests/fuzzer/fuzz_gltf.cc" in opt_in.files_indexed
+    assert "tests/test_api.py" in opt_in.files_indexed
+    assert "tests/fuzzer/fuzz_gltf.cc" in {
+        rel for rel, _ in iter_production_files(
+            root, suffixes={".cc"}, include_tests=True)}
+
+    # CI workflows are admitted only for config-surface callers.
+    _write(root, ".github/workflows/ci.yml", "name: CI\n")
+    assert ".github/workflows/ci.yml" not in {
+        rel for rel, _ in iter_production_files(root, suffixes={".yml"})}
+    assert ".github/workflows/ci.yml" in {
+        rel for rel, _ in iter_production_files(
+            root, suffixes={".yml"}, allow_ci=True)}

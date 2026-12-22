@@ -30,6 +30,7 @@ from vulnagent.llm.base import (
     LLMToolDefinition,
     LLMUsage,
 )
+from vulnagent.llm.refusals import classify_refusal, is_refusal
 
 __all__ = [
     "REFUTATION_KINDS",
@@ -119,7 +120,7 @@ _VERDICT_TOOL = LLMToolDefinition(
 )
 
 _READ_LINES_TOOL = LLMToolDefinition(
-    name="code.read_lines",
+    name="code_read_lines",
     description=(
         "Read a bounded line-numbered slice of a repository file before "
         "submitting the verdict (at most 2 probe calls total)."
@@ -136,7 +137,7 @@ _READ_LINES_TOOL = LLMToolDefinition(
 )
 
 _READ_SYMBOL_TOOL = LLMToolDefinition(
-    name="code.read_symbol",
+    name="code_read_symbol",
     description="Read one named function/method with line numbers (read-only).",
     parameters={
         "type": "object",
@@ -151,7 +152,7 @@ _READ_SYMBOL_TOOL = LLMToolDefinition(
 )
 
 _FIND_CALLERS_TOOL = LLMToolDefinition(
-    name="code.find_callers",
+    name="code_find_callers",
     description=(
         "Locate definitions and cross-file call sites for a symbol to verify "
         "a guard/authentication helper (read-only)."
@@ -248,6 +249,10 @@ class SkepticReview:
     tool_calls: int = 0
     model_calls: int = 0
     errors: list[str] = field(default_factory=list)
+    #: Paid-call refusals (policy/budget) kept separate from ordinary transport
+    #: or parse failures; a refused candidate is unjudged, never "uncertain".
+    refused_calls: int = 0
+    refusals: list[dict[str, Any]] = field(default_factory=list)
     elapsed_seconds: float = 0.0
     budget_exhausted: int = 0
     timed_out: int = 0
@@ -281,6 +286,8 @@ class SkepticReview:
             "tool_calls": self.tool_calls,
             "readonly_probe_calls": self.readonly_probe_calls,
             "model_calls": self.model_calls,
+            "refused_calls": self.refused_calls,
+            "refusals": list(self.refusals),
             "fast_model_calls": self.fast_model_calls,
             "escalation_model_calls": self.escalation_model_calls,
             "escalation_candidates": len(self.escalated_ids),
@@ -393,8 +400,11 @@ def build_skeptic_prompt(
     if enable_guard_probes:
         parts.append(
             "Before submit_verdict you may make at most 2 read-only tool calls "
-            "(code.read_symbol, code.find_callers, code.read_lines) to verify a "
-            "cross-file authentication or sanitizer guard. Do not request more."
+            "(code_read_symbol, code_find_callers, code_read_lines) to verify a "
+            "cross-file authentication, global/route middleware, or resource "
+            "ownership guard. For authorization/CWE-862/863/287 findings you "
+            "must check both global/route middleware and ownership checks; "
+            "demote a finding when a real guard is located. Do not request more."
         )
     parts.extend([
         "Answer with ONE JSON object and nothing else:",
@@ -800,7 +810,22 @@ class SkepticVerifier:
                     review.errors.append(f"candidate_timeout:{candidate.candidate_id}")
                     return _SKIPPED
                 except Exception as exc:  # noqa: BLE001 - a review must not abort a run
-                    review.errors.append(f"{type(exc).__name__}: {exc}")
+                    refusal = classify_refusal(exc)
+                    if refusal is not None:
+                        review.refused_calls += 1
+                        review.budget_exhausted += 1
+                        review.refusals.append({
+                            "candidate_id": candidate.candidate_id,
+                            "error_type": type(exc).__name__,
+                            **refusal,
+                        })
+                        review.errors.append(
+                            "spend_blocked:"
+                            f"{candidate.candidate_id}:{type(exc).__name__}"
+                        )
+                    else:
+                        review.errors.append(
+                            f"{type(exc).__name__}: {exc}")
                     return _SKIPPED
 
         payloads = await asyncio.gather(*(
@@ -943,7 +968,9 @@ class SkepticVerifier:
         try:
             text = await self._ask(
                 prompt, self.arbitration_max_tokens, llm=llm)
-        except Exception:  # noqa: BLE001 - arbitration is best effort
+        except Exception as exc:  # noqa: BLE001 - arbitration is best effort
+            if is_refusal(exc):
+                raise
             return None
         corrected = extract_json_object(text)
         if corrected is None:
@@ -982,9 +1009,10 @@ class SkepticVerifier:
             if not isinstance(args, dict):
                 args = {}
             call_id = str(getattr(call, "id", "") or f"probe_{idx + 1}")
+            normalized_name = name.replace(".", "_") if name.startswith("code.") else name
             normalized.append(LLMToolCall(
                 id=call_id,
-                name=name,
+                name=normalized_name,
                 arguments=args,
                 raw_arguments=raw_arguments,
             ))
@@ -994,7 +1022,8 @@ class SkepticVerifier:
         """Execute one bounded read-only browser probe; never writes."""
 
         try:
-            if name == "code.read_lines":
+            probe_name = str(name or "").replace(".", "_")
+            if probe_name == "code_read_lines":
                 fn = getattr(self.browser, "read_lines", None)
                 if not callable(fn):
                     return {"error": "read_lines_unavailable"}
@@ -1003,7 +1032,7 @@ class SkepticVerifier:
                 end = max(start, min(
                     _as_int(args.get("end_line") or start + 40), start + 120))
                 result = fn(relpath, start_line=start, end_line=end)
-            elif name == "code.read_symbol":
+            elif probe_name == "code_read_symbol":
                 fn = getattr(self.browser, "read_symbol", None)
                 if not callable(fn):
                     return {"error": "read_symbol_unavailable"}
@@ -1016,7 +1045,7 @@ class SkepticVerifier:
                     kwargs["max_lines"] = max(
                         1, min(_as_int(args.get("max_lines")), 120))
                 result = fn(relpath, symbol, **kwargs)
-            elif name == "code.find_callers":
+            elif probe_name == "code_find_callers":
                 fn = getattr(self.browser, "find_callers", None)
                 if not callable(fn):
                     return {"error": "find_callers_unavailable"}
@@ -1067,7 +1096,12 @@ class SkepticVerifier:
                     max_tokens=self.max_output_tokens,
                     tool_choice=tool_choice,
                 )
-            except Exception:  # noqa: BLE001 - fall back to one-shot path
+            except Exception as exc:  # noqa: BLE001 - normal errors fall back to one-shot path
+                if is_refusal(exc):
+                    raise
+                if review is not None:
+                    review.errors.append(
+                        f"probe_transport_error:{type(exc).__name__}:{exc}")
                 return None
             self._note_usage(response)
             calls = self._normalize_tool_calls(
@@ -1160,7 +1194,8 @@ class SkepticVerifier:
                 # do not multiply calls beyond the 2-probe + 1-submit budget.
                 return None
             else:
-                payload = await self._judge_forced_tool(prompt, target_llm)
+                payload = await self._judge_forced_tool(
+                    prompt, target_llm, review=review)
                 if payload is not None:
                     return payload
         payload = None
@@ -1175,9 +1210,18 @@ class SkepticVerifier:
         return payload
 
     async def _judge_forced_tool(
-        self, prompt: str, llm: Any = None
+        self,
+        prompt: str,
+        llm: Any = None,
+        *,
+        review: SkepticReview | None = None,
     ) -> dict[str, Any] | None:
-        """One forced ``submit_verdict`` call; ``None`` on any transport issue."""
+        """One forced ``submit_verdict`` call; ``None`` on transport issue.
+
+        Policy/budget refusals propagate unchanged so ``_one`` records them as
+        refusals rather than disguising them as an uncertain verdict.  Other
+        transport errors are recorded in ``review.errors`` before fallback.
+        """
         target_llm = llm if llm is not None else self.llm
         try:
             response = await self._chat_with_tools(
@@ -1190,7 +1234,12 @@ class SkepticVerifier:
                     "function": {"name": "submit_verdict"},
                 },
             )
-        except Exception:  # noqa: BLE001 - fall back to the JSON-text path
+        except Exception as exc:  # noqa: BLE001 - fall back to the JSON-text path
+            if is_refusal(exc):
+                raise
+            if review is not None:
+                review.errors.append(
+                    f"forced_tool_transport_error:{type(exc).__name__}:{exc}")
             return None
         self._note_usage(response)
         calls = getattr(response, "tool_calls", ()) or ()

@@ -153,7 +153,7 @@ def classify_root_cause_scope(
     try:
         root = Path(source_root)
         if root.is_dir() and stack_frames:
-            graph = build_program_graph(root, max_files=900)
+            graph = build_program_graph(root, max_files=900, include_tests=True)
             by_name: dict[str, list[str]] = {}
             for node_id, data in graph.graph.nodes(data=True):
                 by_name.setdefault(str(data.get("name") or ""), []).append(

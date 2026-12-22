@@ -176,7 +176,7 @@ async def test_single_pass_default_is_unchanged(tmp_path: Path) -> None:
     assert "ensemble" not in again_trace
     phases = baseline_trace["phase_timings_seconds"]
     assert set(phases) == {
-        "pre_retrieval", "interactive_browse", "l3_trace",
+        "audit_bundle", "pre_retrieval", "interactive_browse", "l3_trace",
         "neural_rerank", "skeptic", "target_micro_exec",
     }
     assert all(isinstance(value, (int, float)) and value >= 0.0

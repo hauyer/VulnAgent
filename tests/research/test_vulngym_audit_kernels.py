@@ -256,3 +256,208 @@ def test_adapter_defaults_use_slice_first_skeptic_top10() -> None:
     runner_sig = inspect.signature(batch.CourseVulnGymBatchRunner.__init__)
     assert runner_sig.parameters["skeptic_top_k"].default == 10
     assert runner_sig.parameters["enable_slice_first"].default is True
+    assert args.reasoning_effort == "off"
+
+
+def test_packet_brief_has_no_7000_char_cliff_and_reports_totals() -> None:
+    from vulnagent.benchmark.vulngym.slice_first import format_packet_brief
+
+    bundle = {
+        "auth_gaps": [
+            {"cwe_guess": "CWE-862", "score": i, "route": {
+                "method": "GET", "path": f"/route/{i}", "file": "app.py",
+                "line": i + 1}, "handler_line": i + 2,
+             "missing_auth": True, "missing_ownership": False,
+             "sibling_count": 2, "reason": "x" * 80}
+            for i in range(20)
+        ],
+        "slices": [
+            {"cwe_guess": "CWE-22", "sink_kind": "path", "score": i,
+             "unguarded": True, "entry_label": f"f{i}",
+             "entry_file": "app.py", "entry_line": i + 1,
+             "sink_symbol": f"s{i}", "sink_file": "app.py",
+             "sink_line": i + 5, "hop_count": 2}
+            for i in range(25)
+        ],
+        "configs": [
+            {"kind": "insecure_default", "cwe_guess": "CWE-1188",
+             "file": f"config/{i}.yml", "line": i + 1,
+             "title": f"title {i}", "reason": "reason " * 20, "kind_detail": "x"}
+            for i in range(5)
+        ],
+        "summary": {
+            "auth_gap_packets_total": 20, "slice_packets_total": 25,
+            "config_packets_total": 5,
+        },
+    }
+    text = format_packet_brief(bundle)
+    assert len(text) > 7000
+    assert "AUTH GAP PACKETS (20/20 emitted" in text
+    assert "INTERPROCEDURAL SLICE PACKETS (25/25 emitted" in text
+    assert "CONFIG / TRUST-BOUNDARY PACKETS (5/5 emitted)" in text
+    assert "/route/19" in text
+    assert "f24" in text
+    assert "config/4.yml" in text
+
+
+def test_slice_review_llm_validates_disk_and_propagates_refusal(tmp_path: Path) -> None:
+    import asyncio
+    import json
+    import re
+    from types import SimpleNamespace
+
+    from vulnagent.benchmark.vulngym.slice_first import (
+        review_audit_bundle_with_llm,
+    )
+    from vulnagent.llm.spend_ledger import SpendBlocked
+
+    _write(tmp_path / "app.py", "def get_item():\n    return 1\n\ndef sink():\n    return 2\n")
+    _write(tmp_path / "tests" / "test_app.py", "def test_x():\n    pass\n")
+    public = {"repo_url": "https://example.invalid/repo", "commit": "a" * 40}
+    bundle = {
+        "schema": "vulngym-slice-first/1",
+        "auth_gaps": [{
+            "packet_id": "auth:0", "cwe_guess": "CWE-862", "score": 2.0,
+            "route": {"method": "GET", "path": "/item", "file": "app.py", "line": 1},
+            "handler_line": 1, "missing_auth": True, "missing_ownership": False,
+            "sibling_count": 1,
+            "sibling_reference": {
+                "route": {"method": "GET", "path": "/other", "file": "app.py", "line": 4},
+                "has_auth": True, "has_ownership_check": True,
+                "ownership_signals": ["user.id"],
+            },
+        }],
+        "slices": [], "configs": [],
+    }
+
+    class FakeLLM:
+        def __init__(self, sink_line: int = 4, entry_file: str = "app.py"):
+            self.prompts: list[str] = []
+            self.sink_line = sink_line
+            self.entry_file = entry_file
+
+        async def generate_with_usage(self, prompt: str, **kwargs):
+            self.prompts.append(prompt)
+            assert kwargs["reasoning_effort"] == "off"
+            assert kwargs["max_tokens"] == 1800
+            pid = re.search(r"PACKET (\S+)", prompt).group(1)
+            payload = [{
+                "packet_id": pid, "vulnerable": True,
+                "entry_file": self.entry_file, "entry_line": 1,
+                "sink_file": "app.py", "sink_line": self.sink_line,
+                "cwe": "CWE-862", "confidence": 0.8, "reason": "missing auth",
+            }]
+            return SimpleNamespace(text=json.dumps(payload), usage=None)
+
+    llm = FakeLLM()
+    findings, telemetry, usage = asyncio.run(review_audit_bundle_with_llm(
+        bundle, tmp_path, llm, public))
+    assert len(findings) == 1
+    assert findings[0]["origin"] == "interactive_code_browser:slice_first_reviewed"
+    assert findings[0]["entry_point"] == {"file": "app.py", "line": 1}
+    assert "sibling_auth_comparison" in llm.prompts[0]
+    assert "global/route middleware" not in llm.prompts[0]  # that's Skeptic's prompt
+    assert telemetry["packets_selected"] == 1
+    assert telemetry["llm_calls"] == 1
+
+    # An ungrounded line or a test path must be rejected, not converted.
+    bad_llm = FakeLLM(sink_line=999)
+    bad_findings, bad_telemetry, _ = asyncio.run(
+        review_audit_bundle_with_llm(bundle, tmp_path, bad_llm, public))
+    assert bad_findings == []
+    assert bad_telemetry["rejected_disk_mismatch"] == 1
+
+    test_llm = FakeLLM(entry_file="tests/test_app.py")
+    test_findings, test_telemetry, _ = asyncio.run(
+        review_audit_bundle_with_llm(bundle, tmp_path, test_llm, public))
+    assert test_findings == []
+    assert test_telemetry["rejected_non_production"] >= 1
+
+    class RefusingLLM:
+        async def generate_with_usage(self, prompt: str, **kwargs):
+            raise SpendBlocked("inflight_limit")
+
+    import pytest
+    with pytest.raises(SpendBlocked):
+        asyncio.run(review_audit_bundle_with_llm(bundle, tmp_path, RefusingLLM(), public))
+
+
+def test_l3_trace_reuses_program_graph_without_browser_trace(tmp_path: Path) -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import apply_deterministic_l3
+
+    _write(tmp_path / "app.py", "def helper():\n    return 1\n\ndef get_item():\n    return helper()\n")
+    graph = build_program_graph(tmp_path)
+
+    class NoTraceBrowser:
+        def trace_calls(self, *args, **kwargs):
+            raise AssertionError("browser.trace_calls must not be called when graph provided")
+
+    records = [{
+        "key": ("app.py", 4, "app.py", 5), "score": 1.0,
+        "origin": "interactive_code_browser", "note": "x",
+    }]
+    stats = apply_deterministic_l3(
+        records, NoTraceBrowser(), tmp_path, enable_micro_probe=False,
+        program_graph=graph)
+    assert stats["program_graph_reused"] is True
+    assert stats["trace_calls_browser"] == 0
+    assert stats["trace_calls_graph"] >= 1
+    assert records[0]["l3_call_chain"]["status"] == "ok"
+
+
+def test_seed_merge_does_not_append_raw_packets_but_reviewed_does(tmp_path: Path) -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _merge_reviewed_slice_findings,
+        _merge_slice_first_seed_findings,
+    )
+    from vulnagent.research.code_browser import WorkspaceCodeBrowser
+
+    _write(tmp_path / "app.py", "def handler():\n    return 1\n")
+    public = {"repo_url": "https://example.invalid/repo", "commit": "a" * 40}
+    bundle = {
+        "auth_gaps": [{
+            "packet_id": "auth:0", "cwe_guess": "CWE-862", "score": 2.0,
+            "route": {"method": "GET", "path": "/x", "file": "app.py", "line": 1},
+            "handler_line": 1, "missing_auth": True, "missing_ownership": False,
+        }],
+        "slices": [], "configs": [],
+    }
+    validated: list[dict] = []
+    seen: set = set()
+    telemetry: dict = {}
+    added = _merge_slice_first_seed_findings(
+        validated, seen, public, tmp_path, WorkspaceCodeBrowser(tmp_path),
+        bundle, max_findings=10, telemetry=telemetry)
+    assert added == 0
+    assert validated == []
+    assert telemetry["packet_seed_raw_merge_disabled"] is True
+
+    reviewed = [{
+        "repo_url": public["repo_url"], "commit": public["commit"],
+        "origin": "interactive_code_browser:slice_first_reviewed",
+        "note": "reviewed", "entry_point": {"file": "app.py", "line": 1},
+        "critical_operation": {"file": "app.py", "line": 2},
+        "l3_guard_context": "auth_packet missing_auth=True",
+    }]
+    added = _merge_reviewed_slice_findings(validated, seen, reviewed, max_findings=10)
+    assert added == 1
+    assert validated[0]["l3_guard_context"] == "auth_packet missing_auth=True"
+
+
+def test_explore_and_skeptic_scopes_are_independent(tmp_path: Path) -> None:
+    import pytest
+
+    from vulnagent.llm.spend_ledger import SpendBlocked, SpendLedger
+
+    ledger = SpendLedger(
+        str(tmp_path / "ledger.sqlite3"), max_inflight_attempts=10)
+    ledger._task_explore_limits = (1, 2 ** 31 - 1, 100)
+    ledger._task_skeptic_limits = (2, 2 ** 31 - 1, 100)
+    ledger.ensure_explore_task_scope("run:entry")
+    ledger.ensure_skeptic_task_scope("run:entry")
+    ledger.reserve("explore-1", ["task:run:entry:explore"], 10, tokens=10)
+    with pytest.raises(SpendBlocked):
+        ledger.reserve("explore-2", ["task:run:entry:explore"], 10, tokens=10)
+    # Exhausting exploration must not lock the independent Skeptic scope.
+    assert ledger.reserve(
+        "skeptic-1", ["task:run:entry:skeptic"], 10, tokens=10) is True

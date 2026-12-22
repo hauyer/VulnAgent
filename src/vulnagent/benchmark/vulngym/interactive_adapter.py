@@ -144,6 +144,7 @@ def apply_deterministic_l3(
     max_trace: int = 10,
     max_probe: int = 5,
     enable_micro_probe: bool = True,
+    program_graph: Any = None,
 ) -> dict[str, Any]:
     """Run zero-LLM trace + middleware + MicroPoC enrichment before reranking.
 
@@ -168,6 +169,9 @@ def apply_deterministic_l3(
         "enabled": True,
         "micro_probe_enabled": bool(enable_micro_probe),
         "trace_calls": 0,
+        "trace_calls_browser": 0,
+        "trace_calls_graph": 0,
+        "program_graph_reused": program_graph is not None,
         "trace_paths": 0,
         "middleware_calls": 0,
         "middleware_routes_with_args": 0,
@@ -187,9 +191,16 @@ def apply_deterministic_l3(
             symbol = _l3_symbol_at(source_root, file, line)
             if not symbol:
                 continue
+            graph_tracer = getattr(program_graph, "trace_symbol_calls", None)
             try:
-                traced = browser.trace_calls(
-                    symbol, direction="down", max_hops=3, max_paths=6)
+                if program_graph is not None and callable(graph_tracer):
+                    traced = graph_tracer(
+                        symbol, direction="down", max_hops=3, max_paths=6)
+                    stats["trace_calls_graph"] += 1
+                else:
+                    traced = browser.trace_calls(
+                        symbol, direction="down", max_hops=3, max_paths=6)
+                    stats["trace_calls_browser"] += 1
             except Exception as exc:  # noqa: BLE001 - enrichment never fatal
                 traced = {"status": "error", "error": type(exc).__name__}
             paths = list(traced.get("paths") or [])
@@ -954,28 +965,85 @@ def _merge_slice_first_seed_findings(
     audit_bundle: dict[str, Any] | None,
     *,
     max_findings: int,
+    telemetry: dict[str, Any] | None = None,
 ) -> int:
-    """Merge disk-validated Slice-First packet seeds into ``validated``.
+    """Disabled raw-seed merge: static packets never enter ranking un-reviewed.
 
-    Seeds carry deterministic packet provenance and quoted guard context; they
-    are appended in packet score order and never overwrite real explorer pairs.
+    Packets are sent to :func:`review_audit_bundle_with_llm`; only structured
+    model-reviewed, disk-validated findings are merged elsewhere.  This keeps a
+    compatibility entry point that records zero raw additions for old callers.
     """
-    if not isinstance(audit_bundle, dict):
+    if telemetry is not None:
+        telemetry["packet_seed_raw_merge_disabled"] = True
+        telemetry.setdefault("packet_seed_count", 0)
+        telemetry.setdefault("packet_seed_added", 0)
+    return 0
+
+
+def _merge_reviewed_slice_findings(
+    validated: list[dict[str, Any]],
+    seen: set[tuple[str, int, str, int]],
+    reviewed_findings: list[dict[str, Any]],
+    *,
+    max_findings: int,
+) -> int:
+    """Merge LLM-reviewed Slice-First findings preserving full guard context."""
+    added = 0
+    for item in reviewed_findings or []:
+        if len(validated) >= max(0, int(max_findings)):
+            break
+        ep = item.get("entry_point") or {}
+        co = item.get("critical_operation") or {}
+        ep_file = normalize_course_path(str(ep.get("file") or ""))
+        co_file = normalize_course_path(str(co.get("file") or ""))
+        ep_line = int(ep.get("line") or 0)
+        co_line = int(co.get("line") or 0)
+        if not ep_file or not co_file or ep_line < 1 or co_line < 1:
+            continue
+        key = (ep_file, ep_line, co_file, co_line)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged = dict(item)
+        merged["entry_point"] = {"file": ep_file, "line": ep_line}
+        merged["critical_operation"] = {"file": co_file, "line": co_line}
+        merged["origin"] = str(
+            merged.get("origin") or "interactive_code_browser:slice_first_reviewed")
+        merged.setdefault("reviewed", True)
+        validated.append(merged)
+        added += 1
+    return added
+
+
+def _fallback_slice_first_seeds(
+    validated: list[dict[str, Any]],
+    seen: set[tuple[str, int, str, int]],
+    public: dict[str, Any],
+    source_root: Path,
+    browser: Any,
+    audit_bundle: dict[str, Any] | None,
+    *,
+    max_findings: int = 3,
+) -> int:
+    """Low-confidence fallback used ONLY when every LLM produced zero findings."""
+    if validated or not isinstance(audit_bundle, dict):
         return 0
     from vulnagent.benchmark.vulngym.slice_first import packet_seed_candidates
+    from vulnagent.research.code_browser import is_test_path
 
     seeds = packet_seed_candidates(audit_bundle, source_root, public)
     added = 0
     for seed in seeds:
-        if len(validated) >= max(0, int(max_findings)):
+        if len(validated) >= max(1, int(max_findings)):
             break
         ep = seed.get("entry_point") or {}
         co = seed.get("critical_operation") or {}
         ep_file = normalize_course_path(str(ep.get("file") or ""))
         co_file = normalize_course_path(str(co.get("file") or ""))
-        ep_line = int(ep.get("line") or 0)
-        co_line = int(co.get("line") or 0)
-        snapped = validate_pair_on_disk(browser, ep_file, ep_line, co_file, co_line)
+        if is_test_path(ep_file) or is_test_path(co_file):
+            continue
+        snapped = validate_pair_on_disk(
+            browser, ep_file, int(ep.get("line") or 0), co_file, int(co.get("line") or 0))
         if snapped is None:
             continue
         ep_line, co_line = snapped
@@ -986,14 +1054,14 @@ def _merge_slice_first_seed_findings(
         validated.append({
             "repo_url": public.get("repo_url", ""),
             "commit": public.get("commit", ""),
-            "origin": str(seed.get("origin") or "interactive_code_browser:slice_first_packet"),
-            "note": str(seed.get("note") or "")[:160],
+            "origin": "interactive_code_browser:slice_first_fallback",
+            "note": str(seed.get("note") or "low-confidence static packet")[:160],
             "entry_point": {"file": ep_file, "line": ep_line},
             "critical_operation": {"file": co_file, "line": co_line},
+            "guard_context": str(seed.get("guard_context") or "")[:900],
             "l3_guard_context": str(seed.get("guard_context") or "")[:900],
-            "packet_kind": str(seed.get("packet_kind") or ""),
-            "packet_id": str(seed.get("packet_id") or ""),
-            "packet_score": float(seed.get("packet_score") or 0.0),
+            "confidence": 0.25,
+            "fallback": True,
         })
         added += 1
     return added
@@ -1114,6 +1182,7 @@ def _rank_interactive_findings_for_top_k(
 
 
 _PHASE_TIMING_KEYS = (
+    "audit_bundle",
     "pre_retrieval",
     "interactive_browse",
     "l3_trace",
@@ -1127,6 +1196,17 @@ def _new_phase_timings() -> dict[str, float]:
     """Stable phase-timing map persisted in every interactive trace."""
 
     return {key: 0.0 for key in _PHASE_TIMING_KEYS}
+
+
+def _task_phase_scope(task_scope_prefix: str | None, suffix: str) -> Any:
+    """Return a context manager binding chat calls to one task phase scope."""
+    from contextlib import nullcontext
+
+    if not task_scope_prefix:
+        return nullcontext()
+    from vulnagent.llm.call_context import task_spend_scopes
+
+    return task_spend_scopes((f"task:{task_scope_prefix}:{suffix}",))
 
 
 def _add_phase_timing(
@@ -1179,6 +1259,10 @@ async def _run_dual_parallel_localization(
     escalation_llm: Any | None = None,
     enable_tiered_escalation: bool = False,
     phase_timings: dict[str, float] | None = None,
+    reviewed_findings: list[dict[str, Any]] | None = None,
+    reviewed_usage_records: list[Any] | None = None,
+    task_scope_prefix: str | None = None,
+    max_model_output_tokens: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
     phase_timings = (
@@ -1240,7 +1324,9 @@ async def _run_dual_parallel_localization(
             max_tool_calls_per_turn=4,
             max_tool_output_chars=3600,
             max_stalled_turns=2,
-            max_output_tokens=2560,
+            max_output_tokens=(
+                int(max_model_output_tokens)
+                if max_model_output_tokens is not None else 2048),
             enable_symbol_tools=enable_symbol_tools,
             enable_read_memory=enable_read_memory,
             enable_frontier_exchange=enable_frontier_exchange,
@@ -1435,6 +1521,49 @@ async def _run_dual_parallel_localization(
                 }
                 graph_mitm_added += 1
 
+    # 2b. LLM-reviewed Slice-First findings (disk-validated upstream) enter the
+    # same candidate pool as explorer findings so composite ranking, rerank and
+    # Skeptic review all apply to them.
+    reviewed_added = 0
+    for item in list(reviewed_findings or []):
+        ep = item.get("entry_point") or {}
+        co = item.get("critical_operation") or {}
+        ep_f = normalize_course_path(str(ep.get("file") or ""))
+        co_f = normalize_course_path(str(co.get("file") or ""))
+        try:
+            ep_l = int(ep.get("line") or 0)
+            co_l = int(co.get("line") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not ep_f or not co_f or ep_l < 1 or co_l < 1:
+            continue
+        pair_key = (ep_f, ep_l, co_f, co_l)
+        existing = candidates.get(pair_key)
+        if existing is None:
+            existing = candidates[pair_key] = {
+                "key": pair_key,
+                "origin": str(
+                    item.get("origin")
+                    or "interactive_code_browser:slice_first_reviewed"),
+                "note": str(item.get("note") or "")[:160],
+                "sources": {"R"},
+                "ranks": {},
+                "graph_supported": True,
+                "is_primary": True,
+                "is_reviewed": True,
+                "reviewed_bonus": 4.0,
+                "reviewed_finding": dict(item),
+            }
+            reviewed_added += 1
+        else:
+            existing["is_reviewed"] = True
+            existing["reviewed_bonus"] = 4.0
+            existing.setdefault("reviewed_finding", dict(item))
+        if isinstance(slice_first_telemetry, dict):
+            slice_first_telemetry["validated_after_reviewed"] = len(candidates)
+    if isinstance(slice_first_telemetry, dict):
+        slice_first_telemetry["reviewed_candidates_added"] = reviewed_added
+
     # 3. Transparent 5-component evidence scoring.
     guarded_files: set[str] = set()
     for g in outcome.merged_dead_ends.guarded_locations:
@@ -1609,8 +1738,10 @@ async def _run_dual_parallel_localization(
                 fusion_bonus += min(
                     0.6, 50.0 * float(info["components"].get("rrf") or 0.0))
 
+        reviewed_bonus = float(rec.get("reviewed_bonus") or 0.0)
         return round(
-            consensus + graph_bonus + grounding + struct + rrf + fusion_bonus, 4,
+            consensus + graph_bonus + grounding + struct + rrf + fusion_bonus
+            + reviewed_bonus, 4,
         )
 
     guard_falsifier_summary: dict[str, Any] = {
@@ -1722,6 +1853,10 @@ async def _run_dual_parallel_localization(
         max_trace=10,
         max_probe=5,
         enable_micro_probe=bool(enable_generic_micro_probe),
+        program_graph=(
+            audit_bundle.get("program_graph")
+            if isinstance(audit_bundle, dict) else None
+        ),
     )
     _add_phase_timing(phase_timings, "l3_trace", l3_started)
     if l3_telemetry.get("score_changed"):
@@ -1861,24 +1996,25 @@ async def _run_dual_parallel_localization(
                 skeptic_timeout * math.ceil(skeptic_top_k / 2) + 10.0,
             ),
         )
-        review = await verifier.review([
-            SkepticCandidate(
-                candidate_id=_skeptic_id(rec),
-                entry_file=rec["key"][0],
-                entry_line=rec["key"][1],
-                sink_file=rec["key"][2],
-                sink_line=rec["key"][3],
-                claim_brief=str(rec.get("note") or ""),
-                runtime_status=str(rec.get("skeptic_runtime_status") or ""),
-                runtime_evidence=(
-                    dict(rec.get("micro_poc_evidence") or {})
-                    if isinstance(rec.get("micro_poc_evidence"), dict)
-                    else {}
-                ),
-                guard_context=str(rec.get("l3_guard_context") or ""),
-            )
-            for rec in scored_primary[:skeptic_top_k]
-        ])
+        with _task_phase_scope(task_scope_prefix, "skeptic"):
+            review = await verifier.review([
+                SkepticCandidate(
+                    candidate_id=_skeptic_id(rec),
+                    entry_file=rec["key"][0],
+                    entry_line=rec["key"][1],
+                    sink_file=rec["key"][2],
+                    sink_line=rec["key"][3],
+                    claim_brief=str(rec.get("note") or ""),
+                    runtime_status=str(rec.get("skeptic_runtime_status") or ""),
+                    runtime_evidence=(
+                        dict(rec.get("micro_poc_evidence") or {})
+                        if isinstance(rec.get("micro_poc_evidence"), dict)
+                        else {}
+                    ),
+                    guard_context=str(rec.get("l3_guard_context") or ""),
+                )
+                for rec in scored_primary[:skeptic_top_k]
+            ])
         for rec in scored_primary:
             verdict = review.verdicts.get(_skeptic_id(rec))
             if verdict is not None:
@@ -2225,18 +2361,22 @@ async def _run_dual_parallel_localization(
             "entry_point": {"file": ep_f, "line": ep_l},
             "critical_operation": {"file": co_f, "line": co_l},
         })
+        if isinstance(rec.get("reviewed_finding"), dict):
+            validated[-1].update({
+                key: value for key, value in rec["reviewed_finding"].items()
+                if key not in {"entry_point", "critical_operation"}
+            })
 
-    packet_seed_added = _merge_slice_first_seed_findings(
-        validated,
-        seen,
-        public,
-        source_root,
-        browser,
-        audit_bundle,
-        max_findings=cap + 4,
-    )
-    if isinstance(slice_first_telemetry, dict):
-        slice_first_telemetry["packet_seed_added"] = packet_seed_added
+    # Static packets are never merged raw; only when the entire LLM run
+    # produced zero findings may a <=3 low-confidence fallback survive.
+    slice_first_telemetry_safe = isinstance(slice_first_telemetry, dict)
+    if not validated and isinstance(audit_bundle, dict):
+        fallback_added = _fallback_slice_first_seeds(
+            validated, seen, public, source_root, browser, audit_bundle,
+            max_findings=3)
+        if slice_first_telemetry_safe:
+            slice_first_telemetry["fallback_added"] = fallback_added
+    if slice_first_telemetry_safe:
         slice_first_telemetry["validated_after_packet_seeds"] = len(validated)
 
     # Same lossless diversity rerank the single-explorer path already applies:
@@ -2369,7 +2509,11 @@ async def _run_dual_parallel_localization(
                 "currency": u.currency,
                 "cost_is_estimate": u.cost_is_estimate,
             }
-            for u in [*outcome.usage_records, *skeptic_usages]
+            for u in [
+                *outcome.usage_records,
+                *skeptic_usages,
+                *(reviewed_usage_records or []),
+            ]
         ],
     }
     if max(1, int(ensemble_passes)) >= 2:
@@ -2418,6 +2562,9 @@ async def interactive_localize_with_code_browser(
     semantic_index: Any | None = None,
     neural_reranker: Any | None = None,
     audit_bundle: dict[str, Any] | None = None,
+    audit_bundle_scan_seconds: float | None = None,
+    task_scope_prefix: str | None = None,
+    enable_slice_first_review: bool = True,
     enable_repo_atlas: bool = True,
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
@@ -2459,6 +2606,15 @@ async def interactive_localize_with_code_browser(
 
     source_root = Path(root).resolve()
     phase_timings = _new_phase_timings()
+    if isinstance(audit_bundle, dict):
+        summary_for_timing = audit_bundle.get("summary")
+        scan_seconds = (
+            float(audit_bundle_scan_seconds)
+            if audit_bundle_scan_seconds is not None
+            else float((summary_for_timing or {}).get("scan_seconds") or 0.0)
+            if isinstance(summary_for_timing, dict) else 0.0
+        )
+        phase_timings["audit_bundle"] = round(max(0.0, scan_seconds), 3)
     phase_started = time.perf_counter()
     browser = WorkspaceCodeBrowser(source_root)
     # The generic MicroSandboxRuntime probe is opt-in on the hot path: when
@@ -2504,18 +2660,32 @@ async def interactive_localize_with_code_browser(
         "packet_brief_chars": 0,
     }
     packet_brief = ""
+    reviewed_findings: list[dict[str, Any]] = []
+    reviewed_usage_records: list[Any] = []
+    audit_has_packets = False
     if isinstance(audit_bundle, dict):
-        from vulnagent.benchmark.vulngym.slice_first import format_packet_brief
+        from vulnagent.benchmark.vulngym.slice_first import (
+            format_packet_brief,
+            review_audit_bundle_with_llm,
+        )
 
         summary = audit_bundle.get("summary") or {}
-        packet_brief = format_packet_brief(audit_bundle)
+        full_brief = format_packet_brief(audit_bundle)
+        packet_brief = format_packet_brief(audit_bundle, max_chars=1200)
+        packet_total = sum(
+            len(audit_bundle.get(key) or [])
+            for key in ("auth_gaps", "slices", "configs"))
+        audit_has_packets = packet_total > 0
         slice_first_telemetry.update({
             "status": "ready",
             "schema": str(audit_bundle.get("schema") or ""),
             "auth_gap_packets": len(audit_bundle.get("auth_gaps") or []),
             "slice_packets": len(audit_bundle.get("slices") or []),
             "config_packets": len(audit_bundle.get("configs") or []),
-            "packet_brief_chars": len(packet_brief),
+            "packet_seed_count": packet_total,
+            "packet_brief_chars": len(full_brief),
+            "packet_brief_compact_chars": len(packet_brief),
+            "packet_brief_truncated": False,
             "summary": {
                 "routes": int(summary.get("routes") or 0),
                 "public_apis": int(summary.get("public_apis") or 0),
@@ -2525,6 +2695,17 @@ async def interactive_localize_with_code_browser(
                 "configs": int(summary.get("configs") or 0),
             },
         })
+        if enable_slice_first_review and llm is not None and audit_has_packets:
+            with _task_phase_scope(task_scope_prefix, "explore"):
+                reviewed_findings, review_telemetry, reviewed_usage_records = (
+                    await review_audit_bundle_with_llm(
+                        audit_bundle, source_root, llm, public)
+                )
+            slice_first_telemetry["review"] = review_telemetry
+            slice_first_telemetry["packet_seed_added"] = int(
+                review_telemetry.get("findings") or 0)
+            slice_first_telemetry["packet_seed_reviewed"] = int(
+                review_telemetry.get("packets_selected") or 0)
         for idx, gap in enumerate(list(audit_bundle.get("auth_gaps") or [])[:10]):
             route = gap.get("route") or {}
             graph.upsert_node(
@@ -2721,7 +2902,9 @@ async def interactive_localize_with_code_browser(
             route_slice_telemetry=route_slice_telemetry,
             seed_hits=seed_hits,
             max_findings=max_findings,
-            dual_max_turns=dual_max_turns,
+            dual_max_turns=(
+                3 if audit_has_packets and int(dual_max_turns) == 7
+                else dual_max_turns),
             enable_symbol_tools=enable_symbol_tools,
             enable_read_memory=enable_read_memory,
             fuse_deterministic=fuse_deterministic,
@@ -2747,6 +2930,10 @@ async def interactive_localize_with_code_browser(
             phase_timings=phase_timings,
             audit_bundle=audit_bundle,
             slice_first_telemetry=slice_first_telemetry,
+            reviewed_findings=reviewed_findings,
+            reviewed_usage_records=reviewed_usage_records,
+            task_scope_prefix=task_scope_prefix,
+            max_model_output_tokens=2048 if audit_has_packets else 2560,
         )
 
     _add_phase_timing(phase_timings, "pre_retrieval", phase_started)
@@ -2774,11 +2961,17 @@ async def interactive_localize_with_code_browser(
             enable_repo_map=enable_repo_atlas,
         ),
         config=InteractiveLoopConfig(
-            max_turns=max(1, int(max_turns)),
+            max_turns=max(
+                1,
+                min(
+                    int(max_turns),
+                    3 if audit_has_packets and int(max_turns) == 10 else int(max_turns),
+                ),
+            ),
             max_tool_calls_per_turn=4,
             max_tool_output_chars=3600,
             max_stalled_turns=2,
-            max_output_tokens=2560,
+            max_output_tokens=2048 if audit_has_packets else 2560,
             enable_read_coverage_memory=enable_read_memory,
             source_root=str(source_root),
             enable_observation_compaction=bool(enable_observation_compaction),
@@ -2894,16 +3087,6 @@ async def interactive_localize_with_code_browser(
                         graph.add_edge(cand_id, str(loc["fact_id"]), "supported_by")
                         break
 
-    slice_first_telemetry["packet_seed_added"] = _merge_slice_first_seed_findings(
-        validated,
-        seen,
-        public,
-        source_root,
-        browser,
-        audit_bundle,
-        max_findings=max(1, int(max_findings)) + 4,
-    )
-
     # Stage-2 FactGraph-grounded EndpointGroundingVerifier (adaptive trigger).
     verifier_trace: dict[str, Any] = {"status": "disabled"}
     all_usage_records = list(result.usage_records)
@@ -2937,6 +3120,13 @@ async def interactive_localize_with_code_browser(
     # Enclosing-symbol anchoring: VulnGym evaluates exact (entry, sink) within
     # ±5 lines and often annotates either the enclosing route/function signature
     # or the inner statement. Expand ONLY around verified interactive locations
+    # (and LLM-reviewed Slice-First findings) with non-redundant AST anchors.
+    reviewed_added = _merge_reviewed_slice_findings(
+        validated, seen,
+        reviewed_findings,
+        max_findings=max(1, int(max_findings)) + 24,
+    )
+    slice_first_telemetry["reviewed_candidates_added"] = reviewed_added
     # when the enclosing symbol start is >5 lines away (strictly non-redundant).
     enclosing_added = 0
     if validated and len(validated) < max_findings:
@@ -3053,6 +3243,7 @@ async def interactive_localize_with_code_browser(
             "interactive_code_browser",
             "interactive_code_browser:verifier",
             "interactive_code_browser:verifier_lifted",
+            "interactive_code_browser:slice_first_reviewed",
         }
         seed_items = [
             item for item in list(validated)
@@ -3173,6 +3364,14 @@ async def interactive_localize_with_code_browser(
                     hop2_added_for_base += 1
 
     caller_backtrack_added = caller_backtrack_hop1_added + caller_backtrack_hop2_added
+    # Static packets are never merged raw; when the entire LLM run produced
+    # zero findings keep only <=3 low-confidence disk-validated fallback seeds.
+    if not validated and isinstance(audit_bundle, dict):
+        fallback_added = _fallback_slice_first_seeds(
+            validated, seen, public, source_root, browser, audit_bundle,
+            max_findings=3)
+        slice_first_telemetry["fallback_added"] = fallback_added
+    slice_first_telemetry["validated_after_packet_seeds"] = len(validated)
     if len(validated) > 5:
         validated = _rank_interactive_findings_for_top_k(validated)
 
@@ -3253,7 +3452,7 @@ async def interactive_localize_with_code_browser(
                 "currency": u.currency,
                 "cost_is_estimate": u.cost_is_estimate,
             }
-            for u in all_usage_records
+            for u in [*all_usage_records, *reviewed_usage_records]
         ],
     }
     return validated, trace_payload

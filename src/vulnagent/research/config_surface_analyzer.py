@@ -176,6 +176,28 @@ _TEMPLATE_RULES: tuple[tuple[str, re.Pattern[str], str, float], ...] = (
 
 _COMMENT_PREFIXES = ("#", "//", "/*", "*")
 
+# Cheap lowercase substring prefilters applied before the regex rule packs.
+# Most production code lines contain none of these tokens, avoiding millions
+# of regex searches on large repositories.
+_RULE_PACK_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "insecure_default": (
+        "debug", "cors", "origin", "verify", "rejectunauthorized",
+        "ssl_verify", "skipverify", "tls_reject", "require_auth",
+        "auth_required", "authentication_required", "login_required",
+        "allow_anonymous", "default_allow", "allow_all", "secret",
+        "api_key", "password", "auth_token",
+    ),
+    "prototype_merge": (
+        "object.assign", "merge", "extend", "req.body", "request.body",
+        "ctx.request.body", "req.query", "request.query", "user_input",
+        "userinput", "payload", "params", "for (", "for(",
+    ),
+    "template_sandbox": (
+        "autoescape", "eval", "function", "vm.", "runinnewcontext",
+        "runinthiscontext", "render_template_string",
+    ),
+}
+
 
 @dataclass(frozen=True, slots=True)
 class ConfigPacket:
@@ -230,27 +252,18 @@ def _packet_id(kind: str, rule: str, rel: str, line: int, evidence: str) -> str:
 
 
 def _iter_repo_files(root: Path) -> list[Path]:
-    files: list[Path] = []
-    for base, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(name for name in dirs if name not in _SKIP_DIRS)
-        base_path = Path(base)
-        for name in sorted(names):
-            path = base_path / name
-            if path.is_symlink() or not path.is_file():
-                continue
-            try:
-                if path.stat().st_size > _MAX_FILE_BYTES:
-                    continue
-            except OSError:
-                continue
-            suffixes = "".join(path.suffixes).lower()
-            if path.suffix.lower() in _TEXT_SUFFIXES or suffixes.endswith(".env"):
-                files.append(path)
-            elif name.startswith(".env"):
-                files.append(path)
-            if len(files) >= _MAX_FILES:
-                return files
-    return files
+    # Same production-path admission and single walker as MultiLangProgramGraph,
+    # with CI workflow YAML explicitly admitted under ``.github/workflows``.
+    from vulnagent.research.program_graph import iter_production_files
+
+    paths = iter_production_files(
+        root,
+        suffixes=_TEXT_SUFFIXES,
+        max_files=_MAX_FILES,
+        max_file_bytes=_MAX_FILE_BYTES,
+        allow_ci=True,
+    )
+    return [path for _rel, path in paths]
 
 
 def _read_lines(path: Path) -> list[str]:
@@ -328,12 +341,18 @@ class ConfigSurfaceAnalyzer:
                 return []
         lines = _read_lines(path)
         packets: list[ConfigPacket] = []
+        keywords = _RULE_PACK_KEYWORDS.get(kind, ())
         for index, line in enumerate(lines):
             if len(line) > _MAX_LINE_CHARS:
                 continue
             stripped = line.strip()
             if not stripped or stripped.startswith(_COMMENT_PREFIXES):
                 continue
+            lowered: str | None = None
+            if keywords:
+                lowered = line.lower()
+                if not any(token in lowered for token in keywords):
+                    continue
             for rule, pattern, cwe, score in rules:
                 match = pattern.search(line)
                 if match is None:

@@ -526,3 +526,53 @@ def test_arbitration_cannot_introduce_a_new_mechanism():
     assert review.arbitration_calls == 1
     assert review.arbitration_corrected == 0
     assert review.model_calls == 2
+
+
+def test_guard_probe_tool_names_match_openai_function_name_contract():
+    import re
+
+    from vulnagent.research.skeptic_verifier import _GUARD_PROBE_TOOLS
+
+    names = [tool.name for tool in _GUARD_PROBE_TOOLS]
+    assert names == ["code_read_lines", "code_read_symbol", "code_find_callers"]
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]+", name) for name in names)
+    prompt = build_skeptic_prompt(_candidate(), enable_guard_probes=True)
+    assert "code_read_symbol" in prompt
+    assert "code_read_lines" in prompt
+    assert "middleware" in prompt.lower()
+    assert "ownership" in prompt.lower()
+
+
+def test_refusal_is_classified_as_budget_exhausted_not_uncertain():
+    from vulnagent.llm.spend_ledger import SpendBlocked
+
+    class _RefusingLLM:
+        async def generate(self, prompt: str, **_: object) -> str:
+            raise SpendBlocked("inflight_limit")
+
+    review = asyncio.run(SkepticVerifier(
+        llm=_RefusingLLM(), browser=FakeBrowser({"src/routes/download.ts": SOURCE}),
+    ).review([_candidate("c-blocked")]))
+    telemetry = review.telemetry
+    assert telemetry["refused_calls"] == 1
+    assert telemetry["budget_exhausted"] >= 1
+    assert review.verdicts == {}
+    assert review.errors and review.errors[0].startswith("spend_blocked:c-blocked:")
+    assert len(review.refusals) == 1
+    assert review.refusals[0]["candidate_id"] == "c-blocked"
+
+
+def test_plain_transport_error_is_recorded_before_uncertain():
+    class _BrokenLLM:
+        async def generate(self, prompt: str, **_: object) -> str:
+            raise ConnectionError("gateway unreachable")
+
+    review = asyncio.run(SkepticVerifier(
+        llm=_BrokenLLM(), browser=FakeBrowser({"src/routes/download.ts": SOURCE}),
+    ).review([_candidate("c-broken")]))
+    telemetry = review.telemetry
+    assert telemetry["refused_calls"] == 0
+    assert review.verdicts == {}
+    assert any("ConnectionError" in item for item in review.errors)
+    assert telemetry["model_calls"] == 1
+    assert telemetry["reviewed"] == 0

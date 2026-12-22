@@ -42,6 +42,9 @@ __all__ = [
     "CallEdge",
     "SourceSnippet",
     "ProgramSlice",
+    "is_non_production_path",
+    "iter_production_files",
+    "PRODUCTION_FILTER_VERSION",
     "build_program_graph",
 ]
 
@@ -73,6 +76,147 @@ _MAX_DEFAULT_FILES = 5000
 _MAX_DEFAULT_FILE_BYTES = 2 * 1024 * 1024
 _MAX_SNIPPET_LINES = 220
 _MAX_SNIPPET_CHARS = 12000
+
+# Production-source admission shared by the deterministic audit surfaces.
+# Exclude repository-level test/fixture, documentation, benchmark and tooling
+# trees, plus conventional per-file test/spec names.  The admission decision is
+# made on the repository-relative path, never on the absolute cache path (whose
+# parent directories may themselves contain words such as "test" or "tools").
+_NON_PRODUCTION_SEGMENTS = frozenset({
+    "test", "tests", "__tests__", "unit_tests", "integration_tests", "e2e",
+    "spec", "specs",
+    "example", "examples", "samples",
+    "doc", "docs", "documentation",
+    "benchmark", "benchmarks", "tools", "scripts", "migrations",
+    "fixture", "fixtures", "testdata", "test_data", "mocks", "__mocks__",
+})
+_NON_PRODUCTION_NAMES = frozenset({"conftest.py", "setup.py"})
+_CORE_PRIORITY_DIRS = frozenset({
+    "src", "lib", "libs", "server", "api", "routes", "app", "pkg",
+    "cmd", "internal",
+})
+_NON_PRODUCTION_SUFFIXES = (
+    "_test.py", "_test.go", "_test.cc", "_test.cpp", "_test.c",
+    "_test.ts", "_test.tsx", "_test.js", "_test.jsx",
+    ".test.ts", ".test.tsx", ".test.js", ".test.jsx",
+    ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
+)
+_PRODUCTION_FILTER_VERSION = "production-paths/1"
+PRODUCTION_FILTER_VERSION = _PRODUCTION_FILTER_VERSION
+
+
+def is_non_production_path(
+    relpath: str,
+    *,
+    allow_ci: bool = False,
+    include_tests: bool = False,
+) -> bool:
+    """Return True when a repo-relative path is not production audit input.
+
+    ``include_tests=True`` admits test/fixture/tooling trees (needed for C/C++
+    fuzzer harness discovery) while still denying ``answers``/``ground_truth``.
+    ``allow_ci`` admits GitHub workflow YAML under ``.github/workflows`` for
+    the configuration surface while still excluding test/doc/example trees.
+    """
+    value = str(relpath or "").replace("\\", "/").strip()
+    while value.startswith("./"):
+        value = value[2:]
+    if not value:
+        return True
+    parts = [part.lower() for part in PurePosixPath(value).parts]
+    if include_tests:
+        return any(part in _DENY_SEGMENTS for part in parts)
+    if allow_ci and len(parts) >= 3 and parts[0] == ".github" and parts[1] == "workflows":
+        parts = parts[2:]
+    if any(part in _NON_PRODUCTION_SEGMENTS for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    if name in _NON_PRODUCTION_SEGMENTS or name in _NON_PRODUCTION_NAMES:
+        return True
+    if name.startswith("test_") or name.startswith("spec_") or name.startswith("gen_"):
+        return True
+    return name.endswith(_NON_PRODUCTION_SUFFIXES)
+
+
+def iter_production_files(
+    root: str | Path,
+    *,
+    suffixes: Iterable[str],
+    max_files: int = _MAX_DEFAULT_FILES,
+    max_file_bytes: int = _MAX_DEFAULT_FILE_BYTES,
+    allow_hidden: bool = False,
+    allow_ci: bool = False,
+    include_tests: bool = False,
+    prioritize_core: bool = False,
+) -> list[tuple[str, Path]]:
+    """Walk a repository and return bounded production files.
+
+    With ``prioritize_core=True`` files under conventional production source
+    trees (``src/``, ``lib/``, ``server/`` ...) are selected before other
+    directories and only then capped at ``max_files``.
+    """
+    base = Path(root).resolve()
+    wanted = {str(item).lower() for item in suffixes}
+    found: list[tuple[str, Path]] = []
+    limit = max(1, int(max_files))
+    for current, dirs, names in os.walk(base, followlinks=False):
+        current_dir = PurePosixPath(Path(current).relative_to(base).as_posix())
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirs):
+            low = dirname.lower()
+            if low in _SKIP_DIRS or low in _DENY_SEGMENTS:
+                continue
+            if dirname.startswith(".") and not (
+                allow_ci and dirname == ".github" and current_dir == PurePosixPath(".")
+            ):
+                continue
+            candidate_rel = (
+                f"{current_dir.as_posix()}/{dirname}"
+                if str(current_dir) != "." else dirname
+            )
+            if is_non_production_path(
+                candidate_rel, allow_ci=allow_ci, include_tests=include_tests
+            ):
+                continue
+            kept_dirs.append(dirname)
+        dirs[:] = kept_dirs
+        for filename in sorted(names):
+            workflow_yaml = (
+                filename.endswith((".yml", ".yaml"))
+                and current_dir.parts[:2] == (".github", "workflows")
+            )
+            dot_env = allow_ci and filename.startswith(".env")
+            if filename.startswith(".") and not (
+                workflow_yaml or dot_env or (include_tests and allow_hidden)
+            ):
+                continue
+            suffix = PurePosixPath(filename).suffix.lower()
+            if suffix not in wanted and not dot_env:
+                continue
+            path = Path(current) / filename
+            try:
+                if path.is_symlink():
+                    resolved = path.resolve()
+                    if not resolved.is_relative_to(base):
+                        continue
+                if not path.is_file() or path.stat().st_size > max_file_bytes:
+                    continue
+            except OSError:
+                continue
+            rel = path.relative_to(base).as_posix()
+            if is_non_production_path(
+                rel, allow_ci=allow_ci, include_tests=include_tests
+            ):
+                continue
+            found.append((rel, path))
+    if prioritize_core:
+        found.sort(key=lambda item: (
+            0 if item[0].split("/", 1)[0].lower() in _CORE_PRIORITY_DIRS else 1,
+            item[0],
+        ))
+    else:
+        found.sort(key=lambda item: item[0])
+    return found[:limit]
 
 _PY_ROUTE_ATTRS = frozenset({
     "get", "post", "put", "delete", "patch", "head", "options",
@@ -544,7 +688,11 @@ def _parse_python(rel: str, source: str) -> _RawFile:
     source_has_flask = "flask" in source.lower()
     lines = _source_lines(source)
 
-    for node in ast.walk(tree):
+    # Collect imports from module scope (and module-level try/if/with blocks)
+    # without paying for a full ast.walk over every function body.
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
         if isinstance(node, ast.Import):
             for alias in node.names:
                 local = alias.asname or alias.name.split(".", 1)[0]
@@ -554,7 +702,8 @@ def _parse_python(rel: str, source: str) -> _RawFile:
                     imported=None,
                     is_module_alias=True,
                 ))
-        elif isinstance(node, ast.ImportFrom):
+            continue
+        if isinstance(node, ast.ImportFrom):
             module = "." * int(node.level or 0) + (node.module or "")
             for alias in node.names:
                 local = alias.asname or alias.name
@@ -564,6 +713,11 @@ def _parse_python(rel: str, source: str) -> _RawFile:
                     imported=alias.name,
                     is_module_alias=False,
                 ))
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        for child in ast.iter_child_nodes(node):
+            stack.append(child)
 
     export_all: set[str] | None = None
     for node in tree.body:
@@ -576,7 +730,19 @@ def _parse_python(rel: str, source: str) -> _RawFile:
                 export_all = set(export_all or ()) | set(_const_str_list(node.value))
 
     def _decorator_text(dec: ast.AST) -> str:
-        segment = ast.get_source_segment(source, dec)
+        # Slice precomputed source lines instead of ast.get_source_segment(),
+        # which re-splits the entire file on every decorator.
+        start = int(getattr(dec, "lineno", 1) or 1) - 1
+        end = int(getattr(dec, "end_lineno", start + 1) or (start + 1)) - 1
+        segment = ""
+        if 0 <= start < len(lines) and 0 <= end < len(lines):
+            if start == end:
+                segment = lines[start][int(getattr(dec, "col_offset", 0) or 0):int(getattr(dec, "end_col_offset", len(lines[start])) or len(lines[start]))]
+            else:
+                pieces = [lines[start][int(getattr(dec, "col_offset", 0) or 0):]]
+                pieces.extend(lines[start + 1:end])
+                pieces.append(lines[end][:int(getattr(dec, "end_col_offset", len(lines[end])) or len(lines[end]))])
+                segment = "\n".join(pieces)
         if not segment:
             try:
                 segment = ast.unparse(dec)
@@ -670,7 +836,12 @@ def _parse_python(rel: str, source: str) -> _RawFile:
         (route.method, route.path, route.line, route.handler_name)
         for route in raw.routes
     }
-    for call in [node for node in ast.walk(tree) if isinstance(node, ast.Call)]:
+    route_registrars = ("add_api_route", "add_url_rule", "add_route")
+    route_calls = (
+        [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+        if any(token in source for token in route_registrars) else []
+    )
+    for call in route_calls:
         func_name = _py_dotted_name(call.func) or ""
         attr = func_name.rsplit(".", 1)[-1].lower()
         if attr not in {"add_api_route", "add_url_rule", "add_route"}:
@@ -1442,11 +1613,9 @@ def _extract_c_calls(raw: _RawFile, caller_key: int, body: Any, raw_bytes: bytes
         node = stack.pop()
         if node is None:
             continue
-        keep.append(node)
         if node.type == "call_expression":
             fn = node.child_by_field_name("function")
             if fn is not None:
-                keep.append(fn)
                 callee = _normalize_callee(_ts_text(fn, raw_bytes))
                 if callee:
                     raw.calls.append(_RawCall(
@@ -1477,7 +1646,6 @@ def _parse_c_cpp(rel: str, source: str, language: str) -> _RawFile:
             node, current_class = stack.pop()
             if node is None:
                 continue
-            keep.append(node)
             ntype = node.type
             if ntype in {"class_specifier", "struct_specifier"}:
                 name_node = node.child_by_field_name("name")
@@ -1559,12 +1727,16 @@ class MultiLangProgramGraph:
         *,
         max_files: int = _MAX_DEFAULT_FILES,
         max_file_bytes: int = _MAX_DEFAULT_FILE_BYTES,
+        include_tests: bool = False,
+        prioritize_core: bool = False,
     ) -> None:
         self.root = Path(root).resolve()
         if not self.root.is_dir():
             raise ValueError(f"program graph root is not a directory: {self.root}")
         self.max_files = max(1, int(max_files))
         self.max_file_bytes = max(1, int(max_file_bytes))
+        self.include_tests = bool(include_tests)
+        self.prioritize_core = bool(prioritize_core)
         self.graph: nx.DiGraph = nx.DiGraph()
         self.files_indexed: tuple[str, ...] = ()
         self.parse_failures: tuple[dict[str, str], ...] = ()
@@ -1575,47 +1747,28 @@ class MultiLangProgramGraph:
         self._symbols_by_file: dict[str, list[SymbolNode]] = {}
         self._key_to_id: dict[tuple[str, int], str] = {}
         self._imports: dict[str, list[_ImportBinding]] = {}
+        self._py_module_index: dict[str, list[str]] = {}
+        self._method_index: dict[tuple[str, str], list[SymbolNode]] = {}
+        self._go_dir_index: dict[tuple[str, str], list[SymbolNode]] = {}
+        self._call_resolve_cache: dict[tuple[str, str, str], str | None] = {}
         self._routes: tuple[RouteSpec, ...] = ()
         self._public_apis: tuple[PublicAPI, ...] = ()
         self._build()
 
     # -- construction -----------------------------------------------------
     def _iter_files(self) -> list[tuple[str, str, Path]]:
-        found: list[tuple[str, str, Path]] = []
-        for base, dirs, files in os.walk(self.root, followlinks=False):
-            dirs[:] = sorted(
-                item for item in dirs
-                if item not in _SKIP_DIRS and item not in _DENY_SEGMENTS
-                and not item.startswith(".")
-            )
-            for filename in sorted(files):
-                if filename.startswith("."):
-                    continue
-                suffix = PurePosixPath(filename).suffix.lower()
-                language = _SOURCE_SUFFIX_LANG.get(suffix)
-                if not language:
-                    continue
-                path = Path(base) / filename
-                try:
-                    if path.is_symlink():
-                        resolved = path.resolve()
-                        if not resolved.is_relative_to(self.root):
-                            continue
-                    if not path.is_file():
-                        continue
-                    if path.stat().st_size > self.max_file_bytes:
-                        LOGGER.debug("skip oversized source file: %s", path)
-                        continue
-                except OSError:
-                    continue
-                rel = path.relative_to(self.root).as_posix()
-                if any(part in _DENY_SEGMENTS for part in PurePosixPath(rel).parts):
-                    continue
-                found.append((rel, language, path))
-                if len(found) >= self.max_files:
-                    return found
-        found.sort(key=lambda item: item[0])
-        return found
+        files = iter_production_files(
+            self.root,
+            suffixes=_SOURCE_SUFFIX_LANG.keys(),
+            max_files=self.max_files,
+            max_file_bytes=self.max_file_bytes,
+            include_tests=self.include_tests,
+            prioritize_core=self.prioritize_core,
+        )
+        return [
+            (rel, _SOURCE_SUFFIX_LANG[PurePosixPath(rel).suffix.lower()], path)
+            for rel, path in files
+        ]
 
     def _build(self) -> None:
         failures: list[dict[str, str]] = []
@@ -1676,6 +1829,42 @@ class MultiLangProgramGraph:
             values.sort(key=lambda item: (item.start_line, item.end_line, item.id))
 
         self._indexed_set = set(self.files_indexed)
+        # O(1) suffix/method indexes: the old linear scans of all files/nodes
+        # dominated large-repo build time (tens of seconds per repository).
+        for rel in sorted(self._indexed_set):
+            if not rel.endswith(".py"):
+                continue
+            parts = rel[:-3].split("/")
+            if parts and parts[-1] == "__init__":
+                for i in range(len(parts) - 1):
+                    self._py_module_index.setdefault(
+                        "/".join(parts[i:-1]), []).append(rel)
+            for i in range(len(parts)):
+                self._py_module_index.setdefault(
+                    "/".join(parts[i:]), []).append(rel)
+        for node in self._nodes.values():
+            if node.language == "go" and node.kind in {"function", "method"} and node.file:
+                directory = PurePosixPath(node.file).parent.as_posix()
+                self._go_dir_index.setdefault((directory, node.name), []).append(node)
+            if node.kind != "method":
+                continue
+            qual = node.qualname
+            if "." in qual:
+                parent, method = qual.rsplit(".", 1)
+                parent_parts = parent.split(".")
+                for i in range(len(parent_parts)):
+                    key = (".".join(parent_parts[i:]), method)
+                    self._method_index.setdefault(key, []).append(node)
+            elif "::" in qual:
+                parent, method = qual.rsplit("::", 1)
+                parent_parts = parent.split("::")
+                for i in range(len(parent_parts)):
+                    key = ("::".join(parent_parts[i:]), method)
+                    self._method_index.setdefault(key, []).append(node)
+        for nodes in self._method_index.values():
+            nodes.sort(key=lambda item: (item.file, item.start_line, item.id))
+        for nodes in self._go_dir_index.values():
+            nodes.sort(key=lambda item: (item.file, item.start_line, item.id))
         # Resolve calls and add edges.
         for raw in self._raw_files:
             for call in raw.calls:
@@ -1795,10 +1984,7 @@ class MultiLangProgramGraph:
                 if candidate in self._indexed_set:
                     return candidate
             if not spec.startswith(".") and joined:
-                matches = sorted(
-                    rel for rel in self._indexed_set
-                    if rel.endswith(f"/{joined}.py") or rel.endswith(f"/{joined}/__init__.py")
-                )
+                matches = self._py_module_index.get(joined, [])
                 if matches:
                     return matches[0]
             return None
@@ -1834,17 +2020,13 @@ class MultiLangProgramGraph:
         return matches[0].id
 
     def _find_method(self, file: str | None, class_name: str, method_name: str) -> str | None:
-        suffixes = (f"{class_name}.{method_name}", f"{class_name}::{method_name}")
-        candidates: list[SymbolNode] = []
-        for node in self._nodes.values():
-            if node.kind != "method":
-                continue
-            if file and node.file != file:
-                continue
-            if node.qualname in suffixes or node.qualname.endswith(f".{suffixes[0]}") or node.qualname.endswith(f"::{suffixes[1]}"):
-                candidates.append(node)
-        candidates.sort(key=lambda item: (item.file, item.start_line, item.id))
-        return candidates[0].id if candidates else None
+        candidates = self._method_index.get((class_name, method_name), ())
+        if not candidates and "::" in class_name:
+            candidates = self._method_index.get((class_name, method_name), ())
+        for node in candidates:
+            if not file or node.file == file:
+                return node.id
+        return None
 
     def _resolve_import_binding(
         self,
@@ -1915,6 +2097,28 @@ class MultiLangProgramGraph:
         callee: str,
         caller_id: str | None,
     ) -> str | None:
+        caller = self._nodes.get(caller_id) if caller_id else None
+        cache_scope = ""
+        if caller is not None and str(callee).startswith(("self.", "this.")):
+            class_name = caller.parent_name
+            if not class_name and "." in caller.qualname:
+                class_name = caller.qualname.rsplit(".", 1)[0]
+            elif not class_name and "::" in caller.qualname:
+                class_name = caller.qualname.rsplit("::", 1)[0]
+            cache_scope = class_name or ""
+        cache_key = (file, str(callee), cache_scope)
+        if cache_key in self._call_resolve_cache:
+            return self._call_resolve_cache[cache_key]
+        resolved = self._resolve_call_uncached(file, callee, caller_id)
+        self._call_resolve_cache[cache_key] = resolved
+        return resolved
+
+    def _resolve_call_uncached(
+        self,
+        file: str,
+        callee: str,
+        caller_id: str | None,
+    ) -> str | None:
         ref = _normalize_callee(callee)
         if not ref:
             return None
@@ -1964,15 +2168,7 @@ class MultiLangProgramGraph:
         # Same-directory Go package functions.
         if _SOURCE_SUFFIX_LANG.get(PurePosixPath(file).suffix.lower()) == "go" and len(parts) == 1:
             directory = PurePosixPath(file).parent.as_posix()
-            candidates = [
-                node for node in self._nodes.values()
-                if node.language == "go"
-                and node.file
-                and PurePosixPath(node.file).parent.as_posix() == directory
-                and node.name == parts[0]
-                and node.kind in {"function", "method"}
-            ]
-            candidates.sort(key=lambda item: item.id)
+            candidates = self._go_dir_index.get((directory, parts[0]), ())
             if candidates:
                 return candidates[0].id
         # Global unique callable fallback.  Ambiguous names stay unresolved
@@ -2057,6 +2253,82 @@ class MultiLangProgramGraph:
         if external_id in self._nodes:
             candidates.add(external_id)
         return sorted(candidates)
+
+    def trace_symbol_calls(
+        self,
+        symbol: str,
+        *,
+        direction: str = "down",
+        max_hops: int = 3,
+        max_paths: int = 6,
+    ) -> dict[str, Any]:
+        """In-memory bounded call trace over this already-built graph.
+
+        Same public shape as ``call_graph.trace_call_chain`` so L3 enrichment
+        can reuse the graph built by ``build_audit_bundle`` without rescanning
+        the repository.
+        """
+        cleaned = str(symbol or "").strip()
+        if not cleaned:
+            return {"tool": "trace_call_chain", "status": "invalid_symbol", "paths": []}
+        if direction not in {"up", "down"}:
+            return {"tool": "trace_call_chain", "status": "invalid_direction", "paths": []}
+        candidates = self._resolve_candidates(cleaned)
+        if not candidates:
+            return {
+                "tool": "trace_call_chain", "status": "ok", "symbol": cleaned,
+                "direction": direction, "paths": [], "edge_count": len(self.graph.edges),
+            }
+        hops = max(1, min(int(max_hops), 6))
+        limit = max(1, int(max_paths))
+        paths: list[dict[str, Any]] = []
+        for start in candidates[:4]:
+            queue: deque[tuple[str, tuple[str, ...]]] = deque([(start, (start,))])
+            visited = {start}
+            while queue and len(paths) < limit:
+                current, path_nodes = queue.popleft()
+                if len(path_nodes) - 1 >= hops:
+                    continue
+                if direction == "down":
+                    neighbours = sorted(str(n) for n in self.graph.successors(current))
+                else:
+                    neighbours = sorted(str(n) for n in self.graph.predecessors(current))
+                for neighbour in neighbours:
+                    if neighbour in visited:
+                        continue
+                    visited.add(neighbour)
+                    next_nodes = path_nodes + (neighbour,)
+                    edge = (
+                        self.graph.get_edge_data(current, neighbour)
+                        if direction == "down" else
+                        self.graph.get_edge_data(neighbour, current)
+                    ) or {}
+                    next_node = self._nodes.get(neighbour)
+                    paths.append({
+                        "direction": direction,
+                        "hops": len(next_nodes) - 1,
+                        "symbols": [
+                            self._nodes[n].name if n in self._nodes else n
+                            for n in next_nodes
+                        ],
+                        "files": [{
+                            "file": getattr(next_node, "file", ""),
+                            "line": int(edge.get("line", 0) or 0),
+                            "kind": getattr(next_node, "kind", "external"),
+                        }],
+                    })
+                    if len(next_nodes) - 1 < hops:
+                        queue.append((neighbour, next_nodes))
+                    if len(paths) >= limit:
+                        break
+        return {
+            "tool": "trace_call_chain",
+            "status": "ok",
+            "symbol": cleaned,
+            "direction": direction,
+            "paths": paths,
+            "edge_count": len(self.graph.edges),
+        }
 
     def shortest_call_path(self, src: str, dst: str, max_hops: int = 3) -> list[str]:
         """Return the deterministic shortest call path within ``max_hops`` edges.
@@ -2180,10 +2452,20 @@ def build_program_graph(
     *,
     max_files: int = _MAX_DEFAULT_FILES,
     max_file_bytes: int = _MAX_DEFAULT_FILE_BYTES,
+    include_tests: bool = False,
+    prioritize_core: bool = False,
 ) -> MultiLangProgramGraph:
-    """Convenience constructor for :class:`MultiLangProgramGraph`."""
+    """Convenience constructor for :class:`MultiLangProgramGraph`.
+
+    ``include_tests=False`` (default) excludes tests/fixtures/examples/docs/
+    benchmarks/tools/scripts so static audit packets cannot be polluted by
+    non-production files.  Harness discovery may opt in with
+    ``include_tests=True``.
+    """
     return MultiLangProgramGraph(
         root,
         max_files=max_files,
         max_file_bytes=max_file_bytes,
+        include_tests=include_tests,
+        prioritize_core=prioritize_core,
     )

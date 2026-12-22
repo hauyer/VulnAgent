@@ -613,6 +613,7 @@ def test_interactive_trace_declares_all_phase_timings() -> None:
     )
 
     assert _PHASE_TIMING_KEYS == (
+        "audit_bundle",
         "pre_retrieval",
         "interactive_browse",
         "l3_trace",
