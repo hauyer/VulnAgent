@@ -2034,7 +2034,7 @@ async def _run_dual_parallel_localization(
                 getattr(skeptic_escalation_llm, "model", "") or ""),
             "max_top": int(skeptic_top_k),
             "max_contested": int(skeptic_top_k),
-            "max_guard_probes": 2,
+            "max_guard_probes": int(verifier.max_guard_probes),
             "per_candidate_timeout_seconds": skeptic_timeout,
         }
         # The reviewer's own provider usage must reach the run ledger, otherwise
