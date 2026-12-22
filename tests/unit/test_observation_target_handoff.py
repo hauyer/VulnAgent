@@ -151,9 +151,13 @@ def test_applied_target_touches_only_the_strategy_branch() -> None:
 
 
 def test_translation_function_writes_no_verdict_and_no_findings() -> None:
-    tree = ast.parse(DISCOVERY_SOURCE.read_text(encoding="utf-8"))
+    sources = [DISCOVERY_SOURCE]
+    parts_dir = DISCOVERY_SOURCE.with_name("_discovery_parts")
+    sources.extend(sorted(parts_dir.glob("part_*.pyfrag")))
     function = next(
-        node for node in tree.body
+        node
+        for source_path in sources
+        for node in ast.parse(source_path.read_text(encoding="utf-8")).body
         if isinstance(node, ast.FunctionDef)
         and node.name == "_observation_target_direction_order"
     )

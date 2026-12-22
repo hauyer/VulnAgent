@@ -161,10 +161,21 @@ def test_build_handoff_item_shape_and_no_alias_leak() -> None:
 
 
 def test_stage_is_wired_into_discovery() -> None:
-    source = (
+    discovery_path = (
         Path(__file__).resolve().parents[2]
         / "src" / "vulnagent" / "automation" / "discovery.py"
-    ).read_text(encoding="utf-8")
+    )
+    parts_dir = discovery_path.with_name("_discovery_parts")
+    # Guard the logical monolithic source: facade plus ordered split parts.
+    source = "\n".join(
+        [
+            discovery_path.read_text(encoding="utf-8"),
+            *(
+                part.read_text(encoding="utf-8")
+                for part in sorted(parts_dir.glob("part_*.pyfrag"))
+            ),
+        ]
+    )
 
     for anchor in (
         "record_final_coverage(discovery_ctx, layers)",

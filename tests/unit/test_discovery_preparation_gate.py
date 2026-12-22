@@ -60,7 +60,18 @@ def test_allowance_covers_the_measured_build_and_triage_cost() -> None:
 def test_fuzz_clock_starts_after_build_and_direction_triage() -> None:
     """T4: the single ``begin_campaign()`` sits after the final preparation
     record, so build/triage cost never eats the fuzz ``wall_cap``."""
-    source = Path(discovery.__file__).read_text(encoding="utf-8")
+    discovery_path = Path(discovery.__file__)
+    parts_dir = discovery_path.with_name("_discovery_parts")
+    # Check the logical source (facade + ordered parts) after the split.
+    source = "\n".join(
+        [
+            discovery_path.read_text(encoding="utf-8"),
+            *(
+                part.read_text(encoding="utf-8")
+                for part in sorted(parts_dir.glob("part_*.pyfrag"))
+            ),
+        ]
+    )
     lines = source.splitlines()
 
     calls = [
