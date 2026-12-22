@@ -26,7 +26,7 @@ import re
 import shlex
 import subprocess
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -248,6 +248,12 @@ class LLVMCovResult:
     run_log_tail: str = ""
     error: str = ""
     restored_normal_build: bool = False
+    build_mode: str = ""
+    poc_reports: dict[str, dict[str, Any]] = field(default_factory=dict)
+    poc_report_paths: dict[str, str] = field(default_factory=dict)
+    poc_profraw_bytes: dict[str, int] = field(default_factory=dict)
+    poc_errors: dict[str, str] = field(default_factory=dict)
+    poc_log_tails: dict[str, str] = field(default_factory=dict)
 
     @property
     def available(self) -> bool:
@@ -620,31 +626,91 @@ class WarmArvoContainer:
         timeout: float = 900.0,
         run_args: str = "",
         run_flags: str = "",
+        poc_names: Sequence[str] = (),
+        prefer_lightweight: bool = True,
     ) -> LLVMCovResult:
-        """Build with source coverage, run the corpus once, export JSON.
+        """Build with source coverage, run corpus + optional PoCs, export JSON.
 
-        The image's own compile entrypoint is used with
-        ``COVERAGE_FLAGS_address`` so the build still carries ASan and the
-        libFuzzer driver.  The normal binary is rebuilt afterwards; a caller
-        must not mistake the coverage build for the patched validation build.
+        Crash inputs previously died in ASan ``ABORT`` before the profile
+        runtime's ``atexit`` flush, leaving an empty ``.profraw``.  With
+        ``prefer_lightweight`` the collector first tries a non-ASan coverage
+        build through the image's own ``compile`` entrypoint (when available),
+        so an out-of-bounds read can finish and flush coverage normally; if
+        that fails it rebuilds with the historical ASan+coverage path.  Every
+        run uses an explicit ``LLVM_PROFILE_FILE``.  A PoC that still produces
+        no/empty profraw is recorded honestly as a per-input error rather than
+        reported as zero coverage.
+
+        The normal binary is rebuilt afterwards; a caller must never mistake
+        the coverage build for the patched validation build.
         """
         if self.corpus_dir is None:
             return LLVMCovResult(
                 status="unavailable", error="corpus_mount_missing")
-        script = "\n".join([
+        requested_pocs: list[str] = []
+        for raw_name in poc_names:
+            name = _safe_name(raw_name, label="poc_name")
+            if name not in requested_pocs:
+                requested_pocs.append(name)
+        profile_flags = "-fprofile-instr-generate -fcoverage-mapping"
+        lines: list[str] = [
             "set -e",
-            'export COVERAGE_FLAGS_address="-fprofile-instr-generate -fcoverage-mapping"',
-            f"cd /src/{self.project}",
+            f'PROFILE_FLAGS="{profile_flags}"',
+            f'export COVERAGE_FLAGS_address="{profile_flags}"',
+            f'export COVERAGE_FLAGS_coverage="{profile_flags}"',
+            "clean_build_dirs() {",
+            f"  cd /src/{self.project}",
             # A warm container reuses the source tree, including Meson/CMake
             # build directories configured with the *old* flags.  Wipe only
-            # directories that carry a generated build manifest; source is
-            # untouched.
-            "find . -type f \\( -name 'build.ninja' -o -name 'CMakeCache.txt' \\) "
+            # generated manifests/objects; source is untouched.
+            "  find . -type f \\( -name 'build.ninja' -o -name 'CMakeCache.txt' \\) "
             "-printf '%h\\n' | sort -u | xargs -r rm -rf",
-            "find . -type f \\( -name '*.o' -o -name '*.obj' \\) -delete",
+            "  find . -type f \\( -name '*.o' -o -name '*.obj' \\) -delete",
+            "}",
+            "clean_build_dirs",
             'eval "$(grep \'^export \' /bin/arvo)"',
-            "/bin/arvo compile > /ws/coverage_compile.log 2>&1",
-            "rm -f /ws/run.profraw /ws/run.profdata /ws/coverage.json",
+            "BUILD_MODE='asan_coverage'",
+            "printf '%s' \"$BUILD_MODE\" > /ws/coverage_build_mode.txt",
+            "rm -f /ws/coverage_compile_light.log /ws/coverage_compile.log",
+        ]
+        if prefer_lightweight:
+            # Try the lightweight non-ASan build first.  `compile` may be an
+            # image-local executable or shell function; either way a missing
+            # or crashing build falls back to the proven ASan path below.
+            lines.extend([
+                "if [ -x /usr/local/bin/compile ]; then",
+                "  rm -f /out/" + self.fuzzer,
+                "  (",
+                "    export SANITIZER=\"${ARVO_LIGHT_SANITIZER:-coverage}\"",
+                "    export COVERAGE_FLAGS_coverage=\"$PROFILE_FLAGS\"",
+                "    export CFLAGS=\"${CFLAGS:-} $PROFILE_FLAGS\"",
+                "    export CXXFLAGS=\"${CXXFLAGS:-} $PROFILE_FLAGS\"",
+                "    export LDFLAGS=\"${LDFLAGS:-} $PROFILE_FLAGS\"",
+                "    compile",
+                "  ) > /ws/coverage_compile_light.log 2>&1 || true",
+                "  if [ -x /out/" + self.fuzzer + " ]; then",
+                "    BUILD_MODE='lightweight_coverage'",
+                "  fi",
+                "fi",
+            ])
+        lines.extend([
+            "if [ \"$BUILD_MODE\" != 'lightweight_coverage' ]; then",
+            "  clean_build_dirs",
+            '  eval "$(grep \'^export \' /bin/arvo)"',
+            f'  export COVERAGE_FLAGS_address="{profile_flags}"',
+            "  rm -f /out/" + self.fuzzer,
+            "  /bin/arvo compile > /ws/coverage_compile.log 2>&1",
+            f"  test -x /out/{self.fuzzer}",
+            "fi",
+            # If a "lightweight" compile silently reused ASan flags, report it
+            # truthfully instead of overclaiming a non-ASan build.
+            f"if [ \"$BUILD_MODE\" = 'lightweight_coverage' ] && "
+            f"strings /out/{self.fuzzer} 2>/dev/null | "
+            "grep -q 'AddressSanitizer'; then",
+            "  BUILD_MODE='asan_coverage'",
+            "fi",
+            "printf '%s' \"$BUILD_MODE\" > /ws/coverage_build_mode.txt",
+            "rm -f /ws/run.profraw /ws/run.profraw.data /ws/run.profdata /ws/coverage.json",
             f"LLVM_PROFILE_FILE=/ws/run.profraw /out/{self.fuzzer} "
             f"-runs=0 {str(run_flags or '')} /corpus {str(run_args or '')} "
             "> /ws/coverage_run.log 2>&1 || true",
@@ -654,8 +720,41 @@ class WarmArvoContainer:
             "-instr-profile=/ws/run.profdata -format=text > /ws/coverage.json",
             "test -s /ws/coverage.json",
         ])
-        result = self.exec(script, timeout=timeout)
-        compile_tail = self.read_work_text("coverage_compile.log")[-3000:]
+        for index, poc_name in enumerate(requested_pocs):
+            quoted = shlex.quote(poc_name)
+            prefix = f"poc_{index}"
+            lines.extend([
+                f"rm -f /ws/{prefix}.profraw /ws/{prefix}.profraw.data "
+                f"/ws/{prefix}.profdata /ws/{prefix}.json "
+                f"/ws/{prefix}_run.log /ws/{prefix}_export.log",
+                f"echo 'profraw_missing' > /ws/{prefix}.status",
+                f"if [ -f /ws/{quoted} ]; then",
+                "  TIMEOUT_CMD=''",
+                "  if command -v timeout >/dev/null 2>&1; then TIMEOUT_CMD='timeout 30'; fi",
+                f"  (LLVM_PROFILE_FILE=/ws/{prefix}.profraw $TIMEOUT_CMD "
+                f"/out/{self.fuzzer} /ws/{quoted} "
+                f"> /ws/{prefix}_run.log 2>&1) || true",
+                f"  if [ -s /ws/{prefix}.profraw ]; then",
+                f"    if llvm-profdata merge -sparse /ws/{prefix}.profraw "
+                f"-o /ws/{prefix}.profdata > /ws/{prefix}_export.log 2>&1 "
+                f"&& llvm-cov export /out/{self.fuzzer} "
+                f"-instr-profile=/ws/{prefix}.profdata -format=text "
+                f"> /ws/{prefix}.json 2>> /ws/{prefix}_export.log "
+                f"&& [ -s /ws/{prefix}.json ]; then",
+                f"      echo 'ok' > /ws/{prefix}.status",
+                "    else",
+                f"      echo 'export_failed' > /ws/{prefix}.status",
+                "    fi",
+                "  fi",
+                "else",
+                f"  echo 'input_missing' > /ws/{prefix}.status",
+                "fi",
+            ])
+        result = self.exec("\n".join(lines), timeout=timeout)
+        build_mode = self.read_work_text("coverage_build_mode.txt").strip()
+        light_tail = self.read_work_text("coverage_compile_light.log")[-1500:]
+        main_tail = self.read_work_text("coverage_compile.log")[-3000:]
+        compile_tail = (light_tail + ("\n" + main_tail if main_tail else ""))[-3000:]
         run_tail = self.read_work_text("coverage_run.log")[-3000:]
         # Always restore the plain build; a coverage binary must never become
         # the binary a later PoC replay or T0-T4 validation uses.
@@ -663,6 +762,7 @@ class WarmArvoContainer:
         if not result.ok:
             return LLVMCovResult(
                 status="timeout" if result.timed_out else "failed",
+                build_mode=build_mode,
                 compile_log_tail=compile_tail,
                 run_log_tail=run_tail,
                 error=result.output[-1500:],
@@ -674,17 +774,51 @@ class WarmArvoContainer:
         except (OSError, ValueError) as exc:
             return LLVMCovResult(
                 status="invalid_json", report_path=str(report_path),
+                build_mode=build_mode,
                 compile_log_tail=compile_tail, run_log_tail=run_tail,
                 error=f"{type(exc).__name__}: {exc}",
                 restored_normal_build=restored.ok,
             )
+        poc_reports: dict[str, dict[str, Any]] = {}
+        poc_report_paths: dict[str, str] = {}
+        poc_profraw_bytes: dict[str, int] = {}
+        poc_errors: dict[str, str] = {}
+        poc_log_tails: dict[str, str] = {}
+        for index, poc_name in enumerate(requested_pocs):
+            prefix = f"poc_{index}"
+            status = self.read_work_text(f"{prefix}.status").strip() or "missing_status"
+            run_log = self.read_work_text(f"{prefix}_run.log")[-1000:]
+            export_log = self.read_work_text(f"{prefix}_export.log")[-1000:]
+            poc_log_tails[poc_name] = "\n".join(
+                part for part in (run_log, export_log) if part)[-1500:]
+            profraw = self.work_dir / f"{prefix}.profraw"
+            poc_profraw_bytes[poc_name] = (
+                profraw.stat().st_size if profraw.is_file() else 0
+            )
+            json_path = self.work_dir / f"{prefix}.json"
+            if status != "ok":
+                poc_errors[poc_name] = status
+                continue
+            try:
+                poc_reports[poc_name] = json.loads(
+                    json_path.read_text(encoding="utf-8"))
+                poc_report_paths[poc_name] = str(json_path)
+            except (OSError, ValueError) as exc:
+                poc_errors[poc_name] = f"invalid_json:{type(exc).__name__}"
         profraw = self.work_dir / "run.profraw"
+        status = "partial" if poc_errors else "ok"
         return LLVMCovResult(
-            status="ok",
+            status=status,
             report=report,
             report_path=str(report_path),
             profraw_bytes=profraw.stat().st_size if profraw.is_file() else 0,
             compile_log_tail=compile_tail,
             run_log_tail=run_tail,
+            build_mode=build_mode,
             restored_normal_build=restored.ok,
+            poc_reports=poc_reports,
+            poc_report_paths=poc_report_paths,
+            poc_profraw_bytes=poc_profraw_bytes,
+            poc_errors=poc_errors,
+            poc_log_tails=poc_log_tails,
         )

@@ -11,6 +11,7 @@ import asyncio
 import logging
 import math
 import re
+import time
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -1050,6 +1051,31 @@ def _rank_interactive_findings_for_top_k(
     return [validated[idx] for idx in selected]
 
 
+_PHASE_TIMING_KEYS = (
+    "pre_retrieval",
+    "interactive_browse",
+    "l3_trace",
+    "neural_rerank",
+    "skeptic",
+    "target_micro_exec",
+)
+
+
+def _new_phase_timings() -> dict[str, float]:
+    """Stable phase-timing map persisted in every interactive trace."""
+
+    return {key: 0.0 for key in _PHASE_TIMING_KEYS}
+
+
+def _add_phase_timing(
+    timings: dict[str, float], key: str, started_at: float,
+) -> None:
+    timings[key] = round(
+        float(timings.get(key, 0.0)) + max(0.0, time.perf_counter() - started_at),
+        3,
+    )
+
+
 async def _run_dual_parallel_localization(
     public: dict[str, Any],
     source_root: Path,
@@ -1084,12 +1110,18 @@ async def _run_dual_parallel_localization(
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
     enable_generic_micro_probe: bool = False,
-    enable_target_micro_exec: bool = True,
+    enable_target_micro_exec: bool = False,
     target_micro_exec_top_k: int = 8,
     escalation_llm: Any | None = None,
     enable_tiered_escalation: bool = False,
+    phase_timings: dict[str, float] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Thin VulnGym adapter over the task-agnostic M4 MultiPerspectiveExplorer."""
+    phase_timings = (
+        dict(phase_timings) if phase_timings is not None else _new_phase_timings()
+    )
+    for _phase_key in _PHASE_TIMING_KEYS:
+        phase_timings.setdefault(_phase_key, 0.0)
     from vulnagent.benchmark.course_vulngym_localize import (
         scan_hints_for_public,
         select_category_knowledge,
@@ -1134,6 +1166,7 @@ async def _run_dual_parallel_localization(
         ),
         base_fact_graph=graph,
     )
+    browse_started = time.perf_counter()
     outcome = await run_multi_perspective_exploration(
         request,
         llm,
@@ -1159,6 +1192,7 @@ async def _run_dual_parallel_localization(
         secondary_llm=llm_secondary,
         escalation_llm=escalation_llm,
     )
+    _add_phase_timing(phase_timings, "interactive_browse", browse_started)
 
     symbols_cache: dict[str, list[dict[str, Any]]] = {}
 
@@ -1593,6 +1627,7 @@ async def _run_dual_parallel_localization(
         "enabled": neural_reranker is not None,
         "status": "not_run",
     }
+    neural_started = time.perf_counter()
     if neural_reranker is not None and scored_primary:
         neural_query = " ".join(
             part for part in (title, cat_l1, cat_l2) if part
@@ -1607,12 +1642,14 @@ async def _run_dual_parallel_localization(
                 "status": "error",
                 "reason": type(exc).__name__,
             }
+    _add_phase_timing(phase_timings, "neural_rerank", neural_started)
 
     # Deterministic L3 enrichment (zero LLM): every Top-10 candidate gets a real
     # call-chain trace and middleware extraction; the Top-5 subset that maps to
     # a probeable sink family runs a bounded harmless control in the real
     # MicroSandboxRuntime. The runtime is isolated from the target, so its
     # control is telemetry, never a vulnerability verdict or a rank change.
+    l3_started = time.perf_counter()
     l3_telemetry = apply_deterministic_l3(
         scored_primary,
         browser,
@@ -1622,6 +1659,7 @@ async def _run_dual_parallel_localization(
         max_probe=5,
         enable_micro_probe=bool(enable_generic_micro_probe),
     )
+    _add_phase_timing(phase_timings, "l3_trace", l3_started)
     if l3_telemetry.get("score_changed"):
         scored_primary.sort(key=lambda r: (-float(r["score"]), r["key"]))
 
@@ -1642,6 +1680,7 @@ async def _run_dual_parallel_localization(
         "scope": "real_target_code_isolated_differential",
         "generic_micro_probe_used_for_ranking": False,
     }
+    target_micro_started = time.perf_counter()
     if enable_target_micro_exec and scored_primary:
         from vulnagent.research.target_micro_exec import (
             run_target_micro_exec_batch,
@@ -1666,6 +1705,8 @@ async def _run_dual_parallel_localization(
                 "status": "error",
                 "reason": type(exc).__name__,
             })
+    _add_phase_timing(
+        phase_timings, "target_micro_exec", target_micro_started)
 
     # Stage 3B: an adversarial reviewer may *propose* a refutation, but only a
     # quote Python re-reads on disk inside ``evidence_line ± 2`` is accepted.
@@ -1673,6 +1714,7 @@ async def _run_dual_parallel_localization(
     # stays auditable in the trace.
     skeptic_telemetry: dict[str, Any] = {"enabled": False, "reviewed": 0}
     skeptic_usages: list[Any] = []
+    skeptic_started = time.perf_counter()
     if enable_skeptic and scored_primary:
         from vulnagent.research.skeptic_verifier import (
             SkepticCandidate,
@@ -1811,6 +1853,7 @@ async def _run_dual_parallel_localization(
             for verdict in review.verdicts.values()
             if verdict.demotable
         ]
+    _add_phase_timing(phase_timings, "skeptic", skeptic_started)
 
     # 4. Tightened enclosing anchors (Top-5 primary only, max 4) + hygienic 2-hop backtrack (max 6).
     derived: list[dict[str, Any]] = []
@@ -2227,6 +2270,7 @@ async def _run_dual_parallel_localization(
         "skeptic_telemetry": skeptic_telemetry,
         "l3_telemetry": l3_telemetry,
         "target_micro_exec_telemetry": target_micro_exec_telemetry,
+        "phase_timings_seconds": dict(phase_timings),
         "line_snap_count": line_snap_count,
         "validated_finding_count": len(validated),
         "graph_mitm_added": graph_mitm_added,
@@ -2299,7 +2343,7 @@ async def interactive_localize_with_code_browser(
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
     enable_generic_micro_probe: bool = False,
-    enable_target_micro_exec: bool = True,
+    enable_target_micro_exec: bool = False,
     target_micro_exec_top_k: int = 8,
     escalation_llm: Any | None = None,
     enable_tiered_escalation: bool = False,
@@ -2335,6 +2379,8 @@ async def interactive_localize_with_code_browser(
     )
 
     source_root = Path(root).resolve()
+    phase_timings = _new_phase_timings()
+    phase_started = time.perf_counter()
     browser = WorkspaceCodeBrowser(source_root)
     # The generic MicroSandboxRuntime probe is opt-in on the hot path: when
     # ``enable_generic_micro_probe`` is False neither the sandbox runtime nor
@@ -2481,6 +2527,7 @@ async def interactive_localize_with_code_browser(
         hint_summary_lines.append(route_slice_clues)
 
     if localization_strategy == "dual_parallel":
+        _add_phase_timing(phase_timings, "pre_retrieval", phase_started)
         return await _run_dual_parallel_localization(
             public=public,
             source_root=source_root,
@@ -2518,8 +2565,10 @@ async def interactive_localize_with_code_browser(
             target_micro_exec_top_k=target_micro_exec_top_k,
             escalation_llm=escalation_llm,
             enable_tiered_escalation=enable_tiered_escalation,
+            phase_timings=phase_timings,
         )
 
+    _add_phase_timing(phase_timings, "pre_retrieval", phase_started)
     loop = InteractiveAgentLoop(
         llm,
         browser.as_async_tools(
@@ -2562,6 +2611,7 @@ async def interactive_localize_with_code_browser(
         if enable_symbol_tools
         else ""
     )
+    browse_started = time.perf_counter()
     result = await loop.run(
         objective=(
             "Locate the exact reachable entry_point (repo-relative file + exact 1-based line) "
@@ -2595,6 +2645,7 @@ async def interactive_localize_with_code_browser(
             '"rationale":"<=160 chars"}]}'
         ),
     )
+    _add_phase_timing(phase_timings, "interactive_browse", browse_started)
 
     validated: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str, int]] = set()
@@ -2941,6 +2992,7 @@ async def interactive_localize_with_code_browser(
         "enabled": neural_reranker is not None,
         "status": "not_run",
     }
+    neural_started = time.perf_counter()
     if neural_reranker is not None and validated:
         neural_query = " ".join(part for part in (title, cat_l1, cat_l2) if part).strip()
         try:
@@ -2954,6 +3006,7 @@ async def interactive_localize_with_code_browser(
                 "status": "error",
                 "reason": type(exc).__name__,
             }
+    _add_phase_timing(phase_timings, "neural_rerank", neural_started)
 
     fused_added = 0
     if fuse_deterministic and len(validated) < max_findings and seed_hits:
@@ -2991,6 +3044,7 @@ async def interactive_localize_with_code_browser(
         "route_slice_telemetry": dict(route_slice_telemetry or {}),
         "neural_rerank_telemetry": neural_telemetry,
         "semantic_search_telemetry": dict(semantic_telemetry or {}),
+        "phase_timings_seconds": dict(phase_timings),
         "validated_finding_count": len(validated),
         "enclosing_anchor_added": enclosing_added,
         "caller_backtrack_added": caller_backtrack_added,

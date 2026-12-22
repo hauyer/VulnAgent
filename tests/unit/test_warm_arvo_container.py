@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -150,3 +151,118 @@ def test_patch_investigator_probe_rejects_write_expression(tmp_path: Path) -> No
     result = investigator.probe_runtime_values("x.c", 1, ["x = 1"])
     assert result["status"] == "rejected"
     assert (root / "x.c").read_text(encoding="utf-8") == "int x;\n"
+
+
+class _CoverageDocker:
+    """Fake docker exec that materialises coverage artifacts in work_dir."""
+
+    def __init__(self, work_dir: Path, poc_statuses: list[str],
+                 build_mode: str = "lightweight_coverage") -> None:
+        self.work_dir = work_dir
+        self.poc_statuses = poc_statuses
+        self.build_mode = build_mode
+        self.script = ""
+        self.restored_commands: list[str] = []
+
+    def __call__(self, argv, *, timeout):
+        command = argv[-1] if argv else ""
+        if argv[:2] == ["docker", "exec"]:
+            if "restore_compile.log" in command and "coverage_build_mode" not in command:
+                self.restored_commands.append(command)
+                return 0, "restore ok\n"
+            if "coverage_build_mode.txt" in command:
+                self.script = command
+                (self.work_dir / "coverage_build_mode.txt").write_text(
+                    self.build_mode, encoding="utf-8")
+                (self.work_dir / "coverage_compile_light.log").write_text(
+                    "lightweight compile ok\n", encoding="utf-8")
+                (self.work_dir / "coverage_run.log").write_text(
+                    "corpus run ok\n", encoding="utf-8")
+                (self.work_dir / "run.profraw").write_bytes(b"corpus-profraw")
+                payload = {
+                    "data": [], "type": "llvm.coverage.json.export",
+                    "version": "2.0.1",
+                }
+                (self.work_dir / "coverage.json").write_text(
+                    json.dumps(payload), encoding="utf-8")
+                for index, status in enumerate(self.poc_statuses):
+                    (self.work_dir / f"poc_{index}.status").write_text(
+                        status, encoding="utf-8")
+                    if status == "ok":
+                        (self.work_dir / f"poc_{index}.profraw").write_bytes(
+                            b"poc-profraw")
+                        (self.work_dir / f"poc_{index}.json").write_text(
+                            json.dumps(payload), encoding="utf-8")
+                return 0, "coverage ok\n"
+        return 0, ""
+
+    @property
+    def run_calls(self) -> list[list[str]]:
+        return []
+
+
+def test_collect_llvm_coverage_prefers_lightweight_and_records_poc_delta(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    docker = _CoverageDocker(work, ["ok", "profraw_missing"])
+    container = WarmArvoContainer(
+        image="n132/arvo:1-vul", project="demo", fuzzer="fuzz_demo",
+        source_root=source, work_dir=work, corpus_dir=corpus,
+        docker="docker", runner=docker)
+    container.container_id = "cid"
+    result = container.collect_llvm_coverage(
+        poc_names=["poc.bin", "bad.bin"])
+    container.container_id = ""
+
+    assert result.status == "partial"
+    assert result.available is False
+    assert result.build_mode == "lightweight_coverage"
+    assert result.report == {
+        "data": [], "type": "llvm.coverage.json.export", "version": "2.0.1",
+    }
+    assert result.poc_reports["poc.bin"] == result.report
+    assert result.poc_report_paths["poc.bin"].endswith("poc_0.json")
+    assert result.poc_errors == {"bad.bin": "profraw_missing"}
+    assert result.poc_profraw_bytes == {
+        "poc.bin": len(b"poc-profraw"), "bad.bin": 0,
+    }
+    assert result.restored_normal_build is True
+    assert docker.restored_commands
+    assert "LLVM_PROFILE_FILE=/ws/run.profraw" in docker.script
+    assert "LLVM_PROFILE_FILE=/ws/poc_0.profraw" in docker.script
+    assert "LLVM_PROFILE_FILE=/ws/poc_1.profraw" in docker.script
+    assert 'SANITIZER="${ARVO_LIGHT_SANITIZER:-coverage}"' in docker.script
+    assert "/bin/arvo compile > /ws/coverage_compile.log" in docker.script
+    assert "test -s /ws/run.profraw" in docker.script
+    # A missing profraw is recorded as an error, never exported as zero hits.
+
+
+def test_collect_llvm_coverage_can_skip_lightweight_attempt(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    docker = _CoverageDocker(work, ["ok"], build_mode="asan_coverage")
+    container = WarmArvoContainer(
+        image="n132/arvo:1-vul", project="demo", fuzzer="fuzz_demo",
+        source_root=source, work_dir=work, corpus_dir=corpus,
+        docker="docker", runner=docker)
+    container.container_id = "cid"
+    result = container.collect_llvm_coverage(
+        poc_names=["poc.bin"], prefer_lightweight=False)
+    container.container_id = ""
+
+    assert result.status == "ok" and result.available is True
+    assert result.build_mode == "asan_coverage"
+    assert "ARVO_LIGHT_SANITIZER" not in docker.script
+    assert result.poc_reports["poc.bin"] == result.report
+    with pytest.raises(WarmArvoContainerError):
+        container.collect_llvm_coverage(poc_names=["../escape.bin"])

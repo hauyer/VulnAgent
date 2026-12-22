@@ -10,6 +10,7 @@ from vulnagent.research.coverage_frontier import (
     build_print_coverage_cmd,
     extract_covered_lines,
     find_shortest_reaching_seed,
+    llvm_cov_coverage_delta,
     parse_llvm_cov_export,
     parse_print_coverage,
     rank_frontier_branches,
@@ -211,3 +212,45 @@ def test_container_symbolizer_returns_status_not_fake_zero(tmp_path: Path) -> No
     failed = ContainerSymbolizer(FailedRuntime(), source).rank()
     assert failed["status"] == "failed"
     assert failed["frontiers"] == []
+
+
+def test_llvm_cov_coverage_delta_reports_only_real_probe_gain(
+        tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "parser.c").write_text(
+        "int parse(char *p) {\n"
+        "    if (p[0]) { sink(p); }\n"
+        "    if (p[1]) { sink2(p); }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    baseline = {"data": [{"files": [{
+        "filename": "/src/demo/parser.c",
+        "branches": [[2, 5, 2, 20, 1, 1, 0, 0, 4]],
+        "segments": [[2, 5, 1, True, True, False]],
+    }]}]}
+    probe = {"data": [{"files": [{
+        "filename": "/src/demo/parser.c",
+        "branches": [
+            [2, 5, 2, 20, 1, 1, 0, 0, 4],
+            [3, 5, 3, 20, 1, 0, 0, 0, 4],
+        ],
+        "segments": [
+            [2, 5, 1, True, True, False],
+            [3, 5, 1, True, True, False],
+        ],
+    }]}]}
+    delta = llvm_cov_coverage_delta(baseline, probe, source)
+    assert delta["baseline_covered_lines"] == 1
+    assert delta["probe_covered_lines"] == 2
+    assert delta["lines_only_in_probe_count"] == 1
+    assert delta["lines_only_in_probe_sample"] == ["parser.c:3"]
+    assert delta["probe_reached_branch_sites"] == 2
+    assert delta["branches_reached_only_in_probe_count"] == 1
+    assert delta["baseline_one_side_missing_frontiers"] == 0
+    assert delta["probe_one_side_missing_frontiers"] == 1
+    assert delta["frontiers_only_in_probe_count"] == 1
+    assert delta["frontiers_only_in_probe_sample"][0]["line"] == 3
+    assert delta["ranked_frontiers_only_in_probe"]

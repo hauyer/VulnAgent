@@ -1743,6 +1743,7 @@ class CourseVulnGymBatchRunner:
         enable_trace_calls_tool: bool = True,
         enable_micro_poc_tool: bool = True,
         enable_generic_micro_probe: bool = False,
+        enable_target_micro_exec: bool = False,
         enable_tiered_escalation: bool = True,
         escalation_llm: BaseLLM | None = None,
         secondary_model: str | None = None,
@@ -1852,6 +1853,10 @@ class CourseVulnGymBatchRunner:
         # Generic MicroSandboxRuntime probe is opt-in (--enable-generic-micro-probe):
         # off by default because it slowed 8 repos 2.3x for zero target-level gain.
         self.enable_generic_micro_probe = bool(enable_generic_micro_probe)
+        # Real target-code micro-execution is opt-in (--enable-target-micro-exec):
+        # heavy repos almost always returned runtime_unavailable and burned
+        # wall-clock without confirming/refuting candidates.
+        self.enable_target_micro_exec = bool(enable_target_micro_exec)
         self.enable_tiered_escalation = bool(enable_tiered_escalation)
         self.escalation_llm = escalation_llm
         # Neural retrieval is strictly opt-in: without the flag no client is
@@ -2387,6 +2392,7 @@ class CourseVulnGymBatchRunner:
                         enable_trace_calls_tool=self.enable_trace_calls_tool,
                         enable_micro_poc_tool=self.enable_micro_poc_tool,
                         enable_generic_micro_probe=self.enable_generic_micro_probe,
+                        enable_target_micro_exec=self.enable_target_micro_exec,
                         escalation_llm=self.escalation_llm,
                         enable_tiered_escalation=(
                             self.enable_tiered_escalation
@@ -4640,6 +4646,7 @@ class CourseVulnGymBatchRunner:
                 "enable_observation_compaction": self.enable_observation_compaction,
                 "early_stop_zero_growth_turns": self.early_stop_zero_growth_turns,
                 "enable_generic_micro_probe": self.enable_generic_micro_probe,
+                "enable_target_micro_exec": self.enable_target_micro_exec,
                 "tail_fallback_cap": self.tail_fallback_cap,
                 "semantic_search": self.semantic_search,
                 "neural_rerank": self.neural_rerank,
@@ -4909,6 +4916,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="opt in to the generic MicroSandboxRuntime probe "
                         "(L3 guard probe + code.prove_micro_poc); off by default "
                         "because it adds latency without target-level gain")
+    p.add_argument("--enable-target-micro-exec", action="store_true",
+                   default=False,
+                   help="opt in to real target-code micro-execution "
+                        "(isolated benign vs adversarial differential); off by "
+                        "default because heavy repos usually report "
+                        "runtime_unavailable without confirming/refuting")
     p.add_argument("--no-tiered-escalation", dest="enable_tiered_escalation",
                    action="store_false", default=True,
                    help="disable the L4 strong-reasoner escalation tier")
@@ -5049,6 +5062,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_trace_calls_tool=args.enable_trace_calls_tool,
         enable_micro_poc_tool=args.enable_micro_poc_tool,
         enable_generic_micro_probe=args.enable_generic_micro_probe,
+        enable_target_micro_exec=args.enable_target_micro_exec,
         enable_tiered_escalation=args.enable_tiered_escalation,
         escalation_llm=escalation_llm,
         secondary_model=args.secondary_model,

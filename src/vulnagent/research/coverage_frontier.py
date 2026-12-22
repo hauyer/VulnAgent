@@ -28,6 +28,7 @@ __all__ = [
     "find_shortest_reaching_seed",
     "build_print_coverage_cmd",
     "verify_frontier_delta",
+    "llvm_cov_coverage_delta",
     "FrontierBudgetGovernor",
 ]
 
@@ -321,6 +322,86 @@ class ContainerSymbolizer:
             "restored_normal_build": result.restored_normal_build,
             "frontiers": [item.as_dict() for item in frontiers],
         }
+
+def llvm_cov_coverage_delta(
+    baseline: Mapping[str, Any],
+    probe: Mapping[str, Any],
+    source_root: str | Path,
+) -> dict[str, Any]:
+    """Return the honest line/branch/frontier delta of ``probe`` vs ``baseline``.
+
+    Both inputs are raw ``llvm-cov export`` payloads.  Counts are computed from
+    compiler records only; no PC-to-line guessing is involved.
+    """
+
+    base_branches, base_lines = parse_llvm_cov_export(baseline, source_root)
+    probe_branches, probe_lines = parse_llvm_cov_export(probe, source_root)
+
+    def _branch_key(branch: LlvmCovBranch) -> tuple[str, int, int, int, int]:
+        return (
+            branch.file, branch.line, branch.column,
+            branch.end_line, branch.end_column,
+        )
+
+    base_reached = {_branch_key(b) for b in base_branches if b.reached}
+    probe_reached = {_branch_key(b) for b in probe_branches if b.reached}
+    base_frontier_keys = {
+        (b.file, b.line, b.end_line)
+        for b in base_branches if b.one_side_missing
+    }
+    probe_frontier_keys = {
+        (b.file, b.line, b.end_line)
+        for b in probe_branches if b.one_side_missing
+    }
+    extra_lines = sorted(set(probe_lines) - set(base_lines))
+    extra_branches = sorted(probe_reached - base_reached)
+    extra_frontiers = sorted(probe_frontier_keys - base_frontier_keys)
+
+    def _frontier_sample(items: Sequence[Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for item in items[:50]:
+            if isinstance(item, tuple):
+                out.append({
+                    "file": item[0], "line": item[1], "end_line": item[2],
+                })
+            elif isinstance(item, CoverageFrontier):
+                out.append(item.as_dict())
+        return out
+
+    try:
+        ranked_probe = rank_frontier_from_llvm_cov(
+            probe, source_root, top_n=20)
+        ranked_base = rank_frontier_from_llvm_cov(
+            baseline, source_root, top_n=20)
+        base_rank_keys = {(f.file, f.line, f.target_line) for f in ranked_base}
+        new_ranked = [
+            f.as_dict() for f in ranked_probe
+            if (f.file, f.line, f.target_line) not in base_rank_keys
+        ]
+    except OSError:
+        new_ranked = []
+    return {
+        "baseline_covered_lines": len(base_lines),
+        "probe_covered_lines": len(probe_lines),
+        "lines_only_in_probe_count": len(extra_lines),
+        "lines_only_in_probe_sample": extra_lines[:100],
+        "baseline_reached_branch_sites": len(base_reached),
+        "probe_reached_branch_sites": len(probe_reached),
+        "branches_reached_only_in_probe_count": len(extra_branches),
+        "branches_reached_only_in_probe_sample": [
+            {
+                "file": key[0], "line": key[1], "column": key[2],
+                "end_line": key[3], "end_column": key[4],
+            }
+            for key in extra_branches[:100]
+        ],
+        "baseline_one_side_missing_frontiers": len(base_frontier_keys),
+        "probe_one_side_missing_frontiers": len(probe_frontier_keys),
+        "frontiers_only_in_probe_count": len(extra_frontiers),
+        "frontiers_only_in_probe_sample": _frontier_sample(extra_frontiers),
+        "ranked_frontiers_only_in_probe": new_ranked,
+    }
+
 
 def parse_print_coverage(text: str) -> list[tuple[str, str]]:
     """Return ``(kind, value)`` pairs from libFuzzer ``-print_coverage=1``."""

@@ -573,3 +573,56 @@ def test_batch_cli_requires_explicit_opt_in_for_generic_micro_probe() -> None:
 
     opted_in = parser.parse_args(base_args + ["--enable-generic-micro-probe"])
     assert opted_in.enable_generic_micro_probe is True
+
+
+def test_public_adapter_defaults_target_micro_exec_off() -> None:
+    signature = inspect.signature(interactive_localize_with_code_browser)
+    assert signature.parameters["enable_target_micro_exec"].default is False
+    dual = inspect.signature(
+        __import__(
+            "vulnagent.benchmark.vulngym.interactive_adapter",
+            fromlist=["_run_dual_parallel_localization"],
+        )._run_dual_parallel_localization
+    )
+    assert dual.parameters["enable_target_micro_exec"].default is False
+
+
+def test_batch_cli_requires_explicit_opt_in_for_target_micro_exec() -> None:
+    from vulnagent.benchmark.course_vulngym_batch import (
+        CourseVulnGymBatchRunner,
+        _build_parser,
+    )
+
+    parser = _build_parser()
+    base_args = ["--vendor", "vendor-dir", "--out", "out-dir"]
+    default_args = parser.parse_args(base_args)
+    assert default_args.enable_target_micro_exec is False
+    opted_in = parser.parse_args(base_args + ["--enable-target-micro-exec"])
+    assert opted_in.enable_target_micro_exec is True
+    runner_signature = inspect.signature(CourseVulnGymBatchRunner.__init__)
+    assert runner_signature.parameters["enable_target_micro_exec"].default is False
+
+
+def test_interactive_trace_declares_all_phase_timings() -> None:
+    import time as _time
+
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _PHASE_TIMING_KEYS,
+        _add_phase_timing,
+        _new_phase_timings,
+    )
+
+    assert _PHASE_TIMING_KEYS == (
+        "pre_retrieval",
+        "interactive_browse",
+        "l3_trace",
+        "neural_rerank",
+        "skeptic",
+        "target_micro_exec",
+    )
+    timings = _new_phase_timings()
+    assert set(timings) == set(_PHASE_TIMING_KEYS)
+    assert all(type(value) is float and value == 0.0 for value in timings.values())
+    _add_phase_timing(timings, "skeptic", _time.perf_counter() - 0.01)
+    assert timings["skeptic"] > 0.0
+    assert timings["target_micro_exec"] == 0.0

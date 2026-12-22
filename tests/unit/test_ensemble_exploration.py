@@ -174,6 +174,14 @@ async def test_single_pass_default_is_unchanged(tmp_path: Path) -> None:
     )
     assert "ensemble" not in baseline_trace
     assert "ensemble" not in again_trace
+    phases = baseline_trace["phase_timings_seconds"]
+    assert set(phases) == {
+        "pre_retrieval", "interactive_browse", "l3_trace",
+        "neural_rerank", "skeptic", "target_micro_exec",
+    }
+    assert all(isinstance(value, (int, float)) and value >= 0.0
+               for value in phases.values())
+    assert baseline_trace["target_micro_exec_telemetry"]["enabled"] is False
     assert baseline_findings == again_findings
     assert [f["entry_point"] for f in baseline_findings] == [
         f["entry_point"] for f in again_findings
