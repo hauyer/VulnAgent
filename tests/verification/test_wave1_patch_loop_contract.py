@@ -256,11 +256,14 @@ def _install_fakes(monkeypatch, tmp_path: Path, *, state: dict):
 
     class _FakeInvestigatorGenerator:
         def __init__(self, source_root, work_root, *, browser=None,
+                     harness_files=(), build_files=(),
                      runtime=None, runtime_poc="", max_steps=12,
                      planner_llm=None) -> None:
             self.source_root = source_root
             self.work_root = work_root
             self.browser = browser
+            self.harness_files = tuple(harness_files or ())
+            self.build_files = tuple(build_files or ())
             self.runtime = runtime
             self.runtime_poc = runtime_poc
             self.max_steps = max_steps
@@ -577,7 +580,9 @@ def test_feedback_for_leak_includes_allocation_stack(tmp_path: Path) -> None:
     text = loop.feedback_for(outcome)
     assert "Direct leak of 32 byte(s)" in text
     assert "leak_frame_0" in text and "leak_frame_4" in text
-    assert "leak_frame_5" not in text
+    assert "leak_frame_5" in text
+    assert "leak_frame_6" not in text
+    assert "never delete or weaken an existing free()" in text
 
 
 def test_feedback_for_regression_collapse_has_ft_and_precise_guard() -> None:
@@ -585,10 +590,14 @@ def test_feedback_for_regression_collapse_has_ft_and_precise_guard() -> None:
     outcome = SimpleNamespace(
         reasons=["regression_gate_failed"], logs={}, applied=True,
         ft_baseline=633, ft_fixed=175, certificate={})
-    text = loop.feedback_for(outcome)
+    text = loop.feedback_for(
+        outcome, patch_diff="--- a/src/x.c\n+++ b/src/x.c\n-if (ok) parse()\n")
     assert "633 -> 175" in text
     assert "Do NOT suppress coverage by early-returning" in text
     assert "out-of-bounds/underflow" in text
+    assert "REBASE TO THE ORIGINAL BASELINE" in text
+    assert "do NOT stack another edit" in text
+    assert "--- a/src/x.c" in text
 
 
 def test_stress_failure_stack_is_injected_into_next_round(
@@ -683,6 +692,7 @@ def test_regression_ft_collapse_is_injected_into_next_round(
     assert "FUNCTIONAL COLLAPSE" in feedback
     assert "Do NOT suppress coverage by early-returning" in feedback
     assert "out-of-bounds/underflow" in feedback
+    assert "REBASE TO THE ORIGINAL BASELINE" in feedback
 
 
 def test_resolve_model_alias_keeps_literal_names() -> None:

@@ -368,7 +368,7 @@ def structured_crash_excerpt(
     return result[:max_chars]
 
 
-def leak_stack_excerpt(text: str, *, max_frames: int = 5) -> str:
+def leak_stack_excerpt(text: str, *, max_frames: int = 6) -> str:
     """Extract the first LeakSanitizer allocation report and top frames."""
     source = str(text or "")
     lines = source.splitlines()
@@ -392,6 +392,134 @@ def leak_stack_excerpt(text: str, *, max_frames: int = 5) -> str:
     if "LeakSanitizer" in source:
         return structured_crash_excerpt(source, max_frames=max_frames)
     return ""
+
+
+_CRASH_FRAME_RE = re.compile(
+    r"^\s*#(?P<index>\d+)\s+0x[0-9a-fA-F]+\s+in\s+(?P<func>.+?)\s+"
+    r"(?P<file>[^:\s]+):(?P<line>\d+)"
+)
+_SCOPE_BUILD_FILES = (
+    "meson.build", "CMakeLists.txt", "Makefile", "build.sh", "build.cc",
+)
+
+
+def _normalize_crash_frame_path(path: str, project: str) -> str:
+    text = str(path or "").strip().replace("\\", "/")
+    if text.startswith("/src/"):
+        parts = text.split("/")
+        if len(parts) >= 4 and project and parts[2] == project:
+            text = "/".join(parts[3:])
+        elif len(parts) >= 4:
+            text = "/".join(parts[3:])
+        else:
+            text = "/".join(parts[2:])
+    else:
+        text = text.lstrip("/")
+    normalized = posixpath.normpath(text) if text else ""
+    if normalized in {"", "."} or normalized.startswith("../"):
+        return text
+    return normalized
+
+
+def discover_crash_scope_audit(
+    crash_log: str,
+    source_root: str | Path | None,
+    *,
+    project: str = "",
+    fuzzer: str = "",
+) -> dict:
+    """Classify ASan crash frames as library vs fuzzer/harness.
+
+    Read-only fact extraction: frame file paths are normalized to the exported
+    vulnerable source tree and checked for existence.  This tells the operator
+    whether ``18140``-style failures live inside the target library or inside
+    the fuzzer harness boundary (which the investigator may read but must not
+    paper over as a library fix).
+    """
+    root = Path(source_root).resolve() if source_root else None
+    fuzzer_low = str(fuzzer or "").casefold()
+    frames: list[dict] = []
+    seen: set[tuple[str, int, str]] = set()
+    for line in str(crash_log or "").splitlines():
+        match = _CRASH_FRAME_RE.match(line)
+        if not match:
+            continue
+        rel = _normalize_crash_frame_path(match.group("file"), project)
+        key = (rel, int(match.group("line")), match.group("func"))
+        if key in seen:
+            continue
+        seen.add(key)
+        exists = bool(root and rel and (root / rel).is_file())
+        basename = Path(rel).name.casefold()
+        func_low = match.group("func").casefold()
+        is_harness = bool(
+            (fuzzer_low and fuzzer_low in basename)
+            or "fuzz" in basename
+            or "harness" in basename
+            or "llvmfuzzertestoneinput" in func_low
+            or "/fuzz/" in f"/{rel.casefold()}/"
+        )
+        frames.append({
+            "index": int(match.group("index")),
+            "function": match.group("func"),
+            "file": match.group("file"),
+            "workspace_path": rel,
+            "line": int(match.group("line")),
+            "exists_in_source_root": exists,
+            "role": "harness" if is_harness else "library",
+        })
+    resolved = [frame for frame in frames if frame["exists_in_source_root"]]
+    first_resolved = resolved[0] if resolved else None
+    if first_resolved is None:
+        fault_location = "unknown"
+    elif first_resolved["role"] == "harness":
+        fault_location = "harness"
+    else:
+        fault_location = "library"
+    harness_files: list[str] = []
+    for frame in frames:
+        if (
+            frame["role"] == "harness"
+            and frame["exists_in_source_root"]
+            and frame["workspace_path"] not in harness_files
+        ):
+            harness_files.append(frame["workspace_path"])
+    build_files: list[str] = []
+    if root is not None and root.is_dir():
+        harness_dirs = [str(Path(rel).parent).replace("\\", "/")
+                        for rel in harness_files]
+        candidates: list[Path] = []
+        for path in root.rglob("*"):
+            if not path.is_file() or path.name not in _SCOPE_BUILD_FILES:
+                continue
+            rel = str(path.relative_to(root)).replace("\\", "/")
+            parent = str(Path(rel).parent).replace("\\", "/")
+            priority = 0 if parent in harness_dirs else (
+                1 if parent in {"", "."} else 2)
+            candidates.append((priority, len(rel), rel))
+        candidates.sort()
+        for _priority, _length, rel in candidates:
+            if rel not in build_files:
+                build_files.append(rel)
+            if len(build_files) >= 4:
+                break
+    return {
+        "schema": "crash-scope-audit/1",
+        "project": project,
+        "fuzzer": fuzzer,
+        "source_root": str(root) if root is not None else "",
+        "frames": frames[:30],
+        "resolved_frames": len(resolved),
+        "first_resolved_frame": first_resolved,
+        "fault_location": fault_location,
+        "fault_in_library": fault_location == "library",
+        "fault_in_harness": fault_location == "harness",
+        "harness_files_discovered": harness_files,
+        "build_files_discovered": build_files,
+        "investigator_harness_readable": bool(
+            root is not None and all((root / rel).is_file() for rel in harness_files)
+        ),
+    }
 
 
 def format_stress_failure(stress_record: dict) -> str:
@@ -437,7 +565,7 @@ def format_stress_failure(stress_record: dict) -> str:
     return "\n".join(lines)
 
 
-def feedback_for(outcome) -> str:
+def feedback_for(outcome, *, patch_diff: str = "") -> str:
     """Build the next-round feedback from what really happened.
 
     Takes a ``PatchVerificationOutcome`` from the shared
@@ -459,15 +587,16 @@ def feedback_for(outcome) -> str:
     if "leak_detected" in reasons:
         lines.append(
             "the rebuilt binary passes the crash replay but LeakSanitizer reports "
-            "leaked memory, so this is a leak, not a fix. Restore the release and "
-            "fix the ordering/lifetime instead.")
+            "leaked memory, so this is a leak, not a fix. Keep the crash fix "
+            "intact and release the allocated resource on every path; never "
+            "delete or weaken an existing free() to silence the leak.")
         for key in ("leak_poc", "leak_corpus"):
             leak_path = logs.get(key) or ""
             if not leak_path or not Path(leak_path).is_file():
                 continue
             leak_text = Path(leak_path).read_text(
                 encoding="utf-8", errors="replace")
-            stack = leak_stack_excerpt(leak_text, max_frames=5)
+            stack = leak_stack_excerpt(leak_text, max_frames=6)
             if stack:
                 lines.extend([f"[{key} allocation stack]", stack])
                 break
@@ -509,6 +638,17 @@ def feedback_for(outcome) -> str:
                 "unsafe operation. Do NOT suppress coverage by early-returning, "
                 "truncating, or skipping legal parsing paths; add only a precise "
                 "out-of-bounds/underflow boundary guard.")
+            lines.append(
+                "REBASE TO THE ORIGINAL BASELINE: the rejected patch (diff "
+                "below) collapsed functional coverage and any incremental base "
+                "built on it has been dropped. Discard this patch and write a "
+                "fresh minimal local guard against the pristine baseline source; "
+                "do NOT stack another edit on top of the collapsed patch.")
+            if str(patch_diff or "").strip():
+                lines.extend([
+                    "[rejected patch diff — do NOT stack on this]",
+                    str(patch_diff)[:3500],
+                ])
         behavior = dict((getattr(outcome, "certificate", {}) or {}).get(
             "behavior_regression") or {})
         if behavior and behavior.get("functional_validation") is False:
@@ -738,6 +878,37 @@ async def main_async(args: argparse.Namespace) -> int:
         # Read-only export of the vulnerable source. The investigator never
         # writes into the image; legacy only needs it as a warm mount.
         source_root = export_source_tree(args.image, args.project, out_root)
+    crash_scope_audit: dict = {
+        "schema": "crash-scope-audit/1",
+        "project": args.project,
+        "fuzzer": args.fuzzer,
+        "source_root": str(source_root) if source_root is not None else "",
+        "frames": [],
+        "resolved_frames": 0,
+        "first_resolved_frame": None,
+        "fault_location": "unknown",
+        "fault_in_library": False,
+        "fault_in_harness": False,
+        "harness_files_discovered": [],
+        "build_files_discovered": [],
+        "investigator_harness_readable": False,
+    }
+    investigator_harness_files: tuple[str, ...] = ()
+    investigator_build_files: tuple[str, ...] = ()
+    if source_root is not None:
+        raw_crash_log = crash_log
+        try:
+            raw_crash_log = Path(args.crash_log).read_text(
+                encoding="utf-8", errors="replace")[:200000]
+        except OSError:
+            pass
+        crash_scope_audit = discover_crash_scope_audit(
+            raw_crash_log, source_root,
+            project=args.project, fuzzer=args.fuzzer)
+        investigator_harness_files = tuple(
+            crash_scope_audit.get("harness_files_discovered") or ())
+        investigator_build_files = tuple(
+            crash_scope_audit.get("build_files_discovered") or ())
     if gate_requested:
         from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
 
@@ -777,6 +948,8 @@ async def main_async(args: argparse.Namespace) -> int:
             source_root,
             out_root / "investigator-work",
             browser=WorkspaceCodeBrowser(source_root),
+            harness_files=investigator_harness_files,
+            build_files=investigator_build_files,
             runtime=warm if args.runtime_probe else None,
             runtime_poc=args.poc if args.runtime_probe else "",
             max_steps=args.investigator_steps,
@@ -1221,7 +1394,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 record["incremental_best_kept"] = True
         if outcome.verified and stress_clean:
             break
-        feedback = feedback_for(outcome)
+        feedback = feedback_for(outcome, patch_diff=anchored)
         if stress_record is not None and not stress_clean:
             feedback = format_stress_failure(stress_record) + "\n" + feedback
         if outcome.patched_build_sha256 and (
@@ -1320,6 +1493,9 @@ async def main_async(args: argparse.Namespace) -> int:
         "baseline_suite_sha256": (
             commitment.suite_sha256 if commitment is not None else ""),
         "baseline_build_sha256": baseline_build_sha,
+        "crash_scope_audit": crash_scope_audit,
+        "investigator_harness_files": list(investigator_harness_files),
+        "investigator_build_files": list(investigator_build_files),
         "escalation_rounds_used": escalation_rounds_used,
         "stress_status": (last_stress or {}).get("status", ""),
         "rounds": rounds,

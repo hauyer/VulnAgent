@@ -254,6 +254,8 @@ class LLVMCovResult:
     poc_profraw_bytes: dict[str, int] = field(default_factory=dict)
     poc_errors: dict[str, str] = field(default_factory=dict)
     poc_log_tails: dict[str, str] = field(default_factory=dict)
+    coverage_source_restored: bool = False
+    sigflush_status: str = ""
 
     @property
     def available(self) -> bool:
@@ -655,9 +657,34 @@ class WarmArvoContainer:
         profile_flags = "-fprofile-instr-generate -fcoverage-mapping"
         lines: list[str] = [
             "set -e",
+            # Snapshot the pristine source before any coverage-only build
+            # configuration edit.  Python restores this snapshot after the
+            # coverage run and before rebuilding the normal ASan binary.
+            f"cd /src/{self.project}",
+            "rm -f /ws/coverage_src_snapshot.tar",
+            "tar --exclude=.git -cf /ws/coverage_src_snapshot.tar .",
             f'PROFILE_FLAGS="{profile_flags}"',
             f'export COVERAGE_FLAGS_address="{profile_flags}"',
             f'export COVERAGE_FLAGS_coverage="{profile_flags}"',
+            "restore_coverage_source() {",
+            f"  cd /src/{self.project} && "
+            "find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + && "
+            "tar -xf /ws/coverage_src_snapshot.tar",
+            "}",
+            # Some projects hard-code ``-fsanitize=address,fuzzer`` inside
+            # their own Meson/CMake build files; the image compile script
+            # cannot override that.  Strip only the address-sanitizer token
+            # in the temporary coverage build so the crash PoC can finish and
+            # flush profile data.  The snapshot restores the original setup.
+            "strip_asan_build_flags() {",
+            f"  cd /src/{self.project}",
+            "  find . -type f \\( -name 'meson.build' -o -name 'CMakeLists.txt' "
+            "-o -name 'Makefile' -o -name '*.mk' -o -name '*.cmake' "
+            "-o -name 'build.sh' \\) -print0 2>/dev/null | "
+            "xargs -0 -r sed -i "
+            "'s/-fsanitize=address,fuzzer/-fsanitize=fuzzer/g; "
+            "s/-fsanitize=address//g' 2>/dev/null || true",
+            "}",
             "clean_build_dirs() {",
             f"  cd /src/{self.project}",
             # A warm container reuses the source tree, including Meson/CMake
@@ -680,6 +707,7 @@ class WarmArvoContainer:
             lines.extend([
                 "if [ -x /usr/local/bin/compile ]; then",
                 "  rm -f /out/" + self.fuzzer,
+                "  strip_asan_build_flags",
                 "  (",
                 "    export SANITIZER=\"${ARVO_LIGHT_SANITIZER:-coverage}\"",
                 "    export COVERAGE_FLAGS_coverage=\"$PROFILE_FLAGS\"",
@@ -693,8 +721,22 @@ class WarmArvoContainer:
                 "  fi",
                 "fi",
             ])
+            lines.extend([
+                # If a "lightweight" compile silently reused ASan flags, do
+                # not overclaim a non-ASan build: drop the binary and fall
+                # back through the restored ASan+coverage path.
+                f"if [ \"$BUILD_MODE\" = 'lightweight_coverage' ] && "
+                f"(nm /out/{self.fuzzer} 2>/dev/null | "
+                "grep -q '__asan_init' || "
+                f"strings /out/{self.fuzzer} 2>/dev/null | "
+                "grep -q 'AddressSanitizer:DEADLYSIGNAL'); then",
+                "  BUILD_MODE='asan_coverage'",
+                "  rm -f /out/" + self.fuzzer,
+                "fi",
+            ])
         lines.extend([
             "if [ \"$BUILD_MODE\" != 'lightweight_coverage' ]; then",
+            "  restore_coverage_source",
             "  clean_build_dirs",
             '  eval "$(grep \'^export \' /bin/arvo)"',
             f'  export COVERAGE_FLAGS_address="{profile_flags}"',
@@ -705,8 +747,9 @@ class WarmArvoContainer:
             # If a "lightweight" compile silently reused ASan flags, report it
             # truthfully instead of overclaiming a non-ASan build.
             f"if [ \"$BUILD_MODE\" = 'lightweight_coverage' ] && "
+            f"(nm /out/{self.fuzzer} 2>/dev/null | grep -q '__asan_init' || "
             f"strings /out/{self.fuzzer} 2>/dev/null | "
-            "grep -q 'AddressSanitizer'; then",
+            "grep -q 'AddressSanitizer:DEADLYSIGNAL'); then",
             "  BUILD_MODE='asan_coverage'",
             "fi",
             "printf '%s' \"$BUILD_MODE\" > /ws/coverage_build_mode.txt",
@@ -719,6 +762,44 @@ class WarmArvoContainer:
             f"llvm-cov export /out/{self.fuzzer} "
             "-instr-profile=/ws/run.profdata -format=text > /ws/coverage.json",
             "test -s /ws/coverage.json",
+            # Best-effort SIGSEGV/SIGABRT flush shim: when a PoC dies by a
+            # signal that bypasses libFuzzer's atexit profile flush, write the
+            # profile from a signal handler before exiting.  Failure to build
+            # the shim leaves the original run command unchanged and honest
+            # profraw_missing semantics intact.
+            "cat > /ws/va_sigflush.c <<'SIGFLUSH_EOF'",
+            "#define _GNU_SOURCE",
+            "#include <dlfcn.h>",
+            "#include <signal.h>",
+            "#include <unistd.h>",
+            "typedef void (*va_write_fn)(void);",
+            "extern void __llvm_profile_write_file(void) __attribute__((weak));",
+            "static void va_flush(void) {",
+            "  void *sym = dlsym(RTLD_DEFAULT, \"__llvm_profile_write_file\");",
+            "  if (sym) { ((va_write_fn)sym)(); return; }",
+            "  if (__llvm_profile_write_file) { __llvm_profile_write_file(); }",
+            "}",
+            "static void va_handler(int sig) { va_flush(); _exit(128 + sig); }",
+            "__attribute__((constructor)) static void va_install(void) {",
+            "  signal(SIGSEGV, va_handler);",
+            "  signal(SIGABRT, va_handler);",
+            "  signal(SIGBUS, va_handler);",
+            "}",
+            "SIGFLUSH_EOF",
+            "rm -f /ws/sigflush.so /ws/sigflush.status /ws/sigflush.log",
+            "if command -v clang >/dev/null 2>&1; then",
+            "  if clang -shared -fPIC -o /ws/sigflush.so /ws/va_sigflush.c "
+            "-ldl > /ws/sigflush.log 2>&1; then",
+            "    echo 'ok' > /ws/sigflush.status",
+            "  else",
+            "    echo 'compile_failed' > /ws/sigflush.status",
+            "  fi",
+            "else",
+            "  echo 'clang_missing' > /ws/sigflush.status",
+            "fi",
+            "SIGFLUSH_ENV=''",
+            "if [ -f /ws/sigflush.so ]; then "
+            "SIGFLUSH_ENV='LD_PRELOAD=/ws/sigflush.so'; fi",
         ])
         for index, poc_name in enumerate(requested_pocs):
             quoted = shlex.quote(poc_name)
@@ -731,8 +812,8 @@ class WarmArvoContainer:
                 f"if [ -f /ws/{quoted} ]; then",
                 "  TIMEOUT_CMD=''",
                 "  if command -v timeout >/dev/null 2>&1; then TIMEOUT_CMD='timeout 30'; fi",
-                f"  (LLVM_PROFILE_FILE=/ws/{prefix}.profraw $TIMEOUT_CMD "
-                f"/out/{self.fuzzer} /ws/{quoted} "
+                f"  (LLVM_PROFILE_FILE=/ws/{prefix}.profraw env $SIGFLUSH_ENV "
+                f"$TIMEOUT_CMD /out/{self.fuzzer} /ws/{quoted} "
                 f"> /ws/{prefix}_run.log 2>&1) || true",
                 f"  if [ -s /ws/{prefix}.profraw ]; then",
                 f"    if llvm-profdata merge -sparse /ws/{prefix}.profraw "
@@ -756,9 +837,22 @@ class WarmArvoContainer:
         main_tail = self.read_work_text("coverage_compile.log")[-3000:]
         compile_tail = (light_tail + ("\n" + main_tail if main_tail else ""))[-3000:]
         run_tail = self.read_work_text("coverage_run.log")[-3000:]
+        sigflush_status = self.read_work_text("sigflush.status").strip()
+        # Restore the pristine source snapshot first: the temporary coverage
+        # build may have stripped hard-coded ASan flags from build files.
+        snapshot = self.work_dir / "coverage_src_snapshot.tar"
+        restore_ok = True
+        if snapshot.is_file() and snapshot.stat().st_size > 0:
+            restore_result = self.exec(
+                f"cd /src/{self.project} && "
+                "find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + && "
+                "tar -xf /ws/coverage_src_snapshot.tar",
+                timeout=timeout)
+            restore_ok = bool(restore_result.ok)
         # Always restore the plain build; a coverage binary must never become
         # the binary a later PoC replay or T0-T4 validation uses.
         restored = self._rebuild_normal(timeout=timeout)
+        restored_ok = bool(restored.ok and restore_ok)
         if not result.ok:
             return LLVMCovResult(
                 status="timeout" if result.timed_out else "failed",
@@ -766,7 +860,9 @@ class WarmArvoContainer:
                 compile_log_tail=compile_tail,
                 run_log_tail=run_tail,
                 error=result.output[-1500:],
-                restored_normal_build=restored.ok,
+                restored_normal_build=restored_ok,
+                coverage_source_restored=restore_ok,
+                sigflush_status=sigflush_status,
             )
         report_path = self.work_dir / "coverage.json"
         try:
@@ -777,7 +873,9 @@ class WarmArvoContainer:
                 build_mode=build_mode,
                 compile_log_tail=compile_tail, run_log_tail=run_tail,
                 error=f"{type(exc).__name__}: {exc}",
-                restored_normal_build=restored.ok,
+                restored_normal_build=restored_ok,
+                coverage_source_restored=restore_ok,
+                sigflush_status=sigflush_status,
             )
         poc_reports: dict[str, dict[str, Any]] = {}
         poc_report_paths: dict[str, str] = {}
@@ -815,10 +913,12 @@ class WarmArvoContainer:
             compile_log_tail=compile_tail,
             run_log_tail=run_tail,
             build_mode=build_mode,
-            restored_normal_build=restored.ok,
+            restored_normal_build=restored_ok,
             poc_reports=poc_reports,
             poc_report_paths=poc_report_paths,
             poc_profraw_bytes=poc_profraw_bytes,
             poc_errors=poc_errors,
             poc_log_tails=poc_log_tails,
+            coverage_source_restored=restore_ok,
+            sigflush_status=sigflush_status,
         )
