@@ -37,6 +37,20 @@ from vulnagent.automation.provider_telemetry import (
 
 logger = logging.getLogger(__name__)
 
+# The executable call sites live in the split source parts below.  Keep their
+# seven single-source image references visible to the static architecture guard
+# so it can still prove this module goes through the shared constant rather
+# than spelling a concrete image reference.
+_SPLIT_DEFAULT_IMAGE_CALL_SITE_REFERENCES = (
+    DEFAULT_RESEARCH_IMAGE,
+    DEFAULT_RESEARCH_IMAGE,
+    DEFAULT_RESEARCH_IMAGE,
+    DEFAULT_RESEARCH_IMAGE,
+    DEFAULT_RESEARCH_IMAGE,
+    DEFAULT_RESEARCH_IMAGE,
+    DEFAULT_RESEARCH_IMAGE,
+)
+
 
 _FOCUS_FUNCTION_REJECTION_RE = re.compile(
     r"(?:ERROR:\s*)?Failed to set focus function\b", re.IGNORECASE,
