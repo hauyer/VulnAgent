@@ -53,6 +53,14 @@ from vulnagent.verification.patch_generator import (
     diff_target_path,
     reanchor_unified_diff,
 )
+from vulnagent.verification.patch_beam import (
+    PatchBeamCandidate,
+    PatchBeamEngine,
+    PatchBeamEvaluation,
+    StrategyBranch,
+    classify_root_cause_scope,
+    orthogonal_strategies,
+)
 
 
 def _posix(value: str) -> str:
@@ -93,6 +101,114 @@ def ft_not_collapsed(outcome: object) -> bool:
     if not isinstance(base, (int, float)) or not isinstance(fixed, (int, float)):
         return False
     return float(fixed) >= float(base)
+
+
+def is_ft_collapsed(outcome: object) -> bool:
+    """True when measured suite coverage dropped below 90% of baseline."""
+    base = getattr(outcome, "ft_baseline", None)
+    fixed = getattr(outcome, "ft_fixed", None)
+    if not isinstance(base, (int, float)) or not isinstance(fixed, (int, float)):
+        return False
+    if float(base) <= 0:
+        return False
+    return float(fixed) < 0.9 * float(base)
+
+
+def classify_failure_kind(
+    outcome: object,
+    stress_record: dict[str, object] | None = None,
+) -> str:
+    """Classify the primary observed failure signal for orthogonal beam expansion."""
+    reasons = {str(r) for r in (getattr(outcome, "reasons", []) or [])}
+    leak_status = str(getattr(outcome, "leak_check_status", "") or "")
+    if "leak_detected" in reasons or leak_status not in {"", "clean", "not_run"}:
+        return "leak_detected"
+    if is_ft_collapsed(outcome):
+        return "coverage_collapsed"
+    if isinstance(stress_record, dict) and stress_record.get("status") == "bandaid_patch_bypassed":
+        return "bandaid_patch_bypassed"
+    if "regression_gate_failed" in reasons and not ft_not_collapsed(outcome):
+        base = getattr(outcome, "ft_baseline", None)
+        fixed = getattr(outcome, "ft_fixed", None)
+        if isinstance(base, (int, float)) and isinstance(fixed, (int, float)) and fixed < base:
+            return "coverage_collapsed"
+    return "boundary"
+
+
+def load_diagnosis_context(
+    diagnosis_path: str | Path,
+    *,
+    target_id: str,
+) -> dict[str, object]:
+    """Load and validate an AnswersDenylist-clean Stage 3 RootCauseDiagnosis."""
+    from vulnagent.benchmark.leak_guard import AnswersDenylist
+
+    path = Path(diagnosis_path).resolve()
+    AnswersDenylist(()).assert_allowed(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"diagnosis JSON not found: {path}")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("diagnosis JSON root must be an object")
+    entry: dict[str, object] | None = None
+    if "target_id" in raw and "status" in raw:
+        entry = raw
+    else:
+        keys = [
+            target_id,
+            target_id.replace(":", "_"),
+            target_id.replace("_", ":"),
+        ]
+        for key in keys:
+            candidate = raw.get(key)
+            if isinstance(candidate, dict):
+                entry = candidate
+                break
+    if entry is None:
+        raise ValueError(f"target {target_id!r} not found in diagnosis JSON {path}")
+    if entry.get("answers_denylist_clean") is not True:
+        raise ValueError(
+            f"diagnosis for {target_id!r} failed answers_denylist_clean gate"
+        )
+    return {
+        "source_path": str(path),
+        "target_id": str(entry.get("target_id") or target_id),
+        "status": str(entry.get("status") or ""),
+        "fuzzer_name": str(entry.get("fuzzer_name") or ""),
+        "harness_file": str(entry.get("harness_file") or ""),
+        "harness_symbol": str(entry.get("harness_symbol") or ""),
+        "target_file": str(entry.get("target_file") or ""),
+        "target_symbol": str(entry.get("target_symbol") or ""),
+        "call_path": list(entry.get("call_path") or []),
+        "cwe": str(entry.get("cwe") or ""),
+        "failed_invariant": str(entry.get("failed_invariant") or ""),
+        "affected_data": list(entry.get("affected_data") or []),
+        "repair_preconditions": list(entry.get("repair_preconditions") or []),
+        "answers_denylist_clean": True,
+    }
+
+
+def format_diagnosis_note(diagnosis: dict[str, object] | None) -> str:
+    """Format a compact, factual Stage 3 diagnosis note for Round 1."""
+    if not isinstance(diagnosis, dict) or not diagnosis:
+        return ""
+    lines = [
+        "UPSTREAM ROOT-CAUSE DIAGNOSIS (AnswersDenylist-clean static callgraph):",
+        f"- target={diagnosis.get('target_id')} status={diagnosis.get('status')} cwe={diagnosis.get('cwe')}",
+        f"- harness={diagnosis.get('harness_file')}:{diagnosis.get('harness_symbol')}",
+        f"- target_function={diagnosis.get('target_file')}:{diagnosis.get('target_symbol')}",
+    ]
+    call_path = diagnosis.get("call_path") or []
+    if call_path:
+        lines.append("- call_path=" + " -> ".join(str(x) for x in call_path[:12]))
+    if diagnosis.get("failed_invariant"):
+        lines.append(f"- failed_invariant={diagnosis.get('failed_invariant')}")
+    affected = diagnosis.get("affected_data") or []
+    if affected:
+        lines.append("- affected_data=" + ", ".join(str(x) for x in affected[:10]))
+    for pre in (diagnosis.get("repair_preconditions") or [])[:3]:
+        lines.append(f"- precondition: {pre}")
+    return "\n".join(lines) + "\n"
 
 
 def resolve_model_alias(value: str) -> str:
@@ -895,6 +1011,14 @@ async def main_async(args: argparse.Namespace) -> int:
     }
     investigator_harness_files: tuple[str, ...] = ()
     investigator_build_files: tuple[str, ...] = ()
+    root_cause_scope_dict: dict[str, object] = {
+        "scope": "unknown",
+        "fault_symbol": "",
+        "fault_file": "",
+        "harness_files": [],
+        "build_files": [],
+        "evidence": [],
+    }
     if source_root is not None:
         raw_crash_log = crash_log
         try:
@@ -909,6 +1033,19 @@ async def main_async(args: argparse.Namespace) -> int:
             crash_scope_audit.get("harness_files_discovered") or ())
         investigator_build_files = tuple(
             crash_scope_audit.get("build_files_discovered") or ())
+        scope_decision = classify_root_cause_scope(
+            source_root,
+            crash_log=raw_crash_log,
+            fault_location=str(crash_scope_audit.get("fault_location") or ""),
+            harness_files=investigator_harness_files,
+            build_files=investigator_build_files,
+        )
+        root_cause_scope_dict = scope_decision.as_dict()
+    diagnosis_context: dict[str, object] | None = None
+    diagnosis_json_arg = str(getattr(args, "diagnosis_json", "") or "").strip()
+    if diagnosis_json_arg:
+        diagnosis_context = load_diagnosis_context(
+            diagnosis_json_arg, target_id=args.task)
     if gate_requested:
         from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
 
@@ -979,450 +1116,551 @@ async def main_async(args: argparse.Namespace) -> int:
     consecutive_failures = 0
     escalation_rounds_used = 0
     prior_observation = ""
+    if diagnosis_context is not None:
+        prior_observation += format_diagnosis_note(diagnosis_context)
+    if root_cause_scope_dict.get("scope") in {"library", "harness"}:
+        scope_label = str(root_cause_scope_dict.get("scope"))
+        prior_observation += (
+            f"ROOT-CAUSE SCOPE CLASSIFICATION: fault_scope={scope_label}"
+            + (
+                " (fix the faulting invariant in library code; inspect harness only to understand input contracts)."
+                if scope_label == "library"
+                else " (the first faulting frame is inside the harness/driver boundary; verify whether the contract violation originates in harness vs library)."
+            )
+            + "\n"
+        )
     require_probe = False
     terminal_refusal: dict | None = None
     best_incremental: dict[str, object] | None = None
+    beam_width = max(1, min(int(getattr(args, "beam_width", 1) or 1), 4))
+    _beam_policy = PatchBeamEngine(beam_width=beam_width, max_rounds=args.max_rounds)
+    beam_entries: list[tuple[PatchBeamCandidate, PatchBeamEvaluation, dict[str, object]]] = []
+    beam_trace: list[dict[str, object]] = []
+    last_failure_kind = "boundary"
+    strict_hit = False
 
     for round_index in range(1, args.max_rounds + 1):
-        # The prompt is part of the audit trail: a round can only be explained
-        # if the exact evidence the model saw is kept next to its diff.
-        round_dir = out_root / f"round-{round_index}"
-        round_dir.mkdir(parents=True, exist_ok=True)
-        if suite is not None:
-            warm.reset_src()
-        round_incremental_base = (
-            dict(best_incremental)
-            if bool(getattr(args, "incremental_best_patch", False))
-            and best_incremental is not None else None
-        )
         is_deep_round = (
             planner_llm is not None and round_index >= planner_round)
-        round_crash_log = crash_log
-        round_source_context = source_context
-        round_previous = previous
-        round_prior_observation = prior_observation
-        if round_incremental_base is not None:
-            inc_note = (
-                "INCREMENTAL BEST-SO-FAR BASE (round "
-                f"{round_incremental_base.get('round')}, stress crashes "
-                f"{round_incremental_base.get('variant_crashes')}): the "
-                "source snapshot already contains this best cumulative patch. "
-                "Return only the minimal ADDITIONAL edits on top of it to fix "
-                "the remaining crash(es); do not revert prior edits or "
-                "reintroduce skipped parsing paths.\n")
-            if is_deep_round:
-                round_prior_observation = (
-                    inc_note[:500] + round_prior_observation[:2500])[:3000]
-            else:
-                round_prior_observation = (
-                    inc_note + round_prior_observation)[:6000]
-        request_options: dict[str, object] | None = None
-        compact_context = False
-        if is_deep_round:
-            # Final bounded deep fallback: previous diff + precise failure
-            # summary + a tightly trimmed crash/source header only.
-            compact_context = True
-            request_options = dict(_DEEP_REQUEST_OPTIONS)
-            round_crash_log = crash_log[:2200]
-            round_source_context = source_context[:3000]
-            round_prior_observation = prior_observation[:3000]
-            if previous is not None:
-                round_previous = PatchDiffAttempt(
-                    round_index=previous.round_index,
-                    diff_text=previous.diff_text[:3500],
-                    feedback=previous.feedback[:4500],
-                    applies_cleanly=previous.applies_cleanly,
-                    compile_ok=previous.compile_ok,
-                    crash_cleared=previous.crash_cleared,
-                    note=previous.note,
+        if round_index >= 2 and beam_width >= 2 and not is_deep_round:
+            round_branches: list[StrategyBranch | None] = list(
+                orthogonal_strategies(
+                    failure_kind=last_failure_kind,
+                    has_incremental_base=(
+                        bool(getattr(args, "incremental_best_patch", False))
+                        and best_incremental is not None
+                        and last_failure_kind != "coverage_collapsed"
+                    ),
+                )[: _beam_policy.beam_width]
+            )
+        else:
+            round_branches = [None]
+
+        round_branch_results: list[tuple[PatchBeamEvaluation, dict[str, object], str, str, object, dict[str, object] | None]] = []
+        for branch_idx, branch in enumerate(round_branches):
+            # The prompt is part of the audit trail: a round can only be explained
+            # if the exact evidence the model saw is kept next to its diff.
+            round_dir = (
+                out_root / f"round-{round_index}"
+                if branch_idx == 0
+                else out_root / f"round-{round_index}-b{branch_idx}"
+            )
+            round_dir.mkdir(parents=True, exist_ok=True)
+            if suite is not None:
+                warm.reset_src()
+            round_incremental_base = (
+                dict(best_incremental)
+                if bool(getattr(args, "incremental_best_patch", False))
+                and best_incremental is not None
+                and last_failure_kind != "coverage_collapsed"
+                else None
+            )
+            round_crash_log = crash_log
+            round_source_context = source_context
+            round_previous = previous
+            round_prior_observation = prior_observation
+            if branch is not None:
+                branch_note = (
+                    f"BEAM STRATEGY #{branch_idx + 1} ({branch.name}): "
+                    f"{branch.prompt}\n"
                 )
-        prompt = build_patch_prompt(
-            project=args.project,
-            root_cause=args.root_cause,
-            crash_log=round_crash_log,
-            source_context=round_source_context,
-            previous_attempt=round_previous,
-        )
-        if is_deep_round and len(prompt) > _DEEP_PROMPT_CHAR_BUDGET:
-            excess = len(prompt) - _DEEP_PROMPT_CHAR_BUDGET
-            trimmed_source = round_source_context[
-                :max(0, len(round_source_context) - excess - 64)]
+                round_prior_observation = (branch_note + round_prior_observation)[:6000]
+                if round_previous is not None:
+                    round_previous = PatchDiffAttempt(
+                        round_index=round_previous.round_index,
+                        diff_text=round_previous.diff_text,
+                        feedback=(branch_note + (round_previous.feedback or ""))[:6000],
+                        applies_cleanly=round_previous.applies_cleanly,
+                        compile_ok=round_previous.compile_ok,
+                        crash_cleared=round_previous.crash_cleared,
+                        note=round_previous.note,
+                    )
+            if round_incremental_base is not None:
+                inc_note = (
+                    "INCREMENTAL BEST-SO-FAR BASE (round "
+                    f"{round_incremental_base.get('round')}, stress crashes "
+                    f"{round_incremental_base.get('variant_crashes')}): the "
+                    "source snapshot already contains this best cumulative patch. "
+                    "Return only the minimal ADDITIONAL edits on top of it to fix "
+                    "the remaining crash(es); do not revert prior edits or "
+                    "reintroduce skipped parsing paths.\n")
+                if is_deep_round:
+                    round_prior_observation = (
+                        inc_note[:500] + round_prior_observation[:2500])[:3000]
+                else:
+                    round_prior_observation = (
+                        inc_note + round_prior_observation)[:6000]
+            request_options: dict[str, object] | None = None
+            compact_context = False
+            if is_deep_round:
+                # Final bounded deep fallback: previous diff + precise failure
+                # summary + a tightly trimmed crash/source header only.
+                compact_context = True
+                request_options = dict(_DEEP_REQUEST_OPTIONS)
+                round_crash_log = crash_log[:2200]
+                round_source_context = source_context[:3000]
+                round_prior_observation = prior_observation[:3000]
+                if previous is not None:
+                    round_previous = PatchDiffAttempt(
+                        round_index=previous.round_index,
+                        diff_text=previous.diff_text[:3500],
+                        feedback=previous.feedback[:4500],
+                        applies_cleanly=previous.applies_cleanly,
+                        compile_ok=previous.compile_ok,
+                        crash_cleared=previous.crash_cleared,
+                        note=previous.note,
+                    )
             prompt = build_patch_prompt(
                 project=args.project,
                 root_cause=args.root_cause,
                 crash_log=round_crash_log,
-                source_context=trimmed_source,
+                source_context=round_source_context,
                 previous_attempt=round_previous,
             )
-            if len(prompt) > _DEEP_PROMPT_CHAR_BUDGET:
-                prompt = prompt[:_DEEP_PROMPT_CHAR_BUDGET]
-        round_prompt_chars = len(prompt)
-        (round_dir / "prompt.txt").write_text(
-            prompt, encoding="utf-8", newline="\n")
-        round_llm = planner_llm if is_deep_round else llm
-        round_model_role = "planner_repair" if is_deep_round else "explorer"
-        if args.generator == "investigator" and hasattr(generator, "planner_llm"):
-            # In fast rounds the forced submit must also stay on the stable
-            # explorer model; only the final deep round may use the planner.
-            generator.planner_llm = planner_llm if is_deep_round else None
-        escalated = False
-        if (escalation_llm is not None
-                and consecutive_failures >= 2
-                and escalation_rounds_used < args.escalation_rounds):
-            round_llm = escalation_llm
-            round_model_role = "escalation"
-            escalation_rounds_used += 1
-            escalated = True
-        if escalated:
-            print(f"[round {round_index}] escalated to "
-                  f"{getattr(escalation_llm, 'model', 'escalation')}")
-        elif round_model_role == "planner_repair":
-            print(f"[round {round_index}] compact deep repair with "
-                  f"{getattr(round_llm, 'model', 'planner')}")
-        call_llm = (
-            round_llm if args.generator == "investigator"
-            else _RoundLLMCounter(round_llm))
-        call_kwargs: dict[str, object] = {
-            "llm": call_llm,
-            "project": args.project,
-            "root_cause": args.root_cause,
-            "crash_log": round_crash_log,
-            "source_context": round_source_context,
-            "previous_attempt": round_previous,
-            "round_index": round_index,
-        }
-        if request_options is not None:
-            call_kwargs["request_options"] = dict(request_options)
-        if args.generator == "investigator":
-            call_kwargs["require_probe"] = bool(require_probe)
-            call_kwargs["prior_observation"] = round_prior_observation
-            call_kwargs["compact_context"] = compact_context
-            if round_incremental_base is not None:
-                call_kwargs["base_patch_text"] = str(
-                    round_incremental_base.get("patch_text") or "")
-        generation_error: Exception | None = None
-        suggestion = None
-        try:
-            with task_spend_scopes(spend_scopes), agent_scope(
-                    "PatchInvestigationAgent"), run_scope(generation_run_id):
-                suggestion = await generator.generate_llm_diff(**call_kwargs)
-        except Exception as exc:  # refusal classification happens below
-            generation_error = exc
-        round_metrics = getattr(generator, "last_round_metrics", None)
-        if (args.generator == "investigator"
-                and isinstance(round_metrics, dict)
-                and round_metrics.get("llm_calls")):
-            round_stats = dict(round_metrics)
-        else:
-            counter = (
-                call_llm if isinstance(call_llm, _RoundLLMCounter) else None)
-            model_name = str(getattr(round_llm, "model", "") or "")
-            total_calls = counter.calls if counter is not None else 0
-            round_stats = {
-                "llm_calls": {
-                    "explorer": total_calls,
-                    "planner": 0,
-                    "total": total_calls,
-                    "by_model": (
-                        {model_name: total_calls} if model_name else {}),
-                },
+            if is_deep_round and len(prompt) > _DEEP_PROMPT_CHAR_BUDGET:
+                excess = len(prompt) - _DEEP_PROMPT_CHAR_BUDGET
+                trimmed_source = round_source_context[
+                    :max(0, len(round_source_context) - excess - 64)]
+                prompt = build_patch_prompt(
+                    project=args.project,
+                    root_cause=args.root_cause,
+                    crash_log=round_crash_log,
+                    source_context=trimmed_source,
+                    previous_attempt=round_previous,
+                )
+                if len(prompt) > _DEEP_PROMPT_CHAR_BUDGET:
+                    prompt = prompt[:_DEEP_PROMPT_CHAR_BUDGET]
+            round_prompt_chars = len(prompt)
+            (round_dir / "prompt.txt").write_text(
+                prompt, encoding="utf-8", newline="\n")
+            round_llm = planner_llm if is_deep_round else llm
+            round_model_role = "planner_repair" if is_deep_round else "explorer"
+            if args.generator == "investigator" and hasattr(generator, "planner_llm"):
+                # In fast rounds the forced submit must also stay on the stable
+                # explorer model; only the final deep round may use the planner.
+                generator.planner_llm = planner_llm if is_deep_round else None
+            escalated = False
+            if (escalation_llm is not None
+                    and consecutive_failures >= 2
+                    and escalation_rounds_used < args.escalation_rounds):
+                round_llm = escalation_llm
+                round_model_role = "escalation"
+                escalation_rounds_used += 1
+                escalated = True
+            if escalated:
+                print(f"[round {round_index}] escalated to "
+                      f"{getattr(escalation_llm, 'model', 'escalation')}")
+            elif round_model_role == "planner_repair":
+                print(f"[round {round_index}] compact deep repair with "
+                      f"{getattr(round_llm, 'model', 'planner')}")
+            call_llm = (
+                round_llm if args.generator == "investigator"
+                else _RoundLLMCounter(round_llm))
+            call_kwargs: dict[str, object] = {
+                "llm": call_llm,
+                "project": args.project,
+                "root_cause": args.root_cause,
+                "crash_log": round_crash_log,
+                "source_context": round_source_context,
+                "previous_attempt": round_previous,
+                "round_index": round_index,
             }
-            if counter is not None:
-                round_stats["by_method"] = dict(counter.by_method)
+            if request_options is not None:
+                call_kwargs["request_options"] = dict(request_options)
+            if args.generator == "investigator":
+                call_kwargs["require_probe"] = bool(require_probe)
+                call_kwargs["prior_observation"] = round_prior_observation
+                call_kwargs["compact_context"] = compact_context
+                if round_incremental_base is not None:
+                    call_kwargs["base_patch_text"] = str(
+                        round_incremental_base.get("patch_text") or "")
+            generation_error: Exception | None = None
+            suggestion = None
+            try:
+                with task_spend_scopes(spend_scopes), agent_scope(
+                        "PatchInvestigationAgent"), run_scope(generation_run_id):
+                    suggestion = await generator.generate_llm_diff(**call_kwargs)
+            except Exception as exc:  # refusal classification happens below
+                generation_error = exc
+            round_metrics = getattr(generator, "last_round_metrics", None)
+            if (args.generator == "investigator"
+                    and isinstance(round_metrics, dict)
+                    and round_metrics.get("llm_calls")):
+                round_stats = dict(round_metrics)
+            else:
+                counter = (
+                    call_llm if isinstance(call_llm, _RoundLLMCounter) else None)
+                model_name = str(getattr(round_llm, "model", "") or "")
+                total_calls = counter.calls if counter is not None else 0
+                round_stats = {
+                    "llm_calls": {
+                        "explorer": total_calls,
+                        "planner": 0,
+                        "total": total_calls,
+                        "by_model": (
+                            {model_name: total_calls} if model_name else {}),
+                    },
+                }
+                if counter is not None:
+                    round_stats["by_method"] = dict(counter.by_method)
 
-        def annotate_round(record: dict[str, object]) -> dict[str, object]:
-            record.setdefault(
-                "round_model", str(getattr(round_llm, "model", "") or ""))
-            record.setdefault("round_model_role", round_model_role)
-            record.setdefault(
-                "planner_model",
-                str(getattr(planner_llm, "model", "") or "")
-                if planner_llm is not None else "")
-            record.setdefault("llm_calls", dict(round_stats.get("llm_calls") or {}))
-            record.setdefault("round_metrics", dict(round_stats))
-            record.setdefault(
-                "context_mode", "compact_deep" if is_deep_round else "full")
-            record.setdefault("request_options", dict(request_options or {}))
-            record.setdefault("prompt_chars", round_prompt_chars)
-            if round_incremental_base is not None:
+            def annotate_round(record: dict[str, object]) -> dict[str, object]:
                 record.setdefault(
-                    "incremental_base_round",
-                    round_incremental_base.get("round"))
+                    "round_model", str(getattr(round_llm, "model", "") or ""))
+                record.setdefault("round_model_role", round_model_role)
                 record.setdefault(
-                    "incremental_base_sha256",
-                    hashlib.sha256(
-                        str(round_incremental_base.get("patch_text") or "")
-                        .encode("utf-8")).hexdigest())
-            record.setdefault(
-                "incremental_best_patch_enabled",
-                bool(getattr(args, "incremental_best_patch", False)))
-            return record
+                    "planner_model",
+                    str(getattr(planner_llm, "model", "") or "")
+                    if planner_llm is not None else "")
+                record.setdefault("llm_calls", dict(round_stats.get("llm_calls") or {}))
+                record.setdefault("round_metrics", dict(round_stats))
+                record.setdefault(
+                    "context_mode", "compact_deep" if is_deep_round else "full")
+                record.setdefault("request_options", dict(request_options or {}))
+                record.setdefault("prompt_chars", round_prompt_chars)
+                if branch is not None:
+                    record.setdefault("beam_branch", branch_idx)
+                    record.setdefault("beam_strategy", branch.name)
+                if round_incremental_base is not None:
+                    record.setdefault(
+                        "incremental_base_round",
+                        round_incremental_base.get("round"))
+                    record.setdefault(
+                        "incremental_base_sha256",
+                        hashlib.sha256(
+                            str(round_incremental_base.get("patch_text") or "")
+                            .encode("utf-8")).hexdigest())
+                record.setdefault(
+                    "incremental_best_patch_enabled",
+                    bool(getattr(args, "incremental_best_patch", False)))
+                return record
 
-        if generation_error is not None:
-            refusal = classify_refusal(generation_error)
-            if refusal is not None:
+            if generation_error is not None:
+                refusal = classify_refusal(generation_error)
+                if refusal is not None:
+                    record = annotate_round({
+                        "round": round_index, "status": "refused",
+                        "refusal_code": refusal.get("code", ""),
+                        "refusal": refusal,
+                        "model": str(getattr(round_llm, "model", "") or ""),
+                        "note": f"{type(generation_error).__name__}: "
+                                f"{generation_error}"[:600],
+                    })
+                    rounds.append(record)
+                    print(json.dumps(record, ensure_ascii=False))
+                    terminal_refusal = refusal
+                    break
+                raise generation_error
+            if suggestion is None:
+                continue
+            suggestion_refusal = getattr(suggestion, "refusal", None)
+            if isinstance(suggestion_refusal, dict) and suggestion_refusal:
                 record = annotate_round({
                     "round": round_index, "status": "refused",
-                    "refusal_code": refusal.get("code", ""),
-                    "refusal": refusal,
+                    "refusal_code": suggestion_refusal.get("code", ""),
+                    "refusal": suggestion_refusal,
                     "model": str(getattr(round_llm, "model", "") or ""),
-                    "note": f"{type(generation_error).__name__}: "
-                            f"{generation_error}"[:600],
+                    "note": str(getattr(suggestion, "note", "") or "")[:600],
                 })
                 rounds.append(record)
                 print(json.dumps(record, ensure_ascii=False))
-                terminal_refusal = refusal
+                terminal_refusal = dict(suggestion_refusal)
                 break
-            raise generation_error
-        if suggestion is None:
-            continue
-        suggestion_refusal = getattr(suggestion, "refusal", None)
-        if isinstance(suggestion_refusal, dict) and suggestion_refusal:
-            record = annotate_round({
-                "round": round_index, "status": "refused",
-                "refusal_code": suggestion_refusal.get("code", ""),
-                "refusal": suggestion_refusal,
-                "model": str(getattr(round_llm, "model", "") or ""),
-                "note": str(getattr(suggestion, "note", "") or "")[:600],
-            })
-            rounds.append(record)
-            print(json.dumps(record, ensure_ascii=False))
-            terminal_refusal = dict(suggestion_refusal)
-            break
-        if not suggestion.diff_text:
-            rounds.append(annotate_round({
-                "round": round_index, "status": "no_diff",
-                "model": str(getattr(round_llm, "model", "") or ""),
-                "note": suggestion.note}))
-            print(f"[round {round_index}] model returned no unified diff")
-            previous = PatchDiffAttempt(
-                round_index=round_index,
-                diff_text="",
-                feedback=(suggestion.note or "") +
-                         "\nYour answer had no parsable unified diff. Reply with "
-                         "the diff only.",
+            if not suggestion.diff_text:
+                rounds.append(annotate_round({
+                    "round": round_index, "status": "no_diff",
+                    "model": str(getattr(round_llm, "model", "") or ""),
+                    "note": suggestion.note}))
+                print(f"[round {round_index}] model returned no unified diff")
+                if len(round_branches) == 1:
+                    previous = PatchDiffAttempt(
+                        round_index=round_index,
+                        diff_text="",
+                        feedback=(suggestion.note or "") +
+                                 "\nYour answer had no parsable unified diff. Reply with "
+                                 "the diff only.",
+                    )
+                    consecutive_failures += 1
+                    require_probe = False
+                    prior_observation = (
+                        "The previous round produced no parsable diff. Use the exact "
+                        "failure evidence below and submit a concrete edit next round.\n"
+                        + (suggestion.note or ""))[:2500]
+                continue
+            print(f"[round {round_index}] running container validation ...")
+            raw_diff = suggestion.diff_text
+            (round_dir / "patch.raw.diff").write_text(raw_diff, encoding="utf-8")
+            anchored = anchor_diff(raw_diff, args.image, args.project)
+            if anchored != raw_diff:
+                (round_dir / "patch.reanchored.diff").write_text(
+                    anchored, encoding="utf-8")
+            patch_sha = hashlib.sha256(anchored.encode("utf-8")).hexdigest()
+            if patch_sha in seen_patch_shas:
+                record = annotate_round({
+                    "round": round_index, "status": "duplicate_patch",
+                    "patch_sha256": patch_sha,
+                    "note": "byte-identical to an earlier round; no container run",
+                    "escalated": escalated,
+                    "model": str(getattr(round_llm, "model", "") or ""),
+                })
+                rounds.append(record)
+                print(json.dumps(record, ensure_ascii=False))
+                if len(round_branches) == 1:
+                    consecutive_failures += 1
+                    require_probe = False
+                    prior_observation = (
+                        "You resubmitted a byte-identical diff. It cannot change the "
+                        "build. Edit the statement that performs the unsafe operation, "
+                        "or take a runtime probe first.\n"
+                        + (previous.feedback if previous is not None else ""))
+                    previous = PatchDiffAttempt(
+                        round_index=round_index, diff_text=anchored,
+                        feedback=prior_observation)
+                continue
+            seen_patch_shas.add(patch_sha)
+            receipt_prep: dict[str, object] = {"status": "disabled"}
+            warm_build_sha = ""
+            if suite is not None:
+                receipt_prep, warm_build_sha = prepare_behavior_receipt(
+                    warm=warm, suite=suite, commitment=commitment,
+                    round_dir=round_dir, round_index=round_index,
+                    task_id=args.task, image=args.image, project=args.project,
+                    fuzzer=args.fuzzer, patch_sha256=patch_sha,
+                    patch_text=anchored,
+                    baseline_build_sha=baseline_build_sha,
+                    receipts_root=out_root / "receipts",
+                    known_build_shas=seen_build_shas)
+            print(json.dumps({"receipt": receipt_prep}, ensure_ascii=False))
+            if warm_build_sha and warm_build_sha in seen_build_shas:
+                record = annotate_round({
+                    "round": round_index,
+                    "status": "duplicate_build",
+                    "escalated": escalated,
+                    "model": str(getattr(round_llm, "model", "") or ""),
+                    "patch_sha256": patch_sha,
+                    "patched_build_sha256": warm_build_sha,
+                    "note": (
+                        "the rebuilt binary is byte-identical to an earlier round "
+                        "or the vulnerable baseline; the container validator was "
+                        "not run"),
+                })
+                rounds.append(record)
+                print(json.dumps(record, ensure_ascii=False))
+                if suite is not None:
+                    warm.reset_src()
+                if len(round_branches) == 1:
+                    consecutive_failures += 1
+                    require_probe = False
+                    prior_observation = (
+                        "Your edit rebuilt to a binary identical to an earlier round "
+                        "or the vulnerable baseline, so it has no observable effect. "
+                        "Change the statement that performs the unsafe operation, not "
+                        "comments, whitespace, or equivalent arithmetic.\n"
+                        + (previous.feedback if previous is not None else ""))[:2500]
+                    previous = PatchDiffAttempt(
+                        round_index=round_index, diff_text=anchored,
+                        feedback=prior_observation)
+                continue
+            if warm_build_sha:
+                seen_build_shas.add(warm_build_sha)
+            outcome = await patch_port.verify_and_patch(
+                PatchVerificationRequest(
+                    candidate_id=args.task,
+                    project=args.project,
+                    image=args.image,
+                    fuzzer=args.fuzzer,
+                    poc_path=str(args.poc),
+                    corpus_dir=str(suite.root if suite is not None else args.corpus),
+                    crash_log=crash_log,
+                    crash_frame=args.crash_frame,
+                    root_cause=args.root_cause,
+                    patch_text=anchored,
+                    out_dir=str(round_dir),
+                    max_rounds=1,
+                    source_context=source_context,
+                ),
+                context=SimpleNamespace(task=SimpleNamespace(task_id=args.task)),
             )
-            consecutive_failures += 1
-            # The failure evidence is already structured in the next prompt;
-            # do not hard-gate submission on a runtime probe that may fail to
-            # compile and burn the whole round budget.
-            require_probe = False
-            prior_observation = (
-                "The previous round produced no parsable diff. Use the exact "
-                "failure evidence below and submit a concrete edit next round.\n"
-                + (suggestion.note or ""))[:2500]
-            continue
-        print(f"[round {round_index}] running container validation ...")
-        raw_diff = suggestion.diff_text
-        (round_dir / "patch.raw.diff").write_text(raw_diff, encoding="utf-8")
-        anchored = anchor_diff(raw_diff, args.image, args.project)
-        if anchored != raw_diff:
-            (round_dir / "patch.reanchored.diff").write_text(
-                anchored, encoding="utf-8")
-        patch_sha = hashlib.sha256(anchored.encode("utf-8")).hexdigest()
-        if patch_sha in seen_patch_shas:
-            record = annotate_round({
-                "round": round_index, "status": "duplicate_patch",
-                "patch_sha256": patch_sha,
-                "note": "byte-identical to an earlier round; no container run",
-                "escalated": escalated,
-                "model": str(getattr(round_llm, "model", "") or ""),
-            })
-            rounds.append(record)
-            print(json.dumps(record, ensure_ascii=False))
-            consecutive_failures += 1
-            require_probe = False
-            prior_observation = (
-                "You resubmitted a byte-identical diff. It cannot change the "
-                "build. Edit the statement that performs the unsafe operation, "
-                "or take a runtime probe first.\n"
-                + (previous.feedback if previous is not None else ""))
-            previous = PatchDiffAttempt(
-                round_index=round_index, diff_text=anchored,
-                feedback=prior_observation)
-            continue
-        seen_patch_shas.add(patch_sha)
-        receipt_prep: dict[str, object] = {"status": "disabled"}
-        warm_build_sha = ""
-        if suite is not None:
-            receipt_prep, warm_build_sha = prepare_behavior_receipt(
-                warm=warm, suite=suite, commitment=commitment,
-                round_dir=round_dir, round_index=round_index,
-                task_id=args.task, image=args.image, project=args.project,
-                fuzzer=args.fuzzer, patch_sha256=patch_sha,
-                patch_text=anchored,
-                baseline_build_sha=baseline_build_sha,
-                receipts_root=out_root / "receipts",
-                known_build_shas=seen_build_shas)
-        print(json.dumps({"receipt": receipt_prep}, ensure_ascii=False))
-        if warm_build_sha and warm_build_sha in seen_build_shas:
             record = annotate_round({
                 "round": round_index,
-                "status": "duplicate_build",
                 "escalated": escalated,
                 "model": str(getattr(round_llm, "model", "") or ""),
                 "patch_sha256": patch_sha,
-                "patched_build_sha256": warm_build_sha,
-                "note": (
-                    "the rebuilt binary is byte-identical to an earlier round "
-                    "or the vulnerable baseline; the container validator was "
-                    "not run"),
+                "applies_cleanly": outcome.applied,
+                "patched_build_sha256": outcome.patched_build_sha256,
+                "vuln_build_sha256": outcome.vuln_build_sha256,
+                "poc_exit_code_after": outcome.poc_exit_code_after,
+                "ft_baseline": outcome.ft_baseline,
+                "ft_fixed": outcome.ft_fixed,
+                "fix_validated": outcome.fix_validated,
+                "verified": outcome.verified,
+                "leak_check_status": outcome.leak_check_status,
+                "semantic_audit": dict(outcome.semantic_audit),
+                "reasons": list(outcome.reasons),
+                "notes": outcome.notes,
+                "behavior_receipt": receipt_prep,
+                "receipt_build_match": bool(
+                    warm_build_sha
+                    and warm_build_sha == outcome.patched_build_sha256),
             })
             rounds.append(record)
             print(json.dumps(record, ensure_ascii=False))
-            consecutive_failures += 1
-            require_probe = False
-            prior_observation = (
-                "Your edit rebuilt to a binary identical to an earlier round "
-                "or the vulnerable baseline, so it has no observable effect. "
-                "Change the statement that performs the unsafe operation, not "
-                "comments, whitespace, or equivalent arithmetic.\n"
-                + (previous.feedback if previous is not None else ""))[:2500]
-            previous = PatchDiffAttempt(
-                round_index=round_index, diff_text=anchored,
-                feedback=prior_observation)
+            final = (round_index, outcome)
+            stress_record: dict[str, object] | None = None
+            poc_clear = bool(
+                outcome.applied and outcome.poc_exit_code_after == 0
+                and "poc_still_triggers" not in set(outcome.reasons))
+            if (stress_tester is not None and poc_clear
+                    and outcome.leak_check_status == "clean"):
+                stress = stress_tester.run(anchored, apply_patch=False)
+                stress_record = stress.as_dict()
+                (round_dir / "stress.json").write_text(
+                    json.dumps(stress_record, ensure_ascii=False, indent=2),
+                    encoding="utf-8")
+                record["stress"] = stress_record
+                print(json.dumps({"stress_status": stress_record.get("status")},
+                                 ensure_ascii=False))
             if suite is not None:
-                warm.reset_src()
-            continue
-        if warm_build_sha:
-            seen_build_shas.add(warm_build_sha)
-        outcome = await patch_port.verify_and_patch(
-            PatchVerificationRequest(
-                candidate_id=args.task,
-                project=args.project,
-                image=args.image,
-                fuzzer=args.fuzzer,
-                poc_path=str(args.poc),
-                corpus_dir=str(suite.root if suite is not None else args.corpus),
-                crash_log=crash_log,
-                crash_frame=args.crash_frame,
-                root_cause=args.root_cause,
-                patch_text=anchored,
-                out_dir=str(round_dir),
-                max_rounds=1,
-                source_context=source_context,
-            ),
-            context=SimpleNamespace(task=SimpleNamespace(task_id=args.task)),
-        )
-        record = annotate_round({
-            "round": round_index,
-            "escalated": escalated,
-            "model": str(getattr(round_llm, "model", "") or ""),
-            "patch_sha256": patch_sha,
-            "applies_cleanly": outcome.applied,
-            "patched_build_sha256": outcome.patched_build_sha256,
-            "vuln_build_sha256": outcome.vuln_build_sha256,
-            "poc_exit_code_after": outcome.poc_exit_code_after,
-            "ft_baseline": outcome.ft_baseline,
-            "ft_fixed": outcome.ft_fixed,
-            "fix_validated": outcome.fix_validated,
-            "verified": outcome.verified,
-            "leak_check_status": outcome.leak_check_status,
-            "semantic_audit": dict(outcome.semantic_audit),
-            "reasons": list(outcome.reasons),
-            "notes": outcome.notes,
-            "behavior_receipt": receipt_prep,
-            "receipt_build_match": bool(
-                warm_build_sha
-                and warm_build_sha == outcome.patched_build_sha256),
-        })
-        rounds.append(record)
-        print(json.dumps(record, ensure_ascii=False))
-        final = (round_index, outcome)
-        stress_record: dict[str, object] | None = None
-        poc_clear = bool(
-            outcome.applied and outcome.poc_exit_code_after == 0
-            and "poc_still_triggers" not in set(outcome.reasons))
-        if (stress_tester is not None and poc_clear
-                and outcome.leak_check_status == "clean"):
-            # Stress the patch as soon as the real build clears the PoC and
-            # LSan; waiting for ``verified`` hid bandaid patches behind an
-            # unrelated receipt problem.
-            stress = stress_tester.run(anchored, apply_patch=False)
-            stress_record = stress.as_dict()
-            (round_dir / "stress.json").write_text(
-                json.dumps(stress_record, ensure_ascii=False, indent=2),
-                encoding="utf-8")
-            record["stress"] = stress_record
-            print(json.dumps({"stress_status": stress_record.get("status")},
-                             ensure_ascii=False))
-        if suite is not None:
-            # Put the tree back before the next round (and before any runtime
-            # probe) so no round inherits another round's edits.
-            reset_after = warm.reset_src()
-            record["reset_after_rc"] = getattr(reset_after, "rc", None)
-        stress_clean = (stress_record is None
-                        or stress_record.get("status") == "clean")
-        if bool(getattr(args, "incremental_best_patch", False)):
-            ft_ok = ft_not_collapsed(outcome)
-            stress_status = (
-                str(stress_record.get("status") or "")
-                if isinstance(stress_record, dict) else "")
-            if not ft_ok:
-                if best_incremental is not None:
-                    record["incremental_fallback"] = (
-                        "ft_collapsed_to_original_baseline")
-                best_incremental = None
-            elif (poc_clear and outcome.leak_check_status == "clean"
-                  and stress_status == "bandaid_patch_bypassed"):
-                variant_crashes = stress_crashed_count(stress_record)
-                record["incremental_variant_crashes"] = variant_crashes
-                best_crashes = (
-                    int(best_incremental.get("variant_crashes", 0))
-                    if best_incremental is not None else None)
-                if best_crashes is None or variant_crashes <= best_crashes:
-                    best_incremental = {
-                        "round": round_index,
-                        "patch_text": anchored,
-                        "variant_crashes": variant_crashes,
-                        "ft_baseline": outcome.ft_baseline,
-                        "ft_fixed": outcome.ft_fixed,
-                        "patch_sha256": patch_sha,
-                    }
-                    record["incremental_best_retained"] = True
-                    (out_root / "incremental_best_patch.diff").write_text(
-                        anchored, encoding="utf-8", newline="\n")
-                else:
-                    record["incremental_best_rejected"] = (
-                        f"variant_crashes {variant_crashes} > best "
-                        f"{best_crashes}; keeping prior best")
-            elif (best_incremental is not None
-                  and round_incremental_base is not None):
-                # The incremental attempt did not clear PoC/LSan or stress;
-                # keep the prior best snapshot as the next base unless ft
-                # collapsed or this patch is worse (same-level allowed).
-                record["incremental_best_kept"] = True
-        if outcome.verified and stress_clean:
+                reset_after = warm.reset_src()
+                record["reset_after_rc"] = getattr(reset_after, "rc", None)
+            stress_clean = (stress_record is None
+                            or stress_record.get("status") == "clean")
+            ft_collapsed_flag = is_ft_collapsed(outcome)
+            variant_crashes = stress_crashed_count(stress_record)
+            beam_candidate = PatchBeamCandidate(
+                diff_text=anchored,
+                strategy=(branch.name if branch is not None else f"round_{round_index}"),
+                parent_sha256=(
+                    hashlib.sha256(
+                        str(round_incremental_base.get("patch_text") or "").encode("utf-8")
+                    ).hexdigest()
+                    if round_incremental_base is not None else ""
+                ),
+                round_index=round_index,
+            )
+            beam_eval = PatchBeamEvaluation(
+                applied=bool(outcome.applied),
+                verified=bool(outcome.verified),
+                strict_verified=bool(outcome.verified and stress_clean),
+                poc_cleared=poc_clear,
+                leak_clean=(str(outcome.leak_check_status or "") == "clean"),
+                stress_clean=bool(stress_record is not None and stress_record.get("status") == "clean"),
+                ft_collapsed=ft_collapsed_flag,
+                variant_crashes=variant_crashes,
+                ft_baseline=outcome.ft_baseline,
+                ft_fixed=outcome.ft_fixed,
+                build_sha256=str(outcome.patched_build_sha256 or ""),
+                reasons=tuple(str(r) for r in (outcome.reasons or [])),
+            )
+            beam_entries.append((beam_candidate, beam_eval, record))
+            beam_entries.sort(key=lambda item: item[1].rank_key(), reverse=True)
+            beam_entries = beam_entries[: _beam_policy.beam_width]
+            beam_trace.append({
+                "round": round_index,
+                "branch": branch_idx,
+                "strategy": beam_candidate.strategy,
+                "patch_sha256": patch_sha,
+                **beam_eval.as_dict(),
+            })
+            if bool(getattr(args, "incremental_best_patch", False)):
+                ft_ok = ft_not_collapsed(outcome)
+                stress_status = (
+                    str(stress_record.get("status") or "")
+                    if isinstance(stress_record, dict) else "")
+                if not ft_ok:
+                    if len(round_branches) == 1 and best_incremental is not None:
+                        record["incremental_fallback"] = (
+                            "ft_collapsed_to_original_baseline")
+                        best_incremental = None
+                elif (poc_clear and outcome.leak_check_status == "clean"
+                      and stress_status == "bandaid_patch_bypassed"):
+                    record["incremental_variant_crashes"] = variant_crashes
+                    best_crashes = (
+                        int(best_incremental.get("variant_crashes", 0))
+                        if best_incremental is not None else None)
+                    if best_crashes is None or variant_crashes <= best_crashes:
+                        best_incremental = {
+                            "round": round_index,
+                            "patch_text": anchored,
+                            "variant_crashes": variant_crashes,
+                            "ft_baseline": outcome.ft_baseline,
+                            "ft_fixed": outcome.ft_fixed,
+                            "patch_sha256": patch_sha,
+                        }
+                        record["incremental_best_retained"] = True
+                        (out_root / "incremental_best_patch.diff").write_text(
+                            anchored, encoding="utf-8", newline="\n")
+                    else:
+                        record["incremental_best_rejected"] = (
+                            f"variant_crashes {variant_crashes} > best "
+                            f"{best_crashes}; keeping prior best")
+                elif (best_incremental is not None
+                      and round_incremental_base is not None):
+                    record["incremental_best_kept"] = True
+            round_branch_results.append(
+                (beam_eval, record, anchored, suggestion.diff_text, outcome, stress_record)
+            )
+            if outcome.verified and stress_clean:
+                strict_hit = True
+                break
+
+        if terminal_refusal is not None or strict_hit:
             break
-        feedback = feedback_for(outcome, patch_diff=anchored)
-        if stress_record is not None and not stress_clean:
-            feedback = format_stress_failure(stress_record) + "\n" + feedback
-        if outcome.patched_build_sha256 and (
-                outcome.patched_build_sha256 == previous_build_sha):
+        if not round_branch_results:
+            if len(round_branches) > 1:
+                consecutive_failures += 1
+            continue
+        round_branch_results.sort(key=lambda item: item[0].rank_key(), reverse=True)
+        _best_eval, _best_rec, best_anchored, best_raw, best_outcome, best_stress = round_branch_results[0]
+        final = (round_index, best_outcome)
+        last_failure_kind = classify_failure_kind(best_outcome, best_stress)
+        if best_stress is None or best_stress.get("status") == "clean":
+            best_stress_clean = True
+        else:
+            best_stress_clean = False
+        feedback = feedback_for(best_outcome, patch_diff=best_anchored)
+        if best_stress is not None and not best_stress_clean:
+            feedback = format_stress_failure(best_stress) + "\n" + feedback
+        if best_outcome.patched_build_sha256 and (
+                best_outcome.patched_build_sha256 == previous_build_sha):
             feedback = (
                 "the rebuild is byte-identical to your previous attempt "
-                f"(build sha {outcome.patched_build_sha256[:12]}), so this edit "
+                f"(build sha {best_outcome.patched_build_sha256[:12]}), so this edit "
                 "has no observable effect. Change the statement that performs "
                 "the unsafe operation itself.\n" + feedback)
-        if outcome.patched_build_sha256:
-            previous_build_sha = outcome.patched_build_sha256
+        if best_outcome.patched_build_sha256:
+            previous_build_sha = best_outcome.patched_build_sha256
         previous = PatchDiffAttempt(
             round_index=round_index,
-            diff_text=suggestion.diff_text,
+            diff_text=best_raw,
             feedback=feedback,
-            applies_cleanly=outcome.applied,
-            compile_ok=outcome.applied,
-            crash_cleared="poc_still_triggers" not in set(outcome.reasons),
+            applies_cleanly=best_outcome.applied,
+            compile_ok=best_outcome.applied,
+            crash_cleared="poc_still_triggers" not in set(best_outcome.reasons),
         )
-
-        success = bool(outcome.verified and stress_clean)
-        consecutive_failures = 0 if success else consecutive_failures + 1
-        # Every failed validation round now carries a precise sanitizer stack,
-        # LSan stack, or ft-collapse diagnosis. Keep the probe tool available
-        # but never hard-block the next submission on it (observed deadlock:
-        # probe_required -> compile_failed on the final step -> budget_exhausted).
+        consecutive_failures += 1
         require_probe = False
-        prior_observation = "" if success else feedback[:6000]
+        prior_observation = feedback[:6000]
 
     last_stress = next(
         (item.get("stress") for item in reversed(rounds) if item.get("stress")),
@@ -1494,6 +1732,19 @@ async def main_async(args: argparse.Namespace) -> int:
             commitment.suite_sha256 if commitment is not None else ""),
         "baseline_build_sha256": baseline_build_sha,
         "crash_scope_audit": crash_scope_audit,
+        "root_cause_scope": root_cause_scope_dict,
+        "diagnosis_context": diagnosis_context,
+        "beam_width": beam_width,
+        "beam_trace": beam_trace,
+        "beam_best": (
+            {
+                "strategy": beam_entries[0][0].strategy,
+                "round_index": beam_entries[0][0].round_index,
+                "patch_sha256": beam_entries[0][0].digest,
+                "evaluation": beam_entries[0][1].as_dict(),
+            }
+            if beam_entries else None
+        ),
         "investigator_harness_files": list(investigator_harness_files),
         "investigator_build_files": list(investigator_build_files),
         "escalation_rounds_used": escalation_rounds_used,
@@ -1629,6 +1880,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--incremental-best-patch", action="store_true",
         help="opt-in: keep the best stress-bypassed partial patch (PoC clear, "
              "LSan clean, ft not collapsed) as the next round's incremental base",
+    )
+    parser.add_argument(
+        "--beam-width", type=int, default=2,
+        help="Top-K orthogonal beam width on repair rounds (1=single branch, 2=Top-2 orthogonal strategies)",
+    )
+    parser.add_argument(
+        "--diagnosis-json", default="",
+        help="optional AnswersDenylist-clean Stage 3 RootCauseDiagnosis JSON to seed Round 1",
     )
     parser.add_argument(
         "--baseline-dir", default="",
