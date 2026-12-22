@@ -1,0 +1,31 @@
+"""Source fragment of discovery.py (executed in discovery module namespace)."""
+
+from __future__ import annotations
+
+class _DiscoveryPart07:
+    def _verify_hand_off(self, request: FuzzRequest, hand_off: list[dict], loop) -> list:
+        """Hand identity-bound crash candidates to the verification layer.
+
+        Called only when crashes were observed, a fixed source tree was supplied
+        and a verifier was injected. The verification layer owns the verdict;
+        discovery never promotes a candidate to CONFIRMED itself.
+        """
+        verdicts = []
+        vctx = VerificationContext(task_id=request.task_id, evidence=())
+        for item in hand_off:
+            location = VulnerabilityLocation(**(item["location"] or {"file_path": None}))
+            candidate = VulnerabilityCandidate(
+                vulnerability_id=item["vulnerability_id"],
+                task_id=request.task_id, target_id=request.target_id,
+                title=item["title"], vulnerability_type="fuzz_crash",
+                cwe_id=item.get("cwe_id"),
+                description="Observed fuzz crash; independent vuln-vs-fixed replay.",
+                location=location, source_agent="research.discovery",
+                source_type="dynamic", producer=type(self).__name__, confidence=0.5,
+                evidence_ids=item["evidence_ids"], metadata=item["metadata"],
+            )
+            future = asyncio.run_coroutine_threadsafe(
+                self.verifier.verify(candidate, vctx), loop,
+            )
+            verdicts.append(future.result(timeout=1800))
+        return verdicts

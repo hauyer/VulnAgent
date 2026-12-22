@@ -1,0 +1,901 @@
+"""Source fragment of discovery.py (executed in discovery module namespace)."""
+
+from __future__ import annotations
+
+from vulnagent.automation.longhaul_campaign import (
+    CampaignIdentity,
+    CHUNK_DEFERRED_BUDGET,
+    CHUNK_FAILED,
+    CHUNK_NO_LOG,
+    CHUNK_SIGNAL_EXIT,
+    CHUNK_TIMEOUT,
+    CHUNK_TARGET_CRASH,
+    ChunkResult,
+    LonghaulCampaign,
+    directory_sha256 as longhaul_directory_sha256,
+    identity_from_paths,
+    validate_checkpoint_receipt_chain,
+)
+from vulnagent.research.run_campaign import CampaignSession, RunBudget
+from vulnagent.research.research_memory import ResearchMemoryRepository
+from vulnagent.research.program_facts import mask_source_code
+from vulnagent.research.reachability import ReachabilitySummary
+from vulnagent.research.sink_catalog import SINK_TIER_ORDER
+from vulnagent.research.taint import TaintSummary
+from vulnagent.research.input_recipe import (
+    materialize_experiment_inputs,
+    resolve_binary_length_recipe,
+    resolve_json_capacity_recipe,
+)
+from vulnagent.research.coverage_layers import (
+    CoverageIdentity,
+    identity_from_cov_blob,
+    recompute_round_layers,
+)
+from vulnagent.research.turn_policy import (
+    EpisodeObservation,
+    TurnAction,
+    TurnMemoryAdvice,
+    decide_next_turn,
+)
+from vulnagent.research.direction_selection import (
+    DIRECTIONS as AUTONOMOUS_DIRECTIONS,
+    DirectionProbeObservation,
+    build_direction_probe_command,
+    parse_direction_probe,
+    select_direction,
+)
+from vulnagent.research.turn_loop import (
+    FocusActionReasoning,
+    TurnActionOutcome,
+    run_research_turns,
+)
+from vulnagent.research.decision_trace import DecisionTrace
+from vulnagent.research.hypothesis import Hypothesis
+from vulnagent.research.hypothesis_generator import (
+    scope_hypotheses_to_instrumented_universe,
+)
+from vulnagent.research.hypothesis_state import HypothesisLedger
+from vulnagent.research.model_helpers import (
+    HelperOutputError,
+    compact_facts_for_primary,
+    critic_gate,
+    critic_json_schema,
+    critic_prompt,
+    fact_extract_json_schema,
+    fact_extract_prompt,
+    helper_fact_candidates,
+    parse_critic_advisory,
+    parse_fact_selection,
+)
+from vulnagent.research.cmake_probe_cache import (
+    cmake_probe_memo_key,
+    find_legacy_cmake_probe_values,
+    parse_cmake_probe_cache,
+    read_completed_cmake_cache,
+    render_cmake_probe_init,
+)
+from vulnagent.research.direction_probe_memory import (
+    direction_probe_memo_key,
+    directory_sha256,
+    find_legacy_direction_probe,
+    restore_direction_probe,
+    store_direction_probe,
+)
+from vulnagent.research.memo_cache import ResearchMemoCache
+from vulnagent.research.callsite_status import build_callsite_facts
+from vulnagent.research.experiment_spec import (
+    ExperimentObservation,
+    build_experiment_spec,
+    run_spec,
+)
+from vulnagent.research.seed_synthesis import (
+    synthesize_grammar_seeds,
+)
+from vulnagent.verification.replay_job_builder import (
+    build_replay_job,
+    build_replay_job_from_crash_manifest,
+)
+from vulnagent.verification.behavior_regression import LegalSampleSpec
+from vulnagent.verification.replay_verifier import detect_signature, parse_access_class, parse_top_frame
+
+
+class _TaskEvidencePersistenceError(RequiredEvidencePersistenceError):
+    """Stop research execution when required Task Evidence cannot be stored."""
+
+
+def _legal_sample_specs_from_metadata(metadata: dict) -> list[LegalSampleSpec]:
+    """Normalise the target-ingestion ``legal_samples`` config into specs.
+
+    The target declares legal regression inputs on ingestion metadata as a list
+    of dicts: ``{"path", "expected_behavior", "oracle", "required"}``.  A bad /
+    missing entry is skipped (logged) rather than crashing the discovery loop;
+    the builder itself fails closed if a declared sample file is absent.
+    """
+    raw = metadata.get("legal_samples")
+    if not isinstance(raw, list):
+        return []
+    out: list[LegalSampleSpec] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            logger.warning("legal_samples entry is not a dict, skipped: %r", item)
+            continue
+        path = str(item.get("path") or "")
+        if not path:
+            logger.warning("legal_samples entry has no path, skipped: %r", item)
+            continue
+        oracle = item.get("oracle")
+        out.append(LegalSampleSpec(
+            path=path,
+            sha256=str(item.get("sha256") or ""),
+            expected_behavior=str(item.get("expected_behavior") or "clean_exit_with_output"),
+            oracle=dict(oracle) if isinstance(oracle, dict) else None,
+            required=bool(item.get("required", True)),
+        ))
+    return out
+
+
+def _osv_http_post(url: str, body: str) -> str:
+    """Real OSV ``http_post`` adapter using stdlib urllib.
+
+    Injected into :func:`vulnagent.research.cve_lookup.audit_crash` so the
+    upstream CVE audit actually queries https://api.osv.dev/v1/query instead of
+    always recording ``unavailable``. OSV requires an ``ecosystem`` field on
+    package queries; audit_crash sends only ``{"package": {"name": product}}``,
+    so this adapter injects ``ecosystem: "OSS-Fuzz"`` (the appropriate ecosystem
+    for a C/C++ fuzzing target) before POSTing. Any network/JSON failure
+    propagates as an exception, which ``audit_crash`` downgrades to
+    ``unavailable`` (unknown, never novel) -- we never fabricate a "novel"
+    result on a failed lookup.
+    """
+    import json as _json
+    import urllib.request as _urllib_request
+
+    parsed = _json.loads(body)
+    pkg = parsed.get("package")
+    if isinstance(pkg, dict) and "ecosystem" not in pkg:
+        pkg["ecosystem"] = "OSS-Fuzz"
+    body = _json.dumps(parsed)
+
+    req = _urllib_request.Request(
+        url, data=body.encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with _urllib_request.urlopen(req, timeout=20) as resp:  # noqa: S310 - fixed OSV URL
+        return resp.read().decode("utf-8", errors="replace")
+
+
+class _HarnessModel:
+    """Bridge the legacy synchronous generator to the configured BaseLLM."""
+
+    def __init__(self, llm: BaseLLM | None, loop: asyncio.AbstractEventLoop,
+                 budget=None) -> None:
+        self.llm, self.loop, self.budget = llm, loop, budget
+        self.calls = 0
+        self.last_response = None
+        self.last_error: BaseException | None = None
+        self.last_provider_attempts: tuple[object, ...] = ()
+        self.last_route: ModelRoute | None = None
+
+    def is_available(self) -> tuple[bool, str]:
+        enabled = self.llm is not None and not (
+            self.budget is not None and self.budget.available is not None
+            and self.budget.available <= 0.0
+        )
+        reason = "configured BaseLLM" if enabled else (
+            "model budget exhausted" if self.llm is not None
+            else "model generation disabled"
+        )
+        return enabled, reason
+
+    def generate(
+        self,
+        prompt: str,
+        model: str,
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.2,
+        response_format: dict | None = None,
+        reasoning_effort: str | None = None,
+        request_timeout_seconds: float | None = None,
+        system_prompt: str | None = None,
+    ) -> str:
+        if self.llm is None:
+            raise ValueError("model generation disabled")
+        # Harness generation needs a full C file (several entry calls); the
+        # BaseLLM default of 192 tokens truncates it mid-function, which every
+        # target then rejects as "unbalanced braces". 1024 tokens covers a
+        # complete harness.
+        reserved = None
+        reserve_seconds = 300.0 if reasoning_effort == "max" else 180.0
+        if request_timeout_seconds is not None:
+            reserve_seconds = min(reserve_seconds, request_timeout_seconds)
+        if self.budget is not None:
+            reserved = self.budget.reserve("model", reserve_seconds)
+            if reserved <= 0.0:
+                raise ValueError("model budget exhausted before request")
+        timeout_s = (
+            min(reserve_seconds, reserved)
+            if reserved is not None else reserve_seconds
+        )
+        if request_timeout_seconds is not None:
+            timeout_s = min(timeout_s, request_timeout_seconds)
+        started = time.monotonic()
+        future = None
+        tokens_used: int | None = None
+        self.last_response = None
+        self.last_error = None
+        self.last_provider_attempts = ()
+        try:
+            options: dict[str, object] = {
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }
+            if system_prompt:
+                options["system_prompt"] = system_prompt
+            if response_format is not None:
+                options["response_format"] = response_format
+            if reasoning_effort is not None:
+                options["reasoning_effort"] = reasoning_effort
+            self.calls += 1
+            future = asyncio.run_coroutine_threadsafe(
+                self.llm.generate_with_usage(prompt, **options), self.loop,
+            )
+            response = future.result(timeout=timeout_s)
+            self.last_response = response
+            self.last_provider_attempts = tuple(
+                getattr(response, "provider_attempts", ()) or ()
+            )
+            tokens_used = response.usage.total_tokens
+            if not response.content_is_final:
+                raise _NonFinalModelResponseError("non-final model output rejected")
+            return response.text
+        except Exception as exc:
+            self.last_error = exc
+            error_usage = getattr(exc, "usage", None)
+            if tokens_used is None and error_usage is not None:
+                tokens_used = getattr(error_usage, "total_tokens", None)
+            self.last_provider_attempts = tuple(
+                getattr(exc, "attempts", ())
+                or getattr(exc, "provider_attempts", ())
+                or ()
+            )
+            if future is not None:
+                future.cancel()
+            category = _safe_provider_failure_category(exc)
+            raise ValueError(f"configured model failed: {category}") from exc
+        finally:
+            if self.budget is not None:
+                self.budget.settle(
+                    "model", wall_seconds=time.monotonic() - started,
+                    calls=1, tokens=tokens_used,
+                )
+
+
+def _source_files(root: Path) -> list[str]:
+    """Bind source/build inputs, excluding compiler outputs and VCS internals."""
+    extensions = {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".cmake", ".in", ".ac", ".am"}
+    names = {"CMakeLists.txt", "Makefile", "configure", "meson.build"}
+    return [str(p.resolve()) for p in sorted(root.rglob("*"))
+            if p.is_file() and not any(part in {".git", "build", "buildtree-fixed"} for part in p.relative_to(root).parts)
+            and (p.suffix.lower() in extensions or p.name in names)]
+
+
+def _extract_stack_frames(log: str, limit: int = 12) -> list[str]:
+    """Pull symbolicated ``#N 0x... in func ...`` lines out of an ASan log."""
+    frames: list[str] = []
+    for line in (log or "").splitlines():
+        s = line.strip()
+        if s.startswith("#") and "0x" in s:
+            frames.append(s)
+            if len(frames) >= limit:
+                break
+    return frames
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+
+def _normalized_source_path(value: str) -> str:
+    text = str(value or "").replace("\\", "/").casefold()
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _taint_context_for_location(
+    summary: TaintSummary | None,
+    *,
+    file: str,
+    line: int,
+    type_origin: str = "",
+    harness_validated: bool = True,
+) -> dict[str, object] | None:
+    """Return path-backed taint context for a candidate location, or ``None``.
+
+    Association is by the sink callsite's own ``file:line``. A candidate that
+    cannot be tied to a concrete sink callsite gets no context (never a
+    fabricated one); ``budget_exhausted`` / ``unknown`` summaries are not paths.
+
+    E2/E3: the *annotation* confidence is capped (``min``) when
+    ``type_origin=undetermined`` or the harness was not validated. The
+    underlying path/status are untouched; this is the same information, only
+    rated no higher than ``low``.
+    """
+    if summary is None or summary.status != "path_found" or not file or not line:
+        return None
+    target = _normalized_source_path(file)
+    if not target:
+        return None
+    matches = []
+    for taint_path in summary.paths:
+        sink_file = _normalized_source_path(taint_path.sink.file)
+        if taint_path.sink.line != line:
+            continue
+        if (
+            sink_file == target
+            or sink_file.endswith("/" + target)
+            or target.endswith("/" + sink_file)
+        ):
+            matches.append(taint_path)
+    if not matches:
+        return None
+    best = min(matches, key=lambda item: (
+        SINK_TIER_ORDER.index(item.sink.tier)
+        if item.sink.tier in SINK_TIER_ORDER else len(SINK_TIER_ORDER),
+        item.path_len,
+        item.path_id,
+    ))
+    return {
+        "taint_status": "path_found",
+        "path_id": best.path_id,
+        "callsite_id": best.sink.callsite_id,
+        "source_kind": best.source.kind,
+        "sink_tier": best.sink.tier,
+        "sink_subtype": best.sink.subtype,
+        "confidence": cap_taint_confidence(
+            best.confidence,
+            type_origin=type_origin,
+            harness_validated=harness_validated,
+        ),
+    }
+
+
+def _reachable_unobserved_sinks(
+    summary: ReachabilitySummary | None,
+    uncovered: set[str],
+) -> list[str]:
+    """Intersect reachable sinks with the uncovered function set (read-only)."""
+    if summary is None:
+        return []
+    return sorted(set(summary.reachable_sinks) & set(uncovered))
+
+
+def _runner_output_artifacts(
+    workspace: Path,
+    reference: str | Path | None,
+) -> tuple[Path | None, list[dict[str, object]]]:
+    """Validate bounded Runner output files and return recovery-checkable refs."""
+    if not isinstance(reference, (str, Path)) or not str(reference):
+        return None, []
+    try:
+        workspace_root = workspace.resolve(strict=True)
+        raw_path = Path(reference)
+        manifest_path = raw_path if raw_path.is_absolute() else workspace_root / raw_path
+        if manifest_path.is_symlink():
+            return None, []
+        manifest_path = manifest_path.resolve(strict=True)
+        manifest_path.relative_to(workspace_root)
+        raw_manifest = manifest_path.read_bytes()
+        if len(raw_manifest) > 64 * 1024:
+            return None, []
+        manifest = json.loads(raw_manifest)
+        streams = manifest.get("streams") if isinstance(manifest, dict) else None
+        if (not isinstance(manifest, dict)
+                or manifest.get("schema") != "vulnagent-runner-output/1"
+                or not isinstance(streams, dict)):
+            return None, []
+        refs: list[dict[str, object]] = []
+        for stream_name, role in (
+            ("stdout", "runner_stdout"),
+            ("stderr", "runner_stderr"),
+        ):
+            stream = streams.get(stream_name)
+            if not isinstance(stream, dict):
+                return None, []
+            relative = stream.get("path")
+            digest = stream.get("stored_sha256")
+            stored_bytes = stream.get("bytes_stored")
+            if (not isinstance(relative, str) or not relative
+                    or "\\" in relative):
+                return None, []
+            relative_path = PurePosixPath(relative)
+            if (relative_path.is_absolute()
+                    or any(part in {".", ".."} for part in relative_path.parts)
+                    or type(stored_bytes) is not int
+                    or stored_bytes < 0
+                    or stored_bytes > MAX_RUNNER_OUTPUT_BYTES_PER_STREAM
+                    or not isinstance(digest, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+                return None, []
+            artifact_path = manifest_path.parent.joinpath(*relative_path.parts)
+            if artifact_path.is_symlink() or not artifact_path.is_file():
+                return None, []
+            artifact_path = artifact_path.resolve(strict=True)
+            artifact_path.relative_to(workspace_root)
+            if artifact_path.stat().st_size != stored_bytes:
+                return None, []
+            artifact_digest = _sha256_file(artifact_path)
+            if artifact_digest != digest:
+                return None, []
+            refs.append({
+                "role": role,
+                "path": str(artifact_path),
+                "sha256": artifact_digest,
+            })
+        refs.append({
+            "role": "runner_output_manifest",
+            "path": str(manifest_path),
+            "sha256": hashlib.sha256(raw_manifest).hexdigest(),
+            "validate_inventory": True,
+        })
+        return manifest_path, refs
+    except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError):
+        return None, []
+
+
+# Names (relative to the run workspace) whose on-disk artifacts MUST be sealed
+# against the active harness version before a closed-loop improvement starts
+# overwriting them.  R2 / P0-B.
+_RUN_ARTIFACT_DIRS = ("rounds", "crashes", "build")
+_FUZZ_RESULT_CHECKPOINT_SCHEMA = "discovery-fuzz-result-checkpoint/1"
+_FUZZ_RESULT_CHECKPOINT_MAX_BYTES = 1_000_000
+#: AUD-18 D2 / LONGHAUL-ROBUST T4: preparation now covers admission + index
+#: build + taint + harness build + seed harvest + direction triage, and is NOT
+#: charged to the fuzz ``wall_cap``. Measured on the formal research path
+#: (2026-11-05): 332.4 s + 309.9 s build + 72.0 s triage = 714.3 s; 1200 s keeps
+#: a 1.68x margin above the measured worst case without hiding a real overrun.
+_PREPARATION_WALL_CAP_SECONDS = 1200.0
+
+
+def _preparation_overrun(elapsed_seconds: float) -> bool:
+    """AUD-18 D2: True when preparation exceeded its own hard bound."""
+
+    return elapsed_seconds > _PREPARATION_WALL_CAP_SECONDS
+
+
+def _preparation_stage(elapsed_seconds: float) -> dict:
+    """AUD-18 D2: the preparation record carrying the measured cost.
+
+    ``budget_exhausted`` here is fail-closed evidence, not a degraded success:
+    the caller returns before any fuzz campaign exists.
+    """
+
+    return {
+        "status": (
+            "budget_exhausted"
+            if _preparation_overrun(elapsed_seconds)
+            else "prepared"
+        ),
+        "elapsed_seconds": round(elapsed_seconds, 3),
+        "wall_cap_seconds": _PREPARATION_WALL_CAP_SECONDS,
+        "charged_to_fuzz_cap": False,
+    }
+
+
+def _restore_run_artifacts(workspace: Path, version: int) -> None:
+    """Restore the ACTIVE ``workspace/{rounds,crashes,build}`` view from the
+    sealed ``*-v{version}`` snapshot.
+
+    Used when an improvement is rejected / errored / cancelled: the active view
+    must become exactly that version again -- never ep1's logs next to the new
+    binary.  The sealed snapshot is the single source of truth, so the live view
+    cannot drift.  A missing sealed dir is treated as empty.
+    """
+    for name in _RUN_ARTIFACT_DIRS:
+        active = workspace / name
+        if active.exists():
+            shutil.rmtree(active)
+        sealed = workspace / f"{name}-v{version}"
+        if sealed.is_dir():
+            shutil.copytree(sealed, active)
+
+
+def _seal_active_artifacts_once(workspace: Path, version: int) -> None:
+    """Seal the live ``rounds/crashes/build`` into ``*-v{version}`` the FIRST
+    time a new improvement is about to overwrite them -- and NEVER again.
+
+    Stage A / guide 3.A item 4: a later probe/fuzz block legitimately
+    overwrites the live dirs (its own evidence is already sealed as its own
+    EpisodeRecord).  Re-sealing those live dirs into an existing version
+    snapshot would either raise :class:`SealConflictError` or, worse, mix the
+    later block's logs into that version's authoritative evidence.  An existing
+    snapshot is the immutable truth; we only create it when it does not exist
+    yet.
+    """
+    for name in _RUN_ARTIFACT_DIRS:
+        dst = workspace / f"{name}-v{version}"
+        if dst.is_dir():
+            continue  # authoritative snapshot already sealed; never touch it
+        src = workspace / name
+        if not src.is_dir():
+            continue
+        try:
+            seal_directory(src, dst)
+        except SealConflictError as exc:  # pragma: no cover - defensive
+            logger.error("seal conflict at version %s: %s", version, exc)
+            raise
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeRecord:
+    """One sealed, append-only record of one executed action block.
+
+    Every action (initial run, accepted/rejected improvement, probe, fuzz,
+    longhaul chunk) produces EXACTLY one of these immediately after the block
+    finishes -- BEFORE the next action block overwrites the active
+    ``workspace/rounds`` / ``workspace/crashes`` dirs.  Crash clustering later
+    iterates the union of these records; it never re-reads the then-active dirs
+    (which a later probe/fuzz block had already overwritten).
+
+    Internal DTO only: nothing here touches ``vulnagent.contracts``.
+
+    Attributes:
+        episode_id: unique id of the block (never a fixed ``ep1`` alias).
+        attempt_id: monotonic attempt counter persisted in the workspace.
+        kind: initial | improve_accepted | improve_rejected | probe | fuzz |
+            longhaul_chunk.
+        action_seq: global execution order inside this run.
+        harness_version: harness version that produced this block.
+        build_id: content address of the build that produced it.
+        rounds_dir: sealed host dir containing ``round_{i}.log`` /
+            ``chunk_{i}.log``.
+        crashes_dir: sealed host dir containing the crash inputs.
+        log_name_pattern: ``"round"`` (short EpisodeRunner blocks) or
+            ``"chunk"`` (longhaul chunks) -- the hand-off MUST look up the log
+            under this exact name, not a hard-coded ``round_{i}.log``.
+        crashes: the CrashRecords this block produced.
+        verdict: RunVerdict label for the block.
+        spent_seconds: real wall seconds the block burned.
+        coverage_status: coverage layer status of the block.
+    """
+
+    episode_id: str
+    attempt_id: int
+    kind: str
+    action_seq: int
+    harness_version: int
+    build_id: str
+    rounds_dir: str
+    crashes_dir: str
+    log_name_pattern: str
+    crashes: tuple = ()
+    verdict: str = "clean"
+    spent_seconds: float = 0.0
+    coverage_status: str = "unavailable"
+    #: Immutable harness snapshot that produced this block: host dir + the
+    #: per-file sha256 manifest. A rejected improvement keeps both so a crash
+    #: it produced can still be mapped back to the exact harness bytes.
+    harness_dir: str = ""
+    harness_files_sha256: dict = field(default_factory=dict)
+    #: Actual measured sha256 of the generated fuzz binary (NOT the harness
+    #: hash and NOT a tail of the compile log) -- together with the harness
+    #: snapshot this is the build identity the block ran.
+    binary_sha256: str = ""
+    build_command: str = ""
+    source_snapshot_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class BuildRecord:
+    """Content-addressed identity of ONE successful build.
+
+    Stage A / guide 3.A item 3: the old ``build_id`` was
+    ``sha256(harness_sha | last-4KiB-of-compile-log)`` -- neither the produced
+    binary nor the full build materials.  This record is measured ONCE after a
+    build succeeds (binary sha256 + build-log sha256 + harness identity +
+    source snapshot) and every EpisodeRecord of that build references THE SAME
+    record (by :attr:`build_id`).
+
+    Internal DTO only: nothing here touches ``vulnagent.contracts``.
+    """
+
+    version: int
+    build_id: str
+    binary_sha256: str
+    build_command: str
+    build_log_sha256: str
+    harness_dir: str
+    harness_sha256: str
+    source_snapshot_id: str
+
+    def to_dict(self) -> dict:
+        return {
+            "version": self.version, "build_id": self.build_id,
+            "binary_sha256": self.binary_sha256, "build_command": self.build_command,
+            "build_log_sha256": self.build_log_sha256, "harness_dir": self.harness_dir,
+            "harness_sha256": self.harness_sha256,
+            "source_snapshot_id": self.source_snapshot_id,
+        }
+
+
+def _seal_episode_record(workspace: Path, *, episode_id: str, attempt_id: int,
+                         kind: str, action_seq: int, harness_version: int,
+                         build_id: str, log_name_pattern: str,
+                         crashes: tuple, verdict: str,
+                         spent_seconds: float, coverage_status: str,
+                         harness_dir: str = "",
+                         harness_files_sha256: dict | None = None,
+                         binary_sha256: str = "", build_command: str = "",
+                         source_snapshot_id: str = "",
+                         rounds_source: str | Path | None = None,
+                         crashes_source: str | Path | None = None) -> EpisodeRecord:
+    """Seal the active ``rounds``/``crashes`` dirs under
+    ``workspace/episodes/<episode_id>/`` and return the immutable EpisodeRecord.
+
+    MUST be called immediately after the action block finishes, before the
+    next block overwrites the active dirs.  Because ``episode_id`` is unique per
+    action, the seal target can never collide with a previous record -- and
+    :func:`seal_directory` raises on content conflict instead of overwriting
+    prior evidence.  A missing active dir degrades to an empty sealed dir
+    rather than fabricating evidence.
+    """
+    episodes_root = workspace / "episodes"
+    if episodes_root.is_symlink():
+        raise ValueError("Episode root directory cannot be a symlink")
+    episodes_root.mkdir(parents=True, exist_ok=True)
+    ep_dir = episodes_root / episode_id
+    ep_dir.mkdir(exist_ok=False)
+    rounds_src = Path(rounds_source) if rounds_source is not None else workspace / "rounds"
+    crashes_src = Path(crashes_source) if crashes_source is not None else workspace / "crashes"
+    rounds_dst = ep_dir / "rounds"
+    crashes_dst = ep_dir / "crashes"
+    if rounds_src.is_symlink() or crashes_src.is_symlink():
+        raise ValueError("active Episode artifact directory cannot be a symlink")
+    if rounds_src.exists() and not rounds_src.is_dir():
+        raise ValueError("active Episode rounds path is not a directory")
+    if crashes_src.exists() and not crashes_src.is_dir():
+        raise ValueError("active Episode crashes path is not a directory")
+    if rounds_src.is_dir():
+        seal_directory(rounds_src, rounds_dst)
+    else:
+        rounds_dst.mkdir()
+    if crashes_src.is_dir():
+        seal_directory(crashes_src, crashes_dst)
+    else:
+        crashes_dst.mkdir()
+    return EpisodeRecord(
+        episode_id=episode_id, attempt_id=attempt_id, kind=kind,
+        action_seq=action_seq, harness_version=harness_version,
+        build_id=build_id, rounds_dir=str(rounds_dst),
+        crashes_dir=str(crashes_dst), log_name_pattern=log_name_pattern,
+        crashes=tuple(crashes), verdict=verdict,
+        spent_seconds=spent_seconds, coverage_status=coverage_status,
+        harness_dir=harness_dir,
+        harness_files_sha256=dict(harness_files_sha256 or {}),
+        binary_sha256=binary_sha256, build_command=build_command,
+        source_snapshot_id=source_snapshot_id,
+    )
+
+
+def _seal_chunk_episode(workspace: Path, *, result, attempt_id: int,
+                        action_seq: int, version: int, brec,
+                        crashes: tuple,
+                        rounds_source: str | Path | None = None,
+                        crashes_source: str | Path | None = None) -> EpisodeRecord:
+    """Seal ONE longhaul chunk's OWN artifacts into ``episodes/<episode_id>/``.
+
+    Guide 3.B: Discovery receives every :class:`ChunkResult` on the spot and
+    seals it immediately -- BEFORE the next chunk overwrites the active
+    ``rounds/`` / ``crashes/`` dirs.  Unlike :func:`_seal_episode_record` (which
+    copies whole dirs), this copies ONLY this chunk's own log file
+    (``chunk_{index}.log``) and ONLY the crash inputs this chunk produced, so a
+    later chunk's artifacts never leak into an earlier chunk's record.
+
+    Robustness (AGENTS.md §10): a missing log file or crash input, a corrupt
+    copy or a permission error is logged and degrades to an empty sealed dir;
+    it never raises out of this function into the campaign loop.  The chunk's
+    own status (``no_log`` / ``failed`` / ...) already states what happened.
+    """
+    rounds_dst = workspace / "episodes" / result.episode_id / "rounds"
+    crashes_dst = workspace / "episodes" / result.episode_id / "crashes"
+    rounds_dst.mkdir(parents=True, exist_ok=True)
+    crashes_dst.mkdir(parents=True, exist_ok=True)
+
+    rounds_root = Path(rounds_source) if rounds_source is not None else workspace / "rounds"
+    crashes_root = Path(crashes_source) if crashes_source is not None else workspace / "crashes"
+    log_src = rounds_root / f"chunk_{result.index}.log"
+    try:
+        if log_src.is_file():
+            shutil.copyfile(log_src, rounds_dst / f"chunk_{result.index}.log")
+        else:
+            logger.warning(
+                "chunk %d log missing on host at %s; sealed episode %s carries "
+                "no log (its status already says so)",
+                result.index, log_src, result.episode_id)
+    except OSError as exc:
+        logger.error("failed to seal chunk %d log: %s", result.index, exc)
+
+    for name in result.new_crash_names:
+        crash_src = crashes_root / name
+        try:
+            if crash_src.is_file():
+                shutil.copyfile(crash_src, crashes_dst / name)
+            else:
+                logger.warning("chunk %d crash input %s missing on host",
+                               result.index, name)
+        except OSError as exc:
+            logger.error("failed to seal chunk crash %s: %s", name, exc)
+
+    hfiles: dict = {}
+    hdir_str = ""
+    if brec is not None:
+        hdir_str = str(getattr(brec, "harness_dir", "") or "")
+        try:
+            hdir = Path(hdir_str)
+            if hdir.is_dir():
+                hfiles = {p.name: sha256_hex(p)
+                           for p in sorted(hdir.iterdir()) if p.is_file()}
+        except OSError as exc:
+            logger.warning("harness snapshot manifest read failed: %s", exc)
+
+    return EpisodeRecord(
+        episode_id=result.episode_id, attempt_id=attempt_id,
+        kind="longhaul_chunk", action_seq=action_seq,
+        harness_version=version,
+        build_id=getattr(brec, "build_id", "") or "",
+        rounds_dir=str(rounds_dst), crashes_dir=str(crashes_dst),
+        log_name_pattern="chunk", crashes=crashes, verdict=result.status,
+        spent_seconds=float(result.spent_seconds),
+        coverage_status=("ok" if result.ft_after is not None else "unavailable"),
+        harness_dir=hdir_str, harness_files_sha256=hfiles,
+        binary_sha256=getattr(brec, "binary_sha256", "") or "",
+        build_command=getattr(brec, "build_command", "") or "",
+        source_snapshot_id=getattr(brec, "source_snapshot_id", "") or "",
+    )
+
+
+_HARNESS_STDOUT_WRITE_RE = re.compile(
+    r"\b(?:printf|puts|putchar|putc)\s*\(|"
+    r"\b(?:fprintf|fputs|fputc|fwrite)\s*\([^;]*?\bstdout\b"
+)
+
+
+def _smoke_output_assessment(
+    smoke_log: str, harness_text: str,
+) -> dict[str, object]:
+    """Attribute smoke output volume, without trusting the harness name.
+
+    A smoke run executes at most a couple of units, so output beyond the quota
+    means "this writes on every execution". Static stdout call sites in the
+    harness source separate a harness defect from a chatty target; the two get
+    different diagnostics but both stop the campaign (fail-closed).
+    """
+    raw = smoke_log.encode("utf-8", "replace")
+    assessment: dict[str, object] = {
+        "schema": "smoke-output-quota/1",
+        "bytes": len(raw),
+        "quota_bytes": _SMOKE_OUTPUT_QUOTA_BYTES,
+        "status": "within_quota",
+    }
+    if len(raw) <= _SMOKE_OUTPUT_QUOTA_BYTES:
+        return assessment
+    stripped = re.sub(r"/\*.*?\*/|//[^\n]*", " ", harness_text, flags=re.S)
+    sites = len(_HARNESS_STDOUT_WRITE_RE.findall(stripped))
+    assessment.update({
+        "status": "quota_exceeded",
+        "attribution": "harness" if sites else "target",
+        "attribution_basis": (
+            f"{sites} stdout write site(s) in the harness source"
+            if sites else
+            "no stdout write site in the harness source; the target itself writes"
+        ),
+        "sample": smoke_log[:_SMOKE_OUTPUT_SAMPLE_BYTES],
+    })
+    return assessment
+
+
+def _smoke_output_diagnostic(assessment: dict[str, object]) -> str:
+    """Human- and machine-readable reason for a quota-exceeded smoke run."""
+    attribution = str(assessment.get("attribution") or "unknown")
+    if attribution == "harness":
+        hint = (
+            "the harness writes output on every execution; remove its print "
+            "calls -- a fuzz harness must stay silent"
+        )
+    else:
+        hint = (
+            "the target writes output on every execution; quiet or redirect its "
+            "logging before fuzzing, otherwise the round log is pure noise"
+        )
+    return (
+        f"smoke output quota exceeded ({attribution}): "
+        f"{assessment.get('bytes')} bytes > {assessment.get('quota_bytes')}; {hint}"
+    )
+
+
+def _truncate_round_logs(episode_dir: Path) -> list[dict[str, object]]:
+    """Cap sealed round logs and leave an explicit truncation record.
+
+    The file keeps its first ``_ROUND_LOG_TRUNCATE_BYTES``; the original size
+    and the kept size are written next to it as ``<log>.truncation.json`` and
+    into the episode manifest, so downstream consumers know the evidence is
+    incomplete instead of assuming the log is whole.
+    """
+    rounds_dir = episode_dir / "rounds"
+    truncated: list[dict[str, object]] = []
+    if rounds_dir.is_symlink() or not rounds_dir.is_dir():
+        return truncated
+    for path in sorted(rounds_dir.glob("*.log")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        original_bytes = path.stat().st_size
+        if original_bytes <= _ROUND_LOG_TRUNCATE_BYTES:
+            continue
+        with path.open("rb") as stream:
+            head = stream.read(_ROUND_LOG_TRUNCATE_BYTES)
+        temporary = path.with_name(f".{path.name}.truncate.tmp")
+        with temporary.open("wb") as stream:
+            stream.write(head)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        row: dict[str, object] = {
+            "schema": "round-log-truncation/1",
+            "path": f"rounds/{path.name}",
+            "truncated": True,
+            "original_bytes": original_bytes,
+            "kept_bytes": len(head),
+            "reason": "round log exceeded the per-log cap; later bytes were dropped",
+        }
+        sidecar = path.with_name(f"{path.name}.truncation.json")
+        sidecar.write_text(
+            json.dumps(row, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        truncated.append(row)
+    return truncated
+
+
+def _episode_file_inventory(episode_dir: Path) -> list[dict[str, object]]:
+    """Return a bounded content inventory for one sealed episode directory."""
+    inventory: list[dict[str, object]] = []
+    inventory_bytes = 0
+    for root_name in ("rounds", "crashes"):
+        root = episode_dir / root_name
+        if not root.exists():
+            continue
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError(f"Episode {root_name} directory is invalid")
+        for path in sorted(root.rglob("*")):
+            if path.is_symlink():
+                raise ValueError("Episode contains a symlink")
+            if path.is_dir():
+                continue
+            if not path.is_file():
+                raise ValueError("Episode contains a non-regular file")
+            relative = path.relative_to(episode_dir).as_posix()
+            digest = hashlib.sha256()
+            size = 0
+            with path.open("rb") as stream:
+                for block in iter(lambda: stream.read(65536), b""):
+                    size += len(block)
+                    if inventory_bytes + size > 64 * 1024 * 1024:
+                        raise ValueError("Episode artifact inventory exceeds limits")
+                    digest.update(block)
+            inventory_bytes += size
+            inventory.append({
+                "path": relative,
+                "size_bytes": size,
+                "sha256": digest.hexdigest(),
+            })
+            if len(inventory) > 4096 or inventory_bytes > 64 * 1024 * 1024:
+                raise ValueError("Episode artifact inventory exceeds limits")
+    return inventory

@@ -1647,6 +1647,9 @@ class ArvoCaseRunner:
         # synthesise hypothesis-targeted boundary inputs and detonate them once
         # before the fuzz budget starts. Default off keeps the historical path
         # byte-identical.
+        # Zero-token coverage QA dictionary: merge source switch-case /
+        # protocol keyword constants into auto.dict and ws/fuzzer.dict.
+        auto_dict: bool = True,
         source_guided_poc: bool = False,
         # Wave L2: when the measured coverage stops growing for
         # ``frontier_plateau_seconds``, spend a bounded value-profile /
@@ -1691,6 +1694,8 @@ class ArvoCaseRunner:
         self.seed_evolution_rounds = 0
         self.source_guided_poc = bool(source_guided_poc)
         self.source_guided_poc_report: dict[str, Any] = {}
+        self.auto_dict = bool(auto_dict)
+        self.auto_dict_report: dict[str, Any] = {}
         self.frontier_flipping = bool(frontier_flipping)
         self.frontier_plateau_seconds = max(1.0, float(frontier_plateau_seconds))
         self.frontier_burst_seconds = max(5, int(frontier_burst_seconds))
@@ -1852,6 +1857,7 @@ class ArvoCaseRunner:
         (self.out_dir / "seed_manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2),
             encoding="utf-8")
+        self._augment_auto_dict(info)
         self._record(
             "extract_seeds",
             "real documents shipped with the project reach the parser far "
@@ -1912,6 +1918,69 @@ class ArvoCaseRunner:
         parsed["rc"] = rc
         self._source_probe_cache = parsed
         return parsed
+
+    def _augment_auto_dict(self, info: dict[str, Any]) -> dict[str, Any]:
+        """Synthesize ``auto.dict`` from exported source and merge into dict."""
+        if not self.auto_dict:
+            return {"status": "disabled", "token_count": 0}
+        src_dir = self._ensure_src_export()
+        if src_dir is None:
+            self.auto_dict_report = {
+                "status": "source_unavailable",
+                "reason": "read-only /src export produced no files",
+                "token_count": 0,
+            }
+            return self.auto_dict_report
+        try:
+            from vulnagent.sandbox.auto_dict import (
+                generate_auto_dict,
+                merge_auto_dict_text,
+            )
+
+            fuzzer_dict = self.ws / "fuzzer.dict"
+            existing = (
+                fuzzer_dict.read_text(encoding="utf-8", errors="replace")
+                if fuzzer_dict.is_file() else ""
+            )
+            result = generate_auto_dict(src_dir, existing_dict_text=existing)
+            auto_path = self.ws / "auto.dict"
+            auto_path.write_text(result.dict_text, encoding="utf-8", newline="\n")
+            merged = merge_auto_dict_text(existing, result.dict_text)
+            if self.use_dict or not fuzzer_dict.is_file():
+                fuzzer_dict.write_text(merged, encoding="utf-8", newline="\n")
+            payload = {
+                "status": "ok",
+                "fuzzer": str(info.get("fuzzer") or ""),
+                "auto_dict_path": str(auto_path),
+                "merged_dict_path": str(fuzzer_dict),
+                "dict_tokens_merged": len(merged.splitlines()),
+                **result.as_dict(),
+            }
+            self.auto_dict_report = payload
+            (self.out_dir / "auto_dict_report.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            self._record(
+                "auto_dict",
+                "source switch-case/protocol keywords are deterministic benign "
+                "tokens for libFuzzer value profiling; no model tokens spent",
+                {"src_export": str(src_dir),
+                 "existing_dict_bytes": len(existing.encode("utf-8"))},
+                "bounded source scan (MultiLangProgramGraph) + merge auto.dict",
+                {"token_count": len(result.tokens),
+                 "source_files_scanned": result.source_files_scanned,
+                 "source_files_with_tokens": result.source_files_with_tokens},
+                "run -runs=0 / fuzz with -dict including auto.dict",
+            )
+            return payload
+        except Exception as exc:  # noqa: BLE001 - coverage QA is additive
+            self.auto_dict_report = {
+                "status": "error",
+                "error": f"{type(exc).__name__}: {exc}",
+                "token_count": 0,
+            }
+            return self.auto_dict_report
 
     def _ensure_src_export(self) -> Path | None:
         """Export a bounded read-only ``/src`` snapshot into the case out dir."""
@@ -2431,7 +2500,8 @@ class ArvoCaseRunner:
                 build_fuzz_cmd(
                     self.image_vul, info["fuzzer"], ws, info["dict"],
                     artifact_dir=artifact_dir, max_len=self.max_len,
-                    total_time=max(5, int(remaining))),
+                    total_time=max(5, int(remaining)),
+                    use_value_profile=True),
                 timeout=float(remaining + 240.0))
             elapsed = time.monotonic() - chunk_started
             self.total_fuzz_seconds_actual += min(elapsed, remaining)
@@ -2556,7 +2626,8 @@ class ArvoCaseRunner:
                 build_fuzz_cmd(
                     self.image_vul, info["fuzzer"], ws, info["dict"],
                     artifact_dir=artifact_dir, max_len=self.max_len,
-                    total_time=max(5, chunk_secs)),
+                    total_time=max(5, chunk_secs),
+                    use_value_profile=True),
                 timeout=float(chunk_secs + 240.0))
             elapsed = time.monotonic() - chunk_started
             # Budget accounting uses the requested chunk length, not wall
@@ -2909,7 +2980,8 @@ class ArvoCaseRunner:
                 build_fuzz_cmd(
                     self.image_vul, info["fuzzer"], ws, info["dict"],
                     artifact_dir="/ws/crash/", max_len=self.max_len,
-                    total_time=secs, fork=self.fork_workers),
+                    total_time=secs, fork=self.fork_workers,
+                    use_value_profile=True),
                 timeout=float(secs + 240.0))
             chunk_elapsed = time.monotonic() - chunk_started
             (self.out_dir / f"fuzz_fork_chunk_{idx:02d}.log").write_text(
@@ -4127,6 +4199,7 @@ def run_campaign(
     use_dict: bool = True,
     seed_evolution: bool = False,
     seed_evolution_max_rounds: int = 2,
+    auto_dict: bool = True,
     source_guided_poc: bool = False,
     frontier_flipping: bool = False,
     frontier_plateau_seconds: float = 45.0,
@@ -4157,6 +4230,7 @@ def run_campaign(
             use_dict=use_dict,
             seed_evolution=seed_evolution,
             seed_evolution_max_rounds=seed_evolution_max_rounds,
+            auto_dict=auto_dict,
             source_guided_poc=source_guided_poc,
             frontier_flipping=frontier_flipping,
             frontier_plateau_seconds=frontier_plateau_seconds,
@@ -4229,6 +4303,9 @@ def main(argv: list[str] | None = None) -> int:
         "--no-dict", action="store_true",
         help="ablation arm: skip the shipped .dict channel (harvest seeds stay)")
     p.add_argument(
+        "--no-auto-dict", dest="auto_dict", action="store_false", default=True,
+        help="disable source-derived auto.dict synthesis/merge (default on)")
+    p.add_argument(
         "--enable-source-guided-seeds", action="store_true",
         help="static-to-dynamic pass: read the vul image's /src, mine bounded "
              "hypotheses, synthesise boundary inputs in the sandbox and direct-"
@@ -4292,6 +4369,7 @@ def main(argv: list[str] | None = None) -> int:
         use_dict=not args.no_dict,
         seed_evolution=args.enable_seed_evolution,
         seed_evolution_max_rounds=args.seed_evolution_max_rounds,
+        auto_dict=args.auto_dict,
         source_guided_poc=args.enable_source_guided_seeds,
         frontier_flipping=args.enable_frontier_flipping,
         frontier_plateau_seconds=args.frontier_plateau_seconds,
