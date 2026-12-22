@@ -945,6 +945,60 @@ def _build_title_file_prebrief(
     return "\n".join(lines_out), prebrief_files
 
 
+def _merge_slice_first_seed_findings(
+    validated: list[dict[str, Any]],
+    seen: set[tuple[str, int, str, int]],
+    public: dict[str, Any],
+    source_root: Path,
+    browser: Any,
+    audit_bundle: dict[str, Any] | None,
+    *,
+    max_findings: int,
+) -> int:
+    """Merge disk-validated Slice-First packet seeds into ``validated``.
+
+    Seeds carry deterministic packet provenance and quoted guard context; they
+    are appended in packet score order and never overwrite real explorer pairs.
+    """
+    if not isinstance(audit_bundle, dict):
+        return 0
+    from vulnagent.benchmark.vulngym.slice_first import packet_seed_candidates
+
+    seeds = packet_seed_candidates(audit_bundle, source_root, public)
+    added = 0
+    for seed in seeds:
+        if len(validated) >= max(0, int(max_findings)):
+            break
+        ep = seed.get("entry_point") or {}
+        co = seed.get("critical_operation") or {}
+        ep_file = normalize_course_path(str(ep.get("file") or ""))
+        co_file = normalize_course_path(str(co.get("file") or ""))
+        ep_line = int(ep.get("line") or 0)
+        co_line = int(co.get("line") or 0)
+        snapped = validate_pair_on_disk(browser, ep_file, ep_line, co_file, co_line)
+        if snapped is None:
+            continue
+        ep_line, co_line = snapped
+        key = (ep_file, ep_line, co_file, co_line)
+        if key in seen:
+            continue
+        seen.add(key)
+        validated.append({
+            "repo_url": public.get("repo_url", ""),
+            "commit": public.get("commit", ""),
+            "origin": str(seed.get("origin") or "interactive_code_browser:slice_first_packet"),
+            "note": str(seed.get("note") or "")[:160],
+            "entry_point": {"file": ep_file, "line": ep_line},
+            "critical_operation": {"file": co_file, "line": co_line},
+            "l3_guard_context": str(seed.get("guard_context") or "")[:900],
+            "packet_kind": str(seed.get("packet_kind") or ""),
+            "packet_id": str(seed.get("packet_id") or ""),
+            "packet_score": float(seed.get("packet_score") or 0.0),
+        })
+        added += 1
+    return added
+
+
 def _rank_interactive_findings_for_top_k(
     validated: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -992,13 +1046,17 @@ def _rank_interactive_findings_for_top_k(
     }
 
     primary: list[int] = []
+    packet: list[int] = []
     backtrack: list[int] = []
     anchors: list[int] = []
     other: list[int] = []
+    packet_origins = {"interactive_code_browser:slice_first_packet"}
     for idx, item in enumerate(validated):
         org = str(item.get("origin") or "")
         if org in primary_origins:
             primary.append(idx)
+        elif org in packet_origins:
+            packet.append(idx)
         elif org in backtrack_origins:
             backtrack.append(idx)
         elif org in anchor_origins:
@@ -1034,15 +1092,19 @@ def _rank_interactive_findings_for_top_k(
 
     # Slots 1-4: Top diverse primary Explorer/Verifier pairs (<=2 per sink bucket).
     _try_pick(primary, max_take=4, max_per_bucket=2)
-    # Slots 5-6: Promote up to 2 cross-file boundary backtrack callers into Top-10.
+    # Slots 5-6: Deterministic Slice-First packet seeds (<=1 per sink bucket).
+    # When the explorer produced fewer than two grounded primaries, allow up
+    # to four packet anchors so a missed auth-gap/slice still reaches Top-10.
+    _try_pick(packet, max_take=(4 if len(selected) < 2 else 2), max_per_bucket=1)
+    # Slots 7-8: Promote up to 2 cross-file boundary backtrack callers into Top-10.
     _try_pick(backtrack, max_take=2, max_per_bucket=3)
-    # Slots 7-8: Promote up to 2 enclosing-signature anchors into Top-10.
+    # Slots 9-10: Promote up to 2 enclosing-signature anchors into Top-10.
     _try_pick(anchors, max_take=2, max_per_bucket=3)
-    # Slots 9-10: Fill remaining Top-10 slots with diverse primary pairs (<=3 per bucket).
+    # Fill remaining Top-10 slots with diverse primary pairs (<=3 per bucket).
     _try_pick(primary, max_take=10 - len(selected), max_per_bucket=3)
 
     # Append all remaining candidates losslessly in original priority order.
-    for pool in (primary, backtrack, anchors, other):
+    for pool in (primary, packet, backtrack, anchors, other):
         for idx in pool:
             if idx not in used:
                 selected.append(idx)
@@ -1097,11 +1159,13 @@ async def _run_dual_parallel_localization(
     enable_frontier_exchange: bool = True,
     route_slice_clues: str = "",
     route_slice_telemetry: dict[str, Any] | None = None,
+    audit_bundle: dict[str, Any] | None = None,
+    slice_first_telemetry: dict[str, Any] | None = None,
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
     reranker: Any | None = None,
     enable_skeptic: bool = False,
-    skeptic_top_k: int = 8,
+    skeptic_top_k: int = 10,
     neural_reranker: Any | None = None,
     semantic_telemetry: dict[str, Any] | None = None,
     enable_observation_compaction: bool = True,
@@ -2162,6 +2226,19 @@ async def _run_dual_parallel_localization(
             "critical_operation": {"file": co_f, "line": co_l},
         })
 
+    packet_seed_added = _merge_slice_first_seed_findings(
+        validated,
+        seen,
+        public,
+        source_root,
+        browser,
+        audit_bundle,
+        max_findings=cap + 4,
+    )
+    if isinstance(slice_first_telemetry, dict):
+        slice_first_telemetry["packet_seed_added"] = packet_seed_added
+        slice_first_telemetry["validated_after_packet_seeds"] = len(validated)
+
     # Same lossless diversity rerank the single-explorer path already applies:
     # without it, derived expansions (graph/mitm, enclosing anchors, caller
     # backtracking) can occupy every Top-5 slot ahead of the pairs the branches
@@ -2263,6 +2340,7 @@ async def _run_dual_parallel_localization(
         "guard_falsifier_summary": guard_falsifier_summary,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "route_slice_telemetry": dict(route_slice_telemetry or {}),
+        "slice_first_telemetry": dict(slice_first_telemetry or {}),
         "rerank_telemetry": rerank_telemetry,
         "neural_rerank_telemetry": neural_telemetry,
         "semantic_search_telemetry": dict(semantic_telemetry or {}),
@@ -2336,9 +2414,10 @@ async def interactive_localize_with_code_browser(
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
     enable_skeptic: bool = False,
-    skeptic_top_k: int = 8,
+    skeptic_top_k: int = 10,
     semantic_index: Any | None = None,
     neural_reranker: Any | None = None,
+    audit_bundle: dict[str, Any] | None = None,
     enable_repo_atlas: bool = True,
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
@@ -2418,6 +2497,82 @@ async def interactive_localize_with_code_browser(
         PurePosixPath(hit.relpath).parent.as_posix().lower()
         for hit in (seed_hits or [])[:12]
     }
+    slice_first_telemetry: dict[str, Any] = {
+        "enabled": isinstance(audit_bundle, dict),
+        "status": "disabled",
+        "packet_seed_count": 0,
+        "packet_brief_chars": 0,
+    }
+    packet_brief = ""
+    if isinstance(audit_bundle, dict):
+        from vulnagent.benchmark.vulngym.slice_first import format_packet_brief
+
+        summary = audit_bundle.get("summary") or {}
+        packet_brief = format_packet_brief(audit_bundle)
+        slice_first_telemetry.update({
+            "status": "ready",
+            "schema": str(audit_bundle.get("schema") or ""),
+            "auth_gap_packets": len(audit_bundle.get("auth_gaps") or []),
+            "slice_packets": len(audit_bundle.get("slices") or []),
+            "config_packets": len(audit_bundle.get("configs") or []),
+            "packet_brief_chars": len(packet_brief),
+            "summary": {
+                "routes": int(summary.get("routes") or 0),
+                "public_apis": int(summary.get("public_apis") or 0),
+                "symbols": int(summary.get("symbols") or 0),
+                "auth_gaps": int(summary.get("auth_gaps") or 0),
+                "slices": int(summary.get("slices") or 0),
+                "configs": int(summary.get("configs") or 0),
+            },
+        })
+        for idx, gap in enumerate(list(audit_bundle.get("auth_gaps") or [])[:10]):
+            route = gap.get("route") or {}
+            graph.upsert_node(
+                FactNode(
+                    fact_id=f"slice_first:auth_gap:{idx}",
+                    kind=FactKind.CONTROL_GAP.value,
+                    title=(
+                        f"{route.get('file')}:{route.get('line')} "
+                        f"{gap.get('cwe_guess')} {route.get('method')} {route.get('path')}"
+                    ),
+                    summary=str(gap.get("reason") or "")[:220],
+                    status="observed",
+                    source_agent="auth_matrix_analyzer",
+                    metadata={
+                        "file": route.get("file", ""),
+                        "line": route.get("line", 0),
+                        "handler_line": gap.get("handler_line", 0),
+                        "missing_auth": bool(gap.get("missing_auth")),
+                        "missing_ownership": bool(gap.get("missing_ownership")),
+                    },
+                )
+            )
+            graph.add_edge(f"slice_first:auth_gap:{idx}", "advisory:public", "derived_from")
+        for idx, packet in enumerate(list(audit_bundle.get("slices") or [])[:10]):
+            graph.upsert_node(
+                FactNode(
+                    fact_id=f"slice_first:slice:{idx}",
+                    kind=FactKind.CODE_LOCATION.value,
+                    title=(
+                        f"{packet.get('entry_file')}:{packet.get('entry_line')} -> "
+                        f"{packet.get('sink_symbol')} @ {packet.get('sink_file')}:"
+                        f"{packet.get('sink_line')}"
+                    ),
+                    summary=(
+                        f"{packet.get('cwe_guess')} unguarded={packet.get('unguarded')} "
+                        f"hops={packet.get('hop_count')}"
+                    ),
+                    status="observed",
+                    source_agent="repo_slice_engine",
+                    metadata={
+                        "entry_file": packet.get("entry_file", ""),
+                        "entry_line": packet.get("entry_line", 0),
+                        "sink_file": packet.get("sink_file", ""),
+                        "sink_line": packet.get("sink_line", 0),
+                    },
+                )
+            )
+            graph.add_edge(f"slice_first:slice:{idx}", "advisory:public", "derived_from")
 
     def _anomaly_relevance(anomaly: dict[str, Any]) -> int:
         haystack = " ".join([
@@ -2442,6 +2597,8 @@ async def interactive_localize_with_code_browser(
     route_slice_clues, route_slice_telemetry = _route_slice_clues(
         source_root, ranked_anomalies, seed_hits=seed_hits,
     )
+    if packet_brief:
+        route_slice_clues = "\n".join(part for part in (route_slice_clues, packet_brief) if part)
     injectable_anomalies: list[dict[str, Any]] = []
     for anomaly in ranked_anomalies:
         if len(injectable_anomalies) >= 3:
@@ -2451,6 +2608,28 @@ async def interactive_localize_with_code_browser(
         # pollute Turn 1 FactGraph.
         if _anomaly_relevance(anomaly) > 0:
             injectable_anomalies.append(anomaly)
+    if isinstance(audit_bundle, dict) and localization_strategy != "dual_parallel":
+        for gap in list(audit_bundle.get("auth_gaps") or [])[:8]:
+            route = gap.get("route") or {}
+            missing = []
+            if gap.get("missing_auth"):
+                missing.append("auth")
+            if gap.get("missing_ownership"):
+                missing.append("ownership")
+            ref = (gap.get("sibling_reference") or {}).get("route") or {}
+            injectable_anomalies.append({
+                "file": str(route.get("file") or ""),
+                "line": int(route.get("line") or 0),
+                "method": str(route.get("method") or ""),
+                "route_path": str(route.get("path") or ""),
+                "missing_guards": missing or ["auth"],
+                "peer_count": int(gap.get("sibling_count") or 0),
+                "protected_sibling_examples": [
+                    f"{ref.get('method', '')} {ref.get('path', '')}".strip()
+                ] if ref else [],
+                "snippet": str(gap.get("endpoint_snippet") or "")[:200],
+                "source": "auth_matrix_analyzer",
+            })
     if localization_strategy != "dual_parallel":
         for idx, anomaly in enumerate(injectable_anomalies):
             graph.upsert_node(
@@ -2566,6 +2745,8 @@ async def interactive_localize_with_code_browser(
             escalation_llm=escalation_llm,
             enable_tiered_escalation=enable_tiered_escalation,
             phase_timings=phase_timings,
+            audit_bundle=audit_bundle,
+            slice_first_telemetry=slice_first_telemetry,
         )
 
     _add_phase_timing(phase_timings, "pre_retrieval", phase_started)
@@ -2712,6 +2893,16 @@ async def interactive_localize_with_code_browser(
                     if loc_file and loc_file in {ep_file, co_file}:
                         graph.add_edge(cand_id, str(loc["fact_id"]), "supported_by")
                         break
+
+    slice_first_telemetry["packet_seed_added"] = _merge_slice_first_seed_findings(
+        validated,
+        seen,
+        public,
+        source_root,
+        browser,
+        audit_bundle,
+        max_findings=max(1, int(max_findings)) + 4,
+    )
 
     # Stage-2 FactGraph-grounded EndpointGroundingVerifier (adaptive trigger).
     verifier_trace: dict[str, Any] = {"status": "disabled"}
@@ -3042,6 +3233,7 @@ async def interactive_localize_with_code_browser(
         "endpoint_verifier": verifier_trace,
         "sibling_route_anomalies_scanned": sibling_diff.get("anomaly_count", 0),
         "route_slice_telemetry": dict(route_slice_telemetry or {}),
+        "slice_first_telemetry": dict(slice_first_telemetry),
         "neural_rerank_telemetry": neural_telemetry,
         "semantic_search_telemetry": dict(semantic_telemetry or {}),
         "phase_timings_seconds": dict(phase_timings),

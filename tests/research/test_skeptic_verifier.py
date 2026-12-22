@@ -295,8 +295,8 @@ def test_adapter_and_cli_expose_the_skeptic_switch():
     assert "skeptic_top_k" in public_params
     args = batch._build_parser().parse_args(
         ["--vendor", "vendor", "--out", "out"])
-    assert args.enable_skeptic is False
-    assert args.skeptic_top_k == 8
+    assert args.enable_skeptic is True
+    assert args.skeptic_top_k == 10
 
 
 def test_every_kwarg_passed_to_the_dual_localizer_exists_on_it():

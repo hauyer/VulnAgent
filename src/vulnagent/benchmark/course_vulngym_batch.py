@@ -1738,7 +1738,8 @@ class CourseVulnGymBatchRunner:
         ensemble_passes: int = 1,
         reranker: Any | None = None,
         enable_skeptic: bool = False,
-        skeptic_top_k: int = 8,
+        skeptic_top_k: int = 10,
+        enable_slice_first: bool = True,
         enable_repo_atlas: bool = True,
         enable_trace_calls_tool: bool = True,
         enable_micro_poc_tool: bool = True,
@@ -1847,6 +1848,8 @@ class CourseVulnGymBatchRunner:
         self.reranker = reranker
         self.enable_skeptic = bool(enable_skeptic)
         self.skeptic_top_k = max(1, int(skeptic_top_k))
+        self.enable_slice_first = bool(enable_slice_first)
+        self._audit_bundle_cache: dict[str, dict[str, Any] | None] = {}
         self.enable_repo_atlas = bool(enable_repo_atlas)
         self.enable_trace_calls_tool = bool(enable_trace_calls_tool)
         self.enable_micro_poc_tool = bool(enable_micro_poc_tool)
@@ -2363,11 +2366,13 @@ class CourseVulnGymBatchRunner:
                 )
                 neural_reranker = self._neural_reranker_for(
                     src_root, task_scope=f"{self.run_id}:{entry_id}")
+                audit_bundle = self._audit_bundle_for_root(src_root)
                 interactive_findings, interactive_trace = (
                     await interactive_localize_with_code_browser(
                         public,
                         src_root,
                         self.llm,
+                        audit_bundle=audit_bundle,
                         max_turns=self.interactive_max_turns,
                         max_findings=min(48, self.max_findings_per_entry),
                         seed_hits=ranked,
@@ -3268,6 +3273,28 @@ class CourseVulnGymBatchRunner:
         return clone
 
     # ------------------------------------------------------- neural retrieval
+    def _audit_bundle_for_root(self, source_root: str | Path) -> dict[str, Any] | None:
+        """Build (once per source tree) the deterministic Slice-First package."""
+        if not self.enable_slice_first:
+            return None
+        try:
+            key = str(Path(source_root).resolve())
+        except Exception:  # noqa: BLE001
+            key = str(source_root)
+        if key in self._audit_bundle_cache:
+            return self._audit_bundle_cache[key]
+        try:
+            from vulnagent.benchmark.vulngym.slice_first import build_audit_bundle
+
+            bundle = build_audit_bundle(Path(source_root))
+        except Exception as exc:  # noqa: BLE001 - deterministic audit is optional
+            LOGGER.warning(
+                "slice-first audit bundle failed for %s: %s: %s",
+                source_root, type(exc).__name__, exc)
+            bundle = None
+        self._audit_bundle_cache[key] = bundle
+        return bundle
+
     def _retrieval(self, *, task_scope: str | None = None) -> Any | None:
         """Lazily build the retrieval client; ``None`` means "unavailable".
 
@@ -4897,11 +4924,20 @@ def _build_parser() -> argparse.ArgumentParser:
                         "frozen linear model from configs/reranker")
     p.add_argument("--reranker-config", default="configs/reranker/vulngym_linear_v1.json",
                    help="frozen reranker JSON used when --reranker linear_v1")
-    p.add_argument("--enable-skeptic", action="store_true", default=False,
+    p.add_argument("--enable-skeptic", action="store_true", default=True,
                    help="review the top candidates with the evidence-grounded "
-                        "skeptic; only disk-verified refutations are demoted")
-    p.add_argument("--skeptic-top-k", type=int, default=8,
-                   help="how many ranked candidates the skeptic reviews (default 8)")
+                        "skeptic (default on; disk-verified refutations only)")
+    p.add_argument("--no-skeptic", dest="enable_skeptic", action="store_false",
+                   help="disable the Top-10 skeptic arbitration pass")
+    p.add_argument("--skeptic-top-k", type=int, default=10,
+                   help="how many ranked candidates the skeptic reviews (default 10)")
+    p.add_argument("--slice-first", dest="enable_slice_first",
+                   action="store_true", default=True,
+                   help="run the deterministic AuthMatrix/Slice/ConfigSurface "
+                        "packet builder before exploration (default on)")
+    p.add_argument("--no-slice-first", dest="enable_slice_first",
+                   action="store_false",
+                   help="disable the Slice-First deterministic packet builder")
     p.add_argument("--no-repo-atlas", dest="enable_repo_atlas",
                    action="store_false", default=True,
                    help="disable the Turn-0 repository atlas injection")
@@ -4929,9 +4965,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="opt in to the bge-m3 function index: Turn-0 semantic "
                         "prebrief plus the code.semantic_search tool "
                         "(caches under _external/semantic_cache)")
-    p.add_argument("--neural-rerank", action="store_true", default=False,
-                   help="opt in to bge-reranker-v2-m3 source-card rerank fused "
-                        "with the heuristic order via a fixed RRF")
+    p.add_argument("--neural-rerank", action="store_true", default=True,
+                   help="bge-reranker-v2-m3 source-card rerank fused with the "
+                        "heuristic order via a fixed RRF (default on)")
+    p.add_argument("--no-neural-rerank", dest="neural_rerank",
+                   action="store_false",
+                   help="disable the neural source-card reranker")
     p.add_argument("--selection-mode",
                    choices=("blind_public", "reference_assisted"),
                    default="blind_public",
@@ -5028,6 +5067,14 @@ def main(argv: list[str] | None = None) -> int:
             updates["deepseek_base_url"] = args.base_url
         if updates:
             settings = settings.model_copy(update=updates)
+        # Explicit remote-rerank opt-in plus selected neural rerank means the
+        # Slice-First path should not silently block every rerank because the
+        # provider does not report usage; Settings default stays False.
+        if (args.neural_rerank
+                and bool(getattr(settings, "remote_rerank_enabled", False))
+                and not bool(getattr(settings, "rerank_allow_unmetered_usage", False))):
+            settings = settings.model_copy(
+                update={"rerank_allow_unmetered_usage": True})
         router = LLMRouter.from_settings(settings)
         llm = router.get("deepseek")
         escalation_llm = router.get("escalation")
@@ -5058,6 +5105,7 @@ def main(argv: list[str] | None = None) -> int:
         reranker=reranker,
         enable_skeptic=args.enable_skeptic,
         skeptic_top_k=args.skeptic_top_k,
+        enable_slice_first=args.enable_slice_first,
         enable_repo_atlas=args.enable_repo_atlas,
         enable_trace_calls_tool=args.enable_trace_calls_tool,
         enable_micro_poc_tool=args.enable_micro_poc_tool,
