@@ -794,9 +794,17 @@ class SkepticVerifier:
             async with semaphore:
                 review.model_calls += 1
                 try:
+                    candidate_deadline = min(
+                        deadline,
+                        time.monotonic() + self.per_candidate_timeout_seconds,
+                    )
                     payload = await asyncio.wait_for(
                         self._judge(
-                            candidate, llm=judge_llm, review=review),
+                            candidate,
+                            llm=judge_llm,
+                            review=review,
+                            candidate_deadline=candidate_deadline,
+                        ),
                         timeout=min(remaining, self.per_candidate_timeout_seconds),
                     )
                     if (
@@ -809,8 +817,12 @@ class SkepticVerifier:
                             primary.downgraded
                             and primary.reason.startswith("deterministic_check_failed")
                         ):
-                            remaining = deadline - time.monotonic()
-                            if remaining <= 0:
+                            remaining = min(
+                                deadline - time.monotonic(),
+                                candidate_deadline - time.monotonic(),
+                            )
+                            min_retry = min(45.0, self.per_candidate_timeout_seconds * 0.35)
+                            if remaining < min_retry:
                                 review.budget_exhausted += 1
                                 return primary
                             review.arbitration_calls += 1
@@ -1199,6 +1211,7 @@ class SkepticVerifier:
         *,
         llm: Any = None,
         review: SkepticReview | None = None,
+        candidate_deadline: float | None = None,
     ) -> dict[str, Any] | None:
         """Model stage only: one structured call, one bigger-budget retry.
 
@@ -1233,8 +1246,17 @@ class SkepticVerifier:
                     prompt, target_llm, review=review)
                 if payload is not None:
                     return payload
+                if (
+                    candidate_deadline is not None
+                    and (candidate_deadline - time.monotonic())
+                    < min(45.0, self.per_candidate_timeout_seconds * 0.35)
+                ):
+                    return None
         payload = None
-        for budget in (self.max_output_tokens, self.retry_max_output_tokens):
+        min_retry = min(45.0, self.per_candidate_timeout_seconds * 0.35)
+        for idx, budget in enumerate((self.max_output_tokens, self.retry_max_output_tokens)):
+            if idx > 0 and candidate_deadline is not None and (candidate_deadline - time.monotonic()) < min_retry:
+                break
             text = await self._ask(prompt, budget, llm=target_llm)
             candidate_payload = extract_json_object(text)
             if candidate_payload is not None and "verdict" in candidate_payload:

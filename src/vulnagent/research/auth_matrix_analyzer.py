@@ -31,6 +31,8 @@ __all__ = [
     "AuthMatrix",
     "AuthMatrixAnalyzer",
     "EndpointAuthFacts",
+    "analyze_auth_matrix",
+    "locate_handler_critical_line",
 ]
 
 _MAX_SOURCE_BYTES = 2 * 1024 * 1024
@@ -71,6 +73,33 @@ _SENSITIVE_RE = re.compile(
 _PATH_PARAM_RE = re.compile(r"(?:\{[^/}]+\}|<[^/]+>|:[A-Za-z_][A-Za-z0-9_]*)")
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
+_CRITICAL_HIGH_RE = re.compile(
+    r"\b(?:removeSession|remove|delete|destroy|unlink|rm|rmdir|writeFile|"
+    r"writeFileSync|os\.Remove|os\.RemoveAll|os\.WriteFile|os\.OpenFile|"
+    r"os\.Create|exec|execFile|execSync|spawn|subprocess|system|popen|eval|"
+    r"push|pull|copy|createModel|deleteModel|signout|revoke|terminate|"
+    r"executeTool|handleRequest|query|execute|insert|update|save|store|"
+    r"setConfig|updateConfig|proxy|fetch|axios|requests\.|httpx\.|http\.Do|"
+    r"sendFile|send_file|readFile|readFileSync)\b",
+    re.IGNORECASE,
+)
+_CRITICAL_MEDIUM_RE = re.compile(
+    r"\b(?:res\.json|res\.send|res\.status\(\s*2\d\d\s*\)|c\.JSON|c\.String|"
+    r"c\.Data|w\.Write|json\.NewEncoder|return\s+\{|jsonify|JSONResponse|"
+    r"FileResponse|StreamingResponse|send_from_directory)\b",
+    re.IGNORECASE,
+)
+_NON_CRITICAL_LINE_RE = re.compile(
+    r"^\s*(?://|#|/\*|\*|\*/|logger\.|log\.|slog\.|console\.|print\(|"
+    r"fmt\.Print|if\s*\(?\s*!|return\s*;?\s*$|\}\s*else|catch\s*\(|"
+    r"res\.status\(\s*(?:4\d\d|5\d\d)\b|c\.JSON\(\s*http\.Status(?:Bad|Unauth|Forbid|NotFound|Internal))",
+    re.IGNORECASE,
+)
+_ROUTE_REG_HANDLER_RE = re.compile(
+    r"""\.(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|Any|HandleFunc|Handle|all|route)\s*\([^,]+,\s*([^)]+)\)""",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class EndpointAuthFacts:
@@ -86,6 +115,8 @@ class EndpointAuthFacts:
     helper_nodes: tuple[str, ...] = ()
     requires_ownership: bool = False
     handler_line: int = 0
+    critical_file: str = ""
+    critical_line: int = 0
     source_sha256: str = ""
     snippet: str = ""
 
@@ -101,6 +132,8 @@ class EndpointAuthFacts:
             "helper_nodes": list(self.helper_nodes),
             "requires_ownership": self.requires_ownership,
             "handler_line": self.handler_line,
+            "critical_file": self.critical_file,
+            "critical_line": self.critical_line,
             "source_sha256": self.source_sha256,
             "snippet": self.snippet,
         }
@@ -130,6 +163,8 @@ class AuthGapPacket:
     endpoint_snippet: str
     endpoint_source_sha256: str
     handler_line: int = 0
+    critical_file: str = ""
+    critical_line: int = 0
     sibling_reference: dict[str, Any] | None = None
     signals: tuple[str, ...] = ()
 
@@ -155,6 +190,8 @@ class AuthGapPacket:
             "endpoint_snippet": self.endpoint_snippet,
             "endpoint_source_sha256": self.endpoint_source_sha256,
             "handler_line": self.handler_line,
+            "critical_file": self.critical_file,
+            "critical_line": self.critical_line,
             "sibling_reference": self.sibling_reference,
             "signals": list(self.signals),
         }
@@ -228,6 +265,218 @@ def _symbol_header(node: SymbolNode) -> str:
     return "\n".join(item for item in chunks if item)
 
 
+def _inline_block_end(lines: list[str], start_line: int, max_span: int = 120) -> int:
+    """Find the closing line of a braced or indented block starting at ``start_line``."""
+    total = len(lines)
+    start = max(1, min(int(start_line or 1), total))
+    limit = min(total, start + max_span)
+    depth = 0
+    seen_brace = False
+    for idx in range(start, limit + 1):
+        line = lines[idx - 1]
+        for ch in line:
+            if ch == "{":
+                depth += 1
+                seen_brace = True
+            elif ch == "}":
+                depth -= 1
+                if seen_brace and depth <= 0:
+                    return idx
+    if seen_brace:
+        return limit
+    # Indentation-based fallback (Python def/async def or decorator).
+    header = lines[start - 1]
+    base_indent = len(header) - len(header.lstrip(" \t"))
+    end = start
+    for idx in range(start + 1, limit + 1):
+        raw = lines[idx - 1]
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        if indent <= base_indent and not stripped.startswith(("@", ")", "]", "}")):
+            break
+        end = idx
+    return end
+
+
+def _pick_body_critical_line(
+    lines: list[str],
+    start_line: int,
+    end_line: int,
+    *,
+    route_line: int,
+) -> int:
+    """Locate the primary sensitive/mutating/response line inside a handler body.
+
+    Skips pure comment, logging and input-validation/4xx early-return lines so
+    an inline route callback or separate handler resolves to its actual
+    operation rather than collapsing onto the route registration line.
+    """
+    total = len(lines)
+    lo = max(1, int(start_line or 1))
+    hi = min(total, max(lo, int(end_line or lo)), lo + 120)
+    high_hit = 0
+    medium_hit = 0
+    fallback_stmt = 0
+    in_error_block = False
+    error_brace_depth = 0
+    for lineno in range(lo, hi + 1):
+        if lineno == route_line:
+            continue
+        raw = lines[lineno - 1]
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if in_error_block:
+            error_brace_depth += stripped.count("{") - stripped.count("}")
+            if error_brace_depth <= 0:
+                in_error_block = False
+            continue
+        if re.search(r"\b(?:400|401|403|404|500|StatusBadRequest|StatusUnauthorized|StatusForbidden|StatusNotFound)\b", stripped):
+            if "{" in stripped and "}" not in stripped:
+                in_error_block = True
+                error_brace_depth = stripped.count("{") - stripped.count("}")
+            continue
+        if _NON_CRITICAL_LINE_RE.match(stripped):
+            continue
+        if stripped in {"{", "}", "});", "};", "try {", "else {", "finally {"}:
+            continue
+        if _CRITICAL_HIGH_RE.search(stripped):
+            high_hit = lineno
+            break
+        if medium_hit == 0 and _CRITICAL_MEDIUM_RE.search(stripped):
+            medium_hit = lineno
+        elif fallback_stmt == 0 and "(" in stripped and not stripped.startswith(("const ", "let ", "var ", "type ")):
+            fallback_stmt = lineno
+    if high_hit:
+        return high_hit
+    if medium_hit:
+        return medium_hit
+    if fallback_stmt:
+        return fallback_stmt
+    return lo
+
+
+def _resolve_handler_symbol(
+    graph: MultiLangProgramGraph | None,
+    route_file: str,
+    route_line: int,
+    *,
+    handler_id: str = "",
+    handler_name: str = "",
+    route_line_text: str = "",
+) -> SymbolNode | None:
+    if graph is None:
+        return None
+    if handler_id:
+        node = graph.get_symbol(handler_id)
+        if node is not None and node.kind != "external":
+            return node
+    # Check routes recorded at (route_file, route_line).
+    norm_file = str(route_file or "").replace("\\", "/").lstrip("./")
+    for route in graph.extract_routes():
+        if route.file == norm_file and route.line == route_line:
+            if route.handler_id:
+                node = graph.get_symbol(route.handler_id)
+                if node is not None and node.kind != "external":
+                    return node
+            if not handler_name and route.handler:
+                handler_name = route.handler
+            break
+    candidate_name = str(handler_name or "").strip()
+    if not candidate_name and route_line_text:
+        m = _ROUTE_REG_HANDLER_RE.search(route_line_text)
+        if m:
+            args_tail = m.group(1).split(",")[-1].strip()
+            ident = re.search(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*$", args_tail)
+            if ident:
+                candidate_name = ident.group(1)
+    if not candidate_name or candidate_name.startswith("<") or "(" in candidate_name:
+        return None
+    short_name = candidate_name.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+    if not short_name:
+        return None
+    same_file: list[SymbolNode] = []
+    same_dir: list[SymbolNode] = []
+    route_dir = norm_file.rsplit("/", 1)[0] if "/" in norm_file else ""
+    for node in graph.symbols():
+        if node.kind not in {"function", "method"} or node.name != short_name:
+            continue
+        if node.file == norm_file:
+            same_file.append(node)
+        elif route_dir and (node.file.rsplit("/", 1)[0] if "/" in node.file else "") == route_dir:
+            same_dir.append(node)
+    if len(same_file) == 1:
+        return same_file[0]
+    if len(same_dir) == 1:
+        return same_dir[0]
+    return None
+
+
+def locate_handler_critical_line(
+    root: str | Path,
+    route_file: str,
+    route_line: int,
+    graph: MultiLangProgramGraph | None = None,
+    *,
+    handler_id: str = "",
+    handler_name: str = "",
+) -> tuple[str, int]:
+    """Deterministically resolve a route registration to its handler critical line.
+
+    Handles both separate handler functions (e.g. Go ``r.DELETE(..., s.DeleteHandler)``)
+    and inline route callbacks (e.g. Express ``app.delete('/mcp', async (...) => { ... })``).
+    Returns ``(critical_file, critical_line)`` using only on-disk facts.
+    """
+    base_root = Path(root).resolve()
+    norm_file = str(route_file or "").replace("\\", "/").lstrip("./")
+    line_no = max(1, int(route_line or 1))
+    route_path = (base_root / norm_file).resolve()
+    route_lines: list[str] = []
+    if route_path.is_relative_to(base_root) and route_path.is_file():
+        route_lines = _read_text(route_path).splitlines()
+    route_line_text = route_lines[line_no - 1] if 1 <= line_no <= len(route_lines) else ""
+
+    handler = _resolve_handler_symbol(
+        graph,
+        norm_file,
+        line_no,
+        handler_id=handler_id,
+        handler_name=handler_name,
+        route_line_text=route_line_text,
+    )
+    if handler is not None and handler.file:
+        h_path = (base_root / handler.file).resolve()
+        if h_path.is_relative_to(base_root) and h_path.is_file():
+            h_lines = route_lines if handler.file == norm_file else _read_text(h_path).splitlines()
+            start = max(1, int(handler.start_line or 1))
+            end = max(start, int(handler.end_line or start))
+            if end <= start + 1:
+                end = _inline_block_end(h_lines, start)
+            crit = _pick_body_critical_line(
+                h_lines,
+                start,
+                end,
+                route_line=line_no if handler.file == norm_file else -1,
+            )
+            if crit >= 1 and (handler.file != norm_file or crit != line_no):
+                return handler.file, crit
+            if handler.file != norm_file or start != line_no:
+                return handler.file, start
+
+    # Inline callback fallback when no SymbolNode was registered for the callback.
+    if route_lines and 1 <= line_no <= len(route_lines):
+        block_end = _inline_block_end(route_lines, line_no)
+        if block_end > line_no:
+            crit = _pick_body_critical_line(
+                route_lines, line_no, block_end, route_line=line_no,
+            )
+            if crit > line_no:
+                return norm_file, crit
+    return norm_file, line_no
+
+
 class AuthMatrixAnalyzer:
     """Build authorization facts and auth-gap packets for a repository."""
 
@@ -246,10 +495,25 @@ class AuthMatrixAnalyzer:
 
     def _endpoint_facts(self, route: RouteSpec) -> EndpointAuthFacts:
         file_text, digest, _ = self._route_source(route)
-        handler = self.graph.get_symbol(route.handler_id)
+        file_lines = file_text.splitlines()
+        route_line_text = (
+            file_lines[route.line - 1]
+            if 1 <= route.line <= len(file_lines) else ""
+        )
+        handler = _resolve_handler_symbol(
+            self.graph,
+            route.file,
+            route.line,
+            handler_id=route.handler_id,
+            handler_name=route.handler,
+            route_line_text=route_line_text,
+        )
         body_parts: list[str] = [handler.signature if handler else ""]
         if handler is not None:
             body_parts.append(_symbol_text(self.root, handler))
+        elif file_lines and 1 <= route.line <= len(file_lines):
+            block_end = _inline_block_end(file_lines, route.line)
+            body_parts.append(_snippet(file_text, route.line, block_end))
         helper_ids: list[str] = []
         if handler is not None:
             for successor in sorted(str(item) for item in self.graph.graph.successors(handler.id)):
@@ -288,8 +552,23 @@ class AuthMatrixAnalyzer:
                 for op in sensitive_ops
             )
         )
+        crit_file, crit_line = locate_handler_critical_line(
+            self.root,
+            route.file,
+            route.line,
+            self.graph,
+            handler_id=handler.id if handler is not None else route.handler_id,
+            handler_name=route.handler,
+        )
         if handler is not None:
-            endpoint_snippet = _snippet(file_text, handler.start_line, handler.end_line)
+            handler_text = (
+                file_text if handler.file == route.file
+                else _read_text((self.root / handler.file).resolve())
+            )
+            endpoint_snippet = _snippet(handler_text, handler.start_line, handler.end_line)
+        elif file_lines and 1 <= route.line <= len(file_lines):
+            block_end = _inline_block_end(file_lines, route.line)
+            endpoint_snippet = _snippet(file_text, route.line, block_end)
         else:
             endpoint_snippet = _snippet(file_text, route.line, route.line + 1)
         return EndpointAuthFacts(
@@ -303,6 +582,8 @@ class AuthMatrixAnalyzer:
             helper_nodes=tuple(helper_ids),
             requires_ownership=requires_ownership,
             handler_line=int(handler.start_line) if handler is not None else route.line,
+            critical_file=crit_file or route.file,
+            critical_line=int(crit_line or (handler.start_line if handler is not None else route.line)),
             source_sha256=digest,
             snippet=endpoint_snippet,
         )
@@ -463,6 +744,8 @@ class AuthMatrixAnalyzer:
                 endpoint_snippet=facts.snippet,
                 endpoint_source_sha256=facts.source_sha256,
                 handler_line=int(facts.handler_line or facts.route.line),
+                critical_file=facts.critical_file or facts.route.file,
+                critical_line=int(facts.critical_line or facts.handler_line or facts.route.line),
                 sibling_reference=self._sibling_reference(reference) if reference else None,
                 signals=facts.auth_signals or facts.ownership_signals,
             )

@@ -246,7 +246,7 @@ def test_adapter_defaults_use_slice_first_skeptic_top5() -> None:
     assert "audit_bundle" in public.parameters
     assert public.parameters["skeptic_top_k"].default == 5
     assert public.parameters["localization_strategy"].default == "single"
-    assert public.parameters["max_turns"].default == 3
+    assert public.parameters["max_turns"].default == 4
     dual = inspect.signature(adapter._run_dual_parallel_localization)
     assert "audit_bundle" in dual.parameters
     assert dual.parameters["skeptic_top_k"].default == 6
@@ -254,13 +254,13 @@ def test_adapter_defaults_use_slice_first_skeptic_top5() -> None:
     assert args.enable_skeptic is True
     assert args.skeptic_top_k == 5
     assert args.localization_strategy == "single"
-    assert args.interactive_max_turns == 3
+    assert args.interactive_max_turns == 4
     assert args.enable_slice_first is True
     assert args.neural_rerank is True
     runner_sig = inspect.signature(batch.CourseVulnGymBatchRunner.__init__)
     assert runner_sig.parameters["skeptic_top_k"].default == 5
     assert runner_sig.parameters["localization_strategy"].default == "single"
-    assert runner_sig.parameters["interactive_max_turns"].default == 3
+    assert runner_sig.parameters["interactive_max_turns"].default == 4
     assert runner_sig.parameters["enable_slice_first"].default is True
     assert args.reasoning_effort == "off"
     dual_args = batch._build_parser().parse_args([
@@ -349,7 +349,7 @@ def test_slice_review_llm_validates_disk_and_propagates_refusal(tmp_path: Path) 
         async def generate_with_usage(self, prompt: str, **kwargs):
             self.prompts.append(prompt)
             assert kwargs["reasoning_effort"] == "off"
-            assert kwargs["max_tokens"] == 700
+            assert kwargs["max_tokens"] == 1400
             pid = re.search(r"PACKET (\S+)", prompt).group(1)
             payload = [{
                 "packet_id": pid, "vulnerable": True,
@@ -553,7 +553,7 @@ def test_slice_review_top6_single_batch_and_no_typeerror_fallback(tmp_path: Path
             self.prompts.append(prompt)
             self.kwargs.append(kwargs)
             assert kwargs["reasoning_effort"] == "off"
-            assert kwargs["max_tokens"] == 700
+            assert kwargs["max_tokens"] == 1400
             pids = re.findall(r"PACKET (\S+)", prompt)
             assert len(pids) == 6
             return SimpleNamespace(

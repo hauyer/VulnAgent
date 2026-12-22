@@ -1090,6 +1090,73 @@ def _fallback_slice_first_seeds(
     return added
 
 
+_ROUTE_OR_DECL_LINE_RE = re.compile(
+    r"""(?:\.(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|Any|HandleFunc|Handle|all|route|api_route)\s*\(|"""
+    r"""^\s*(?:@[\w.]+\.(?:get|post|put|delete|patch|route|api_route)\b|(?:async\s+)?def\s+|func\s+))""",
+    re.IGNORECASE,
+)
+
+
+def _upgrade_degenerate_route_sinks(
+    validated: list[dict[str, Any]],
+    seen: set[tuple[str, int, str, int]],
+    source_root: Path,
+    browser: Any,
+    program_graph: Any,
+) -> int:
+    """Resolve degenerate ``file:L -> file:L`` route findings to their real handler/op line.
+
+    When an explorer or packet emits the exact same route-registration line as
+    both ``entry_point`` and ``critical_operation`` (e.g. ``r.DELETE(..., s.DeleteHandler)``
+    or an Express inline callback header), deterministically locate the handler
+    symbol or sensitive operation line inside its body on disk and upgrade the
+    ``critical_operation`` coordinate.
+    """
+    if not validated:
+        return 0
+    from vulnagent.research.auth_matrix_analyzer import locate_handler_critical_line
+
+    upgraded = 0
+    for item in validated:
+        ep = item.get("entry_point") or {}
+        co = item.get("critical_operation") or {}
+        ep_f = normalize_course_path(str(ep.get("file") or ""))
+        co_f = normalize_course_path(str(co.get("file") or ""))
+        ep_l = int(ep.get("line") or 0)
+        co_l = int(co.get("line") or 0)
+        if not ep_f or ep_f != co_f or ep_l < 1 or ep_l != co_l:
+            continue
+        target_path = (source_root / ep_f).resolve()
+        try:
+            if not target_path.is_relative_to(source_root.resolve()) or not target_path.is_file():
+                continue
+            lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        if not (1 <= ep_l <= len(lines)):
+            continue
+        if not _ROUTE_OR_DECL_LINE_RE.search(lines[ep_l - 1]):
+            continue
+        new_f, new_l = locate_handler_critical_line(
+            source_root, ep_f, ep_l, program_graph,
+        )
+        new_f = normalize_course_path(new_f)
+        if not new_f or new_l < 1 or (new_f == ep_f and new_l == ep_l):
+            continue
+        snapped = validate_pair_on_disk(browser, ep_f, ep_l, new_f, new_l)
+        if snapped is None:
+            continue
+        s_ep_l, s_co_l = snapped
+        new_key = (ep_f, s_ep_l, new_f, s_co_l)
+        if new_key in seen:
+            continue
+        seen.add(new_key)
+        item["entry_point"] = {"file": ep_f, "line": s_ep_l}
+        item["critical_operation"] = {"file": new_f, "line": s_co_l}
+        upgraded += 1
+    return upgraded
+
+
 def _rank_interactive_findings_for_top_k(
     validated: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -1191,6 +1258,7 @@ def _rank_interactive_findings_for_top_k(
         max_take: int,
         limit: int = 10,
         max_per_bucket: int | None = None,
+        max_per_pair: int | None = None,
         require_new_bucket: bool = False,
         require_new_pair: bool = False,
     ) -> int:
@@ -1209,6 +1277,8 @@ def _rank_interactive_findings_for_top_k(
                 continue
             if max_per_bucket is not None and bucket_counts.get(b, 0) >= max_per_bucket:
                 continue
+            if max_per_pair is not None and pair_counts.get(pair, 0) >= max_per_pair:
+                continue
             selected.append(idx)
             used.add(idx)
             bucket_counts[b] = bucket_counts.get(b, 0) + 1
@@ -1217,13 +1287,20 @@ def _rank_interactive_findings_for_top_k(
         return taken
 
     # Top-5: deduplicated primary findings (including slice_first_reviewed)
-    # ALWAYS come first.  Fill one per distinct sink bucket, then one per
-    # distinct (entry_file, sink_file) pair, before any derived variants.
+    # ALWAYS come first.  Fill one per distinct (entry_file, sink_file) pair
+    # first, then up to 2 per distinct pair with distinct sink buckets, before
+    # any derived variants so one noisy file cannot crowd out another hit.
     _try_pick(
-        primary, max_take=5, limit=5, require_new_bucket=True,
+        primary, max_take=5, limit=5, require_new_pair=True, require_new_bucket=True,
+    )
+    _try_pick(
+        primary, max_take=5, limit=5, max_per_pair=2, require_new_bucket=True,
     )
     _try_pick(
         primary, max_take=5, limit=5, require_new_pair=True,
+    )
+    _try_pick(
+        primary, max_take=5, limit=5, max_per_pair=2,
     )
     # Only if primary findings do not fill Top-5, add backtrack callers and
     # enclosing anchors (never multiple anchor clones ahead of primaries).
@@ -1393,8 +1470,12 @@ async def _run_skeptic_review(
             demote_verified_refutations,
         )
 
-        skeptic_fast_llm, skeptic_escalation_llm = _skeptic_models(
+        skeptic_fast_llm, _skeptic_escalation_llm = _skeptic_models(
             llm, llm_secondary, escalation_llm)
+        # Fast probe-free Skeptic stays purely on deepseek-v4-flash so a slow
+        # deepseek-v4.1-flash escalation call never stacks inside the 120s cap
+        # and leaves a cancelled/pending_reconciliation ledger entry.
+        skeptic_escalation_llm = None
         skeptic_timeout = 120.0
         verifier = SkepticVerifier(
             llm=skeptic_fast_llm,
@@ -2674,7 +2755,7 @@ async def interactive_localize_with_code_browser(
     root: str | Path,
     llm: Any,
     *,
-    max_turns: int = 3,
+    max_turns: int = 4,
     max_findings: int = 12,
     seed_hits: list[FileHit] | None = None,
     fuse_deterministic: bool = False,
@@ -3108,7 +3189,7 @@ async def interactive_localize_with_code_browser(
                 1,
                 min(
                     int(max_turns),
-                    3 if audit_has_packets and int(max_turns) == 10 else int(max_turns),
+                    4 if audit_has_packets and int(max_turns) == 10 else int(max_turns),
                 ),
             ),
             max_tool_calls_per_turn=4,
@@ -3289,6 +3370,15 @@ async def interactive_localize_with_code_browser(
         max_findings=max(1, int(max_findings)) + 24,
     )
     slice_first_telemetry["reviewed_candidates_added"] = reviewed_added
+    audit_bundle_graph = (
+        audit_bundle.get("program_graph")
+        if isinstance(audit_bundle, dict) else None
+    )
+    slice_first_telemetry["degenerate_route_sinks_upgraded"] = (
+        _upgrade_degenerate_route_sinks(
+            validated, seen, source_root, browser, audit_bundle_graph,
+        )
+    )
     # when the enclosing symbol start is >5 lines away (strictly non-redundant).
     enclosing_added = 0
     if validated and len(validated) < max_findings:

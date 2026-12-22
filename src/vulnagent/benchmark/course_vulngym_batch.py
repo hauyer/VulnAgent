@@ -1732,7 +1732,7 @@ class CourseVulnGymBatchRunner:
         max_output_tokens: int = 16_384,
         use_model: bool = True,
         localization_mode: str = "window",
-        interactive_max_turns: int = 3,
+        interactive_max_turns: int = 4,
         localization_strategy: str = "single",
         dual_max_turns: int = 7,
         ensemble_passes: int = 1,
@@ -4872,8 +4872,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "structural candidate pairs; "
                         "interactive_code_browser = multi-turn code-browser "
                         "agent reads/verifies the repository on disk")
-    p.add_argument("--interactive-max-turns", type=int, default=3,
-                   help="maximum interactive code-browser turns per entry (default: 3; v4 fast single path)")
+    p.add_argument("--interactive-max-turns", type=int, default=4,
+                   help="maximum interactive code-browser turns per entry (default: 4; strict_turn_cap=3 tool turns + finish)")
     p.add_argument(
         "--localization-strategy",
         choices=("dual_parallel", "single", "single_explorer", "single_with_verifier"),

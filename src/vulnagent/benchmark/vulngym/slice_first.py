@@ -340,8 +340,8 @@ def packet_seed_candidates(
         route = packet.get("route") or {}
         ep_file = str(route.get("file") or "")
         ep_line = int(route.get("line") or 0)
-        co_file = ep_file
-        co_line = int(packet.get("handler_line") or ep_line)
+        co_file = str(packet.get("critical_file") or ep_file)
+        co_line = int(packet.get("critical_line") or packet.get("handler_line") or ep_line)
         note = (
             f"{packet.get('cwe_guess')} {route.get('method')} {route.get('path')} "
             f"missing_auth={packet.get('missing_auth')} "
@@ -399,8 +399,8 @@ def _packet_review_entries(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
                 route = packet.get("route") or {}
                 ep_file = str(route.get("file") or "")
                 ep_line = int(route.get("line") or 0)
-                co_file = ep_file
-                co_line = int(packet.get("handler_line") or ep_line or 0)
+                co_file = str(packet.get("critical_file") or ep_file)
+                co_line = int(packet.get("critical_line") or packet.get("handler_line") or ep_line or 0)
                 summary = (
                     f"{packet.get('cwe_guess')} {route.get('method')} {route.get('path')} "
                     f"missing_auth={packet.get('missing_auth')} "
@@ -697,14 +697,58 @@ def _build_slice_review_prompt(
                     str(item) for item in (packet.get("call_path") or [])[:6]))
             lines.append("guards: " + json.dumps(
                 list(packet.get("guards") or [])[:4], ensure_ascii=False, default=str)[:400])
-        window_files = list(dict.fromkeys(
-            item for item in (entry["entry_file"], entry["sink_file"]) if item))
-        for rel in window_files[:2]:
-            target_line = entry["entry_line"] if rel == entry["entry_file"] else entry["sink_line"]
+        window_targets: list[tuple[str, int]] = []
+        for rel, ln in (
+            (entry["entry_file"], int(entry["entry_line"] or 0)),
+            (entry["sink_file"], int(entry["sink_line"] or 0)),
+        ):
+            if rel and ln > 0 and (rel, ln) not in window_targets:
+                window_targets.append((rel, ln))
+        for rel, target_line in window_targets[:2]:
             window = _compact_window(source_root, rel, target_line)
             if window:
                 lines.append(f"source_window {rel}:{target_line}\n{window}")
     return "\n".join(lines)
+
+
+def _recover_truncated_json_objects(raw: str) -> list[dict[str, Any]]:
+    """Recover complete top-level JSON objects from a truncated JSON array."""
+    recovered: list[dict[str, Any]] = []
+    in_str = False
+    escaped = False
+    depth = 0
+    obj_start = -1
+    for idx, ch in enumerate(raw):
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch == "{":
+            if depth == 0:
+                obj_start = idx
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and obj_start >= 0:
+                    snippet = raw[obj_start:idx + 1]
+                    try:
+                        parsed = json.loads(snippet)
+                    except (TypeError, ValueError):
+                        parsed = None
+                    if isinstance(parsed, dict) and (
+                        "packet_id" in parsed or "entry_file" in parsed or "vulnerable" in parsed
+                    ):
+                        recovered.append(parsed)
+                    obj_start = -1
+    return recovered
 
 
 def _parse_review_array(text: str) -> list[dict[str, Any]] | None:
@@ -725,6 +769,9 @@ def _parse_review_array(text: str) -> list[dict[str, Any]] | None:
             return [item for item in value if isinstance(item, dict)]
         if isinstance(value, dict) and isinstance(value.get("findings"), list):
             return [item for item in value["findings"] if isinstance(item, dict)]
+    recovered = _recover_truncated_json_objects(raw)
+    if recovered:
+        return recovered
     return None
 
 
@@ -738,7 +785,7 @@ async def review_audit_bundle_with_llm(
     max_slices: int = 15,
     max_configs: int = 3,
     batch_size: int = 6,
-    max_tokens: int = 700,
+    max_tokens: int = 1400,
     reasoning_effort: str = "off",
     prebrief_files: Sequence[str] | None = None,
     max_packets: int = 6,
@@ -793,6 +840,18 @@ async def review_audit_bundle_with_llm(
     )
     cap = max(0, min(int(max_packets), int(batch_size), 6))
     selected = [entry for _rel, entry in ranked[:cap]]
+    if not selected and cap > 0:
+        expected_family = _category_family(public)
+        if expected_family in {"auth_access", "config"}:
+            family_fallback = sorted(
+                (
+                    entry for entry in all_entries
+                    if _packet_family(entry) == expected_family
+                    or (expected_family == "auth_access" and entry["kind"] in {"auth_gap", "config"})
+                ),
+                key=lambda item: (-item["score"], item["packet_id"]),
+            )[:min(4, cap)]
+            selected = family_fallback
     auth_entries = [e for e in selected if e["kind"] == "auth_gap"]
     slice_entries = [e for e in selected if e["kind"] == "slice"]
     config_entries = [e for e in selected if e["kind"] == "config"]

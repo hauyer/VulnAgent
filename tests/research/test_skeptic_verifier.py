@@ -297,7 +297,7 @@ def test_adapter_and_cli_expose_the_skeptic_switch():
         ["--vendor", "vendor", "--out", "out"])
     assert args.enable_skeptic is True
     assert args.skeptic_top_k == 5
-    assert args.interactive_max_turns == 3
+    assert args.interactive_max_turns == 4
 
 
 def test_every_kwarg_passed_to_the_dual_localizer_exists_on_it():

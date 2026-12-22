@@ -85,7 +85,7 @@ _MAX_SNIPPET_CHARS = 12000
 _NON_PRODUCTION_SEGMENTS = frozenset({
     "test", "tests", "__tests__", "unit_tests", "integration_tests", "e2e",
     "spec", "specs",
-    "example", "examples", "samples",
+    "example", "examples", "samples", "cookbook", "cookbooks",
     "doc", "docs", "documentation",
     "benchmark", "benchmarks", "tools", "scripts", "migrations",
     "fixture", "fixtures", "testdata", "test_data", "mocks", "__mocks__",
@@ -93,7 +93,7 @@ _NON_PRODUCTION_SEGMENTS = frozenset({
 _NON_PRODUCTION_NAMES = frozenset({"conftest.py", "setup.py"})
 _CORE_PRIORITY_DIRS = frozenset({
     "src", "lib", "libs", "server", "api", "routes", "app", "pkg",
-    "cmd", "internal",
+    "cmd", "internal", "proxy",
 })
 _NON_PRODUCTION_SUFFIXES = (
     "_test.py", "_test.go", "_test.cc", "_test.cpp", "_test.c",
@@ -1301,12 +1301,21 @@ def _parse_js(rel: str, source: str) -> _RawFile:
                 symbol.public_api = True
 
     # 5. Route registrations.
+    _js_http_client_receivers = frozenset({
+        "client", "axios", "httpclient", "apiclient", "request",
+        "got", "superagent", "ky", "http", "fetch", "fetcher",
+        "webclient", "restclient", "sdk",
+    })
     seen_routes: set[tuple[str, str, int, str]] = set()
     route_re = re.compile(
         r"(?<![\w$])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*"
         r"(get|post|put|delete|patch|options|head|all)\s*\("
     )
     for match in route_re.finditer(masked):
+        receiver_expr = match.group(1)
+        receiver_tail = receiver_expr.rsplit(".", 1)[-1].lower()
+        if receiver_tail in _js_http_client_receivers or receiver_tail.endswith("client"):
+            continue
         method_token = match.group(2).lower()
         if method_token == "all":
             method = "ANY"
@@ -1336,7 +1345,7 @@ def _parse_js(rel: str, source: str) -> _RawFile:
                 middlewares.append(clean)
         line = _line(match.start())
         inline = bool(re.match(
-            r"^(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)",
+            r"^(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::\s*[^{}=]+)?=>|[A-Za-z_$][\w$]*\s*=>)",
             handler_text.strip(),
         ))
         if inline:
@@ -1533,6 +1542,10 @@ def _parse_go(rel: str, source: str) -> _RawFile:
             receiver = match.group("recv")
             token = match.group("method")
             path = match.group("path")
+            if not path.startswith("/") and not re.match(
+                r"^(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+/", path
+            ):
+                continue
             handler_text = (match.group("handler") or "").strip()
             handler = ""
             if handler_text:
@@ -2165,11 +2178,24 @@ class MultiLangProgramGraph:
                     or candidate.qualname.endswith("." + ".".join(parts))
                 ):
                     return candidate.id
-        # Same-directory Go package functions.
-        if _SOURCE_SUFFIX_LANG.get(PurePosixPath(file).suffix.lower()) == "go" and len(parts) == 1:
+            # Receiver-variable method references (e.g. Go ``s.DeleteHandler``,
+            # JS/TS ``ctrl.removeUser``): when the receiver is a local variable
+            # rather than a struct/class name, match a unique same-file method.
+            same_file_methods = [
+                candidate
+                for candidate in self._symbols_by_file.get(file, [])
+                if candidate.kind in {"function", "method"}
+                and candidate.name == parts[-1]
+            ]
+            if len(same_file_methods) == 1:
+                return same_file_methods[0].id
+        # Same-directory Go package functions and receiver methods.
+        if _SOURCE_SUFFIX_LANG.get(PurePosixPath(file).suffix.lower()) == "go":
             directory = PurePosixPath(file).parent.as_posix()
-            candidates = self._go_dir_index.get((directory, parts[0]), ())
-            if candidates:
+            candidates = self._go_dir_index.get((directory, parts[-1]), ())
+            if len(parts) == 1 and candidates:
+                return candidates[0].id
+            if len(parts) >= 2 and len(candidates) == 1:
                 return candidates[0].id
         # Global unique callable fallback.  Ambiguous names stay unresolved
         # instead of guessing a cross-project edge.
