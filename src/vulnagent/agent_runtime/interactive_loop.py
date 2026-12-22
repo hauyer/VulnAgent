@@ -148,6 +148,11 @@ class InteractiveLoopConfig:
     """Explicit bounds governing one interactive worker session."""
 
     max_turns: int = 6
+    #: When True, the final turn (``turn == max_turns``) exposes ONLY
+    #: ``finish_investigation`` with a forced ``tool_choice`` so max_turns is a
+    #: strict LLM-call cap instead of turning into an extra forced-final call.
+    #: Defaults to False to keep all existing callers byte-compatible.
+    strict_turn_cap: bool = False
     max_tool_calls_per_turn: int = 3
     max_tool_output_chars: int = 3200
     max_stalled_turns: int = 2
@@ -1490,9 +1495,21 @@ class InteractiveAgentLoop:
                     stop_reason = budget_hit
                     break
 
-            # Keep tool_defs 100% constant across ALL turns so provider KV-cache
-            # prefixes stay intact through Turn max_turns (never drop to 0% cache).
-            resp, err, budget_exhausted = await _call_native(turn, tool_defs)
+            # Normally keep tool_defs 100% constant across ALL turns so provider
+            # KV-cache prefixes stay intact.  With strict_turn_cap=True, the
+            # final turn narrows to finish_investigation only and forces that
+            # tool, making max_turns a strict LLM-call cap (e.g. 2 exploration
+            # calls + 1 final call = 3) instead of spawning a 4th forced-final.
+            strict_final = bool(
+                self.config.strict_turn_cap and turn == self.config.max_turns,
+            )
+            turn_tools = [finish_tool_def] if strict_final else tool_defs
+            turn_tool_choice = (
+                {"type": "function", "function": {"name": "finish_investigation"}}
+                if strict_final else None
+            )
+            resp, err, budget_exhausted = await _call_native(
+                turn, turn_tools, tool_choice=turn_tool_choice)
             if budget_exhausted:
                 model_errors.append(err)
                 trace.append(
@@ -1571,7 +1588,8 @@ class InteractiveAgentLoop:
                     )
                     retry_resp, retry_err, retry_budget = await _call_native(
                         turn,
-                        active_tools,
+                        turn_tools,
+                        tool_choice=turn_tool_choice,
                         max_tokens=max(2048, self.config.max_output_tokens),
                     )
                     if retry_resp is not None:

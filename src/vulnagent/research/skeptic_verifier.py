@@ -437,9 +437,16 @@ def build_skeptic_prompt(
         'test_or_dead_code|runtime_probe_refuted|none", "evidence_file": "path", '
         '"evidence_line": 123, "evidence_quote": "exact substring of that line"}',
         "Rules: cite evidence only from the files above; evidence_quote must be "
-        "copied character-for-character from the cited line; a refutation "
-        "requires an explicit verified guard function/line or unlinked source; "
-        "without a verifiable guard or sanitizer report uncertain.",
+        "copied character-for-character from the cited line. Verdict rules: "
+        "Return verdict='supported' when source_to_sink_linked=true, "
+        "blocking_guard_verified=false, and cwe_semantics_match=true based on "
+        "the provided code/call-chain. "
+        "Return verdict='refuted' ONLY when you verify a concrete blocking "
+        "guard/sanitizer or broken source-to-sink linkage with a verbatim "
+        "evidence_quote from the cited line. "
+        "Return verdict='uncertain' ONLY when the provided context is "
+        "genuinely insufficient or contradictory to decide either supported "
+        "or refuted.",
     ])
     return "\n".join(parts)
 

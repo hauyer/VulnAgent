@@ -1111,6 +1111,9 @@ def _rank_interactive_findings_for_top_k(
         "interactive_code_browser",
         "interactive_code_browser:verifier",
         "interactive_code_browser:verifier_lifted",
+        # LLM-reviewed Slice-First findings passed static call-chain + review
+        # validation and are first-class primaries, never tail "other" items.
+        "interactive_code_browser:slice_first_reviewed",
         # Dual-branch primaries: a pair a specialist actually answered with is
         # stronger evidence than any derived expansion of it, so it must never
         # sit behind graph/mitm or anchor variants.
@@ -1160,39 +1163,90 @@ def _rank_interactive_findings_for_top_k(
         0 if str(validated[idx].get("origin") or "").endswith("_hop2") else 1,
         idx,
     ))
+    # Reviewed Slice-First pairs come first so a reviewed pair (e.g. exact
+    # string.py:111 -> mustache.py:382) is not deduped away by an earlier raw
+    # explorer pair for the same file pair.
+    primary.sort(key=lambda idx: (
+        0 if (
+            str(validated[idx].get("origin") or "")
+            == "interactive_code_browser:slice_first_reviewed"
+            or validated[idx].get("reviewed") is True
+        ) else 1,
+        idx,
+    ))
 
     selected: list[int] = []
     used: set[int] = set()
     bucket_counts: dict[tuple[str, int], int] = {}
+    pair_counts: dict[tuple[str, str], int] = {}
 
-    def _try_pick(pool: list[int], *, max_take: int, max_per_bucket: int) -> int:
+    def _file_pair(item: dict[str, Any]) -> tuple[str, str]:
+        ep = item.get("entry_point") or {}
+        co = item.get("critical_operation") or {}
+        return (str(ep.get("file") or ""), str(co.get("file") or ""))
+
+    def _try_pick(
+        pool: list[int],
+        *,
+        max_take: int,
+        limit: int = 10,
+        max_per_bucket: int | None = None,
+        require_new_bucket: bool = False,
+        require_new_pair: bool = False,
+    ) -> int:
         taken = 0
         for idx in pool:
-            if taken >= max_take or len(selected) >= 10:
+            if taken >= max_take or len(selected) >= limit:
                 break
             if idx in used:
                 continue
-            b = _sink_bucket(validated[idx])
-            if bucket_counts.get(b, 0) >= max_per_bucket:
+            item = validated[idx]
+            b = _sink_bucket(item)
+            pair = _file_pair(item)
+            if require_new_bucket and bucket_counts.get(b, 0) > 0:
+                continue
+            if require_new_pair and pair_counts.get(pair, 0) > 0:
+                continue
+            if max_per_bucket is not None and bucket_counts.get(b, 0) >= max_per_bucket:
                 continue
             selected.append(idx)
             used.add(idx)
             bucket_counts[b] = bucket_counts.get(b, 0) + 1
+            pair_counts[pair] = pair_counts.get(pair, 0) + 1
             taken += 1
         return taken
 
-    # Slots 1-4: Top diverse primary Explorer/Verifier pairs (<=2 per sink bucket).
-    _try_pick(primary, max_take=4, max_per_bucket=2)
-    # Slots 5-6: Deterministic Slice-First packet seeds (<=1 per sink bucket).
-    # When the explorer produced fewer than two grounded primaries, allow up
-    # to four packet anchors so a missed auth-gap/slice still reaches Top-10.
-    _try_pick(packet, max_take=(4 if len(selected) < 2 else 2), max_per_bucket=1)
-    # Slots 7-8: Promote up to 2 cross-file boundary backtrack callers into Top-10.
-    _try_pick(backtrack, max_take=2, max_per_bucket=3)
-    # Slots 9-10: Promote up to 2 enclosing-signature anchors into Top-10.
-    _try_pick(anchors, max_take=2, max_per_bucket=3)
-    # Fill remaining Top-10 slots with diverse primary pairs (<=3 per bucket).
-    _try_pick(primary, max_take=10 - len(selected), max_per_bucket=3)
+    # Top-5: deduplicated primary findings (including slice_first_reviewed)
+    # ALWAYS come first.  Fill one per distinct sink bucket, then one per
+    # distinct (entry_file, sink_file) pair, before any derived variants.
+    _try_pick(
+        primary, max_take=5, limit=5, require_new_bucket=True,
+    )
+    _try_pick(
+        primary, max_take=5, limit=5, require_new_pair=True,
+    )
+    # Only if primary findings do not fill Top-5, add backtrack callers and
+    # enclosing anchors (never multiple anchor clones ahead of primaries).
+    picked_backtrack = _try_pick(backtrack, max_take=2, limit=5)
+    picked_anchors = _try_pick(anchors, max_take=2, limit=5)
+    picked_packet = _try_pick(packet, max_take=2, limit=5)
+    _try_pick(primary, max_take=5 - len(selected), limit=5)
+
+    # Top-10: promote up to 2 cross-file backtrack callers and up to 2
+    # enclosing-signature anchors, then deterministic packet seeds / diverse
+    # primaries.  Reserved caps prevent one sink from monopolizing the tail.
+    picked_backtrack += _try_pick(
+        backtrack, max_take=max(0, 2 - picked_backtrack), limit=10)
+    picked_anchors += _try_pick(
+        anchors, max_take=max(0, 2 - picked_anchors), limit=10)
+    primary_selected = sum(1 for idx in selected if idx in set(primary))
+    _try_pick(
+        packet,
+        max_take=max(0, (4 if primary_selected < 2 else 2) - picked_packet),
+        limit=10,
+        require_new_bucket=True,
+    )
+    _try_pick(primary, max_take=10 - len(selected), limit=10, max_per_bucket=3)
 
     # Append all remaining candidates losslessly in original priority order.
     for pool in (primary, packet, backtrack, anchors, other):
@@ -3069,6 +3123,9 @@ async def interactive_localize_with_code_browser(
             source_root=str(source_root),
             enable_observation_compaction=bool(enable_observation_compaction),
             early_stop_zero_growth_turns=max(0, int(early_stop_zero_growth_turns)),
+            strict_turn_cap=bool(
+                enable_slice_first_review and isinstance(audit_bundle, dict)
+            ),
         ),
         worker_name="vulngym_code_browser",
     )
@@ -3294,6 +3351,9 @@ async def interactive_localize_with_code_browser(
                 and abs(co_def - co_l) > 5
             ):
                 companions.append((ep_f, ep_def, co_f, co_def, "enclosing_both_anchor"))
+            # At most ONE highest-priority non-redundant enclosing anchor per
+            # base finding; otherwise multiple clones drain max_findings and
+            # crowd real primaries out of Top-5.
             for c_ep_f, c_ep_l, c_co_f, c_co_l, tag in companions:
                 if len(validated) >= max_findings:
                     break
@@ -3309,6 +3369,7 @@ async def interactive_localize_with_code_browser(
                     "critical_operation": {"file": c_co_f, "line": c_co_l},
                 })
                 enclosing_added += 1
+                break
 
     # 2-Hop Caller backtrack enrichment: when an interactive/verifier finding
     # stops inside a helper or intermediate service function, trace up to 2
