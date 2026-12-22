@@ -1,46 +1,43 @@
-"""Source fragment of discovery.py (executed in discovery module namespace)."""
+"""Longhaul resume and interrupted-campaign restoration mixin for discovery."""
 
 from __future__ import annotations
 
-class _DiscoveryPart04:
-    def __init__(self, *, workspace_root: Path, fallback: FuzzEngine,
-                 llm: BaseLLM | None = None,
-                 critic_llm: BaseLLM | None = None,
-                 fact_extractor_llm: BaseLLM | None = None,
-                 critic_enabled: bool = False,
-                 model_policy: ModelPolicy | None = None,
-                 runner_factory: Callable[[Path, str], ContainerRunner] | None = None,
-                 verifier=None,
-                 research_memory: ResearchMemoryRepository | None = None,
-                 memo_cache: ResearchMemoCache | None = None,
-                 model_call_recorder: ModelCallRecorder | None = None) -> None:
-        self.workspace_root = Path(workspace_root)
-        # _discover durably records model_policy before target ingestion,
-        # model generation, builds, or Runner I/O. Orchestrator may replay this
-        # exact first-Evidence boundary only when the run workspace is absent
-        # or empty; later unknown outcomes remain non-replayable.
-        self.pre_execution_recovery_contract = SAFE_PRE_EXECUTION_REPLAY_CONTRACT
-        self.fallback = fallback
-        self.llm = llm
-        self.critic_llm = critic_llm
-        self.fact_extractor_llm = fact_extractor_llm
-        self.critic_enabled = critic_enabled
-        self.model_policy = model_policy or ModelPolicy()
-        self.runner_factory = runner_factory or (
-            lambda workspace, image: SubprocessDockerRunner(workspace, image=image)
-        )
-        #: Optional verification-layer verifier. When injected AND a crash AND a
-        #: fixed source tree are present, discovery hands the identity-bound
-        #: candidate over for the independent vuln-vs-fixed replay immediately
-        #: after the episodes. Status writes stay inside the verifier; discovery
-        #: never promotes a candidate to CONFIRMED itself.
-        self.verifier = verifier
-        self._research_memory = research_memory
-        self._memo_cache = memo_cache
-        self.model_call_recorder = model_call_recorder or ModelCallRecorder()
-        self._cancel_lock = threading.Lock()
-        self._cancel_events: dict[str, threading.Event] = {}
-        self._active_runners: dict[str, TaskBudgetedContainerRunner] = {}
+import sys
+
+from vulnagent.harness.images import DEFAULT_RESEARCH_IMAGE
+from vulnagent.automation.discovery_helpers import *  # noqa: F401,F403
+from vulnagent.automation.discovery_helpers import (
+    _FUZZ_RESULT_CHECKPOINT_MAX_BYTES,
+    _FUZZ_RESULT_CHECKPOINT_SCHEMA,
+    _LONGHAUL_RESUME_MIN_BUDGET_S,
+    _TaskEvidencePersistenceError,
+    _episode_file_inventory,
+    _episode_record_payload,
+    _parse_libfuzzer_units,
+    _portable_runner_identity,
+    _restore_longhaul_episode_record,
+    _restore_run_artifacts,
+    _runner_output_artifacts,
+    _same_aware_timestamp,
+    _seal_active_artifacts_once,
+    _seal_chunk_episode,
+    _seal_episode_record,
+    _sha256_file,
+    _validated_task_execution_envelope,
+    _workspace_host_path,
+    _write_longhaul_episode_manifest,
+)
+
+
+class DiscoveryResumeMixin:
+    """Resume completed longhaul campaigns and restore interrupted partial results."""
+
+    def _resolve_engine_symbol(self, name: str, default: object) -> object:
+        """Resolve patchable symbols from the concrete engine module (e.g., discovery)."""
+        mod = sys.modules.get(type(self).__module__)
+        if mod is not None and hasattr(mod, name):
+            return getattr(mod, name)
+        return default
 
     def can_safely_replay_pre_execution(
         self,
@@ -252,7 +249,8 @@ class _DiscoveryPart04:
         budgeted_runner = TaskBudgetedContainerRunner(
             probe_runner, task_budget, cancel_event=cancel_event,
         )
-        checkpoint = LonghaulCampaign._read_checkpoint(checkpoint_dir)
+        longhaul_cls = self._resolve_engine_symbol("LonghaulCampaign", LonghaulCampaign)
+        checkpoint = longhaul_cls._read_checkpoint(checkpoint_dir)
         if not isinstance(checkpoint, dict):
             return None
         execution_config = checkpoint.get("execution_config")
@@ -303,7 +301,9 @@ class _DiscoveryPart04:
                 workspace,
                 str(effective_paths["seed_corpus_dir"]),
             )
-            identity = identity_from_paths(
+            id_from_paths = self._resolve_engine_symbol("identity_from_paths", identity_from_paths)
+            collect_digest = self._resolve_engine_symbol("collect_image_digest", collect_image_digest)
+            identity = id_from_paths(
                 run_id=run_id,
                 target_hash=source_hash,
                 harness_dir=workspace / "harness",
@@ -311,7 +311,7 @@ class _DiscoveryPart04:
                 build_binary_path=build_dir / binary_name,
                 working_corpus_dir=workspace / "corpus",
                 seed_corpus_dir=seed_dir,
-                image_digest=collect_image_digest(image),
+                image_digest=collect_digest(image),
                 task_id=task_id,
                 task_execution_started_at=task_execution.get("started_at")
                 if isinstance(task_execution.get("started_at"), str) else None,
@@ -324,7 +324,7 @@ class _DiscoveryPart04:
                     "preparation_budget_seconds",
                 ) if type(task_execution.get("preparation_budget_seconds")) is int else None,
             )
-            campaign = LonghaulCampaign(
+            campaign = longhaul_cls(
                 budgeted_runner,
                 binary_name,
                 plan=saved_plan,
@@ -504,7 +504,8 @@ class _DiscoveryPart04:
                 reliability=0.8,
                 created_by="research.discovery",
             )
-            persist_task_progress(item)
+            persist_fn = self._resolve_engine_symbol("persist_task_progress", persist_task_progress)
+            persist_fn(item)
             new_evidence.append(item)
             return item
 
@@ -1077,3 +1078,935 @@ class _DiscoveryPart04:
         }:
             return {"status": "blocked", "reason": "runner_recovery_outcome_invalid"}
         return {"status": outcome, "reason": "verified"}
+
+    def restore_completed_initial_episode_partial_result(
+        self,
+        *,
+        task_id: str,
+        target_id: str,
+        run_id: str,
+        discovery_evidence: list[Evidence],
+    ) -> FuzzResult:
+        """Recover one sealed initial Episode without replaying its action.
+
+        Recovery is admitted only when the initial Runner action, its result,
+        its observation, and the EpisodeRecord form one ordered Evidence chain.
+        One structurally valid next-action decision may follow the record if
+        no action-start or other event follows it. Any executed/unknown later
+        action, incomplete ledger, or artifact mismatch fails closed.
+        """
+        from vulnagent.core.checkpoint import (
+            restore_verification_reserve_ms,
+            validate_evidence_artifact_identities,
+        )
+
+        if (
+            not isinstance(task_id, str) or not task_id.strip()
+            or not isinstance(target_id, str) or not target_id.strip()
+            or not isinstance(run_id, str)
+            or re.fullmatch(r"[0-9a-f]{20}", run_id) is None
+        ):
+            raise ValueError("initial Episode recovery identity is invalid")
+        root = self.workspace_root.resolve(strict=True)
+        run_dir = root / run_id
+        workspace = run_dir / "workspace"
+        if (
+            run_dir.is_symlink() or not run_dir.is_dir()
+            or workspace.is_symlink() or not workspace.is_dir()
+            or not workspace.resolve(strict=True).is_relative_to(root)
+        ):
+            raise ValueError("initial Episode recovery workspace is unavailable")
+
+        by_id: dict[str, Evidence] = {}
+        ordered: list[tuple[int, Evidence]] = []
+        for item in discovery_evidence:
+            if (
+                item.task_id != task_id
+                or item.source != "research.discovery"
+                or item.created_by != "research.discovery"
+                or item.evidence_id in by_id
+                or item.data.get("run_id") != run_id
+                or item.data.get("target_id") != target_id
+            ):
+                raise ValueError("initial Episode recovery Evidence identity mismatch")
+            sequence = item.data.get("stage_sequence")
+            if type(sequence) is not int or sequence < 1:
+                raise ValueError("initial Episode recovery event sequence is unavailable")
+            by_id[item.evidence_id] = item
+            ordered.append((sequence, item))
+        ordered.sort(key=lambda pair: pair[0])
+        if (
+            not ordered
+            or [sequence for sequence, _ in ordered]
+            != list(range(1, len(ordered) + 1))
+        ):
+            raise ValueError("initial Episode recovery event sequence has a gap")
+
+        episode_items = [
+            item for _, item in ordered
+            if item.data.get("stage") == "episode_record"
+        ]
+        if len(episode_items) != 1:
+            raise ValueError("initial Episode recovery requires one sealed EpisodeRecord")
+        record_evidence = episode_items[0]
+        record_sequence = record_evidence.data.get("stage_sequence")
+        if type(record_sequence) is not int or record_sequence < 1:
+            raise ValueError("initial Episode recovery record sequence is invalid")
+        trailing_events = [
+            (sequence, item) for sequence, item in ordered
+            if sequence > record_sequence
+        ]
+        if (
+            record_evidence.data.get("schema") != "episode-record-evidence/1"
+            or record_evidence.data.get("kind") != "initial"
+            or any(
+                item.data.get("stage") in {"longhaul_chunk", "longhaul_checkpoint"}
+                for _, item in ordered
+            )
+        ):
+            raise ValueError(
+                "initial Episode recovery is not a supported completed action boundary"
+            )
+        operation_id = record_evidence.data.get("operation_id")
+        result_evidence_id = record_evidence.data.get("result_evidence_id")
+        if (
+            not isinstance(operation_id, str)
+            or re.fullmatch(r"op-[0-9a-f]{32}", operation_id) is None
+            or not isinstance(result_evidence_id, str)
+        ):
+            raise ValueError("initial Episode recovery action link is missing")
+
+        if trailing_events:
+            if len(trailing_events) != 1:
+                raise ValueError(
+                    "initial Episode recovery has unsupported events after its record"
+                )
+            trailing_decision = trailing_events[0][1]
+            decision_data = trailing_decision.data
+            decision_operation_id = decision_data.get("operation_id")
+            if (
+                decision_data.get("stage") != "research_turn_decision"
+                or decision_data.get("schema") != "research-turn-event/2"
+                or not isinstance(decision_operation_id, str)
+                or re.fullmatch(r"op-[0-9a-f]{32}", decision_operation_id) is None
+                or decision_operation_id == operation_id
+                or not isinstance(decision_data.get("action"), str)
+                or not decision_data["action"].strip()
+                or not isinstance(decision_data.get("requested_action"), str)
+                or not decision_data["requested_action"].strip()
+                or type(decision_data.get("round_no")) is not int
+                or decision_data["round_no"] < 0
+            ):
+                raise ValueError(
+                    "initial Episode recovery trailing decision is invalid"
+                )
+
+        def one(stage: str) -> Evidence:
+            matches = [
+                item for _, item in ordered
+                if item.data.get("stage") == stage
+                and item.data.get("operation_id") == operation_id
+            ]
+            if len(matches) != 1:
+                raise ValueError(
+                    f"initial Episode recovery requires one {stage} event"
+                )
+            return matches[0]
+
+        decision = one("research_turn_decision")
+        started = one("research_turn_action_started")
+        result = by_id.get(result_evidence_id)
+        observation = one("research_turn_observation")
+        result_matches = [
+            item for _, item in ordered
+            if item.data.get("stage") == "episode_execution_result"
+            and item.data.get("operation_id") == operation_id
+        ]
+        if (
+            result is None
+            or len(result_matches) != 1
+            or result_matches[0] != result
+            or decision.data.get("schema") != "research-turn-event/2"
+            or started.data.get("schema") != "research-turn-event/2"
+            or result.data.get("schema") != "episode-execution-result/1"
+            or observation.data.get("schema") != "research-turn-event/2"
+            or result.data.get("stage") != "episode_execution_result"
+            or result.data.get("operation_id") != operation_id
+            or result.data.get("run_id") != run_id
+            or observation.data.get("result_evidence_id") != result_evidence_id
+            or decision.data.get("action") != "initial_episode"
+            or started.data.get("requested_action") != "initial_episode"
+            or started.data.get("adapter_action") != "EpisodeRunner.run_episodes"
+            or started.data.get("decision_evidence_id") != decision.evidence_id
+            or result.data.get("decision_evidence_id") != decision.evidence_id
+            or observation.data.get("decision_evidence_id") != decision.evidence_id
+            or observation.data.get("actual_action_status")
+            != "runner_invocations_recorded"
+            or not isinstance(observation.data.get("actual_action"), dict)
+            or type(observation.data["actual_action"].get("call_count")) is not int
+            or observation.data["actual_action"].get("call_count") < 1
+            or not (
+                decision.data.get("stage_sequence")
+                < started.data.get("stage_sequence")
+                < result.data.get("stage_sequence")
+                < observation.data.get("stage_sequence")
+                < record_evidence.data.get("stage_sequence")
+            )
+            or any(
+                item.data.get("stage") == "research_turn_action_failed"
+                and item.data.get("operation_id") == operation_id
+                for _, item in ordered
+            )
+        ):
+            raise ValueError("initial Episode recovery action chain is inconsistent")
+
+        refs = record_evidence.data.get("artifact_file_refs")
+        if (
+            not isinstance(refs, list) or len(refs) != 1
+            or validate_evidence_artifact_identities([record_evidence])
+        ):
+            raise ValueError("initial Episode manifest Evidence is invalid")
+        ref = refs[0]
+        if (
+            not isinstance(ref, dict)
+            or ref.get("role") != "episode_record"
+            or ref.get("validate_inventory") is not True
+            or ref.get("sha256") != record_evidence.data.get("record_sha256")
+        ):
+            raise ValueError("initial Episode manifest reference is invalid")
+        manifest_path = Path(str(ref.get("path", "")))
+        raw = manifest_path.read_bytes()
+        if (
+            len(raw) > 1024 * 1024
+            or hashlib.sha256(raw).hexdigest() != ref.get("sha256")
+        ):
+            raise ValueError("initial Episode manifest changed during recovery")
+        manifest = json.loads(raw)
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("schema") != "discovery-episode-record/1"
+            or manifest.get("file_inventory_schema") != "content-file-inventory/2"
+            or manifest.get("task_id") != task_id
+            or manifest.get("run_id") != run_id
+            or manifest.get("target_id") != target_id
+            or not isinstance(manifest.get("episode_record"), dict)
+        ):
+            raise ValueError("initial Episode manifest identity is invalid")
+        observation_payload = manifest.get("episode_observation")
+        if (
+            not isinstance(observation_payload, dict)
+            or observation_payload.get("operation_id") != operation_id
+            or observation_payload.get("result_evidence_id") != result_evidence_id
+            or observation_payload.get("status") != result.data.get("status")
+            or observation_payload.get("failure_kind")
+            != result.data.get("failure_kind")
+            or observation_payload.get("round_count")
+            != result.data.get("completed_round_count")
+            or observation_payload.get("crash_count") != result.data.get("crash_count")
+            or observation_payload.get("coverage_status")
+            != result.data.get("coverage_status")
+            or observation_payload.get("spent_seconds")
+            != result.data.get("spent_seconds")
+            or observation_payload.get("remaining_seconds")
+            != result.data.get("remaining_seconds")
+        ):
+            raise ValueError("initial Episode manifest and action result differ")
+
+        episode_fields = dict(manifest["episode_record"])
+        crash_rows = episode_fields.get("crashes")
+        if not isinstance(crash_rows, list) or len(crash_rows) > 10_000:
+            raise ValueError("initial Episode crash records are invalid")
+        try:
+            episode_fields["crashes"] = tuple(
+                CrashRecord(**row) for row in crash_rows
+                if isinstance(row, dict)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("initial Episode crash records are malformed") from exc
+        if len(episode_fields["crashes"]) != len(crash_rows):
+            raise ValueError("initial Episode crash records are malformed")
+        for key in ("rounds_dir", "crashes_dir", "harness_dir"):
+            value = episode_fields.get(key)
+            if not isinstance(value, str):
+                raise ValueError("initial Episode artifact path is malformed")
+            if value:
+                relative = PurePosixPath(value)
+                if (
+                    relative.is_absolute() or "\\" in value
+                    or any(part in {".", ".."} for part in relative.parts)
+                ):
+                    raise ValueError("initial Episode artifact path escaped workspace")
+                resolved = workspace.resolve(strict=True).joinpath(
+                    *relative.parts,
+                ).resolve(strict=False)
+                if not resolved.is_relative_to(workspace.resolve(strict=True)):
+                    raise ValueError("initial Episode artifact path escaped workspace")
+                episode_fields[key] = str(resolved)
+        record = EpisodeRecord(**episode_fields)
+        if (
+            record.kind != "initial"
+            or record.episode_id != record_evidence.data.get("episode_id")
+            or record.action_seq != record_evidence.data.get("action_seq")
+            or record.log_name_pattern != "round"
+            or record_evidence.data.get("stage_sequence") != record_sequence
+        ):
+            raise ValueError("initial Episode record identity mismatch")
+        episodes_root = (workspace / "episodes").resolve(strict=True)
+        episode_dir = episodes_root / record.episode_id
+        if (
+            episode_dir.is_symlink()
+            or episode_dir.resolve(strict=True).parent != episodes_root
+            or manifest_path.resolve(strict=True).parent != episode_dir.resolve(strict=True)
+            or Path(record.rounds_dir) != episode_dir / "rounds"
+            or Path(record.crashes_dir) != episode_dir / "crashes"
+        ):
+            raise ValueError("initial Episode artifact location mismatch")
+
+        round_rows = observation_payload.get("rounds")
+        if (
+            not isinstance(round_rows, list)
+            or len(round_rows) > 64
+            or len(round_rows) != result.data.get("completed_round_count")
+        ):
+            raise ValueError("initial Episode round inventory is invalid")
+        round_indices: set[int] = set()
+        for row in round_rows:
+            if not isinstance(row, dict) or type(row.get("round_index")) is not int:
+                raise ValueError("initial Episode round identity is invalid")
+            index = row["round_index"]
+            if index in round_indices:
+                raise ValueError("initial Episode has duplicate round indices")
+            round_indices.add(index)
+            log_path = Path(record.rounds_dir) / f"round_{index}.log"
+            if (
+                log_path.is_symlink() or not log_path.is_file()
+                or not log_path.resolve(strict=True).is_relative_to(workspace)
+            ):
+                raise ValueError("initial Episode round log is unavailable")
+        if len(record.crashes) != result.data.get("crash_count"):
+            raise ValueError("initial Episode crash inventory differs from result")
+
+        recovery_evidence: list[Evidence] = [
+            decision, started, result, observation, record_evidence,
+        ]
+        descriptors: list[dict[str, object]] = []
+        total_crashes = len(record.crashes)
+        omitted_candidates = 0
+        seen_crash_keys: set[tuple[str, int, str]] = set()
+        for crash in record.crashes:
+            name = crash.input_name
+            if (
+                not name or Path(name).name != name or name in {".", ".."}
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,240}", name)
+                or crash.round_index not in round_indices
+            ):
+                raise ValueError("initial Episode crash identity is invalid")
+            key = (name, crash.round_index, crash.input_sha256)
+            if key in seen_crash_keys:
+                raise ValueError("initial Episode has duplicate crash records")
+            seen_crash_keys.add(key)
+            input_path = Path(record.crashes_dir) / name
+            log_path = Path(record.rounds_dir) / f"round_{crash.round_index}.log"
+            if (
+                input_path.is_symlink() or not input_path.is_file()
+                or not input_path.resolve(strict=True).is_relative_to(workspace)
+                or log_path.is_symlink() or not log_path.is_file()
+                or not log_path.resolve(strict=True).is_relative_to(workspace)
+            ):
+                raise ValueError("initial Episode crash artifacts are unavailable")
+            input_digest = sha256_hex(input_path)
+            log_digest = sha256_hex(log_path)
+            if (
+                not crash.input_sha256
+                or input_digest != crash.input_sha256
+                or (crash.log_sha256 and log_digest != crash.log_sha256)
+            ):
+                raise ValueError("initial Episode crash artifact digest mismatch")
+            if len(descriptors) >= 64:
+                omitted_candidates += 1
+                continue
+            stable_key = hashlib.sha256(
+                f"{record.episode_id}\0{crash.round_index}\0{name}\0{input_digest}".encode(
+                    "utf-8",
+                ),
+            ).hexdigest()[:20]
+            input_evidence_id = f"ev-{run_id}-initial-input-{stable_key}"
+            crash_evidence_id = f"ev-{run_id}-initial-log-{stable_key}"
+            recovery_evidence.extend([
+                Evidence(
+                    evidence_id=input_evidence_id,
+                    task_id=task_id,
+                    evidence_type=EvidenceType.FUZZ_INPUT,
+                    source="research.discovery.partial_recovery",
+                    description=(
+                        "Sealed initial Episode crash input recovered after "
+                        "process interruption."
+                    ),
+                    artifact_path=str(input_path),
+                    data={
+                        "status": "observed",
+                        "artifact_sha256": input_digest,
+                        "run_id": run_id,
+                        "target_id": target_id,
+                        "episode_id": record.episode_id,
+                        "round_index": crash.round_index,
+                    },
+                    reliability=0.8,
+                    created_by="research.discovery",
+                ),
+                Evidence(
+                    evidence_id=crash_evidence_id,
+                    task_id=task_id,
+                    evidence_type=EvidenceType.CRASH_LOG,
+                    source="research.discovery.partial_recovery",
+                    description=(
+                        "Sealed initial Episode crash log recovered after "
+                        "process interruption."
+                    ),
+                    artifact_path=str(log_path),
+                    data={
+                        "status": "observed",
+                        "artifact_sha256": log_digest,
+                        "run_id": run_id,
+                        "target_id": target_id,
+                        "episode_id": record.episode_id,
+                        "round_index": crash.round_index,
+                        "root_cause_key": crash.root_cause_key,
+                        "crash_fingerprint": crash.crash_fingerprint or None,
+                        "fingerprint_kind": crash.fingerprint_kind or "unavailable",
+                    },
+                    reliability=0.8,
+                    created_by="research.discovery",
+                ),
+            ])
+            with log_path.open("r", encoding="utf-8", errors="replace") as stream:
+                log_text = stream.read(2 * 1024 * 1024)
+            signature = detect_signature(log_text)
+            function, source_file, source_line = parse_top_frame(log_text)
+            descriptors.append({
+                "vulnerability_id": f"cand-{run_id}-initial-{len(descriptors)}",
+                "cwe_id": signature[1] if signature else None,
+                "title": "Observed fault in interrupted initial Episode",
+                "evidence_ids": [input_evidence_id, crash_evidence_id],
+                "location": {
+                    "file_path": source_file,
+                    "function_name": function,
+                    "line_start": source_line,
+                },
+                "metadata": {
+                    "authorized": True,
+                    "run_id": run_id,
+                    "recovered_from_completed_initial_episode": True,
+                    "root_cause_key": crash.root_cause_key,
+                    "crash_fingerprint": crash.crash_fingerprint or None,
+                    "fingerprint_kind": crash.fingerprint_kind or "unavailable",
+                    "input_sha256": input_digest,
+                    "w1_attribution": "not_recomputed_after_interruption",
+                    "verification_handoff": "partial_initial_episode_interruption",
+                    "crash_lifecycle": {
+                        "schema": "crash-lifecycle/1",
+                        "completion_status": "incomplete",
+                        "stages": {
+                            "raw_sample": {
+                                "status": "sealed",
+                                "input_sha256": input_digest,
+                                "artifact_sha256": input_digest,
+                                "input_evidence_id": input_evidence_id,
+                                "crash_log_evidence_id": crash_evidence_id,
+                                "discovery_run_id": run_id,
+                                "episode_id": record.episode_id,
+                                "round_index": crash.round_index,
+                                "build_id": record.build_id or None,
+                            },
+                            "dedup": {
+                                "status": "not_recomputed_after_interruption",
+                                "key": crash.crash_fingerprint or None,
+                                "fingerprint_kind": crash.fingerprint_kind or None,
+                                "identity_basis": "sealed_episode_input",
+                            },
+                            "minimization": {"status": "not_attempted_after_interruption"},
+                            "independent_replay": {"status": "pending"},
+                            "fixed_comparison": {"status": "pending"},
+                        },
+                    },
+                },
+            })
+
+        latest_snapshot = next((
+            item.data.get("task_budget_snapshot")
+            for _, item in reversed(ordered)
+            if isinstance(item.data.get("task_budget_snapshot"), dict)
+        ), None)
+        available = latest_snapshot.get("available") if isinstance(
+            latest_snapshot, dict,
+        ) else None
+        recorded_reserve = (
+            max(0, int(float(available) * 1000))
+            if isinstance(available, (int, float))
+            and not isinstance(available, bool)
+            and math.isfinite(float(available))
+            else 0
+        )
+        verification_reserve, budget_recovery = restore_verification_reserve_ms(
+            [item for _, item in ordered],
+            recorded_reserve,
+        )
+        return FuzzResult(
+            task_id=task_id,
+            target_id=target_id,
+            executed=True,
+            crashes=total_crashes,
+            evidence=recovery_evidence,
+            metadata={
+                "run_id": run_id,
+                "task_run_id": run_id,
+                "failed": True,
+                "reason": "process_interrupted_after_completed_initial_episode",
+                "verification_reserve_ms": verification_reserve,
+                "verification_budget_recovery": budget_recovery,
+                "crash_candidates": descriptors,
+                "partial_recovery": {
+                    "status": "completed_initial_episode_boundary",
+                    "episode_id": record.episode_id,
+                    "unstarted_decision_count": len(trailing_events),
+                    "crash_count": total_crashes,
+                    "candidate_count": len(descriptors),
+                    "omitted_candidate_count": omitted_candidates,
+                    "omitted_candidates_reason": (
+                        "candidate_cap_64" if omitted_candidates else None
+                    ),
+                    "runner_reexecuted": False,
+                    "target_reexecuted": False,
+                },
+                "stages": {
+                    "initial_episode": {
+                        "status": "partial_recovered",
+                        "execution_outcome": "process_interrupted_after_sealed_episode",
+                        "result_unknown": False,
+                        "episode_id": record.episode_id,
+                    },
+                },
+            },
+        )
+
+    def restore_completed_longhaul_partial_result(
+        self,
+        *,
+        task_id: str,
+        target_id: str,
+        run_id: str,
+        discovery_evidence: list[Evidence],
+    ) -> FuzzResult:
+        """Rebuild a failed partial FuzzResult from fully sealed chunk boundaries.
+
+        This path only reads already sealed EpisodeRecords, checkpoint receipts,
+        logs and crash inputs. It never invokes a model, build, or Runner. An
+        active/unknown chunk, inconsistent Task ledger, incomplete artifact
+        inventory, or identity mismatch is rejected by the checkpoint and
+        manifest validators before a result is returned.
+        """
+        if (
+            not isinstance(task_id, str) or not task_id.strip()
+            or not isinstance(target_id, str) or not target_id.strip()
+            or not isinstance(run_id, str)
+            or re.fullmatch(r"[0-9a-f]{20}", run_id) is None
+        ):
+            raise ValueError("partial Longhaul recovery identity is invalid")
+        root = self.workspace_root.resolve(strict=True)
+        run_dir = root / run_id
+        workspace = run_dir / "workspace"
+        if (
+            run_dir.is_symlink() or not run_dir.is_dir()
+            or workspace.is_symlink() or not workspace.is_dir()
+            or not workspace.resolve(strict=True).is_relative_to(root)
+        ):
+            raise ValueError("partial Longhaul recovery workspace is unavailable")
+
+        from vulnagent.core.checkpoint import order_discovery_evidence
+
+        discovery_evidence, sequence_problem = order_discovery_evidence(
+            discovery_evidence,
+        )
+        if sequence_problem is not None:
+            raise ValueError(
+                "partial Longhaul recovery Discovery sequence is invalid: "
+                f"{sequence_problem}"
+            )
+
+        seen_ids: set[str] = set()
+        for item in discovery_evidence:
+            if (
+                item.task_id != task_id
+                or item.source != "research.discovery"
+                or item.evidence_id in seen_ids
+                or item.data.get("run_id") != run_id
+                or item.data.get("target_id") != target_id
+            ):
+                raise ValueError("partial Longhaul recovery Evidence identity mismatch")
+            seen_ids.add(item.evidence_id)
+
+        chunk_items = [
+            item for item in discovery_evidence
+            if item.data.get("stage") == "longhaul_chunk"
+        ]
+        checkpoint_items = [
+            item for item in discovery_evidence
+            if item.data.get("stage") == "longhaul_checkpoint"
+        ]
+        if not chunk_items or not checkpoint_items:
+            raise ValueError("partial Longhaul recovery has no completed chunk ledger")
+        if len(chunk_items) > 4096 or len(checkpoint_items) > 8192:
+            raise ValueError("partial Longhaul recovery ledger exceeds limits")
+
+        checkpoint_path = run_dir / "longhaul" / "longhaul_checkpoint.json"
+        problems = validate_checkpoint_receipt_chain(
+            [item.data for item in checkpoint_items],
+            checkpoint_path,
+            expected_run_id=run_id,
+            task_evidence=discovery_evidence,
+            expected_task_id=task_id,
+        )
+        if problems:
+            raise ValueError(
+                "partial Longhaul checkpoint is not at a verified completed "
+                "boundary: " + ", ".join(problems[:12])
+            )
+
+        # New Longhaul checkpoints bind the actual ingested source tree, not
+        # only TargetIngestor's stable snapshot label (which identifies a
+        # location/workspace pair, not file contents). The Task Evidence
+        # artifact is the trust anchor; the on-disk tree and checkpoint must
+        # independently agree with it before any crash facts are handed to
+        # Verification.
+        try:
+            checkpoint_payload = json.loads(
+                checkpoint_path.read_text(encoding="utf-8"),
+            )
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                "partial Longhaul checkpoint identity cannot be read"
+            ) from exc
+        checkpoint_identity = (
+            checkpoint_payload.get("identity")
+            if isinstance(checkpoint_payload, dict) else None
+        )
+        target_hash = (
+            checkpoint_identity.get("target_hash")
+            if isinstance(checkpoint_identity, dict) else None
+        )
+        if isinstance(target_hash, str) and target_hash.startswith("sha256:"):
+            expected_source_sha256 = target_hash.removeprefix("sha256:")
+            if re.fullmatch(r"[0-9a-f]{64}", expected_source_sha256) is None:
+                raise ValueError("partial Longhaul source identity is malformed")
+            source_items = [
+                item for item in discovery_evidence
+                if item.data.get("stage") == "source_tree_identity"
+            ]
+            if len(source_items) != 1:
+                raise ValueError(
+                    "partial Longhaul source tree Evidence is missing or duplicated"
+                )
+            source_item = source_items[0]
+            from vulnagent.core.checkpoint import (
+                validate_evidence_artifact_identities,
+            )
+
+            artifact_problems = validate_evidence_artifact_identities(
+                [source_item],
+            )
+            source_manifest_path = Path(source_item.artifact_path or "")
+            try:
+                resolved_manifest = source_manifest_path.resolve(strict=True)
+                raw_manifest = resolved_manifest.read_bytes()
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise ValueError(
+                    "partial Longhaul source identity manifest is unavailable"
+                ) from exc
+            if (
+                artifact_problems
+                or source_manifest_path.is_symlink()
+                or not resolved_manifest.is_relative_to(workspace.resolve(strict=True))
+                or len(raw_manifest) > 16 * 1024
+            ):
+                raise ValueError(
+                    "partial Longhaul source identity Evidence is invalid"
+                )
+            try:
+                source_manifest = json.loads(raw_manifest.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise ValueError(
+                    "partial Longhaul source identity manifest is malformed"
+                ) from exc
+            if (
+                not isinstance(source_manifest, dict)
+                or source_manifest.get("schema") not in {
+                    "source-tree-identity/1",
+                    "source-tree-identity/2",
+                }
+                or source_manifest.get("status") != "available"
+                or source_manifest.get("source_tree_sha256")
+                != expected_source_sha256
+                or source_item.data.get("source_tree_sha256")
+                != expected_source_sha256
+                or source_manifest.get("source_snapshot_id")
+                != source_item.data.get("source_snapshot_id")
+                or source_item.data.get("run_id") != run_id
+                or source_item.data.get("target_id") != target_id
+            ):
+                raise ValueError(
+                    "partial Longhaul source identity Evidence conflicts with checkpoint"
+                )
+            actual_source_sha256 = longhaul_directory_sha256(
+                workspace / "src",
+            )
+            if actual_source_sha256 != expected_source_sha256:
+                raise ValueError(
+                    "partial Longhaul ingested source tree changed since checkpoint"
+                )
+
+        ordered_chunks = sorted(
+            chunk_items,
+            key=lambda item: item.data.get("chunk_index", -1),
+        )
+        records: list[tuple[Evidence, EpisodeRecord]] = []
+        for expected_index, item in enumerate(ordered_chunks):
+            if item.data.get("chunk_index") != expected_index:
+                raise ValueError("partial Longhaul chunk indices are not contiguous")
+            record = _restore_longhaul_episode_record(workspace, item)
+            observation = json.loads(
+                Path(item.data["artifact_file_refs"][0]["path"]).read_text(
+                    encoding="utf-8",
+                ),
+            )["chunk_observation"]
+            crash_rows = observation.get("new_crashes")
+            if not isinstance(crash_rows, list) or len(crash_rows) != len(record.crashes):
+                raise ValueError("partial Longhaul crash records are incomplete")
+            for crash, row in zip(record.crashes, crash_rows):
+                if (
+                    not isinstance(row, dict)
+                    or row.get("name") != crash.input_name
+                    or row.get("sha256") != crash.input_sha256
+                ):
+                    raise ValueError("partial Longhaul crash identity mismatch")
+            records.append((item, record))
+
+        result_evidence: list[Evidence] = list(ordered_chunks)
+        descriptors: list[dict[str, object]] = []
+        total_crashes = sum(len(record.crashes) for _, record in records)
+        if total_crashes > 10_000:
+            raise ValueError("partial Longhaul crash inventory exceeds recovery limit")
+        omitted_candidates = 0
+        for chunk_evidence, record in records:
+            if len(descriptors) >= 64:
+                omitted_candidates += len(record.crashes)
+                continue
+            chunk_data = chunk_evidence.data
+            log_path = Path(record.rounds_dir) / f"chunk_{chunk_data['chunk_index']}.log"
+            if (
+                log_path.is_symlink() or not log_path.is_file()
+                or not log_path.resolve(strict=True).is_relative_to(workspace)
+            ):
+                raise ValueError("partial Longhaul crash log is unavailable")
+            normalized_log_digest = hashlib.sha256()
+            with log_path.open(
+                "r", encoding="utf-8", errors="surrogateescape",
+            ) as stream:
+                for text_chunk in iter(lambda: stream.read(65536), ""):
+                    normalized_log_digest.update(
+                        text_chunk.encode("utf-8", errors="surrogateescape"),
+                    )
+            log_digest = normalized_log_digest.hexdigest()
+            if log_digest != chunk_data.get("log_sha256"):
+                raise ValueError("partial Longhaul crash log digest mismatch")
+            with log_path.open("r", encoding="utf-8", errors="replace") as stream:
+                log_text = stream.read(2 * 1024 * 1024)
+
+            for crash in record.crashes:
+                name = crash.input_name
+                if (
+                    not name or Path(name).name != name or name in {".", ".."}
+                    or not re.fullmatch(r"[A-Za-z0-9_.-]{1,240}", name)
+                ):
+                    raise ValueError("partial Longhaul crash filename is invalid")
+                input_path = Path(record.crashes_dir) / name
+                if (
+                    input_path.is_symlink() or not input_path.is_file()
+                    or not input_path.resolve(strict=True).is_relative_to(workspace)
+                ):
+                    raise ValueError("partial Longhaul crash input is unavailable")
+                input_digest = sha256_hex(input_path)
+                if (
+                    not crash.input_sha256
+                    or input_digest != crash.input_sha256
+                    or not re.fullmatch(r"[0-9a-f]{64}", input_digest)
+                ):
+                    raise ValueError("partial Longhaul crash input digest mismatch")
+                if len(descriptors) >= 64:
+                    omitted_candidates += 1
+                    continue
+
+                stable_key = hashlib.sha256(
+                    f"{record.episode_id}\0{crash.round_index}\0{name}\0{input_digest}".encode(
+                        "utf-8",
+                    ),
+                ).hexdigest()[:20]
+                input_evidence_id = f"ev-{run_id}-partial-input-{stable_key}"
+                crash_evidence_id = f"ev-{run_id}-partial-log-{stable_key}"
+                result_evidence.extend([
+                    Evidence(
+                        evidence_id=input_evidence_id,
+                        task_id=task_id,
+                        evidence_type=EvidenceType.FUZZ_INPUT,
+                        source="research.discovery.partial_recovery",
+                        description=(
+                            "Sealed Longhaul crash input recovered from a "
+                            "completed chunk after process interruption."
+                        ),
+                        artifact_path=str(input_path),
+                        data={
+                            "status": "observed",
+                            "artifact_sha256": input_digest,
+                            "run_id": run_id,
+                            "target_id": target_id,
+                            "episode_id": record.episode_id,
+                            "chunk_index": chunk_data["chunk_index"],
+                        },
+                        reliability=0.8,
+                        created_by="research.discovery",
+                    ),
+                    Evidence(
+                        evidence_id=crash_evidence_id,
+                        task_id=task_id,
+                        evidence_type=EvidenceType.CRASH_LOG,
+                        source="research.discovery.partial_recovery",
+                        description=(
+                            "Sealed Longhaul sanitizer log recovered from a "
+                            "completed chunk after process interruption."
+                        ),
+                        artifact_path=str(log_path),
+                        data={
+                            "status": "observed",
+                            "artifact_sha256": log_digest,
+                            "run_id": run_id,
+                            "target_id": target_id,
+                            "episode_id": record.episode_id,
+                            "chunk_index": chunk_data["chunk_index"],
+                            "root_cause_key": crash.root_cause_key,
+                            "crash_fingerprint": crash.crash_fingerprint or None,
+                            "fingerprint_kind": crash.fingerprint_kind or "unavailable",
+                        },
+                        reliability=0.8,
+                        created_by="research.discovery",
+                    ),
+                ])
+                signature = detect_signature(log_text)
+                function, source_file, source_line = parse_top_frame(log_text)
+                location = {
+                    "file_path": source_file,
+                    "function_name": function,
+                    "line_start": source_line,
+                }
+                descriptors.append({
+                    "vulnerability_id": f"cand-{run_id}-partial-{len(descriptors)}",
+                    "cwe_id": signature[1] if signature else None,
+                    "title": "Observed fault in interrupted Longhaul campaign",
+                    "evidence_ids": [input_evidence_id, crash_evidence_id],
+                    "location": location,
+                    "metadata": {
+                        "authorized": True,
+                        "run_id": run_id,
+                        "recovered_from_completed_longhaul_chunk": True,
+                        "root_cause_key": crash.root_cause_key,
+                        "crash_fingerprint": crash.crash_fingerprint or None,
+                        "fingerprint_kind": crash.fingerprint_kind or "unavailable",
+                        "input_sha256": input_digest,
+                        "w1_attribution": "not_recomputed_after_interruption",
+                        "verification_handoff": "partial_campaign_interruption",
+                        "crash_lifecycle": {
+                            "schema": "crash-lifecycle/1",
+                            "completion_status": "incomplete",
+                            "stages": {
+                                "raw_sample": {
+                                    "status": "sealed",
+                                    "input_sha256": input_digest,
+                                    "artifact_sha256": input_digest,
+                                    "input_evidence_id": input_evidence_id,
+                                    "crash_log_evidence_id": crash_evidence_id,
+                                    "discovery_run_id": run_id,
+                                    "episode_id": record.episode_id,
+                                    "round_index": crash.round_index,
+                                    "build_id": record.build_id or None,
+                                },
+                                "dedup": {
+                                    "status": "not_recomputed_after_interruption",
+                                    "key": crash.crash_fingerprint or None,
+                                    "fingerprint_kind": crash.fingerprint_kind or None,
+                                    "identity_basis": "sealed_episode_input",
+                                },
+                                "minimization": {"status": "not_attempted_after_interruption"},
+                                "independent_replay": {"status": "pending"},
+                                "fixed_comparison": {"status": "pending"},
+                            },
+                        },
+                    },
+                })
+
+        latest_snapshot = next((
+            item.data.get("task_budget_snapshot")
+            for item in reversed(discovery_evidence)
+            if isinstance(item.data.get("task_budget_snapshot"), dict)
+        ), None)
+        available = (
+            latest_snapshot.get("available")
+            if isinstance(latest_snapshot, dict) else None
+        )
+        recorded_reserve = (
+            max(0, int(float(available) * 1000))
+            if isinstance(available, (int, float))
+            and not isinstance(available, bool)
+            and math.isfinite(float(available))
+            else 0
+        )
+        from vulnagent.core.checkpoint import restore_verification_reserve_ms
+
+        verification_reserve, budget_recovery = restore_verification_reserve_ms(
+            discovery_evidence,
+            recorded_reserve,
+        )
+        return FuzzResult(
+            task_id=task_id,
+            target_id=target_id,
+            executed=True,
+            crashes=total_crashes,
+            evidence=result_evidence,
+            metadata={
+                "run_id": run_id,
+                "task_run_id": run_id,
+                "failed": True,
+                "reason": "process_interrupted_after_completed_longhaul_chunk",
+                "verification_reserve_ms": verification_reserve,
+                "verification_budget_recovery": budget_recovery,
+                "crash_candidates": descriptors,
+                "partial_recovery": {
+                    "status": "completed_chunk_boundary",
+                    "completed_chunk_count": len(ordered_chunks),
+                    "crash_count": total_crashes,
+                    "candidate_count": len(descriptors),
+                    "omitted_candidate_count": omitted_candidates,
+                    "omitted_candidates_reason": (
+                        "candidate_cap_64" if omitted_candidates else None
+                    ),
+                    "runner_reexecuted": False,
+                    "target_reexecuted": False,
+                },
+                "stages": {
+                    "longhaul": {
+                        "status": "partial_recovered",
+                        "execution_outcome": "process_interrupted_after_completed_boundary",
+                        "completed_chunks": len(ordered_chunks),
+                        "result_unknown": False,
+                    },
+                },
+            },
+        )
+

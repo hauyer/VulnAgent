@@ -194,20 +194,8 @@ async def test_no_path_keeps_empty_reason_and_stays_distinct(tmp_path: Path) -> 
 
 def test_taint_stage_is_recorded_before_hypotheses() -> None:
     """Source-order guard: taint must be frozen before any lead is built."""
-    discovery_path = Path(discovery_module.__file__)
-    parts_dir = discovery_path.with_name("_discovery_parts")
-    # The implementation is split across ordered source parts executed in the
-    # discovery module namespace; verify the original source order over the
-    # logical concatenation rather than only the loader facade.
-    source = "\n".join(
-        [
-            discovery_path.read_text(encoding="utf-8"),
-            *(
-                part.read_text(encoding="utf-8")
-                for part in sorted(parts_dir.glob("part_*.pyfrag"))
-            ),
-        ]
-    )
+    prep_path = Path(discovery_module.__file__).with_name("stages") / "preparation.py"
+    source = prep_path.read_text(encoding="utf-8")
     record_reach = source.index("record_reachability_stage(")
     # Batch C-1 replaced the inline ``ensure_taint`` call with the ablation-aware
     # projection helper; the projection still has to be frozen before the lead

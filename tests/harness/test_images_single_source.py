@@ -20,7 +20,11 @@ SRC_CALL_SITES: dict[str, int] = {
     "vulnagent/automation/harness_gen.py": 1,
     "vulnagent/agents/fuzz_agent.py": 2,
     "vulnagent/verification/project_replay.py": 1,
-    "vulnagent/automation/discovery.py": 7,
+    "vulnagent/automation/discovery_resume.py": 1,
+    "vulnagent/automation/stages/preparation.py": 1,
+    "vulnagent/automation/stages/build_and_smoke.py": 2,
+    "vulnagent/automation/stages/research_turns.py": 1,
+    "vulnagent/automation/stages/crash_handoff.py": 2,
     "vulnagent/automation/cli.py": 5,
     "vulnagent/agent_runtime/research_tools.py": 1,
 }
