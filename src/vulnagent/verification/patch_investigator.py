@@ -765,11 +765,33 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
         return None
     try:
         payload = json.loads(raw[start:end + 1])
+        if isinstance(payload, Mapping):
+            return dict(payload)
     except ValueError:
-        return None
-    if not isinstance(payload, Mapping):
-        return None
-    return dict(payload)
+        pass
+    # Fallback when prose contains braces or the model emitted multiple JSON
+    # blocks: scan balanced JSON objects via raw_decode and prefer one carrying
+    # a tool action.
+    decoder = json.JSONDecoder()
+    first_dict: dict[str, Any] | None = None
+    idx = 0
+    while True:
+        pos = raw.find("{", idx)
+        if pos < 0:
+            break
+        try:
+            obj, end_pos = decoder.raw_decode(raw, pos)
+        except ValueError:
+            idx = pos + 1
+            continue
+        if isinstance(obj, Mapping):
+            as_dict = dict(obj)
+            if first_dict is None:
+                first_dict = as_dict
+            if "tool" in as_dict and isinstance(as_dict.get("arguments"), Mapping):
+                return as_dict
+        idx = max(pos + 1, end_pos)
+    return first_dict
 
 
 def _llm_model_name(llm: Any) -> str:
@@ -1033,6 +1055,10 @@ class PatchInvestigationAgent:
                 self.max_steps >= 2 and step >= self.max_steps - 1)
             probe_still_required = bool(
                 self.require_probe_first and not probed and not probe_released)
+            if probe_still_required and convergence_step and probe_calls >= 1:
+                probe_released = True
+                probe_fallback = probe_fallback or "convergence_probe_released"
+                probe_still_required = False
             submit_llm = (
                 self.planner_llm if self.planner_llm is not None else self.llm)
             use_forced = bool(
@@ -1066,9 +1092,16 @@ class PatchInvestigationAgent:
             if action is None:
                 text = ""
                 attempt = -1
-                turn_attempts: tuple[dict[str, object], ...] = (
-                    (dict(self.request_options),) if self.request_options
-                    else _TURN_TOKEN_ATTEMPTS)
+                if self.request_options:
+                    req_opts = dict(self.request_options)
+                    req_max = max(8192, int(req_opts.get("max_tokens") or 8192))
+                    turn_attempts = (
+                        req_opts,
+                        {"max_tokens": req_max, "extra_body": {"enable_thinking": False}},
+                        {"max_tokens": req_max, "reasoning_effort": "off"},
+                    )
+                else:
+                    turn_attempts = _TURN_TOKEN_ATTEMPTS
                 for attempt, options in enumerate(turn_attempts):
                     self._count_call(self.llm, "explorer", llm_calls)
                     try:
@@ -1192,6 +1225,18 @@ class PatchInvestigationAgent:
                             probe_released = True
                             probe_fallback = "compile_failed_twice"
                             result["probe_fallback"] = probe_fallback
+                    if not probed and not probe_released and probe_calls >= 2:
+                        # Two real probe attempts (e.g. compile_failed +
+                        # probe_not_observed, or two probe_not_observed lines)
+                        # must release the hard probe gate so convergence never
+                        # deadlocks submit_patch_plan.
+                        probe_released = True
+                        probe_fallback = (
+                            "compile_failed_twice"
+                            if probe_compile_failures >= 2
+                            else "probe_attempts_exhausted"
+                        )
+                        result["probe_fallback"] = probe_fallback
             except TypeError as exc:
                 result = {"status": "bad_arguments", "error": str(exc)}
             except Exception as exc:  # noqa: BLE001 - tool failure is feedback

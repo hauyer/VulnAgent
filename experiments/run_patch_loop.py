@@ -1109,6 +1109,48 @@ async def main_async(args: argparse.Namespace) -> int:
         if suite is not None:
             baseline_build_sha = warm.binary_sha256()
             warm.snapshot_src()
+        # Crash-log coherence guard: if the supplied --crash-log was captured
+        # from a different fuzzer binary (or is empty), capture the live
+        # baseline ASan trace for the exact (image, fuzzer, poc) tuple so the
+        # investigator never chases a stale stack frame.
+        if f"/out/{args.fuzzer}" not in crash_log and Path(args.poc).is_file():
+            try:
+                warm.put_bytes("baseline_poc.bin", Path(args.poc).read_bytes())
+                live_crash = warm.run_fuzzer(
+                    poc_name="baseline_poc.bin",
+                    env="ASAN_OPTIONS=detect_leaks=0:symbolize=1",
+                    timeout=60.0,
+                )
+                if live_crash.rc not in (None, 0) and "ERROR:" in live_crash.output:
+                    live_log_path = out_root / "baseline_live_crash.log"
+                    live_log_path.write_text(live_crash.output, encoding="utf-8")
+                    crash_log = crash_excerpt(live_log_path, 6000)
+                    source_context = build_source_context(
+                        args.image,
+                        args.crash_frame,
+                        extra_frames=args.extra_frame or [],
+                        auto_frames=args.auto_frames,
+                        crash_log_text=crash_log,
+                    )
+                    if source_root is not None:
+                        crash_scope_audit = discover_crash_scope_audit(
+                            live_crash.output[:200000], source_root,
+                            project=args.project, fuzzer=args.fuzzer)
+                        investigator_harness_files = tuple(
+                            crash_scope_audit.get("harness_files_discovered") or ())
+                        investigator_build_files = tuple(
+                            crash_scope_audit.get("build_files_discovered") or ())
+                        scope_decision = classify_root_cause_scope(
+                            source_root,
+                            crash_log=live_crash.output[:200000],
+                            fault_location=str(
+                                crash_scope_audit.get("fault_location") or ""),
+                            harness_files=investigator_harness_files,
+                            build_files=investigator_build_files,
+                        )
+                        root_cause_scope_dict = scope_decision.as_dict()
+            except Exception:
+                pass
         if args.stress_gate:
             from vulnagent.verification.patch_stress_tester import (
                 PatchStressTester,

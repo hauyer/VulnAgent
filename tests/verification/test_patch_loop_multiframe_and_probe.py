@@ -208,3 +208,96 @@ def test_probe_runtime_values_does_not_fail_fast_on_missing_project_header(tmp_p
     assert res["syntax_check"]["inconclusive"] is True
     assert res["status"] == "ok"
     assert res["values"][0]["signed"] == 5
+
+
+def test_patch_investigator_releases_probe_gate_after_two_mixed_attempts_and_parses_multi_json(tmp_path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from vulnagent.verification.patch_investigator import (
+        PatchInvestigationAgent,
+        PatchInvestigator,
+        _extract_action,
+    )
+
+    # 1. _extract_action handles prose containing braces before/after JSON action
+    action = _extract_action(
+        'Checking block { if (ds < 6) return; }\n'
+        '{"tool": "read_lines", "arguments": {"file": "a.c", "start_line": 1, "end_line": 5}}\n'
+        'Done.'
+    )
+    assert action == ("read_lines", {"file": "a.c", "start_line": 1, "end_line": 5})
+
+    # 2. Mixed probe_compile_failed + probe_not_observed releases probe gate so
+    # submit_patch_plan is never deadlocked under CONVERGENCE OVERRIDE.
+    src = tmp_path / "a.c"
+    src.write_text("int f(int x) {\n    return x;\n}\n", encoding="utf-8")
+    poc = tmp_path / "poc.bin"
+    poc.write_bytes(b"abc")
+
+    class _MixedProbeRuntime:
+        def __init__(self) -> None:
+            self.n = 0
+
+        def put_bytes(self, name: str, data: bytes) -> None:
+            pass
+
+        def syntax_check_file(self, rel: str, timeout: float = 60.0):
+            return SimpleNamespace(rc=0, ok=True, timed_out=False, output="")
+
+        def incremental_compile(self, timeout: float = 120.0):
+            self.n += 1
+            if self.n == 1:
+                return SimpleNamespace(rc=1, ok=False, output="error: undeclared identifier")
+            return SimpleNamespace(rc=0, ok=True, output="")
+
+        def run_fuzzer(self, poc_name: str, env: str = "", timeout: float = 120.0):
+            return SimpleNamespace(rc=1, timed_out=False, output="ERROR: AddressSanitizer (no probe line)")
+
+    class _ScriptedAgentLLM:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+            self.step = 0
+
+        async def generate(self, prompt: str, **kwargs):
+            self.calls.append(dict(kwargs))
+            # First call with request_options fails reasoning-only; verify non-thinking fallback triggers!
+            if len(self.calls) == 1 and kwargs.get("reasoning_effort") == "low":
+                raise RuntimeError("deepseek returned a reasoning-only response")
+            self.step += 1
+            if self.step == 1:
+                return '{"tool": "probe_runtime_values", "arguments": {"path": "a.c", "line": 2, "expressions": ["bad"]}}'
+            if self.step == 2:
+                return '{"tool": "probe_runtime_values", "arguments": {"path": "a.c", "line": 2, "expressions": ["x"]}}'
+            return (
+                '{"tool": "submit_patch_plan", "arguments": {'
+                '"root_cause_memo": {"bug_class": "oob", "allocation_site": "a.c:1", '
+                '"free_or_mutation_site": "a.c:2", "violated_invariant": "x >= 0", '
+                '"bug_location_scope": "library", '
+                '"functional_invariants_to_preserve": ["valid x"]}, '
+                '"edits": [{"file": "a.c", "old_block": "    return x;", '
+                '"new_block": "    if (x < 0) return 0;\\n    return x;"}]}}'
+            )
+
+    inv = PatchInvestigator(
+        source_root=tmp_path,
+        browser=None,
+        work_dir=tmp_path / "work",
+        runtime=_MixedProbeRuntime(),
+        runtime_poc=poc,
+    )
+    llm = _ScriptedAgentLLM()
+    agent = PatchInvestigationAgent(
+        inv,
+        llm,
+        max_steps=6,
+        require_probe_first=True,
+        request_options={"reasoning_effort": "low", "max_tokens": 8192},
+        native_submit=False,
+    )
+    res = asyncio.run(agent.run("Fix bug in a.c"))
+    assert res["status"] == "ok"
+    assert res["probe_calls"] == 2
+    assert res["probe_fallback"] == "probe_attempts_exhausted"
+    # First call failed with reasoning_effort="low"; fallback retried with enable_thinking=False
+    assert llm.calls[0].get("reasoning_effort") == "low"
+    assert llm.calls[1].get("extra_body") == {"enable_thinking": False}
