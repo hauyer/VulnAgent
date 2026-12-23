@@ -90,6 +90,7 @@ class MultiPerspectiveConfig:
     max_wall_seconds: float | None = 240.0
     branch_timeout_seconds: float = 360.0
     request_deadline_seconds: float | None = 120.0
+    strict_turn_cap: bool = False
     enable_symbol_tools: bool = True
     enable_read_memory: bool = True
     enable_auto_fact_grounding: bool = True
@@ -158,6 +159,7 @@ class BranchExplorationOutcome:
     read_memory: ReadCoverageMemory
     dead_ends: DeadEndLedger
     usage_records: list[LLMUsage] = field(default_factory=list)
+    provider_attempt_records: list[list[dict[str, Any]]] = field(default_factory=list)
     tools_used: dict[str, int] = field(default_factory=dict)
     telemetry: dict[str, Any] = field(default_factory=dict)
     trace: list[dict[str, Any]] = field(default_factory=list)
@@ -201,6 +203,7 @@ class MultiPerspectiveOutcome:
     merged_read_memory: ReadCoverageMemory
     merged_dead_ends: DeadEndLedger
     usage_records: list[LLMUsage] = field(default_factory=list)
+    provider_attempt_records: list[list[dict[str, Any]]] = field(default_factory=list)
     telemetry: dict[str, Any] = field(default_factory=dict)
     threat_surface: dict[str, Any] = field(default_factory=dict)
     escalation: dict[str, Any] = field(default_factory=dict)
@@ -835,6 +838,7 @@ async def run_multi_perspective_exploration(
             max_wall_seconds=branch_wall_seconds,
             request_deadline_seconds=cfg.request_deadline_seconds,
             model_call_buffer_seconds=call_buffer_seconds,
+            strict_turn_cap=bool(cfg.strict_turn_cap),
         )
         loop = InteractiveAgentLoop(
             branch_llm,
@@ -895,6 +899,7 @@ async def run_multi_perspective_exploration(
                 read_memory=b_read_memory,
                 dead_ends=b_dead_ends,
                 usage_records=list(res.usage_records),
+                provider_attempt_records=list(getattr(res, "provider_attempt_records", ()) or ()),
                 tools_used=_count_tools_used(res.trace),
                 telemetry=dict(res.telemetry),
                 trace=[item.to_dict() for item in res.trace],
@@ -959,6 +964,7 @@ async def run_multi_perspective_exploration(
     merged_read = ReadCoverageMemory()
     merged_dead = DeadEndLedger()
     all_usage: list[LLMUsage] = []
+    all_attempts: list[list[dict[str, Any]]] = []
     degraded_branches: list[str] = []
 
     for branch in branch_results:
@@ -966,6 +972,10 @@ async def run_multi_perspective_exploration(
         merged_read.merge_from(branch.read_memory)
         merged_dead.merge_from(branch.dead_ends)
         all_usage.extend(branch.usage_records)
+        if branch.provider_attempt_records:
+            all_attempts.extend(branch.provider_attempt_records)
+        else:
+            all_attempts.extend([] for _ in branch.usage_records)
         if branch.status != "ok":
             degraded_branches.append(branch.agent_id)
 
@@ -1099,6 +1109,7 @@ async def run_multi_perspective_exploration(
         merged_read_memory=merged_read,
         merged_dead_ends=merged_dead,
         usage_records=all_usage,
+        provider_attempt_records=all_attempts,
         telemetry=telemetry,
         threat_surface=(
             threat_surface_obj.to_dict() if threat_surface_obj is not None else {}
@@ -1120,6 +1131,7 @@ async def run_multi_perspective_exploration(
         outcome.escalation = esc_outcome.to_public_dict()
     if esc_outcome.escalated and esc_outcome.usage.available:
         outcome.usage_records.append(esc_outcome.usage)
+        outcome.provider_attempt_records.append([])
         outcome.telemetry["total_calls"] = len(outcome.usage_records)
         outcome.telemetry["total_prompt_tokens"] = sum(
             int(u.prompt_tokens or 0) for u in outcome.usage_records

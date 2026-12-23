@@ -1602,6 +1602,7 @@ async def _run_dual_parallel_localization(
     phase_timings: dict[str, float] | None = None,
     reviewed_findings: list[dict[str, Any]] | None = None,
     reviewed_usage_records: list[Any] | None = None,
+    reviewed_attempt_records: list[list[dict[str, Any]]] | None = None,
     task_scope_prefix: str | None = None,
     max_model_output_tokens: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -1668,6 +1669,10 @@ async def _run_dual_parallel_localization(
             max_output_tokens=(
                 int(max_model_output_tokens)
                 if max_model_output_tokens is not None else 2048),
+            max_wall_seconds=540.0,
+            branch_timeout_seconds=600.0,
+            request_deadline_seconds=180.0,
+            strict_turn_cap=True,
             enable_symbol_tools=enable_symbol_tools,
             enable_read_memory=enable_read_memory,
             enable_frontier_exchange=enable_frontier_exchange,
@@ -2727,9 +2732,17 @@ async def _run_dual_parallel_localization(
             ]
         ],
         "provider_attempt_records": [
-            *([[] for _ in outcome.usage_records]),
+            *(
+                outcome.provider_attempt_records
+                if getattr(outcome, "provider_attempt_records", None)
+                else [[] for _ in outcome.usage_records]
+            ),
             *_skeptic_attempt_records,
-            *([[] for _ in (reviewed_usage_records or [])]),
+            *(
+                reviewed_attempt_records
+                if reviewed_attempt_records is not None
+                else [[] for _ in (reviewed_usage_records or [])]
+            ),
         ],
     }
     if max(1, int(ensemble_passes)) >= 2:
@@ -3126,9 +3139,7 @@ async def interactive_localize_with_code_browser(
             route_slice_telemetry=route_slice_telemetry,
             seed_hits=seed_hits,
             max_findings=max_findings,
-            dual_max_turns=(
-                3 if audit_has_packets and int(dual_max_turns) == 7
-                else dual_max_turns),
+            dual_max_turns=max(2, int(dual_max_turns)),
             enable_symbol_tools=enable_symbol_tools,
             enable_read_memory=enable_read_memory,
             fuse_deterministic=fuse_deterministic,
@@ -3156,11 +3167,32 @@ async def interactive_localize_with_code_browser(
             slice_first_telemetry=slice_first_telemetry,
             reviewed_findings=reviewed_findings,
             reviewed_usage_records=reviewed_usage_records,
+            reviewed_attempt_records=reviewed_attempt_records,
             task_scope_prefix=task_scope_prefix,
             max_model_output_tokens=2048 if audit_has_packets else 2560,
         )
 
     _add_phase_timing(phase_timings, "pre_retrieval", phase_started)
+    _bundle_summary = (
+        audit_bundle.get("summary")
+        if isinstance(audit_bundle, dict) and isinstance(audit_bundle.get("summary"), dict)
+        else {}
+    )
+    _repo_symbols = int(_bundle_summary.get("symbols") or 0)
+    _repo_routes = int(_bundle_summary.get("routes") or 0)
+    effective_single_turns = max(1, int(max_turns))
+    adaptive_depth_expanded = False
+    if (
+        enable_slice_first_review
+        and isinstance(audit_bundle, dict)
+        and effective_single_turns <= 4
+        and (_repo_symbols >= 3000 or _repo_routes >= 30 or not reviewed_findings)
+    ):
+        effective_single_turns = 7
+        adaptive_depth_expanded = True
+    if isinstance(slice_first_telemetry, dict):
+        slice_first_telemetry["adaptive_depth_expanded"] = adaptive_depth_expanded
+        slice_first_telemetry["effective_single_turns"] = effective_single_turns
     loop = InteractiveAgentLoop(
         llm,
         browser.as_async_tools(
@@ -3185,13 +3217,7 @@ async def interactive_localize_with_code_browser(
             enable_repo_map=enable_repo_atlas,
         ),
         config=InteractiveLoopConfig(
-            max_turns=max(
-                1,
-                min(
-                    int(max_turns),
-                    4 if audit_has_packets and int(max_turns) == 10 else int(max_turns),
-                ),
-            ),
+            max_turns=effective_single_turns,
             max_tool_calls_per_turn=4,
             max_tool_output_chars=3600,
             max_stalled_turns=2,

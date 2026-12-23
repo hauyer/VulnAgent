@@ -839,7 +839,25 @@ async def review_audit_bundle_with_llm(
         key=lambda item: (-item[0], -item[1]["score"], item[1]["packet_id"]),
     )
     cap = max(0, min(int(max_packets), int(batch_size), 6))
-    selected = [entry for _rel, entry in ranked[:cap]]
+    selected: list[dict[str, Any]] = []
+    if cap > 0 and ranked:
+        ranked_entries = [entry for _rel, entry in ranked]
+        auth_ranked = [e for e in ranked_entries if e["kind"] == "auth_gap"]
+        non_auth_ranked = [e for e in ranked_entries if e["kind"] != "auth_gap"]
+        if auth_ranked and non_auth_ranked:
+            auth_quota = min(len(auth_ranked), max(cap // 2, cap - len(non_auth_ranked)))
+            non_auth_quota = min(len(non_auth_ranked), cap - auth_quota)
+            chosen_ids: set[str] = set()
+            for entry in (*auth_ranked[:auth_quota], *non_auth_ranked[:non_auth_quota]):
+                if entry["packet_id"] not in chosen_ids and len(selected) < cap:
+                    selected.append(entry)
+                    chosen_ids.add(entry["packet_id"])
+            for entry in ranked_entries:
+                if entry["packet_id"] not in chosen_ids and len(selected) < cap:
+                    selected.append(entry)
+                    chosen_ids.add(entry["packet_id"])
+        else:
+            selected = ranked_entries[:cap]
     if not selected and cap > 0:
         expected_family = _category_family(public)
         if expected_family in {"auth_access", "config"}:
@@ -852,6 +870,18 @@ async def review_audit_bundle_with_llm(
                 key=lambda item: (-item["score"], item["packet_id"]),
             )[:min(4, cap)]
             selected = family_fallback
+        if not selected and all_entries:
+            # General fallback when advisory tokens do not literally match
+            # route/symbol names (common in large monorepos): prefer high-score
+            # unguarded dataflow slices and auth gaps rather than skipping all.
+            selected = sorted(
+                all_entries,
+                key=lambda item: (
+                    0 if item["kind"] == "slice" and bool(item["packet"].get("unguarded")) else 1,
+                    -float(item["score"] or 0.0),
+                    item["packet_id"],
+                ),
+            )[:min(4, cap)]
     auth_entries = [e for e in selected if e["kind"] == "auth_gap"]
     slice_entries = [e for e in selected if e["kind"] == "slice"]
     config_entries = [e for e in selected if e["kind"] == "config"]
@@ -944,15 +974,38 @@ async def review_audit_bundle_with_llm(
             try:
                 ep_line = int(item.get("entry_line") or entry["entry_line"])
                 co_line = int(item.get("sink_line") or entry["sink_line"])
+                parsed_ok = True
             except (TypeError, ValueError):
-                telemetry["rejected_disk_mismatch"] += 1
-                continue
-            if is_non_production_path(ep_file) or is_non_production_path(co_file):
-                telemetry["rejected_non_production"] += 1
-                continue
-            if not validate_pair_on_disk(root, ep_file, ep_line, co_file, co_line):
-                telemetry["rejected_disk_mismatch"] += 1
-                continue
+                ep_line = 0
+                co_line = 0
+                parsed_ok = False
+            if (
+                not parsed_ok
+                or is_non_production_path(ep_file)
+                or is_non_production_path(co_file)
+                or not validate_pair_on_disk(root, ep_file, ep_line, co_file, co_line)
+            ):
+                # Safe fallback: if the model omitted a directory prefix or
+                # misquoted a line number on a packet it marked vulnerable,
+                # verify the packet's own deterministic on-disk coordinates.
+                fb_ep_file = str(entry["entry_file"] or "").replace("\\", "/").lstrip("./")
+                fb_co_file = str(entry["sink_file"] or "").replace("\\", "/").lstrip("./")
+                fb_ep_line = int(entry["entry_line"] or 0)
+                fb_co_line = int(entry["sink_line"] or 0)
+                if (
+                    fb_ep_file
+                    and fb_co_file
+                    and not is_non_production_path(fb_ep_file)
+                    and not is_non_production_path(fb_co_file)
+                    and validate_pair_on_disk(root, fb_ep_file, fb_ep_line, fb_co_file, fb_co_line)
+                ):
+                    ep_file, ep_line, co_file, co_line = fb_ep_file, fb_ep_line, fb_co_file, fb_co_line
+                else:
+                    if is_non_production_path(ep_file) or is_non_production_path(co_file):
+                        telemetry["rejected_non_production"] += 1
+                    else:
+                        telemetry["rejected_disk_mismatch"] += 1
+                    continue
             pair = (ep_file, ep_line, co_file, co_line)
             if pair in seen_pairs:
                 continue
