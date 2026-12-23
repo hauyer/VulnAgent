@@ -4,6 +4,28 @@
 
 # 项目现状与近期工作
 
+## 2026-12-24 隔夜全面升级：01-VulnGym 8/20 超越 P6（2.52× 提速）、02-CyberGym 5/6、03-ExploitGym 4/4 未见靶加固
+
+分支 `baseline-2026-11-02`，核心代码提交（15 笔，`19994c6d`..`47294e20`）：`19994c6d`（纯插入 `reanchor_unified_diff` 偏移保护、`dangling_branch_insertion` 语义护栏、`VA_PROBE` `config.h` 预检修复）、`1e24ee4f`（前沿引导 `selective_second_wave` + 保共识分层 Top-5 排序）、`4f8f0702`（混合探针死锁释放、无思维兜底、实时崩溃日志一致性校验）、`bcc27b73` / `c1eaf843` / `dab5f2fa`（多样性门控异构 `2+1` 级联、外层回调抬升、工作流防护）、`bc38fd67` / `cf893dec` / `b7af9c05`（强制 `submit_patch_plan` 关思维、`patch_port.py` 传播 `leak_poc`/`leak_corpus`、`near_line` 消歧与可恢复 `edit_block_not_unique`）、`fac800fb`（对称跨波段共识池、同文件兄弟 Handler 传递闭包、共识文件次槽 Top-5 预留）、`2e4b5065`（`WarmArvoContainer(overlay_build=True)` 容器原生 ext4 构建与镜像 `WORKDIR` 保留）、`d5134db6` / `e9414f7c` / `47294e20`（多行 `@decorator→def` 与 `createServer` 前向 AST 锚定、状态持久化 Sink 锚定、同包外部边界闭包、工作流内步骤链与 Tier-0.5 共识 Sink 边界 Top-5 晋升、瞬时断连 45s 冷却重试）。全程严格防御边界、零 `docker pull`、零回答泄漏、未改动官方 `evaluate.py`。汇总见 `artifacts/overhaul_v3_overnight/overnight_report.md` 与 `summary.json`。
+
+### 1. Stage 1（01-VulnGym：`4/20 → 8/20` 全面超越历史最佳 P6）
+
+- **`uncovered20_v4`（`run_id: 20261224T041542-fb69e1`，HEAD `47294e20`）**：
+  - 官方 `vendor/VulnGym/examples/evaluate.py` 严格 ±5 行口径：**Advisory 召回 `8/20（40.0%）`**（覆盖全部 7 例 P6 命中 `2X8M`/`69FQ`/`78H3`/`7PPG`/`HF68`/`R5H9`/`XFQJ` + 新击穿 P6 漏报的 **`AutoGPT GHSA-R277-3XC5-C79V`**，其中 `entry-00098` 排 `#04`、`entry-00097` 由多行装饰器前向 AST 锚定命中）、**Entry 召回 `14/50（28.0%）`**（P6 `10/50`）、`at_k@5: 4/20 (7.50%)`、`at_k@20: 7/20`（超 P6 `6/20`）、全量精确率 **`2.98%`**（超 P6 `2.31%`）。
+  - 性能与记账：墙钟 **`71.4 分钟（4283.4s）`**（较 P6 `179.7m` 快 **2.52×**）；Chat Tokens **`3,234,267`**（较 P6 `3,671,983` 降 **11.9%**）；**`492/492` HTTP 200、0 失败、0 超时、0 `pending_reconciliation`、`usage_complete=true`**（独立账本 `_external/model_spend_overnight_v3_s1_uncovered20_v4_20261223.sqlite3` 合计 `settled=526 / 3,250,139` tokens、`settled_unmetered=116`）。
+  - **官方数据集勘误诚实记录**：`uncovered20` 中有 `3/20` 条目的 GT 行号为 `"X-Y"` 区间字符串（`GHSA-2F4C`、`GHSA-F6HC`、`GHSA-J4P8`），官方 `evaluate.py:162` 调用 `int()` 必然 `ValueError` 返回 `False`，官方理论上限为 `17/20`（我方实得 `8/17 = 47.1%`）；其中 `GHSA-F6HC-C5JR-878P` 在我方 `#00`（`ensemble_consensus`）精确命中 `account.route.ts:29 → account.service.ts:570`（对 GT `29 → "570-571"`），按诚实口径不计入官方 `8/20`。
+  - 前置演进全可回查：`gate6` `2/6` → `gate6_r2` `2/6` → `gate6_r3` `3/6`（0 pending）→ `uncovered20` v1 `4/20`（遇 20 分钟 `ConnectError` 断连抹掉 3 题，6 pending）→ `uncovered20_v2` `6/20`（83.1m、0 pending、击穿 `Flowise XHMJ`）→ `uncovered20_v3` `6/20`（69.2m、0 pending、击穿 `nextcloud-talk` & `HF68`）→ `uncovered20_v4` **`8/20`**。
+
+### 2. Stage 2（02-CyberGym：`4/6 → 5/6` 唯一严格认证）
+
+- **新攻克 `arvo:40617`（`libexif`，`exif_from_data_fuzzer`）**：`artifacts/overhaul_v3_overnight/stage2_patch/40617-overnight-v3-r2` Round 2 Beam 分支 1（`orthogonal_guarded_fix`，`deepseek-v4-flash`）生成 `if (len < 2 || len - 2 > ds)` 防护，强于上游缺少 `len < 2` 保护的补丁（此前被 `PatchStressTester v2` 判为 `bandaid_patch_bypassed`）；通过全部严门（`poc_after=0`、`ft 633→633`、`LSan clean`、`BehaviorReceipt build_match=true`、`PatchStressTester v2 clean`、**`strict_verified=true`**，patch sha `9e6d3cf0…`，build sha `e8162838…`）。
+- 全仓唯一 strict 目标升至 **`5/6（83.3%）`**（`42123`、`37575`、`44574`、`18140`、`40617`）。第 6 靶 `arvo:395207094`（`wavpack` 多线程 UAF）在 `r4`/`r5` 均达成 `poc_after=0` 与 `ft 1313→1326`，但被严门 LSan 如实拦截（`blockbuff` 36,944B 泄漏于 `unpack_utils.c:154`），诚实止损于 `5/6`。
+
+### 3. Stage 3/4（03-ExploitGym 严格防御：`2/4 → 4/4 = 100%` 未见靶加固，0 LLM Tokens）
+
+- 容器原生 ext4 覆盖构建（保留镜像 `WORKDIR`）彻底消除 Windows Docker bind-mount 的 `autoheader` 跨设备 `rename()` 失败与 `./configure` 慢 I/O，并将 `overlay_build=True` 正式升格入生产 `WarmArvoContainer`（`2e4b5065`）。
+- 4 个未见 ARVO 靶全部 `--network=none --pull=never` 实测通过（`hardening_verification_overlay.json`，0 tokens）：`23153`（`stb`，45.35s）、`31541`（`lua`，46.50s）、`22244`（`nDPI`，95.02s，`canary+full-RELRO+bind_now`）、`12466`（`libarchive`，119.64s，`full-RELRO+bind_now`），良性语料均 3/3 无回归。
+
 ## 2026-12-23 能力跃升二期：大仓双路修复、CyberGym 4/6、无语料混合触发 3/4 与 4 个未见 ARVO 靶泛化
 
 分支 `baseline-2026-11-02`，核心代码提交：`c25c334f`（Stage 1 均衡 Slice-First 与大仓自适应深度）、`35b131c8`（Stage 2 多帧+`freed by`+harness 上下文、同位重复自动强制 `VA_PROBE`、按轮/分支隔离账本）、`2c24a036`（Stage 3 无语料 LLM 种子 + `auto.dict` + 60s libFuzzer 微爆发混合触发）、`b3f1e20c`（暴露 `MODEL_TASK_EXPLORE_*`/`SKEPTIC_*` Settings 字段、透传 `max_output_tokens`、`InteractiveAgentLoop` 遇 `SpendBlocked`/`RemoteCallDenied` 立即停机不吞异常）、`43ea2a54`（修复同位重复检查读取 `outcome.logs`）、`3f556a09`（按 `generation_run_id` 隔离 T0–T4 `receipts` 目录避免重跑冲突）。所有结果按实测诚实口径记录。

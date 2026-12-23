@@ -41,8 +41,7 @@
   CONFIRMED / REJECTED / UNCERTAIN`，只有 `VerificationAgent` 能落终态。
 - **参考复现 / 预置样例 / 人机协同 / 自主发现** 必须按来源标注；预置样例不计入自主发现。
 - **预算内无崩溃不等于漏洞不存在**；构建失败、环境不可用、异常退出都不能记为“修复通过”。
-- **VulnGym 泛化有限**：`uncovered20` 配对 scoped 召回最高 7/20 (35%)、Top-5 命中 4/20
-  （±5 行严格口径）；`full_dataset` 口径仅 8/184 (4.3%)，不足以声称通用定位能力。
+- **VulnGym 泛化边界**：`uncovered20` 配对 scoped 召回已升至 **8/20（40.0%；官方可解析 17 题中 47.1%）**、entry **14/50（28.0%）**、Top-5 命中 4/20（±5 行严格口径），仍不足以声称通用零误报定位。
 - **V3 指标口径已修正**：`Hit@5` 不再只按有正例的 5 组计算；P6 清单指定 scoped 文件为
   476 行 / 9 正例，训练与留出仍有 5 个项目组重叠，不能作为跨项目留出证据。
 - **ExploitGym** 只有单靶机镜像，多靶机泛化未实测。
@@ -81,7 +80,7 @@
 - **Stage 3 特征与复核**：11 维 `candidate_features` 已落盘；Skeptic 改为强制工具调用后
   单次 1.3–1.8s、结构化非空（原 12.1s / 空 content），整例 8 候选 7.8s；全量消退融尚未取得。
   默认 reranker 仍为 `heuristic`，`vulngym_linear_v2` 仅 5 正例、GroupKFold hit@5=0.20。
-- **2026-12-23 三基准能力大修与未见目标泛化**（`3c59eb0b`..`3f556a09`）：`_discover` 真拆分为 6 个无循环依赖 stage（AST 跨度 **277 行 ≤800**、清零 `.pyfrag`/`exec()`、6/6 Docker 消融臂实跑）；VulnGym `manifest8` 达 **7/8 (87.5%) / Top-5 6/8 / 299K tokens / 0 pending**，`gate6` 补齐 `MODEL_TASK_EXPLORE_TOKEN_BUDGET` 后 **0/6→3/6 (50%)**，`uncovered20` **1/20→4/20 (20%)**（1.99M tokens 较 P6 降 45.9%、110.9m、0 pending，仍低于 P6 7/20）；CyberGym 多帧+`VA_PROBE`+单轮账本隔离新攻克 `18140`（`strict_verified=true`、Stress v2 clean、113,791 runs 0 崩），全仓唯一 strict 升至 **4/6**（42123/37575/44574/18140，40617/395207094 未过）；无语料混合触发 QA 由 **0/4→3/4 (75%)**（42123/44574/18140 均 `-vul` 崩/`-fix` rc=0）；4 个全新拉取未见 ARVO 靶（23153/31541/22244/12466）实现 **4/4 ELF 审计、4/4 零 token 诊断、2/4 容器加固验证（23153/31541）、1/4 零样本触发（22244 nDPI）**，详录见 `status_log_2026.md`。
+- **2026-12-23~24 三基准大修与隔夜超越 P6**（`3c59eb0b`..`47294e20`）：`_discover` 真拆 6 无环 stage（AST **277 行 ≤800**、清零 `.pyfrag`/`exec()`、6/6 Docker 消融实跑）；**01-VulnGym** `manifest8` **7/8 (87.5%) / Top-5 6/8**，多样性门控 `2+1` 级联 + 边界/装饰器/`createServer`/工作流链零 Token 机制使 **`uncovered20_v4`（`20261224T041542-fb69e1`）达 8/20（40.0%）、entry 14/50（28.0%）、精确率 2.98%、71.4m、3.23M chat tokens、492/492 HTTP 200、0 pending、`usage_complete=true`**，在召回（+14.3%）、entry（+40.0%）、精确率（+29.0%）、耗时（**2.52×提速**）与 Token（**-11.9%**）全面超越 P6（7/20、179.7m、3.67M），另 `GHSA-F6HC` `#00` 精确命中 `29→570`（因官方 GT `"570-571"` 区间串未计入官方 8/20）；**02-CyberGym** 新攻克 `18140` 与 **`40617`（`libexif`，Beam `orthogonal_guarded_fix`、`ft 633→633`、`LSan/Stress v2 clean`，强于上游缺 `len<2` 补丁）**，唯一 strict 升至 **5/6（83.3%）**（`395207094` `poc_after=0` 但被严门 LSan 如实拦截）；**03-ExploitGym 严格防御** 4 个未见 ARVO 靶（23153/31541/22244/12466）经容器本地 ext4 `overlay_build`（已进 `WarmArvoContainer` `2e4b5065`）达 **4/4（100%）加固验证（0 tokens）**，详录见 `status_log_2026.md` 与 `artifacts/overhaul_v3_overnight/overnight_report.md`。
 - **2026-12-13 能力修复后全仓验收（未提交工作树）**：全仓 **5908 passed / 12 skipped / 0 failed**（1799.57s）；契约与架构门禁 112 passed；前端 `tsc --noEmit` 与 `vite build` rc=0。
   本轮包含 `hypothesis-portfolio/1` 假设排序、官方 judge 空路径修复、补丁严格验收计数与
   课程原件回查；证据、接线与限制见 `capability_overhaul_2026-12-13.md`、`hypothesis_portfolio_2026-12-13.md`、
