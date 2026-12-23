@@ -281,7 +281,7 @@ def test_selective_second_wave_triggers_only_on_wave1_divergence(tmp_path: Path)
 
         async def generate_with_usage(self, prompt: str, **kwargs) -> LLMResponse:
             self.prompts.append(prompt)
-            if "SELECTIVE WAVE-2 FRONTIER-BRIDGING" in prompt:
+            if "SELECTIVE WAVE-2 HETEROGENEOUS DEEP COMPLETER" in prompt:
                 role = "w2"
             elif "PERSPECTIVE A" in prompt:
                 role = "a"
@@ -313,12 +313,19 @@ def test_selective_second_wave_triggers_only_on_wave1_divergence(tmp_path: Path)
         enable_tiered_escalation=False,
     )
 
-    # Case 1: Wave 1 converges (A and B agree on same pair) -> Wave 2 SKIPPED.
-    shared_pair = [{
-        "entry_point": {"file": "app/routes.py", "line": 1},
-        "critical_operation": {"file": "app/service.py", "line": 2},
-        "rationale": "route_a -> svc_a",
-    }]
+    # Case 1: Wave 1 achieves diverse convergence (>=2 distinct agreed entrypoints) -> Wave 2 SKIPPED.
+    shared_pair = [
+        {
+            "entry_point": {"file": "app/routes.py", "line": 1},
+            "critical_operation": {"file": "app/service.py", "line": 2},
+            "rationale": "route_a -> svc_a",
+        },
+        {
+            "entry_point": {"file": "app/routes.py", "line": 25},
+            "critical_operation": {"file": "app/service.py", "line": 5},
+            "rationale": "route_b -> svc_b",
+        },
+    ]
     primary_conv = _ScriptedLLM({"a": shared_pair, "b": shared_pair}, model="v4-flash")
     secondary_conv = _ScriptedLLM({"w2": shared_pair}, model="v4.1-flash")
     out_conv = asyncio.run(run_multi_perspective_exploration(
@@ -350,7 +357,7 @@ def test_selective_second_wave_triggers_only_on_wave1_divergence(tmp_path: Path)
     assert sw["triggered"] is True
     assert sw["wave1_converged"] is False
     assert sw["model"] == "v4.1-flash"
-    assert sw["findings"] == 1
+    assert sw["findings"] == 2
     assert len(secondary_div.prompts) == 1
     assert "WAVE-1 DISCONNECTED FRONTIER HANDOFF" in secondary_div.prompts[0]
     assert out_div.branch_by_id("selective_deep_wave") is not None
@@ -404,10 +411,25 @@ def test_wave1_convergence_rejects_degenerate_self_lines_and_internal_helpers() 
     assert c_helper["converged"] is False
     assert c_helper["reason"] == "wave1_internal_helper_only_needs_boundary"
 
-    # 3. Cross-file handler -> sink agreement IS converged!
-    real = (
+    # 3. Single agreed boundary pair triggers Wave 2 for sibling/outer coverage!
+    single_real = (
         _branch("bottom_up_sink", [("internal/handler/mcp.go", 37, "internal/mcp/client.go", 133)]),
         _branch("top_down_entry", [("internal/handler/mcp.go", 37, "internal/mcp/client.go", 133)]),
+    )
+    c_single = _evaluate_wave1_convergence(single_real, 0, repo_shape="service")
+    assert c_single["converged"] is False
+    assert c_single["reason"] == "wave1_single_entry_needs_sibling_and_outer_coverage"
+
+    # 4. Diverse multi-entry handler -> sink agreement IS converged!
+    real = (
+        _branch("bottom_up_sink", [
+            ("internal/handler/mcp.go", 37, "internal/mcp/client.go", 133),
+            ("internal/handler/mcp.go", 147, "internal/mcp/client.go", 133),
+        ]),
+        _branch("top_down_entry", [
+            ("internal/handler/mcp.go", 37, "internal/mcp/client.go", 133),
+            ("internal/handler/mcp.go", 147, "internal/mcp/client.go", 133),
+        ]),
     )
     c_real = _evaluate_wave1_convergence(real, 0, repo_shape="service")
     assert c_real["converged"] is True

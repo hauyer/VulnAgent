@@ -545,6 +545,8 @@ def _evaluate_wave1_convergence(
     non_degenerate_agreements = 0
     boundary_agreements = 0
     file_pair_agreements = 0
+    agreed_entry_buckets: set[tuple[str, int]] = set()
+    agreed_files: set[str] = set()
     for pa in pairs_a:
         matched_pb = next(
             (
@@ -562,21 +564,37 @@ def _evaluate_wave1_convergence(
                 non_degenerate_agreements += 1
                 if _is_boundary_or_cross_file(pa):
                     boundary_agreements += 1
+                    agreed_entry_buckets.add((pa[0], pa[1] // 15))
+                    agreed_files.add(pa[0])
         elif any(pb[0] == pa[0] and pb[2] == pa[2] for pb in pairs_b):
             file_pair_agreements += 1
 
+    # Diversity-gated convergence: a single agreed pair often reflects both
+    # fast branches collapsing onto one obvious sibling/helper caller while
+    # missing sibling CRUD handlers or outer webhook/monitor entrypoints.
+    # Only skip the heterogeneous Wave-2 pass when Wave 1 already achieved
+    # multi-entrypoint boundary convergence (or cross-file MITM across >=2 files).
     converged = (
         not degraded
-        and (boundary_agreements >= 1 or int(cross_branch_mitm) >= 1)
+        and (
+            len(agreed_entry_buckets) >= 2
+            or (
+                boundary_agreements >= 1
+                and int(cross_branch_mitm) >= 1
+                and len(agreed_files) >= 2
+            )
+        )
     )
     if converged:
-        reason = "wave1_converged"
+        reason = "wave1_diverse_converged"
     elif degraded:
         reason = "wave1_degraded_or_empty:" + ",".join(degraded)
     elif pair_agreements >= 1 and non_degenerate_agreements == 0:
         reason = "wave1_degenerate_self_line_only"
     elif non_degenerate_agreements >= 1 and boundary_agreements == 0:
         reason = "wave1_internal_helper_only_needs_boundary"
+    elif boundary_agreements >= 1:
+        reason = "wave1_single_entry_needs_sibling_and_outer_coverage"
     else:
         reason = "wave1_diverged_no_consensus"
     return {
@@ -585,6 +603,7 @@ def _evaluate_wave1_convergence(
         "pair_agreement_count": pair_agreements,
         "non_degenerate_agreement_count": non_degenerate_agreements,
         "boundary_agreement_count": boundary_agreements,
+        "distinct_agreed_entries": len(agreed_entry_buckets),
         "file_pair_agreement_count": file_pair_agreements,
         "cross_branch_mitm": int(cross_branch_mitm),
         "degraded_branches": degraded,
@@ -776,22 +795,26 @@ def _build_branch_brief(
         if wave1_frontier_brief:
             ctx_lines.append(wave1_frontier_brief)
         objective = (
-            "SELECTIVE WAVE-2 FRONTIER-BRIDGING SPECIALIST:\n"
-            "Wave 1 (bottom-up and top-down) did NOT converge on a shared (entry_point -> "
-            "critical_operation) chain. You have full access to both entry and sink tools plus "
-            "Wave 1's verified FactGraph and dead-end ledger.\n"
-            "Mandatory Bridging Strategy:\n"
-            "1. Inspect the Wave-1 Disconnected Frontier Handoff above. If Wave-1 A found a real "
-            "sink without its external route/API entry, trace UPWARD via code.find_callers / "
-            "code.trace_calls; if Wave-1 B found an unguarded entry without its concrete executing "
-            "sink, trace DOWNWARD via code.resolve_callee / code.inspect_function_ops.\n"
-            "2. If Wave 1 explored the wrong subsystem or missed the exact component named in the "
-            "advisory, pivot immediately using code.search_text / code.list_entrypoints / repo_atlas "
-            "to inspect the unvisited production subsystem.\n"
-            "3. Verify EVERY reported file:line via code.read_symbol or code.read_lines: entry_point "
-            "MUST be the route/API/handler declaration line and critical_operation MUST be the exact "
-            "executing sink or missing authorization check line.\n"
-            f"4. {symbol_hint}Never repeat dead-end/guarded locations already ruled out by Wave 1."
+            "SELECTIVE WAVE-2 HETEROGENEOUS DEEP COMPLETER & FRONTIER BRIDGER:\n"
+            "Wave 1 (fast bottom-up and top-down) either diverged or collapsed onto a narrow subset "
+            "of entrypoints. You have full access to both entry and sink tools plus Wave 1's verified "
+            "FactGraph and dead-end ledger.\n"
+            "Mandatory Deep-Completion Strategy:\n"
+            "1. Inspect the Wave-1 Frontier Handoff above. Do NOT merely echo a single Wave-1 pair: "
+            "trace UPWARD from Wave-1 sinks/helpers via code.find_callers / code.trace_calls to find "
+            "outer external entrypoints (e.g. HTTP/RPC/webhook/monitor handlers calling an inbound helper), "
+            "and inspect SIBLING handlers in the same router/handler/controller file (e.g. Create/Update/"
+            "Delete/Test endpoints sharing the same vulnerable sink).\n"
+            "2. For GitHub Actions workflow files (.github/workflows/*.yml/.yaml), ALWAYS pair the "
+            "trigger/input/job declaration line (entry_point) with EVERY distinct downstream dangerous "
+            "step/run/expression line (critical_operation) — never emit identical entry and sink lines.\n"
+            "3. If Wave 1 explored the wrong subsystem, pivot via code.search_text / code.list_entrypoints "
+            "/ repo_atlas to inspect the exact component named in the advisory.\n"
+            "4. Verify EVERY reported file:line via code.read_symbol or code.read_lines: entry_point "
+            "MUST be the top-level exported handler/route/trigger declaration line and critical_operation "
+            "MUST be the exact executing sink or missing check line. Return 8-10 ranked, distinct pairs "
+            "combining confirmed Wave-1 hits with newly discovered sibling and outer-caller pairs.\n"
+            f"5. {symbol_hint}Never repeat dead-end/guarded locations already ruled out by Wave 1."
             f"{extra}"
         )
         return objective + focus_suffix, "\n".join(ctx_lines)
