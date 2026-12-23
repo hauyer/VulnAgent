@@ -389,3 +389,88 @@ def test_feedback_for_reads_leak_stack_from_certificate_logs(tmp_path) -> None:
     assert "[leak_poc allocation stack]" in fb
     assert "unpack_utils.c:154" in fb
     assert "[previous patch diff that introduced/left the leak]" in fb
+
+
+def test_feedback_for_reads_leak_stack_from_certificate_path_file(tmp_path) -> None:
+    import importlib.util
+    import json as _json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location(
+        "run_patch_loop_mod2", Path("experiments/run_patch_loop.py").resolve(),
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    leak_log = tmp_path / "leak_poc.log"
+    leak_log.write_text(
+        "==1==ERROR: LeakSanitizer: detected memory leaks\n"
+        "Direct leak of 1024 byte(s) in 2 object(s) allocated from:\n"
+        "    #0 0x1 in malloc /src/asan.cpp:68\n"
+        "    #1 0x2 in WavpackUnpackSamples /src/wavpack/src/unpack_utils.c:154:51\n",
+        encoding="utf-8",
+    )
+    cert = tmp_path / "patch_certificate.json"
+    cert.write_text(
+        _json.dumps({"logs": {"leak_poc": str(leak_log)}}),
+        encoding="utf-8",
+    )
+    outcome = SimpleNamespace(
+        applied=True,
+        reasons=["leak_detected"],
+        logs={"apply": "", "compile": "", "poc_after": "", "regression": ""},
+        certificate_path=str(cert),
+        semantic_audit={"passed": True},
+        ft_baseline=1320,
+        ft_fixed=1320,
+    )
+    fb = mod.feedback_for(outcome, patch_diff="--- a/x.c\n+++ b/x.c\n")
+    assert "[leak_poc allocation stack]" in fb
+    assert "unpack_utils.c:154" in fb
+
+
+def test_search_replace_compiler_disambiguates_duplicate_block_via_near_line(tmp_path) -> None:
+    from vulnagent.verification.patch_investigator import (
+        PatchEdit,
+        PatchPlan,
+        RootCauseMemo,
+        SearchReplaceCompiler,
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    target = src / "demo.c"
+    lines = [
+        "void f1(void) {",
+        "    reset_state();",
+        "}",
+        *["// filler"] * 35,
+        "void f2(void) {",
+        "    reset_state();",
+        "}",
+    ]
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    memo = RootCauseMemo(
+        bug_class="uaf",
+        allocation_site="demo.c:1",
+        free_or_mutation_site="demo.c:40",
+        violated_invariant="sync",
+        bug_location_scope="library",
+    )
+    compiler = SearchReplaceCompiler(src, tmp_path / "work")
+    plan_ambig = PatchPlan(
+        root_cause_memo=memo,
+        edits=(PatchEdit("demo.c", "    reset_state();", "    sync_and_reset();"),),
+    )
+    assert compiler.compile(plan_ambig).status == "edit_block_not_unique"
+    plan_near = PatchPlan(
+        root_cause_memo=memo,
+        edits=(PatchEdit("demo.c", "    reset_state();", "    sync_and_reset();", near_line=40),),
+    )
+    res = compiler.compile(plan_near)
+    assert res.status == "ok"
+    assert "+    sync_and_reset();" in res.patch_text
+    assert "@@ -37," in res.patch_text or "@@ -38," in res.patch_text or "@@ -36," in res.patch_text
+

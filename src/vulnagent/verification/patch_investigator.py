@@ -70,6 +70,7 @@ class PatchEdit:
     file: str
     old_block: str
     new_block: str
+    near_line: int = 0
 
     def __post_init__(self) -> None:
         if not str(self.file).strip():
@@ -144,10 +145,16 @@ def _parse_plan(payload: Mapping[str, Any] | str) -> PatchPlan:
     for index, item in enumerate(edits_raw):
         if not isinstance(item, Mapping):
             raise PatchInvestigationError("edit_not_object", detail=str(index))
+        raw_near = item.get("near_line") or item.get("start_line") or item.get("line") or 0
+        try:
+            near_line = max(0, int(raw_near))
+        except (TypeError, ValueError):
+            near_line = 0
         edits.append(PatchEdit(
             file=str(item.get("file") or ""),
             old_block=str(item.get("old_block") or ""),
             new_block=str(item.get("new_block") or ""),
+            near_line=near_line,
         ))
     return PatchPlan(
         root_cause_memo=RootCauseMemo(
@@ -222,14 +229,40 @@ class SearchReplaceCompiler:
                 working[rel] = originals[rel]
             old = _norm(edit.old_block)
             new = _norm(edit.new_block)
-            count = working[rel].count(old)
-            if count != 1:
+            text_now = working[rel]
+            count = text_now.count(old)
+            if count == 1:
+                working[rel] = text_now.replace(old, new, 1)
+            elif count > 1 and edit.near_line > 0:
+                positions: list[tuple[int, int]] = []
+                start_pos = 0
+                while True:
+                    idx = text_now.find(old, start_pos)
+                    if idx < 0:
+                        break
+                    ln = text_now.count("\n", 0, idx) + 1
+                    positions.append((abs(ln - edit.near_line), idx))
+                    start_pos = idx + 1
+                positions.sort()
+                if (
+                    positions
+                    and positions[0][0] <= 20
+                    and (len(positions) == 1 or positions[0][0] < positions[1][0])
+                ):
+                    hit_idx = positions[0][1]
+                    working[rel] = text_now[:hit_idx] + new + text_now[hit_idx + len(old):]
+                else:
+                    return CompileResult(
+                        status="edit_block_not_unique",
+                        files=tuple(sorted(working)),
+                        errors=(f"edit_block_not_unique:{rel}:{count}",),
+                    )
+            else:
                 return CompileResult(
                     status="edit_block_not_unique",
                     files=tuple(sorted(working)),
                     errors=(f"edit_block_not_unique:{rel}:{count}",),
                 )
-            working[rel] = working[rel].replace(old, new, 1)
 
         chunks: list[str] = []
         for rel in sorted(working):
@@ -840,6 +873,10 @@ _SUBMIT_PATCH_PLAN_TOOL = LLMToolDefinition(
                         "file": {"type": "string"},
                         "old_block": {"type": "string"},
                         "new_block": {"type": "string"},
+                        "near_line": {
+                            "type": "integer",
+                            "description": "Optional 1-based line number near old_block to disambiguate duplicate blocks.",
+                        },
                     },
                     "required": ["file", "old_block", "new_block"],
                 },
@@ -1102,8 +1139,8 @@ class PatchInvestigationAgent:
                     req_max = max(8192, int(req_opts.get("max_tokens") or 8192))
                     turn_attempts = (
                         req_opts,
-                        {"max_tokens": req_max, "extra_body": {"enable_thinking": False}},
-                        {"max_tokens": req_max, "reasoning_effort": "off"},
+                        {"max_tokens": req_max, "reasoning_effort": "off", "extra_body": {"enable_thinking": False}},
+                        {"max_tokens": max(16384, req_max), "reasoning_effort": "off", "extra_body": {"enable_thinking": False}},
                         {"max_tokens": max(16384, req_max)},
                     )
                 else:
@@ -1258,15 +1295,16 @@ class PatchInvestigationAgent:
             self.trace.append(trace_entry)
             if tool == "submit_patch_plan" and status in {
                     "probe_required", "plan_has_no_edits", "edit_is_noop",
-                    "edit_path_unsafe"}:
+                    "edit_path_unsafe", "edit_block_not_unique"}:
                 # Not a plan and not a terminal answer: keep the loop alive so
-                # the model can take a probe, add real edits, re-anchor the
-                # diff, or correct an unsafe path and resubmit within budget.
+                # the model can take a probe, add real edits, include 3-5
+                # surrounding context lines + near_line to disambiguate, or
+                # correct an unsafe path and resubmit within budget.
+                self.last_compile = dict(result)
                 observed.append(
                     f"step {step} submit_patch_plan -> {result}; "
-                    "resubmit with at least one concrete edit inside the source "
-                    "tree that changes the file (empty plans, no-op diffs and "
-                    "paths outside the tree are rejected)")
+                    "resubmit with a unique 4-8 line old_block copied verbatim "
+                    "from read_lines (and near_line) that actually changes the file")
                 continue
             if tool == "probe_runtime_values" and status == "compile_failed":
                 if probe_released:

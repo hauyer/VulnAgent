@@ -737,7 +737,19 @@ def feedback_for(outcome, *, patch_diff: str = "") -> str:
     lines: list[str] = []
     reasons = set(getattr(outcome, "reasons", []) or [])
     logs = dict((getattr(outcome, "certificate", {}) or {}).get("logs") or {})
-    logs.update(dict(getattr(outcome, "logs", {}) or {}))
+    cert_path = str(getattr(outcome, "certificate_path", "") or "")
+    if cert_path and Path(cert_path).is_file():
+        try:
+            cert_disk = json.loads(Path(cert_path).read_text(encoding="utf-8", errors="replace"))
+            if isinstance(cert_disk, dict):
+                for ck, cv in (cert_disk.get("logs") or {}).items():
+                    if cv and not logs.get(ck):
+                        logs[ck] = cv
+        except Exception:
+            pass
+    for lk, lv in dict(getattr(outcome, "logs", {}) or {}).items():
+        if lv:
+            logs[lk] = lv
     semantic = dict(getattr(outcome, "semantic_audit", {}) or {})
     if any(str(r).startswith("semantic_audit_failed") for r in reasons):
         flags = ",".join(str(f) for f in semantic.get("flags") or [])

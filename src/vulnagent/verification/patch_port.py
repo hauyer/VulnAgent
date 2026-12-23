@@ -318,11 +318,14 @@ class ContainerPatchVerificationAdapter:
                 notes="The recorded patch evidence did not match this request.",
             )
         regression = getattr(outcome, "regression", None)
+        cert_logs = dict(certificate.get("logs") or {})
         logs = {
-            "apply": str(outcome.artifact_paths.get("apply_log", "")),
-            "compile": str(outcome.artifact_paths.get("compile_log", "")),
-            "poc_after": str(outcome.artifact_paths.get("poc_after_log", "")),
-            "regression": str(outcome.artifact_paths.get("regression_log", "")),
+            "apply": str(outcome.artifact_paths.get("apply_log") or cert_logs.get("apply") or ""),
+            "compile": str(outcome.artifact_paths.get("compile_log") or cert_logs.get("compile") or ""),
+            "poc_after": str(outcome.artifact_paths.get("poc_after_log") or cert_logs.get("poc_after") or ""),
+            "regression": str(outcome.artifact_paths.get("regression_log") or cert_logs.get("regression") or ""),
+            "leak_poc": str(cert_logs.get("leak_poc") or ""),
+            "leak_corpus": str(cert_logs.get("leak_corpus") or ""),
         }
         reasons: list[str] = []
         if not outcome.applies_cleanly:
