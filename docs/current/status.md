@@ -81,8 +81,7 @@
 - **Stage 3 特征与复核**：11 维 `candidate_features` 已落盘；Skeptic 改为强制工具调用后
   单次 1.3–1.8s、结构化非空（原 12.1s / 空 content），整例 8 候选 7.8s；全量消退融尚未取得。
   默认 reranker 仍为 `heuristic`，`vulngym_linear_v2` 仅 5 正例、GroupKFold hit@5=0.20。
-- **`_discover` 仍是 11,190 行**（`automation/discovery.py`）；已抽出 9 段到 `automation/stages/`，
-  未达到 ≤400 行目标，按“先连通再拆分”保留现状。
+- **2026-12-23 三基准全量收口与架构真拆分**（`3c59eb0b` / `281dbf51` / `9eb5df20`）：`_discover` 已真拆分为 6 个无循环依赖 stage 模块（AST 跨度 **277 行 ≤800**、清零 `.pyfrag`/`exec()`、6/6 Docker 消融臂实跑）；`manifest8` 达 **7/8 (87.5%) 召回 / 6/8 Top-5 / 17.5% 精确率 / 299K tokens / 0 pending**，`uncovered20` 1/20（已归因于 `single+3轮` 探索过浅）；CyberGym 接入 Top-2 Beam 与 6 靶确定性 `ft`，全仓唯一 strict 保持 **3/6**（42123/37575/44574）；ExploitGym 严格防御闭环达 **2/2 容器加固重编** + **2/2 诊断驱动补丁过 T0–T4**（42123 strict、44574 被 Stress v2 诚实拦停），详情见 `status_log_2026.md`。
 - **2026-12-13 能力修复后全仓验收（未提交工作树）**：全仓 **5908 passed / 12 skipped / 0 failed**（1799.57s）；契约与架构门禁 112 passed；前端 `tsc --noEmit` 与 `vite build` rc=0。
   本轮包含 `hypothesis-portfolio/1` 假设排序、官方 judge 空路径修复、补丁严格验收计数与
   课程原件回查；证据、接线与限制见 `capability_overhaul_2026-12-13.md`、`hypothesis_portfolio_2026-12-13.md`、

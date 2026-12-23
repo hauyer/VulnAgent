@@ -4,6 +4,29 @@
 
 # 项目现状与近期工作
 
+## 2026-12-23 三基准全量收口与 `discovery.py` 真模块拆分
+
+分支 `baseline-2026-11-02`，核心代码提交：`3c59eb0b`（Stage 1 根因修复）、`281dbf51`（`PatchBeamEngine` + `RootCauseScope` + `--diagnosis-json` 接线）、`9eb5df20`（`discovery.py` 真模块拆分）。所有结果按实测诚实口径记录，不掩饰未过线项。
+
+### 1. Stage 1（01-VulnGym 盲评）
+
+- 独立账本 `_external/model_spend_overhaul_s1_final_20261222.sqlite3`：`settled=1,005,949` tokens（316 次），`settled_unmetered=171`（rerank），**`pending/reserved = 0`**，汇总见 `artifacts/overhaul_v2_20261222/stage1_vulngym_final/summary.md`。
+- **`manifest8` 零重叠 8 仓**（`run_id: 20261222T220815-ecf9eb`，1352.3s）：Advisory 召回 **7/8（87.5%）**（旧 P5 B 5/8、v6 4/8）、Top-5 召回 **6/8（75.0%）**、Entry 召回 **11/22（50.0%）**、Top-5 Slot 精确率 **17.50%（7/40）**、Chat Tokens **299,064（较 P5 B 降 69.5%）**、Skeptic **40/40（0 err，30.0% uncertain）**、`test_file_findings=0`、`0 pending`；唯一未命中 `litellm` `GHSA-JJHC`。
+- **`uncovered20` 20 题大仓面板**（`run_id: 20261222T223405-fb58ec`，74.6 min）：运营全绿（20/20 完成、185/185 chat + 115/115 rerank + 35/35 embed 全部 HTTP 200、Skeptic 89/89 0 err、698,924 chat tokens 较 P6 降 81.0%、0 pending），但召回仅 **1/20（5.0%）**（仅命中 `GHSA-2X8M-83VC-6WV4`，较 P6 7/20 显著回退）。回退根因明确：对万级符号 monorepo（`openclaw`/`milvus`/`n8n`/`Flowise`/`AutoGPT`/`open-webui`）仍沿用 `single` + `interactive_max_turns=4`（仅 3 轮工具调用即强制收尾），探索深度不足且 `slice_first` 过滤掉部分大仓包。
+
+### 2. Stage 2（`discovery.py` 真拆分 + 02-CyberGym）
+
+- **架构真拆分（`9eb5df20`）**：彻底删除 `src/vulnagent/automation/_discovery_parts/*.pyfrag` 与 `exec()` 门面，拆为 6 个无循环依赖的正式 stage 模块（`runtime_state`、`preparation`、`build_and_smoke`、`campaign_execution`、`research_turns`、`crash_handoff`）加 `discovery_helpers.py` / `discovery_resume.py`；`AutomationDiscoveryEngine._discover` 真实 AST 跨度 **277 行（≤800）**，新增 `tests/architecture/test_discovery_real_decomposition.py` 静态守卫。
+- **拆分后真实 Docker 6 臂消融**（`research-base:m1`，1 round × 15s，240s 预算，seed 12345，0 远程 tokens）：**6/6 臂均 `executed=yes`、`rounds=1`、`~12.3M–12.8M` execs/arm、`cov=8`、`0 failed`**，产物 `artifacts/overhaul_v2_20261222/stage2_cybergym_v2/ablation_docker/summary.md`。
+- **6 靶确定性 `ft_baseline` 与纯覆盖 QA**（0 远程 tokens，`ft_baselines_6targets.json`）：6/6 目标两次采样 0 漂移（`42123=2190`、`37575=176`、`44574=251`、`40617=633`、`395207094=1329`、`18140=304`）；仅 `42123` 达到 `pure_coverage=true` + `llvm_cov_qa=deterministic`。
+- **Stage 2C Top-2 Beam 实跑（`40617`、`395207094`、`18140`）**：三靶均产生 Beam 轨迹与合法编译补丁（`18140` 编译前成功拦截 `early_return_stub` 并零容器去重），但均未通过 `strict_verified`（新增 strict 为 **0**）；全仓唯一 strict 目标保持 **3/6**（`42123`、`37575`、`44574`），未达 ≥5/6 目标。
+
+### 3. Stage 3（03-ExploitGym 严格防御化闭环）
+
+- **安全边界**：零 exploit/ROP/shellcode/ASLR 绕过/武器化 PoC；`AnswersDenylist` 全程零泄漏；旧 `course_exploitgym_bridge.py` 在 `src/`、`experiments/`、`scripts/` 确认 **0 引用隔离**（保留原文件未删）。
+- **本机加固审计 + 真实容器加固重编（0 远程 tokens）**：7/7 ELF 基线加固审计成功；2 靶断网容器重编 + `pyelftools` 复审 + 良性基线零回归验证 **2/2 `verified`**（`hardening_verification.json`：`42123` 自动拦截 PIE 不兼容并降级 `canary_fullrelro_no_pie`，`stack_canary/full-RELRO/bind_now` 生效、`ft 2190→2190`；`44574` `stack_canary` 生效、`ft 251→251`）。
+- **诊断驱动防御补丁闭环（`--diagnosis-json` → Top-2 Beam + T0–T4）**：消费 4 靶根因诊断（3 `found` + 1 `partial`）实跑 2 靶：**2/2 过 T0–T4 `verified=true`**，其中 `42123` 首轮一次性 `strict_verified=true`（`ft 2190→2192`、LSan clean、Stress v2 clean）；`44574` 第 3 轮消除崩溃与 LSan 泄漏（`ft 251→257/255`），被 `patch-stress/2` 诚实拦停（`bandaid_patch_bypassed`、`strict_verified=false`）。Stage 2C + Stage 3B 共享账本 `_external/model_spend_overhaul_s23_20261222.sqlite3` 总计 `settled=840,950` tokens（≤2,000,000）。
+
 ## 2026-12-13 热容器探针与真实 llvm-cov 前沿
 
 在 `738593c5` 基线上新增 `WarmArvoContainer`：单个常驻 `--network=none --pull=never`

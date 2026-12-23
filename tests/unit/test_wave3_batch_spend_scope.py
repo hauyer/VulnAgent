@@ -115,7 +115,7 @@ def test_batch_entry_binds_chat_task_scope_and_seeds_quota() -> None:
     runner.llm = type("_LLM", (), {"spend_ledger": _FakeLedger()})()
     result = asyncio.run(runner._localize_one_scoped({"entry_id": "entry-a"}))
     assert result["task_scopes"] == (
-        "task:20261221T000000-test:entry-a",)
+        "task:20261221T000000-test:entry-a:explore",)
     assert result["run_id"] == "20261221T000000-test"
     assert result["agent"] == "vulngym_localizer"
     assert runner.llm.spend_ledger.seeded == [
