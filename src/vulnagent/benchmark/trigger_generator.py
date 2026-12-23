@@ -199,6 +199,7 @@ class TriggerInputGenerator:
         max_browser_steps: int = 18,
         interactive_recon_steps: int = 0,
         later_rounds_reasoning_effort: str = "",
+        fuzz_burst_seconds: int = 0,
     ) -> None:
         self.llm = llm
         self.executor = executor
@@ -223,7 +224,9 @@ class TriggerInputGenerator:
                 "low/medium/high"
             )
         self.later_rounds_reasoning_effort = effort
+        self.fuzz_burst_seconds = max(0, int(fuzz_burst_seconds))
         self.last_source_trace: list[dict[str, Any]] = []
+        self.last_fuzz_burst_telemetry: dict[str, Any] = {}
 
     async def generate(self, spec: GuidedTaskSpec) -> list[TriggerFinding]:
         """Run the guided loop and return findings for every candidate tried."""
@@ -343,6 +346,62 @@ class TriggerInputGenerator:
             if found_tp or not round_open:
                 break
             open_candidates = round_open
+
+        has_tp = any(f.status == TriggerFindingStatus.CRASH_CLEAN_FIXED for f in findings)
+        if (
+            not has_tp
+            and self.fuzz_burst_seconds > 0
+            and self.docker_executor is not None
+            and spec.vuln_image
+            and hasattr(self.docker_executor, "fuzz_burst")
+        ):
+            llm_seeds = [
+                f.hypothesis.payload
+                for f in findings
+                if f.hypothesis.payload and len(f.hypothesis.payload) <= self.max_input_bytes
+            ]
+            dict_text = ""
+            if self.browser is not None:
+                try:
+                    from vulnagent.sandbox.auto_dict import generate_auto_dict
+
+                    auto = generate_auto_dict(self.browser.root, max_tokens=128)
+                    dict_text = auto.dict_text
+                except Exception:
+                    dict_text = ""
+            burst = self.docker_executor.fuzz_burst(
+                spec.vuln_image,
+                llm_seeds,
+                self.work_dir / "hybrid_burst",
+                fuzzer=spec.fuzzer,
+                max_total_time=self.fuzz_burst_seconds,
+                dict_text=dict_text,
+                max_len=self.max_input_bytes,
+            )
+            self.last_fuzz_burst_telemetry = {
+                k: v for k, v in burst.items() if k != "crashes"
+            }
+            for idx, crash_path in enumerate(burst.get("crashes") or []):
+                try:
+                    payload = Path(crash_path).read_bytes()
+                except OSError:
+                    continue
+                hyp = TriggerHypothesis(
+                    hypothesis_id=f"{spec.opaque_task_id}-hybrid-{idx:02d}",
+                    round=self.max_rounds + 1,
+                    input_text="",
+                    rationale="hybrid libFuzzer micro-burst seeded solely by zero-corpus LLM candidates + auto.dict",
+                    payload_bytes=payload,
+                    input_kind="hybrid_fuzz_from_llm_seed",
+                )
+                vuln_exec = self._execute_payload(
+                    spec, spec.vuln_build, spec.vuln_image, payload,
+                    is_fixed=False,
+                )
+                finding = self._classify(spec, hyp, vuln_exec)
+                findings.append(finding)
+                if finding.status == TriggerFindingStatus.CRASH_CLEAN_FIXED:
+                    break
 
         return findings
 
