@@ -1718,7 +1718,8 @@ async def main_async(args: argparse.Namespace) -> int:
             best_outcome.applied
             and "poc_still_triggers" in set(best_outcome.reasons or ())
         ):
-            poc_after_path = (best_outcome.log_paths or {}).get("poc_after") or ""
+            outcome_logs = dict(getattr(best_outcome, "logs", {}) or {})
+            poc_after_path = outcome_logs.get("poc_after") or ""
             if poc_after_path and Path(poc_after_path).is_file():
                 after_frames = extract_project_frames(
                     Path(poc_after_path).read_text(encoding="utf-8", errors="replace"),
