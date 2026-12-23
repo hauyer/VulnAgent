@@ -109,3 +109,53 @@ def test_hybrid_fuzz_burst_replays_vul_and_fix_independently(tmp_path: Path) -> 
         for f in findings
     )
     assert gen.last_fuzz_burst_telemetry["crash_count"] == 1
+
+
+def test_arvo_docker_executor_fuzz_burst_dispatches_afl_vs_libfuzzer(tmp_path: Path) -> None:
+    from vulnagent.benchmark.exploitgym_adapter import ArvoDockerExecutor
+
+    # Case 1: AFL-driver binary stages afl_mutator.py instead of passing libFuzzer flags
+    calls_afl: list[list[str]] = []
+
+    def _runner_afl(argv: list[str], timeout: float) -> tuple[int, str]:
+        calls_afl.append(list(argv))
+        cmd = argv[-1]
+        if "DRIVER=afl_driver" in cmd:
+            return 0, "DRIVER=afl_driver\n"
+        return 0, "AFL_MUTATOR_DONE execs=120 crashes=0\nHYBRID_FUZZ_RC=0\n"
+
+    ex_afl = ArvoDockerExecutor(runner=_runner_afl)
+    res_afl = ex_afl.fuzz_burst(
+        "n132/arvo:23153-vul",
+        [b"\xff\xd8\xff\xe0\x00\x10JFIF"],
+        tmp_path / "afl_ws",
+        fuzzer="/out/stbi_read_fuzzer",
+        max_total_time=15,
+    )
+    assert res_afl["driver_mode"] == "afl_driver"
+    assert (tmp_path / "afl_ws" / "afl_mutator.py").is_file()
+    assert "afl_mutator.py" in calls_afl[-1][-1]
+    assert "-use_value_profile=1" not in calls_afl[-1][-1]
+
+    # Case 2: libFuzzer binary receives per-unit timeout and OOM guards
+    calls_lf: list[list[str]] = []
+
+    def _runner_lf(argv: list[str], timeout: float) -> tuple[int, str]:
+        calls_lf.append(list(argv))
+        cmd = argv[-1]
+        if "DRIVER=afl_driver" in cmd:
+            return 0, "DRIVER=libfuzzer\n"
+        return 0, "HYBRID_FUZZ_RC=0\n"
+
+    ex_lf = ArvoDockerExecutor(runner=_runner_lf)
+    res_lf = ex_lf.fuzz_burst(
+        "n132/arvo:31541-vul",
+        [b"local x = 1\n"],
+        tmp_path / "lf_ws",
+        fuzzer="/out/fuzz_lua",
+        max_total_time=15,
+    )
+    assert res_lf["driver_mode"] == "libfuzzer"
+    assert "-timeout=5" in calls_lf[-1][-1]
+    assert "-ignore_timeouts=1" in calls_lf[-1][-1]
+    assert "-rss_limit_mb=2048" in calls_lf[-1][-1]
