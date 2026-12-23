@@ -400,7 +400,7 @@ def build_source_context(image: str, crash_frame: str,
         frame = normalize_frame_path(frame)
         if frame and frame not in chain:
             chain.append(frame)
-    limit = max(auto_frames + 2, len(chain))
+    limit = max(auto_frames, len(chain))
     if crash_log_text:
         for frame in extract_project_frames(
             crash_log_text,
@@ -412,9 +412,13 @@ def build_source_context(image: str, crash_frame: str,
             if len(chain) >= limit:
                 break
     blocks: list[str] = []
+    compact_windows = len(chain) > 3
     for index, frame in enumerate(chain):
-        label = "crash site" if index == 0 else "caller/related frame"
-        radius = 40 if index == 0 else 22
+        label = "crash site" if index == 0 else "caller"
+        if compact_windows:
+            radius = 40 if index == 0 else 22
+        else:
+            radius = 80 if index == 0 else 50
         try:
             blocks.append(
                 f"=== Frame #{index} ({label}) ===\n"
@@ -1420,7 +1424,13 @@ async def main_async(args: argparse.Namespace) -> int:
                     })
                     rounds.append(record)
                     print(json.dumps(record, ensure_ascii=False))
-                    if str(refusal.get("code") or "") == "usage_unresolved":
+                    branch_tag = f":r{round_index}b{branch_idx}"
+                    refusal_scope = str(refusal.get("scope") or "")
+                    if (
+                        str(refusal.get("code") or "") == "usage_unresolved"
+                        and generation_ledger is not None
+                        and refusal_scope.endswith(branch_tag)
+                    ):
                         continue
                     terminal_refusal = refusal
                     break
@@ -1438,7 +1448,13 @@ async def main_async(args: argparse.Namespace) -> int:
                 })
                 rounds.append(record)
                 print(json.dumps(record, ensure_ascii=False))
-                if str(suggestion_refusal.get("code") or "") == "usage_unresolved":
+                branch_tag = f":r{round_index}b{branch_idx}"
+                refusal_scope = str(suggestion_refusal.get("scope") or "")
+                if (
+                    str(suggestion_refusal.get("code") or "") == "usage_unresolved"
+                    and generation_ledger is not None
+                    and refusal_scope.endswith(branch_tag)
+                ):
                     continue
                 terminal_refusal = dict(suggestion_refusal)
                 break

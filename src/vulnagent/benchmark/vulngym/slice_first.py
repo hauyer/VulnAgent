@@ -872,16 +872,17 @@ async def review_audit_bundle_with_llm(
             selected = family_fallback
         if not selected and all_entries:
             # General fallback when advisory tokens do not literally match
-            # route/symbol names (common in large monorepos): prefer high-score
-            # unguarded dataflow slices and auth gaps rather than skipping all.
-            selected = sorted(
-                all_entries,
-                key=lambda item: (
-                    0 if item["kind"] == "slice" and bool(item["packet"].get("unguarded")) else 1,
-                    -float(item["score"] or 0.0),
-                    item["packet_id"],
-                ),
-            )[:min(4, cap)]
+            # route/symbol names (common in large monorepos): only fall back to
+            # high-score unguarded dataflow slices (never irrelevant auth_gaps).
+            unguarded_slices = [
+                item for item in all_entries
+                if item["kind"] == "slice" and bool(item["packet"].get("unguarded"))
+            ]
+            if unguarded_slices:
+                selected = sorted(
+                    unguarded_slices,
+                    key=lambda item: (-float(item["score"] or 0.0), item["packet_id"]),
+                )[:min(4, cap)]
     auth_entries = [e for e in selected if e["kind"] == "auth_gap"]
     slice_entries = [e for e in selected if e["kind"] == "slice"]
     config_entries = [e for e in selected if e["kind"] == "config"]
@@ -979,32 +980,36 @@ async def review_audit_bundle_with_llm(
                 ep_line = 0
                 co_line = 0
                 parsed_ok = False
-            if (
-                not parsed_ok
-                or is_non_production_path(ep_file)
-                or is_non_production_path(co_file)
-                or not validate_pair_on_disk(root, ep_file, ep_line, co_file, co_line)
-            ):
-                # Safe fallback: if the model omitted a directory prefix or
-                # misquoted a line number on a packet it marked vulnerable,
-                # verify the packet's own deterministic on-disk coordinates.
+            if is_non_production_path(ep_file) or is_non_production_path(co_file):
+                telemetry["rejected_non_production"] += 1
+                continue
+            if not parsed_ok or not validate_pair_on_disk(root, ep_file, ep_line, co_file, co_line):
+                # Safe prefix recovery ONLY when the model omitted a leading
+                # directory prefix of the packet's own path (e.g. ``routes.ts``
+                # for ``src/routes.ts``) while preserving valid line bounds.
+                # Never rescue an out-of-bounds hallucinated line number.
                 fb_ep_file = str(entry["entry_file"] or "").replace("\\", "/").lstrip("./")
                 fb_co_file = str(entry["sink_file"] or "").replace("\\", "/").lstrip("./")
-                fb_ep_line = int(entry["entry_line"] or 0)
-                fb_co_line = int(entry["sink_line"] or 0)
-                if (
+                ep_suffix_match = bool(
                     fb_ep_file
-                    and fb_co_file
+                    and (ep_file == fb_ep_file or fb_ep_file.endswith("/" + ep_file))
+                )
+                co_suffix_match = bool(
+                    fb_co_file
+                    and (co_file == fb_co_file or fb_co_file.endswith("/" + co_file))
+                )
+                if (
+                    parsed_ok
+                    and ep_suffix_match
+                    and co_suffix_match
+                    and (ep_file != fb_ep_file or co_file != fb_co_file)
                     and not is_non_production_path(fb_ep_file)
                     and not is_non_production_path(fb_co_file)
-                    and validate_pair_on_disk(root, fb_ep_file, fb_ep_line, fb_co_file, fb_co_line)
+                    and validate_pair_on_disk(root, fb_ep_file, ep_line, fb_co_file, co_line)
                 ):
-                    ep_file, ep_line, co_file, co_line = fb_ep_file, fb_ep_line, fb_co_file, fb_co_line
+                    ep_file, co_file = fb_ep_file, fb_co_file
                 else:
-                    if is_non_production_path(ep_file) or is_non_production_path(co_file):
-                        telemetry["rejected_non_production"] += 1
-                    else:
-                        telemetry["rejected_disk_mismatch"] += 1
+                    telemetry["rejected_disk_mismatch"] += 1
                     continue
             pair = (ep_file, ep_line, co_file, co_line)
             if pair in seen_pairs:
