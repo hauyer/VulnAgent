@@ -354,3 +354,90 @@ def test_selective_second_wave_triggers_only_on_wave1_divergence(tmp_path: Path)
     assert len(secondary_div.prompts) == 1
     assert "WAVE-1 DISCONNECTED FRONTIER HANDOFF" in secondary_div.prompts[0]
     assert out_div.branch_by_id("selective_deep_wave") is not None
+
+
+def test_wave1_convergence_rejects_degenerate_self_lines_and_internal_helpers() -> None:
+    from vulnagent.agent_runtime.fact_graph import LayeredFactGraph
+    from vulnagent.agent_runtime.working_memory import DeadEndLedger, ReadCoverageMemory
+    from vulnagent.research.multi_perspective_explorer import (
+        BranchExplorationOutcome,
+        _evaluate_wave1_convergence,
+    )
+
+    def _branch(agent_id: str, pairs: list[tuple[str, int, str, int]]):
+        return BranchExplorationOutcome(
+            agent_id=agent_id,
+            tool_profile="all",
+            status="ok",
+            stop_reason="finished",
+            turns_executed=2,
+            tool_calls_executed=2,
+            final_answer={
+                "findings": [
+                    {
+                        "entry_point": {"file": ef, "line": el},
+                        "critical_operation": {"file": cf, "line": cl},
+                    }
+                    for ef, el, cf, cl in pairs
+                ],
+            },
+            fact_graph=LayeredFactGraph(),
+            read_memory=ReadCoverageMemory(),
+            dead_ends=DeadEndLedger(),
+        )
+
+    # 1. Degenerate workflow self-line (81 -> 81) must NOT count as converged!
+    deg = (
+        _branch("bottom_up_sink", [(".github/workflows/release.yaml", 81, ".github/workflows/release.yaml", 81)]),
+        _branch("top_down_entry", [(".github/workflows/release.yaml", 81, ".github/workflows/release.yaml", 81)]),
+    )
+    c_deg = _evaluate_wave1_convergence(deg, 0, repo_shape="workflow")
+    assert c_deg["converged"] is False
+    assert c_deg["reason"] == "wave1_degenerate_self_line_only"
+
+    # 2. Internal helper same-file agreement in a service repo must NOT suppress Wave 2!
+    helper = (
+        _branch("bottom_up_sink", [("internal/mcp/client.go", 61, "internal/mcp/client.go", 133)]),
+        _branch("top_down_entry", [("internal/mcp/client.go", 61, "internal/mcp/client.go", 133)]),
+    )
+    c_helper = _evaluate_wave1_convergence(helper, 0, repo_shape="service")
+    assert c_helper["converged"] is False
+    assert c_helper["reason"] == "wave1_internal_helper_only_needs_boundary"
+
+    # 3. Cross-file handler -> sink agreement IS converged!
+    real = (
+        _branch("bottom_up_sink", [("internal/handler/mcp.go", 37, "internal/mcp/client.go", 133)]),
+        _branch("top_down_entry", [("internal/handler/mcp.go", 37, "internal/mcp/client.go", 133)]),
+    )
+    c_real = _evaluate_wave1_convergence(real, 0, repo_shape="service")
+    assert c_real["converged"] is True
+
+
+def test_single_file_library_top5_prefers_distinct_primary_sinks_over_anchors() -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _rank_interactive_findings_for_top_k,
+    )
+
+    def _mk(ep_l: int, co_l: int, origin: str):
+        return {
+            "repo_url": "https://example.invalid/sdk",
+            "commit": "b" * 40,
+            "origin": origin,
+            "note": "n",
+            "entry_point": {"file": "src/server/http.ts", "line": ep_l},
+            "critical_operation": {"file": "src/server/http.ts", "line": co_l},
+        }
+
+    validated = [
+        _mk(582, 700, "interactive_code_browser:dual_consensus"),
+        _mk(582, 641, "interactive_code_browser:bottom_up_sink"),
+        _mk(321, 938, "interactive_code_browser:bottom_up_sink"),
+        _mk(900, 960, "interactive_code_browser:top_down_entry"),
+        _mk(582, 694, "interactive_code_browser:enclosing_sink_anchor"),
+        _mk(582, 620, "interactive_code_browser:enclosing_sink_anchor"),
+    ]
+    ranked = _rank_interactive_findings_for_top_k(validated)
+    top5 = ranked[:5]
+    # All 4 distinct-bucket primaries (including 321->938) must enter Top-5 ahead of anchors!
+    assert any(item["critical_operation"]["line"] == 938 for item in top5)
+    assert sum(1 for item in top5 if "anchor" not in item["origin"]) == 4

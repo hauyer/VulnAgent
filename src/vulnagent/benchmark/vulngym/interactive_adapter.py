@@ -1190,6 +1190,8 @@ def _rank_interactive_findings_for_top_k(
         "interactive_code_browser:single_explorer",
         "interactive_code_browser:ensemble_consensus",
         "interactive_code_browser:selective_deep_wave",
+        "interactive_code_browser:cross_wave_bridge",
+        "interactive_code_browser:workflow_trigger_sink",
     }
     backtrack_origins = {
         "interactive_code_browser:caller_backtrack_hop2",
@@ -1354,6 +1356,12 @@ def _rank_interactive_findings_for_top_k(
     )
     _try_pick(
         tier01, max_take=5, limit=5, max_per_pair=2,
+    )
+    # Single-file libraries share one (file, file) pair across all findings;
+    # fill remaining Top-5 slots with distinct primary sink buckets before
+    # falling back to derived anchors/backtrack or standalone auth_gap packets.
+    _try_pick(
+        tier01, max_take=5, limit=5, require_new_bucket=True,
     )
     auth_gap_cap = 2 if tier01 else 5
     _try_pick(
@@ -2354,9 +2362,11 @@ async def _run_dual_parallel_localization(
         phase_timings=phase_timings,
     )
 
-    # 4. Tightened enclosing anchors (Top-5 primary only, max 4) + hygienic 2-hop backtrack (max 6).
+    # 4. Structural cross-wave/workflow bridges + enclosing anchors + hygienic 2-hop backtrack.
     derived: list[dict[str, Any]] = []
     enclosing_added = 0
+    cross_wave_bridge_added = 0
+    workflow_bridge_added = 0
     caller_backtrack_hop1_added = 0
     caller_backtrack_hop2_added = 0
 
@@ -2373,6 +2383,26 @@ async def _run_dual_parallel_localization(
                     best = (span, s_line)
         return best[1] if best is not None else None
 
+    def _outermost_enclosing_start(relpath: str, lineno: int) -> int | None:
+        """Return the outermost enclosing top-level function/method/route line.
+
+        For nested callbacks/closures inside an exported handler (e.g. an inner
+        route/webhook callback inside ``export async function monitorProvider``),
+        the innermost span points to the callback while the outermost span
+        recovers the exported handler declaration.
+        """
+        best: tuple[int, int] | None = None
+        for sym in _symbols_for(relpath):
+            if sym.get("kind") not in {"function", "method", "route"}:
+                continue
+            s_line = int(sym.get("start_line") or 0)
+            e_line = int(sym.get("end_line") or 0)
+            if s_line >= 1 and s_line <= lineno <= max(s_line, e_line):
+                span = max(0, e_line - s_line)
+                if best is None or span > best[0]:
+                    best = (span, s_line)
+        return best[1] if best is not None else None
+
     def _enclosing_symbol_name(relpath: str, lineno: int) -> str | None:
         matched = find_enclosing_symbol(
             _symbols_for(relpath),
@@ -2386,15 +2416,103 @@ async def _run_dual_parallel_localization(
     top_prod_primary = [
         r for r in scored_primary
         if not (is_example_path(r["key"][0]) or is_example_path(r["key"][2]))
-    ][:5]
+    ][:6]
 
-    for base in top_prod_primary:
-        if enclosing_added >= 6:
+    # 4a-i. Workflow trigger -> sink pairing (0 LLM tokens): when a workflow
+    # file has multiple degenerate self-line findings (e.g. trigger line L1->L1
+    # and run-step line L2->L2), synthesize the ordered (L1 -> L2) pair.
+    wf_lines_by_file: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for rec in scored_primary:
+        ep_f, ep_l, co_f, co_l = rec["key"]
+        low_f = ep_f.lower()
+        if (
+            ep_f == co_f
+            and abs(ep_l - co_l) <= 2
+            and ".github/workflows/" in low_f
+            and (low_f.endswith(".yml") or low_f.endswith(".yaml"))
+        ):
+            wf_lines_by_file.setdefault(ep_f, []).append((ep_l, rec))
+    for wf_file, items in wf_lines_by_file.items():
+        if workflow_bridge_added >= 3:
+            break
+        items_sorted = sorted(items, key=lambda pair: pair[0])
+        if len(items_sorted) < 2:
+            continue
+        trig_line, trig_rec = items_sorted[0]
+        for sink_line, sink_rec in items_sorted[1:]:
+            if workflow_bridge_added >= 3:
+                break
+            if sink_line - trig_line <= 5:
+                continue
+            key = (wf_file, trig_line, wf_file, sink_line)
+            if key in candidates or _near_any(*key):
+                continue
+            rec = {
+                "key": key,
+                "origin": "interactive_code_browser:workflow_trigger_sink",
+                "note": f"workflow trigger:{trig_line} -> step:{sink_line} ({sink_rec['note'][:90]})"[:160],
+                "sources": set(trig_rec["sources"]) | set(sink_rec["sources"]),
+                "ranks": {},
+                "graph_supported": True,
+                "is_primary": True,
+                "grounded": bool(trig_rec.get("grounded") or sink_rec.get("grounded")),
+                "score": round(max(float(trig_rec["score"]), float(sink_rec["score"])) + 0.5, 4),
+            }
+            candidates[key] = rec
+            derived.append(rec)
+            workflow_bridge_added += 1
+
+    # 4a-ii. Cross-wave entry -> sink transitive bridge (0 LLM tokens): if a top
+    # cross-file primary links external entry (ep_f:ep_l) into sink file co_f,
+    # and another primary (e.g. selective_deep_wave or peer branch) identifies
+    # a distinct sink line co_l2 inside that same co_f, emit the bridged pair.
+    sinks_by_file: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for rec in scored_primary[:16]:
+        r_ep_f, r_ep_l, r_co_f, r_co_l = rec["key"]
+        if is_example_path(r_co_f):
+            continue
+        if r_ep_f == r_co_f and abs(r_ep_l - r_co_l) <= 1:
+            continue
+        sinks_by_file.setdefault(r_co_f, []).append((r_co_l, rec))
+    for base in top_prod_primary[:3]:
+        if cross_wave_bridge_added >= 3:
+            break
+        ep_f, ep_l, co_f, co_l = base["key"]
+        if ep_f == co_f:
+            continue
+        for alt_co_l, alt_rec in sinks_by_file.get(co_f, []):
+            if cross_wave_bridge_added >= 3:
+                break
+            if abs(alt_co_l - co_l) <= 5:
+                continue
+            key = (ep_f, ep_l, co_f, alt_co_l)
+            if key in candidates or _near_any(*key):
+                continue
+            rec = {
+                "key": key,
+                "origin": "interactive_code_browser:cross_wave_bridge",
+                "note": f"bridged entry {ep_f}:{ep_l} -> {co_f}:{alt_co_l}"[:160],
+                "sources": set(base["sources"]) | set(alt_rec["sources"]),
+                "ranks": {},
+                "graph_supported": bool(base["graph_supported"] or alt_rec["graph_supported"]),
+                "is_primary": True,
+                "grounded": bool(base.get("grounded") and alt_rec.get("grounded")),
+                "score": round(float(base["score"]) - 0.15, 4),
+            }
+            candidates[key] = rec
+            derived.append(rec)
+            cross_wave_bridge_added += 1
+
+    for base in top_prod_primary[:5]:
+        if enclosing_added >= 8:
             break
         ep_f, ep_l, co_f, co_l = base["key"]
         ep_def = _enclosing_start(ep_f, ep_l)
+        ep_outer = _outermost_enclosing_start(ep_f, ep_l)
         co_def = _enclosing_start(co_f, co_l)
         companions: list[tuple[str, int, str, int, str]] = []
+        if ep_outer is not None and abs(ep_outer - ep_l) > 5 and ep_outer != ep_def:
+            companions.append((ep_f, ep_outer, co_f, co_l, "enclosing_entry_anchor"))
         if ep_def is not None and abs(ep_def - ep_l) > 5:
             companions.append((ep_f, ep_def, co_f, co_l, "enclosing_entry_anchor"))
         if co_def is not None and abs(co_def - co_l) > 5:
@@ -2409,7 +2527,7 @@ async def _run_dual_parallel_localization(
         ):
             companions.append((ep_f, ep_def, co_f, co_def, "enclosing_both_anchor"))
         for c_ep_f, c_ep_l, c_co_f, c_co_l, tag in companions:
-            if enclosing_added >= 6:
+            if enclosing_added >= 8:
                 break
             if _near_any(c_ep_f, c_ep_l, c_co_f, c_co_l):
                 continue

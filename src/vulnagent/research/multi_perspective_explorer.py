@@ -508,13 +508,16 @@ def _extract_branch_pairs(
 def _evaluate_wave1_convergence(
     branch_results: Sequence[BranchExplorationOutcome],
     cross_branch_mitm: int,
+    *,
+    repo_shape: str = "library",
 ) -> dict[str, Any]:
     """Deterministic Wave-1 convergence check (0 LLM tokens).
 
     Wave 1 is considered converged only when both primary perspectives
     (``bottom_up_sink`` and ``top_down_entry``) completed cleanly with findings
-    AND either agreed on at least one ``(entry, sink)`` pair within ±5 lines or
-    formed a cross-branch Meet-in-the-Middle canonical call path.
+    AND either agreed on at least one non-degenerate ``(entry, sink)`` pair
+    within ±5 lines (on a boundary/cross-file path for service repos) or formed
+    a cross-branch Meet-in-the-Middle canonical call path.
     """
     branch_a = next((b for b in branch_results if b.agent_id == "bottom_up_sink"), None)
     branch_b = next((b for b in branch_results if b.agent_id == "top_down_entry"), None)
@@ -527,33 +530,61 @@ def _evaluate_wave1_convergence(
     ):
         if branch is None or branch.status != "ok" or not pairs:
             degraded.append(label)
+
+    def _is_degenerate_self_line(p: tuple[str, int, str, int]) -> bool:
+        return p[0] == p[2] and abs(p[1] - p[3]) <= 2
+
+    def _is_boundary_or_cross_file(p: tuple[str, int, str, int]) -> bool:
+        if p[0] != p[2]:
+            return True
+        if repo_shape != "service":
+            return True
+        return bool(_SERVICE_PATH_RE.search(p[0].lower()))
+
     pair_agreements = 0
+    non_degenerate_agreements = 0
+    boundary_agreements = 0
     file_pair_agreements = 0
     for pa in pairs_a:
-        if any(
-            pb[0] == pa[0]
-            and pb[2] == pa[2]
-            and abs(pb[1] - pa[1]) <= 5
-            and abs(pb[3] - pa[3]) <= 5
-            for pb in pairs_b
-        ):
+        matched_pb = next(
+            (
+                pb for pb in pairs_b
+                if pb[0] == pa[0]
+                and pb[2] == pa[2]
+                and abs(pb[1] - pa[1]) <= 5
+                and abs(pb[3] - pa[3]) <= 5
+            ),
+            None,
+        )
+        if matched_pb is not None:
             pair_agreements += 1
+            if not _is_degenerate_self_line(pa) and not _is_degenerate_self_line(matched_pb):
+                non_degenerate_agreements += 1
+                if _is_boundary_or_cross_file(pa):
+                    boundary_agreements += 1
         elif any(pb[0] == pa[0] and pb[2] == pa[2] for pb in pairs_b):
             file_pair_agreements += 1
+
     converged = (
         not degraded
-        and (pair_agreements >= 1 or int(cross_branch_mitm) >= 1)
+        and (boundary_agreements >= 1 or int(cross_branch_mitm) >= 1)
     )
     if converged:
         reason = "wave1_converged"
     elif degraded:
         reason = "wave1_degraded_or_empty:" + ",".join(degraded)
+    elif pair_agreements >= 1 and non_degenerate_agreements == 0:
+        reason = "wave1_degenerate_self_line_only"
+    elif non_degenerate_agreements >= 1 and boundary_agreements == 0:
+        reason = "wave1_internal_helper_only_needs_boundary"
     else:
         reason = "wave1_diverged_no_consensus"
     return {
         "converged": converged,
         "reason": reason,
         "pair_agreement_count": pair_agreements,
+        "non_degenerate_agreement_count": non_degenerate_agreements,
+        "boundary_agreement_count": boundary_agreements,
         "file_pair_agreement_count": file_pair_agreements,
         "cross_branch_mitm": int(cross_branch_mitm),
         "degraded_branches": degraded,
@@ -699,7 +730,10 @@ def _build_branch_brief(
             ),
             "workflow": (
                 "Start by calling code.list_entrypoints(kind='workflow') and code.get_outline on "
-                "matching .github/workflows/*.yml files to inspect trigger events (on:) and steps."
+                "matching .github/workflows/*.yml/.yaml files. ALWAYS set entry_point.line to the "
+                "trigger/input line (on:/workflow_call/inputs:) and critical_operation.line to the "
+                "distinct downstream dangerous step line (run:/uses:/expression) — NEVER emit the "
+                "same line number for both."
             ),
             "library": (
                 "Start by calling code.list_entrypoints(kind='export', query=...) or inspecting "
@@ -1158,7 +1192,9 @@ async def run_multi_perspective_exploration(
     # Frontier-Guided Adaptive Second Wave (Innovation #4B):
     # Only runs when Wave 1 in dual_parallel single-pass mode failed to converge
     # (no dual agreement and no cross-branch MITM path, or a degraded/empty branch).
-    wave1_conv = _evaluate_wave1_convergence(branch_results, cross_branch_mitm)
+    wave1_conv = _evaluate_wave1_convergence(
+        branch_results, cross_branch_mitm, repo_shape=repo_shape,
+    )
     selective_wave_telemetry: dict[str, Any] = {
         "enabled": bool(cfg.enable_selective_second_wave),
         "wave1_converged": bool(wave1_conv["converged"]),
