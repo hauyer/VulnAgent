@@ -406,6 +406,7 @@ class WarmArvoContainer:
         runner: Callable[..., tuple[int, str]] | None = None,
         startup_timeout: float = 120.0,
         name: str = "",
+        overlay_build: bool = False,
     ) -> None:
         self.image = str(image)
         self.project = _safe_name(project, label="project")
@@ -417,6 +418,7 @@ class WarmArvoContainer:
         self.runner = runner or self._subprocess_runner
         self.startup_timeout = max(10.0, float(startup_timeout))
         self.name = name or f"va-warm-{uuid.uuid4().hex[:10]}"
+        self.overlay_build = bool(overlay_build)
         self.container_id = ""
         self._closed = False
         self._snapshot_name = "src_snapshot.tar"
@@ -458,10 +460,20 @@ class WarmArvoContainer:
             raise WarmArvoContainerError(
                 f"source_root is not a directory: {self.source_root}")
         self.work_dir.mkdir(parents=True, exist_ok=True)
-        mounts = [
-            "-v", f"{_posix(self.work_dir)}:/ws",
-            "-v", f"{_posix(self.source_root)}:/src/{self.project}",
-        ]
+        if self.overlay_build:
+            # Mount host source read-only at /host_src/<project> and keep
+            # /src/<project> on container-native ext4 to avoid Windows Docker
+            # bind-mount cross-device rename() errors in autotools/autoheader
+            # and ~20x ./configure I/O slowdowns.
+            mounts = [
+                "-v", f"{_posix(self.work_dir)}:/ws",
+                "-v", f"{_posix(self.source_root)}:/host_src/{self.project}:ro",
+            ]
+        else:
+            mounts = [
+                "-v", f"{_posix(self.work_dir)}:/ws",
+                "-v", f"{_posix(self.source_root)}:/src/{self.project}",
+            ]
         if self.corpus_dir is not None:
             if not self.corpus_dir.is_dir():
                 raise WarmArvoContainerError(
@@ -484,6 +496,13 @@ class WarmArvoContainer:
         if not self.container_id:
             raise WarmArvoContainerError("docker run returned no container id")
         atexit.register(self.close)
+        if self.overlay_build:
+            sync = self.sync_host_source(clean=False)
+            if not sync.ok:
+                self.close()
+                raise WarmArvoContainerError(
+                    f"overlay source sync failed rc={sync.rc}: {sync.output[-400:]}"
+                )
         return self
 
     def close(self) -> None:
@@ -566,10 +585,59 @@ class WarmArvoContainer:
         )
         return self.exec(command, timeout=300.0)
 
-    def incremental_compile(self, *, timeout: float = 900.0) -> ExecResult:
+    def sync_host_source(self, *, clean: bool = False, timeout: float = 180.0) -> ExecResult:
+        """Mirror read-only ``/host_src/<project>`` into container-native ``/src/<project>``.
+
+        Only active when ``overlay_build=True``.  Preserves ``.git`` inside the
+        image tree unless ``clean=True`` wipes stale build objects first.
+        """
+        if not self.overlay_build:
+            return ExecResult(0, "overlay_build=False; direct bind mount active")
+        clean_part = (
+            "find . -type f \\( -name 'build.ninja' -o -name 'CMakeCache.txt' \\) "
+            "-printf '%h\\n' | sort -u | xargs -r rm -rf && "
+            "find . -type f \\( -name '*.o' -o -name '*.obj' \\) -delete && "
+            if clean
+            else ""
+        )
+        cmd = (
+            f"(mkdir -p /src/{self.project} && cd /src/{self.project} && "
+            f"{clean_part}"
+            f"tar --exclude=.git -cf - -C /host_src/{self.project} . | tar -xf -)"
+        )
+        return self.exec(cmd, timeout=timeout)
+
+    def incremental_compile(
+        self,
+        *,
+        timeout: float = 900.0,
+        extra_cflags: str = "",
+        extra_ldflags: str = "",
+        sync_source: bool = False,
+    ) -> ExecResult:
+        if self.overlay_build and sync_source:
+            sync = self.sync_host_source(clean=True, timeout=min(timeout, 180.0))
+            if not sync.ok:
+                return sync
+        env_parts: list[str] = ['eval "$(grep \'^export \' /bin/arvo)"']
+        cf = str(extra_cflags or "").strip()
+        lf = str(extra_ldflags or "").strip()
+        if cf or lf:
+            merged_c = " ".join(p for p in (cf, lf) if p)
+            env_parts.append(f'export CFLAGS="${{CFLAGS:-}} {merged_c}"')
+            env_parts.append(f'export CXXFLAGS="${{CXXFLAGS:-}} {merged_c}"')
+        if lf:
+            env_parts.append(f'export LDFLAGS="${{LDFLAGS:-}} {lf}"')
+        env_cmd = " && ".join(env_parts)
+        if self.overlay_build:
+            # Preserve the image's default WORKDIR so autotools compile scripts
+            # invoking relative helpers (e.g. ./build/autogen.sh) keep working.
+            return self.exec(
+                f"{env_cmd} && /bin/arvo compile",
+                timeout=timeout,
+            )
         return self.exec(
-            f'cd /src/{self.project} && eval "$(grep \'^export \' /bin/arvo)" '
-            "&& /bin/arvo compile",
+            f"cd /src/{self.project} && {env_cmd} && /bin/arvo compile",
             timeout=timeout,
         )
 

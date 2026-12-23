@@ -266,3 +266,53 @@ def test_collect_llvm_coverage_can_skip_lightweight_attempt(tmp_path: Path) -> N
     assert result.poc_reports["poc.bin"] == result.report
     with pytest.raises(WarmArvoContainerError):
         container.collect_llvm_coverage(poc_names=["../escape.bin"])
+
+
+def test_overlay_build_mounts_host_src_readonly_and_preserves_workdir(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    work = tmp_path / "work"
+    commands: list[list[str]] = []
+
+    def _fake_runner(argv, *, timeout):
+        commands.append(list(argv))
+        if argv[1] == "run":
+            return 0, "cid-overlay-123\n"
+        return 0, "ok\n"
+
+    container = WarmArvoContainer(
+        image="n132/arvo:22244-vul",
+        project="ndpi",
+        fuzzer="fuzz_ndpi_reader",
+        source_root=source,
+        work_dir=work,
+        docker="docker",
+        runner=_fake_runner,
+        overlay_build=True,
+    )
+    container.start()
+    try:
+        # 1. docker run must mount host source read-only at /host_src/ndpi:ro,
+        # NOT over /src/ndpi, keeping /src/ndpi on container-native ext4.
+        run_cmd = " ".join(commands[0])
+        assert ":/host_src/ndpi:ro" in run_cmd
+        assert ":/src/ndpi" not in run_cmd
+        # 2. start() must immediately sync /host_src/ndpi into /src/ndpi.
+        sync_cmd = commands[1][-1]
+        assert "/host_src/ndpi" in sync_cmd and "/src/ndpi" in sync_cmd
+        # 3. incremental_compile must preserve image WORKDIR (no forced cd /src/...)
+        # and inject optional hardening flags when requested.
+        res = container.incremental_compile(
+            extra_cflags="-fstack-protector-strong",
+            extra_ldflags="-Wl,-z,relro,-z,now",
+            sync_source=True,
+        )
+        assert res.ok
+        compile_cmd = commands[-1][-1]
+        assert not compile_cmd.startswith("cd /src/ndpi")
+        assert "-fstack-protector-strong" in compile_cmd
+        assert "-Wl,-z,relro,-z,now" in compile_cmd
+        assert "/bin/arvo compile" in compile_cmd
+    finally:
+        container.close()
+
