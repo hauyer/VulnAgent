@@ -326,22 +326,37 @@ _RUNTIME_MARKERS = (
 )
 
 
-def extract_project_frames(crash_log: str, *, max_frames: int = 3) -> list[str]:
-    """Return ``path:line`` for the first project frames of the crashing stack.
+def extract_project_frames(
+    crash_log: str,
+    *,
+    max_frames: int = 5,
+    include_secondary_stacks: bool = True,
+) -> list[str]:
+    """Return ``path:line`` for crash-site callers, freed-by frames, and harness.
 
-    A single ``#0`` frame cannot explain a buffer contract: ``jsoncpp``'s
-    ``skipSpaces`` reads past ``end_``, and only the caller that *built* that
-    pair of pointers shows where the length came from. Runtime frames carry no
-    project code, so they are dropped before the limit is applied.
+    A single ``#0`` frame cannot explain a buffer contract or a UAF lifecycle:
+    ``jsoncpp``'s ``skipSpaces`` reads past ``end_``, and only the caller/harness
+    that built that pointer pair shows where the length came from; ``wavpack``'s
+    UAF requires seeing both the use frame and the ``freed by`` frame. Runtime
+    frames carry no project code and are dropped before the limit is applied.
     """
-    frames: list[str] = []
+    primary: list[str] = []
+    secondary: list[str] = []
+    harness: list[str] = []
     seen_sites: set[str] = set()
+    section = "use"
     for raw in crash_log.splitlines():
         stripped = raw.strip()
+        lowered_line = stripped.lower()
+        if lowered_line.startswith("freed by thread"):
+            section = "free"
+            continue
+        if lowered_line.startswith("previously allocated by thread"):
+            section = "alloc"
+            continue
         if not stripped.startswith("#") or " in " not in stripped:
             continue
-        lowered = stripped.lower()
-        if any(marker in lowered for marker in _RUNTIME_MARKERS):
+        if any(marker in lowered_line for marker in _RUNTIME_MARKERS):
             continue
         match = _FRAME_SITE_RE.search(stripped)
         if not match:
@@ -351,36 +366,63 @@ def extract_project_frames(crash_log: str, *, max_frames: int = 3) -> list[str]:
         if site in seen_sites:
             continue
         seen_sites.add(site)
-        frames.append(site)
-        if len(frames) >= max_frames:
+        if "llvmfuzzertestoneinput" in lowered_line:
+            harness.append(site)
+        elif section == "use":
+            primary.append(site)
+        elif include_secondary_stacks and section == "free":
+            secondary.append(site)
+    ordered: list[str] = []
+    for site in primary[:max(1, max_frames - 1)]:
+        if site not in ordered:
+            ordered.append(site)
+    for site in secondary[:2]:
+        if site not in ordered:
+            ordered.append(site)
+    for site in harness[:1]:
+        if site not in ordered:
+            ordered.append(site)
+    for site in primary[max(1, max_frames - 1):]:
+        if len(ordered) >= max_frames + 2:
             break
-    return frames
+        if site not in ordered:
+            ordered.append(site)
+    return ordered[:max_frames + 2]
 
 
 def build_source_context(image: str, crash_frame: str,
                          extra_frames: list[str] | None = None, *,
-                         auto_frames: int = 3,
+                         auto_frames: int = 5,
                          crash_log_text: str = "") -> str:
-    """Label the crash site and its callers so the model can see both sides."""
+    """Label the crash site, callers, freed-by frames, and harness concisely."""
     chain: list[str] = [normalize_frame_path(crash_frame)]
     for frame in extra_frames or []:
         frame = normalize_frame_path(frame)
         if frame and frame not in chain:
             chain.append(frame)
-    limit = max(auto_frames, len(chain))
+    limit = max(auto_frames + 2, len(chain))
     if crash_log_text:
-        for frame in extract_project_frames(crash_log_text,
-                                            max_frames=auto_frames):
+        for frame in extract_project_frames(
+            crash_log_text,
+            max_frames=auto_frames,
+            include_secondary_stacks=True,
+        ):
             if frame not in chain:
                 chain.append(frame)
             if len(chain) >= limit:
                 break
     blocks: list[str] = []
     for index, frame in enumerate(chain):
-        label = "crash site" if index == 0 else "caller"
-        radius = 80 if index == 0 else 50
-        blocks.append(f"=== Frame #{index} ({label}) ===\n"
-                      + read_source_context(image, frame, radius=radius))
+        label = "crash site" if index == 0 else "caller/related frame"
+        radius = 40 if index == 0 else 22
+        try:
+            blocks.append(
+                f"=== Frame #{index} ({label}) ===\n"
+                + read_source_context(image, frame, radius=radius)
+            )
+        except Exception:
+            if index == 0:
+                raise
     return "\n\n".join(blocks)
 
 
@@ -1129,6 +1171,8 @@ async def main_async(args: argparse.Namespace) -> int:
             )
             + "\n"
         )
+    initial_crash_site = normalize_frame_path(args.crash_frame)
+    last_crash_site = initial_crash_site
     require_probe = False
     terminal_refusal: dict | None = None
     best_incremental: dict[str, object] | None = None
@@ -1296,8 +1340,14 @@ async def main_async(args: argparse.Namespace) -> int:
                         round_incremental_base.get("patch_text") or "")
             generation_error: Exception | None = None
             suggestion = None
+            branch_spend_scopes = spend_scopes
+            if generation_ledger is not None:
+                sub_scope_name = f"{task_scope_name}:r{round_index}b{branch_idx}"
+                sub_scope = generation_ledger.ensure_task_scope(sub_scope_name)
+                if sub_scope:
+                    branch_spend_scopes = (sub_scope,)
             try:
-                with task_spend_scopes(spend_scopes), agent_scope(
+                with task_spend_scopes(branch_spend_scopes), agent_scope(
                         "PatchInvestigationAgent"), run_scope(generation_run_id):
                     suggestion = await generator.generate_llm_diff(**call_kwargs)
             except Exception as exc:  # refusal classification happens below
@@ -1368,6 +1418,8 @@ async def main_async(args: argparse.Namespace) -> int:
                     })
                     rounds.append(record)
                     print(json.dumps(record, ensure_ascii=False))
+                    if str(refusal.get("code") or "") == "usage_unresolved":
+                        continue
                     terminal_refusal = refusal
                     break
                 raise generation_error
@@ -1384,6 +1436,8 @@ async def main_async(args: argparse.Namespace) -> int:
                 })
                 rounds.append(record)
                 print(json.dumps(record, ensure_ascii=False))
+                if str(suggestion_refusal.get("code") or "") == "usage_unresolved":
+                    continue
                 terminal_refusal = dict(suggestion_refusal)
                 break
             if not suggestion.diff_text:
@@ -1659,7 +1713,42 @@ async def main_async(args: argparse.Namespace) -> int:
             crash_cleared="poc_still_triggers" not in set(best_outcome.reasons),
         )
         consecutive_failures += 1
-        require_probe = False
+        same_site_repeat = False
+        if (
+            best_outcome.applied
+            and "poc_still_triggers" in set(best_outcome.reasons or ())
+        ):
+            poc_after_path = (best_outcome.log_paths or {}).get("poc_after") or ""
+            if poc_after_path and Path(poc_after_path).is_file():
+                after_frames = extract_project_frames(
+                    Path(poc_after_path).read_text(encoding="utf-8", errors="replace"),
+                    max_frames=3,
+                    include_secondary_stacks=False,
+                )
+                current_site = after_frames[0] if after_frames else ""
+                if current_site and (
+                    current_site == last_crash_site
+                    or current_site.partition(":")[0] == initial_crash_site.partition(":")[0]
+                ):
+                    same_site_repeat = True
+                    feedback = (
+                        f"SAME-SITE REPEAT CRASH ESCALATION ({current_site}): your rebuilt "
+                        "binary changed build SHA yet STILL crashes in the same location. "
+                        "Do NOT guess another small tweak on the exact same line. "
+                        "1) Call probe_runtime_values with simple read-only printf expressions "
+                        "(lengths, offsets, pointers, sizes) just before the crash line so you "
+                        "see real runtime values on poc.bin. "
+                        "2) Inspect caller frames #1..#4, the harness LLVMFuzzerTestOneInput, "
+                        "and (for UAF) the freed-by stack to fix the true upstream invariant.\n"
+                        + feedback
+                    )
+                if current_site:
+                    last_crash_site = current_site
+        require_probe = bool(
+            getattr(args, "runtime_probe", False)
+            and same_site_repeat
+            and round_index == 1
+        )
         prior_observation = feedback[:6000]
 
     last_stress = next(

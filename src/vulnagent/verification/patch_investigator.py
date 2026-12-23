@@ -1366,7 +1366,8 @@ class InvestigatorPatchGenerator:
             task = (
                 f"project={project}\nround={round_index}\n"
                 f"root_cause={root_cause}\n"
-                f"source_context={source_context[:1500]}\n"
+                f"crash_log_excerpt:\n{crash_log[:2000]}\n"
+                f"source_context:\n{source_context[:4500]}\n"
                 f"{incremental_note}{feedback}"
             )
         else:
@@ -1379,7 +1380,8 @@ class InvestigatorPatchGenerator:
             task = (
                 f"project={project}\nround={round_index}\n"
                 f"root_cause={root_cause}\n"
-                f"source_context={source_context[:4000]}\n"
+                f"crash_log_excerpt:\n{crash_log[:2500]}\n"
+                f"source_context:\n{source_context[:12000]}\n"
                 f"{incremental_note}{feedback}"
             )
         result = await PatchInvestigationAgent(
