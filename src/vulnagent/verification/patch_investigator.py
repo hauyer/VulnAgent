@@ -1104,6 +1104,7 @@ class PatchInvestigationAgent:
                         req_opts,
                         {"max_tokens": req_max, "extra_body": {"enable_thinking": False}},
                         {"max_tokens": req_max, "reasoning_effort": "off"},
+                        {"max_tokens": max(16384, req_max)},
                     )
                 else:
                     turn_attempts = _TURN_TOKEN_ATTEMPTS

@@ -352,3 +352,40 @@ def test_forced_submit_disables_thinking_to_prevent_gateway_timeout(tmp_path) ->
     assert args is not None and meta == {}
     assert llm.seen_kwargs.get("reasoning_effort") == "off"
     assert llm.seen_kwargs.get("extra_body") == {"enable_thinking": False}
+
+
+def test_feedback_for_reads_leak_stack_from_certificate_logs(tmp_path) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    exp_dir = str((tmp_path.parent))
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "run_patch_loop_mod", Path("experiments/run_patch_loop.py").resolve(),
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    leak_log = tmp_path / "leak_poc.log"
+    leak_log.write_text(
+        "==1==ERROR: LeakSanitizer: detected memory leaks\n"
+        "Direct leak of 100 byte(s) in 1 object(s) allocated from:\n"
+        "    #0 0x1 in malloc asan.cpp:1\n"
+        "    #1 0x2 in WavpackUnpackSamples /src/wavpack/src/unpack_utils.c:154:51\n",
+        encoding="utf-8",
+    )
+    outcome = SimpleNamespace(
+        reasons=["leak_detected", "regression_gate_failed"],
+        applied=True,
+        logs={},
+        certificate={"logs": {"leak_poc": str(leak_log)}},
+        semantic_audit={"passed": True},
+        ft_baseline=1319,
+        ft_fixed=1322,
+    )
+    fb = mod.feedback_for(outcome, patch_diff="--- a/x.c\n+++ b/x.c\n")
+    assert "[leak_poc allocation stack]" in fb
+    assert "unpack_utils.c:154" in fb
+    assert "[previous patch diff that introduced/left the leak]" in fb

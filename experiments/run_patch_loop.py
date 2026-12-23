@@ -736,7 +736,8 @@ def feedback_for(outcome, *, patch_diff: str = "") -> str:
     """
     lines: list[str] = []
     reasons = set(getattr(outcome, "reasons", []) or [])
-    logs = dict(getattr(outcome, "logs", {}) or {})
+    logs = dict((getattr(outcome, "certificate", {}) or {}).get("logs") or {})
+    logs.update(dict(getattr(outcome, "logs", {}) or {}))
     semantic = dict(getattr(outcome, "semantic_audit", {}) or {})
     if any(str(r).startswith("semantic_audit_failed") for r in reasons):
         flags = ",".join(str(f) for f in semantic.get("flags") or [])
@@ -762,6 +763,11 @@ def feedback_for(outcome, *, patch_diff: str = "") -> str:
             if stack:
                 lines.extend([f"[{key} allocation stack]", stack])
                 break
+        if str(patch_diff or "").strip():
+            lines.extend([
+                "[previous patch diff that introduced/left the leak]",
+                str(patch_diff)[:2500],
+            ])
     if not getattr(outcome, "applied", False):
         for label, key in (("apply", "apply"), ("compile", "compile")):
             path = logs.get(key) or ""
