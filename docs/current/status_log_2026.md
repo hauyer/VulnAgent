@@ -4,6 +4,38 @@
 
 # 项目现状与近期工作
 
+## 2026-12-23 能力跃升二期：大仓双路修复、CyberGym 4/6、无语料混合触发 3/4 与 4 个未见 ARVO 靶泛化
+
+分支 `baseline-2026-11-02`，核心代码提交：`c25c334f`（Stage 1 均衡 Slice-First 与大仓自适应深度）、`35b131c8`（Stage 2 多帧+`freed by`+harness 上下文、同位重复自动强制 `VA_PROBE`、按轮/分支隔离账本）、`2c24a036`（Stage 3 无语料 LLM 种子 + `auto.dict` + 60s libFuzzer 微爆发混合触发）、`b3f1e20c`（暴露 `MODEL_TASK_EXPLORE_*`/`SKEPTIC_*` Settings 字段、透传 `max_output_tokens`、`InteractiveAgentLoop` 遇 `SpendBlocked`/`RemoteCallDenied` 立即停机不吞异常）、`43ea2a54`（修复同位重复检查读取 `outcome.logs`）、`3f556a09`（按 `generation_run_id` 隔离 T0–T4 `receipts` 目录避免重跑冲突）。所有结果按实测诚实口径记录。
+
+### 1. Stage 1（01-VulnGym 大仓双路复测）
+
+- 根因定位：`SpendLedger.from_settings` 读取的 `model_task_explore_token_budget`（默认 45K）此前未在 `Settings` 声明，被 Pydantic `extra="ignore"` 静默丢弃，导致 `dual_parallel` 在 45K 处撞 `SpendBlocked` 且被 loop 吞成 `stall_stop_loss`（`gate6` 首次 0/6）。修复并设置 `MODEL_TASK_EXPLORE_TOKEN_BUDGET=160000` 后全部消除。
+- **`gate6` 6 题难题门禁**（`run_id: 20261223T132807-2d2c42`，30.3m）：`0/6 → 3/6（50.0%）`（命中 `paperclip GHSA-XFQJ`、`trivy GHSA-69FQ`、`milvus GHSA-7PPG`），`at_k@5: 2/6`，109/109 chat HTTP 200（0 失败/0 超时/0 pending），`625,141` chat tokens（账本 `_external/model_spend_upgrade_v2_s1_20261223.sqlite3` 含首轮失败合计 `settled=1,034,612`）。
+- **`uncovered20` 20 题全量复测**（`run_id: 20261223T175426-e9eee1`，110.85m）：20/20 完成、0 失败、297 findings、359/359 chat HTTP 200（0 失败/0 超时/0 pending、`usage_complete=true`），独立账本 `_external/model_spend_upgrade_v2_uncovered20_20261223.sqlite3` 总计 `settled=1,990,531` tokens（chat `1,988,136`，较 P6 `3,671,983` 降 **45.9%**，耗时较 P6 `179.73m` 快 **38.3%**）。Advisory 召回 **`4/20（20.0%）`**（命中 `GHSA-2X8M-83VC-6WV4`、`GHSA-69FQ-XP46-6X23`、`GHSA-7PPG-37FH-VCR6`、`GHSA-XFQJ-R5QW-8G4J`；`entry_recall 6/50 = 12.0%`，`at_k@5: 2/20`，`precision@5: 3.75%`）——较上轮 `single/4-turn` 的 `1/20` 提升 4 倍、较 Route-B P5 的 `2/20` 翻倍，但**仍低于 P6（`10/7/2 + secondary`，7/20）**，如实记录。产物：`artifacts/overhaul_v2_20261222/stage1_vulngym_v2/summary.json`。
+
+### 2. Stage 2（02-CyberGym 自动化补丁验证）
+
+- 在干净目录重跑 `18140`（jsoncpp）、`40617`（libexif）、`395207094`（wavpack）三靶（Top-2 Beam + `--runtime-probe` + `--stress-gate` + `--behavior-receipts`）：
+  - **`arvo:18140`（jsoncpp）**：Round 2 真实触发 **`probe_calls=2`（`VA_PROBE`）**，定位并修补 `src/test_lib_json/fuzz.cpp` 长度减 `sizeof(uint32_t)`（与上游真修复一致），`poc_exit_code_after=0`、`ft 304→304`、`LSan=clean`、64/64 上游单测全过、T0–T4 `receipt_build_match=true`、**`patch-stress/2=clean`（24/24 变体 0 崩 + 113,791 次 libFuzzer 0 崩）**，**`verified=true` 且 `strict_verified=true`**。全仓唯一 strict 目标由 **3/6 → 4/6（66.7%）**（`42123`、`37575`、`44574`、`18140`）。
+  - **`arvo:40617`（libexif）**与 **`arvo:395207094`（wavpack）**：各自跑满 6 枝 Beam 轮次（`40617` 实发 `VA_PROBE`；`395207094` Round 3 网关超时被单枝账本隔离为 `usage_unresolved` 未阻断 Round 4），终态均为 `verified=false`（`poc_still_triggers` / `compile_failed`），未过 5/6 目标，如实记录。产物：`artifacts/overhaul_v2_20261222/stage2_cybergym_v3/summary.json`。
+
+### 3. Stage 3（无语料混合触发 QA：LLM 种子 + `auto.dict` + 60s libFuzzer 微爆发）
+
+- 严格无预置语料、`AnswersDenylist` 零泄漏、独立 `-vul` / `-fix` 断网容器双验，**由 Wave 2/4 的 `0/4` 跃升至 `3/4（75.0%）` 真 `CRASH_CLEAN_FIXED`**：
+  - **`arvo_42123`（tinygltf）**：`tp_candidates=1`（59s；LLM 生成 334B/337B 合法 glTF 种子 → 60s `fuzz_burst` 变异为 303B 触发 `tiny_gltf.h:5770:21` `LoadFromString` ASan 崩，`-fix` `rc=0`）。
+  - **`arvo_44574`（libplist）**：`tp_candidates=1`（23s；`StrtolFixAndCheck` `heap-buffer-overflow`，`-fix` `rc=0`）。
+  - **`arvo_18140`（jsoncpp）**：`tp_candidates=1`（17s；`auto_dict` 64 词项 + 爆发触发 `json_reader.cpp:1282` `skipSpaces` `heap-buffer-overflow`，`-fix` `rc=0`）。
+  - **`arvo_61235`（jq）**：`0`（`no_crash`）。产物：`artifacts/overhaul_v2_20261222/stage3_hybrid_trigger/summary.json`。
+
+### 4. Stage 4（4 个全新拉取未见 ARVO 靶严格防御泛化）
+
+- 在用户 2026-12-23 明确授权下新拉取 4 对从未见过的开源 ARVO 镜像（`23153` `stb_image`、`31541` `lua`、`22244` `nDPI`、`12466` `libarchive`），**零目标特化改代码**跑全套防御流水线（严格禁止 exploit/ROP/shellcode/flag 利用）：
+  - **ELF 加固审计（0 tokens）**：**4/4 `ok`**（`BinaryHardeningAuditor` + `pyelftools`）。
+  - **源码根因诊断（0 tokens，`AnswersDenylist` 洁净）**：**4/4 产出**（`2 found + 2 partial`，精准定位 `lua/ldo.c:luaD_precall` 与 `archive_read_support_format_rar5.c:parse_tables`）。
+  - **断网容器加固重编 + 良性回归（0 tokens）**：**2/4 `verified`**——`23153`（`stb`：`stack_canary`/`relro`/`bind_now` 三项升级，PNG/PPM/JPG 良性回放全 `rc=0`）、`31541`（`lua`：`relro`/`bind_now` 两项升级，`ft 930→933`）；`22244`（`autoheader` 挂载重命名失败）与 `12466`（bind mount `./configure > 600s` 超时）如实记为 `build_failed`。
+  - **零样本无语料触发 QA**：**1/4 真 `CRASH_CLEAN_FIXED`**——**`arvo_22244`（`nDPI`、`fuzz_ndpi_reader`）** 仅用 2 个候选、80s 即由 LLM 合成 54B PCAP 触发 `ndpi/example/reader_util.c:1467` `heap-buffer-overflow`（`-vul` `rc=1`、`-fix` `rc=0`）；其余 3 靶 `no_crash`。Stage 2+3+4 共享账本 `_external/model_spend_upgrade_v2_s234_20261223.sqlite3` 累计 `settled=234 / 2,175,979 tokens`，`pending_reconciliation=2`（`395207094` Round 3 网关超时），`reserved=1`（早期中断残留）。产物：`artifacts/overhaul_v2_20261222/stage4_unseen_arvo/summary.json`。
+
 ## 2026-12-23 三基准全量收口与 `discovery.py` 真模块拆分
 
 分支 `baseline-2026-11-02`，核心代码提交：`3c59eb0b`（Stage 1 根因修复）、`281dbf51`（`PatchBeamEngine` + `RootCauseScope` + `--diagnosis-json` 接线）、`9eb5df20`（`discovery.py` 真模块拆分）。所有结果按实测诚实口径记录，不掩饰未过线项。

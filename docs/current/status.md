@@ -81,7 +81,7 @@
 - **Stage 3 特征与复核**：11 维 `candidate_features` 已落盘；Skeptic 改为强制工具调用后
   单次 1.3–1.8s、结构化非空（原 12.1s / 空 content），整例 8 候选 7.8s；全量消退融尚未取得。
   默认 reranker 仍为 `heuristic`，`vulngym_linear_v2` 仅 5 正例、GroupKFold hit@5=0.20。
-- **2026-12-23 三基准全量收口与架构真拆分**（`3c59eb0b` / `281dbf51` / `9eb5df20`）：`_discover` 已真拆分为 6 个无循环依赖 stage 模块（AST 跨度 **277 行 ≤800**、清零 `.pyfrag`/`exec()`、6/6 Docker 消融臂实跑）；`manifest8` 达 **7/8 (87.5%) 召回 / 6/8 Top-5 / 17.5% 精确率 / 299K tokens / 0 pending**，`uncovered20` 1/20（已归因于 `single+3轮` 探索过浅）；CyberGym 接入 Top-2 Beam 与 6 靶确定性 `ft`，全仓唯一 strict 保持 **3/6**（42123/37575/44574）；ExploitGym 严格防御闭环达 **2/2 容器加固重编** + **2/2 诊断驱动补丁过 T0–T4**（42123 strict、44574 被 Stress v2 诚实拦停），详情见 `status_log_2026.md`。
+- **2026-12-23 三基准能力大修与未见目标泛化**（`3c59eb0b`..`3f556a09`）：`_discover` 真拆分为 6 个无循环依赖 stage（AST 跨度 **277 行 ≤800**、清零 `.pyfrag`/`exec()`、6/6 Docker 消融臂实跑）；VulnGym `manifest8` 达 **7/8 (87.5%) / Top-5 6/8 / 299K tokens / 0 pending**，`gate6` 补齐 `MODEL_TASK_EXPLORE_TOKEN_BUDGET` 后 **0/6→3/6 (50%)**，`uncovered20` **1/20→4/20 (20%)**（1.99M tokens 较 P6 降 45.9%、110.9m、0 pending，仍低于 P6 7/20）；CyberGym 多帧+`VA_PROBE`+单轮账本隔离新攻克 `18140`（`strict_verified=true`、Stress v2 clean、113,791 runs 0 崩），全仓唯一 strict 升至 **4/6**（42123/37575/44574/18140，40617/395207094 未过）；无语料混合触发 QA 由 **0/4→3/4 (75%)**（42123/44574/18140 均 `-vul` 崩/`-fix` rc=0）；4 个全新拉取未见 ARVO 靶（23153/31541/22244/12466）实现 **4/4 ELF 审计、4/4 零 token 诊断、2/4 容器加固验证（23153/31541）、1/4 零样本触发（22244 nDPI）**，详录见 `status_log_2026.md`。
 - **2026-12-13 能力修复后全仓验收（未提交工作树）**：全仓 **5908 passed / 12 skipped / 0 failed**（1799.57s）；契约与架构门禁 112 passed；前端 `tsc --noEmit` 与 `vite build` rc=0。
   本轮包含 `hypothesis-portfolio/1` 假设排序、官方 judge 空路径修复、补丁严格验收计数与
   课程原件回查；证据、接线与限制见 `capability_overhaul_2026-12-13.md`、`hypothesis_portfolio_2026-12-13.md`、
