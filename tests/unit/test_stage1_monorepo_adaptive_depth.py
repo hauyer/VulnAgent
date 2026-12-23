@@ -593,3 +593,92 @@ def test_consensus_file_second_sink_beats_peripheral_files_in_top5() -> None:
         for item in top5
     )
 
+
+def test_forward_ast_entry_anchor_handles_multiline_decorator_and_create_server(tmp_path: Path) -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import ast_anchor_companions
+    from vulnagent.research.code_browser import WorkspaceCodeBrowser
+
+    py_src = tmp_path / "api" / "v1.py"
+    py_src.parent.mkdir(parents=True)
+    py_src.write_text(
+        "@v1_router.post(\n"
+        "    path='/exec',\n"
+        "    summary='Exec',\n"
+        "    tags=['blocks'],\n"
+        "    dependencies=[Security(user)],\n"
+        "    status_code=200,\n"
+        ")\n"
+        "async def execute_block(x):\n"
+        "    return run(x)\n",
+        encoding="utf-8",
+    )
+    ts_src = tmp_path / "src" / "monitor.ts"
+    ts_src.parent.mkdir(parents=True)
+    ts_lines = [
+        "export function createWebhookServer(opts: any) {",
+        *["  const pad = 1;"] * 8,
+        "  const server = createServer(async (req, res) => {",
+        "    handle(req);",
+        "  });",
+        "}",
+    ]
+    ts_src.write_text("\n".join(ts_lines) + "\n", encoding="utf-8")
+
+    browser = WorkspaceCodeBrowser(tmp_path)
+    py_comps = ast_anchor_companions(browser, [], "api/v1.py", 1, "api/v1.py", 9)
+    assert any(c["tag"] == "ast_entry_anchor" and c["entry_line"] == 8 for c in py_comps)
+
+    ts_comps = ast_anchor_companions(browser, [], "src/monitor.ts", 1, "src/policy.ts", 46)
+    assert any(c["tag"] == "ast_entry_anchor" and c["entry_line"] == 10 for c in ts_comps)
+
+
+def test_tier0_boundary_priority_and_internal_helper_backtrack_reserve_in_top5() -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _rank_interactive_findings_for_top_k,
+    )
+
+    def _mk(ep_f: str, ep_l: int, co_f: str, co_l: int, origin: str):
+        return {
+            "repo_url": "https://example.invalid/svc",
+            "commit": "d" * 40,
+            "origin": origin,
+            "note": "n",
+            "entry_point": {"file": ep_f, "line": ep_l},
+            "critical_operation": {"file": co_f, "line": co_l},
+        }
+
+    # Case A: Tier-0 external HTTP handler must enter Top-5 ahead of single-branch Tier-1
+    # even when sharing the same sink bucket as an internal service Tier-0 finding.
+    wk = [
+        _mk("internal/service/mcp.go", 232, "internal/mcp/client.go", 133, "interactive_code_browser:ensemble_consensus"),
+        _mk("internal/handler/mcp.go", 37, "internal/mcp/client.go", 164, "interactive_code_browser:top_down_entry"),
+        _mk("internal/handler/mcp.go", 312, "internal/service/mcp.go", 251, "interactive_code_browser:selective_deep_wave"),
+        _mk("internal/handler/mcp.go", 37, "internal/service/mcp.go", 43, "interactive_code_browser:top_down_entry"),
+        _mk("internal/agent/tool.go", 67, "internal/mcp/client.go", 133, "interactive_code_browser:ensemble_consensus"),
+        _mk("internal/handler/mcp.go", 37, "internal/mcp/client.go", 133, "interactive_code_browser:ensemble_consensus"),
+    ]
+    ranked_wk = _rank_interactive_findings_for_top_k(wk)
+    assert any(
+        item["entry_point"]["file"] == "internal/handler/mcp.go"
+        and item["critical_operation"]["line"] == 133
+        for item in ranked_wk[:5]
+    )
+
+    # Case B: When slots #0..#3 are all same-file internal utility pairs, slot #4
+    # reserves space for the top cross-file caller_backtrack.
+    util = [
+        _mk("pkg/src/httpSecurity.ts", 40, "pkg/src/httpSecurity.ts", 42, "interactive_code_browser:ensemble_consensus"),
+        _mk("pkg/src/httpSecurity.ts", 65, "pkg/src/httpSecurity.ts", 88, "interactive_code_browser:ensemble_consensus"),
+        _mk("pkg/src/httpSecurity.ts", 133, "pkg/src/httpSecurity.ts", 142, "interactive_code_browser:top_down_entry"),
+        _mk("pkg/src/httpSecurity.ts", 188, "pkg/src/httpSecurity.ts", 214, "interactive_code_browser:bottom_up_sink"),
+        _mk("pkg/src/httpSecurity.ts", 14, "pkg/src/httpSecurity.ts", 21, "interactive_code_browser:selective_deep_wave"),
+        _mk("pkg/src/utils.ts", 456, "pkg/src/httpSecurity.ts", 42, "interactive_code_browser:caller_backtrack_hop1"),
+    ]
+    ranked_util = _rank_interactive_findings_for_top_k(util)
+    assert any(
+        item["entry_point"]["file"] == "pkg/src/utils.ts"
+        and item["critical_operation"]["file"] == "pkg/src/httpSecurity.ts"
+        for item in ranked_util[:5]
+    )
+
+

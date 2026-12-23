@@ -488,6 +488,57 @@ def ast_anchor_companions(
                           f"declaration is {start}",
             })
 
+    # Forward AST entry anchor (0 LLM tokens):
+    # 1) Multi-line @decorator(...) -> decorated def / async def / method
+    #    declaration within <=18 lines below (e.g. FastAPI / NestJS / Spring
+    #    route decorators spanning 6-12 lines above the handler signature).
+    # 2) Server factory declaration -> inner createServer(...) HTTP request
+    #    callback within <=32 lines below (e.g. Node http.createServer webhook).
+    if len(companions) < max_companions and hasattr(browser, "read_lines"):
+        try:
+            fwd = browser.read_lines(ep_f, start_line=ep_l, end_line=ep_l + 34)
+        except Exception:
+            fwd = {}
+        if isinstance(fwd, dict) and not fwd.get("error"):
+            fwd_lines = _parse_numbered_lines(str(fwd.get("content") or ""))
+            first_text = (fwd_lines[0][1].strip() if fwd_lines else "")
+            if first_text.startswith("@"):
+                for ln, body in fwd_lines[1:]:
+                    if ln - ep_l > 18:
+                        break
+                    s = body.strip()
+                    if re.match(
+                        r"^(?:async\s+def\s+|def\s+|(?:public|private|protected|export|async)\s+.*\()",
+                        s,
+                    ):
+                        if ln - ep_l > max(1, int(entry_gap)):
+                            companions.append({
+                                "tag": "ast_entry_anchor",
+                                "entry_file": ep_f,
+                                "entry_line": ln,
+                                "sink_file": co_f,
+                                "sink_line": co_l,
+                                "symbol": s[:60],
+                                "reason": f"entry {ep_l} is on multi-line decorator; decorated handler starts at {ln}",
+                            })
+                        break
+            elif re.match(r"^(?:export\s+)?(?:async\s+)?(?:function\s+|const\s+\w+\s*=)", first_text):
+                for ln, body in fwd_lines[1:]:
+                    if ln - ep_l > 32:
+                        break
+                    if re.search(r"\b(?:http\.|https\.)?createServer\s*\(", body):
+                        if ln - ep_l > max(1, int(entry_gap)):
+                            companions.append({
+                                "tag": "ast_entry_anchor",
+                                "entry_file": ep_f,
+                                "entry_line": ln,
+                                "sink_file": co_f,
+                                "sink_line": co_l,
+                                "symbol": "createServer",
+                                "reason": f"entry {ep_l} is server factory; HTTP request callback starts at {ln}",
+                            })
+                        break
+
     sink_sym = _enclosing_definition(
         sink_symbols if sink_symbols is not None else entry_symbols, co_l,
     )
@@ -1277,8 +1328,20 @@ def _rank_interactive_findings_for_top_k(
         else:
             tier2_auth_gap.append(idx)
 
-    # Preserve input score order within each tier, preferring non-auth_gap
-    # reviewed slices ahead of raw unreviewed items when both are Tier 0.
+    # Preserve input score order within each tier, preferring external boundary
+    # entrypoints (routes/handlers/controllers/gateway/monitor/webhook) ahead of
+    # internal service/helper files when both are Tier-0 consensus findings.
+    _boundary_entry_re = re.compile(
+        r"(?:^|/)(?:route|routes|router|routers|controller|controllers|"
+        r"handler|handlers|endpoint|endpoints|api|views|server|gateway|rpc|"
+        r"monitor|webhook|webhooks)(?:/|[._-])",
+        re.IGNORECASE,
+    )
+
+    def _is_boundary_ep(idx: int) -> bool:
+        ep_file = str((validated[idx].get("entry_point") or {}).get("file") or "")
+        return bool(_boundary_entry_re.search(ep_file))
+
     tier0.sort(key=lambda idx: (
         0 if (
             str(validated[idx].get("origin") or "") in {
@@ -1288,6 +1351,7 @@ def _rank_interactive_findings_for_top_k(
             }
             or validated[idx].get("reviewed") is True
         ) else 1,
+        0 if _is_boundary_ep(idx) else 1,
         idx,
     ))
     primary = [*tier0, *tier1, *tier2_auth_gap]
@@ -1349,6 +1413,13 @@ def _rank_interactive_findings_for_top_k(
     _try_pick(
         tier0, max_take=5, limit=5, max_per_pair=2, require_new_bucket=True,
     )
+    # Multi-entrypoint Tier-0 consensus: when >=2 distinct entrypoints (e.g. an
+    # external HTTP handler AND an internal service) both achieve consensus on
+    # the same critical sink bucket, allow up to 2 consensus entrypoints into
+    # Top-5 ahead of single-branch Tier-1 candidates.
+    _try_pick(
+        tier0, max_take=2, limit=5, require_new_pair=True, max_per_bucket=2,
+    )
     # Consensus-file second-sink reservation: when Tier-0 consensus pins a file
     # pair (e.g. a consensus workflow or handler/sink file) with only 1 sink
     # bucket so far, reserve at most 1 Top-5 slot for the top distinct-sink
@@ -1363,24 +1434,56 @@ def _rank_interactive_findings_for_top_k(
             tier1_in_consensus_pair, max_take=1, limit=5,
             max_per_pair=2, require_new_bucket=True,
         )
+    # Cross-file backtrack Top-5 reserve for pure internal-helper consensus:
+    # if slots #0..#3 are all same-file internal helpers (none matching an
+    # external boundary path) and a cross-file caller_backtrack exists, reserve
+    # slot #4 so callers of an insecure utility (e.g. httpSecurity.ts) reach Top-5.
+    cross_file_backtrack = [
+        idx for idx in backtrack
+        if _file_pair(validated[idx])[0] != _file_pair(validated[idx])[1]
+    ]
+    pre_t1_limit = 5
+    if (
+        cross_file_backtrack
+        and len(selected) <= 4
+        and all(
+            _file_pair(validated[i])[0] == _file_pair(validated[i])[1]
+            and not _is_boundary_ep(i)
+            for i in selected
+        )
+    ):
+        pre_t1_limit = 4
     _try_pick(
-        tier1, max_take=5, limit=5, require_new_pair=True, require_new_bucket=True,
+        tier1, max_take=pre_t1_limit, limit=pre_t1_limit,
+        require_new_pair=True, require_new_bucket=True,
     )
     _try_pick(
-        tier1, max_take=5, limit=5, max_per_pair=2, require_new_bucket=True,
+        tier1, max_take=pre_t1_limit, limit=pre_t1_limit,
+        max_per_pair=2, require_new_bucket=True,
     )
     _try_pick(
-        tier01, max_take=5, limit=5, require_new_pair=True,
+        tier01, max_take=pre_t1_limit, limit=pre_t1_limit, require_new_pair=True,
     )
     _try_pick(
-        tier01, max_take=5, limit=5, max_per_pair=2,
+        tier01, max_take=pre_t1_limit, limit=pre_t1_limit, max_per_pair=2,
     )
     # Single-file libraries share one (file, file) pair across all findings;
     # fill remaining Top-5 slots with distinct primary sink buckets before
     # falling back to derived anchors/backtrack or standalone auth_gap packets.
     _try_pick(
-        tier01, max_take=5, limit=5, require_new_bucket=True,
+        tier01, max_take=pre_t1_limit, limit=pre_t1_limit, require_new_bucket=True,
     )
+    if (
+        pre_t1_limit == 4
+        and len(selected) <= 4
+        and cross_file_backtrack
+        and all(
+            _file_pair(validated[i])[0] == _file_pair(validated[i])[1]
+            and not _is_boundary_ep(i)
+            for i in selected
+        )
+    ):
+        _try_pick(cross_file_backtrack, max_take=1, limit=5)
     auth_gap_cap = 2 if tier01 else 5
     _try_pick(
         tier2_auth_gap, max_take=auth_gap_cap, limit=5,
@@ -2620,8 +2723,12 @@ async def _run_dual_parallel_localization(
     ast_entry_anchor_added = 0
     ast_sink_anchor_added = 0
     _ast_ops_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for base in top_prod_primary[:3]:
-        if ast_entry_anchor_added + ast_sink_anchor_added >= 4:
+    ast_scan_pool = [
+        r for r in scored_primary[:14]
+        if not (is_example_path(r["key"][0]) or is_example_path(r["key"][2]))
+    ]
+    for base in ast_scan_pool:
+        if ast_entry_anchor_added + ast_sink_anchor_added >= 6:
             break
         ep_f, ep_l, co_f, co_l = base["key"]
         try:
@@ -2639,7 +2746,7 @@ async def _run_dual_parallel_localization(
         except Exception:  # anchoring is an enhancement, never a hard failure
             ast_companions = []
         for comp in ast_companions:
-            if ast_entry_anchor_added + ast_sink_anchor_added >= 4:
+            if ast_entry_anchor_added + ast_sink_anchor_added >= 6:
                 break
             tag = comp["tag"]
             key = (comp["entry_file"], comp["entry_line"], comp["sink_file"], comp["sink_line"])

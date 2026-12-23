@@ -2381,48 +2381,88 @@ class CourseVulnGymBatchRunner:
                 if isinstance(audit_bundle, dict):
                     audit_scan_seconds = float(
                         (audit_bundle.get("summary") or {}).get("scan_seconds") or 0.0)
-                interactive_findings, interactive_trace = (
-                    await interactive_localize_with_code_browser(
-                        public,
-                        src_root,
-                        self.llm,
-                        audit_bundle=audit_bundle,
-                        audit_bundle_scan_seconds=audit_scan_seconds,
-                        task_scope_prefix=f"{self.run_id}:{entry_id}",
-                        max_turns=self.interactive_max_turns,
-                        max_findings=min(48, self.max_findings_per_entry),
-                        seed_hits=ranked,
-                        fuse_deterministic=False,
-                        enable_symbol_tools=self.enable_symbol_tools,
-                        enable_read_memory=self.enable_read_memory,
-                        enable_title_prebrief=self.enable_title_prebrief,
-                        enable_verifier=effective_verifier,
-                        verifier_max_turns=self.verifier_max_turns,
-                        enable_observation_compaction=self.enable_observation_compaction,
-                        early_stop_zero_growth_turns=self.early_stop_zero_growth_turns,
-                        localization_strategy=self.localization_strategy,
-                        dual_max_turns=self.dual_max_turns,
-                        ensemble_passes=self.ensemble_passes,
-                        enable_selective_second_wave=self.enable_selective_second_wave,
-                        selective_second_wave_max_turns=self.selective_second_wave_max_turns,
-                        llm_secondary=self._resolve_secondary_llm(),
-                        reranker=self.reranker,
-                        enable_skeptic=self.enable_skeptic,
-                        skeptic_top_k=self.skeptic_top_k,
-                        semantic_index=semantic_index,
-                        neural_reranker=neural_reranker,
-                        enable_repo_atlas=self.enable_repo_atlas,
-                        enable_trace_calls_tool=self.enable_trace_calls_tool,
-                        enable_micro_poc_tool=self.enable_micro_poc_tool,
-                        enable_generic_micro_probe=self.enable_generic_micro_probe,
-                        enable_target_micro_exec=self.enable_target_micro_exec,
-                        escalation_llm=self.escalation_llm,
-                        enable_tiered_escalation=(
-                            self.enable_tiered_escalation
-                            and self.escalation_llm is not None),
-                        max_output_tokens=self.max_output_tokens,
+                def _is_total_transient_outage(trace_obj: Any) -> bool:
+                    if not isinstance(trace_obj, dict):
+                        return False
+                    mp = trace_obj.get("multi_perspective")
+                    if not isinstance(mp, dict):
+                        return False
+                    branches = mp.get("branches") or []
+                    if not branches:
+                        return False
+                    transient_markers = (
+                        "ConnectError",
+                        "circuit is open",
+                        "health probe failed",
+                        "circuit probe is in progress",
                     )
-                )
+                    for br in branches:
+                        if not isinstance(br, dict):
+                            return False
+                        fa = (br.get("final_answer") or {}).get("findings") or []
+                        if fa:
+                            return False
+                        b_trace = br.get("trace") or []
+                        errs = [str(t.get("error") or "") for t in b_trace if isinstance(t, dict) and t.get("error")]
+                        if not errs or not all(
+                            any(m in e_txt for m in transient_markers)
+                            for e_txt in errs
+                        ):
+                            return False
+                    return True
+
+                for _transient_attempt in range(2):
+                    interactive_findings, interactive_trace = (
+                        await interactive_localize_with_code_browser(
+                            public,
+                            src_root,
+                            self.llm,
+                            audit_bundle=audit_bundle,
+                            audit_bundle_scan_seconds=audit_scan_seconds,
+                            task_scope_prefix=f"{self.run_id}:{entry_id}",
+                            max_turns=self.interactive_max_turns,
+                            max_findings=min(48, self.max_findings_per_entry),
+                            seed_hits=ranked,
+                            fuse_deterministic=False,
+                            enable_symbol_tools=self.enable_symbol_tools,
+                            enable_read_memory=self.enable_read_memory,
+                            enable_title_prebrief=self.enable_title_prebrief,
+                            enable_verifier=effective_verifier,
+                            verifier_max_turns=self.verifier_max_turns,
+                            enable_observation_compaction=self.enable_observation_compaction,
+                            early_stop_zero_growth_turns=self.early_stop_zero_growth_turns,
+                            localization_strategy=self.localization_strategy,
+                            dual_max_turns=self.dual_max_turns,
+                            ensemble_passes=self.ensemble_passes,
+                            enable_selective_second_wave=self.enable_selective_second_wave,
+                            selective_second_wave_max_turns=self.selective_second_wave_max_turns,
+                            llm_secondary=self._resolve_secondary_llm(),
+                            reranker=self.reranker,
+                            enable_skeptic=self.enable_skeptic,
+                            skeptic_top_k=self.skeptic_top_k,
+                            semantic_index=semantic_index,
+                            neural_reranker=neural_reranker,
+                            enable_repo_atlas=self.enable_repo_atlas,
+                            enable_trace_calls_tool=self.enable_trace_calls_tool,
+                            enable_micro_poc_tool=self.enable_micro_poc_tool,
+                            enable_generic_micro_probe=self.enable_generic_micro_probe,
+                            enable_target_micro_exec=self.enable_target_micro_exec,
+                            escalation_llm=self.escalation_llm,
+                            enable_tiered_escalation=(
+                                self.enable_tiered_escalation
+                                and self.escalation_llm is not None),
+                            max_output_tokens=self.max_output_tokens,
+                        )
+                    )
+                    if _transient_attempt == 0 and _is_total_transient_outage(interactive_trace):
+                        LOGGER.warning(
+                            "transient gateway ConnectError/circuit-open wiped all branches for %s; "
+                            "waiting 45s before bounded single retry",
+                            entry_id,
+                        )
+                        await asyncio.sleep(45.0)
+                        continue
+                    break
             except Exception as exc:
                 from vulnagent.llm.refusals import classify_refusal
                 if classify_refusal(exc) is not None:
