@@ -954,6 +954,7 @@ async def main_async(args: argparse.Namespace) -> int:
     spend_scopes = (task_scope,) if task_scope else ()
 
     out_root = Path(args.out_dir)
+    receipts_root = out_root / "receipts" / generation_run_id
     out_root.mkdir(parents=True, exist_ok=True)
     crash_log = crash_excerpt(Path(args.crash_log), 6000)
     source_context = build_source_context(
@@ -1013,10 +1014,11 @@ async def main_async(args: argparse.Namespace) -> int:
             raise SystemExit(
                 "no clean legal suite: every candidate crashed, timed out, or "
                 "produced ft=0 on the vulnerable build")
+        receipts_root = out_root / "receipts" / generation_run_id
         commitment = freeze_suite(
-            root=out_root / "receipts", task_id=args.task,
+            root=receipts_root, task_id=args.task,
             candidate_id=args.task, suite=suite)
-        receipt_reader = reader_for(out_root / "receipts")
+        receipt_reader = reader_for(receipts_root)
         (out_root / "baseline_suite.json").write_text(
             json.dumps({**suite.as_dict(),
                         "suite_sha256": commitment.suite_sha256},
@@ -1502,7 +1504,7 @@ async def main_async(args: argparse.Namespace) -> int:
                     fuzzer=args.fuzzer, patch_sha256=patch_sha,
                     patch_text=anchored,
                     baseline_build_sha=baseline_build_sha,
-                    receipts_root=out_root / "receipts",
+                    receipts_root=receipts_root,
                     known_build_shas=seen_build_shas)
             print(json.dumps({"receipt": receipt_prep}, ensure_ascii=False))
             if warm_build_sha and warm_build_sha in seen_build_shas:
