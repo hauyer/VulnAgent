@@ -301,3 +301,54 @@ def test_patch_investigator_releases_probe_gate_after_two_mixed_attempts_and_par
     # First call failed with reasoning_effort="low"; fallback retried with enable_thinking=False
     assert llm.calls[0].get("reasoning_effort") == "low"
     assert llm.calls[1].get("extra_body") == {"enable_thinking": False}
+
+
+def test_forced_submit_disables_thinking_to_prevent_gateway_timeout(tmp_path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from vulnagent.verification.patch_investigator import (
+        PatchInvestigationAgent,
+        PatchInvestigator,
+    )
+
+    src = tmp_path / "w.c"
+    src.write_text("void f(void) {}\n", encoding="utf-8")
+
+    class _ForcedSubmitLLM:
+        def __init__(self) -> None:
+            self.seen_kwargs: dict[str, object] = {}
+
+        async def chat_with_tools(self, messages, *, tools, tool_choice, **kwargs):
+            self.seen_kwargs = dict(kwargs)
+            return SimpleNamespace(
+                tool_calls=(
+                    SimpleNamespace(
+                        name="submit_patch_plan",
+                        arguments={
+                            "root_cause_memo": {
+                                "bug_class": "uaf",
+                                "allocation_site": "w.c:1",
+                                "free_or_mutation_site": "w.c:1",
+                                "violated_invariant": "owner",
+                                "bug_location_scope": "library",
+                            },
+                            "edits": [],
+                        },
+                    ),
+                ),
+                text="",
+            )
+
+    inv = PatchInvestigator(source_root=tmp_path, browser=None, work_dir=tmp_path / "work")
+    llm = _ForcedSubmitLLM()
+    agent = PatchInvestigationAgent(
+        inv,
+        llm,
+        max_steps=4,
+        request_options={"reasoning_effort": "low", "max_tokens": 8192},
+        native_submit=True,
+    )
+    args, meta = asyncio.run(agent._forced_submit_arguments("submit now", {"explorer": 0, "planner": 0, "by_model": {}}))
+    assert args is not None and meta == {}
+    assert llm.seen_kwargs.get("reasoning_effort") == "off"
+    assert llm.seen_kwargs.get("extra_body") == {"enable_thinking": False}

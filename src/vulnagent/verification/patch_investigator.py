@@ -966,14 +966,19 @@ class PatchInvestigationAgent:
         """
         submit_llm = self.planner_llm if self.planner_llm is not None else self.llm
         self._count_call(submit_llm, "planner", totals)
-        call_options: dict[str, Any] = {"max_tokens": 8192}
-        if self.request_options:
-            call_options = {
-                "max_tokens": int(self.request_options.get("max_tokens", 8192)),
-            }
-            if self.request_options.get("reasoning_effort") is not None:
-                call_options["reasoning_effort"] = str(
-                    self.request_options["reasoning_effort"])
+        # Forced tool submission only serializes the already-investigated plan
+        # into a single ``submit_patch_plan`` tool call.  Leaving thinking on
+        # over a multi-step prompt caused 120s gateway timeouts and
+        # ``usage_unresolved`` ledger locks on large targets (e.g. wavpack).
+        req_max = int(
+            self.request_options.get("max_tokens", 4096)
+            if self.request_options else 4096
+        )
+        call_options: dict[str, Any] = {
+            "max_tokens": min(max(4096, req_max), 8192),
+            "reasoning_effort": "off",
+            "extra_body": {"enable_thinking": False},
+        }
         try:
             response = await submit_llm.chat_with_tools(
                 [LLMMessage(role="user", content=prompt)],
