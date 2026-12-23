@@ -682,3 +682,60 @@ def test_tier0_boundary_priority_and_internal_helper_backtrack_reserve_in_top5()
     )
 
 
+def test_state_persistence_sink_anchor_and_tier05_boundary_to_consensus_sink(tmp_path: Path) -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _rank_interactive_findings_for_top_k,
+        ast_anchor_companions,
+    )
+    from vulnagent.research.code_browser import WorkspaceCodeBrowser
+
+    # 1. State-persistence sink anchor inside an auth/pairing mutation function
+    pair_file = tmp_path / "src" / "infra" / "device-pairing.ts"
+    pair_file.parent.mkdir(parents=True)
+    pair_lines = [
+        "export async function approveDevicePairing(requestId: string) {",
+        "  const state = loadState();",
+        "  const tok = state.tokens[requestId];",
+        *["  const noop = 1;"] * 8,
+        "  await persistState(state);",
+        "  return state;",
+        "}",
+    ]
+    pair_file.write_text("\n".join(pair_lines) + "\n", encoding="utf-8")
+    browser = WorkspaceCodeBrowser(tmp_path)
+    sink_syms = [{"name": "approveDevicePairing", "kind": "function", "start_line": 1, "end_line": len(pair_lines)}]
+    comps = ast_anchor_companions(
+        browser, [], "src/gateway/devices.ts", 10, "src/infra/device-pairing.ts", 3,
+        sink_symbols=sink_syms,
+    )
+    assert any(c["tag"] == "ast_sink_anchor" and c["sink_line"] == 12 for c in comps)
+
+    # 2. Tier-0.5 external boundary handler targeting consensus sink beats generic Tier-1
+    def _mk(ep_f: str, ep_l: int, co_f: str, co_l: int, origin: str):
+        return {
+            "repo_url": "https://example.invalid/wk",
+            "commit": "e" * 40,
+            "origin": origin,
+            "note": "n",
+            "entry_point": {"file": ep_f, "line": ep_l},
+            "critical_operation": {"file": co_f, "line": co_l},
+        }
+
+    wk = [
+        _mk("internal/mcp/client.go", 61, "internal/mcp/client.go", 133, "interactive_code_browser:ensemble_consensus"),
+        _mk("internal/agent/tools/mcp_tool.go", 67, "internal/mcp/client.go", 133, "interactive_code_browser:dual_consensus"),
+        _mk("internal/handler/mcp_service.go", 312, "internal/service/mcp.go", 251, "interactive_code_browser:selective_deep_wave"),
+        _mk("internal/mcp/manager.go", 40, "internal/mcp/manager.go", 48, "interactive_code_browser:top_down_entry"),
+        _mk("internal/service/mcp.go", 232, "internal/service/mcp.go", 263, "interactive_code_browser:selective_deep_wave"),
+        _mk("internal/handler/mcp_service.go", 37, "internal/mcp/client.go", 133, "interactive_code_browser:selective_deep_wave"),
+    ]
+    ranked = _rank_interactive_findings_for_top_k(wk)
+    assert any(
+        item["entry_point"]["file"] == "internal/handler/mcp_service.go"
+        and item["entry_point"]["line"] == 37
+        and item["critical_operation"]["line"] == 133
+        for item in ranked[:5]
+    )
+
+
+

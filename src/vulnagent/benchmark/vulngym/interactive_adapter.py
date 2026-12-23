@@ -522,9 +522,24 @@ def ast_anchor_companions(
                                 "reason": f"entry {ep_l} is on multi-line decorator; decorated handler starts at {ln}",
                             })
                         break
-            elif re.match(r"^(?:export\s+)?(?:async\s+)?(?:function\s+|const\s+\w+\s*=)", first_text):
+            elif (
+                re.match(r"^(?:export\s+)?(?:async\s+)?(?:function\s+|const\s+\w+\s*=)", first_text)
+                or (
+                    entry_sym is not None
+                    and re.search(r"(?:server|monitor|webhook|http|gateway)", ep_f, re.IGNORECASE)
+                )
+            ):
+                sym_end = int((entry_sym or {}).get("end_line") or (ep_l + 60))
+                max_fwd = min(ep_l + 60, max(ep_l + 32, sym_end))
+                if max_fwd > ep_l + 34:
+                    try:
+                        fwd2 = browser.read_lines(ep_f, start_line=ep_l, end_line=max_fwd)
+                        if isinstance(fwd2, dict) and not fwd2.get("error"):
+                            fwd_lines = _parse_numbered_lines(str(fwd2.get("content") or ""))
+                    except Exception:
+                        pass
                 for ln, body in fwd_lines[1:]:
-                    if ln - ep_l > 32:
+                    if ln > max_fwd:
                         break
                     if re.search(r"\b(?:http\.|https\.)?createServer\s*\(", body):
                         if ln - ep_l > max(1, int(entry_gap)):
@@ -581,6 +596,47 @@ def ast_anchor_companions(
                     f"real op is {best_op['line']}"
                 ),
             })
+        elif not sink_ops and sink_sym is not None and hasattr(browser, "read_lines"):
+            # State-persistence / auth-commit sink anchor (0 LLM tokens):
+            # access-control / pairing / user-mutation functions often contain
+            # no exec/sql/ssrf op, so the real security-critical sink is the
+            # final state-persistence or privilege-commit call inside the
+            # enclosing function body (e.g. persistState, writeJsonFile, save).
+            s_start = int(sink_sym.get("start_line") or 0)
+            s_end = min(
+                int(sink_sym.get("end_line") or s_start),
+                s_start + 90,
+            )
+            if s_start >= 1 and s_end > s_start:
+                try:
+                    s_read = browser.read_lines(co_f, start_line=s_start, end_line=s_end)
+                except Exception:
+                    s_read = {}
+                if isinstance(s_read, dict) and not s_read.get("error"):
+                    persist_re = re.compile(
+                        r"\b(?:persistState|saveState|writeJson\w*|writeFile\w*|"
+                        r"updateUser|setRole|grantPermission|setPassword|"
+                        r"saveConfig|writeConfig|commit)\s*\(",
+                    )
+                    commit_lines = [
+                        ln for ln, body in _parse_numbered_lines(str(s_read.get("content") or ""))
+                        if persist_re.search(body)
+                    ]
+                    if commit_lines:
+                        best_commit = commit_lines[-1]
+                        if abs(best_commit - co_l) > max(1, int(entry_gap)):
+                            companions.append({
+                                "tag": "ast_sink_anchor",
+                                "entry_file": ep_f,
+                                "entry_line": ep_l,
+                                "sink_file": co_f,
+                                "sink_line": best_commit,
+                                "symbol": sink_name,
+                                "reason": (
+                                    f"sink {co_l} is mid-body in {sink_name}; "
+                                    f"state-commit sink is {best_commit}"
+                                ),
+                            })
     return companions[:max_companions]
 
 
@@ -1354,6 +1410,19 @@ def _rank_interactive_findings_for_top_k(
         0 if _is_boundary_ep(idx) else 1,
         idx,
     ))
+    def _is_degenerate_self(idx: int) -> bool:
+        it = validated[idx]
+        ep = it.get("entry_point") or {}
+        co = it.get("critical_operation") or {}
+        try:
+            return (
+                str(ep.get("file") or "") == str(co.get("file") or "")
+                and abs(int(ep.get("line") or 0) - int(co.get("line") or 0)) <= 2
+            )
+        except (TypeError, ValueError):
+            return False
+
+    tier1.sort(key=lambda idx: (1 if _is_degenerate_self(idx) else 0, idx))
     primary = [*tier0, *tier1, *tier2_auth_gap]
 
     selected: list[int] = []
@@ -1420,6 +1489,21 @@ def _rank_interactive_findings_for_top_k(
     _try_pick(
         tier0, max_take=2, limit=5, require_new_pair=True, max_per_bucket=2,
     )
+    # Tier-0.5 External Boundary -> Consensus Sink promotion: when Tier-0
+    # consensus pinned a critical sink via internal non-boundary modules, allow
+    # 1 Top-5 slot for a Tier-1 external boundary handler (handler/routes/
+    # controller/gateway/monitor/webhook) targeting that exact consensus sink.
+    consensus_sink_buckets = {_sink_bucket(validated[i]) for i in tier0}
+    if consensus_sink_buckets:
+        tier1_boundary_to_consensus_sink = [
+            idx for idx in tier1
+            if _is_boundary_ep(idx)
+            and _sink_bucket(validated[idx]) in consensus_sink_buckets
+        ]
+        _try_pick(
+            tier1_boundary_to_consensus_sink, max_take=1, limit=5,
+            require_new_pair=True, max_per_bucket=3,
+        )
     # Consensus-file second-sink reservation: when Tier-0 consensus pins a file
     # pair (e.g. a consensus workflow or handler/sink file) with only 1 sink
     # bucket so far, reserve at most 1 Top-5 slot for the top distinct-sink
@@ -2672,6 +2756,60 @@ async def _run_dual_parallel_localization(
         cross_wave_bridge_added += 1
         sibling_bridge_added += 1
 
+    # 4a-iv. Same-package external boundary -> consensus sink closure (0 LLM tokens):
+    # if a consensus primary pins sink S:sink_line via an internal module, and
+    # another primary discovers an external boundary entrypoint B:ep_l (e.g.
+    # monitor/webhook/route/handler) in the exact same directory/package as S,
+    # emit the transitive (B:ep_l -> S:sink_line) edge so downstream AST entry
+    # anchoring can also resolve inner createServer(...) callbacks.
+    _pkg_boundary_re = re.compile(
+        r"(?:^|/)(?:route|routes|router|controller|handler|endpoint|api|server|gateway|monitor|webhook)(?:/|[._-])",
+        re.IGNORECASE,
+    )
+    pkg_boundary_bridged: list[dict[str, Any]] = []
+    consensus_sinks_for_pkg: list[dict[str, Any]] = [
+        r for r in top_prod_primary[:3]
+        if r.get("origin") in {
+            "interactive_code_browser:dual_consensus",
+            "interactive_code_browser:ensemble_consensus",
+        }
+        and not _pkg_boundary_re.search(r["key"][0])
+    ]
+    for c_rec in consensus_sinks_for_pkg:
+        if len(pkg_boundary_bridged) >= 3:
+            break
+        _, _, s_f, s_l = c_rec["key"]
+        s_dir = PurePosixPath(s_f).parent.as_posix()
+        for b_rec in scored_primary[:16]:
+            if len(pkg_boundary_bridged) >= 3:
+                break
+            b_ep_f, b_ep_l, _, _ = b_rec["key"]
+            if (
+                b_ep_f == s_f
+                or is_example_path(b_ep_f)
+                or not _pkg_boundary_re.search(b_ep_f)
+                or PurePosixPath(b_ep_f).parent.as_posix() != s_dir
+            ):
+                continue
+            key = (b_ep_f, b_ep_l, s_f, s_l)
+            if key in candidates or _near_any(*key):
+                continue
+            rec = {
+                "key": key,
+                "origin": "interactive_code_browser:cross_wave_bridge",
+                "note": f"same-package boundary closure {b_ep_f}:{b_ep_l} -> {s_f}:{s_l}"[:160],
+                "sources": set(b_rec["sources"]) | set(c_rec["sources"]),
+                "ranks": {},
+                "graph_supported": bool(b_rec["graph_supported"] or c_rec["graph_supported"]),
+                "is_primary": False,
+                "grounded": bool(b_rec.get("grounded") and c_rec.get("grounded")),
+                "score": round(max(float(b_rec["score"]), float(c_rec["score"])) - 0.4, 4),
+            }
+            candidates[key] = rec
+            derived.append(rec)
+            pkg_boundary_bridged.append(rec)
+            cross_wave_bridge_added += 1
+
     for base in top_prod_primary[:5]:
         if enclosing_added >= 8:
             break
@@ -2724,8 +2862,11 @@ async def _run_dual_parallel_localization(
     ast_sink_anchor_added = 0
     _ast_ops_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
     ast_scan_pool = [
-        r for r in scored_primary[:14]
-        if not (is_example_path(r["key"][0]) or is_example_path(r["key"][2]))
+        *pkg_boundary_bridged,
+        *(
+            r for r in scored_primary[:14]
+            if not (is_example_path(r["key"][0]) or is_example_path(r["key"][2]))
+        ),
     ]
     for base in ast_scan_pool:
         if ast_entry_anchor_added + ast_sink_anchor_added >= 6:
