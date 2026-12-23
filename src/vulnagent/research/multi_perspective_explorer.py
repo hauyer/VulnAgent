@@ -120,6 +120,12 @@ class MultiPerspectiveConfig:
     #: shared browser/threat surface -- optionally driven by ``secondary_llm`` --
     #: whose output the caller fuses with :mod:`vulnagent.research.ensemble_fusion`.
     ensemble_passes: int = 1
+    #: Frontier-Guided Adaptive Second Wave: when enabled in ``dual_parallel``
+    #: single-pass mode, runs ONE bridged deep wave ONLY if Wave 1 failed to
+    #: converge (no dual pair agreement and no cross-branch MITM path, or a
+    #: degraded/empty Wave-1 branch). Inherits Wave 1's FactGraph & DeadEndLedger.
+    enable_selective_second_wave: bool = False
+    selective_second_wave_max_turns: int = 6
 
 
 @dataclass(slots=True)
@@ -470,6 +476,135 @@ _SECOND_PASS_FOCUS = (
 )
 
 
+def _extract_branch_pairs(
+    branch: BranchExplorationOutcome | None,
+) -> list[tuple[str, int, str, int]]:
+    """Extract normalized ``(ep_file, ep_line, co_file, co_line)`` tuples."""
+    if branch is None or not isinstance(branch.final_answer, Mapping):
+        return []
+    raw = branch.final_answer.get("findings")
+    if not isinstance(raw, list):
+        return []
+    pairs: list[tuple[str, int, str, int]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        ep = item.get("entry_point")
+        co = item.get("critical_operation")
+        if not isinstance(ep, Mapping) or not isinstance(co, Mapping):
+            continue
+        ep_f = normalize_file_key(str(ep.get("file") or ""))
+        co_f = normalize_file_key(str(co.get("file") or ""))
+        try:
+            ep_l = int(ep.get("line") or 0)
+            co_l = int(co.get("line") or 0)
+        except (TypeError, ValueError):
+            continue
+        if ep_f and co_f and ep_l >= 1 and co_l >= 1:
+            pairs.append((ep_f, ep_l, co_f, co_l))
+    return pairs
+
+
+def _evaluate_wave1_convergence(
+    branch_results: Sequence[BranchExplorationOutcome],
+    cross_branch_mitm: int,
+) -> dict[str, Any]:
+    """Deterministic Wave-1 convergence check (0 LLM tokens).
+
+    Wave 1 is considered converged only when both primary perspectives
+    (``bottom_up_sink`` and ``top_down_entry``) completed cleanly with findings
+    AND either agreed on at least one ``(entry, sink)`` pair within ±5 lines or
+    formed a cross-branch Meet-in-the-Middle canonical call path.
+    """
+    branch_a = next((b for b in branch_results if b.agent_id == "bottom_up_sink"), None)
+    branch_b = next((b for b in branch_results if b.agent_id == "top_down_entry"), None)
+    pairs_a = _extract_branch_pairs(branch_a)
+    pairs_b = _extract_branch_pairs(branch_b)
+    degraded: list[str] = []
+    for label, branch, pairs in (
+        ("bottom_up_sink", branch_a, pairs_a),
+        ("top_down_entry", branch_b, pairs_b),
+    ):
+        if branch is None or branch.status != "ok" or not pairs:
+            degraded.append(label)
+    pair_agreements = 0
+    file_pair_agreements = 0
+    for pa in pairs_a:
+        if any(
+            pb[0] == pa[0]
+            and pb[2] == pa[2]
+            and abs(pb[1] - pa[1]) <= 5
+            and abs(pb[3] - pa[3]) <= 5
+            for pb in pairs_b
+        ):
+            pair_agreements += 1
+        elif any(pb[0] == pa[0] and pb[2] == pa[2] for pb in pairs_b):
+            file_pair_agreements += 1
+    converged = (
+        not degraded
+        and (pair_agreements >= 1 or int(cross_branch_mitm) >= 1)
+    )
+    if converged:
+        reason = "wave1_converged"
+    elif degraded:
+        reason = "wave1_degraded_or_empty:" + ",".join(degraded)
+    else:
+        reason = "wave1_diverged_no_consensus"
+    return {
+        "converged": converged,
+        "reason": reason,
+        "pair_agreement_count": pair_agreements,
+        "file_pair_agreement_count": file_pair_agreements,
+        "cross_branch_mitm": int(cross_branch_mitm),
+        "degraded_branches": degraded,
+        "wave1_findings_a": len(pairs_a),
+        "wave1_findings_b": len(pairs_b),
+    }
+
+
+def _build_wave2_frontier_brief(
+    branch_results: Sequence[BranchExplorationOutcome],
+    merged_graph: LayeredFactGraph,
+    merged_dead: DeadEndLedger,
+) -> str:
+    """Summarize Wave 1's disconnected frontiers and dead ends for Wave 2."""
+    lines = ["WAVE-1 DISCONNECTED FRONTIER HANDOFF (do NOT repeat Wave-1 blind loops):"]
+    for role_id, label in (
+        ("bottom_up_sink", "Wave-1 Sink-First (A) candidates"),
+        ("top_down_entry", "Wave-1 Entry-First (B) candidates"),
+    ):
+        branch = next((b for b in branch_results if b.agent_id == role_id), None)
+        pairs = _extract_branch_pairs(branch)
+        if pairs:
+            formatted = ", ".join(
+                f"{ep_f}:{ep_l}->{co_f}:{co_l}" for ep_f, ep_l, co_f, co_l in pairs[:4]
+            )
+            lines.append(f"- {label}: {formatted}")
+        else:
+            status = branch.status if branch is not None else "missing"
+            lines.append(f"- {label}: none (status={status})")
+    frontier_syms: list[str] = []
+    for row in merged_graph.layer2_summaries(limit=64):
+        fid = str(row.get("fact_id") or "")
+        if not fid.startswith(("sym:", "entry:")):
+            continue
+        rel = str((row.get("metadata") or {}).get("file") or "")
+        if rel and (is_test_path(rel) or is_example_path(rel)):
+            continue
+        if fid not in frontier_syms:
+            frontier_syms.append(fid)
+        if len(frontier_syms) >= 8:
+            break
+    if frontier_syms:
+        lines.append("- Wave-1 Verified Frontier Symbols: " + ", ".join(frontier_syms))
+    guarded = list(merged_dead.guarded_locations)[:4]
+    if guarded:
+        g_locs = ", ".join(str(g.get("location") or "") for g in guarded if g.get("location"))
+        if g_locs:
+            lines.append(f"- Already-Guarded / Dead-End Locations (skip): {g_locs}")
+    return "\n".join(lines)[:1800]
+
+
 def _build_branch_brief(
     *,
     role: str,
@@ -481,6 +616,7 @@ def _build_branch_brief(
     threat_surface_brief: str = "",
     repo_atlas_text: str = "",
     focus_suffix: str = "",
+    wave1_frontier_brief: str = "",
 ) -> tuple[str, str]:
     """Build directional (objective, initial_context) for one specialist branch."""
     symbol_hint = (
@@ -586,6 +722,42 @@ def _build_branch_brief(
             "or parallel vulnerable handlers.\n"
             f"5. {symbol_hint}Never guess line numbers; prefer production entrypoints over tests/examples.\n"
             "6. Before finishing, verify in 'critique' whether middleware/decorators already protect the entry."
+            f"{extra}"
+        )
+        return objective + focus_suffix, "\n".join(ctx_lines)
+
+    if role == "selective_deep_wave":
+        if request.sink_clues:
+            ctx_lines.append("Sink Clues: " + ", ".join(request.sink_clues[:8]))
+        if request.sink_seed_files:
+            ctx_lines.append("Top Static File Hints: " + "; ".join(request.sink_seed_files[:12]))
+        if entry_preview_text:
+            ctx_lines.append("Pre-Indexed External Entrypoints:\n" + entry_preview_text)
+        if threat_surface_brief:
+            ctx_lines.append(threat_surface_brief)
+        if request.title_prebrief:
+            ctx_lines.append(request.title_prebrief)
+        if request.route_slice_clues:
+            ctx_lines.append(request.route_slice_clues)
+        if wave1_frontier_brief:
+            ctx_lines.append(wave1_frontier_brief)
+        objective = (
+            "SELECTIVE WAVE-2 FRONTIER-BRIDGING SPECIALIST:\n"
+            "Wave 1 (bottom-up and top-down) did NOT converge on a shared (entry_point -> "
+            "critical_operation) chain. You have full access to both entry and sink tools plus "
+            "Wave 1's verified FactGraph and dead-end ledger.\n"
+            "Mandatory Bridging Strategy:\n"
+            "1. Inspect the Wave-1 Disconnected Frontier Handoff above. If Wave-1 A found a real "
+            "sink without its external route/API entry, trace UPWARD via code.find_callers / "
+            "code.trace_calls; if Wave-1 B found an unguarded entry without its concrete executing "
+            "sink, trace DOWNWARD via code.resolve_callee / code.inspect_function_ops.\n"
+            "2. If Wave 1 explored the wrong subsystem or missed the exact component named in the "
+            "advisory, pivot immediately using code.search_text / code.list_entrypoints / repo_atlas "
+            "to inspect the unvisited production subsystem.\n"
+            "3. Verify EVERY reported file:line via code.read_symbol or code.read_lines: entry_point "
+            "MUST be the route/API/handler declaration line and critical_operation MUST be the exact "
+            "executing sink or missing authorization check line.\n"
+            f"4. {symbol_hint}Never repeat dead-end/guarded locations already ruled out by Wave 1."
             f"{extra}"
         )
         return objective + focus_suffix, "\n".join(ctx_lines)
@@ -983,6 +1155,236 @@ async def run_multi_perspective_exploration(
         merged_graph, max_hops=3, limit=16,
     )
 
+    # Frontier-Guided Adaptive Second Wave (Innovation #4B):
+    # Only runs when Wave 1 in dual_parallel single-pass mode failed to converge
+    # (no dual agreement and no cross-branch MITM path, or a degraded/empty branch).
+    wave1_conv = _evaluate_wave1_convergence(branch_results, cross_branch_mitm)
+    selective_wave_telemetry: dict[str, Any] = {
+        "enabled": bool(cfg.enable_selective_second_wave),
+        "wave1_converged": bool(wave1_conv["converged"]),
+        "wave1_pair_agreement": int(wave1_conv["pair_agreement_count"]),
+        "wave1_file_pair_agreement": int(wave1_conv["file_pair_agreement_count"]),
+        "wave1_cross_branch_mitm": int(cross_branch_mitm),
+        "wave1_degraded_branches": list(wave1_conv["degraded_branches"]),
+        "triggered": False,
+        "reason": str(wave1_conv["reason"]),
+        "model": "",
+        "status": "skipped",
+        "findings": 0,
+        "calls": 0,
+        "total_tokens": 0,
+        "elapsed_seconds": 0.0,
+    }
+    if (
+        cfg.enable_selective_second_wave
+        and pass_count == 1
+        and strategy_used == "dual_parallel"
+        and not wave1_conv["converged"]
+    ):
+        elapsed_so_far = time.monotonic() - started
+        remaining_wall = (
+            max(0.0, float(cfg.max_wall_seconds) - elapsed_so_far)
+            if cfg.max_wall_seconds is not None
+            else float(cfg.branch_timeout_seconds)
+        )
+        if cfg.max_wall_seconds is not None and remaining_wall < 25.0:
+            selective_wave_telemetry["reason"] = "skipped_insufficient_wall_budget"
+        else:
+            w2_start = time.monotonic()
+            w2_llm = secondary_llm or escalation_llm or llm
+            w2_graph = _clone_graph(merged_graph)
+            w2_dead = DeadEndLedger()
+            w2_dead.merge_from(merged_dead)
+            w2_read = ReadCoverageMemory()
+            w2_frontier_brief = _build_wave2_frontier_brief(
+                branch_results, merged_graph, merged_dead,
+            )
+            w2_tools = code_browser.as_async_tools(
+                include_symbol_tools=cfg.enable_symbol_tools,
+                profile="all",
+                enable_trace_calls=cfg.enable_trace_calls_tool,
+                enable_micro_poc=cfg.enable_micro_poc_tool,
+                enable_repo_map=cfg.enable_repo_atlas,
+            )
+            w2_descs = code_browser.tool_descriptions(
+                include_symbol_tools=cfg.enable_symbol_tools,
+                profile="all",
+                enable_trace_calls=cfg.enable_trace_calls_tool,
+                enable_micro_poc=cfg.enable_micro_poc_tool,
+                enable_repo_map=cfg.enable_repo_atlas,
+            )
+            w2_schemas = code_browser.tool_schemas(
+                include_symbol_tools=cfg.enable_symbol_tools,
+                profile="all",
+                enable_trace_calls=cfg.enable_trace_calls_tool,
+                enable_micro_poc=cfg.enable_micro_poc_tool,
+                enable_repo_map=cfg.enable_repo_atlas,
+            )
+            w2_wall = (
+                min(remaining_wall, max(1.0, float(cfg.branch_timeout_seconds) - 15.0))
+                if cfg.max_wall_seconds is not None
+                else max(1.0, float(cfg.branch_timeout_seconds) - 15.0)
+            )
+            w2_buffer = min(15.0, max(0.5, w2_wall / 2.0))
+            w2_loop_cfg = InteractiveLoopConfig(
+                max_turns=max(2, int(cfg.selective_second_wave_max_turns)),
+                max_tool_calls_per_turn=cfg.max_tool_calls_per_turn,
+                max_tool_output_chars=cfg.max_tool_output_chars,
+                max_stalled_turns=cfg.max_stalled_turns,
+                max_output_tokens=max(cfg.max_output_tokens, 2560),
+                temperature=cfg.temperature,
+                enable_read_coverage_memory=cfg.enable_read_memory,
+                prefix_stable_prompt=cfg.prefix_stable_prompt,
+                enable_auto_fact_grounding=cfg.enable_auto_fact_grounding,
+                enable_dead_end_memory=cfg.enable_dead_end_memory,
+                enable_observation_compaction=cfg.enable_observation_compaction,
+                source_root=str(request.source_root),
+                enable_early_stop_confirmed_micro_poc=(
+                    cfg.enable_early_stop_confirmed_micro_poc),
+                early_stop_zero_growth_turns=cfg.early_stop_zero_growth_turns,
+                max_tokens_budget=per_branch_tokens,
+                max_cost_budget=per_branch_cost,
+                max_wall_seconds=w2_wall,
+                request_deadline_seconds=cfg.request_deadline_seconds,
+                model_call_buffer_seconds=w2_buffer,
+                strict_turn_cap=bool(cfg.strict_turn_cap),
+            )
+            w2_loop = InteractiveAgentLoop(
+                w2_llm,
+                w2_tools,
+                tool_descriptions=w2_descs,
+                tool_schemas=w2_schemas,
+                config=w2_loop_cfg,
+                worker_name="selective_deep_wave",
+                model_call_recorder=model_call_recorder,
+                observability_workspace=(
+                    Path(observability_workspace) / "selective_deep_wave"
+                    if observability_workspace is not None
+                    else None
+                ),
+                observability_run_id="mpe-selective_deep_wave",
+                observability_task_id=observability_task_id,
+                model_purpose="multi_perspective_selective_wave2",
+            )
+            w2_obj, w2_ctx = _build_branch_brief(
+                role="selective_deep_wave",
+                repo_shape=repo_shape,
+                request=request,
+                entry_preview_files=entry_preview_files,
+                entry_preview_text=entry_preview_text,
+                enable_symbol_tools=cfg.enable_symbol_tools,
+                threat_surface_brief=threat_surface_brief,
+                repo_atlas_text=repo_atlas_text,
+                wave1_frontier_brief=w2_frontier_brief,
+            )
+            try:
+                w2_res: InteractiveLoopResult = await asyncio.wait_for(
+                    w2_loop.run(
+                        objective=w2_obj,
+                        initial_context=w2_ctx,
+                        fact_graph=w2_graph,
+                        read_memory=w2_read,
+                        dead_end_memory=w2_dead,
+                        finish_schema_hint=request.finish_schema_hint,
+                    ),
+                    timeout=max(1.0, float(cfg.branch_timeout_seconds)),
+                )
+                w2_outcome = BranchExplorationOutcome(
+                    agent_id="selective_deep_wave",
+                    tool_profile="all",
+                    model=_model_label(w2_llm),
+                    pass_index=2,
+                    status="ok",
+                    stop_reason=w2_res.stop_reason,
+                    turns_executed=w2_res.turns_executed,
+                    tool_calls_executed=w2_res.tool_calls_executed,
+                    final_answer=dict(w2_res.final_answer or {}),
+                    fact_graph=w2_res.fact_graph,
+                    read_memory=w2_read,
+                    dead_ends=w2_dead,
+                    usage_records=list(w2_res.usage_records),
+                    provider_attempt_records=list(
+                        getattr(w2_res, "provider_attempt_records", ()) or ()),
+                    tools_used=_count_tools_used(w2_res.trace),
+                    telemetry=dict(w2_res.telemetry),
+                    trace=[item.to_dict() for item in w2_res.trace],
+                    elapsed_seconds=time.monotonic() - w2_start,
+                )
+            except asyncio.TimeoutError:
+                salvaged = salvage_findings_from_fact_graph(w2_graph)
+                w2_outcome = BranchExplorationOutcome(
+                    agent_id="selective_deep_wave",
+                    tool_profile="all",
+                    model=_model_label(w2_llm),
+                    pass_index=2,
+                    status="timeout",
+                    stop_reason="branch_timeout",
+                    turns_executed=0,
+                    tool_calls_executed=0,
+                    final_answer=(
+                        {"findings": salvaged, "salvaged_from_fact_graph": True}
+                        if salvaged else {}
+                    ),
+                    fact_graph=w2_graph,
+                    read_memory=w2_read,
+                    dead_ends=w2_dead,
+                    telemetry={"salvaged_from_fact_graph": len(salvaged)},
+                    elapsed_seconds=time.monotonic() - w2_start,
+                    error=f"selective_deep_wave timed out after {cfg.branch_timeout_seconds}s",
+                )
+            except Exception as exc:
+                from vulnagent.llm.refusals import is_refusal
+                if is_refusal(exc):
+                    raise
+                salvaged = salvage_findings_from_fact_graph(w2_graph)
+                w2_outcome = BranchExplorationOutcome(
+                    agent_id="selective_deep_wave",
+                    tool_profile="all",
+                    model=_model_label(w2_llm),
+                    pass_index=2,
+                    status="error",
+                    stop_reason="branch_error",
+                    turns_executed=0,
+                    tool_calls_executed=0,
+                    final_answer=(
+                        {"findings": salvaged, "salvaged_from_fact_graph": True}
+                        if salvaged else {}
+                    ),
+                    fact_graph=w2_graph,
+                    read_memory=w2_read,
+                    dead_ends=w2_dead,
+                    telemetry={"salvaged_from_fact_graph": len(salvaged)},
+                    elapsed_seconds=time.monotonic() - w2_start,
+                    error=f"{type(exc).__name__}: {str(exc)[:180]}",
+                )
+
+            branch_results = (*branch_results, w2_outcome)
+            merged_graph.merge_from(w2_outcome.fact_graph)
+            merged_read.merge_from(w2_outcome.read_memory)
+            merged_dead.merge_from(w2_outcome.dead_ends)
+            all_usage.extend(w2_outcome.usage_records)
+            if w2_outcome.provider_attempt_records:
+                all_attempts.extend(w2_outcome.provider_attempt_records)
+            else:
+                all_attempts.extend([] for _ in w2_outcome.usage_records)
+            if w2_outcome.status != "ok":
+                degraded_branches.append(w2_outcome.agent_id)
+            mitm_paths, cross_branch_mitm = _rank_meet_in_the_middle_paths(
+                merged_graph, max_hops=3, limit=16,
+            )
+            selective_wave_telemetry.update({
+                "triggered": True,
+                "model": w2_outcome.model,
+                "status": w2_outcome.status,
+                "stop_reason": w2_outcome.stop_reason,
+                "turns_executed": w2_outcome.turns_executed,
+                "findings": len(w2_outcome.final_answer.get("findings") or []),
+                "calls": len(w2_outcome.usage_records),
+                "total_tokens": sum(int(u.total_tokens or 0) for u in w2_outcome.usage_records),
+                "elapsed_seconds": round(w2_outcome.elapsed_seconds, 3),
+                "error": w2_outcome.error,
+            })
+
     # Orthogonality & efficiency telemetry across perspectives.
     branch_a = next((b for b in branch_results if b.agent_id == "bottom_up_sink"), None)
     branch_b = next((b for b in branch_results if b.agent_id == "top_down_entry"), None)
@@ -1092,12 +1494,20 @@ async def run_multi_perspective_exploration(
         "total_cost": total_cost,
         "elapsed_seconds": elapsed,
         "ensemble": {
-            "passes": pass_count,
-            "secondary_model": _model_label(secondary_llm) if pass_count == 2 else "",
+            "passes": (
+                2 if (pass_count >= 2 or selective_wave_telemetry.get("triggered"))
+                else 1
+            ),
+            "secondary_model": (
+                _model_label(secondary_llm)
+                if (pass_count == 2 or selective_wave_telemetry.get("triggered"))
+                else ""
+            ),
             "primary_model": _model_label(llm),
             "routes": route_usage,
             "pass_usage": pass_usage,
         },
+        "selective_second_wave": selective_wave_telemetry,
     }
 
     outcome = MultiPerspectiveOutcome(

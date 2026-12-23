@@ -1189,6 +1189,7 @@ def _rank_interactive_findings_for_top_k(
         "interactive_code_browser:top_down_entry",
         "interactive_code_browser:single_explorer",
         "interactive_code_browser:ensemble_consensus",
+        "interactive_code_browser:selective_deep_wave",
     }
     backtrack_origins = {
         "interactive_code_browser:caller_backtrack_hop2",
@@ -1230,17 +1231,61 @@ def _rank_interactive_findings_for_top_k(
         0 if str(validated[idx].get("origin") or "").endswith("_hop2") else 1,
         idx,
     ))
-    # Reviewed Slice-First pairs come first so a reviewed pair (e.g. exact
-    # string.py:111 -> mustache.py:382) is not deduped away by an earlier raw
-    # explorer pair for the same file pair.
-    primary.sort(key=lambda idx: (
+    # Consensus-Preserving Stratified Primary Ordering:
+    # - Tier 0: dual_consensus, ensemble_consensus, explorer+reviewed
+    #   corroboration, and non-auth_gap reviewed slices/configs (e.g. exact
+    #   value-propagated slice string.py:111 -> mustache.py:382).
+    # - Tier 1: targeted interactive specialist branches (selective_deep_wave,
+    #   bottom_up_sink, top_down_entry, verifier_lifted, single_explorer).
+    # - Tier 2: standalone heuristic auth_gap reviewed packets (capped <=2
+    #   Top-5 slots when Tier 0/1 findings exist so broad missing-auth packets
+    #   never evict dual_consensus / specialist discoveries out of Top-5).
+    def _is_standalone_auth_gap(item: dict[str, Any]) -> bool:
+        org = str(item.get("origin") or "")
+        pkt_kind = str(item.get("packet_kind") or "").strip().lower()
+        return (
+            org == "interactive_code_browser:slice_first_reviewed"
+            and pkt_kind == "auth_gap"
+        )
+
+    def _primary_tier(item: dict[str, Any]) -> int:
+        org = str(item.get("origin") or "")
+        if _is_standalone_auth_gap(item):
+            return 2
+        if org in {
+            "interactive_code_browser:dual_consensus",
+            "interactive_code_browser:ensemble_consensus",
+            "interactive_code_browser:slice_first_reviewed",
+        } or item.get("reviewed") is True:
+            return 0
+        return 1
+
+    tier0: list[int] = []
+    tier1: list[int] = []
+    tier2_auth_gap: list[int] = []
+    for idx in primary:
+        tier = _primary_tier(validated[idx])
+        if tier == 0:
+            tier0.append(idx)
+        elif tier == 1:
+            tier1.append(idx)
+        else:
+            tier2_auth_gap.append(idx)
+
+    # Preserve input score order within each tier, preferring non-auth_gap
+    # reviewed slices ahead of raw unreviewed items when both are Tier 0.
+    tier0.sort(key=lambda idx: (
         0 if (
-            str(validated[idx].get("origin") or "")
-            == "interactive_code_browser:slice_first_reviewed"
+            str(validated[idx].get("origin") or "") in {
+                "interactive_code_browser:dual_consensus",
+                "interactive_code_browser:ensemble_consensus",
+                "interactive_code_browser:slice_first_reviewed",
+            }
             or validated[idx].get("reviewed") is True
         ) else 1,
         idx,
     ))
+    primary = [*tier0, *tier1, *tier2_auth_gap]
 
     selected: list[int] = []
     used: set[int] = set()
@@ -1286,21 +1331,38 @@ def _rank_interactive_findings_for_top_k(
             taken += 1
         return taken
 
-    # Top-5: deduplicated primary findings (including slice_first_reviewed)
-    # ALWAYS come first.  Fill one per distinct (entry_file, sink_file) pair
-    # first, then up to 2 per distinct pair with distinct sink buckets, before
-    # any derived variants so one noisy file cannot crowd out another hit.
+    # Top-5: Consensus-Preserving Stratified Primary fill.
+    # 1) Tier 0 (dual/ensemble consensus + reviewed data-flow slices/configs)
+    # 2) Tier 1 (targeted interactive specialists)
+    # 3) Tier 2 (standalone auth_gap reviewed packets, capped <=2 when Tier 0/1
+    #    findings exist so generic auth-gap clusters cannot crowd out hits).
+    tier01 = [*tier0, *tier1]
     _try_pick(
-        primary, max_take=5, limit=5, require_new_pair=True, require_new_bucket=True,
+        tier0, max_take=5, limit=5, require_new_pair=True, require_new_bucket=True,
     )
     _try_pick(
-        primary, max_take=5, limit=5, max_per_pair=2, require_new_bucket=True,
+        tier1, max_take=5, limit=5, require_new_pair=True, require_new_bucket=True,
     )
     _try_pick(
-        primary, max_take=5, limit=5, require_new_pair=True,
+        tier0, max_take=5, limit=5, max_per_pair=2, require_new_bucket=True,
     )
     _try_pick(
-        primary, max_take=5, limit=5, max_per_pair=2,
+        tier1, max_take=5, limit=5, max_per_pair=2, require_new_bucket=True,
+    )
+    _try_pick(
+        tier01, max_take=5, limit=5, require_new_pair=True,
+    )
+    _try_pick(
+        tier01, max_take=5, limit=5, max_per_pair=2,
+    )
+    auth_gap_cap = 2 if tier01 else 5
+    _try_pick(
+        tier2_auth_gap, max_take=auth_gap_cap, limit=5,
+        require_new_pair=True, require_new_bucket=True,
+    )
+    _try_pick(
+        tier2_auth_gap, max_take=max(0, auth_gap_cap - sum(1 for i in selected if i in tier2_auth_gap)),
+        limit=5, max_per_pair=2, require_new_bucket=True,
     )
     # Only if primary findings do not fill Top-5, add backtrack callers and
     # enclosing anchors (never multiple anchor clones ahead of primaries).
@@ -1584,6 +1646,8 @@ async def _run_dual_parallel_localization(
     slice_first_telemetry: dict[str, Any] | None = None,
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
+    enable_selective_second_wave: bool = False,
+    selective_second_wave_max_turns: int = 6,
     reranker: Any | None = None,
     enable_skeptic: bool = False,
     skeptic_top_k: int = 6,
@@ -1677,6 +1741,8 @@ async def _run_dual_parallel_localization(
             enable_read_memory=enable_read_memory,
             enable_frontier_exchange=enable_frontier_exchange,
             ensemble_passes=max(1, int(ensemble_passes)),
+            enable_selective_second_wave=bool(enable_selective_second_wave),
+            selective_second_wave_max_turns=max(2, int(selective_second_wave_max_turns)),
             enable_observation_compaction=bool(enable_observation_compaction),
             early_stop_zero_growth_turns=max(0, int(early_stop_zero_growth_turns)),
             enable_repo_atlas=bool(enable_repo_atlas),
@@ -1721,9 +1787,10 @@ async def _run_dual_parallel_localization(
         "bottom_up_sink#p2": "A2",
         "top_down_entry#p2": "B2",
         "single_explorer#p2": "S2",
+        "selective_deep_wave": "W2",
     }
     branch_pairs: dict[str, list[tuple[str, int, str, int]]] = {
-        "A": [], "B": [], "S": [], "A2": [], "B2": [], "S2": [],
+        "A": [], "B": [], "S": [], "A2": [], "B2": [], "S2": [], "W2": [],
     }
     #: Pairs kept only because the model's line was within ``LINE_SNAP_WINDOW``
     #: of real code. Reported so a silent shift can be audited, not guessed.
@@ -1884,6 +1951,8 @@ async def _run_dual_parallel_localization(
         if not ep_f or not co_f or ep_l < 1 or co_l < 1:
             continue
         pair_key = (ep_f, ep_l, co_f, co_l)
+        pkt_kind = str(item.get("packet_kind") or "").strip().lower()
+        standalone_bonus = 1.5 if pkt_kind == "auth_gap" else 4.0
         existing = candidates.get(pair_key)
         if existing is None:
             existing = candidates[pair_key] = {
@@ -1897,13 +1966,20 @@ async def _run_dual_parallel_localization(
                 "graph_supported": True,
                 "is_primary": True,
                 "is_reviewed": True,
-                "reviewed_bonus": 4.0,
+                "packet_kind": pkt_kind,
+                "reviewed_bonus": standalone_bonus,
                 "reviewed_finding": dict(item),
             }
             reviewed_added += 1
         else:
+            existing["sources"].add("R")
             existing["is_reviewed"] = True
-            existing["reviewed_bonus"] = 4.0
+            existing["packet_kind"] = pkt_kind
+            # Corroboration between an explorer branch and Slice-First review
+            # receives the full bonus even for auth_gap packets.
+            existing["reviewed_bonus"] = max(
+                float(existing.get("reviewed_bonus") or 0.0), 4.0,
+            )
             existing.setdefault("reviewed_finding", dict(item))
         if isinstance(slice_first_telemetry, dict):
             slice_first_telemetry["validated_after_reviewed"] = len(candidates)
@@ -1925,7 +2001,8 @@ async def _run_dual_parallel_localization(
     # per-candidate info is folded into ``_score_record`` below.
     fusion_index: dict[tuple[str, int, str, int], dict[str, Any]] = {}
     fusion_public: dict[str, Any] = {}
-    if max(1, int(ensemble_passes)) >= 2:
+    has_second_wave = max(1, int(ensemble_passes)) >= 2 or bool(branch_pairs.get("W2"))
+    if has_second_wave:
         from vulnagent.research.ensemble_fusion import (
             RouteCandidate,
             RouteRanking,
@@ -1935,7 +2012,7 @@ async def _run_dual_parallel_localization(
 
         sliced_pairs = list(
             (route_slice_telemetry or {}).get("sliced_pairs") or [])
-        pass_by_tag = {"A": 1, "B": 1, "S": 1, "A2": 2, "B2": 2, "S2": 2}
+        pass_by_tag = {"A": 1, "B": 1, "S": 1, "A2": 2, "B2": 2, "S2": 2, "W2": 2}
         model_by_tag = {
             "A": outcome.branch_by_id("bottom_up_sink"),
             "B": outcome.branch_by_id("top_down_entry"),
@@ -1943,9 +2020,10 @@ async def _run_dual_parallel_localization(
             "A2": outcome.branch_by_id("bottom_up_sink#p2"),
             "B2": outcome.branch_by_id("top_down_entry#p2"),
             "S2": outcome.branch_by_id("single_explorer#p2"),
+            "W2": outcome.branch_by_id("selective_deep_wave"),
         }
         rankings = []
-        for tag in ("A", "B", "S", "A2", "B2", "S2"):
+        for tag in ("A", "B", "S", "A2", "B2", "S2", "W2"):
             pairs = branch_pairs.get(tag) or []
             if not pairs:
                 continue
@@ -2007,16 +2085,21 @@ async def _run_dual_parallel_localization(
         sources: set[str] = rec["sources"]
         is_bound = is_boundary_location(ep_f, ep_l, symbols=_symbols_for(ep_f))
 
-        # (1) Dual-agent consensus (explicit A+B agreement > graph bridge > partial agreement)
+        # (1) Dual-agent consensus (explicit A+B or Wave-2 bridged agreement > graph bridge > partial)
         consensus = 0.0
         if rec["origin"].endswith("graph_mitm"):
             consensus = 3.5
-        elif "A" in sources and "B" in sources:
+        elif ("A" in sources and "B" in sources) or (
+            "W2" in sources and ("A" in sources or "B" in sources)
+        ):
             consensus = 5.0
             if rec["origin"].startswith("interactive_code_browser:"):
                 rec["origin"] = "interactive_code_browser:dual_consensus"
-        elif pairs_a and pairs_b:
-            peer_pool = pairs_b if "A" in sources else pairs_a
+        elif (pairs_a and pairs_b) or ("W2" in sources and (pairs_a or pairs_b)):
+            if "W2" in sources:
+                peer_pool = [*pairs_a, *pairs_b]
+            else:
+                peer_pool = pairs_b if "A" in sources else pairs_a
             full_match = any(
                 p[0] == ep_f and p[2] == co_f
                 and abs(p[1] - ep_l) <= 5 and abs(p[3] - co_l) <= 5
@@ -2580,8 +2663,10 @@ async def _run_dual_parallel_localization(
         if isinstance(rec.get("reviewed_finding"), dict):
             validated[-1].update({
                 key: value for key, value in rec["reviewed_finding"].items()
-                if key not in {"entry_point", "critical_operation"}
+                if key not in {"entry_point", "critical_operation", "origin"}
             })
+        if rec.get("packet_kind") and "packet_kind" not in validated[-1]:
+            validated[-1]["packet_kind"] = rec["packet_kind"]
 
     # Static packets are never merged raw; only when the entire LLM run
     # produced zero findings may a <=3 low-confidence fallback survive.
@@ -2704,6 +2789,9 @@ async def _run_dual_parallel_localization(
         "skeptic_telemetry": skeptic_telemetry,
         "l3_telemetry": l3_telemetry,
         "target_micro_exec_telemetry": target_micro_exec_telemetry,
+        "selective_second_wave_telemetry": dict(
+            outcome.telemetry.get("selective_second_wave") or {}
+        ),
         "phase_timings_seconds": dict(phase_timings),
         "line_snap_count": line_snap_count,
         "validated_finding_count": len(validated),
@@ -2745,7 +2833,7 @@ async def _run_dual_parallel_localization(
             ),
         ],
     }
-    if max(1, int(ensemble_passes)) >= 2:
+    if has_second_wave:
         # Only a two-wave run has per-route provenance to disclose; a single-pass
         # trace stays exactly as it was before ensembles existed.
         trace_payload["ensemble"] = {
@@ -2786,6 +2874,8 @@ async def interactive_localize_with_code_browser(
     enable_frontier_exchange: bool = True,
     llm_secondary: Any | None = None,
     ensemble_passes: int = 1,
+    enable_selective_second_wave: bool = False,
+    selective_second_wave_max_turns: int = 6,
     enable_skeptic: bool = False,
     skeptic_top_k: int = 5,
     semantic_index: Any | None = None,
@@ -3148,6 +3238,8 @@ async def interactive_localize_with_code_browser(
             enable_frontier_exchange=enable_frontier_exchange,
             llm_secondary=llm_secondary,
             ensemble_passes=ensemble_passes,
+            enable_selective_second_wave=enable_selective_second_wave,
+            selective_second_wave_max_turns=selective_second_wave_max_turns,
             reranker=reranker,
             enable_skeptic=enable_skeptic,
             skeptic_top_k=skeptic_top_k,

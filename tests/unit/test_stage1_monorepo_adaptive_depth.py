@@ -189,3 +189,168 @@ def test_interactive_loop_stops_immediately_on_spend_blocked() -> None:
     assert llm.calls == 1
     assert res.stop_reason == "budget_exhausted"
     assert any("SpendBlocked" in e for e in res.model_errors)
+
+
+def test_stratified_top5_prevents_auth_gap_from_evicting_dual_consensus() -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _rank_interactive_findings_for_top_k,
+    )
+
+    def _mk(ep_f: str, ep_l: int, co_f: str, co_l: int, origin: str, **extra):
+        return {
+            "repo_url": "https://example.invalid/repo",
+            "commit": "a" * 40,
+            "origin": origin,
+            "note": "n",
+            "entry_point": {"file": ep_f, "line": ep_l},
+            "critical_operation": {"file": co_f, "line": co_l},
+            **extra,
+        }
+
+    # Regression for paperclip GHSA-XFQJ: 5 standalone auth_gap packets in
+    # access.ts previously occupied Top-5 and evicted a real dual_consensus hit
+    # in access.ts all the way to rank #16.
+    validated = [
+        _mk("server/routes/access.ts", 100 + i * 20, "server/routes/access.ts", 105 + i * 20,
+            "interactive_code_browser:slice_first_reviewed",
+            reviewed=True, packet_kind="auth_gap")
+        for i in range(5)
+    ] + [
+        _mk("server/routes/access.ts", 1909, "server/routes/access.ts", 1910,
+            "interactive_code_browser:dual_consensus"),
+        _mk("server/routes/jobs.ts", 42, "server/services/exec.ts", 88,
+            "interactive_code_browser:slice_first_reviewed",
+            reviewed=True, packet_kind="slice"),
+        _mk("server/routes/admin.ts", 12, "server/services/admin.ts", 55,
+            "interactive_code_browser:selective_deep_wave"),
+    ]
+    ranked = _rank_interactive_findings_for_top_k(validated)
+    assert len(ranked) == len(validated)
+    top5 = ranked[:5]
+    top5_origins = [item["origin"] for item in top5]
+    assert "interactive_code_browser:dual_consensus" in top5_origins
+    assert "interactive_code_browser:selective_deep_wave" in top5_origins
+    # Non-auth_gap reviewed slice stays Tier 0 in Top-5
+    assert any(
+        item.get("packet_kind") == "slice" for item in top5
+    )
+    # Dual consensus hit in access.ts is in Top-5 (never evicted by auth_gap)
+    assert any(
+        item["entry_point"] == {"file": "server/routes/access.ts", "line": 1909}
+        for item in top5
+    )
+    # Standalone auth_gap packets are capped <=2 in Top-5 when Tier 0/1 exists
+    auth_gap_in_top5 = [
+        item for item in top5
+        if item["origin"] == "interactive_code_browser:slice_first_reviewed"
+        and item.get("packet_kind") == "auth_gap"
+    ]
+    assert len(auth_gap_in_top5) <= 2
+
+
+def test_selective_second_wave_triggers_only_on_wave1_divergence(tmp_path: Path) -> None:
+    from vulnagent.llm.base import BaseLLM, LLMCapabilities
+    from vulnagent.research.multi_perspective_explorer import (
+        ExplorationRequest,
+        MultiPerspectiveConfig,
+        run_multi_perspective_exploration,
+    )
+
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "routes.py").write_text(
+        "def route_a():\n    return svc_a()\n\ndef route_b():\n    return svc_b()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app" / "service.py").write_text(
+        "def svc_a():\n    return eval(x)\n\ndef svc_b():\n    return exec(y)\n",
+        encoding="utf-8",
+    )
+
+    class _ScriptedLLM(BaseLLM):
+        def __init__(self, findings_by_role: dict[str, list[dict[str, object]]], model: str) -> None:
+            self._findings = findings_by_role
+            self.model = model
+            self.prompts: list[str] = []
+
+        @property
+        def capabilities(self) -> LLMCapabilities:
+            return LLMCapabilities(native_tool_calling=False)
+
+        async def generate(self, prompt: str, **kwargs):
+            return (await self.generate_with_usage(prompt, **kwargs)).text
+
+        async def generate_with_usage(self, prompt: str, **kwargs) -> LLMResponse:
+            self.prompts.append(prompt)
+            if "SELECTIVE WAVE-2 FRONTIER-BRIDGING" in prompt:
+                role = "w2"
+            elif "PERSPECTIVE A" in prompt:
+                role = "a"
+            else:
+                role = "b"
+            payload = {
+                "thought": "finish",
+                "action": "finish",
+                "answer": {"findings": self._findings.get(role, [])},
+            }
+            import json as _json
+            return LLMResponse(
+                text=_json.dumps(payload),
+                usage=LLMUsage(prompt_tokens=80, completion_tokens=30, total_tokens=110),
+                provider_attempts=({"http_status": 200, "outcome": "ok"},),
+            )
+
+    req = ExplorationRequest(
+        source_root=tmp_path,
+        objective_summary="Code injection in route_a -> svc_a",
+    )
+    cfg = MultiPerspectiveConfig(
+        strategy="dual_parallel",
+        max_turns_per_agent=2,
+        enable_selective_second_wave=True,
+        selective_second_wave_max_turns=2,
+        enable_threat_surface_cache=False,
+        enable_repo_atlas=False,
+        enable_tiered_escalation=False,
+    )
+
+    # Case 1: Wave 1 converges (A and B agree on same pair) -> Wave 2 SKIPPED.
+    shared_pair = [{
+        "entry_point": {"file": "app/routes.py", "line": 1},
+        "critical_operation": {"file": "app/service.py", "line": 2},
+        "rationale": "route_a -> svc_a",
+    }]
+    primary_conv = _ScriptedLLM({"a": shared_pair, "b": shared_pair}, model="v4-flash")
+    secondary_conv = _ScriptedLLM({"w2": shared_pair}, model="v4.1-flash")
+    out_conv = asyncio.run(run_multi_perspective_exploration(
+        req, primary_conv, config=cfg, secondary_llm=secondary_conv,
+    ))
+    assert out_conv.telemetry["selective_second_wave"]["triggered"] is False
+    assert out_conv.telemetry["selective_second_wave"]["wave1_converged"] is True
+    assert len(secondary_conv.prompts) == 0
+    assert out_conv.branch_by_id("selective_deep_wave") is None
+
+    # Case 2: Wave 1 diverges (A and B return disjoint files/lines) -> Wave 2 TRIGGERS
+    # on secondary_llm and receives Wave-1 Frontier Handoff brief.
+    div_a = [{
+        "entry_point": {"file": "app/service.py", "line": 1},
+        "critical_operation": {"file": "app/service.py", "line": 2},
+        "rationale": "sink only",
+    }]
+    div_b = [{
+        "entry_point": {"file": "app/routes.py", "line": 4},
+        "critical_operation": {"file": "app/routes.py", "line": 5},
+        "rationale": "entry only",
+    }]
+    primary_div = _ScriptedLLM({"a": div_a, "b": div_b}, model="v4-flash")
+    secondary_div = _ScriptedLLM({"w2": shared_pair}, model="v4.1-flash")
+    out_div = asyncio.run(run_multi_perspective_exploration(
+        req, primary_div, config=cfg, secondary_llm=secondary_div,
+    ))
+    sw = out_div.telemetry["selective_second_wave"]
+    assert sw["triggered"] is True
+    assert sw["wave1_converged"] is False
+    assert sw["model"] == "v4.1-flash"
+    assert sw["findings"] == 1
+    assert len(secondary_div.prompts) == 1
+    assert "WAVE-1 DISCONNECTED FRONTIER HANDOFF" in secondary_div.prompts[0]
+    assert out_div.branch_by_id("selective_deep_wave") is not None

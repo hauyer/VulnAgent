@@ -1736,6 +1736,8 @@ class CourseVulnGymBatchRunner:
         localization_strategy: str = "single",
         dual_max_turns: int = 7,
         ensemble_passes: int = 1,
+        enable_selective_second_wave: bool = False,
+        selective_second_wave_max_turns: int = 6,
         reranker: Any | None = None,
         enable_skeptic: bool = False,
         skeptic_top_k: int = 5,
@@ -1846,6 +1848,9 @@ class CourseVulnGymBatchRunner:
                 or ensemble_passes < 1 or ensemble_passes > 2):
             raise ValueError("ensemble_passes must be 1 or 2")
         self.ensemble_passes = ensemble_passes
+        self.enable_selective_second_wave = bool(enable_selective_second_wave)
+        self.selective_second_wave_max_turns = max(
+            2, min(int(selective_second_wave_max_turns), 10))
         self.reranker = reranker
         self.enable_skeptic = bool(enable_skeptic)
         self.skeptic_top_k = max(1, int(skeptic_top_k))
@@ -2398,6 +2403,8 @@ class CourseVulnGymBatchRunner:
                         localization_strategy=self.localization_strategy,
                         dual_max_turns=self.dual_max_turns,
                         ensemble_passes=self.ensemble_passes,
+                        enable_selective_second_wave=self.enable_selective_second_wave,
+                        selective_second_wave_max_turns=self.selective_second_wave_max_turns,
                         llm_secondary=self._resolve_secondary_llm(),
                         reranker=self.reranker,
                         enable_skeptic=self.enable_skeptic,
@@ -3282,7 +3289,7 @@ class CourseVulnGymBatchRunner:
         When ``--secondary-model`` is absent the second pass reuses the primary
         model with a different exploration focus, which needs no separate client.
         """
-        if self.ensemble_passes < 2:
+        if self.ensemble_passes < 2 and not self.enable_selective_second_wave:
             return None
         if self.llm_secondary is not None:
             return self.llm_secondary
@@ -4696,6 +4703,8 @@ class CourseVulnGymBatchRunner:
                 "interactive_max_turns": self.interactive_max_turns,
                 "dual_max_turns": self.dual_max_turns,
                 "ensemble_passes": self.ensemble_passes,
+                "enable_selective_second_wave": self.enable_selective_second_wave,
+                "selective_second_wave_max_turns": self.selective_second_wave_max_turns,
                 "secondary_model": self.secondary_model,
                 "enable_symbol_tools": self.enable_symbol_tools,
                 "enable_read_memory": self.enable_read_memory,
@@ -4898,6 +4907,22 @@ def _build_parser() -> argparse.ArgumentParser:
             "complementary second pass whose candidates are fused with the "
             "first via reciprocal-rank fusion"
         ),
+    )
+    p.add_argument(
+        "--selective-second-wave",
+        dest="enable_selective_second_wave",
+        action="store_true",
+        default=False,
+        help=(
+            "enable Frontier-Guided Adaptive Second Wave in dual_parallel mode: "
+            "runs one bridged deep wave ONLY when Wave 1 fails to converge"
+        ),
+    )
+    p.add_argument(
+        "--selective-second-wave-max-turns",
+        type=int,
+        default=6,
+        help="maximum turns for selective_deep_wave when triggered (default: 6)",
     )
     p.add_argument(
         "--secondary-model",
@@ -5138,6 +5163,8 @@ def main(argv: list[str] | None = None) -> int:
         localization_strategy=args.localization_strategy,
         dual_max_turns=args.dual_max_turns,
         ensemble_passes=args.ensemble_passes,
+        enable_selective_second_wave=args.enable_selective_second_wave,
+        selective_second_wave_max_turns=args.selective_second_wave_max_turns,
         reranker=reranker,
         enable_skeptic=args.enable_skeptic,
         skeptic_top_k=args.skeptic_top_k,
