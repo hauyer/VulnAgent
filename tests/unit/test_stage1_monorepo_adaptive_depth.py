@@ -738,4 +738,38 @@ def test_state_persistence_sink_anchor_and_tier05_boundary_to_consensus_sink(tmp
     )
 
 
+def test_derived_ast_boundary_anchor_targeting_consensus_sink_promoted_to_top5() -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _rank_interactive_findings_for_top_k,
+    )
+
+    def _mk(ep_f: str, ep_l: int, co_f: str, co_l: int, origin: str):
+        return {
+            "repo_url": "https://example.invalid/nc",
+            "commit": "f" * 40,
+            "origin": origin,
+            "note": "n",
+            "entry_point": {"file": ep_f, "line": ep_l},
+            "critical_operation": {"file": co_f, "line": co_l},
+        }
+
+    validated = [
+        _mk("ext/src/inbound.ts", 57, "ext/src/policy.ts", 46, "interactive_code_browser:dual_consensus"),
+        _mk("ext/src/policy.ts", 130, "ext/src/policy.ts", 46, "interactive_code_browser:dual_consensus"),
+        _mk("ext/src/policy.ts", 130, "ext/src/policy.ts", 150, "interactive_code_browser:selective_deep_wave"),
+        _mk("ext/src/inbound.ts", 57, "ext/src/inbound.ts", 124, "interactive_code_browser:selective_deep_wave"),
+        _mk("ext/src/monitor.ts", 74, "ext/src/monitor.ts", 57, "interactive_code_browser:selective_deep_wave"),
+        _mk("ext/src/monitor.ts", 74, "ext/src/policy.ts", 46, "interactive_code_browser:cross_wave_bridge"),
+        _mk("ext/src/monitor.ts", 81, "ext/src/policy.ts", 46, "interactive_code_browser:ast_entry_anchor"),
+    ]
+    ranked = _rank_interactive_findings_for_top_k(validated)
+    assert any(
+        item["entry_point"]["file"] == "ext/src/monitor.ts"
+        and item["entry_point"]["line"] == 81
+        and item["critical_operation"]["line"] == 46
+        for item in ranked[:5]
+    )
+
+
+
 

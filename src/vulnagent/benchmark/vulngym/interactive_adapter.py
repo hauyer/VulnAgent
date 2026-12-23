@@ -1489,10 +1489,12 @@ def _rank_interactive_findings_for_top_k(
     _try_pick(
         tier0, max_take=2, limit=5, require_new_pair=True, max_per_bucket=2,
     )
-    # Tier-0.5 External Boundary -> Consensus Sink promotion: when Tier-0
-    # consensus pinned a critical sink via internal non-boundary modules, allow
-    # 1 Top-5 slot for a Tier-1 external boundary handler (handler/routes/
-    # controller/gateway/monitor/webhook) targeting that exact consensus sink.
+    # Tier-0.5 External Boundary -> Consensus Sink / Consensus Entry promotion:
+    # when Tier-0 consensus pinned a critical sink via internal non-boundary
+    # modules, allow 1 Top-5 slot for a Tier-1 or cross-wave/AST-anchored
+    # external boundary handler (handler/routes/controller/gateway/monitor/
+    # webhook) targeting that exact consensus sink (preferring Tier-1, then
+    # AST-resolved entry anchors like createServer callbacks, then bridges).
     consensus_sink_buckets = {_sink_bucket(validated[i]) for i in tier0}
     if consensus_sink_buckets:
         tier1_boundary_to_consensus_sink = [
@@ -1500,10 +1502,24 @@ def _rank_interactive_findings_for_top_k(
             if _is_boundary_ep(idx)
             and _sink_bucket(validated[idx]) in consensus_sink_buckets
         ]
-        _try_pick(
+        picked_t05 = _try_pick(
             tier1_boundary_to_consensus_sink, max_take=1, limit=5,
             require_new_pair=True, max_per_bucket=3,
         )
+        if picked_t05 == 0:
+            derived_boundary_to_consensus_sink = [
+                idx for idx in (
+                    *[i for i in anchors if str(validated[i].get("origin") or "").endswith(":ast_entry_anchor")],
+                    *backtrack,
+                )
+                if _is_boundary_ep(idx)
+                and _file_pair(validated[idx])[0] != _file_pair(validated[idx])[1]
+                and _sink_bucket(validated[idx]) in consensus_sink_buckets
+            ]
+            _try_pick(
+                derived_boundary_to_consensus_sink, max_take=1, limit=5,
+                require_new_pair=True, max_per_bucket=3,
+            )
     # Consensus-file second-sink reservation: when Tier-0 consensus pins a file
     # pair (e.g. a consensus workflow or handler/sink file) with only 1 sink
     # bucket so far, reserve at most 1 Top-5 slot for the top distinct-sink
@@ -2626,20 +2642,26 @@ async def _run_dual_parallel_localization(
         if not (is_example_path(r["key"][0]) or is_example_path(r["key"][2]))
     ][:6]
 
-    # 4a-i. Workflow trigger -> sink pairing (0 LLM tokens): when a workflow
-    # file has multiple degenerate self-line findings (e.g. trigger line L1->L1
-    # and run-step line L2->L2), synthesize the ordered (L1 -> L2) pair.
+    # 4a-i. Workflow trigger -> sink & step -> step chain pairing (0 LLM tokens):
+    # (a) when a workflow file has multiple degenerate self-line findings
+    #     (L1->L1 and L2->L2), synthesize the ordered (L1 -> L2) pair;
+    # (b) when a workflow file has multiple trigger->step findings sharing the
+    #     same workflow (e.g. trigger:3 -> checkout:81 and trigger:3 -> run:108),
+    #     also synthesize the intra-workflow step-to-step chain (81 -> 108).
     wf_lines_by_file: dict[str, list[tuple[int, dict[str, Any]]]] = {}
-    for rec in scored_primary:
+    wf_steps_by_file: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for rec in scored_primary[:16]:
         ep_f, ep_l, co_f, co_l = rec["key"]
         low_f = ep_f.lower()
         if (
             ep_f == co_f
-            and abs(ep_l - co_l) <= 2
             and ".github/workflows/" in low_f
             and (low_f.endswith(".yml") or low_f.endswith(".yaml"))
         ):
-            wf_lines_by_file.setdefault(ep_f, []).append((ep_l, rec))
+            if abs(ep_l - co_l) <= 2:
+                wf_lines_by_file.setdefault(ep_f, []).append((ep_l, rec))
+            elif ep_l < co_l and co_l >= 10:
+                wf_steps_by_file.setdefault(ep_f, []).append((co_l, rec))
     for wf_file, items in wf_lines_by_file.items():
         if workflow_bridge_added >= 3:
             break
@@ -2665,6 +2687,39 @@ async def _run_dual_parallel_localization(
                 "is_primary": True,
                 "grounded": bool(trig_rec.get("grounded") or sink_rec.get("grounded")),
                 "score": round(max(float(trig_rec["score"]), float(sink_rec["score"])) + 0.5, 4),
+            }
+            candidates[key] = rec
+            derived.append(rec)
+            workflow_bridge_added += 1
+    for wf_file, steps in wf_steps_by_file.items():
+        if workflow_bridge_added >= 3:
+            break
+        # Deduplicate near-identical step lines (keep highest-scoring representative)
+        dedup_steps: list[tuple[int, dict[str, Any]]] = []
+        for s_line, s_rec in sorted(steps, key=lambda p: (p[0], -float(p[1]["score"]))):
+            if not dedup_steps or abs(s_line - dedup_steps[-1][0]) > 5:
+                dedup_steps.append((s_line, s_rec))
+        if len(dedup_steps) < 2:
+            continue
+        step_a_line, step_a_rec = dedup_steps[0]
+        for step_b_line, step_b_rec in dedup_steps[1:]:
+            if workflow_bridge_added >= 3:
+                break
+            if step_b_line - step_a_line <= 5:
+                continue
+            key = (wf_file, step_a_line, wf_file, step_b_line)
+            if key in candidates or _near_any(*key):
+                continue
+            rec = {
+                "key": key,
+                "origin": "interactive_code_browser:workflow_trigger_sink",
+                "note": f"workflow step:{step_a_line} -> step:{step_b_line} ({step_b_rec['note'][:90]})"[:160],
+                "sources": set(step_a_rec["sources"]) | set(step_b_rec["sources"]),
+                "ranks": {},
+                "graph_supported": True,
+                "is_primary": True,
+                "grounded": bool(step_a_rec.get("grounded") or step_b_rec.get("grounded")),
+                "score": round(max(float(step_a_rec["score"]), float(step_b_rec["score"])) + 0.3, 4),
             }
             candidates[key] = rec
             derived.append(rec)
