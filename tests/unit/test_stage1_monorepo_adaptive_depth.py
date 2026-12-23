@@ -488,3 +488,108 @@ def test_workflow_advisory_skips_unrelated_code_slice_fallback(tmp_path: Path) -
     assert findings == []
     assert telemetry["status"] == "skipped_no_relevant_packets"
     assert len(llm.prompts) == 0
+
+
+def test_wave1_convergence_triggers_wave2_on_internal_crossfile_or_low_ratio() -> None:
+    from vulnagent.agent_runtime.fact_graph import LayeredFactGraph
+    from vulnagent.agent_runtime.working_memory import DeadEndLedger, ReadCoverageMemory
+    from vulnagent.research.multi_perspective_explorer import (
+        BranchExplorationOutcome,
+        _evaluate_wave1_convergence,
+    )
+
+    def _branch(agent_id: str, pairs: list[tuple[str, int, str, int]]):
+        return BranchExplorationOutcome(
+            agent_id=agent_id,
+            tool_profile="all",
+            status="ok",
+            stop_reason="finished",
+            turns_executed=2,
+            tool_calls_executed=2,
+            final_answer={
+                "findings": [
+                    {
+                        "entry_point": {"file": ef, "line": el},
+                        "critical_operation": {"file": cf, "line": cl},
+                    }
+                    for ef, el, cf, cl in pairs
+                ],
+            },
+            fact_graph=LayeredFactGraph(),
+            read_memory=ReadCoverageMemory(),
+            dead_ends=DeadEndLedger(),
+        )
+
+    # 1. Cross-file agreement between two internal helpers (not a route/handler/monitor)
+    # on a service repo must trigger Wave 2 so outer webhook/monitor entrypoints are traced.
+    internal_cross = (
+        _branch("bottom_up_sink", [
+            ("extensions/chat/src/inbound.ts", 57, "extensions/chat/src/policy.ts", 46),
+            ("extensions/chat/src/inbound.ts", 121, "extensions/chat/src/policy.ts", 46),
+        ]),
+        _branch("top_down_entry", [
+            ("extensions/chat/src/inbound.ts", 57, "extensions/chat/src/policy.ts", 46),
+            ("extensions/chat/src/inbound.ts", 121, "extensions/chat/src/policy.ts", 46),
+        ]),
+    )
+    c_int = _evaluate_wave1_convergence(internal_cross, 2, repo_shape="service")
+    assert c_int["converged"] is False
+    assert c_int["reason"] == "wave1_internal_helper_only_needs_boundary"
+
+    # 2. Low agreement ratio (2 agreed out of 8 distinct union pairs = 0.25 < 0.50)
+    # must trigger Wave 2 rather than discarding 6 diverged candidate paths.
+    low_ratio = (
+        _branch("bottom_up_sink", [
+            ("src/server/http.ts", 582, "src/server/http.ts", 642),
+            ("src/server/http.ts", 810, "src/server/http.ts", 828),
+            ("src/server/http.ts", 321, "src/server/http.ts", 641),
+            ("src/server/http.ts", 374, "src/server/http.ts", 402),
+            ("src/server/http.ts", 791, "src/server/http.ts", 801),
+        ]),
+        _branch("top_down_entry", [
+            ("src/server/http.ts", 582, "src/server/http.ts", 642),
+            ("src/server/http.ts", 810, "src/server/http.ts", 828),
+            ("src/server/http.ts", 374, "src/server/http.ts", 433),
+            ("src/server/http.ts", 582, "src/server/http.ts", 700),
+            ("src/server/http.ts", 900, "src/server/http.ts", 932),
+        ]),
+    )
+    c_low = _evaluate_wave1_convergence(low_ratio, 0, repo_shape="library")
+    assert c_low["converged"] is False
+    assert c_low["reason"] == "wave1_low_agreement_ratio_needs_deep_wave"
+    assert c_low["agreement_ratio"] < 0.50
+
+
+def test_consensus_file_second_sink_beats_peripheral_files_in_top5() -> None:
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _rank_interactive_findings_for_top_k,
+    )
+
+    def _mk(ep_f: str, ep_l: int, co_f: str, co_l: int, origin: str):
+        return {
+            "repo_url": "https://example.invalid/wf",
+            "commit": "c" * 40,
+            "origin": origin,
+            "note": "n",
+            "entry_point": {"file": ep_f, "line": ep_l},
+            "critical_operation": {"file": co_f, "line": co_l},
+        }
+
+    wf = ".github/workflows/reusable-release.yaml"
+    validated = [
+        _mk(wf, 1, wf, 81, "interactive_code_browser:ensemble_consensus"),
+        _mk(".github/workflows/release.yaml", 3, ".github/workflows/release.yaml", 39, "interactive_code_browser:selective_deep_wave"),
+        _mk(".github/workflows/auto-ready.yaml", 7, ".github/workflows/auto-ready.yaml", 28, "interactive_code_browser:selective_deep_wave"),
+        _mk(".github/workflows/auto-close.yaml", 3, ".github/workflows/auto-close.yaml", 12, "interactive_code_browser:selective_deep_wave"),
+        _mk(".github/actions/triage/action.yaml", 7, ".github/actions/triage/action.yaml", 17, "interactive_code_browser:selective_deep_wave"),
+        _mk(wf, 81, wf, 111, "interactive_code_browser:top_down_entry"),
+    ]
+    ranked = _rank_interactive_findings_for_top_k(validated)
+    top5 = ranked[:5]
+    # Distinct sink 81->111 inside the consensus file must enter Top-5 ahead of
+    # single-branch peripheral workflow files!
+    assert any(
+        item["entry_point"]["file"] == wf and item["critical_operation"]["line"] == 111
+        for item in top5
+    )
+

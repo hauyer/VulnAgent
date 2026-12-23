@@ -1228,9 +1228,12 @@ def _rank_interactive_findings_for_top_k(
         else:
             other.append(idx)
 
-    # Prefer hop2 boundary callers ahead of hop1 within backtrack pool.
+    # Prefer hop2 boundary callers and cross-wave bridges ahead of hop1 within backtrack pool.
     backtrack.sort(key=lambda idx: (
-        0 if str(validated[idx].get("origin") or "").endswith("_hop2") else 1,
+        0 if (
+            str(validated[idx].get("origin") or "").endswith("_hop2")
+            or str(validated[idx].get("origin") or "").endswith(":cross_wave_bridge")
+        ) else 1,
         idx,
     ))
     # Consensus-Preserving Stratified Primary Ordering:
@@ -1339,14 +1342,29 @@ def _rank_interactive_findings_for_top_k(
     # 3) Tier 2 (standalone auth_gap reviewed packets, capped <=2 when Tier 0/1
     #    findings exist so generic auth-gap clusters cannot crowd out hits).
     tier01 = [*tier0, *tier1]
+    consensus_file_pairs = {_file_pair(validated[idx]) for idx in tier0}
     _try_pick(
         tier0, max_take=5, limit=5, require_new_pair=True, require_new_bucket=True,
     )
     _try_pick(
-        tier1, max_take=5, limit=5, require_new_pair=True, require_new_bucket=True,
-    )
-    _try_pick(
         tier0, max_take=5, limit=5, max_per_pair=2, require_new_bucket=True,
+    )
+    # Consensus-file second-sink reservation: when Tier-0 consensus pins a file
+    # pair (e.g. a consensus workflow or handler/sink file) with only 1 sink
+    # bucket so far, reserve at most 1 Top-5 slot for the top distinct-sink
+    # Tier-1 candidate in that exact consensus file pair before single-branch
+    # peripheral files claim slots #2..#5.
+    if consensus_file_pairs:
+        tier1_in_consensus_pair = [
+            idx for idx in tier1
+            if _file_pair(validated[idx]) in consensus_file_pairs
+        ]
+        _try_pick(
+            tier1_in_consensus_pair, max_take=1, limit=5,
+            max_per_pair=2, require_new_bucket=True,
+        )
+    _try_pick(
+        tier1, max_take=5, limit=5, require_new_pair=True, require_new_bucket=True,
     )
     _try_pick(
         tier1, max_take=5, limit=5, max_per_pair=2, require_new_bucket=True,
@@ -2003,6 +2021,7 @@ async def _run_dual_parallel_localization(
 
     pairs_a = [*branch_pairs.get("A", []), *branch_pairs.get("A2", [])]
     pairs_b = [*branch_pairs.get("B", []), *branch_pairs.get("B2", [])]
+    pairs_w2 = list(branch_pairs.get("W2", []))
 
     # Cross-route fusion: only when a second wave ran, so a single-pass run keeps
     # byte-identical scoring. Clusters are keyed by physical location, and the
@@ -2103,11 +2122,13 @@ async def _run_dual_parallel_localization(
             consensus = 5.0
             if rec["origin"].startswith("interactive_code_browser:"):
                 rec["origin"] = "interactive_code_browser:dual_consensus"
-        elif (pairs_a and pairs_b) or ("W2" in sources and (pairs_a or pairs_b)):
+        elif (pairs_a and pairs_b) or (pairs_w2 and (pairs_a or pairs_b)):
             if "W2" in sources:
                 peer_pool = [*pairs_a, *pairs_b]
+            elif "A" in sources:
+                peer_pool = [*pairs_b, *pairs_w2]
             else:
-                peer_pool = pairs_b if "A" in sources else pairs_a
+                peer_pool = [*pairs_a, *pairs_w2]
             full_match = any(
                 p[0] == ep_f and p[2] == co_f
                 and abs(p[1] - ep_l) <= 5 and abs(p[3] - co_l) <= 5
@@ -2502,6 +2523,51 @@ async def _run_dual_parallel_localization(
             candidates[key] = rec
             derived.append(rec)
             cross_wave_bridge_added += 1
+
+    # 4a-iii. Sibling-handler -> downstream-sink transitive closure (0 LLM tokens):
+    # if a verified cross-file primary proves handler file H reaches downstream
+    # sink S:sink_line, and another primary discovers sibling handler entrypoints
+    # in the same file H whose local pair stopped at a service/helper call, emit
+    # the transitive (H:sibling_line -> S:sink_line) edge.
+    handler_file_sinks: dict[str, tuple[str, int, dict[str, Any]]] = {}
+    for rec in scored_primary[:24]:
+        h_ep_f, _, h_co_f, h_co_l = rec["key"]
+        if (
+            h_ep_f != h_co_f
+            and not is_example_path(h_ep_f)
+            and not is_example_path(h_co_f)
+            and h_ep_f not in handler_file_sinks
+        ):
+            handler_file_sinks[h_ep_f] = (h_co_f, h_co_l, rec)
+    sibling_bridge_added = 0
+    for sib in scored_primary[:24]:
+        if sibling_bridge_added >= 4:
+            break
+        s_ep_f, s_ep_l, s_co_f, _ = sib["key"]
+        target_sink = handler_file_sinks.get(s_ep_f)
+        if target_sink is None:
+            continue
+        dst_f, dst_l, edge_rec = target_sink
+        if s_co_f == dst_f:
+            continue
+        key = (s_ep_f, s_ep_l, dst_f, dst_l)
+        if key in candidates or _near_any(*key):
+            continue
+        rec = {
+            "key": key,
+            "origin": "interactive_code_browser:cross_wave_bridge",
+            "note": f"sibling handler closure {s_ep_f}:{s_ep_l} -> {dst_f}:{dst_l}"[:160],
+            "sources": set(sib["sources"]) | set(edge_rec["sources"]),
+            "ranks": {},
+            "graph_supported": bool(sib["graph_supported"] or edge_rec["graph_supported"]),
+            "is_primary": False,
+            "grounded": bool(sib.get("grounded") and edge_rec.get("grounded")),
+            "score": round(max(float(sib["score"]), float(edge_rec["score"])) - 0.5, 4),
+        }
+        candidates[key] = rec
+        derived.append(rec)
+        cross_wave_bridge_added += 1
+        sibling_bridge_added += 1
 
     for base in top_prod_primary[:5]:
         if enclosing_added >= 8:

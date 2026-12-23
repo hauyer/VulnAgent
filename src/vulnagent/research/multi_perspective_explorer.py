@@ -65,7 +65,7 @@ MULTI_PERSPECTIVE_SCHEMA = "multi-perspective-explorer/1"
 _SERVICE_PATH_RE = re.compile(
     r"(?:^|/)(?:route|routes|router|routers|controller|controllers|"
     r"handler|handlers|endpoint|endpoints|api|views|server|gateway|rpc|"
-    r"middleware|auth)(?:/|[._-])",
+    r"middleware|auth|monitor|webhook|webhooks|listener|ingress)(?:/|[._-])",
     re.IGNORECASE,
 )
 _WORKFLOW_HINT_RE = re.compile(
@@ -534,12 +534,10 @@ def _evaluate_wave1_convergence(
     def _is_degenerate_self_line(p: tuple[str, int, str, int]) -> bool:
         return p[0] == p[2] and abs(p[1] - p[3]) <= 2
 
-    def _is_boundary_or_cross_file(p: tuple[str, int, str, int]) -> bool:
-        if p[0] != p[2]:
-            return True
-        if repo_shape != "service":
-            return True
-        return bool(_SERVICE_PATH_RE.search(p[0].lower()))
+    def _is_boundary_entry(p: tuple[str, int, str, int]) -> bool:
+        if repo_shape == "service":
+            return bool(_SERVICE_PATH_RE.search(p[0].lower()))
+        return True
 
     pair_agreements = 0
     non_degenerate_agreements = 0
@@ -547,6 +545,8 @@ def _evaluate_wave1_convergence(
     file_pair_agreements = 0
     agreed_entry_buckets: set[tuple[str, int]] = set()
     agreed_files: set[str] = set()
+    nd_a = [p for p in pairs_a if not _is_degenerate_self_line(p)]
+    nd_b = [p for p in pairs_b if not _is_degenerate_self_line(p)]
     for pa in pairs_a:
         matched_pb = next(
             (
@@ -562,20 +562,24 @@ def _evaluate_wave1_convergence(
             pair_agreements += 1
             if not _is_degenerate_self_line(pa) and not _is_degenerate_self_line(matched_pb):
                 non_degenerate_agreements += 1
-                if _is_boundary_or_cross_file(pa):
+                if _is_boundary_entry(pa):
                     boundary_agreements += 1
                     agreed_entry_buckets.add((pa[0], pa[1] // 15))
                     agreed_files.add(pa[0])
         elif any(pb[0] == pa[0] and pb[2] == pa[2] for pb in pairs_b):
             file_pair_agreements += 1
 
-    # Diversity-gated convergence: a single agreed pair often reflects both
-    # fast branches collapsing onto one obvious sibling/helper caller while
-    # missing sibling CRUD handlers or outer webhook/monitor entrypoints.
-    # Only skip the heterogeneous Wave-2 pass when Wave 1 already achieved
-    # multi-entrypoint boundary convergence (or cross-file MITM across >=2 files).
+    union_nd = max(1, len(nd_a) + len(nd_b) - non_degenerate_agreements)
+    agreement_ratio = round(float(non_degenerate_agreements) / float(union_nd), 4)
+
+    # Diversity- and agreement-gated convergence: a single agreed pair, internal
+    # helper-only agreement (no true external route/handler/monitor boundary on
+    # a service repo), or low overall agreement ratio (<0.50, meaning Wave 1
+    # left most candidate paths uncorroborated/diverged) triggers the
+    # heterogeneous Wave-2 pass.
     converged = (
         not degraded
+        and agreement_ratio >= 0.50
         and (
             len(agreed_entry_buckets) >= 2
             or (
@@ -593,6 +597,8 @@ def _evaluate_wave1_convergence(
         reason = "wave1_degenerate_self_line_only"
     elif non_degenerate_agreements >= 1 and boundary_agreements == 0:
         reason = "wave1_internal_helper_only_needs_boundary"
+    elif boundary_agreements >= 1 and agreement_ratio < 0.50:
+        reason = "wave1_low_agreement_ratio_needs_deep_wave"
     elif boundary_agreements >= 1:
         reason = "wave1_single_entry_needs_sibling_and_outer_coverage"
     else:
@@ -604,6 +610,7 @@ def _evaluate_wave1_convergence(
         "non_degenerate_agreement_count": non_degenerate_agreements,
         "boundary_agreement_count": boundary_agreements,
         "distinct_agreed_entries": len(agreed_entry_buckets),
+        "agreement_ratio": agreement_ratio,
         "file_pair_agreement_count": file_pair_agreements,
         "cross_branch_mitm": int(cross_branch_mitm),
         "degraded_branches": degraded,
