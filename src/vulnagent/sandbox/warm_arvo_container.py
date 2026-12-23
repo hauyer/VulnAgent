@@ -326,9 +326,37 @@ def run_probe_source(
     tag = _safe_name(tag, label="tag")
     if line < 1 or line > len(lines) + 1:
         raise WarmArvoContainerError(f"probe line outside file: {line}")
-    if not any("stdio.h" in item or "cstdio" in item for item in lines[:40]):
-        lines.insert(0, "#include <stdio.h>\n")
-        line += 1
+    has_stdio = any("stdio.h" in item or "cstdio" in item for item in lines[:200])
+    if not has_stdio:
+        # Insert after the last top-of-file #include (especially after config.h)
+        # so feature-test macros and Autotools config headers stay first.
+        inc_pos = 0
+        for idx, item in enumerate(lines[:100]):
+            if re.match(r"^\s*#\s*include\b", item):
+                inc_pos = idx + 1
+        lines.insert(inc_pos, "#include <stdio.h>\n")
+        if inc_pos < line:
+            line += 1
+    insert_at = max(0, line - 1)
+    # Do not split a brace-less single-statement control header (if/else/for/while)
+    # from its body: walk up above the control header so syntax stays valid.
+    braceless_re = re.compile(
+        r"^\s*(?:(?:else\s+)?if\s*\(.*\)|else|for\s*\(.*\)|while\s*\(.*\))\s*(?://.*|/\*.*\*/)?$"
+    )
+    while insert_at > 0:
+        prev_idx = insert_at - 1
+        while prev_idx >= 0 and (
+            not lines[prev_idx].strip()
+            or lines[prev_idx].strip().startswith(("//", "/*", "*"))
+        ):
+            prev_idx -= 1
+        if prev_idx < 0:
+            break
+        prev_txt = lines[prev_idx].strip()
+        if not prev_txt.endswith(("{", ";", "}", "\\", ":")) and braceless_re.match(prev_txt):
+            insert_at = prev_idx
+            continue
+        break
     rendered = []
     normal_file = str(file).replace("\\", "/")
     for index, expression in enumerate(expressions):
@@ -341,7 +369,6 @@ def run_probe_source(
             f'{json.dumps(str(index))}, {json.dumps(pretty)}, '
             f'(long long)({pretty}), (unsigned long long)({pretty}));\n'
         )
-    insert_at = max(0, line - 1)
     lines[insert_at:insert_at] = rendered
     return "".join(lines)
 

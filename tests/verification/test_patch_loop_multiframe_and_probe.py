@@ -40,3 +40,171 @@ def test_extract_project_frames_includes_deep_harness_frame_past_depth_5() -> No
     frames = extract_project_frames(asan_jsoncpp, max_frames=5, include_secondary_stacks=True)
     assert "/src/jsoncpp/src/lib_json/json_reader.cpp:1282" in frames
     assert "/src/jsoncpp/src/test_lib_json/fuzz.cpp:44" in frames
+
+
+def test_reanchor_pure_insertion_preserves_exact_offset_and_does_not_shift() -> None:
+    from vulnagent.verification.patch_generator import reanchor_unified_diff
+
+    src = "\n".join([
+        "\tif (ds > 0xfffe)",
+        "\t\tds = 0xfffe;",
+        "",
+        "\t/* Byte order (offset 6, length 2) */",
+        '\tif (!memcmp (d + 6, "II", 2))',
+        "\t\tdata->priv->order = EXIF_BYTE_ORDER_INTEL;",
+        '\telse if (!memcmp (d + 6, "MM", 2))',
+        "\t\tdata->priv->order = EXIF_BYTE_ORDER_MOTOROLA;",
+        "\telse {",
+        "\t\treturn;",
+        "\t}",
+    ]) + "\n"
+    raw_diff = "\n".join([
+        "--- a/libexif/exif-data.c",
+        "+++ b/libexif/exif-data.c",
+        "@@ -957,6 +957,10 @@",
+        " \t\tds = 0xfffe;",
+        " ",
+        " \t/* Byte order (offset 6, length 2) */",
+        "+\tif (ds < 8) {",
+        "+\t\tLOG_TOO_SMALL;",
+        "+\t\treturn;",
+        "+\t}",
+        ' \tif (!memcmp (d + 6, "II", 2))',
+        " \t\tdata->priv->order = EXIF_BYTE_ORDER_INTEL;",
+        ' \telse if (!memcmp (d + 6, "MM", 2))',
+    ]) + "\n"
+    anchored = reanchor_unified_diff(raw_diff, {"libexif/exif-data.c": src})
+    lines = anchored.splitlines()
+    guard_idx = next(i for i, ln in enumerate(lines) if "if (ds < 8)" in ln)
+    ii_idx = next(i for i, ln in enumerate(lines) if '"II"' in ln)
+    mm_idx = next(i for i, ln in enumerate(lines) if '"MM"' in ln)
+    assert guard_idx < ii_idx < mm_idx
+
+
+def test_reanchor_preserves_interleaved_multi_edit_hunk() -> None:
+    from vulnagent.verification.patch_generator import reanchor_unified_diff
+
+    src = "a();\nb();\nc();\nd();\ne();\nf();\n"
+    raw_diff = "\n".join([
+        "--- a/demo.c",
+        "+++ b/demo.c",
+        "@@ -1,6 +1,6 @@",
+        " a();",
+        "-b();",
+        "+b_fixed();",
+        " c();",
+        " d();",
+        "-e();",
+        "+e_fixed();",
+        " f();",
+    ]) + "\n"
+    anchored = reanchor_unified_diff(raw_diff, {"demo.c": src})
+    assert "-b();\n+b_fixed();\n c();\n d();\n-e();\n+e_fixed();" in anchored
+
+
+def test_semantic_audit_catches_dangling_branch_insertion_and_allows_safe_guard() -> None:
+    from vulnagent.verification.patch_generator import audit_patch_semantics
+
+    broken = "\n".join([
+        "--- a/libexif/exif-data.c",
+        "+++ b/libexif/exif-data.c",
+        "@@ -960,6 +960,10 @@",
+        ' \tif (!memcmp (d + 6, "II", 2))',
+        " \t\tdata->priv->order = EXIF_BYTE_ORDER_INTEL;",
+        ' \telse if (!memcmp (d + 6, "MM", 2))',
+        "+\tif (ds < 8) {",
+        "+\t\tLOG_TOO_SMALL;",
+        "+\t\treturn;",
+        "+\t}",
+        " \t\tdata->priv->order = EXIF_BYTE_ORDER_MOTOROLA;",
+    ]) + "\n"
+    res_bad = audit_patch_semantics(broken)
+    assert not res_bad.passed
+    assert "dangling_branch_insertion" in res_bad.flags
+
+    clean = "\n".join([
+        "--- a/libexif/exif-data.c",
+        "+++ b/libexif/exif-data.c",
+        "@@ -957,6 +957,10 @@",
+        " \t/* Byte order */",
+        "+\tif (ds < 8) {",
+        "+\t\tLOG_TOO_SMALL;",
+        "+\t\treturn;",
+        "+\t}",
+        ' \tif (!memcmp (d + 6, "II", 2))',
+        " \t\tdata->priv->order = EXIF_BYTE_ORDER_INTEL;",
+    ]) + "\n"
+    res_ok = audit_patch_semantics(clean)
+    assert res_ok.passed
+    assert "dangling_branch_insertion" not in res_ok.flags
+
+
+def test_run_probe_source_respects_config_h_stdio_past_line_40_and_braceless_if() -> None:
+    from vulnagent.sandbox.warm_arvo_container import run_probe_source
+
+    # 1. File with #include <stdio.h> on line 45 must not duplicate #include at line 0
+    lines = ["/* header */\n"] * 42 + ["#include <config.h>\n", "#include <stdio.h>\n", "void f(int x) {\n", "    if (x > 0)\n", "        return;\n", "}\n"]
+    out = run_probe_source("".join(lines), file="demo.c", line=47, expressions=["x"])
+    assert out.count("#include <stdio.h>") == 1
+    # Probe requested at line 47 (body of brace-less `if (x > 0)`) must move above `if (x > 0)`
+    out_lines = out.splitlines()
+    probe_idx = next(i for i, ln in enumerate(out_lines) if "VA_PROBE" in ln)
+    if_idx = next(i for i, ln in enumerate(out_lines) if "if (x > 0)" in ln)
+    assert probe_idx < if_idx
+
+    # 2. File without stdio.h must place #include <stdio.h> AFTER #include <config.h>
+    src2 = "#include <config.h>\nvoid g(int n) {\n    int y = n;\n}\n"
+    out2 = run_probe_source(src2, file="g.c", line=3, expressions=["n"])
+    l2 = out2.splitlines()
+    assert l2.index("#include <config.h>") < l2.index("#include <stdio.h>")
+
+
+def test_probe_runtime_values_does_not_fail_fast_on_missing_project_header(tmp_path) -> None:
+    from types import SimpleNamespace
+    from vulnagent.verification.patch_investigator import PatchInvestigator
+
+    src = tmp_path / "libexif" / "exif-data.c"
+    src.parent.mkdir(parents=True)
+    src.write_text("#include <config.h>\n#include <stdio.h>\nvoid f(int ds) {\n    int x = ds;\n}\n", encoding="utf-8")
+    poc = tmp_path / "poc.bin"
+    poc.write_bytes(b"1234")
+
+    class _FakeRuntime:
+        def __init__(self) -> None:
+            self.compiled = 0
+
+        def put_bytes(self, name: str, data: bytes) -> None:
+            pass
+
+        def syntax_check_file(self, rel: str, timeout: float = 60.0):
+            return SimpleNamespace(
+                rc=1,
+                ok=False,
+                timed_out=False,
+                output=f"{rel}:1:10: fatal error: 'config.h' file not found",
+            )
+
+        def incremental_compile(self, timeout: float = 120.0):
+            self.compiled += 1
+            return SimpleNamespace(rc=0, ok=True, output="")
+
+        def run_fuzzer(self, poc_name: str, env: str = "", timeout: float = 120.0):
+            return SimpleNamespace(
+                rc=1,
+                timed_out=False,
+                output='VA_PROBE libexif/exif-data.c:4:0=ds=5|5\n',
+            )
+
+    rt = _FakeRuntime()
+    inv = PatchInvestigator(
+        source_root=tmp_path,
+        browser=None,
+        work_dir=tmp_path / "work",
+        runtime=rt,
+        runtime_poc=poc,
+    )
+    res = inv.probe_runtime_values("libexif/exif-data.c", 4, ["ds"])
+    assert rt.compiled == 2  # 1 probe build + 1 clean restore rebuild
+    assert res["syntax_check"]["inconclusive"] is True
+    assert res["status"] == "ok"
+    assert res["values"][0]["signed"] == 5

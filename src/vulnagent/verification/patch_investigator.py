@@ -617,12 +617,23 @@ class PatchInvestigator:
                     }
                     # Fail fast only when the diagnostic is clearly about the
                     # injected probe; a fallback clang invocation without the
-                    # project's generated include dirs must not be mistaken for
-                    # an instrumentation syntax error.
-                    probe_diagnostic = any(
+                    # project's generated include dirs (e.g. ``'config.h' file
+                    # not found``) must not be mistaken for a probe error.
+                    missing_project_header = (
+                        ("file not found" in pre_out or "No such file or directory" in pre_out)
+                        and "stdio.h" not in pre_out
+                        and "cstdio" not in pre_out
+                    )
+                    probe_diagnostic = (not missing_project_header) and any(
                         marker in pre_out
-                        for marker in ("VA_PROBE", "stdio.h", "cstdio",
-                                       "fprintf", rel, f":{line}")
+                        for marker in (
+                            "VA_PROBE",
+                            "stdio.h",
+                            "cstdio",
+                            "fprintf",
+                            f":{line}:",
+                            f":{line + 1}:",
+                        )
                     )
                     if (not pre_timeout and pre_rc not in (None, 0, 4, 127)
                             and probe_diagnostic):

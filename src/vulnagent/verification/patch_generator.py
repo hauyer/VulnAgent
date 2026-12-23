@@ -113,6 +113,12 @@ _ADVICE = {
         "invariant. Deleting the check hides the defect; keep the assertion "
         "and fix the state that violates it."
     ),
+    "dangling_branch_insertion": (
+        "Your diff inserts statements directly beneath a brace-less if/else/for/while "
+        "header while leaving the original single-statement body (or following else) "
+        "outside braces, which silently alters control flow or causes a syntax error. "
+        "Place the guard BEFORE the if/else chain or wrap the branch body in { ... }."
+    ),
 }
 
 _HARDCODED_EQ_RE = re.compile(
@@ -120,6 +126,16 @@ _HARDCODED_EQ_RE = re.compile(
 _CONTROL_TRANSFER_RE = re.compile(r"\b(?:return|goto|break|continue)\b")
 _NDEBUG_RE = re.compile(r"^\s*#\s*define\s+NDEBUG\b")
 _ASSERT_RE = re.compile(r"\b(?:assert|_Static_assert)\s*\(")
+_BRACELESS_CTRL_RE = re.compile(
+    r"^\s*(?:(?:else\s+)?if\s*\(.*\)|else|for\s*\(.*\)|while\s*\(.*\))\s*(?://.*|/\*.*\*/)?$"
+)
+
+
+def _is_braceless_control_header(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped or stripped.endswith(("{", ";", "}", "\\", ":")):
+        return False
+    return bool(_BRACELESS_CTRL_RE.match(stripped))
 
 
 def audit_patch_semantics(diff_text: str) -> SemanticAudit:
@@ -149,6 +165,7 @@ def audit_patch_semantics(diff_text: str) -> SemanticAudit:
     added_ndebug: list[str] = []
     added_lines: list[str] = []
     stubs: list[str] = []
+    dangling_branches: list[str] = []
 
     hunks: list[list[str]] = []
     current: list[str] | None = None
@@ -205,9 +222,61 @@ def audit_patch_semantics(diff_text: str) -> SemanticAudit:
                 if ";" in text or "{" in text or "}" in text:
                     break
 
+        # Deterministic control-flow safety check: inserting lines directly
+        # beneath a brace-less control header (e.g. ``else if (...)``) without
+        # wrapping the original single-statement body in ``{ ... }`` detaches
+        # that body (and any trailing ``else``).
+        h_idx = 0
+        while h_idx < len(hunk):
+            if hunk[h_idx][:1] != "+":
+                h_idx += 1
+                continue
+            block_start = h_idx
+            while h_idx < len(hunk) and hunk[h_idx][:1] == "+":
+                h_idx += 1
+            block_end = h_idx
+            prev_ctx = ""
+            for back in range(block_start - 1, -1, -1):
+                prefix = hunk[back][:1]
+                if prefix == "-":
+                    break
+                if prefix == " ":
+                    cand = hunk[back][1:].strip()
+                    if not cand or cand.startswith(("//", "/*", "*")):
+                        continue
+                    prev_ctx = cand
+                    break
+            next_ctx = ""
+            for fwd in range(block_end, len(hunk)):
+                prefix = hunk[fwd][:1]
+                if prefix == "-":
+                    break
+                if prefix == " ":
+                    cand = hunk[fwd][1:].strip()
+                    if not cand or cand.startswith(("//", "/*", "*")):
+                        continue
+                    next_ctx = cand
+                    break
+            if prev_ctx and _is_braceless_control_header(prev_ctx) and next_ctx:
+                inserted_nonempty = [
+                    hunk[k][1:].strip() for k in range(block_start, block_end)
+                    if hunk[k][1:].strip() and not hunk[k][1:].strip().startswith(("//", "/*", "*"))
+                ]
+                if inserted_nonempty:
+                    first_ins = inserted_nonempty[0]
+                    opens_block = first_ins.startswith("{")
+                    if not opens_block and not next_ctx.startswith(("{", "}")):
+                        dangling_branches.append(
+                            f"inserted under `{prev_ctx[:60]}` before `{next_ctx[:60]}`"
+                        )
+
     flags: list[str] = []
     evidence: list[str] = []
     advice: list[str] = []
+    if dangling_branches:
+        flags.append("dangling_branch_insertion")
+        evidence.append("branch: " + " | ".join(dangling_branches[:2]))
+        advice.append(_ADVICE["dangling_branch_insertion"])
     if removed_dealloc and not added_dealloc and not added_sync:
         flags.append("removed_deallocation_only")
         evidence.append("removed: " + " | ".join(removed_dealloc[:3]))
@@ -556,39 +625,74 @@ def _rebuild_hunk(
 ) -> tuple[str, list[str]] | None:
     """Locate one hunk in ``source`` and re-emit it with real context.
 
-    Anchoring is tried on the removed line(s) first, because a model reliably
-    quotes the line it deletes but often paraphrases the surrounding context.
-    A pure-insertion hunk (no removed line) can only be re-anchored when its
-    whole old side matches the file exactly.
+    1. When the hunk's full old side (context + removed lines) matches the real
+       file uniquely, reconstruct the exact interleaved ``" "/"-"/"+"`` edits
+       at that offset with ``context`` real surrounding lines.  This preserves
+       exact pure-insertion positions (never shifting past trailing context)
+       and multi-edit single hunks.
+    2. Otherwise, for a single contiguous replacement/deletion block where the
+       model paraphrased surrounding context, anchor uniquely on the removed
+       lines and regenerate real leading/trailing context from the file.
     """
     if not source.strip():
         return None
     file_lines = source.splitlines()
-    removed = [ln[1:] for ln in body if ln[:1] == "-"]
-    added: list[str] = []
-    for idx, line in enumerate(body):
-        if line[:1] == "+":
-            added.append(line[1:])
+    change_indices = [i for i, ln in enumerate(body) if ln[:1] in ("+", "-")]
+    if not change_indices:
+        return None
 
-    anchor: int | None = None
-    if removed:
-        hits = [
-            idx for idx in range(len(file_lines) - len(removed) + 1)
-            if file_lines[idx: idx + len(removed)] == removed
-        ]
-        if len(hits) != 1:
-            return None
-        anchor = hits[0]
-    else:
-        old_block = [ln[1:] for ln in body if ln[:1] in (" ", "-")]
-        hits = [
+    old_block = [ln[1:] for ln in body if ln[:1] in (" ", "-")]
+    if old_block:
+        exact_hits = [
             idx for idx in range(len(file_lines) - len(old_block) + 1)
             if file_lines[idx: idx + len(old_block)] == old_block
         ]
-        if len(hits) != 1:
-            return None
-        anchor = hits[0] + len(old_block)  # insertion point
+        if len(exact_hits) == 1:
+            start_in_file = exact_hits[0]
+            first_ch = change_indices[0]
+            last_ch = change_indices[-1]
+            lead_old = sum(1 for ln in body[:first_ch] if ln[:1] in (" ", "-"))
+            core_old = sum(
+                1 for ln in body[first_ch: last_ch + 1] if ln[:1] in (" ", "-")
+            )
+            core_start = start_in_file + lead_old
+            core_end = core_start + core_old
+            head = max(0, core_start - context)
+            lead = [" " + ln for ln in file_lines[head:core_start]]
+            core: list[str] = []
+            cursor = core_start
+            for ln in body[first_ch: last_ch + 1]:
+                tag = ln[:1]
+                if tag == " ":
+                    core.append(" " + file_lines[cursor])
+                    cursor += 1
+                elif tag == "-":
+                    core.append("-" + file_lines[cursor])
+                    cursor += 1
+                elif tag == "+":
+                    core.append(ln)
+            tail = [" " + ln for ln in file_lines[core_end: core_end + context]]
+            ordered = lead + core + tail
+            old_n = sum(1 for ln in ordered if ln[:1] in (" ", "-"))
+            new_n = sum(1 for ln in ordered if ln[:1] in (" ", "+"))
+            return f"@@ -{head + 1},{old_n} +{head + 1},{new_n} @@", ordered
 
+    # Fallback when the model paraphrased context lines: only safe when all
+    # edits form a single contiguous block anchored uniquely on removed lines.
+    has_inner_context = any(
+        ln[:1] == " " for ln in body[change_indices[0]: change_indices[-1] + 1]
+    )
+    removed = [ln[1:] for ln in body if ln[:1] == "-"]
+    if not removed or has_inner_context:
+        return None
+    added = [ln[1:] for ln in body if ln[:1] == "+"]
+    hits = [
+        idx for idx in range(len(file_lines) - len(removed) + 1)
+        if file_lines[idx: idx + len(removed)] == removed
+    ]
+    if len(hits) != 1:
+        return None
+    anchor = hits[0]
     head = max(0, anchor - context)
     lead = [" " + ln for ln in file_lines[head:anchor]]
     removed_lines = ["-" + ln for ln in file_lines[anchor: anchor + len(removed)]]
