@@ -2413,6 +2413,7 @@ class CourseVulnGymBatchRunner:
                         enable_tiered_escalation=(
                             self.enable_tiered_escalation
                             and self.escalation_llm is not None),
+                        max_output_tokens=self.max_output_tokens,
                     )
                 )
             except Exception as exc:

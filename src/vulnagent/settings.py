@@ -250,6 +250,12 @@ class Settings(BaseSettings):
     # a semantic index build cannot exhaust the chat task budget. 150k tokens
     # covers a BM25-prefiltered 250-chunk build on a large repository.
     model_task_embed_token_budget: int = 150_000
+    # Interactive localization isolates exploration (``task:<scope>:explore``)
+    # and independent Skeptic review (``task:<scope>:skeptic``) chat quotas.
+    model_task_explore_request_budget: int = 20
+    model_task_explore_token_budget: int = 45_000
+    model_task_skeptic_request_budget: int = 25
+    model_task_skeptic_token_budget: int = 20_000
     model_batch_request_budget: int = 150
     # No trusted pre-send token upper bound exists, so N concurrent attempts can
     # each pass the same balance check. This caps how many are in flight per

@@ -2802,6 +2802,7 @@ async def interactive_localize_with_code_browser(
     target_micro_exec_top_k: int = 8,
     escalation_llm: Any | None = None,
     enable_tiered_escalation: bool = False,
+    max_output_tokens: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Multi-turn interactive localization using ``WorkspaceCodeBrowser``.
 
@@ -3169,7 +3170,11 @@ async def interactive_localize_with_code_browser(
             reviewed_usage_records=reviewed_usage_records,
             reviewed_attempt_records=reviewed_attempt_records,
             task_scope_prefix=task_scope_prefix,
-            max_model_output_tokens=2048 if audit_has_packets else 2560,
+            max_model_output_tokens=(
+                min(4096, max(1024, int(max_output_tokens)))
+                if max_output_tokens is not None and int(max_output_tokens) > 0
+                else (2048 if audit_has_packets else 2560)
+            ),
         )
 
     _add_phase_timing(phase_timings, "pre_retrieval", phase_started)
@@ -3221,7 +3226,11 @@ async def interactive_localize_with_code_browser(
             max_tool_calls_per_turn=4,
             max_tool_output_chars=3600,
             max_stalled_turns=2,
-            max_output_tokens=2048 if audit_has_packets else 2560,
+            max_output_tokens=(
+                min(4096, max(1024, int(max_output_tokens)))
+                if max_output_tokens is not None and int(max_output_tokens) > 0
+                else (2048 if audit_has_packets else 2560)
+            ),
             # Single-explorer mode has no outer asyncio.wait_for branch; give
             # every exploration and forced-final request a >=120s transport
             # deadline instead of cancelling it mid-flight on the shared gateway.

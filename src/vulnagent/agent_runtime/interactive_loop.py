@@ -38,6 +38,8 @@ from vulnagent.llm.base import (
     provider_attempt_dicts,
 )
 from vulnagent.llm.budget import BudgetExhaustedError
+from vulnagent.llm.remote_policy import RemoteCallDenied
+from vulnagent.llm.spend_ledger import SpendBlocked
 from vulnagent.llm.task_deadline import request_deadline_scope
 from vulnagent.llm.observability import (
     ModelCallRecorder,
@@ -1409,7 +1411,7 @@ class InteractiveAgentLoop:
                     error_category=None,
                 )
                 return resp, "", False
-            except BudgetExhaustedError as exc:
+            except (BudgetExhaustedError, SpendBlocked, RemoteCallDenied) as exc:
                 self._record_observability_call(
                     turn=turn_idx,
                     protocol_mode="native_tools",
@@ -1418,9 +1420,13 @@ class InteractiveAgentLoop:
                     started_at=call_started_iso,
                     duration_ms=int((time.monotonic() - call_clock) * 1000),
                     response=None,
-                    error_category="budget_exhausted",
+                    error_category=(
+                        "remote_call_denied"
+                        if isinstance(exc, RemoteCallDenied)
+                        else "budget_exhausted"
+                    ),
                 )
-                return None, f"BudgetExhaustedError: {str(exc)[:160]}", True
+                return None, f"{type(exc).__name__}: {str(exc)[:160]}", True
             except Exception as exc:
                 err_usage = getattr(exc, "usage", None)
                 usage_records.append(
@@ -2388,8 +2394,8 @@ class InteractiveAgentLoop:
                 if action not in {"call_tool", "finish", "record_fact"}:
                     raise ValueError(f"unsupported action: {action!r}")
                 return parsed, "", False
-            except BudgetExhaustedError as exc:
-                return None, f"BudgetExhaustedError: {str(exc)[:160]}", True
+            except (BudgetExhaustedError, SpendBlocked, RemoteCallDenied) as exc:
+                return None, f"{type(exc).__name__}: {str(exc)[:160]}", True
             except Exception as exc:
                 err_usage = getattr(exc, "usage", None)
                 if usage_records is not None:

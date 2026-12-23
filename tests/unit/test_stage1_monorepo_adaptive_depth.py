@@ -136,3 +136,56 @@ def test_slice_first_falls_back_to_unguarded_slices_when_relevance_is_zero(tmp_p
     assert telemetry["packets_selected"] == 1
     assert telemetry["slice_selected"] == 1
     assert telemetry["status"] == "reviewed"
+
+
+def test_settings_expose_explore_and_skeptic_task_budgets(tmp_path: Path) -> None:
+    from vulnagent.llm.spend_ledger import SpendLedger
+    from vulnagent.settings import Settings
+
+    settings = Settings(
+        _env_file=None,
+        model_spend_ledger_path=str(tmp_path / "spend.sqlite3"),
+        model_task_explore_token_budget=160_000,
+        model_task_explore_request_budget=40,
+        model_task_skeptic_token_budget=35_000,
+        model_task_skeptic_request_budget=25,
+    )
+    ledger = SpendLedger.from_settings(settings)
+    explore_scope = ledger.ensure_explore_task_scope("run1:entry-1")
+    skeptic_scope = ledger.ensure_skeptic_task_scope("run1:entry-1")
+    assert explore_scope == "task:run1:entry-1:explore"
+    assert skeptic_scope == "task:run1:entry-1:skeptic"
+    snap = ledger.snapshot()
+    by_scope = {row["scope"]: row for row in snap["quotas"]}
+    assert by_scope[explore_scope]["tokens_left"] == 160_000
+    assert by_scope[explore_scope]["calls_left"] == 40
+    assert by_scope[skeptic_scope]["tokens_left"] == 35_000
+    assert by_scope[skeptic_scope]["calls_left"] == 25
+
+
+def test_interactive_loop_stops_immediately_on_spend_blocked() -> None:
+    from vulnagent.agent_runtime.interactive_loop import (
+        InteractiveAgentLoop,
+        InteractiveLoopConfig,
+    )
+    from vulnagent.llm.base import LLMCapabilities
+    from vulnagent.llm.spend_ledger import SpendBlocked
+
+    class _BlockedNativeLLM:
+        capabilities = LLMCapabilities(native_tool_calling=True)
+        calls = 0
+
+        async def chat_with_tools(self, messages, **kwargs):
+            self.calls += 1
+            raise SpendBlocked("quota_missing_or_exhausted:task:r1:e1:explore")
+
+    llm = _BlockedNativeLLM()
+    loop = InteractiveAgentLoop(
+        llm,  # type: ignore[arg-type]
+        tools={},
+        config=InteractiveLoopConfig(max_turns=6, max_stalled_turns=3, use_native_tools=True),
+    )
+    res = asyncio.run(loop.run(objective="Locate entry and sink"))
+    assert llm.calls == 1
+    assert res.stop_reason == "budget_exhausted"
+    assert any("SpendBlocked" in e for e in res.model_errors)
