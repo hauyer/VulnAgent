@@ -1190,10 +1190,10 @@ def _rank_interactive_findings_for_top_k(
         "interactive_code_browser:single_explorer",
         "interactive_code_browser:ensemble_consensus",
         "interactive_code_browser:selective_deep_wave",
-        "interactive_code_browser:cross_wave_bridge",
         "interactive_code_browser:workflow_trigger_sink",
     }
     backtrack_origins = {
+        "interactive_code_browser:cross_wave_bridge",
         "interactive_code_browser:caller_backtrack_hop2",
         "interactive_code_browser:caller_backtrack_hop1",
         "interactive_code_browser:caller_backtrack",
@@ -2495,9 +2495,9 @@ async def _run_dual_parallel_localization(
                 "sources": set(base["sources"]) | set(alt_rec["sources"]),
                 "ranks": {},
                 "graph_supported": bool(base["graph_supported"] or alt_rec["graph_supported"]),
-                "is_primary": True,
+                "is_primary": False,
                 "grounded": bool(base.get("grounded") and alt_rec.get("grounded")),
-                "score": round(float(base["score"]) - 0.15, 4),
+                "score": round(float(base["score"]) - 0.8, 4),
             }
             candidates[key] = rec
             derived.append(rec)
@@ -2649,6 +2649,29 @@ async def _run_dual_parallel_localization(
             derived.append(rec)
             caller_backtrack_hop1_added += 1
             added_for_fn += 1
+            # When the callsite sits inside a nested callback/closure, also emit
+            # the outermost top-level exported/public enclosing handler line.
+            outer_c_line = _outermost_enclosing_start(c_file, c_line)
+            if (
+                outer_c_line is not None
+                and abs(outer_c_line - c_line) > 5
+                and not _near_any(c_file, outer_c_line, co_f, co_l)
+            ):
+                outer_key = (c_file, outer_c_line, co_f, co_l)
+                outer_rec = {
+                    "key": outer_key,
+                    "origin": "interactive_code_browser:caller_backtrack_hop1",
+                    "note": f"hop1 outer handler of {fn_name} -> {base['note']}"[:160],
+                    "sources": set(base["sources"]),
+                    "ranks": {},
+                    "graph_supported": True,
+                    "is_primary": False,
+                    "grounded": base.get("grounded", False),
+                    "score": round(base["score"] - 0.85, 4),
+                }
+                candidates[outer_key] = outer_rec
+                derived.append(outer_rec)
+                caller_backtrack_hop1_added += 1
             enc_text = str(enc.get("text") or "") if isinstance(enc, dict) else ""
             if not is_boundary_location(c_file, c_line, symbols=_symbols_for(c_file), line_text=enc_text):
                 hop1_non_boundary.append((c_file, c_line))

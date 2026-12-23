@@ -441,3 +441,28 @@ def test_single_file_library_top5_prefers_distinct_primary_sinks_over_anchors() 
     # All 4 distinct-bucket primaries (including 321->938) must enter Top-5 ahead of anchors!
     assert any(item["critical_operation"]["line"] == 938 for item in top5)
     assert sum(1 for item in top5 if "anchor" not in item["origin"]) == 4
+
+
+def test_workflow_advisory_skips_unrelated_code_slice_fallback(tmp_path: Path) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "pip.go").write_text("package pip\nfunc run() {\n}\n", encoding="utf-8")
+    bundle = {
+        "auth_gaps": [],
+        "slices": [{
+            "packet_id": "slice-pip",
+            "entry_file": "pkg/pip.go", "entry_line": 2,
+            "sink_file": "pkg/pip.go", "sink_line": 2,
+            "sink_kind": "command", "sink_symbol": "exec.Command",
+            "entry_label": "run", "score": 45.0, "unguarded": True,
+            "hop_count": 1, "cwe_guess": "CWE-78",
+        }],
+        "configs": [],
+    }
+    llm = _StubLLM('[{"packet_id":"slice-pip","vulnerable":true}]')
+    public = {"vuln_title": "GitHub Actions workflow command injection via pull_request_target"}
+    findings, telemetry, _ = asyncio.run(
+        review_audit_bundle_with_llm(bundle, tmp_path, llm, public)
+    )
+    assert findings == []
+    assert telemetry["status"] == "skipped_no_relevant_packets"
+    assert len(llm.prompts) == 0

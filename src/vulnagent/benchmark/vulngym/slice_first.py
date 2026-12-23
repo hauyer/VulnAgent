@@ -871,18 +871,26 @@ async def review_audit_bundle_with_llm(
             )[:min(4, cap)]
             selected = family_fallback
         if not selected and all_entries:
-            # General fallback when advisory tokens do not literally match
-            # route/symbol names (common in large monorepos): only fall back to
-            # high-score unguarded dataflow slices (never irrelevant auth_gaps).
-            unguarded_slices = [
-                item for item in all_entries
-                if item["kind"] == "slice" and bool(item["packet"].get("unguarded"))
-            ]
-            if unguarded_slices:
-                selected = sorted(
-                    unguarded_slices,
-                    key=lambda item: (-float(item["score"] or 0.0), item["packet_id"]),
-                )[:min(4, cap)]
+            # Do not inject unrelated application code slices into CI/workflow
+            # advisories when zero packets matched the advisory wording.
+            adv_low = _advisory_text(public).lower()
+            is_workflow_advisory = any(
+                tok in adv_low
+                for tok in ("github actions", "workflow", "action.yml", "action.yaml", ".github/")
+            )
+            if not is_workflow_advisory:
+                # General fallback when advisory tokens do not literally match
+                # route/symbol names (common in large monorepos): only fall back to
+                # high-score unguarded dataflow slices (never irrelevant auth_gaps).
+                unguarded_slices = [
+                    item for item in all_entries
+                    if item["kind"] == "slice" and bool(item["packet"].get("unguarded"))
+                ]
+                if unguarded_slices:
+                    selected = sorted(
+                        unguarded_slices,
+                        key=lambda item: (-float(item["score"] or 0.0), item["packet_id"]),
+                    )[:min(4, cap)]
     auth_entries = [e for e in selected if e["kind"] == "auth_gap"]
     slice_entries = [e for e in selected if e["kind"] == "slice"]
     config_entries = [e for e in selected if e["kind"] == "config"]
