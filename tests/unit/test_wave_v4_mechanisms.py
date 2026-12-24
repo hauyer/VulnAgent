@@ -218,8 +218,10 @@ freed by thread T0 here:
 
 
 def test_run_patch_loop_parser_supports_overlay_build() -> None:
-    from experiments.run_patch_loop import build_parser
+    from experiments.run_patch_loop import build_parser, safe_receipt_candidate_id
 
+    assert safe_receipt_candidate_id("arvo:1972") == "arvo-1972"
+    assert safe_receipt_candidate_id("arvo-40617") == "arvo-40617"
     parser = build_parser()
     args = parser.parse_args([
         "--task", "arvo:22244",

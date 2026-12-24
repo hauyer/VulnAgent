@@ -67,6 +67,12 @@ def _posix(value: str) -> str:
     return str(value).replace("\\", "/")
 
 
+def safe_receipt_candidate_id(task: str) -> str:
+    """Normalise a CLI ``--task`` (e.g. ``arvo:1972``) into a filesystem-safe receipt ID."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", str(task or "").strip()).strip("-")
+    return cleaned or "candidate"
+
+
 _PLANNER_MODEL_ALIASES = {
     "fast": "deepseek-v4-flash",
     "deep": "deepseek-v4.1-flash",
@@ -1006,6 +1012,7 @@ async def main_async(args: argparse.Namespace) -> int:
     commitment = None
     receipt_reader = None
     baseline_build_sha = ""
+    receipt_candidate_id = safe_receipt_candidate_id(args.task)
     if args.behavior_receipts:
         if not args.baseline_dir and not args.baseline_local_dir:
             raise SystemExit(
@@ -1039,7 +1046,7 @@ async def main_async(args: argparse.Namespace) -> int:
         receipts_root = out_root / "receipts" / generation_run_id
         commitment = freeze_suite(
             root=receipts_root, task_id=args.task,
-            candidate_id=args.task, suite=suite)
+            candidate_id=receipt_candidate_id, suite=suite)
         receipt_reader = reader_for(receipts_root)
         (out_root / "baseline_suite.json").write_text(
             json.dumps({**suite.as_dict(),
@@ -1618,7 +1625,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 seen_build_shas.add(warm_build_sha)
             outcome = await patch_port.verify_and_patch(
                 PatchVerificationRequest(
-                    candidate_id=args.task,
+                    candidate_id=receipt_candidate_id,
                     project=args.project,
                     image=args.image,
                     fuzzer=args.fuzzer,
