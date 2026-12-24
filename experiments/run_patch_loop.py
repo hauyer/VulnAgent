@@ -78,7 +78,7 @@ _PLANNER_MODEL_ALIASES = {
     "deep": "deepseek-v4.1-flash",
 }
 _DEEP_PROMPT_CHAR_BUDGET = 24000
-_DEEP_REQUEST_OPTIONS = {"max_tokens": 8192, "reasoning_effort": "low"}
+_DEEP_REQUEST_OPTIONS = {"max_tokens": 6144, "reasoning_effort": "low"}
 
 
 def stress_is_clean(stress_record: dict | None) -> bool:
@@ -876,7 +876,7 @@ def format_stress_failure(stress_record: dict) -> str:
     return "\n".join(lines)
 
 
-def feedback_for(outcome, *, patch_diff: str = "") -> str:
+def feedback_for(outcome, *, patch_diff: str = "", ownership_map: str = "") -> str:
     """Build the next-round feedback from what really happened.
 
     Takes a ``PatchVerificationOutcome`` from the shared
@@ -924,6 +924,8 @@ def feedback_for(outcome, *, patch_diff: str = "") -> str:
             if stack:
                 lines.extend([f"[{key} allocation stack]", stack])
                 break
+        if str(ownership_map or "").strip():
+            lines.append(str(ownership_map))
         if str(patch_diff or "").strip():
             lines.extend([
                 "[previous patch diff that introduced/left the leak]",
@@ -1507,7 +1509,18 @@ async def main_async(args: argparse.Namespace) -> int:
                         note=round_previous.note,
                     )
             if round_incremental_base is not None:
-                if round_incremental_base.get("kind") == "crash_signature_progressed":
+                if round_incremental_base.get("kind") == "leak_cleanup_on_crash_free_base":
+                    inc_note = (
+                        "CRASH-FREE LEAK-CLEANUP BASE (round "
+                        f"{round_incremental_base.get('round')}): the source "
+                        "snapshot ALREADY contains your compiled patch that "
+                        "eliminated the crash (poc_after=0) but LeakSanitizer "
+                        "still reports a leak. Keep the crash fix intact and add "
+                        "only the missing thread synchronisation / ownership "
+                        "cleanup on the existing free paths to eliminate the "
+                        "leak; do NOT revert the crash fix and do NOT delete "
+                        "existing free() calls.\n")
+                elif round_incremental_base.get("kind") == "crash_signature_progressed":
                     round_crash_log = str(
                         round_incremental_base.get("progressed_crash_log")
                         or crash_log)
@@ -1973,6 +1986,32 @@ async def main_async(args: argparse.Namespace) -> int:
                             f"{best_crashes}; keeping prior best")
                 elif (
                     outcome.applied
+                    and poc_clear
+                    and outcome.leak_check_status != "clean"
+                    and (
+                        best_incremental is None
+                        or best_incremental.get("kind") in (
+                            "crash_signature_progressed",
+                            "leak_cleanup_on_crash_free_base",
+                        )
+                    )
+                ):
+                    best_incremental = {
+                        "kind": "leak_cleanup_on_crash_free_base",
+                        "round": round_index,
+                        "patch_text": anchored,
+                        "variant_crashes": 0,
+                        "ft_baseline": outcome.ft_baseline,
+                        "ft_fixed": outcome.ft_fixed,
+                        "patch_sha256": patch_sha,
+                    }
+                    record["incremental_best_retained"] = True
+                    record["incremental_kind"] = (
+                        "leak_cleanup_on_crash_free_base")
+                    (out_root / "incremental_best_patch.diff").write_text(
+                        anchored, encoding="utf-8", newline="\n")
+                elif (
+                    outcome.applied
                     and not poc_clear
                     and "poc_still_triggers" in set(outcome.reasons or ())
                     and bool((outcome.semantic_audit or {}).get("passed", True))
@@ -2065,7 +2104,33 @@ async def main_async(args: argparse.Namespace) -> int:
             best_stress_clean = True
         else:
             best_stress_clean = False
-        feedback = feedback_for(best_outcome, patch_diff=best_anchored)
+        leak_ownership_map = ""
+        if ("leak_detected" in set(getattr(best_outcome, "reasons", []) or [])
+                and source_root is not None):
+            try:
+                from vulnagent.research.code_browser import WorkspaceCodeBrowser
+                from vulnagent.verification.leak_ownership import (
+                    LeakOwnershipContextBuilder,
+                )
+                _leak_logs = dict(getattr(best_outcome, "logs", {}) or {})
+                _leak_text = ""
+                for _key in ("leak_poc", "leak_corpus"):
+                    _leak_path = _leak_logs.get(_key) or ""
+                    if _leak_path and Path(_leak_path).is_file():
+                        _leak_text = Path(_leak_path).read_text(
+                            encoding="utf-8", errors="replace")
+                        break
+                if _leak_text:
+                    _browser = WorkspaceCodeBrowser(source_root)
+                    leak_ownership_map = LeakOwnershipContextBuilder(
+                        source_root).build(
+                        _leak_text,
+                        lambda query: _browser.search_text(query, max_hits=20))
+            except Exception:  # noqa: BLE001 - feedback stays valid without map
+                leak_ownership_map = ""
+        feedback = feedback_for(
+            best_outcome, patch_diff=best_anchored,
+            ownership_map=leak_ownership_map)
         if best_stress is not None and not best_stress_clean:
             feedback = format_stress_failure(best_stress) + "\n" + feedback
         if best_outcome.patched_build_sha256 and (
@@ -2173,7 +2238,7 @@ async def main_async(args: argparse.Namespace) -> int:
         "planner_round": planner_round,
         "planner_request_options": {
             "reasoning_effort": "low",
-            "max_tokens": 8192,
+            "max_tokens": 6144,
             "timeout_seconds": planner_timeout,
             "prompt_char_budget": _DEEP_PROMPT_CHAR_BUDGET,
         },
