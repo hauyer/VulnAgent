@@ -373,6 +373,7 @@ class BehaviorProducer:
             producer_id=producer,
             observation_manifest_sha256=manifest.digest(),
             schema=BEHAVIOR_RECEIPT_SCHEMA,
+            driver_mode=self.driver_mode,
         )
         expected = BehaviorExpectation(
             task_id=commitment.task_id,

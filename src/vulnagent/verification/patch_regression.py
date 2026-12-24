@@ -216,6 +216,7 @@ class PatchRegressionGate:
         ft_fixed: int | None,
         notes: str = "",
         oracle_functional_ok: bool | None = None,
+        coverage_gate_mode: str = "",
         leak_status: str = LEAK_NOT_RUN,
         semantic_passed: bool | None = None,
         execution_evidence_ok: bool = False,
@@ -249,6 +250,12 @@ class PatchRegressionGate:
         pov_ok = pov_triggers_on_fixed is False
         crashes_ok = new_crashes_on_fixed is False
         cov_ok = self._coverage_ok(ft_baseline, ft_fixed)
+        if (str(coverage_gate_mode or "") == "per_file_behavior_suite"
+                and oracle_functional_ok is True
+                and new_crashes_on_fixed is False):
+            # Per-file AFL/standalone drivers have no libFuzzer ft counters;
+            # a trusted per-file behavior receipt is the coverage evidence.
+            cov_ok = True
         oracle_ok = oracle_functional_ok is True
         leaks_ok = leak_status == LEAK_CLEAN
 

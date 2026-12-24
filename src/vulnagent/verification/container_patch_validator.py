@@ -355,25 +355,6 @@ class ContainerPatchValidator:
             summarize_ft_samples,
         )
 
-        per_file_corpus = (
-            'for f in /corpus/*; do [ -f "$f" ] || continue; '
-            f"/out/{fuzzer} \"$f\"; "
-            'rc=$?; [ $rc -eq 0 ] || echo PER_FILE_FAIL=$rc; done'
-        )
-        probe_corpus = (
-            'eval "$(grep \'^export \' /bin/arvo)"; '
-            f"/out/{fuzzer} /ws/poc.bin > /tmp/poc_before.txt 2>&1; "
-            "echo POC_BEFORE_RC=$?; cat /tmp/poc_before.txt; "
-            + (
-                per_file_corpus
-                if driver_mode == "per_file_afl"
-                else (
-                    "for i in 1 2; do "
-                    f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} 2>&1 | "
-                    "grep -m1 'INITED' || true; done"
-                )
-            )
-        )
         base = [
             self.docker, "run", "--pull=never", "--rm", "--network", "none",
             "-v", f"{ws}:/ws",
@@ -395,11 +376,40 @@ class ContainerPatchValidator:
         )
         from vulnagent.sandbox.warm_arvo_container import parse_driver_mode
         try:
-            driver_mode = parse_driver_mode(out_id)
+            if "DRIVER_PROBE=" in str(out_id or ""):
+                probe_text = "\n".join(
+                    line[len("DRIVER_PROBE="):]
+                    for line in str(out_id).splitlines()
+                    if line.startswith("DRIVER_PROBE="))
+                driver_mode = parse_driver_mode(probe_text)
+            else:
+                # Runner without a probe channel (injected test doubles or a
+                # restricted image): keep the legacy libFuzzer path instead of
+                # silently downgrading an unprobed binary.
+                driver_mode = "libfuzzer"
         except Exception:  # noqa: BLE001 - probe failure fails closed
             driver_mode = "per_file_afl"
         vuln_sha = parse_pristine_sha(out_id)
 
+        per_file_corpus = (
+            'for f in /corpus/*; do [ -f "$f" ] || continue; '
+            f"/out/{fuzzer} \"$f\"; "
+            'rc=$?; [ $rc -eq 0 ] || echo PER_FILE_FAIL=$rc; done'
+        )
+        probe_corpus = (
+            'eval "$(grep \'^export \' /bin/arvo)"; '
+            f"/out/{fuzzer} /ws/poc.bin > /tmp/poc_before.txt 2>&1; "
+            "echo POC_BEFORE_RC=$?; cat /tmp/poc_before.txt; "
+            + (
+                per_file_corpus
+                if driver_mode == "per_file_afl"
+                else (
+                    "for i in 1 2; do "
+                    f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} 2>&1 | "
+                    "grep -m1 'INITED' || true; done"
+                )
+            )
+        )
         rc_base, out_base, st_base = self._run_step(
             "baseline_probe", base + [probe_corpus], out_dir,
             container_name=f"{run_id}-base", log_name="poc_before.log",
@@ -598,16 +608,19 @@ class ContainerPatchValidator:
             "behavior_regression": behavior,
         })
 
-        if (driver_mode == "per_file_afl"
-                and behavior.get("functional_validation") is True
-                and regression_rc == 0 and not new_crashes):
-            ft_fixed = ft_baseline
+        per_file_gate = (
+            "per_file_behavior_suite"
+            if driver_mode == "per_file_afl"
+            and behavior.get("functional_validation") is True
+            and regression_rc == 0 and not new_crashes
+            else "")
         regression = self.gate.evaluate(
             candidate_id=candidate_id,
             pov_triggers_on_fixed=not replay_clean,
             new_crashes_on_fixed=new_crashes,
             ft_baseline=ft_baseline,
             ft_fixed=ft_fixed,
+            coverage_gate_mode=per_file_gate,
             notes=(
                 "poc_after_rc=" + str(poc_rc)
                 + f"; compile_rc_ok={compile_ok}"

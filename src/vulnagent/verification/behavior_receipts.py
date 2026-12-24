@@ -187,6 +187,7 @@ def _parse_receipt(value: dict[str, Any]) -> BehaviorReceipt:
             observation_manifest_sha256=str(
                 value.get("observation_manifest_sha256") or ""),
             schema=schema,
+            driver_mode=str(value.get("driver_mode") or "libfuzzer"),
         )
     except ValueError as exc:
         raise BehaviorReceiptUnavailable("malformed_receipt", detail=str(exc)) from exc

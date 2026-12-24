@@ -466,12 +466,14 @@ def publish_observations(
     observation_run_id: str,
     runner: Callable[[Path, float], BehaviorRunResult],
     producer_id: str = PRODUCER_ID,
+    driver_mode: str = "libfuzzer",
 ) -> Path:
     """Run the frozen suite on the patched build and publish T1-T3 records."""
     producer = BehaviorProducer(
         root, producer_id=producer_id, runner_fn=runner,
         allowed_producer_ids=(producer_id,),
-        timeout_seconds=_OBSERVATION_TIMEOUT)
+        timeout_seconds=_OBSERVATION_TIMEOUT,
+        driver_mode=driver_mode)
     binding = producer.bind_patched_build(
         commitment,
         patch_sha256=patch_sha256,

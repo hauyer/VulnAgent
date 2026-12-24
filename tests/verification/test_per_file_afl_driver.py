@@ -182,3 +182,144 @@ def test_per_file_afl_stress_crashing_variant_bypassed(tmp_path) -> None:
         tmp_path, producer_id="p", runner_fn=runner,
         driver_mode="per_file_afl")
     assert per_file.driver_mode == "per_file_afl"
+
+
+def test_receipt_driver_mode_roundtrip(tmp_path) -> None:
+    from vulnagent.verification.behavior_regression import (
+        BehaviorReceipt,
+        LegalSampleResult,
+    )
+
+    receipt = BehaviorReceipt(
+        candidate_id="c1", patched_build_sha256="a" * 64, run_id="r1",
+        required_indices=(0,),
+        results=(LegalSampleResult(index=0, path="s0", required=True, status="pass",
+                          reason="ok", return_code=0),),
+        task_id="t1", suite_sha256="b" * 64, producer_id="p",
+        observation_manifest_sha256="c" * 64,
+        driver_mode="per_file_afl",
+    )
+    assert receipt.as_dict()["driver_mode"] == "per_file_afl"
+    legacy = BehaviorReceipt(
+        candidate_id="c1", patched_build_sha256="a" * 64, run_id="r1",
+        required_indices=(0,),
+        results=(LegalSampleResult(index=0, path="s0", required=True, status="pass",
+                          reason="ok", return_code=0),),
+    )
+    assert legacy.as_dict()["driver_mode"] == "libfuzzer"
+
+
+def test_ft_not_collapsed_per_file_gate() -> None:
+    import importlib.util
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location(
+        "run_patch_loop_ft", "experiments/run_patch_loop.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    per_file = SimpleNamespace(
+        ft_baseline=None, ft_fixed=None,
+        certificate={
+            "driver_mode": "per_file_afl",
+            "coverage_gate_mode": "per_file_behavior_suite",
+            "baseline_confirmed": True,
+            "regression_exit_code": 0,
+            "new_crashes_on_fixed": False,
+        })
+    assert module.ft_not_collapsed(per_file) is True
+    crashed = SimpleNamespace(
+        ft_baseline=None, ft_fixed=None,
+        certificate={
+            "driver_mode": "per_file_afl",
+            "coverage_gate_mode": "per_file_behavior_suite",
+            "baseline_confirmed": True,
+            "regression_exit_code": 0,
+            "new_crashes_on_fixed": True,
+        })
+    assert module.ft_not_collapsed(crashed) is False
+    libfuzzer = SimpleNamespace(
+        ft_baseline=100, ft_fixed=100, certificate={"driver_mode": "libfuzzer"})
+    assert module.ft_not_collapsed(libfuzzer) is True
+
+
+def test_validator_per_file_end_to_end(tmp_path) -> None:
+    """Full validate() with a fake runner proving per-file commands and gates."""
+    import json
+
+    from vulnagent.verification.container_patch_validator import (
+        ContainerPatchValidator,
+    )
+
+    poc = tmp_path / "poc.bin"
+    poc.write_bytes(b"PCAP")
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "s0").write_bytes(b"seed0")
+    (corpus / "s1").write_bytes(b"seed1")
+
+    scripts: list[str] = []
+    vul_sha = "a" * 64
+    patched_sha = "b" * 64
+
+    def runner(argv, *, timeout=0.0):
+        argv = list(argv)
+        if argv[:2] == ["docker", "rm"]:
+            return 0, ""
+        script = argv[-1]
+        ws = ""
+        for index, token in enumerate(argv):
+            if token == "-v" and index + 1 < len(argv):
+                host, _, target = argv[index + 1].rpartition(":")
+                if target.split(":", 1)[0] == "/ws":
+                    ws = host
+        if "POC_BEFORE_RC" in script:
+            scripts.append(script)
+            return 0, (
+                "POC_BEFORE_RC=1\n"
+                "==7==ERROR: AddressSanitizer: heap-buffer-overflow\n"
+            )
+        if "COMPILE_RC" in script:
+            scripts.append(script)
+            if ws:
+                base = __import__("pathlib").Path(ws)
+                (base / "compile.log").write_text("ok\n", encoding="utf-8")
+                (base / "poc_after.log").write_text("INFO: done\n", encoding="utf-8")
+                (base / "corpus_regression.log").write_text("ok\n", encoding="utf-8")
+                (base / "leak_poc.log").write_text("INFO: done\n", encoding="utf-8")
+                (base / "leak_corpus.log").write_text("ok\n", encoding="utf-8")
+            return 0, (
+                "COMPILE_RC=0\n"
+                f"SHA256={patched_sha}\n"
+                "POC_RC=0\nREG_RC=0\nLEAK_POC_RC=0\nLEAK_CORPUS_RC=0\n"
+            )
+        if "DRIVER_PROBE" in script:
+            return 0, f"SHA256={vul_sha}\nDRIVER_PROBE=usage: fuzz_reader [file]\n"
+        return 0, f"SHA256={vul_sha}\n"
+
+    def receipt(candidate_id, build, **kwargs):
+        from vulnagent.verification.behavior_regression import (
+            BehaviorReceipt,
+            LegalSampleResult,
+        )
+        return BehaviorReceipt(
+            candidate_id=candidate_id, patched_build_sha256=build, run_id="r",
+            required_indices=(0,),
+            results=(LegalSampleResult(
+                index=0, path="s0", required=True, status="pass",
+                reason="ok", executed=True, return_code=0,
+                sha256_matched=True),),
+            driver_mode="per_file_afl",
+        )
+
+    validator = ContainerPatchValidator(runner=runner, behavior_reader=receipt)
+    outcome = validator.validate(
+        image="n132/arvo:1-vul", fuzzer="fuzz_reader", poc=poc,
+        corpus_dir=corpus, patch_text="--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n",
+        out_dir=tmp_path / "out", project="demo", candidate_id="arvo:1",
+        task_id="task-1")
+    cert = json.loads((tmp_path / "out" / "patch_certificate.json").read_text())
+    assert cert["driver_mode"] == "per_file_afl"
+    assert cert["coverage_gate_mode"] == "per_file_behavior_suite"
+    assert outcome.verified is True
+    assert all("-runs=0" not in s for s in scripts)
+    assert sum('for f in /corpus/*' in s for s in scripts) == 2

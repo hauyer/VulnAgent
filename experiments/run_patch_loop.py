@@ -110,6 +110,14 @@ def ft_not_collapsed(outcome: object) -> bool:
     Unknown baseline/fixed values are conservative: a patch cannot be kept
     as an incremental best-so-far without measured non-collapsed coverage.
     """
+    cert = getattr(outcome, "certificate", None)
+    if isinstance(cert, dict):
+        if (cert.get("coverage_gate_mode") == "per_file_behavior_suite"
+                and cert.get("driver_mode") == "per_file_afl"
+                and cert.get("baseline_confirmed") is True
+                and cert.get("regression_exit_code") == 0
+                and not cert.get("new_crashes_on_fixed")):
+            return True
     base = getattr(outcome, "ft_baseline", None)
     fixed = getattr(outcome, "ft_fixed", None)
     if not isinstance(base, (int, float)) or not isinstance(fixed, (int, float)):
@@ -1110,7 +1118,8 @@ def prepare_behavior_receipt(
                 image=image, project=project, fuzzer=fuzzer),
             build_run_id=f"warm-build-{uuid.uuid4().hex[:10]}",
             observation_run_id=f"obs-{uuid.uuid4().hex[:10]}",
-            runner=runner)
+            runner=runner,
+            driver_mode=str(getattr(warm, "driver_mode", "") or "libfuzzer"))
     except Exception as exc:  # noqa: BLE001 - recorded, never a pass
         record["status"] = "publish_failed"
         record["error"] = f"{type(exc).__name__}: {exc}"
@@ -1321,6 +1330,14 @@ async def main_async(args: argparse.Namespace) -> int:
             startup_timeout=300.0,
             overlay_build=bool(getattr(args, "overlay_build", False)),
         ).start()
+        try:
+            driver_mode = warm.detect_driver_mode()
+        except Exception:  # noqa: BLE001 - fail closed to per-file mode
+            driver_mode = "per_file_afl"
+        (out_root / "driver_mode.json").write_text(
+            json.dumps({"driver_mode": driver_mode, "fuzzer": args.fuzzer},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8")
         if suite is not None:
             baseline_build_sha = warm.binary_sha256()
             warm.snapshot_src()
@@ -2279,6 +2296,7 @@ async def main_async(args: argparse.Namespace) -> int:
             for r in rounds
             if r.get("crash_signature_progressed")
         ],
+        "driver_mode": driver_mode if warm is not None else "",
         "baseline_suite": (suite.as_dict() if suite is not None else None),
         "baseline_suite_sha256": (
             commitment.suite_sha256 if commitment is not None else ""),

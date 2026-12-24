@@ -319,6 +319,7 @@ class BehaviorReceipt:
     producer_id: str = ""
     observation_manifest_sha256: str = ""
     schema: str = BEHAVIOR_RECEIPT_SCHEMA
+    driver_mode: str = "libfuzzer"
 
     def __post_init__(self) -> None:
         indices = tuple(self.required_indices)
@@ -340,6 +341,7 @@ class BehaviorReceipt:
             "observation_manifest_sha256": self.observation_manifest_sha256,
             "run_id": self.run_id,
             "required_indices": list(self.required_indices),
+            "driver_mode": str(self.driver_mode or "libfuzzer"),
         }
 
 
