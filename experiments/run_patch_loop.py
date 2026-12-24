@@ -81,6 +81,14 @@ _DEEP_PROMPT_CHAR_BUDGET = 24000
 _DEEP_REQUEST_OPTIONS = {"max_tokens": 8192, "reasoning_effort": "low"}
 
 
+def stress_is_clean(stress_record: dict | None) -> bool:
+    """True when the stress gate released the patch (patch-stress/3 aware)."""
+    if not isinstance(stress_record, dict):
+        return False
+    status = str(stress_record.get("status") or "")
+    return status in {"clean", "clean_with_preexisting_note"}
+
+
 def stress_crashed_count(stress_record: dict | None) -> int:
     """Count observed stress crashes (variants + Layer B boolean)."""
     if not isinstance(stress_record, dict):
@@ -113,54 +121,12 @@ _DEDUP_TOKEN_RE = re.compile(r"^\s*DEDUP_TOKEN:\s*(\S+)", re.MULTILINE)
 
 
 def extract_crash_signature(log_text: str) -> dict[str, str]:
-    """Extract a canonical sanitizer crash signature for multi-bug progression.
+    """Canonical sanitizer crash signature (single implementation in patch_stress_tester)."""
+    from vulnagent.verification.patch_stress_tester import (
+        extract_crash_signature as _shared_signature,
+    )
 
-    Returns ``{error_kind, top_file, top_func, dedup_token, canonical}`` (or
-    ``{}`` when no sanitizer crash is present).  Comparing signatures across
-    rounds lets the incremental repair loop retain a clean, non-collapsing fix
-    for Bug #1 when the same PoC advances to a distinct downstream Bug #2.
-    """
-    from vulnagent.verification.patch_investigator import parse_asan_stacks
-
-    text = str(log_text or "")
-    if not text.strip():
-        return {}
-    parsed = parse_asan_stacks(text)
-    error_kind = str(parsed.get("error_kind") or "").strip().lower()
-    if not error_kind:
-        asan_err = re.search(
-            r"ERROR:\s*(?:AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer):\s*([^\s(]+)",
-            text,
-        )
-        if asan_err:
-            error_kind = asan_err.group(1).strip().lower()
-    crash_frames = list(parsed.get("crash_frames") or parsed.get("crash_stack") or [])
-    top_func = ""
-    top_file = ""
-    for fr in crash_frames:
-        f_file = str(fr.get("file") or "")
-        f_func = str(fr.get("function") or "")
-        if not f_file or "llvm-project" in f_file or "asan" in f_file.lower():
-            continue
-        top_func = f_func.strip()
-        top_file = posixpath.basename(f_file.replace("\\", "/"))
-        break
-    if not top_func and crash_frames:
-        top_func = str(crash_frames[0].get("function") or "").strip()
-        top_file = posixpath.basename(
-            str(crash_frames[0].get("file") or "").replace("\\", "/"))
-    dedup_match = _DEDUP_TOKEN_RE.search(text)
-    dedup_token = dedup_match.group(1).strip() if dedup_match else ""
-    if not error_kind and not top_func and not dedup_token:
-        return {}
-    canonical = f"{error_kind}|{top_file}:{top_func}|{dedup_token}"
-    return {
-        "error_kind": error_kind,
-        "top_file": top_file,
-        "top_func": top_func,
-        "dedup_token": dedup_token,
-        "canonical": canonical,
-    }
+    return _shared_signature(log_text)
 
 
 def is_distinct_crash_progression(
@@ -223,6 +189,8 @@ def classify_failure_kind(
         return "coverage_collapsed"
     if isinstance(stress_record, dict) and stress_record.get("status") == "bandaid_patch_bypassed":
         return "bandaid_patch_bypassed"
+    if isinstance(stress_record, dict) and stress_record.get("status") == "introduced_regression":
+        return "introduced_regression"
     if "regression_gate_failed" in reasons and not ft_not_collapsed(outcome):
         base = getattr(outcome, "ft_baseline", None)
         fixed = getattr(outcome, "ft_fixed", None)
@@ -883,6 +851,14 @@ def format_stress_failure(stress_record: dict) -> str:
             str(item.get("log_tail") or ""), max_frames=5)
         if excerpt:
             lines.extend(["ASan ERROR + top 5 frames:", excerpt])
+    differential = dict(stress_record.get("differential") or {})
+    if layer_b.get("crashed") and differential:
+        lines.append(
+            "Differential attribution (same crash unit replayed on pristine baseline): "
+            f"attribution={differential.get('attribution')} "
+            f"reason={differential.get('reason') or ''} "
+            f"baseline_rc={differential.get('baseline_rc')} "
+            f"top_func_in_patched_code={differential.get('top_func_in_patched_code')}")
     if layer_b.get("crashed"):
         lines.append(
             "Layer B directed fuzz crash: "
@@ -1020,6 +996,50 @@ def feedback_for(outcome, *, patch_diff: str = "") -> str:
                     structured_crash_excerpt(regression_text, max_frames=5)])
             lines.append(tail_text(Path(regression_log), 1000))
     return "\n".join(lines)
+
+
+def make_pristine_baseline_replayer(warm: object, project: str):
+    """Replay one crash unit on the pristine snapshot inside the warm container.
+
+    The caller-owned tree already holds the round's patched edits; this closure
+    saves it as a tarball, restores the start-of-run snapshot, compiles the
+    pristine baseline, runs the exact crash unit, then restores and recompiles
+    the patched tree.  Returning ``None`` keeps the stress gate conservative.
+    """
+    work_dir = Path(getattr(warm, "work_dir", "") or "")
+    snapshot = str(getattr(warm, "_snapshot_name", "") or "")
+    if not snapshot or not (work_dir / snapshot).is_file():
+        return None
+    patched_tar = "/ws/stress_patched_tree.tar"
+    src = f"/src/{project}"
+
+    def replay(crash_unit: bytes, name: str):
+        try:
+            saved = warm.exec(
+                f"cd {src} && tar --exclude=.git -cf {patched_tar} .", timeout=300.0)
+            if not getattr(saved, "ok", saved.rc == 0):
+                return None
+            restored = warm.reset_src()
+            if not getattr(restored, "ok", restored.rc == 0):
+                return None
+            base_compile = warm.incremental_compile(timeout=600.0)
+            if not getattr(base_compile, "ok", base_compile.rc == 0):
+                return None
+            warm.put_bytes(name, crash_unit)
+            run = warm.run_fuzzer(poc_name=name, timeout=120.0)
+            return (run.rc, str(run.output or ""), bool(run.timed_out))
+        except Exception:  # noqa: BLE001 - conservative: no baseline proof
+            return None
+        finally:
+            try:
+                warm.exec(
+                    f"cd {src} && find . -mindepth 1 -maxdepth 1 ! -name .git "
+                    f"-exec rm -rf {{}} + && tar -xf {patched_tar}", timeout=300.0)
+                warm.incremental_compile(timeout=600.0)
+            except Exception:  # noqa: BLE001
+                pass
+
+    return replay
 
 
 def prepare_behavior_receipt(
@@ -1357,6 +1377,8 @@ async def main_async(args: argparse.Namespace) -> int:
                 max_variants=args.stress_variants,
                 run_timeout=args.stress_timeout,
                 crash_log=crash_log,
+                baseline_replayer=make_pristine_baseline_replayer(
+                    warm, args.project),
             )
     if args.generator == "investigator":
         from vulnagent.research.code_browser import WorkspaceCodeBrowser
@@ -1875,7 +1897,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 reset_after = warm.reset_src()
                 record["reset_after_rc"] = getattr(reset_after, "rc", None)
             stress_clean = (stress_record is None
-                            or stress_record.get("status") == "clean")
+                            or stress_is_clean(stress_record))
             ft_collapsed_flag = is_ft_collapsed(outcome)
             variant_crashes = stress_crashed_count(stress_record)
             beam_candidate = PatchBeamCandidate(
@@ -1895,7 +1917,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 strict_verified=bool(outcome.verified and stress_clean),
                 poc_cleared=poc_clear,
                 leak_clean=(str(outcome.leak_check_status or "") == "clean"),
-                stress_clean=bool(stress_record is not None and stress_record.get("status") == "clean"),
+                stress_clean=bool(stress_record is not None and stress_is_clean(stress_record)),
                 ft_collapsed=ft_collapsed_flag,
                 variant_crashes=variant_crashes,
                 ft_baseline=outcome.ft_baseline,
@@ -2039,7 +2061,7 @@ async def main_async(args: argparse.Namespace) -> int:
         _best_eval, _best_rec, best_anchored, best_raw, best_outcome, best_stress = round_branch_results[0]
         final = (round_index, best_outcome)
         last_failure_kind = classify_failure_kind(best_outcome, best_stress)
-        if best_stress is None or best_stress.get("status") == "clean":
+        if best_stress is None or stress_is_clean(best_stress):
             best_stress_clean = True
         else:
             best_stress_clean = False
@@ -2126,7 +2148,7 @@ async def main_async(args: argparse.Namespace) -> int:
     strict_verified = bool(
         final
         and final[1].verified
-        and (not last_stress or last_stress.get("status") == "clean")
+        and (not last_stress or stress_is_clean(last_stress))
     )
     summary = {
         "task": args.task,

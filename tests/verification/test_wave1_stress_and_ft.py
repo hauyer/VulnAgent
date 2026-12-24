@@ -315,7 +315,7 @@ def test_stress_tester_v2_classifies_crash_log_and_catches_bandaid(
         crash_log="ERROR: AddressSanitizer: heap-buffer-overflow on address 0x0")
     result = tester.run("diff --git a/x b/x")
     payload = result.as_dict()
-    assert payload["schema"] == "patch-stress/2"
+    assert payload["schema"] == "patch-stress/3"
     assert payload["crash_kind"] == "buffer-overflow"
     assert payload["semantic_variants_total"] == 9
     assert payload["variants_total"] == 24

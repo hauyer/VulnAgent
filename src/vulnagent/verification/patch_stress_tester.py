@@ -14,6 +14,7 @@ client and never invents a model trace when none was executed.
 from __future__ import annotations
 
 import hashlib
+import posixpath
 import re
 import struct
 from dataclasses import dataclass, field
@@ -21,14 +22,98 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 __all__ = [
+    "CLEAN_STRESS_STATUSES",
     "PatchStressTester",
     "StressResult",
     "StressVariant",
     "build_boundary_variants",
     "build_crash_semantic_variants",
     "classify_crash_kind",
+    "extract_crash_signature",
     "looks_like_crash",
+    "patched_code_tokens",
 ]
+
+#: Statuses that mean the patched build survived every deterministic gate.
+#: ``clean_with_preexisting_note`` is only granted after a same-input replay on
+#: the pristine baseline proves the Layer-B crash is an unrelated, already
+#: present bug (see PatchStressTester v3 differential attribution).
+CLEAN_STRESS_STATUSES = frozenset({"clean", "clean_with_preexisting_note"})
+
+_DEDUP_TOKEN_RE = re.compile(r"^\s*DEDUP_TOKEN:\s*(\S+)", re.MULTILINE)
+_TEST_UNIT_RE = re.compile(r"Test unit written to\s+(\S+)")
+_PATCH_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b")
+
+
+def extract_crash_signature(log_text: str) -> dict[str, str]:
+    """Canonical sanitizer crash signature (shared by loop + stress gate v3).
+
+    Returns ``{error_kind, top_file, top_func, dedup_token, canonical}`` or an
+    empty dict when the log carries no attributable sanitizer crash.
+    """
+    from vulnagent.verification.patch_investigator import parse_asan_stacks
+
+    text = str(log_text or "")
+    if not text.strip():
+        return {}
+    parsed = parse_asan_stacks(text)
+    error_kind = str(parsed.get("error_kind") or "").strip().lower()
+    if not error_kind:
+        asan_err = re.search(
+            r"ERROR:\s*(?:AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer):\s*([^\s(]+)",
+            text,
+        )
+        if asan_err:
+            error_kind = asan_err.group(1).strip().lower()
+    crash_frames = list(parsed.get("crash_frames") or parsed.get("crash_stack") or [])
+    top_func = ""
+    top_file = ""
+    for fr in crash_frames:
+        f_file = str(fr.get("file") or "")
+        f_func = str(fr.get("function") or "")
+        if not f_file or "llvm-project" in f_file or "asan" in f_file.lower():
+            continue
+        top_func = f_func.strip()
+        top_file = posixpath.basename(f_file.replace("\\", "/"))
+        break
+    if not top_func and crash_frames:
+        top_func = str(crash_frames[0].get("function") or "").strip()
+        top_file = posixpath.basename(
+            str(crash_frames[0].get("file") or "").replace("\\", "/"))
+    dedup_match = _DEDUP_TOKEN_RE.search(text)
+    dedup_token = dedup_match.group(1).strip() if dedup_match else ""
+    if not error_kind and not top_func and not dedup_token:
+        return {}
+    canonical = f"{error_kind}|{top_file}:{top_func}|{dedup_token}"
+    return {
+        "error_kind": error_kind,
+        "top_file": top_file,
+        "top_func": top_func,
+        "dedup_token": dedup_token,
+        "canonical": canonical,
+    }
+
+
+def patched_code_tokens(patch_text: str) -> frozenset[str]:
+    """Identifiers named by a unified diff (hunk context + changed lines).
+
+    Used only as a conservative "the crash frame sits in code this patch
+    touches" check: if the crashing function is named anywhere in the diff we
+    refuse to attribute the crash to a preexisting unrelated bug.
+    """
+    tokens: set[str] = set()
+    for line in str(patch_text or "").splitlines():
+        if line.startswith(("+++", "---", "diff ", "index ")):
+            continue
+        if line.startswith("@@"):
+            parts = line.split("@@", 2)
+            body = parts[2] if len(parts) >= 3 else ""
+        elif line.startswith(("+", "-", " ")):
+            body = line[1:]
+        else:
+            continue
+        tokens.update(_PATCH_IDENT_RE.findall(body))
+    return frozenset(tokens)
 
 _CRASH_RE = re.compile(
     r"(AddressSanitizer|runtime error:|SUMMARY:\s*(?:AddressSanitizer|UndefinedBehaviorSanitizer)|"
@@ -319,14 +404,20 @@ class StressResult:
     llm_variants: str = "not_configured"
     crash_kind: str = ""
     semantic_variants_total: int = 0
+    differential: dict[str, Any] = field(default_factory=dict)
 
     @property
     def bypassed(self) -> bool:
         return self.status == "bandaid_patch_bypassed"
 
+    @property
+    def clean(self) -> bool:
+        """True only for a patch that survived Layer A and Layer B."""
+        return self.status in CLEAN_STRESS_STATUSES
+
     def as_dict(self) -> dict[str, Any]:
         return {
-            "schema": "patch-stress/2",
+            "schema": "patch-stress/3",
             "status": self.status,
             "variants_total": self.variants_total,
             "variants_crashed": self.variants_crashed,
@@ -338,6 +429,7 @@ class StressResult:
             "llm_variants": self.llm_variants,
             "crash_kind": self.crash_kind,
             "semantic_variants_total": self.semantic_variants_total,
+            "differential": dict(self.differential),
             "error": self.error,
         }
 
@@ -362,6 +454,7 @@ class PatchStressTester:
         llm_variant_generator: Callable[[str, bytes], Sequence[bytes]] | None = None,
         crash_kind: str = "",
         crash_log: str = "",
+        baseline_replayer: Callable[[bytes, str], tuple[int | None, str, bool] | None] | None = None,
     ) -> None:
         self.runtime = runtime
         self.poc_path = Path(poc_path).resolve()
@@ -370,6 +463,9 @@ class PatchStressTester:
         self.max_variants = max(1, int(max_variants))
         self.run_timeout = max(5.0, float(run_timeout))
         self.llm_variant_generator = llm_variant_generator
+        self.baseline_replayer = baseline_replayer
+        self.original_signature = extract_crash_signature(crash_log)
+        self._crash_unit: bytes = b""
         detected = classify_crash_kind(crash_log)
         explicit = str(crash_kind or "").strip().lower()
         if explicit in _CRASH_KINDS:
@@ -405,27 +501,367 @@ class PatchStressTester:
             "log_tail": result.output[-1200:] if crashed else "",
         }
 
+    def _read_runtime_bytes(self, relative: str) -> bytes:
+        rel = str(relative or "").replace("\\", "/").strip("/")
+        if not rel or ".." in rel.split("/"):
+            return b""
+        files = getattr(self.runtime, "files", None)
+        if isinstance(files, dict):
+            for key in (rel, "/ws/" + rel):
+                value = files.get(key)
+                if isinstance(value, (bytes, bytearray)):
+                    return bytes(value)
+        work_dir = getattr(self.runtime, "work_dir", None)
+        if work_dir is not None:
+            path = Path(work_dir) / rel
+            try:
+                if path.is_file():
+                    return path.read_bytes()
+            except OSError:
+                return b""
+        return b""
+
+    def _locate_crash_unit(self, output: str) -> dict[str, Any]:
+        match = _TEST_UNIT_RE.search(output or "")
+        candidates: list[str] = []
+        if match:
+            raw = match.group(1).strip().strip("'\"")
+            rel = raw[len("/ws/"):] if raw.startswith("/ws/") else raw.lstrip("./")
+            candidates.append(rel)
+        work_dir = getattr(self.runtime, "work_dir", None)
+        if work_dir is not None:
+            crash_dir = Path(work_dir) / "stress_crash"
+            try:
+                if crash_dir.is_dir():
+                    found = sorted(p for p in crash_dir.iterdir() if p.is_file())
+                    if found:
+                        candidates.append(f"stress_crash/{found[0].name}")
+            except OSError:
+                pass
+        for rel in candidates:
+            data = self._read_runtime_bytes(rel)
+            if data:
+                self._crash_unit = data
+                return {
+                    "crash_unit_path": rel,
+                    "crash_unit_sha256": hashlib.sha256(data).hexdigest(),
+                    "crash_unit_bytes": len(data),
+                }
+        return {}
+
     def _directed_fuzz(self, corpus: list[StressVariant]) -> dict[str, Any]:
         for index, variant in enumerate(corpus):
             self.runtime.put_bytes(
                 f"stress_corpus/seed_{index:02d}.bin", variant.data)
+        try:
+            # A stale artifact from an earlier round must never be attributed
+            # to this round's crash.
+            self.runtime.exec(
+                "mkdir -p /ws/stress_crash && rm -f /ws/stress_crash/*",
+                timeout=30.0)
+        except Exception:  # noqa: BLE001 - artifact dir is best effort
+            pass
         command = (
             'eval "$(grep \'^export \' /bin/arvo)"; '
             f"/out/{self.runtime.fuzzer} "
             f"-max_total_time={int(self.fuzz_seconds)} "
             "-rss_limit_mb=2048 -timeout=10 -print_final_stats=1 "
+            "-artifact_prefix=/ws/stress_crash/ "
             "/ws/stress_corpus"
         )
         result = self.runtime.exec(command, timeout=self.fuzz_seconds + 60.0)
-        return {
+        crashed = looks_like_crash(result.output, result.rc, result.timed_out)
+        layer_b: dict[str, Any] = {
             "rc": result.rc,
             "timed_out": result.timed_out,
-            "crashed": looks_like_crash(
-                result.output, result.rc, result.timed_out),
+            "crashed": crashed,
             "log_tail": result.output[-4000:],
             "corpus": len(corpus),
             "seconds": self.fuzz_seconds,
         }
+        self._crash_unit = b""
+        if crashed:
+            layer_b["crash_signature"] = extract_crash_signature(result.output)
+            layer_b.update(self._locate_crash_unit(result.output))
+        return layer_b
+
+    @staticmethod
+    def _signatures_equal(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        if not left or not right:
+            return False
+        canonical = str(left.get("canonical") or "")
+        return bool(canonical) and canonical == str(right.get("canonical") or "")
+
+    def _replay_pristine(
+        self, crash_unit: bytes, patch_text: str, apply_patch: bool,
+    ) -> dict[str, Any]:
+        """Run the exact Layer-B crash unit against the pristine baseline."""
+        if self.baseline_replayer is not None:
+            try:
+                outcome = self.baseline_replayer(
+                    crash_unit, "stress_replay_crash_unit.bin")
+            except Exception as exc:  # noqa: BLE001 - attribution stays strict
+                return {
+                    "available": False,
+                    "reason": f"baseline_replayer_error:{type(exc).__name__}",
+                }
+            if outcome is None:
+                return {"available": False, "reason": "baseline_replayer_unavailable"}
+            rc, output, timed_out = outcome
+            return {
+                "available": True, "rc": rc, "output": str(output or ""),
+                "timed_out": bool(timed_out),
+            }
+        if not apply_patch:
+            # The caller owns a tree that already holds its edits; reverting it
+            # here would destroy caller state.
+            return {"available": False, "reason": "baseline_unavailable_caller_owned_tree"}
+        try:
+            self.runtime.reset_src()
+            compiled = self.runtime.incremental_compile(timeout=self.run_timeout)
+            if not getattr(compiled, "ok", compiled.rc == 0):
+                return {
+                    "available": False, "reason": "baseline_compile_failed",
+                    "baseline_compile_rc": compiled.rc,
+                }
+            self.runtime.put_bytes("stress_replay_crash_unit.bin", crash_unit)
+            replay = self.runtime.run_fuzzer(
+                poc_name="stress_replay_crash_unit.bin", timeout=self.run_timeout)
+            return {
+                "available": True, "rc": replay.rc,
+                "output": str(replay.output or ""),
+                "timed_out": bool(replay.timed_out),
+                "baseline_compile_rc": compiled.rc,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "available": False,
+                "reason": f"baseline_replay_error:{type(exc).__name__}",
+            }
+
+    def _deterministic_corpus_run(self, corpus_rel: str) -> dict[str, Any]:
+        command = (
+            'eval "$(grep \'^export \' /bin/arvo)"; '
+            f"/out/{self.runtime.fuzzer} "
+            f"-seed=1 -runs=0 -rss_limit_mb=2048 -timeout=10 -print_final_stats=1 "
+            f"/ws/{corpus_rel}"
+        )
+        result = self.runtime.exec(command, timeout=self.fuzz_seconds + 120.0)
+        return {
+            "rc": result.rc,
+            "timed_out": result.timed_out,
+            "output": str(result.output or ""),
+            "crashed": looks_like_crash(result.output, result.rc, result.timed_out),
+        }
+
+    def _attribute_stateful_corpus(
+        self, layer_b: dict[str, Any], patch_text: str,
+        corpus: Sequence[StressVariant], *, apply_patch: bool,
+    ) -> dict[str, Any]:
+        """Corpus-level differential for a crash that only occurs after prior inputs.
+
+        Step 1 already proved the single crash unit does not reproduce on the
+        patched build.  Step 2 isolates a corpus subset that does not directly
+        trigger the original bug on the pristine baseline, then runs the exact
+        same ordered corpus with ``-seed=1 -runs=0`` on baseline and patched.
+        """
+        differential: dict[str, Any] = {
+            "schema": "patch-stress-differential/1",
+            "attribution": "stateful_unverified_regression",
+            "stateful_corpus_crash": True,
+            "original_signature": dict(self.original_signature),
+            "layer_b_signature": dict(layer_b.get("crash_signature") or {}),
+            "reason": "",
+        }
+        if not corpus:
+            differential["reason"] = "layer_b_corpus_empty"
+            return differential
+        if not apply_patch:
+            differential["reason"] = "stateful_baseline_unavailable"
+            return differential
+        try:
+            self.runtime.reset_src()
+            compiled = self.runtime.incremental_compile(timeout=self.run_timeout)
+            differential["baseline_compile_rc"] = compiled.rc
+            if not getattr(compiled, "ok", compiled.rc == 0):
+                differential["reason"] = "baseline_compile_failed"
+                return differential
+            kept: list[StressVariant] = []
+            excluded: list[str] = []
+            for index, item in enumerate(corpus):
+                self.runtime.put_bytes("stress_state_unit.bin", item.data)
+                probe = self.runtime.run_fuzzer(
+                    poc_name="stress_state_unit.bin", timeout=self.run_timeout)
+                crashed = looks_like_crash(
+                    probe.output, probe.rc, probe.timed_out)
+                sig = extract_crash_signature(probe.output) if crashed else {}
+                if crashed and self._signatures_equal(sig, self.original_signature):
+                    excluded.append(item.name)
+                    continue
+                kept.append(item)
+            differential["corpus_total"] = len(corpus)
+            differential["corpus_kept"] = len(kept)
+            differential["corpus_excluded_for_original_signature"] = excluded
+            if not kept:
+                differential["reason"] = "empty_corpus_after_original_isolation"
+                return differential
+            self.runtime.exec(
+                "rm -rf /ws/stress_state_corpus && mkdir -p /ws/stress_state_corpus",
+                timeout=30.0)
+            manifest: list[dict[str, Any]] = []
+            for index, item in enumerate(kept):
+                rel = f"stress_state_corpus/seed_{index:02d}.bin"
+                self.runtime.put_bytes(rel, item.data)
+                manifest.append({
+                    "file": rel, "name": item.name, "sha256": item.sha256,
+                    "bytes": len(item.data),
+                })
+            baseline_run = self._deterministic_corpus_run("stress_state_corpus")
+            self.work_dir.mkdir(parents=True, exist_ok=True)
+            baseline_log = self.work_dir / "stateful_baseline_corpus.log"
+            baseline_log.write_text(baseline_run["output"], encoding="utf-8", errors="replace")
+            differential["baseline_corpus_rc"] = baseline_run["rc"]
+            baseline_sig = (
+                extract_crash_signature(baseline_run["output"])
+                if baseline_run["crashed"] else {})
+            differential["baseline_corpus_signature"] = baseline_sig
+            reapplied = self.runtime.apply_patch(patch_text)
+            differential["reapply_ok"] = bool(getattr(reapplied, "ok", reapplied.rc == 0))
+            if not differential["reapply_ok"]:
+                differential["reason"] = "patched_reapply_failed"
+                return differential
+            recompiled = self.runtime.incremental_compile(timeout=self.run_timeout)
+            differential["patched_recompile_rc"] = recompiled.rc
+            if not getattr(recompiled, "ok", recompiled.rc == 0):
+                differential["reason"] = "patched_recompile_failed"
+                return differential
+            patched_run = self._deterministic_corpus_run("stress_state_corpus")
+            patched_log = self.work_dir / "stateful_patched_corpus.log"
+            patched_log.write_text(patched_run["output"], encoding="utf-8", errors="replace")
+            manifest_path = self.work_dir / "stateful_corpus_manifest.json"
+            manifest_path.write_text(
+                __import__("json").dumps(manifest, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            differential["patched_corpus_rc"] = patched_run["rc"]
+            differential["patched_corpus_log"] = str(patched_log.resolve())
+            differential["baseline_corpus_log"] = str(baseline_log.resolve())
+            differential["corpus_manifest"] = str(manifest_path.resolve())
+            patched_sig = (
+                extract_crash_signature(patched_run["output"])
+                if patched_run["crashed"] else {})
+            differential["patched_corpus_signature"] = patched_sig
+            if not patched_run["crashed"]:
+                differential["reason"] = "patched_corpus_crash_not_reproduced"
+                return differential
+            if not baseline_run["crashed"]:
+                differential["attribution"] = "introduced_regression"
+                differential["reason"] = "pristine_baseline_corpus_does_not_crash"
+                return differential
+            if not baseline_sig or not patched_sig:
+                differential["reason"] = "corpus_crash_signature_unavailable"
+                return differential
+            top_func = str(patched_sig.get("top_func") or "")
+            tokens = patched_code_tokens(patch_text)
+            differential["top_func_in_patched_code"] = bool(
+                top_func and top_func in tokens)
+            differential["same_as_original_crash"] = self._signatures_equal(
+                patched_sig, self.original_signature)
+            if differential["same_as_original_crash"] or differential["top_func_in_patched_code"]:
+                differential["attribution"] = "bandaid_patch_bypassed"
+                differential["reason"] = "corpus_crash_reproduces_original_bug_or_patched_frame"
+                return differential
+            if self._signatures_equal(patched_sig, baseline_sig):
+                differential["attribution"] = "preexisting_stateful_unrelated_bug"
+                differential["reason"] = (
+                    "pristine_and_patched_corpus_crash_identically_with_distinct_signature")
+                return differential
+            differential["reason"] = "corpus_signatures_differ"
+            return differential
+        except Exception as exc:  # noqa: BLE001 - never release without proof
+            differential["reason"] = f"stateful_differential_error:{type(exc).__name__}"
+            return differential
+
+    def _attribute_layer_b_crash(
+        self, layer_b: dict[str, Any], patch_text: str, apply_patch: bool,
+        corpus: Sequence[StressVariant] = (),
+    ) -> dict[str, Any]:
+        """Differential attribution of a Layer-B crash (``patch-stress/3``).
+
+        Only an identical sanitizer signature on both the pristine baseline and
+        the patched build -- strictly different from the original vulnerability
+        and outside the patched functions -- releases the gate.  Everything
+        else stays conservative (rejected).
+        """
+        crash_unit = self._crash_unit
+        layer_sig = dict(layer_b.get("crash_signature") or {})
+        differential: dict[str, Any] = {
+            "schema": "patch-stress-differential/1",
+            "attribution": "unattributed",
+            "layer_b_signature": layer_sig,
+            "original_signature": dict(self.original_signature),
+        }
+        if not crash_unit:
+            differential["reason"] = "crash_unit_unavailable"
+            return differential
+        differential["crash_unit_sha256"] = hashlib.sha256(crash_unit).hexdigest()
+        differential["crash_unit_bytes"] = len(crash_unit)
+        if not layer_sig:
+            differential["reason"] = "layer_b_signature_unavailable"
+            return differential
+        # Step 1: does the single crash unit reproduce on the patched build?
+        self.runtime.put_bytes("stress_patched_single.bin", crash_unit)
+        single = self.runtime.run_fuzzer(
+            poc_name="stress_patched_single.bin", timeout=self.run_timeout)
+        differential["patched_single_rc"] = single.rc
+        patched_single_crashed = looks_like_crash(
+            single.output, single.rc, single.timed_out)
+        differential["patched_single_crashed"] = patched_single_crashed
+        if not patched_single_crashed:
+            stateful = self._attribute_stateful_corpus(
+                layer_b, patch_text, corpus, apply_patch=apply_patch)
+            stateful["patched_single_rc"] = single.rc
+            stateful["patched_single_crashed"] = False
+            stateful.setdefault("crash_unit_sha256", differential["crash_unit_sha256"])
+            stateful.setdefault("crash_unit_bytes", differential["crash_unit_bytes"])
+            return stateful
+        replay = self._replay_pristine(crash_unit, patch_text, apply_patch)
+        if not replay.get("available"):
+            differential["reason"] = str(replay.get("reason") or "baseline_unavailable")
+            return differential
+        differential["baseline_rc"] = replay.get("rc")
+        differential["baseline_timed_out"] = bool(replay.get("timed_out"))
+        if "baseline_compile_rc" in replay:
+            differential["baseline_compile_rc"] = replay["baseline_compile_rc"]
+        base_output = str(replay.get("output") or "")
+        if not looks_like_crash(
+                base_output, replay.get("rc"), bool(replay.get("timed_out"))):
+            differential["attribution"] = "introduced_regression"
+            differential["reason"] = "pristine_baseline_does_not_crash_on_same_input"
+            return differential
+        base_sig = extract_crash_signature(base_output)
+        differential["baseline_signature"] = base_sig
+        if not base_sig:
+            differential["reason"] = "baseline_crash_signature_unavailable"
+            return differential
+        top_func = str(layer_sig.get("top_func") or "")
+        tokens = patched_code_tokens(patch_text)
+        differential["top_func_in_patched_code"] = bool(
+            top_func and top_func in tokens)
+        same_as_original = bool(self.original_signature) and self._signatures_equal(
+            layer_sig, self.original_signature)
+        differential["same_as_original_crash"] = same_as_original
+        if same_as_original or differential["top_func_in_patched_code"]:
+            differential["attribution"] = "bandaid_patch_bypassed"
+            differential["reason"] = "crash_reproduces_original_bug_or_patched_frame"
+            return differential
+        if self._signatures_equal(layer_sig, base_sig):
+            differential["attribution"] = "preexisting_unrelated_bug"
+            differential["reason"] = (
+                "pristine_and_patched_crash_identically_with_distinct_signature")
+            return differential
+        differential["attribution"] = "inconclusive_differential"
+        differential["reason"] = "baseline_and_patched_signatures_differ"
+        return differential
 
     def _llm_variants(self, patch_text: str, poc: bytes) -> list[StressVariant]:
         if self.llm_variant_generator is None:
@@ -519,8 +955,27 @@ class PatchStressTester:
                     result.bypassed_variants.append(outcome)
             layer_b = self._directed_fuzz(variants[: self.max_variants])
             result.layer_b = layer_b
-            if result.bypassed_variants or layer_b["crashed"]:
+            if result.bypassed_variants:
+                # A deterministic mutation of the authorized PoC still crashes
+                # the patched build: concrete counterexample, no release.
                 result.status = "bandaid_patch_bypassed"
+            elif layer_b["crashed"]:
+                differential = self._attribute_layer_b_crash(
+                    layer_b, patch_text, apply_patch,
+                    corpus=variants[: self.max_variants])
+                result.differential = differential
+                attribution = differential.get("attribution")
+                if attribution in {
+                    "preexisting_unrelated_bug",
+                    "preexisting_stateful_unrelated_bug",
+                }:
+                    result.status = "clean_with_preexisting_note"
+                elif attribution == "introduced_regression":
+                    result.status = "introduced_regression"
+                elif attribution == "stateful_unverified_regression":
+                    result.status = "stateful_unverified_regression"
+                else:
+                    result.status = "bandaid_patch_bypassed"
             else:
                 result.status = "clean"
             return result
@@ -546,7 +1001,8 @@ class PatchStressTester:
             if not restore_ok and not result.error:
                 result.error = "restore_failed"
             if not restore_ok and result.status in {
-                "clean", "bandaid_patch_bypassed",
+                "clean", "clean_with_preexisting_note", "bandaid_patch_bypassed",
+                "introduced_regression",
             }:
                 # A contaminated workspace cannot be reported as a clean gate.
                 result.status = "restore_failed"
