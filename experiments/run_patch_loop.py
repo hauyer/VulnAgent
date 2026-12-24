@@ -327,6 +327,53 @@ def normalize_frame_path(frame: str) -> str:
     return f"{posixpath.normpath(path)}:{line}"
 
 
+def downstream_line_progression(
+    old_site: str,
+    new_site: str,
+    outcome: object,
+    *,
+    minimum_line_delta: int = 30,
+) -> dict[str, object] | None:
+    """Return a feedback descriptor for a real same-file crash-site advance.
+
+    A changed build plus a sufficiently distant source line is not evidence
+    that the previous edit was a same-line no-op.  This helper only classifies
+    the observed locations; it never declares the patch valid or verified.
+    """
+    if not bool(getattr(outcome, "applied", False)):
+        return None
+    patched_sha = str(getattr(outcome, "patched_build_sha256", "") or "")
+    vuln_sha = str(getattr(outcome, "vuln_build_sha256", "") or "")
+    if not patched_sha or not vuln_sha or patched_sha == vuln_sha:
+        return None
+    old_path, _, old_line_text = normalize_frame_path(old_site).rpartition(":")
+    new_path, _, new_line_text = normalize_frame_path(new_site).rpartition(":")
+    try:
+        old_line = int(old_line_text)
+        new_line = int(new_line_text)
+    except (TypeError, ValueError):
+        return None
+    if not old_path or old_path != new_path:
+        return None
+    line_delta = new_line - old_line
+    if abs(line_delta) < max(1, int(minimum_line_delta)):
+        return None
+    return {
+        "kind": "downstream_line_progression",
+        "old_site": old_site,
+        "new_site": new_site,
+        "line_delta": line_delta,
+        "feedback": (
+            f"DOWNSTREAM LINE PROGRESSION ({old_site} -> {new_site}): your "
+            f"previous compiled patch eliminated the crash at {old_site}, and "
+            f"the same PoC now advances to a new crash at {new_site}. KEEP "
+            f"your previous valid bounds check at {old_site} and add the "
+            f"missing bounds guard at {new_site} (and inspect any remaining "
+            "unsafe reads/writes in the same function)."
+        ),
+    }
+
+
 def read_source_context(image: str, frame: str, *, radius: int = 80) -> str:
     """Return ``path:line`` ± radius from the image, crash line marked ``>>``."""
     frame = normalize_frame_path(frame)
@@ -2159,14 +2206,6 @@ async def main_async(args: argparse.Namespace) -> int:
                 "the unsafe operation itself.\n" + feedback)
         if best_outcome.patched_build_sha256:
             previous_build_sha = best_outcome.patched_build_sha256
-        previous = PatchDiffAttempt(
-            round_index=round_index,
-            diff_text=best_raw,
-            feedback=feedback,
-            applies_cleanly=best_outcome.applied,
-            compile_ok=best_outcome.applied,
-            crash_cleared="poc_still_triggers" not in set(best_outcome.reasons),
-        )
         consecutive_failures += 1
         same_site_repeat = False
         progressed_info = _best_rec.get("crash_signature_progressed")
@@ -2198,7 +2237,23 @@ async def main_async(args: argparse.Namespace) -> int:
                     include_secondary_stacks=False,
                 )
                 current_site = after_frames[0] if after_frames else ""
-                if current_site and (
+                progression = (
+                    downstream_line_progression(
+                        last_crash_site, current_site, best_outcome)
+                    if current_site else None
+                )
+                if progression is not None:
+                    _best_rec["downstream_line_progression"] = {
+                        key: value for key, value in progression.items()
+                        if key != "feedback"
+                    }
+                    feedback = (
+                        str(progression["feedback"]) + "\n"
+                        "[PREVIOUS COMPILED CUMULATIVE PATCH — preserve its "
+                        "valid fix and add the next guard]\n"
+                        + best_anchored + "\n" + feedback
+                    )
+                elif current_site and (
                     current_site == last_crash_site
                     or current_site.partition(":")[0] == initial_crash_site.partition(":")[0]
                 ):
@@ -2216,6 +2271,14 @@ async def main_async(args: argparse.Namespace) -> int:
                     )
                 if current_site:
                     last_crash_site = current_site
+        previous = PatchDiffAttempt(
+            round_index=round_index,
+            diff_text=best_raw,
+            feedback=feedback,
+            applies_cleanly=best_outcome.applied,
+            compile_ok=best_outcome.applied,
+            crash_cleared="poc_still_triggers" not in set(best_outcome.reasons),
+        )
         require_probe = bool(
             getattr(args, "runtime_probe", False)
             and same_site_repeat

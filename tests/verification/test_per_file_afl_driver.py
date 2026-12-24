@@ -356,6 +356,35 @@ def test_select_clean_suite_per_file_afl(tmp_path, monkeypatch) -> None:
     assert all("-runs=0" not in s for s in scripts)
 
 
+def test_downstream_line_progression_is_not_same_site_repeat() -> None:
+    import importlib.util
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location(
+        "run_patch_loop_progression", "experiments/run_patch_loop.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    outcome = SimpleNamespace(
+        applied=True, patched_build_sha256="b" * 64,
+        vuln_build_sha256="a" * 64)
+    progression = module.downstream_line_progression(
+        "/src/ndpi/example/reader_util.c:1467",
+        "/src/ndpi/example/reader_util.c:1598",
+        outcome,
+    )
+    assert progression is not None
+    assert progression["kind"] == "downstream_line_progression"
+    assert progression["line_delta"] == 131
+    assert "DOWNSTREAM LINE PROGRESSION" in progression["feedback"]
+    assert "KEEP your previous valid bounds check" in progression["feedback"]
+    assert "SAME-SITE REPEAT" not in progression["feedback"]
+    assert module.downstream_line_progression(
+        "/src/ndpi/example/reader_util.c:1467",
+        "/src/ndpi/example/reader_util.c:1467",
+        outcome,
+    ) is None
+
+
 def test_validator_restores_workdir_before_compile(tmp_path) -> None:
     from vulnagent.verification.container_patch_validator import (
         ContainerPatchValidator,
