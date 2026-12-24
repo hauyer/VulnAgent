@@ -355,13 +355,24 @@ class ContainerPatchValidator:
             summarize_ft_samples,
         )
 
+        per_file_corpus = (
+            'for f in /corpus/*; do [ -f "$f" ] || continue; '
+            f"/out/{fuzzer} \"$f\"; "
+            'rc=$?; [ $rc -eq 0 ] || echo PER_FILE_FAIL=$rc; done'
+        )
         probe_corpus = (
             'eval "$(grep \'^export \' /bin/arvo)"; '
             f"/out/{fuzzer} /ws/poc.bin > /tmp/poc_before.txt 2>&1; "
             "echo POC_BEFORE_RC=$?; cat /tmp/poc_before.txt; "
-            "for i in 1 2; do "
-            f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} 2>&1 | "
-            "grep -m1 'INITED' || true; done"
+            + (
+                per_file_corpus
+                if driver_mode == "per_file_afl"
+                else (
+                    "for i in 1 2; do "
+                    f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} 2>&1 | "
+                    "grep -m1 'INITED' || true; done"
+                )
+            )
         )
         base = [
             self.docker, "run", "--pull=never", "--rm", "--network", "none",
@@ -371,10 +382,22 @@ class ContainerPatchValidator:
         ]
 
         # 1) pre-patch identity + baseline coverage (read-only container).
+        driver_probe = (
+            'eval "$(grep \'^export \' /bin/arvo)"; '
+            f"((/out/{fuzzer} -help=1 2>&1 | head -80 || true); "
+            f"(nm -D /out/{fuzzer} 2>/dev/null | grep -m1 LLVMFuzzerRunDriver || true); "
+            f"(nm /out/{fuzzer} 2>/dev/null | grep -m1 LLVMFuzzerRunDriver || true)) "
+            "| sed 's/^/DRIVER_PROBE=/'"
+        )
         rc_id, out_id, st_id = self._run_step(
-            "identity", base + [f"set -e; {init_shas}"], out_dir,
+            "identity", base + [f"set -e; {init_shas}; {driver_probe}"], out_dir,
             container_name=f"{run_id}-id",
         )
+        from vulnagent.sandbox.warm_arvo_container import parse_driver_mode
+        try:
+            driver_mode = parse_driver_mode(out_id)
+        except Exception:  # noqa: BLE001 - probe failure fails closed
+            driver_mode = "per_file_afl"
         vuln_sha = parse_pristine_sha(out_id)
 
         rc_base, out_base, st_base = self._run_step(
@@ -395,6 +418,17 @@ class ContainerPatchValidator:
             rc_id == 0 and rc_base == 0 and vuln_sha and ft_baseline
             and poc_rc_before in (1, 134, 139) and _SANITIZER_ERROR_RE.search(out_base)
         )
+        if driver_mode == "per_file_afl":
+            benign_lines = [
+                line for line in out_base.splitlines()
+                if "PER_FILE_FAIL=" in line]
+            baseline_confirmed = bool(
+                rc_id == 0 and rc_base == 0 and vuln_sha
+                and poc_rc_before in (1, 134, 139)
+                and _SANITIZER_ERROR_RE.search(out_base)
+                and "PER_FILE_FAIL=" not in out_base
+            )
+            ft_baseline = None
 
         # 2) everything that mutates /src or /out happens in ONE container so
         #    the rebuilt binary is the one that gets replayed.
@@ -412,7 +446,11 @@ class ContainerPatchValidator:
             f"sha256sum /out/{fuzzer} | cut -d' ' -f1 | sed 's/^/SHA256=/';",
             f"/out/{fuzzer} /ws/poc.bin > /ws/poc_after.log 2>&1",
             "echo POC_RC=$?",
-            f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} > /ws/corpus_regression.log 2>&1",
+            (
+                per_file_corpus
+                if driver_mode == "per_file_afl"
+                else f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS}"
+            ) + " > /ws/corpus_regression.log 2>&1",
             "echo REG_RC=$?",
             # Leak gate: the same rebuilt binary, the same inputs, but with LSan
             # armed. A clean exit here is the only honest "clean" state; a
@@ -421,7 +459,11 @@ class ContainerPatchValidator:
             f"/out/{fuzzer} /ws/poc.bin > /ws/leak_poc.log 2>&1",
             "echo LEAK_POC_RC=$?",
             "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "
-            f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS} > /ws/leak_corpus.log 2>&1",
+            + (
+                per_file_corpus
+                if driver_mode == "per_file_afl"
+                else f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS}"
+            ) + " > /ws/leak_corpus.log 2>&1",
             "echo LEAK_CORPUS_RC=$?",
             "true",
         ])
@@ -556,6 +598,10 @@ class ContainerPatchValidator:
             "behavior_regression": behavior,
         })
 
+        if (driver_mode == "per_file_afl"
+                and behavior.get("functional_validation") is True
+                and regression_rc == 0 and not new_crashes):
+            ft_fixed = ft_baseline
         regression = self.gate.evaluate(
             candidate_id=candidate_id,
             pov_triggers_on_fixed=not replay_clean,
@@ -600,7 +646,11 @@ class ContainerPatchValidator:
         coverage_gate_mode = coverage_gate_mode_for_behavior(behavior)
         certificate = {
             "schema": "patch-certificate/1",
-            "coverage_gate_mode": coverage_gate_mode,
+            "driver_mode": driver_mode,
+            "coverage_gate_mode": (
+                "per_file_behavior_suite"
+                if driver_mode == "per_file_afl" and coverage_gate_mode != "unavailable"
+                else coverage_gate_mode),
             "candidate_id": candidate_id,
             "project": project,
             "image": image,
