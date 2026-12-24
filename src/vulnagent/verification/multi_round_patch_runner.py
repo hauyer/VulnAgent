@@ -189,7 +189,7 @@ def downstream_line_progression(
     *,
     minimum_line_delta: int = 30,
 ) -> dict[str, object] | None:
-    """Describe a same-file line advance without declaring the patch valid."""
+    """Classify a same-file line move without declaring the patch valid."""
     if not bool(getattr(outcome, "applied", False)):
         return None
     patched_sha = str(getattr(outcome, "patched_build_sha256", "") or "")
@@ -208,6 +208,20 @@ def downstream_line_progression(
     line_delta = new_line - old_line
     if abs(line_delta) < max(1, int(minimum_line_delta)):
         return None
+    if line_delta < 0:
+        return {
+            "kind": "upstream_line_regression",
+            "old_site": old_site,
+            "new_site": new_site,
+            "line_delta": line_delta,
+            "feedback": (
+                f"UPSTREAM LINE REGRESSION ({old_site} -> {new_site}): the "
+                "new candidate did not preserve the earlier cumulative repair, "
+                f"and the same PoC moved back to {new_site}. RESTORE the "
+                "previous compiled cumulative patch instead of replacing it "
+                "with a partial diff, then add the missing downstream guards."
+            ),
+        }
     return {
         "kind": "downstream_line_progression",
         "old_site": old_site,

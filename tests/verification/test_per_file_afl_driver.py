@@ -378,6 +378,17 @@ def test_downstream_line_progression_is_not_same_site_repeat() -> None:
     assert "DOWNSTREAM LINE PROGRESSION" in progression["feedback"]
     assert "KEEP your previous valid bounds check" in progression["feedback"]
     assert "SAME-SITE REPEAT" not in progression["feedback"]
+    regression = module.downstream_line_progression(
+        "/src/ndpi/example/reader_util.c:1598",
+        "/src/ndpi/example/reader_util.c:1467",
+        outcome,
+    )
+    assert regression is not None
+    assert regression["kind"] == "upstream_line_regression"
+    assert regression["line_delta"] == -131
+    assert "UPSTREAM LINE REGRESSION" in regression["feedback"]
+    assert "DOWNSTREAM LINE PROGRESSION" not in regression["feedback"]
+    assert "RESTORE the previous compiled cumulative patch" in regression["feedback"]
     assert module.downstream_line_progression(
         "/src/ndpi/example/reader_util.c:1467",
         "/src/ndpi/example/reader_util.c:1467",

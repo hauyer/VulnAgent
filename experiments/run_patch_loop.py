@@ -2122,7 +2122,7 @@ async def main_async(args: argparse.Namespace) -> int:
                     if current_site else None
                 )
                 if progression is not None:
-                    _best_rec["downstream_line_progression"] = {
+                    _best_rec[str(progression["kind"])] = {
                         key: value for key, value in progression.items()
                         if key != "feedback"
                     }
