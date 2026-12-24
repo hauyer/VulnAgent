@@ -147,6 +147,9 @@ class ExplorationRequest:
     control_anomalies: tuple[dict[str, Any], ...] = ()
     finish_schema_hint: str = ""
     extra_rules: str = ""
+    #: Optional deterministic Turn-0 hints keyed by specialist role.  The
+    #: producer remains outside the model loop and must report its own telemetry.
+    branch_hints: dict[str, str] = field(default_factory=dict)
     base_fact_graph: LayeredFactGraph | None = None
 
 
@@ -693,6 +696,9 @@ def _build_branch_brief(
     ctx_lines.append(f"Detected Repository Shape: {repo_shape}")
     if repo_atlas_text:
         ctx_lines.append("Turn-0 Repository Atlas (deterministic, no model cost):\n" + repo_atlas_text)
+    branch_hint = str(request.branch_hints.get(role) or "").strip()
+    if branch_hint:
+        ctx_lines.append(branch_hint)
 
     if role == "bottom_up_sink":
         if request.sink_clues:

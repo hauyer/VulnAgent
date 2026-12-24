@@ -32,7 +32,7 @@ from typing import Any
 from vulnagent.llm.base import LLMUsage, provider_attempt_dicts
 from vulnagent.llm.refusals import classify_refusal
 
-LISTWISE_ADJUDICATOR_SCHEMA = "listwise-evidence-adjudicator/1"
+LISTWISE_ADJUDICATOR_SCHEMA = "listwise-evidence-adjudicator/2"
 
 _JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
 _CAND_ID_RE = re.compile(r"^[Cc]?(\d+)$")
@@ -99,6 +99,108 @@ def _finding_key(item: Mapping[str, Any]) -> tuple[str, int, str, int]:
     )
 
 
+_PRIORITY_ORIGINS = frozenset({"cross_wave_bridge", "callee_forward_hop1"})
+_PRIMARY_ORIGINS = frozenset({
+    "bottom_up_sink", "top_down_entry", "single_explorer", "dual_consensus",
+    "ensemble_consensus", "slice_first_reviewed", "selective_deep_wave",
+})
+
+
+def _select_slate_indices(items: Sequence[dict[str, Any]], limit: int) -> list[int]:
+    """Reserve adjudication slots for deep structural candidates, then fill by rank."""
+    priority = [
+        idx for idx, item in enumerate(items)
+        if _short_origin(str(item.get("origin") or "")) in _PRIORITY_ORIGINS
+    ]
+    selected = priority[:limit]
+    selected_set = set(selected)
+    selected.extend(
+        idx for idx in range(len(items))
+        if idx not in selected_set and len(selected) < limit
+    )
+    return sorted(selected)
+
+
+def _skeptic_verdict(item: Mapping[str, Any]) -> str:
+    raw = item.get("skeptic_verdict")
+    if isinstance(raw, Mapping):
+        raw = raw.get("verdict")
+    return str(raw or "").strip().lower()
+
+
+def _is_primary_finding(item: Mapping[str, Any]) -> bool:
+    if "is_primary" in item:
+        return bool(item.get("is_primary"))
+    return _short_origin(str(item.get("origin") or "")) in _PRIMARY_ORIGINS
+
+
+def _has_call_chain_support(item: Mapping[str, Any]) -> bool:
+    return any(bool(item.get(key)) for key in (
+        "graph_supported", "call_chain_supported", "mitm_supported", "call_path",
+    ))
+
+
+def prune_adjudicated_findings(
+    findings: Sequence[dict[str, Any]],
+    adjudication: Any,
+    *,
+    max_keep: int = 12,
+) -> list[dict[str, Any]]:
+    """Conservatively prune adjudicated findings without mutating the input.
+
+    Near-duplicate coordinates are always collapsed by highest adjudicator rank.
+    Aggressive orphan/noise removal and the repository cap are enabled only when
+    at least two primary, non-refuted high-tier findings have a disk-verified
+    quote.  ``adjudication`` is accepted as the run-level audit context; the
+    per-finding annotations are authoritative because they survive JSONL export.
+    """
+    del adjudication  # annotations on each finding are the durable evidence
+    cap = max(1, int(max_keep))
+
+    def rank_key(pair: tuple[int, dict[str, Any]]) -> tuple[int, int]:
+        pos, item = pair
+        raw_rank = item.get("adjudicator_rank")
+        rank = int(raw_rank) if isinstance(raw_rank, int) and not isinstance(raw_rank, bool) else 10_000
+        return rank, pos
+
+    ordered = [item for _pos, item in sorted(enumerate(findings), key=rank_key)]
+    deduplicated: list[dict[str, Any]] = []
+    for item in ordered:
+        ep_f, ep_l, co_f, co_l = _finding_key(item)
+        duplicate = False
+        for kept in deduplicated:
+            k_ep_f, k_ep_l, k_co_f, k_co_l = _finding_key(kept)
+            if (
+                ep_f == k_ep_f and co_f == k_co_f
+                and abs(ep_l - k_ep_l) <= 15
+                and abs(co_l - k_co_l) <= 15
+            ):
+                duplicate = True
+                break
+        if not duplicate:
+            deduplicated.append(item)
+
+    trusted_high = sum(
+        1 for item in deduplicated
+        if str(item.get("adjudicator_tier") or "") == "high"
+        and item.get("adjudicator_quote_valid") is True
+        and _skeptic_verdict(item) != "refuted"
+        and _is_primary_finding(item)
+    )
+    if trusted_high < 2:
+        return deduplicated
+
+    filtered: list[dict[str, Any]] = []
+    for pos, item in enumerate(deduplicated):
+        origin = _short_origin(str(item.get("origin") or ""))
+        if origin == "enclosing_entry_anchor" and not _has_call_chain_support(item):
+            continue
+        if str(item.get("adjudicator_tier") or "") == "noise" and pos >= 5:
+            continue
+        filtered.append(item)
+    return filtered[:cap]
+
+
 class ListwiseEvidenceAdjudicator:
     """Evidence-grounded comparative Top-K adjudicator over disk-verified pairs."""
 
@@ -107,7 +209,7 @@ class ListwiseEvidenceAdjudicator:
         llm: Any,
         browser: Any,
         *,
-        max_candidates: int = 28,
+        max_candidates: int = 36,
         top_k: int = 8,
         max_output_tokens: int = 1024,
         timeout_seconds: float = 90.0,
@@ -213,9 +315,15 @@ class ListwiseEvidenceAdjudicator:
         lines.extend([
             "",
             f"Return ONLY ONE valid JSON object ranking up to {self.top_k} distinct candidate IDs "
-            f"(from C1..C{len(slate)}), best first, with a brief reason (<=70 chars each):",
-            '{"ranked_ids": ["C1", "C4", "C2"], "reasons": {"C1": "exact route handler -> unguarded sink"}}',
-            "Rules: ONLY use IDs from the slate above; no prose outside the JSON object.",
+            f"(from C1..C{len(slate)}), best first, with a brief reason (<=70 chars each). "
+            "Optionally annotate evidence for any slate candidate using candidate_evidence; "
+            "quoted_symbol must be copied verbatim from that candidate's EP_CODE or CO_CODE card:",
+            '{"ranked_ids": ["C1", "C4", "C2"], '
+            '"reasons": {"C1": "exact route handler -> unguarded sink"}, '
+            '"candidate_evidence": {"C1": {"tier": "high", "quoted_symbol": "runTask"}, '
+            '"C4": {"tier": "noise"}}}',
+            "Rules: ONLY use IDs from the slate above; tier is high|medium|noise; "
+            "no prose outside the JSON object.",
         ])
         return "\n".join(lines)
 
@@ -248,9 +356,27 @@ class ListwiseEvidenceAdjudicator:
             base_telemetry["elapsed_seconds"] = round(time.perf_counter() - started, 3)
             return AdjudicationResult(findings=items, telemetry=base_telemetry)
 
-        slate = items[: self.max_candidates]
-        tail = items[self.max_candidates :]
-        base_telemetry["candidates_evaluated"] = len(slate)
+        slate_indices = _select_slate_indices(items, self.max_candidates)
+        slate = [items[idx] for idx in slate_indices]
+        priority_total = sum(
+            1 for item in items
+            if _short_origin(str(item.get("origin") or "")) in _PRIORITY_ORIGINS
+        )
+        base_telemetry.update({
+            "candidates_evaluated": len(slate),
+            "priority_candidates_total": priority_total,
+            "priority_candidates_evaluated": sum(
+                1 for item in slate
+                if _short_origin(str(item.get("origin") or "")) in _PRIORITY_ORIGINS
+            ),
+            "priority_candidates_deferred": max(0, priority_total - len([
+                item for item in slate
+                if _short_origin(str(item.get("origin") or "")) in _PRIORITY_ORIGINS
+            ])),
+            "quoted_symbols_verified": 0,
+            "quoted_symbols_rejected": 0,
+            "high_tier_demoted": 0,
+        })
         prompt = self._build_prompt(title=title, category=category, slate=slate)
         call_kwargs: dict[str, Any] = {
             "max_tokens": self.max_output_tokens,
@@ -342,6 +468,10 @@ class ListwiseEvidenceAdjudicator:
             raw_ids = payload.get("ranking") or payload.get("top_ids") or []
         reasons_raw = payload.get("reasons")
         reasons_map = reasons_raw if isinstance(reasons_raw, Mapping) else {}
+        evidence_raw = payload.get("candidate_evidence")
+        if not isinstance(evidence_raw, Mapping):
+            evidence_raw = payload.get("evidence")
+        evidence_map = evidence_raw if isinstance(evidence_raw, Mapping) else {}
 
         chosen_indices: list[int] = []
         seen_idx: set[int] = set()
@@ -366,6 +496,38 @@ class ListwiseEvidenceAdjudicator:
                 provider_attempt_records=attempt_records,
             )
 
+        annotated_slate: list[dict[str, Any]] = []
+        for slate_pos, item in enumerate(slate):
+            cid = f"C{slate_pos + 1}"
+            evidence = evidence_map.get(cid) or evidence_map.get(cid.lower()) or {}
+            if not isinstance(evidence, Mapping):
+                evidence = {}
+            tier = str(evidence.get("tier") or "").strip().lower()
+            if tier not in {"high", "medium", "noise"}:
+                tier = ""
+            quoted_symbol = str(evidence.get("quoted_symbol") or "").strip()[:240]
+            ep_f, ep_l, co_f, co_l = _finding_key(item)
+            ep_card = self._read_snippet(ep_f, ep_l)
+            co_card = (
+                ep_card if (ep_f == co_f and ep_l == co_l)
+                else self._read_snippet(co_f, co_l)
+            )
+            quote_valid = bool(quoted_symbol) and (
+                quoted_symbol in ep_card or quoted_symbol in co_card
+            )
+            updated = dict(item)
+            if quoted_symbol:
+                updated["adjudicator_quoted_symbol"] = quoted_symbol
+                updated["adjudicator_quote_valid"] = quote_valid
+                telemetry_key = "quoted_symbols_verified" if quote_valid else "quoted_symbols_rejected"
+                base_telemetry[telemetry_key] += 1
+            if tier == "high" and quoted_symbol and not quote_valid:
+                tier = "medium"
+                base_telemetry["high_tier_demoted"] += 1
+            if tier:
+                updated["adjudicator_tier"] = tier
+            annotated_slate.append(updated)
+
         reordered: list[dict[str, Any]] = []
         top_picks: list[dict[str, Any]] = []
         for rank_pos, orig_idx in enumerate(chosen_indices, start=1):
@@ -376,7 +538,7 @@ class ListwiseEvidenceAdjudicator:
                 or reasons_map.get(str(orig_idx + 1))
                 or ""
             ).strip()[:120]
-            updated = dict(slate[orig_idx])
+            updated = dict(annotated_slate[orig_idx])
             updated["adjudicator_rank"] = rank_pos
             if reason_txt:
                 updated["adjudicator_reason"] = reason_txt
@@ -384,17 +546,26 @@ class ListwiseEvidenceAdjudicator:
             ep_f, ep_l, co_f, co_l = _finding_key(updated)
             top_picks.append({
                 "rank": rank_pos,
-                "from_index": orig_idx,
+                "from_index": slate_indices[orig_idx],
                 "id": cid,
+                "tier": str(updated.get("adjudicator_tier") or ""),
+                "quote_valid": updated.get("adjudicator_quote_valid"),
                 "entry": f"{ep_f}:{ep_l}",
                 "sink": f"{co_f}:{co_l}",
                 "reason": reason_txt,
             })
 
-        for idx, item in enumerate(slate):
-            if idx not in seen_idx:
-                reordered.append(item)
-        reordered.extend(tail)
+        chosen_original_indices = {slate_indices[idx] for idx in seen_idx}
+        slate_position_by_original = {
+            original_idx: slate_pos for slate_pos, original_idx in enumerate(slate_indices)
+        }
+        for original_idx, item in enumerate(items):
+            if original_idx in chosen_original_indices:
+                continue
+            slate_pos = slate_position_by_original.get(original_idx)
+            reordered.append(
+                annotated_slate[slate_pos] if slate_pos is not None else item
+            )
 
         old_top5 = [_finding_key(it) for it in items[:5]]
         new_top5 = [_finding_key(it) for it in reordered[:5]]
@@ -417,4 +588,5 @@ __all__ = [
     "LISTWISE_ADJUDICATOR_SCHEMA",
     "AdjudicationResult",
     "ListwiseEvidenceAdjudicator",
+    "prune_adjudicated_findings",
 ]

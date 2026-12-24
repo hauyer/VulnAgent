@@ -1260,6 +1260,7 @@ class EntryResult:
     error: str | None = None
     endpoint_exploration: list[dict[str, Any]] = field(default_factory=list)
     pre_relation_findings: list[dict[str, Any]] = field(default_factory=list)
+    pre_adjudicator_findings: list[dict[str, Any]] | None = None
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -1598,6 +1599,77 @@ def _compute_ranking_metrics(
     }
 
 
+def _evaluate_counterfactual_variants(
+    *,
+    evaluate_py: Path,
+    entries_path: Path,
+    eval_dir: Path,
+    out_dir: Path,
+    run_id: str,
+    variants: Sequence[tuple[str, Path, list[dict[str, Any]]]],
+) -> dict[str, Any]:
+    """Score frozen same-run variants with the unmodified official evaluator."""
+    payload: dict[str, Any] = {
+        "schema": "vulngym-precision-counterfactual/1",
+        "run_id": run_id,
+        "evaluator": str(evaluate_py),
+        "entries": str(entries_path),
+        "variants": {},
+    }
+    for label, findings_path, rows in variants:
+        report_path = eval_dir / f"eval_report.{run_id}.{label}.json"
+        stdout_path = eval_dir / f"eval_stdout.{run_id}.{label}.txt"
+        result: dict[str, Any] = {
+            "findings_path": findings_path.relative_to(out_dir).as_posix(),
+            "findings_count": len(rows),
+            "findings_sha256": hashlib.sha256(findings_path.read_bytes()).hexdigest(),
+            "eval_report_path": report_path.relative_to(out_dir).as_posix(),
+            "status": "not_run",
+        }
+        if not rows:
+            result.update({"status": "not_run_no_findings", "ranking_metrics": {"available": False}})
+            payload["variants"][label] = result
+            continue
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(evaluate_py), str(findings_path),
+                 "--entries", str(entries_path), "--json-out", str(report_path),
+                 "--verbose"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=300,
+            )
+            _atomic_write_text(
+                stdout_path, proc.stdout + "\n--- stderr ---\n" + proc.stderr,
+            )
+            result["exit_code"] = proc.returncode
+            if proc.returncode != 0 or not report_path.is_file():
+                result["status"] = "failed_exit" if proc.returncode else "missing_output"
+            else:
+                parsed = json.loads(report_path.read_text(encoding="utf-8"))
+                schema_error = _evaluation_summary_error(parsed)
+                if schema_error:
+                    result.update({"status": "invalid_output", "error": schema_error})
+                else:
+                    advisory = parsed.get("recall", {}).get("advisory_level") or {}
+                    denominator = int(advisory.get("denominator") or 0)
+                    result.update({
+                        "status": "succeeded",
+                        "advisory_recall": advisory,
+                        "ranking_metrics": _compute_ranking_metrics(
+                            rows, parsed, denominator,
+                        ),
+                        "eval_report_sha256": hashlib.sha256(
+                            report_path.read_bytes()).hexdigest(),
+                    })
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+            result.update({"status": "error", "error": f"{type(exc).__name__}: {exc}"[:500]})
+        payload["variants"][label] = result
+    metrics_path = eval_dir / f"counterfactual_metrics.{run_id}.json"
+    _atomic_write_text(metrics_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    payload["artifact_path"] = metrics_path.relative_to(out_dir).as_posix()
+    return payload
+
+
 def _aggregate_per_report(
     results: list[EntryResult],
 ) -> OrderedDict[str, dict[str, Any]]:
@@ -1742,6 +1814,7 @@ class CourseVulnGymBatchRunner:
         enable_skeptic: bool = False,
         skeptic_top_k: int = 5,
         enable_listwise_adjudicator: bool = True,
+        enable_precision_pruning: bool = False,
         enable_slice_first: bool = True,
         enable_repo_atlas: bool = True,
         enable_trace_calls_tool: bool = True,
@@ -1856,6 +1929,7 @@ class CourseVulnGymBatchRunner:
         self.enable_skeptic = bool(enable_skeptic)
         self.skeptic_top_k = max(1, int(skeptic_top_k))
         self.enable_listwise_adjudicator = bool(enable_listwise_adjudicator)
+        self.enable_precision_pruning = bool(enable_precision_pruning)
         self.enable_slice_first = bool(enable_slice_first)
         self._audit_bundle_cache: dict[str, dict[str, Any] | None] = {}
         self.enable_repo_atlas = bool(enable_repo_atlas)
@@ -2363,6 +2437,7 @@ class CourseVulnGymBatchRunner:
         }
         two_stage_trace: dict[str, Any] | None = None
         interactive_findings: list[dict[str, Any]] = []
+        pre_adjudicator_interactive: list[dict[str, Any]] | None = None
         if (self.localization_mode == "interactive_code_browser"
                 and self.use_model and self.llm is not None):
             try:
@@ -2479,12 +2554,21 @@ class CourseVulnGymBatchRunner:
                     "error": f"{type(exc).__name__}: {exc}",
                 }
             if isinstance(interactive_trace, dict):
+                raw_pre_adjudicator = interactive_trace.get("pre_adjudicator_findings")
+                if isinstance(raw_pre_adjudicator, list):
+                    pre_adjudicator_interactive = [
+                        dict(item) for item in raw_pre_adjudicator
+                        if isinstance(item, dict)
+                    ]
                 self._merge_semantic_trace(interactive_trace, src_root)
         else:
             interactive_trace = None
         if interactive_trace is not None:
             step["interactive_code_browser"] = interactive_trace
             if isinstance(interactive_trace, dict):
+                step["subsystem_router"] = dict(
+                    interactive_trace.get("subsystem_router") or {}
+                )
                 raw_usages = interactive_trace.get("llm_usage_records") or []
                 if raw_usages:
                     model_request_attempted = True
@@ -3062,15 +3146,24 @@ class CourseVulnGymBatchRunner:
         # relation adapter ran, so that adapter can never drop them.
         tail_cap = self.effective_tail_fallback_cap(
             interactive_candidates=len(interactive_findings))
+        tail_findings = findings
+        pre_adjudicator_findings: list[dict[str, Any]] | None = None
         # Ordering contract: every verified interactive candidate precedes every
         # heuristic tail row in the per-entry ranking the evaluator reads, and
         # the tail is capped in interactive mode (see merge_interactive_and_tail).
         findings, merge_stats = merge_interactive_and_tail(
             interactive_findings,
-            findings,
+            tail_findings,
             tail_cap=tail_cap,
             max_findings=self.max_findings_per_entry,
         )
+        if pre_adjudicator_interactive is not None:
+            pre_adjudicator_findings, _ = merge_interactive_and_tail(
+                pre_adjudicator_interactive,
+                tail_findings,
+                tail_cap=tail_cap,
+                max_findings=self.max_findings_per_entry,
+            )
         synthesis_stats["tail_fallback_cap_effective"] = tail_cap
         synthesis_stats.update(merge_stats)
         if interactive_findings:
@@ -3090,6 +3183,13 @@ class CourseVulnGymBatchRunner:
             normalize_finding_wrapper_paths(f, repo_name) for f in findings)
         if wrapper_paths_rewritten:
             step["wrapper_prefix_paths_rewritten"] = wrapper_paths_rewritten
+        if pre_adjudicator_findings is not None:
+            pre_adjudicator_findings = [
+                self._enrich(f, src_root)
+                for f in pre_adjudicator_findings[:self.max_findings_per_entry]
+            ]
+            for finding in pre_adjudicator_findings:
+                normalize_finding_wrapper_paths(finding, repo_name)
         synthesis_stats.update({
             "n_before_static_augmentation": n_before_augmentation,
             "n_added_by_static_augmentation": max(
@@ -3174,6 +3274,7 @@ class CourseVulnGymBatchRunner:
             decision_trace=[step], snapshot=snap, error=None,
             endpoint_exploration=endpoint_exploration,
             pre_relation_findings=pre_relation_findings,
+            pre_adjudicator_findings=pre_adjudicator_findings,
         )
 
     @staticmethod
@@ -4468,7 +4569,84 @@ class CourseVulnGymBatchRunner:
                 "n_events": len(res.decision_trace),
             })
 
-        # Aggregate findings.jsonl
+        # Aggregate three same-run counterfactual projections.  Pruning is
+        # repository-scoped, while the evaluator still consumes per-entry order.
+        pre_adjudicator_all: list[dict[str, Any]] = []
+        pre_prune_all: list[dict[str, Any]] = []
+        pre_adjudicator_path: Path | None = None
+        pre_prune_path: Path | None = None
+        precision_pruning_summary: dict[str, Any] = {
+            "enabled": self.enable_precision_pruning,
+            "status": "disabled",
+            "max_keep_per_repo": 12,
+            "repositories": [],
+            "findings_before": 0,
+            "findings_after": 0,
+        }
+        if self.enable_precision_pruning:
+            original_by_result = {id(result): list(result.findings) for result in results}
+            for result in results:
+                original = original_by_result[id(result)]
+                pre_prune_all.extend(original)
+                pre_adjudicator_all.extend(
+                    result.pre_adjudicator_findings
+                    if result.pre_adjudicator_findings is not None else original
+                )
+            pre_adjudicator_path = self.out_dir / "findings_pre_adjudicator.jsonl"
+            pre_prune_path = self.out_dir / "findings_pre_prune.jsonl"
+            _atomic_write_lines(
+                pre_adjudicator_path,
+                (json.dumps(f, ensure_ascii=False) + "\n" for f in pre_adjudicator_all),
+            )
+            # This snapshot is written BEFORE any near-duplicate or conservative
+            # pruning so a 0-Token counterfactual can always recover the full set.
+            _atomic_write_lines(
+                pre_prune_path,
+                (json.dumps(f, ensure_ascii=False) + "\n" for f in pre_prune_all),
+            )
+            from vulnagent.research.listwise_adjudicator import (
+                prune_adjudicated_findings,
+            )
+
+            repo_groups: OrderedDict[tuple[str, str], list[EntryResult]] = OrderedDict()
+            for result in results:
+                repo_groups.setdefault(
+                    (result.repo_url, result.commit), [],
+                ).append(result)
+            for (repo_url, commit), group_results in repo_groups.items():
+                before = [
+                    finding for result in group_results
+                    for finding in original_by_result[id(result)]
+                ]
+                after = prune_adjudicated_findings(
+                    before, {"source": "same_run_adjudicated_annotations"}, max_keep=12,
+                )
+                kept_ids = {id(finding) for finding in after}
+                for result in group_results:
+                    original = original_by_result[id(result)]
+                    result.findings = [
+                        finding for finding in original if id(finding) in kept_ids
+                    ]
+                    if result.decision_trace:
+                        result.decision_trace[0]["precision_pruning"] = {
+                            "repository": repo_url,
+                            "commit": commit,
+                            "findings_before": len(original),
+                            "findings_after": len(result.findings),
+                        }
+                precision_pruning_summary["repositories"].append({
+                    "repo_url": repo_url,
+                    "commit": commit,
+                    "findings_before": len(before),
+                    "findings_after": len(after),
+                })
+            precision_pruning_summary.update({
+                "status": "applied",
+                "findings_before": len(pre_prune_all),
+                "findings_after": sum(len(result.findings) for result in results),
+                "pre_adjudicator_path": pre_adjudicator_path.name,
+                "pre_prune_path": pre_prune_path.name,
+            })
         all_findings: list[dict[str, Any]] = []
         for res in results:
             all_findings.extend(res.findings)
@@ -4683,6 +4861,26 @@ class CourseVulnGymBatchRunner:
         ranking_metrics = _compute_ranking_metrics(
             all_findings, eval_summary, total_advisories,
         )
+        counterfactual_evaluation: dict[str, Any] = {
+            "enabled": self.enable_precision_pruning,
+            "status": "disabled",
+        }
+        if (self.enable_precision_pruning and pre_adjudicator_path is not None
+                and pre_prune_path is not None):
+            counterfactual_evaluation = _evaluate_counterfactual_variants(
+                evaluate_py=self.evaluate_py,
+                entries_path=eval_entries_path,
+                eval_dir=self.eval_dir,
+                out_dir=self.out_dir,
+                run_id=self.run_id,
+                variants=(
+                    ("pre_adjudicator", pre_adjudicator_path, pre_adjudicator_all),
+                    ("post_adjudicator", pre_prune_path, pre_prune_all),
+                    ("post_prune", findings_path, all_findings),
+                ),
+            )
+            counterfactual_evaluation["enabled"] = True
+            counterfactual_evaluation["status"] = "completed"
 
         # Manifest
         covered = sorted(
@@ -4765,7 +4963,10 @@ class CourseVulnGymBatchRunner:
                 "tail_fallback_cap": self.tail_fallback_cap,
                 "semantic_search": self.semantic_search,
                 "neural_rerank": self.neural_rerank,
+                "enable_precision_pruning": self.enable_precision_pruning,
             },
+            "precision_pruning": precision_pruning_summary,
+            "counterfactual_evaluation": counterfactual_evaluation,
             # One flat block so the stage report can cite a single path:
             # index chunk counts, cache hits, prebrief/tool calls, rerank scores.
             "semantic_retrieval": self._semantic_usage_summary(results),
@@ -5038,6 +5239,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-listwise-adjudicator", dest="enable_listwise_adjudicator",
                    action="store_false", default=True,
                    help="disable the single-shot evidence-grounded listwise Top-K adjudicator")
+    p.add_argument("--enable-precision-pruning", action="store_true", default=False,
+                   help="enable conservative disk-quote-gated precision pruning; "
+                        "always exports pre-adjudicator and pre-prune counterfactuals")
     p.add_argument("--slice-first", dest="enable_slice_first",
                    action="store_true", default=True,
                    help="run the deterministic AuthMatrix/Slice/ConfigSurface "
@@ -5215,6 +5419,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_skeptic=args.enable_skeptic,
         skeptic_top_k=args.skeptic_top_k,
         enable_listwise_adjudicator=args.enable_listwise_adjudicator,
+        enable_precision_pruning=args.enable_precision_pruning,
         enable_slice_first=args.enable_slice_first,
         enable_repo_atlas=args.enable_repo_atlas,
         enable_trace_calls_tool=args.enable_trace_calls_tool,

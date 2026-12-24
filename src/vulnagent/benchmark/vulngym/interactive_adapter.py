@@ -1928,7 +1928,7 @@ async def _run_listwise_adjudication(
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[Any], list[list[dict[str, Any]]]]:
     """Run single-shot evidence-grounded listwise adjudication (lossless)."""
     telemetry: dict[str, Any] = {
-        "schema": "listwise-evidence-adjudicator/1",
+        "schema": "listwise-evidence-adjudicator/2",
         "enabled": bool(enable_listwise_adjudicator),
         "status": "disabled",
     }
@@ -1955,7 +1955,7 @@ async def _run_listwise_adjudication(
             adjudicator = ListwiseEvidenceAdjudicator(
                 llm=fast_llm,
                 browser=browser,
-                max_candidates=28,
+                max_candidates=36,
                 top_k=8,
                 max_output_tokens=1024,
                 timeout_seconds=90.0,
@@ -2049,6 +2049,23 @@ async def _run_dual_parallel_localization(
     knowledge = select_category_knowledge(public)
     sink_seed = tuple(f"{h.relpath} (score={h.score})" for h in (seed_hits or [])[:12])
     entry_seed = tuple(h.relpath for h in (seed_hits or []) if h.entry_surface)[:10]
+    program_graph = (
+        audit_bundle.get("program_graph") if isinstance(audit_bundle, dict) else None
+    )
+    if program_graph is not None:
+        from vulnagent.research.subsystem_router import MonorepoSubsystemRouter
+
+        subsystem_router_telemetry = MonorepoSubsystemRouter(program_graph).summarize()
+    else:
+        subsystem_router_telemetry = {
+            "schema": "monorepo-subsystem-router/1",
+            "status": "program_graph_unavailable",
+            "enabled": False,
+            "source_file_count": 0,
+            "top_subsystems": [],
+            "branch_hints": {},
+            "model_tokens": 0,
+        }
 
     request = ExplorationRequest(
         source_root=source_root,
@@ -2072,6 +2089,7 @@ async def _run_dual_parallel_localization(
             "and sibling routes/handlers. Include a concise 'source -> missing_guard/branch -> sink' "
             "rationale for every finding."
         ),
+        branch_hints=dict(subsystem_router_telemetry.get("branch_hints") or {}),
         base_fact_graph=graph,
     )
     browse_started = time.perf_counter()
@@ -3419,6 +3437,8 @@ async def _run_dual_parallel_localization(
 
     # Single-shot evidence-grounded listwise adjudication over the diverse
     # candidate slate (lossless comparative reordering over real on-disk lines).
+    # Preserve the exact pre-adjudication order for same-run counterfactual scoring.
+    pre_adjudicator_findings = [dict(item) for item in validated]
     (
         validated,
         listwise_adjudicator_telemetry,
@@ -3537,6 +3557,8 @@ async def _run_dual_parallel_localization(
         "candidate_features": candidate_features,
         "skeptic_telemetry": skeptic_telemetry,
         "listwise_adjudicator_telemetry": listwise_adjudicator_telemetry,
+        "pre_adjudicator_findings": pre_adjudicator_findings,
+        "subsystem_router": subsystem_router_telemetry,
         "l3_telemetry": l3_telemetry,
         "target_micro_exec_telemetry": target_micro_exec_telemetry,
         "selective_second_wave_telemetry": dict(
@@ -4516,6 +4538,8 @@ async def interactive_localize_with_code_browser(
 
     # Single-shot evidence-grounded listwise adjudication over the diverse
     # candidate slate (lossless comparative reordering over real on-disk lines).
+    # Preserve the exact pre-adjudication order for same-run counterfactual scoring.
+    pre_adjudicator_findings = [dict(item) for item in validated]
     (
         validated,
         listwise_adjudicator_telemetry,
@@ -4661,6 +4685,7 @@ async def interactive_localize_with_code_browser(
         "semantic_search_telemetry": dict(semantic_telemetry or {}),
         "skeptic_telemetry": skeptic_telemetry,
         "listwise_adjudicator_telemetry": listwise_adjudicator_telemetry,
+        "pre_adjudicator_findings": pre_adjudicator_findings,
         "l3_telemetry": l3_telemetry,
         "phase_timings_seconds": dict(phase_timings),
         "validated_finding_count": len(validated),
