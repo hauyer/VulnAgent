@@ -145,6 +145,7 @@ class BehaviorProducer:
         runner_fn: RunnerFn,
         timeout_seconds: float = 10.0,
         allowed_producer_ids: tuple[str, ...] | None = None,
+        driver_mode: str = "libfuzzer",
     ) -> None:
         self.root = Path(root)
         self.producer_id = str(producer_id or "").strip()
@@ -156,6 +157,7 @@ class BehaviorProducer:
             raise BehaviorProducerError("invalid_timeout")
         self.runner_fn = runner_fn
         self.timeout_seconds = float(timeout_seconds)
+        self.driver_mode = str(driver_mode or "libfuzzer")
         self.allowed_producer_ids = tuple(
             allowed_producer_ids or (self.producer_id,)
         )

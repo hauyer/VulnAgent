@@ -213,6 +213,15 @@ def validate_probe_expressions(expressions: Sequence[str]) -> tuple[str, ...]:
 
 
 
+
+def parse_driver_mode(probe_output: str) -> str:
+    """Return ``libfuzzer`` only when the probe proves ``-runs=`` support."""
+    text = str(probe_output or "")
+    if "-runs=" in text or "LLVMFuzzerRunDriver" in text:
+        return "libfuzzer"
+    return "per_file_afl"
+
+
 class WarmArvoContainerError(RuntimeError):
     """Container startup/plumbing failed; no experiment verdict was produced."""
 
@@ -546,6 +555,27 @@ class WarmArvoContainer:
         if not target.is_relative_to(self.work_dir) or not target.is_file():
             return ""
         return target.read_text(encoding="utf-8", errors="replace")
+
+    def detect_driver_mode(self, *, timeout: float = 30.0) -> str:
+        """Deterministically detect libFuzzer vs per-file AFL/standalone driver.
+
+        Checks ``-help=1`` output for ``-runs=`` and the binary symbol table for
+        ``LLVMFuzzerRunDriver``.  Any probe error fails closed to ``per_file_afl``
+        so a missing libFuzzer harness is never assumed to support ``-runs=0``.
+        """
+        command = (
+            'eval "$(grep \'^export \' /bin/arvo)"; '
+            f"(/out/{self.fuzzer} -help=1 2>&1 | head -80 || true); "
+            f"(nm -D /out/{self.fuzzer} 2>/dev/null | grep -m1 LLVMFuzzerRunDriver || true); "
+            f"(nm /out/{self.fuzzer} 2>/dev/null | grep -m1 LLVMFuzzerRunDriver || true)"
+        )
+        try:
+            result = self.exec(command, timeout=timeout)
+            mode = parse_driver_mode(result.output)
+        except Exception:  # noqa: BLE001 - probe failure fails closed
+            mode = "per_file_afl"
+        self.driver_mode = mode
+        return mode
 
     def run_fuzzer(
         self,

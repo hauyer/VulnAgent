@@ -159,6 +159,19 @@ def _posix(path: Path | str) -> str:
     return str(path).replace("\\", "/")
 
 
+
+def coverage_gate_mode_for_behavior(behavior: Any) -> str:
+    """Project the functional gate mode from a trusted behavior receipt."""
+    if not isinstance(behavior, dict):
+        return "unavailable"
+    if (str(behavior.get("driver_mode") or "") == "per_file_afl"
+            and behavior.get("functional_validation") is True):
+        return "per_file_behavior_suite"
+    if behavior.get("functional_validation") is True:
+        return "libfuzzer_coverage_suite"
+    return "unavailable"
+
+
 class ContainerPatchValidator:
     """Apply + rebuild + replay + regress a patch inside a throw-away container.
 
@@ -584,8 +597,10 @@ class ContainerPatchValidator:
         )
         promoted = PatchGenerator(mock=False).apply_validation(suggestion, validation)
 
+        coverage_gate_mode = coverage_gate_mode_for_behavior(behavior)
         certificate = {
             "schema": "patch-certificate/1",
+            "coverage_gate_mode": coverage_gate_mode,
             "candidate_id": candidate_id,
             "project": project,
             "image": image,

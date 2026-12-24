@@ -953,7 +953,27 @@ class PatchStressTester:
                 if outcome["crashed"]:
                     result.variants_crashed += 1
                     result.bypassed_variants.append(outcome)
-            layer_b = self._directed_fuzz(variants[: self.max_variants])
+            driver_mode = ""
+            detector = getattr(self.runtime, "detect_driver_mode", None)
+            if callable(detector):
+                try:
+                    driver_mode = str(detector() or "")
+                except Exception:  # noqa: BLE001 - detection failure fails closed
+                    driver_mode = "per_file_afl"
+            driver_mode = driver_mode or str(
+                getattr(self.runtime, "driver_mode", "") or "")
+            if driver_mode == "per_file_afl":
+                layer_b = {
+                    "status": "skipped_non_libfuzzer_driver",
+                    "crashed": False,
+                    "driver_mode": driver_mode,
+                    "note": (
+                        "Layer-B -seed/-runs=0 fuzzing requires a libFuzzer "
+                        "driver; per-file AFL/standalone driver ran Layer-A only"
+                    ),
+                }
+            else:
+                layer_b = self._directed_fuzz(variants[: self.max_variants])
             result.layer_b = layer_b
             if result.bypassed_variants:
                 # A deterministic mutation of the authorized PoC still crashes
