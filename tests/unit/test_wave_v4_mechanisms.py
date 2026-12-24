@@ -264,3 +264,50 @@ def test_crash_excerpt_preserves_uaf_freed_and_allocated_on_deep_stacks(tmp_path
     assert "async_func_init /src/quickjs/quickjs.c:18648:9" in excerpt
     assert "async_func_init /src/quickjs/quickjs.c:18632:9" in excerpt
     assert "SUMMARY: AddressSanitizer: heap-use-after-free" in excerpt
+
+
+def test_crash_signature_progression_detects_distinct_downstream_bug_and_rejects_cycles() -> None:
+    from experiments.run_patch_loop import (
+        extract_crash_signature,
+        is_distinct_crash_progression,
+    )
+
+    uaf_log = """
+==7==ERROR: AddressSanitizer: heap-use-after-free on address 0x60f000c04e50
+WRITE of size 8 at 0x60f000c04e50 thread T0
+    #0 0x58fd8d in __list_add /src/quickjs/./list.h:51:16
+    #1 0x58fd8d in list_add_tail /src/quickjs/./list.h:66:5
+    #2 0x58fd8d in add_gc_object /src/quickjs/quickjs.c:5576:5
+DEDUP_TOKEN: __list_add--list_add_tail--add_gc_object
+"""
+    bof_log = """
+==44==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6150000016e8
+READ of size 4 at 0x6150000016e8 thread T0
+    #0 0x737d63 in emit_goto /src/quickjs/quickjs.c:21399:50
+    #1 0x767200 in js_parse_for_in_of /src/quickjs/quickjs.c:25860:18
+DEDUP_TOKEN: emit_goto--js_parse_for_in_of--js_parse_statement_or_decl
+"""
+    same_func_shifted_log = """
+==45==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000
+    #0 0x58fd99 in __list_add /src/quickjs/./list.h:55:9
+DEDUP_TOKEN: __list_add--other_caller
+"""
+    sig_uaf = extract_crash_signature(uaf_log)
+    sig_bof = extract_crash_signature(bof_log)
+    sig_same_func = extract_crash_signature(same_func_shifted_log)
+
+    assert sig_uaf["error_kind"] == "heap-use-after-free"
+    assert sig_uaf["top_func"] == "__list_add"
+    assert sig_bof["error_kind"] == "heap-buffer-overflow"
+    assert sig_bof["top_func"] == "emit_goto"
+
+    # Distinct downstream bug is promoted.
+    assert is_distinct_crash_progression(sig_bof, [sig_uaf]) is True
+    # Same function (even with different error kind) is rejected as local breakage.
+    assert is_distinct_crash_progression(sig_same_func, [sig_uaf]) is False
+    # Cycling back to an already-eliminated bug is rejected.
+    assert is_distinct_crash_progression(sig_uaf, [sig_uaf, sig_bof]) is False
+    # Empty signature or empty history is rejected.
+    assert is_distinct_crash_progression({}, [sig_uaf]) is False
+    assert is_distinct_crash_progression(sig_bof, []) is False
+

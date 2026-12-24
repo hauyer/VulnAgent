@@ -109,6 +109,96 @@ def ft_not_collapsed(outcome: object) -> bool:
     return float(fixed) >= float(base)
 
 
+_DEDUP_TOKEN_RE = re.compile(r"^\s*DEDUP_TOKEN:\s*(\S+)", re.MULTILINE)
+
+
+def extract_crash_signature(log_text: str) -> dict[str, str]:
+    """Extract a canonical sanitizer crash signature for multi-bug progression.
+
+    Returns ``{error_kind, top_file, top_func, dedup_token, canonical}`` (or
+    ``{}`` when no sanitizer crash is present).  Comparing signatures across
+    rounds lets the incremental repair loop retain a clean, non-collapsing fix
+    for Bug #1 when the same PoC advances to a distinct downstream Bug #2.
+    """
+    from vulnagent.verification.patch_investigator import parse_asan_stacks
+
+    text = str(log_text or "")
+    if not text.strip():
+        return {}
+    parsed = parse_asan_stacks(text)
+    error_kind = str(parsed.get("error_kind") or "").strip().lower()
+    if not error_kind:
+        asan_err = re.search(
+            r"ERROR:\s*(?:AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer):\s*([^\s(]+)",
+            text,
+        )
+        if asan_err:
+            error_kind = asan_err.group(1).strip().lower()
+    crash_frames = list(parsed.get("crash_frames") or parsed.get("crash_stack") or [])
+    top_func = ""
+    top_file = ""
+    for fr in crash_frames:
+        f_file = str(fr.get("file") or "")
+        f_func = str(fr.get("function") or "")
+        if not f_file or "llvm-project" in f_file or "asan" in f_file.lower():
+            continue
+        top_func = f_func.strip()
+        top_file = posixpath.basename(f_file.replace("\\", "/"))
+        break
+    if not top_func and crash_frames:
+        top_func = str(crash_frames[0].get("function") or "").strip()
+        top_file = posixpath.basename(
+            str(crash_frames[0].get("file") or "").replace("\\", "/"))
+    dedup_match = _DEDUP_TOKEN_RE.search(text)
+    dedup_token = dedup_match.group(1).strip() if dedup_match else ""
+    if not error_kind and not top_func and not dedup_token:
+        return {}
+    canonical = f"{error_kind}|{top_file}:{top_func}|{dedup_token}"
+    return {
+        "error_kind": error_kind,
+        "top_file": top_file,
+        "top_func": top_func,
+        "dedup_token": dedup_token,
+        "canonical": canonical,
+    }
+
+
+def is_distinct_crash_progression(
+    new_sig: dict[str, str],
+    seen_sigs: list[dict[str, str]] | tuple[dict[str, str], ...],
+) -> bool:
+    """True iff ``new_sig`` names a genuinely different bug from every ``seen_sigs`` entry.
+
+    Guards against false promotion:
+    * empty / unattributed crashes are rejected;
+    * crashing again in the same top project function (even with a shifted line
+      or different error kind introduced by a broken local edit) is rejected;
+    * matching any previously eliminated ``DEDUP_TOKEN`` or canonical signature
+      (cycling back to Bug #1) is rejected.
+    """
+    if not isinstance(new_sig, dict) or not new_sig:
+        return False
+    new_err = str(new_sig.get("error_kind") or "").strip().lower()
+    new_func = str(new_sig.get("top_func") or "").strip()
+    new_dedup = str(new_sig.get("dedup_token") or "").strip()
+    if not new_func or not new_err or new_err == "unknown":
+        return False
+    if not seen_sigs:
+        return False
+    for prev in seen_sigs:
+        if not isinstance(prev, dict) or not prev:
+            continue
+        prev_func = str(prev.get("top_func") or "").strip()
+        prev_dedup = str(prev.get("dedup_token") or "").strip()
+        if new_dedup and prev_dedup and new_dedup == prev_dedup:
+            return False
+        if prev_func and new_func == prev_func:
+            return False
+        if new_sig.get("canonical") and new_sig.get("canonical") == prev.get("canonical"):
+            return False
+    return True
+
+
 def is_ft_collapsed(outcome: object) -> bool:
     """True when measured suite coverage dropped below 90% of baseline."""
     base = getattr(outcome, "ft_baseline", None)
@@ -1327,6 +1417,10 @@ async def main_async(args: argparse.Namespace) -> int:
     require_probe = False
     terminal_refusal: dict | None = None
     best_incremental: dict[str, object] | None = None
+    baseline_crash_sig = extract_crash_signature(crash_log)
+    seen_crash_sigs: list[dict[str, str]] = (
+        [baseline_crash_sig] if baseline_crash_sig else [])
+    progressed_depth = 0
     beam_width = max(1, min(int(getattr(args, "beam_width", 1) or 1), 4))
     _beam_policy = PatchBeamEngine(beam_width=beam_width, max_rounds=args.max_rounds)
     beam_entries: list[tuple[PatchBeamCandidate, PatchBeamEvaluation, dict[str, object]]] = []
@@ -1391,17 +1485,37 @@ async def main_async(args: argparse.Namespace) -> int:
                         note=round_previous.note,
                     )
             if round_incremental_base is not None:
-                inc_note = (
-                    "INCREMENTAL BEST-SO-FAR BASE (round "
-                    f"{round_incremental_base.get('round')}, stress crashes "
-                    f"{round_incremental_base.get('variant_crashes')}): the "
-                    "source snapshot already contains this best cumulative patch. "
-                    "Return only the minimal ADDITIONAL edits on top of it to fix "
-                    "the remaining crash(es); do not revert prior edits or "
-                    "reintroduce skipped parsing paths.\n")
+                if round_incremental_base.get("kind") == "crash_signature_progressed":
+                    round_crash_log = str(
+                        round_incremental_base.get("progressed_crash_log")
+                        or crash_log)
+                    round_source_context = str(
+                        round_incremental_base.get("progressed_source_context")
+                        or source_context)
+                    inc_note = (
+                        "MULTI-BUG PROGRESSIVE BASE (round "
+                        f"{round_incremental_base.get('round')}, depth "
+                        f"{round_incremental_base.get('progression_depth', 1)}): "
+                        "the source snapshot ALREADY contains your compiled, "
+                        "non-collapsing fix that eliminated the earlier crash "
+                        f"({round_incremental_base.get('eliminated_sig', '')}). "
+                        "The same PoC now exposes a distinct downstream bug "
+                        f"({round_incremental_base.get('new_sig', '')}) shown in "
+                        "crash_log_excerpt. Make ONLY the minimal additional edit "
+                        "on top of the current tree to fix this NEW downstream "
+                        "bug; do NOT revert or rewrite the earlier fix.\n")
+                else:
+                    inc_note = (
+                        "INCREMENTAL BEST-SO-FAR BASE (round "
+                        f"{round_incremental_base.get('round')}, stress crashes "
+                        f"{round_incremental_base.get('variant_crashes')}): the "
+                        "source snapshot already contains this best cumulative patch. "
+                        "Return only the minimal ADDITIONAL edits on top of it to fix "
+                        "the remaining crash(es); do not revert prior edits or "
+                        "reintroduce skipped parsing paths.\n")
                 if is_deep_round:
                     round_prior_observation = (
-                        inc_note[:500] + round_prior_observation[:2500])[:3000]
+                        inc_note[:600] + round_prior_observation[:2400])[:3000]
                 else:
                     round_prior_observation = (
                         inc_note + round_prior_observation)[:6000]
@@ -1412,9 +1526,9 @@ async def main_async(args: argparse.Namespace) -> int:
                 # summary + a tightly trimmed crash/source header only.
                 compact_context = True
                 request_options = dict(_DEEP_REQUEST_OPTIONS)
-                round_crash_log = crash_log[:2200]
-                round_source_context = source_context[:3000]
-                round_prior_observation = prior_observation[:3000]
+                round_crash_log = round_crash_log[:2200]
+                round_source_context = round_source_context[:3000]
+                round_prior_observation = round_prior_observation[:3000]
                 if previous is not None:
                     round_previous = PatchDiffAttempt(
                         round_index=previous.round_index,
@@ -1814,9 +1928,12 @@ async def main_async(args: argparse.Namespace) -> int:
                     record["incremental_variant_crashes"] = variant_crashes
                     best_crashes = (
                         int(best_incremental.get("variant_crashes", 0))
-                        if best_incremental is not None else None)
+                        if best_incremental is not None
+                        and best_incremental.get("kind") != "crash_signature_progressed"
+                        else None)
                     if best_crashes is None or variant_crashes <= best_crashes:
                         best_incremental = {
+                            "kind": "stress_variant_repair",
                             "round": round_index,
                             "patch_text": anchored,
                             "variant_crashes": variant_crashes,
@@ -1825,12 +1942,83 @@ async def main_async(args: argparse.Namespace) -> int:
                             "patch_sha256": patch_sha,
                         }
                         record["incremental_best_retained"] = True
+                        record["incremental_kind"] = "stress_variant_repair"
                         (out_root / "incremental_best_patch.diff").write_text(
                             anchored, encoding="utf-8", newline="\n")
                     else:
                         record["incremental_best_rejected"] = (
                             f"variant_crashes {variant_crashes} > best "
                             f"{best_crashes}; keeping prior best")
+                elif (
+                    outcome.applied
+                    and not poc_clear
+                    and "poc_still_triggers" in set(outcome.reasons or ())
+                    and bool((outcome.semantic_audit or {}).get("passed", True))
+                    and outcome.patched_build_sha256
+                    and outcome.patched_build_sha256 != outcome.vuln_build_sha256
+                    and (
+                        best_incremental is None
+                        or best_incremental.get("kind") == "crash_signature_progressed"
+                    )
+                    and progressed_depth < 3
+                ):
+                    outcome_logs = dict(getattr(outcome, "logs", {}) or {})
+                    poc_after_path = outcome_logs.get("poc_after") or ""
+                    if poc_after_path and Path(poc_after_path).is_file():
+                        poc_after_text = Path(poc_after_path).read_text(
+                            encoding="utf-8", errors="replace")
+                        new_sig = extract_crash_signature(poc_after_text)
+                        if is_distinct_crash_progression(new_sig, seen_crash_sigs):
+                            prev_sig_label = (
+                                seen_crash_sigs[-1].get("canonical", "")
+                                if seen_crash_sigs else "")
+                            seen_crash_sigs.append(new_sig)
+                            progressed_depth += 1
+                            prog_crash_log = crash_excerpt(
+                                Path(poc_after_path), 6000)
+                            new_frames = extract_project_frames(
+                                poc_after_text,
+                                max_frames=max(4, int(args.auto_frames or 4)),
+                                include_secondary_stacks=True,
+                            )
+                            prog_crash_frame = (
+                                new_frames[0] if new_frames else args.crash_frame)
+                            try:
+                                prog_source_context = build_source_context(
+                                    args.image,
+                                    prog_crash_frame,
+                                    extra_frames=new_frames[1:4],
+                                    auto_frames=args.auto_frames,
+                                    crash_log_text=prog_crash_log,
+                                )
+                            except Exception:
+                                prog_source_context = source_context
+                            best_incremental = {
+                                "kind": "crash_signature_progressed",
+                                "round": round_index,
+                                "patch_text": anchored,
+                                "variant_crashes": 0,
+                                "ft_baseline": outcome.ft_baseline,
+                                "ft_fixed": outcome.ft_fixed,
+                                "patch_sha256": patch_sha,
+                                "progression_depth": progressed_depth,
+                                "eliminated_sig": prev_sig_label,
+                                "new_sig": new_sig.get("canonical", ""),
+                                "progressed_crash_log": prog_crash_log,
+                                "progressed_source_context": prog_source_context,
+                            }
+                            record["incremental_best_retained"] = True
+                            record["incremental_kind"] = "crash_signature_progressed"
+                            record["crash_signature_progressed"] = {
+                                "eliminated_sig": prev_sig_label,
+                                "new_sig": new_sig,
+                                "progression_depth": progressed_depth,
+                            }
+                            (out_root / "incremental_best_patch.diff").write_text(
+                                anchored, encoding="utf-8", newline="\n")
+                            print(json.dumps({
+                                "crash_signature_progressed": record["crash_signature_progressed"],
+                            }, ensure_ascii=False))
                 elif (best_incremental is not None
                       and round_incremental_base is not None):
                     record["incremental_best_kept"] = True
@@ -1877,7 +2065,23 @@ async def main_async(args: argparse.Namespace) -> int:
         )
         consecutive_failures += 1
         same_site_repeat = False
-        if (
+        progressed_info = _best_rec.get("crash_signature_progressed")
+        if isinstance(progressed_info, dict) and progressed_info:
+            new_sig_obj = progressed_info.get("new_sig") or {}
+            feedback = (
+                "MULTI-BUG PROGRESSION CONFIRMED: your patch cleanly eliminated "
+                f"the previous bug ({progressed_info.get('eliminated_sig', '')}) "
+                "with functional coverage preserved, and has been RETAINED as "
+                "the incremental base for the next round. The same PoC now "
+                "reaches a distinct downstream bug "
+                f"({new_sig_obj.get('canonical', '')}) shown below. Add ONLY "
+                "the minimal fix for this new bug on top of the current tree.\n"
+                + feedback
+            )
+            new_top_file = str(new_sig_obj.get("top_file") or "")
+            if new_top_file:
+                last_crash_site = f"{new_top_file}:{new_sig_obj.get('top_func') or ''}"
+        elif (
             best_outcome.applied
             and "poc_still_triggers" in set(best_outcome.reasons or ())
         ):
@@ -1978,9 +2182,16 @@ async def main_async(args: argparse.Namespace) -> int:
             getattr(args, "incremental_best_patch", False)),
         "incremental_best_round": (
             best_incremental.get("round") if best_incremental else None),
+        "incremental_best_kind": (
+            best_incremental.get("kind") if best_incremental else None),
         "incremental_best_variant_crashes": (
             best_incremental.get("variant_crashes")
             if best_incremental else None),
+        "crash_signature_progressions": [
+            r.get("crash_signature_progressed")
+            for r in rounds
+            if r.get("crash_signature_progressed")
+        ],
         "baseline_suite": (suite.as_dict() if suite is not None else None),
         "baseline_suite_sha256": (
             commitment.suite_sha256 if commitment is not None else ""),

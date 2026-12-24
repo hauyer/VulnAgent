@@ -1566,10 +1566,11 @@ class InvestigatorPatchGenerator:
         feedback = ""
         incremental_note = (
             "\nINCREMENTAL REPAIR MODE: the source tree you are reading "
-            "already contains the best-so-far patch (PoC cleared, LSan clean, "
-            "ft not collapsed). Make the smallest additional edit needed to "
-            "eliminate the remaining stress-variant crash on top of it; do "
-            "not revert or rewrite unrelated prior edits.\n"
+            "already contains the best-so-far cumulative patch (earlier "
+            "crash eliminated, ft not collapsed). Make the smallest "
+            "additional edit needed to eliminate the remaining crash(es) "
+            "shown in the latest crash log/feedback on top of it; do not "
+            "revert or rewrite unrelated prior edits.\n"
             if incremental_base else ""
         )
         if compact_context:
