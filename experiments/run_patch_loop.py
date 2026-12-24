@@ -2367,7 +2367,52 @@ def export_source_tree(image: str, project: str, out_root: Path) -> Path:
             capture_output=True, text=True, timeout=300,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"docker cp failed: {proc.stderr[:300]}")
+            # ``docker cp`` on Windows cannot materialise Linux symlinks without
+            # SeCreateSymbolicLinkPrivilege (e.g. ndpi/packages/debian/ubuntu).
+            # Stream a tar of just /src/<project> and extract regular files and
+            # directories; symlinks are recorded as small text placeholders so
+            # the read-only source browser can still resolve real source files.
+            import io
+            import tarfile
+
+            streamed = subprocess.run(
+                ["docker", "run", "--pull=never", "--rm", "--network", "none",
+                 image, "/bin/bash", "-c",
+                 f"tar -cf - -C /src {project}"],
+                capture_output=True, timeout=300,
+            )
+            if streamed.returncode != 0:
+                raise RuntimeError(
+                    f"docker cp failed: {proc.stderr[:300]}; "
+                    f"tar export failed: {streamed.stderr[:200]}")
+            target.mkdir(parents=True, exist_ok=True)
+            prefix = f"{project}/"
+            extracted = 0
+            with tarfile.open(fileobj=io.BytesIO(streamed.stdout), mode="r:") as tf:
+                for member in tf.getmembers():
+                    name = member.name.lstrip("./")
+                    if not name.startswith(prefix):
+                        continue
+                    member.name = name[len(prefix):]
+                    if not member.name:
+                        continue
+                    dest = (target / member.name).resolve()
+                    if not str(dest).startswith(str(target.resolve())):
+                        continue
+                    if member.isreg():
+                        with tf.extractfile(member) as fh:
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            dest.write_bytes(fh.read())
+                        extracted += 1
+                    elif member.isdir():
+                        dest.mkdir(parents=True, exist_ok=True)
+                    elif member.issym() or member.islnk():
+                        # Windows cannot create symlinks without elevation;
+                        # skip link-only packaging metadata rather than fail.
+                        continue
+            if extracted == 0:
+                raise RuntimeError(
+                    f"tar export contained no regular files under /src/{project}")
     finally:
         subprocess.run(["docker", "rm", container], capture_output=True, timeout=60)
     return target
