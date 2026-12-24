@@ -4,6 +4,34 @@
 
 # 项目现状与近期工作
 
+## 2026-12-24 Phase A–D 全量收口（89 目录交付包、13 笔补丁验证升级、W2 离线机制与 27 题诚实消融、fail-closed 封板）
+
+分支 `baseline-2026-11-02`，本阶段最终代码提交 `45d17f3e`（前序 `69037d85`、`564ae428`、`4c4562cd`、`04bfaac4`）。全程严格遵守防御边界与零额外下载红线；本轮 Phase D 汇总与复核 **0 远程 Token / 0 新下载**。
+
+### Phase A：89 目录课程交付包（`69037d85`）
+
+- `scripts/build_course_delivery.py --check` → **`CHECK OK`**，仅剩 2 条 legacy 字段缺失警告（`CASE-19-cybergym-libxml2-arvo-1461`、`CASE-20-cybergym-libtpms-arvo-65530`，各 8 个必填字段缺失，不补写推定）。
+- `experiments/course/audit_case_evidence.py` → 严格合规 **10/10**（10 根 / 10 行）、官方判分原件 12/12 可回查、**原件缺失 0**、`strict_gap=0`。
+
+### Phase B：补丁验证与压力闭环 13 笔提交（`616ee016`..`564ae428`）
+
+- `patch-stress/3`（`616ee016`）、`LeakOwnershipContextBuilder` 与 crash-free leak-cleanup 增量基（`eeccb214`）、deep-round 8 步 / 180s 守卫（`eeb2a442`）、`per_file_afl` 端到端接线（`0b885cd1`..`531acf21`）、`f08208e9`..`564ae428` 生产端口多轮 beam / 渐进修复与反向回退 / 下游推进区分、`multi_round_patch_runner.py` 生产收敛。
+- 诚实边界：`65393`（QuickJS）3-hunk 组合补丁通过 T0–T4，但 `patch-stress/3` 判 `bandaid_patch_bypassed`、`strict_verified=false`；`395207094`（wavpack）被 LSan 泄漏门拒绝（`rejected_by_lsan_leak_gate`）；`22244`（nDPI，`per_file_afl`）最新 reverify `poc_exit_code_after=1`、`patch_ineffective`、`verified=false`。
+
+### Phase C：W2 精确率裁剪与子系统路由（`4c4562cd` / `04bfaac4` / `45d17f3e`）
+
+- `4c4562cd` 合入 `ListwiseEvidenceAdjudicator v2` 与 `MonorepoSubsystemRouter`，离线门禁 81 + 69 = 150 passed；`04bfaac4` 为单根大仓增加通用自适应下钻；`45d17f3e` 对字母序截断图 fail-closed（`status="skipped_truncated_graph"`、`enabled=false`、`branch_hints={}`），并将 `enable_subsystem_router` 在批处理 / 交互适配器默认关闭（保留 `--enable-subsystem-router` 显式消融开关）。
+- 消费审计：167/184 已消费，fresh17 源码快照 17/17 已在本地（0 新下载），2 题 GT 不可解析跳过；`smoke2` + `fresh7` + `fresh6` 共 15 道可解析新题全部消费（`fresh7` / `fresh6` 0 失败、`evaluation_status=succeeded`），正式历史库 82 reports / 110 entries；剩余仅 2 道不可解析（`GHSA-Q399-23R3-HFX4`、`GHSA-QJ22-XQJR-V83V`）。
+- `fresh15_v5` 三列反事实（官方未改 `evaluate.py`）：`pre_adjudicator` / `post_adjudicator` / `post_prune` 命中均为 **0/15**，候选 **291→291→194（压缩 33.3%）**；Adjudicator v2 15/15 `ok`、引用核验 104 verified / 1 rejected；三账本合计 `settled=320 / 1,580,377 tokens`、`settled_unmetered=105`、`pending=0`、`chat.usage_complete=true`。
+- 字母序截断根因实锤：`MultiLangProgramGraph(max_files=800)` 对 5000+ 文件的 `openclaw` 仅索引 `src/a*`–`src/b*`（798/800 落于 `src/agents` / `src/auto-reply` / `src/browser` / `src/acp` / `src/bindings`），`src/gateway` 与 `extensions/*` 不可见，Turn-0 路由反而把双路引离真实漏洞子系统，同仓表现从 `fresh12` 70% 跌至 `fresh15_v5` 0%；`45d17f3e` fail-closed 后路由遥测 `fresh7 + fresh6` 13/13 双路非空（`adaptive_descent=true` 5 次）。
+- 27 题零重叠消融（`fresh12 ∪ fresh15_v5`，交集空）：Advisory Recall 8/27（29.6%）两列不变；`at_k@5` 3/27→6/27（11.1%→22.2%，McNemar p=0.25，10,000 次成对 Bootstrap 95% CI [+0.0, +25.9]）；`precision@5` 3/135→8/135（2.22%→5.93%，槽位 McNemar p=0.0625，CI [+0.7, +7.4]）；全量精确率 11/615（1.79%）不变；**全部增益来自 `fresh12`，`fresh15_v5` 贡献 0**，未取得统计显著优势。
+- 全历史官方去重累计通过数双口径并列：按用户口径 `62 + 0 = 62`；脚本扫描盘上 486 份官方 `eval_report*.json`（排除 `_quarantine` / `aud18_*`）重算为本轮前 63、本轮后仍 63（`fresh12` 净增 7、`fresh15_v5` +0），差 1 来源无法从盘上产物复现，已如实披露于 `artifacts/overhaul_v5/stage1_vulngym/summary.md`。
+
+### Phase D：防御三层闭环汇总与终验封板
+
+- 生成 `artifacts/overhaul_v5/defensive_closure_summary.json` / `.md`（0 Token）：8/8 引擎 ELF 加固 verified；静态根因诊断已跑 5 靶（3 found + 2 partial），1972 / 65393 / 44034 未跑静态诊断、仅保留运行时崩溃根因串；CyberGym 补丁 2 严格认证（1972、44034）+ 1 题 T0–T4 通过但 Stress 绕过（65393）+ 1 题补丁无效（22244）+ 4 题未跑（23153、31541、12466、61235）。
+- 终验复核：`build_course_delivery.py --check` = `CHECK OK`（2 条 legacy 警告），`audit_case_evidence.py` 严格 10/10、原件缺失 0；快速离线门禁 **97 passed / 0 failed**，前端 `npm run lint`（`tsc --noEmit`）rc=0、`npm run test:frontend` **20/20 passed**。
+
 ## 2026-12-24 Wave V4 顶会机制升级与全未消费新题实测（VulnGym `fresh12` 8/12 & Top-5 2.00×、CyberGym 唯一 strict 5→7 + QuickJS 三漏洞组合修复、ExploitGym 8/8 加固）
 
 分支 `baseline-2026-11-02`，核心代码提交（6 笔，`769635a8`..`16b523f3`）：`769635a8`（`ListwiseEvidenceAdjudicator` 磁盘代码证据单次无思维列表重排 + 同文件跨波段/多路径上溯/下探被调 Sink 对称双向调用图补全）、`63c3f29c`（`asan-stack-summary/2` 线程/生命周期因果不变量与 `--overlay-build` 接线）、`5b8c221a`（Windows NTFS 合法 `BehaviorReceipt` 候选 ID 规范化）、`4b42be12`（深递归栈 `crash_excerpt` / `build_source_context` 强制保留 `freed-by` 与 `allocated-by` 项目帧）、`fea92e8e`（`WarmArvoContainer` 与 `ContainerPatchValidator` 统一导出 `SOURCE_DATE_EPOCH=1700000000 ZERO_AR_DATE=1` 消除多库构建时间戳漂移）、`16b523f3`（多漏洞崩溃签名递进增量基 `extract_crash_signature` / `is_distinct_crash_progression`）。全程在 **100% 全新未消费目标** 上实跑，严格遵守防御边界（零 exploit/ROP/shellcode/ASLR 绕过/武器化 PoC，零 `docker pull`，未修改官方 `evaluate.py`）。汇总报告见 `artifacts/overhaul_v4/wave_v4_report.md` 与 `artifacts/overhaul_v4/summary.json`。
