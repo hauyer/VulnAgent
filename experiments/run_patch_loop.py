@@ -78,7 +78,7 @@ _PLANNER_MODEL_ALIASES = {
     "deep": "deepseek-v4.1-flash",
 }
 _DEEP_PROMPT_CHAR_BUDGET = 24000
-_DEEP_REQUEST_OPTIONS = {"max_tokens": 6144, "reasoning_effort": "low"}
+_DEEP_REQUEST_OPTIONS = {"max_tokens": 6144, "reasoning_effort": "low", "timeout_seconds": 180.0}
 
 
 def stress_is_clean(stress_record: dict | None) -> bool:
@@ -1147,7 +1147,7 @@ async def main_async(args: argparse.Namespace) -> int:
     requested_planner = resolve_model_alias(
         getattr(args, "planner_model", ""))
     planner_timeout = max(
-        10.0, float(getattr(args, "planner_timeout_seconds", 120.0) or 120.0))
+        10.0, float(getattr(args, "planner_timeout_seconds", 180.0) or 180.0))
     planner_round = max(1, int(getattr(args, "planner_round", 4) or 4))
     planner_llm = None
     if requested_planner:

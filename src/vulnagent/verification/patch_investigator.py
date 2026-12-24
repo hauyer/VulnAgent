@@ -946,6 +946,31 @@ _SUBMIT_PATCH_PLAN_TOOL = LLMToolDefinition(
 )
 
 
+DEEP_ROUND_MAX_STEPS = 8
+DEEP_ROUND_TIMEOUT_SECONDS = 180.0
+
+
+def deep_round_step_budget(max_steps: int, *, compact_context: bool) -> int:
+    """Clamp compact/deep-round explorer steps to at most 8 (0-pending guard)."""
+    steps = max(1, int(max_steps))
+    if not compact_context:
+        return steps
+    return min(steps, DEEP_ROUND_MAX_STEPS)
+
+
+def deep_round_request_options(
+    request_options: Mapping[str, Any] | None, *, compact_context: bool,
+) -> dict[str, object]:
+    """Copy request options; compact rounds default to a 180s single-request timeout.
+
+    An explicit timeout from the caller/CLI is preserved as-is.
+    """
+    options = dict(request_options or {})
+    if compact_context:
+        options.setdefault("timeout_seconds", DEEP_ROUND_TIMEOUT_SECONDS)
+    return options
+
+
 class PatchInvestigationAgent:
     """Bounded LLM loop over the read-only tools and ``submit_patch_plan``.
 
@@ -977,12 +1002,14 @@ class PatchInvestigationAgent:
         self.llm = llm
         self.planner_llm = planner_llm
         self.native_submit = bool(native_submit)
-        self.max_steps = max(1, int(max_steps))
+        self.compact_context = bool(compact_context)
+        self.max_steps = deep_round_step_budget(
+            max_steps, compact_context=self.compact_context)
         self.max_result_chars = max(500, int(max_result_chars))
         self.require_probe_first = bool(require_probe_first)
         self.prior_observation = str(prior_observation or "").strip()
-        self.request_options = dict(request_options or {})
-        self.compact_context = bool(compact_context)
+        self.request_options = deep_round_request_options(
+            request_options, compact_context=self.compact_context)
         self.trace: list[dict[str, Any]] = []
         self.last_compile: dict[str, Any] | None = None
         self.last_llm_calls: dict[str, Any] = {
