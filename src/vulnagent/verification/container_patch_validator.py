@@ -393,6 +393,7 @@ class ContainerPatchValidator:
             "patch -p1 < /ws/patch.diff > /ws/apply.log 2>&1",
             "if [ $? -ne 0 ]; then echo 'APPLY_FAIL'; exit 21; fi",
             'eval "$(grep \'^export \' /bin/arvo)"',
+            "export SOURCE_DATE_EPOCH=1700000000 ZERO_AR_DATE=1",
             "/bin/arvo compile > /ws/compile.log 2>&1",
             "echo COMPILE_RC=$?",
             f"sha256sum /out/{fuzzer} | cut -d' ' -f1 | sed 's/^/SHA256=/';",

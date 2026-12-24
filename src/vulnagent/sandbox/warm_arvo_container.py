@@ -619,7 +619,10 @@ class WarmArvoContainer:
             sync = self.sync_host_source(clean=True, timeout=min(timeout, 180.0))
             if not sync.ok:
                 return sync
-        env_parts: list[str] = ['eval "$(grep \'^export \' /bin/arvo)"']
+        env_parts: list[str] = [
+            'eval "$(grep \'^export \' /bin/arvo)"',
+            "export SOURCE_DATE_EPOCH=1700000000 ZERO_AR_DATE=1",
+        ]
         cf = str(extra_cflags or "").strip()
         lf = str(extra_ldflags or "").strip()
         if cf or lf:
