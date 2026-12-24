@@ -354,3 +354,38 @@ def test_select_clean_suite_per_file_afl(tmp_path, monkeypatch) -> None:
     assert suite.ft_baseline == 0
     assert any('for f in /corpus/*' in s for s in scripts)
     assert all("-runs=0" not in s for s in scripts)
+
+
+def test_validator_restores_workdir_before_compile(tmp_path) -> None:
+    from vulnagent.verification.container_patch_validator import (
+        ContainerPatchValidator,
+    )
+
+    scripts: list[str] = []
+
+    def runner(argv, *, timeout=0.0):
+        argv = list(argv)
+        if argv[:2] == ["docker", "rm"]:
+            return 0, ""
+        scripts.append(argv[-1])
+        if "POC_BEFORE_RC" in argv[-1]:
+            return 0, "POC_BEFORE_RC=1\n==1==ERROR: AddressSanitizer: heap-buffer-overflow\n"
+        return 0, "SHA256=" + "a" * 64 + "\n"
+
+    validator = ContainerPatchValidator(runner=runner, behavior_reader=None)
+    poc = tmp_path / "poc.bin"
+    poc.write_bytes(b"PCAP")
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "s0").write_bytes(b"s0")
+    validator.validate(
+        image="img", fuzzer="f", poc=poc, corpus_dir=corpus,
+        patch_text="--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n",
+        out_dir=tmp_path / "out", project="demo", candidate_id="c1",
+        task_id="t1")
+    compile_script = next(s for s in scripts if "/bin/arvo compile" in s)
+    patch_index = compile_script.index("patch -p1 < /ws/patch.diff")
+    compile_index = compile_script.index("/bin/arvo compile")
+    assert "_ORIG_PWD=$(pwd)" in compile_script
+    assert 'cd "$_ORIG_PWD"' in compile_script
+    assert patch_index < compile_script.index('cd "$_ORIG_PWD"') < compile_index

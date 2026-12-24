@@ -444,11 +444,16 @@ class ContainerPatchValidator:
         #    the rebuilt binary is the one that gets replayed.
         script = "\n".join([
             "set +e",
+            "_ORIG_PWD=$(pwd)",
             f"cd /src/{project} 2>/dev/null || cd /src",
             f"patch -p1 --dry-run < /ws/patch.diff > /ws/apply_check.log 2>&1",
             "if [ $? -ne 0 ]; then echo 'APPLY_CHECK_FAIL'; exit 20; fi",
             "patch -p1 < /ws/patch.diff > /ws/apply.log 2>&1",
             "if [ $? -ne 0 ]; then echo 'APPLY_FAIL'; exit 21; fi",
+            # Restore the image's original WORKDIR before /bin/arvo compile:
+            # build scripts resolve relative assets (e.g. libpcap tarballs)
+            # from the original working directory, not from /src/<project>.
+            'cd "$_ORIG_PWD"',
             'eval "$(grep \'^export \' /bin/arvo)"',
             "export SOURCE_DATE_EPOCH=1700000000 ZERO_AR_DATE=1",
             "/bin/arvo compile > /ws/compile.log 2>&1",
@@ -468,11 +473,12 @@ class ContainerPatchValidator:
             "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "
             f"/out/{fuzzer} /ws/poc.bin > /ws/leak_poc.log 2>&1",
             "echo LEAK_POC_RC=$?",
-            "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "
-            + (
-                per_file_corpus
+            (
+                "export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1; "
+                + per_file_corpus
                 if driver_mode == "per_file_afl"
-                else f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS}"
+                else "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "
+                + f"/out/{fuzzer} /corpus {DETERMINISTIC_FUZZER_ARGS}"
             ) + " > /ws/leak_corpus.log 2>&1",
             "echo LEAK_CORPUS_RC=$?",
             "true",
