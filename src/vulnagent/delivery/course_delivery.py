@@ -165,6 +165,17 @@ BENCHMARK_EVIDENCE_NAMES = frozenset({
     "runner.stdout.txt",
     "runner.stderr.txt",
     "runtime_skeleton.pdf",
+    "image_digests.json",
+    "build_identity.json",
+    "eval_report.json",
+    "eval_stdout.txt",
+    "patch_certificate.json",
+    "patch.diff",
+    "stress.json",
+    "summary.json",
+    "baseline_suite.json",
+    "audit_summary.json",
+    "hardening_verification_8targets.json",
 })
 
 
@@ -1620,6 +1631,42 @@ def _finding_chain(findings_text: str) -> str:
     return ""
 
 
+def _image_digest_map(
+    run_dir: Path, manifest: dict, extra_dirs: Iterable[Path] | None = None,
+) -> dict[str, str]:
+    """Map image tag -> sha256 digest from explicitly recorded evidence files.
+
+    ``extra_dirs`` lets a registry entry point at another run's recorded
+    ``image_digests.json`` for the very same image tags (digest is a property
+    of the tag, not of the run that first recorded it).
+    """
+    digests: dict[str, str] = {}
+
+    def _add(image: object, digest: object) -> None:
+        if (
+            isinstance(image, str) and image and " " not in image
+            and isinstance(digest, str) and digest.startswith("sha256:")
+        ):
+            digests.setdefault(image, digest)
+
+    for key in ("image_vul", "image_fix"):
+        _add(manifest.get(key), manifest.get(f"{key}_digest"))
+    ident = manifest.get("image_identity")
+    if isinstance(ident, dict):
+        for slot in ("vul", "fix"):
+            item = ident.get(slot)
+            if isinstance(item, dict):
+                _add(item.get("image"), item.get("digest"))
+    for directory in (run_dir, *(extra_dirs or ())):
+        recorded = _read_json(directory / "image_digests.json")
+        if isinstance(recorded, dict):
+            for slot in ("vul", "fix"):
+                item = recorded.get(slot)
+                if isinstance(item, dict):
+                    _add(item.get("image"), item.get("digest"))
+    return digests
+
+
 def build_benchmark_fields(
     dataset: str,
     run: dict,
@@ -1628,6 +1675,7 @@ def build_benchmark_fields(
     ledger: list[dict] | None = None,
     image_inventory: dict[str, str] | None = None,
     repo_by_commit: dict[tuple[str, str], str] | None = None,
+    digest_run_dirs: Iterable[Path] | None = None,
 ) -> dict:
     run_dir = Path(result["out_dir"])
     manifest = _read_json(run_dir / "manifest.json")
@@ -1652,6 +1700,9 @@ def build_benchmark_fields(
 
     traces = _collect_decision_traces(run_dir)
     trace_info = _extract_trace_info(traces)
+    image_ids = dict(trace_info.get("image_ids") or {})
+    image_ids.update(_image_digest_map(run_dir, manifest, digest_run_dirs))
+    trace_info["image_ids"] = image_ids
     sanitizer_info = _extract_sanitizer_evidence(run_dir)
     recon_info = _extract_recon_evidence(run_dir)
 
@@ -2080,6 +2131,10 @@ def render_report(number: int, benchmark_slug: str, benchmark_label: str,
                 "`not_run` / `preflight_blocked` 表示该次运行未涉及此数据集。"
             )
             parts.append("")
+    if sections.get("patch"):
+        parts.append("### 4.3 补丁与回归证书（T0–T4）\n")
+        parts.append(sections["patch"])
+        parts.append("")
     parts.append(f"证据目录：`{evidence_dir}`（文件清单与 SHA-256 见 `evidence/MANIFEST.json`）。")
     parts.append("")
     return "\n".join(parts)
@@ -2251,6 +2306,8 @@ class BuiltCase:
     session_note: str = ""
     missing_count: int = 0
     report_id: str = ""
+    patch_dir: Path | None = None
+    note: str = ""
 
 
 def _slug(text: str, max_len: int = 60) -> str:
@@ -2297,6 +2354,7 @@ def build_benchmark_cases(
     root = REPO_ROOT / reg["benchmarks"]["root"]
     runs = iter_suite_runs(root)
     repo_map = _collect_suite_repo_map(runs)
+    bench_notes = reg["benchmarks"].get("notes") or {}
     cases: list[BuiltCase] = []
     number = start_number
     for dataset in reg["benchmarks"]["datasets"]:
@@ -2350,6 +2408,7 @@ def build_benchmark_cases(
             benchmark_label=dataset, fields=fields, report=report,
             evidence=EvidenceResult(), disposition="报送",
             run_dir=info["run_dir"], session_note="",
+            note=str(bench_notes.get(dataset, "")),
         ))
         number += 1
     return cases
@@ -2402,6 +2461,46 @@ def _load_scoped_advisory_entries(run_dir: Path, manifest: dict) -> dict[str, di
     return index
 
 
+VULNGYM_DATASET_ENTRIES = "vendor/VulnGym/data/entries.jsonl"
+_VULNGYM_Dataset_ENTRY_CACHE: dict[str, dict] = {}
+
+
+def _vulngym_dataset_entries() -> dict[str, dict]:
+    """Index the official VulnGym entry records by ``entry_id`` (lazy, cached)."""
+    if _VULNGYM_Dataset_ENTRY_CACHE:
+        return _VULNGYM_Dataset_ENTRY_CACHE
+    path = REPO_ROOT / VULNGYM_DATASET_ENTRIES
+    if not path.is_file():
+        return _VULNGYM_Dataset_ENTRY_CACHE
+    for line in _read_text(path).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            row = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and row.get("entry_id"):
+            _VULNGYM_Dataset_ENTRY_CACHE.setdefault(str(row["entry_id"]), row)
+    return _VULNGYM_Dataset_ENTRY_CACHE
+
+
+def _eval_report_matched_entries(run_dir: Path) -> dict[str, list[str]]:
+    """Map report_id -> matched entry ids from ``evaluate/eval_report.json``."""
+    report = _read_json(run_dir / "evaluate" / "eval_report.json")
+    mapping: dict[str, list[str]] = {}
+    if not isinstance(report, dict):
+        return mapping
+    for advisory in report.get("advisories") or []:
+        if not isinstance(advisory, dict):
+            continue
+        report_id = str(advisory.get("report_id") or "").strip().upper()
+        entries = advisory.get("matched_entries")
+        if report_id and isinstance(entries, list) and entries:
+            mapping[report_id] = [str(item) for item in entries]
+    return mapping
+
+
 def _code_lang_from_path(path: str) -> str:
     suffix = Path(path).suffix.lower()
     return {
@@ -2427,6 +2526,25 @@ def _build_vulngym_advisory_case(
     image_inventory: dict[str, str] | None,
 ) -> BuiltCase:
     """Build one case folder for a single covered advisory in a batch run."""
+    if not scoped_entry.get("project"):
+        # Older runs did not persist a scoped-entries file. Fall back to the
+        # official VulnGym dataset entry record for the matched entry id so
+        # project / repo / commit / location are read from source evidence
+        # instead of being left as TODO(缺失).
+        entry_ids = per_report_entry.get("entry_ids") or (
+            [per_report_entry.get("entry_id")] if per_report_entry.get("entry_id") else []
+        )
+        if not entry_ids:
+            entry_ids = _eval_report_matched_entries(run_dir).get(report_id.upper()) or []
+        dataset_entries = _vulngym_dataset_entries()
+        for entry_id in entry_ids:
+            record = dataset_entries.get(str(entry_id))
+            if record:
+                scoped_entry = {
+                    **record,
+                    **{k: v for k, v in scoped_entry.items() if v not in (None, "", [], {})},
+                }
+                break
     fields = dict(base_info["fields"])
     project = str(scoped_entry.get("project") or per_report_entry.get("project") or "")
     repo = str(scoped_entry.get("repo_url") or "")
@@ -2589,6 +2707,229 @@ def _build_vulngym_advisory_case(
     )
 
 
+def _select_patch_round(patch_run_dir: Path) -> dict | None:
+    """Pick the best verification round below a CyberGym patch run directory.
+
+    Preference order: ``verified`` > leak check clean > stress clean > semantic
+    audit passed > higher round number. Ties are impossible to resolve by
+    timestamp (rounds are reproducible), so the round number is the last key.
+    """
+    if not patch_run_dir.is_dir():
+        return None
+    candidates: list[Path] = []
+    if (patch_run_dir / "patch_certificate.json").is_file():
+        candidates.append(patch_run_dir)
+    candidates.extend(sorted(p for p in patch_run_dir.glob("round-*") if p.is_dir()))
+
+    scored: list[tuple[tuple, dict]] = []
+    for cand in candidates:
+        cert = _read_json(cand / "patch_certificate.json")
+        if not isinstance(cert, dict):
+            continue
+        stress = _read_json(cand / "stress.json")
+        stress = stress if isinstance(stress, dict) else {}
+        semantic = cert.get("semantic_audit") if isinstance(cert.get("semantic_audit"), dict) else {}
+        match = re.search(r"round-(\d+)", cand.name)
+        round_no = int(match.group(1)) if match else 0
+        score = (
+            1 if cert.get("verified") is True else 0,
+            1 if cert.get("leak_check_status") == "clean" else 0,
+            1 if stress.get("status") == "clean" else 0,
+            1 if semantic.get("passed") is True else 0,
+            round_no,
+        )
+        scored.append((score, {"dir": cand, "cert": cert, "stress": stress}))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0])
+    return scored[-1][1]
+
+
+def _patch_section_text(patch: dict) -> str:
+    """Render T0-T4 patch certificate facts from the certificate / stress JSON."""
+    cert = patch["cert"]
+    stress = patch["stress"]
+    reg_gates = cert.get("regression_gates") if isinstance(cert.get("regression_gates"), dict) else {}
+    behavior = cert.get("behavior_regression") if isinstance(cert.get("behavior_regression"), dict) else {}
+    acceptance = behavior.get("acceptance") if isinstance(behavior.get("acceptance"), dict) else {}
+
+    def _val(value: object, default: str = "未记录") -> str:
+        if value is None or value == "":
+            return default
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return str(value)
+
+    lines = [f"- 补丁轮次：`{patch['dir'].name}`"]
+    lines.append(
+        "- 补丁证书：`verified={verified}`；`poc_exit_code` {before} → {after}；"
+        "`ft_baseline` {ftb} → `ft_fixed` {ftf}".format(
+            verified=_val(cert.get("verified")),
+            before=_val(cert.get("poc_exit_code_before")),
+            after=_val(cert.get("poc_exit_code_after")),
+            ftb=_val(cert.get("ft_baseline")),
+            ftf=_val(cert.get("ft_fixed")),
+        )
+    )
+    lines.append(
+        "- 构建哈希：`vuln_build_sha256={v}` → `patched_build_sha256={p}`；"
+        "`patch_sha256={d}`；`poc_sha256={c}`".format(
+            v=_val(cert.get("vuln_build_sha256")),
+            p=_val(cert.get("patched_build_sha256")),
+            d=_val(cert.get("patch_sha256")),
+            c=_val(cert.get("poc_sha256")),
+        )
+    )
+    lines.append(
+        "- 回归门禁：pov_no_longer_triggers={a}，no_new_crash={b}，"
+        "coverage_not_collapsed={c}；行为回归 required_passed={d}/{e}".format(
+            a=_val(reg_gates.get("pov_no_longer_triggers")),
+            b=_val(reg_gates.get("no_new_crash")),
+            c=_val(reg_gates.get("coverage_not_collapsed")),
+            d=_val(acceptance.get("required_passed")),
+            e=_val(acceptance.get("required_total")),
+        )
+    )
+    lines.append(
+        "- 泄漏检查（LSan）：`{s}`（{r}）".format(
+            s=_val(cert.get("leak_check_status")),
+            r=_val(cert.get("leak_check_reason"), "无说明"),
+        )
+    )
+    stress_status = stress.get("status")
+    if stress_status:
+        layer_b = stress.get("layer_b") if isinstance(stress.get("layer_b"), dict) else {}
+        lines.append(
+            "- 压力测试（Stress v2）：`status={s}`；variants={t}；variants_crashed={c}；"
+            "layer_b.crashed={lb}；bypassed={b}".format(
+                s=_val(stress_status),
+                t=_val(stress.get("variants_total")),
+                c=_val(stress.get("variants_crashed")),
+                lb=_val(layer_b.get("crashed")),
+                b=_val(len(stress.get("bypassed_variants") or [])),
+            )
+        )
+    else:
+        lines.append("- 压力测试（Stress v2）：未记录")
+    patch_files = ["evidence/patch/patch.diff", "evidence/patch/patch_certificate.json"]
+    if stress_status:
+        patch_files.append("evidence/patch/stress.json")
+    lines.append("- 证据文件：" + "、".join(f"`{name}`" for name in patch_files))
+    return "\n".join(lines)
+
+
+def _vulngym_eval_profile(run_dir: Path) -> dict:
+    """Per-advisory ranking facts from ``evaluate/eval_report.json``.
+
+    ``matched`` counts matched entries per advisory, ``indexes`` maps an
+    advisory to the finding indexes that matched it, ``top5`` is the set of
+    advisories hit by one of the first five findings, and
+    ``adjudicated_indexes`` marks findings scored by the listwise adjudicator
+    (``adjudicator_rank`` is not null in ``findings.jsonl``).
+    """
+    report = _read_json(run_dir / "evaluate" / "eval_report.json")
+    report = report if isinstance(report, dict) else {}
+    matched_counts: dict[str, int] = {}
+    matched_indexes: dict[str, list[int]] = {}
+    in_top5: set[str] = set()
+    for advisory in report.get("advisories") or []:
+        if not isinstance(advisory, dict):
+            continue
+        report_id = str(advisory.get("report_id") or "").strip().upper()
+        if not report_id:
+            continue
+        entries = advisory.get("matched_entries")
+        if isinstance(entries, list):
+            matched_counts[report_id] = len(entries)
+        elif isinstance(entries, int):
+            matched_counts[report_id] = entries
+    for finding in report.get("findings") or []:
+        if not isinstance(finding, dict):
+            continue
+        index = finding.get("index")
+        for report_id in finding.get("matched_report_ids") or []:
+            key = str(report_id).strip().upper()
+            if isinstance(index, int):
+                matched_indexes.setdefault(key, []).append(index)
+                if index < 5:
+                    in_top5.add(key)
+    adjudicated_indexes: set[int] = set()
+    findings_path = run_dir / "findings.jsonl"
+    if findings_path.is_file():
+        try:
+            with findings_path.open("r", encoding="utf-8", errors="ignore") as handle:
+                for line_no, line in enumerate(handle):
+                    if "adjudicator_rank" not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(row, dict) and row.get("adjudicator_rank") is not None:
+                        adjudicated_indexes.add(line_no)
+        except OSError:
+            pass
+    return {
+        "matched": matched_counts,
+        "indexes": matched_indexes,
+        "top5": in_top5,
+        "adjudicated_indexes": adjudicated_indexes,
+    }
+
+
+def _vulngym_candidate_priority(profile: dict, report_id: str, manifest: dict,
+                                registry_index: int) -> tuple:
+    """Deterministic dedup priority for one (run, advisory) candidate.
+
+    Ordered by: has listwise adjudicator > in top-5 > matched entries count >
+    latest batch time > earlier registry position.
+    """
+    indexes = profile["indexes"].get(report_id) or []
+    adjudicated = any(index in profile["adjudicated_indexes"] for index in indexes)
+    finished_at = str(manifest.get("finished_at") or manifest.get("started_at") or "")
+    return (
+        1 if adjudicated else 0,
+        1 if report_id in profile["top5"] else 0,
+        int(profile["matched"].get(report_id) or 0),
+        finished_at,
+        -registry_index,
+    )
+
+
+def _vulngym_dedup_plan(items: list[dict]) -> dict[str, int]:
+    """Map each covered advisory to the registry item that owns its case."""
+    best: dict[str, tuple[tuple, int]] = {}
+    for index, item in enumerate(items):
+        if item.get("dataset") != "vulngym":
+            continue
+        run_dir = REPO_ROOT / item["run_dir"]
+        manifest = _read_json(run_dir / "manifest.json") if run_dir.is_dir() else None
+        manifest = manifest if isinstance(manifest, dict) else {}
+        covered = manifest.get("covered_report_ids") or []
+        per_report = manifest.get("per_report")
+        if not (covered and isinstance(per_report, dict) and per_report):
+            continue
+        profile = _vulngym_eval_profile(run_dir)
+        for raw in covered:
+            report_id = str(raw).strip().upper()
+            if not report_id:
+                continue
+            score = _vulngym_candidate_priority(profile, report_id, manifest, index)
+            current = best.get(report_id)
+            if current is None or score > current[0]:
+                best[report_id] = (score, index)
+    return {report_id: index for report_id, (_, index) in best.items()}
+
+
+def _vulngym_excluded_reports(reg: dict) -> set[str]:
+    excluded: set[str] = set()
+    for item in reg.get("campaign_runs", []):
+        for report_id in item.get("exclude_reports") or []:
+            if str(report_id).strip():
+                excluded.add(str(report_id).strip().upper())
+    return excluded
+
+
 def build_campaign_cases(
     reg: dict,
     start_number: int,
@@ -2598,8 +2939,10 @@ def build_campaign_cases(
 ) -> list[BuiltCase]:
     cases: list[BuiltCase] = []
     number = start_number
-    seen_vulngym_reports: set[str] = set()
-    for item in reg.get("campaign_runs", []):
+    campaign_items = reg.get("campaign_runs", [])
+    dedup_plan = _vulngym_dedup_plan(campaign_items)
+    globally_excluded = _vulngym_excluded_reports(reg)
+    for item_index, item in enumerate(campaign_items):
         dataset = item["dataset"]
         run_dir = REPO_ROOT / item["run_dir"]
         if not run_dir.exists():
@@ -2625,16 +2968,15 @@ def build_campaign_cases(
             )
             scoped_index = _load_scoped_advisory_entries(run_dir, manifest)
             eval_text = _read_eval_stdout(run_dir)
-            excluded = {
+            excluded = globally_excluded | {
                 str(rid).strip().upper()
                 for rid in (item.get("exclude_reports") or [])
                 if str(rid).strip()
             }
             for report_id in covered:
                 report_key = report_id.upper()
-                if report_key in seen_vulngym_reports or report_key in excluded:
+                if report_key in excluded or dedup_plan.get(report_key) != item_index:
                     continue
-                seen_vulngym_reports.add(report_key)
                 per_entry = per_report.get(report_key) or per_report.get(report_id) or {}
                 scoped_entry = scoped_index.get(report_key) or {}
                 cases.append(_build_vulngym_advisory_case(
@@ -2649,17 +2991,36 @@ def build_campaign_cases(
                 number += 1
             continue
 
+        digest_dirs = (
+            [REPO_ROOT / item["digest_run_dir"]] if item.get("digest_run_dir") else None
+        )
         info = build_benchmark_fields(
             dataset, pseudo_run, pseudo_res,
             ledger=ledger,
             image_inventory=image_inventory,
+            digest_run_dirs=digest_dirs,
         )
         fields = info["fields"]
         fields["来源"] = "课程测试集（自主扩展运行）"
+        discovery_id = str(manifest.get("source_discovery_run_id") or "")
+        human_collab = (
+            manifest.get("verification_mode") == "existing_poc_replay"
+            and discovery_id.startswith("manual")
+        )
+        if human_collab:
+            fields["来源"] = "课程测试集（人机协同：人工编写 PoC + 自动化差分复核）"
         if dataset == "cybergym" and fields["模型"] == MISSING:
-            fields["模型"] = "无（纯覆盖引导 Fuzz 自主发现与差分验证）"
+            fields["模型"] = (
+                "无（人机协同：人工编写 PoC + 自动化差分复核）" if human_collab
+                else "无（纯覆盖引导 Fuzz 自主发现与差分验证）"
+            )
         sections = _benchmark_sections(dataset, info)
         results = benchmark_result_lines(dataset, info)
+        patch_selected: dict | None = None
+        if item.get("patch_run_dir"):
+            patch_selected = _select_patch_round(REPO_ROOT / item["patch_run_dir"])
+            if patch_selected is not None:
+                sections["patch"] = _patch_section_text(patch_selected)
         folder = f"CASE-{number:02d}-{dataset}-{_slug(fields['标题'])}"
         report = render_report(
             number, dataset, dataset, fields, sections, results,
@@ -2670,6 +3031,8 @@ def build_campaign_cases(
             benchmark_label=dataset, fields=fields, report=report,
             evidence=EvidenceResult(), disposition=item["disposition"],
             run_dir=run_dir, session_note="",
+            patch_dir=patch_selected["dir"] if patch_selected else None,
+            note=str(item.get("note") or ""),
         ))
         number += 1
     return cases
@@ -2846,6 +3209,26 @@ def materialize_case(case: BuiltCase, reg: dict, case_dir: Path) -> dict:
                 "sha256": _sha256(poc),
             })
 
+        # Copy the selected T0-T4 patch round (diff + certificate + stress).
+        if case.patch_dir is not None and case.patch_dir.is_dir():
+            for filename in ("patch.diff", "patch_certificate.json", "stress.json"):
+                src = case.patch_dir / filename
+                if not src.is_file():
+                    continue
+                dest_str = f"patch/{filename}"
+                if dest_str in seen_dests:
+                    continue
+                target = case_dir / "evidence" / dest_str
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+                seen_dests.add(dest_str)
+                evidence.copied.append({
+                    "dest": dest_str,
+                    "source": _repo_rel(src),
+                    "bytes": src.stat().st_size,
+                    "sha256": _sha256(src),
+                })
+
         evidence.copied.sort(key=lambda item: item["dest"])
         evidence.skipped.sort(key=lambda item: item["source"])
     build_evidence_manifest(case_dir, evidence)
@@ -2862,6 +3245,7 @@ def _summary_row(case: BuiltCase, evidence: EvidenceResult) -> dict:
         "files": len(evidence.copied),
         "skipped": len(evidence.skipped),
         "missing": case.report.count(MISSING),
+        "note": case.note,
     }
 
 
@@ -3025,13 +3409,15 @@ def render_index(summary: dict) -> str:
     lines = [
         "# 案例索引",
         "",
-        "| # | 目录 | Benchmark | 处置 | 标题 | 证据文件 | 跳过 | 缺失字段数 |",
-        "|---|---|---|---|---|---|---|---|",
+        "| # | 目录 | Benchmark | 处置 | 标题 | 证据文件 | 跳过 | 缺失字段数 | 备注 |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for row in summary["cases"]:
         lines.append(
             "| {number} | `{folder}` | {benchmark} | {disposition} | {title} | "
-            "{files} | {skipped} | {missing} |".format(**row)
+            "{files} | {skipped} | {missing} | {note} |".format(
+                **{**{"note": ""}, **row}
+            )
         )
     lines.append("")
     return "\n".join(lines)
@@ -3056,12 +3442,18 @@ def check_source_literals(source: Path) -> list[str]:
 def check_registry_values(reg: dict) -> list[str]:
     """Registry must not carry field values, only paths and selectors."""
     errors: list[str] = []
-    allowed_bench = {"root", "datasets", "selection", "history", "ledger", "image_inventory"}
+    allowed_bench = {
+        "root", "datasets", "selection", "history", "ledger", "image_inventory",
+        "notes",
+    }
     extra_bench = set(reg.get("benchmarks", {})) - allowed_bench
     if extra_bench:
         errors.append(f"benchmarks: unexpected keys {sorted(extra_bench)}")
 
-    allowed_campaign = {"key", "dataset", "run_dir", "disposition", "exclude_reports"}
+    allowed_campaign = {
+        "key", "dataset", "run_dir", "disposition", "exclude_reports", "patch_run_dir",
+        "digest_run_dir", "note",
+    }
     for item in reg.get("campaign_runs", []):
         extra_c = set(item) - allowed_campaign
         if extra_c:

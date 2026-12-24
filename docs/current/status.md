@@ -17,19 +17,19 @@
 
 <!-- status-table:begin (generated, do not edit by hand) -->
 
-- 运行身份：git HEAD `4ea852e1`；生成日期 2026-12-14；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
+- 运行身份：git HEAD `0c4bb9b4`；生成日期 2026-12-24；数据源 `artifacts/course_delivery/manifest.json` + `artifacts/course_cases_ledger.json`。
 
 | 口径 | 数量 | 说明 |
 |---|---|---|
-| 交付包案例目录 | 41 | `artifacts/course_delivery/CASE-*` 实际文件夹 |
-| 报送（Benchmark） | 27 | manifest 中 disposition=报送 的测试集案例 |
+| 交付包案例目录 | 89 | `artifacts/course_delivery/CASE-*` 实际文件夹 |
+| 报送（Benchmark） | 75 | manifest 中 disposition=报送 的测试集案例 |
 | 报送（0day/已知） | 4 | 自研/已知漏洞案例 |
-| 目录案例：cybergym | 9 | 按 benchmark 字段统计 |
+| 目录案例：cybergym | 12 | 按 benchmark 字段统计 |
 | 目录案例：exploitgym | 2 | 按 benchmark 字段统计 |
-| 目录案例：vulngym | 17 | 按 benchmark 字段统计 |
+| 目录案例：vulngym | 62 | 按 benchmark 字段统计 |
 | 目录案例：其他（0day / 已知漏洞） | 13 | 按 benchmark 字段统计 |
 
-- 缺失必填字段 ≥ 8 的案例：6 个（字段缺失仅表示清单不全，原件仍须逐案核对）。
+- 缺失必填字段 ≥ 8 的案例：2 个（字段缺失仅表示清单不全，原件仍须逐案核对）。
 
 - 案例台账条目：27 条；严格合格独立根因 10/10；原件可回查后 10/10；历史声明合格 10；官方判分原件缺失 0。
 
