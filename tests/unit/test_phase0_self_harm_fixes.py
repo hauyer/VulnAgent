@@ -619,6 +619,7 @@ def test_interactive_trace_declares_all_phase_timings() -> None:
         "l3_trace",
         "neural_rerank",
         "skeptic",
+        "listwise_adjudicator",
         "target_micro_exec",
     )
     timings = _new_phase_timings()

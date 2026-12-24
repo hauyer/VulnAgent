@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 LOGGER = logging.getLogger(__name__)
 
 from vulnagent.benchmark.course_vulngym import normalize_course_path
-from vulnagent.research.sink_catalog import SINK_BY_NAME
+from vulnagent.research.sink_catalog import JS_TS_SINKS, SINK_BY_NAME
 from vulnagent.research.symbol_outline import (
     extract_symbol_outline,
     find_enclosing_symbol,
@@ -1301,6 +1301,7 @@ def _rank_interactive_findings_for_top_k(
     }
     backtrack_origins = {
         "interactive_code_browser:cross_wave_bridge",
+        "interactive_code_browser:callee_forward_hop1",
         "interactive_code_browser:caller_backtrack_hop2",
         "interactive_code_browser:caller_backtrack_hop1",
         "interactive_code_browser:caller_backtrack",
@@ -1335,11 +1336,12 @@ def _rank_interactive_findings_for_top_k(
         else:
             other.append(idx)
 
-    # Prefer hop2 boundary callers and cross-wave bridges ahead of hop1 within backtrack pool.
+    # Prefer hop2 boundary callers, downward callee sinks, and cross-wave bridges ahead of hop1 within backtrack pool.
     backtrack.sort(key=lambda idx: (
         0 if (
             str(validated[idx].get("origin") or "").endswith("_hop2")
             or str(validated[idx].get("origin") or "").endswith(":cross_wave_bridge")
+            or str(validated[idx].get("origin") or "").endswith(":callee_forward_hop1")
         ) else 1,
         idx,
     ))
@@ -1633,6 +1635,7 @@ _PHASE_TIMING_KEYS = (
     "l3_trace",
     "neural_rerank",
     "skeptic",
+    "listwise_adjudicator",
     "target_micro_exec",
 )
 
@@ -1850,6 +1853,127 @@ async def _run_skeptic_review(
     return records, skeptic_telemetry, skeptic_usages, skeptic_attempt_records
 
 
+_DELEGATE_CALL_RE = re.compile(
+    r"(?:(?:[A-Za-z_$][\w$]*\.)+)?([A-Za-z_$][\w$]{2,64})\s*\("
+)
+_DELEGATE_STOP_SYMBOLS = frozenset({
+    "if", "for", "while", "switch", "catch", "return", "throw", "await",
+    "async", "function", "typeof", "sizeof", "new", "super", "require",
+    "import", "export", "print", "println", "printf", "sprintf", "fprintf",
+    "len", "str", "int", "float", "bool", "dict", "list", "set", "tuple",
+    "range", "enumerate", "isinstance", "getattr", "setattr", "hasattr",
+    "log", "info", "warn", "warning", "error", "debug", "trace", "assert",
+    "stringify", "parse", "keys", "values", "entries", "push", "pop",
+    "map", "filter", "reduce", "forEach", "slice", "split", "join", "trim",
+    "replace", "match", "test", "includes", "indexOf", "startsWith",
+    "endsWith", "toLowerCase", "toUpperCase", "toString", "valueOf",
+    "Promise", "Array", "Object", "String", "Number", "Boolean", "Error",
+    "TypeError", "ValueError", "RuntimeError", "format", "Sprintf", "Errorf",
+    "New", "json", "send", "status", "end", "next",
+})
+_FORWARD_SINK_OP_PRIORITY = {
+    "exec_cmd": 0,
+    "dynamic_load": 1,
+    "io_fs": 2,
+    "db_store": 3,
+    "network": 4,
+    "auth_guard": 5,
+}
+
+
+_DIRECT_MULTI_LANG_SINKS = frozenset({
+    *{str(s).split(".")[-1].lower() for s in JS_TS_SINKS},
+    "exec", "execfile", "execfilesync", "execsync", "spawn", "spawnsync",
+    "fork", "eval", "function", "popen", "system", "run", "call",
+    "check_output", "check_call", "command", "commandcontext",
+    "readfile", "readfilesync", "writefile", "writefilesync",
+    "appendfile", "appendfilesync", "unlink", "unlinksync", "rmsync",
+    "mkdirsync", "renamesync", "copyfilesync", "createwritestream",
+    "createreadstream", "open", "extractall", "loads", "unsafe_load",
+    "render", "from_string", "newrequest", "fetch", "urlopen",
+})
+
+
+def _extract_delegated_callee_symbol(line_text: str) -> str:
+    """Return the first non-trivial delegated function/method call on a line."""
+    text = str(line_text or "").strip()
+    if not text or text.startswith(_COMMENT_PREFIXES):
+        return ""
+    if _SINK_CALL_RE.search(text):
+        return ""
+    for match in _DELEGATE_CALL_RE.finditer(text):
+        full = match.group(0).rstrip("(").strip()
+        short = match.group(1)
+        if short in _DELEGATE_STOP_SYMBOLS or short.lower() in _DELEGATE_STOP_SYMBOLS:
+            continue
+        if short.lower() in _DIRECT_MULTI_LANG_SINKS:
+            continue
+        if len(short) < 4:
+            continue
+        return full
+    return ""
+
+
+async def _run_listwise_adjudication(
+    validated: list[dict[str, Any]],
+    browser: Any,
+    *,
+    public: dict[str, Any],
+    llm: Any | None,
+    llm_secondary: Any | None,
+    escalation_llm: Any | None,
+    enable_listwise_adjudicator: bool,
+    task_scope_prefix: str | None,
+    phase_timings: dict[str, float],
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[Any], list[list[dict[str, Any]]]]:
+    """Run single-shot evidence-grounded listwise adjudication (lossless)."""
+    telemetry: dict[str, Any] = {
+        "schema": "listwise-evidence-adjudicator/1",
+        "enabled": bool(enable_listwise_adjudicator),
+        "status": "disabled",
+    }
+    usages: list[Any] = []
+    attempts: list[list[dict[str, Any]]] = []
+    started = time.perf_counter()
+    if enable_listwise_adjudicator and len(validated) > 1:
+        from vulnagent.research.listwise_adjudicator import (
+            ListwiseEvidenceAdjudicator,
+        )
+
+        fast_llm, _ = _skeptic_models(llm, llm_secondary, escalation_llm)
+        if fast_llm is None:
+            telemetry["status"] = "skipped_no_llm"
+        else:
+            title = str(public.get("vuln_title") or "")
+            cat = " / ".join(
+                part for part in (
+                    str(public.get("vuln_category_l1") or "").strip(),
+                    str(public.get("vuln_category_l2") or "").strip(),
+                )
+                if part
+            )
+            adjudicator = ListwiseEvidenceAdjudicator(
+                llm=fast_llm,
+                browser=browser,
+                max_candidates=28,
+                top_k=8,
+                max_output_tokens=1024,
+                timeout_seconds=90.0,
+            )
+            with _task_phase_scope(task_scope_prefix, "skeptic"):
+                res = await adjudicator.adjudicate(
+                    validated, title=title, category=cat,
+                )
+            validated = list(res.findings)
+            telemetry = dict(res.telemetry)
+            usages = list(res.usage_records)
+            attempts = [list(a) for a in res.provider_attempt_records]
+    elif enable_listwise_adjudicator:
+        telemetry["status"] = "skipped_trivial"
+    _add_phase_timing(phase_timings, "listwise_adjudicator", started)
+    return validated, telemetry, usages, attempts
+
+
 async def _run_dual_parallel_localization(
     public: dict[str, Any],
     source_root: Path,
@@ -1880,6 +2004,7 @@ async def _run_dual_parallel_localization(
     reranker: Any | None = None,
     enable_skeptic: bool = False,
     skeptic_top_k: int = 6,
+    enable_listwise_adjudicator: bool = True,
     neural_reranker: Any | None = None,
     semantic_telemetry: dict[str, Any] | None = None,
     enable_observation_compaction: bool = True,
@@ -2593,6 +2718,7 @@ async def _run_dual_parallel_localization(
     workflow_bridge_added = 0
     caller_backtrack_hop1_added = 0
     caller_backtrack_hop2_added = 0
+    callee_forward_added = 0
 
     def _enclosing_start(relpath: str, lineno: int) -> int | None:
         best: tuple[int, int] | None = None
@@ -2726,9 +2852,9 @@ async def _run_dual_parallel_localization(
             workflow_bridge_added += 1
 
     # 4a-ii. Cross-wave entry -> sink transitive bridge (0 LLM tokens): if a top
-    # cross-file primary links external entry (ep_f:ep_l) into sink file co_f,
-    # and another primary (e.g. selective_deep_wave or peer branch) identifies
-    # a distinct sink line co_l2 inside that same co_f, emit the bridged pair.
+    # primary links entry (ep_f:ep_l) into sink file co_f (either cross-file or
+    # forward within the same monolithic module), and another primary identifies
+    # a distinct sink line alt_co_l inside co_f, emit the bridged pair.
     sinks_by_file: dict[str, list[tuple[int, dict[str, Any]]]] = {}
     for rec in scored_primary[:16]:
         r_ep_f, r_ep_l, r_co_f, r_co_l = rec["key"]
@@ -2737,16 +2863,16 @@ async def _run_dual_parallel_localization(
         if r_ep_f == r_co_f and abs(r_ep_l - r_co_l) <= 1:
             continue
         sinks_by_file.setdefault(r_co_f, []).append((r_co_l, rec))
-    for base in top_prod_primary[:3]:
-        if cross_wave_bridge_added >= 3:
+    for base in top_prod_primary[:4]:
+        if cross_wave_bridge_added >= 5:
             break
         ep_f, ep_l, co_f, co_l = base["key"]
-        if ep_f == co_f:
-            continue
         for alt_co_l, alt_rec in sinks_by_file.get(co_f, []):
-            if cross_wave_bridge_added >= 3:
+            if cross_wave_bridge_added >= 5:
                 break
             if abs(alt_co_l - co_l) <= 5:
+                continue
+            if ep_f == co_f and alt_co_l <= ep_l:
                 continue
             key = (ep_f, ep_l, co_f, alt_co_l)
             if key in candidates or _near_any(*key):
@@ -2760,7 +2886,7 @@ async def _run_dual_parallel_localization(
                 "graph_supported": bool(base["graph_supported"] or alt_rec["graph_supported"]),
                 "is_primary": False,
                 "grounded": bool(base.get("grounded") and alt_rec.get("grounded")),
-                "score": round(float(base["score"]) - 0.8, 4),
+                "score": round(float(base["score"]) - 0.65, 4),
             }
             candidates[key] = rec
             derived.append(rec)
@@ -2969,7 +3095,7 @@ async def _run_dual_parallel_localization(
                 ast_sink_anchor_added += 1
 
     for base in top_prod_primary:
-        if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6:
+        if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 10:
             break
         ep_f, ep_l, co_f, co_l = base["key"]
         fn_name = _enclosing_symbol_name(ep_f, ep_l)
@@ -2977,21 +3103,33 @@ async def _run_dual_parallel_localization(
             continue
         caller_info = browser.find_callers(
             fn_name,
-            max_hits=10,
+            max_hits=16,
             prefer_dir=PurePosixPath(ep_f).parent.as_posix(),
             def_file=ep_f,
         )
         added_for_fn = 0
-        seen_caller_dirs: set[str] = set()
+        seen_caller_buckets: set[tuple[str, int]] = set()
         hop1_non_boundary: list[tuple[str, int]] = []
-        for call in (caller_info.get("callers") or []):
-            if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6 or added_for_fn >= 2:
+        raw_callers = list(caller_info.get("callers") or [])
+
+        def _caller_boundary_priority(call_obj: dict[str, Any]) -> tuple[int, str, int]:
+            cf = normalize_course_path(str(call_obj.get("file") or ""))
+            enc_o = call_obj.get("enclosing")
+            cl = (
+                int(enc_o["line"])
+                if isinstance(enc_o, dict) and enc_o.get("line")
+                else int(call_obj.get("line") or 0)
+            )
+            et = str(enc_o.get("text") or "") if isinstance(enc_o, dict) else ""
+            is_b = bool(cf and cl >= 1 and is_boundary_location(cf, cl, symbols=_symbols_for(cf), line_text=et))
+            return (0 if is_b else 1, cf, cl)
+
+        raw_callers.sort(key=_caller_boundary_priority)
+        for call in raw_callers:
+            if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 10 or added_for_fn >= 4:
                 break
             c_file = normalize_course_path(str(call.get("file") or ""))
             if not c_file or c_file == ep_f or is_test_path(c_file) or is_example_path(c_file):
-                continue
-            c_dir = PurePosixPath(c_file).parent.as_posix()
-            if c_dir in seen_caller_dirs:
                 continue
             enc = call.get("enclosing")
             c_line = (
@@ -3001,7 +3139,10 @@ async def _run_dual_parallel_localization(
             )
             if c_line < 1 or _near_any(c_file, c_line, co_f, co_l):
                 continue
-            seen_caller_dirs.add(c_dir)
+            c_bucket = (c_file, c_line // 15)
+            if c_bucket in seen_caller_buckets:
+                continue
+            seen_caller_buckets.add(c_bucket)
             key = (c_file, c_line, co_f, co_l)
             rec = {
                 "key": key,
@@ -3046,7 +3187,7 @@ async def _run_dual_parallel_localization(
                 hop1_non_boundary.append((c_file, c_line))
 
         for h1_file, h1_line in hop1_non_boundary:
-            if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6:
+            if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 10:
                 break
             h1_fn = _enclosing_symbol_name(h1_file, h1_line)
             if not h1_fn or h1_fn == fn_name:
@@ -3058,7 +3199,7 @@ async def _run_dual_parallel_localization(
                 def_file=h1_file,
             )
             for h2_call in (hop2_info.get("callers") or []):
-                if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 6:
+                if caller_backtrack_hop1_added + caller_backtrack_hop2_added >= 10:
                     break
                 h2_file = normalize_course_path(str(h2_call.get("file") or ""))
                 if (
@@ -3096,6 +3237,81 @@ async def _run_dual_parallel_localization(
                 candidates[key] = rec
                 derived.append(rec)
                 caller_backtrack_hop2_added += 1
+                break
+
+    # 4c-downward. Symmetric 1-hop downward callee sink resolution (0 LLM tokens):
+    # when a top primary stops at a service/helper delegation call instead of the
+    # underlying dangerous operation, deterministically resolve the callee via
+    # ``browser.resolve_callee`` and inspect its body via ``inspect_function_ops``
+    # to pair ``(ep_f:ep_l)`` with the real cross-file sink line.
+    if callable(getattr(browser, "resolve_callee", None)) and callable(
+        getattr(browser, "inspect_function_ops", None)
+    ):
+        for base in top_prod_primary[:4]:
+            if callee_forward_added >= 4:
+                break
+            ep_f, ep_l, co_f, co_l = base["key"]
+            line_read = browser.read_lines(co_f, start_line=co_l, end_line=co_l)
+            if not isinstance(line_read, dict) or line_read.get("error"):
+                continue
+            raw_content = str(line_read.get("content") or "")
+            _, _, sink_code_line = raw_content.partition(": ")
+            callee_sym = _extract_delegated_callee_symbol(sink_code_line)
+            if not callee_sym:
+                continue
+            resolved = browser.resolve_callee(co_f, callee_sym, max_hits=3)
+            for defn in (resolved.get("definitions") or []):
+                if callee_forward_added >= 4:
+                    break
+                d_file = normalize_course_path(str(defn.get("file") or ""))
+                d_sym = str(defn.get("symbol") or "").strip()
+                if (
+                    not d_file
+                    or not d_sym
+                    or d_file == co_f
+                    or is_test_path(d_file)
+                    or is_example_path(d_file)
+                ):
+                    continue
+                ops_info = browser.inspect_function_ops(d_file, d_sym, max_ops=15)
+                ops_list = [
+                    op for op in (ops_info.get("ops") or [])
+                    if isinstance(op, dict)
+                    and str(op.get("op_kind") or "") in _FORWARD_SINK_OP_PRIORITY
+                    and int(op.get("line") or 0) >= 1
+                ]
+                if not ops_list:
+                    continue
+                ops_list.sort(
+                    key=lambda op: (
+                        _FORWARD_SINK_OP_PRIORITY.get(str(op.get("op_kind") or ""), 99),
+                        int(op.get("line") or 0),
+                    )
+                )
+                best_op = ops_list[0]
+                sink_line = int(best_op["line"])
+                if _near_any(ep_f, ep_l, d_file, sink_line):
+                    continue
+                if _validate_pair_on_disk(ep_f, ep_l, d_file, sink_line) is None:
+                    continue
+                fwd_key = (ep_f, ep_l, d_file, sink_line)
+                fwd_rec = {
+                    "key": fwd_key,
+                    "origin": "interactive_code_browser:callee_forward_hop1",
+                    "note": (
+                        f"downward callee {callee_sym} -> {d_file}:{sink_line} "
+                        f"({best_op.get('op_kind', '')})"
+                    )[:160],
+                    "sources": set(base["sources"]),
+                    "ranks": {},
+                    "graph_supported": True,
+                    "is_primary": False,
+                    "grounded": base.get("grounded", False),
+                    "score": round(float(base["score"]) - 0.55, 4),
+                }
+                candidates[fwd_key] = fwd_rec
+                derived.append(fwd_rec)
+                callee_forward_added += 1
                 break
 
     # 5. Clean greedy diversity ranking (hard cap <= 32, production strictly ahead of examples).
@@ -3177,6 +3393,10 @@ async def _run_dual_parallel_localization(
             })
         if rec.get("packet_kind") and "packet_kind" not in validated[-1]:
             validated[-1]["packet_kind"] = rec["packet_kind"]
+        if isinstance(rec.get("skeptic_verdict"), dict):
+            sv_label = str(rec["skeptic_verdict"].get("verdict") or "").strip().lower()
+            if sv_label:
+                validated[-1]["skeptic_verdict"] = sv_label
 
     # Static packets are never merged raw; only when the entire LLM run
     # produced zero findings may a <=3 low-confidence fallback survive.
@@ -3196,6 +3416,25 @@ async def _run_dual_parallel_localization(
     # actually answered with.
     if len(validated) > 5:
         validated = _rank_interactive_findings_for_top_k(validated)
+
+    # Single-shot evidence-grounded listwise adjudication over the diverse
+    # candidate slate (lossless comparative reordering over real on-disk lines).
+    (
+        validated,
+        listwise_adjudicator_telemetry,
+        adjudicator_usages,
+        adjudicator_attempt_records,
+    ) = await _run_listwise_adjudication(
+        validated,
+        browser,
+        public=public,
+        llm=llm,
+        llm_secondary=llm_secondary,
+        escalation_llm=escalation_llm,
+        enable_listwise_adjudicator=enable_listwise_adjudicator,
+        task_scope_prefix=task_scope_prefix,
+        phase_timings=phase_timings,
+    )
 
     fused_added = 0
     if fuse_deterministic and len(validated) < cap and seed_hits:
@@ -3297,6 +3536,7 @@ async def _run_dual_parallel_localization(
         "semantic_search_telemetry": dict(semantic_telemetry or {}),
         "candidate_features": candidate_features,
         "skeptic_telemetry": skeptic_telemetry,
+        "listwise_adjudicator_telemetry": listwise_adjudicator_telemetry,
         "l3_telemetry": l3_telemetry,
         "target_micro_exec_telemetry": target_micro_exec_telemetry,
         "selective_second_wave_telemetry": dict(
@@ -3312,6 +3552,7 @@ async def _run_dual_parallel_localization(
         "caller_backtrack_added": caller_backtrack_added,
         "caller_backtrack_hop1_added": caller_backtrack_hop1_added,
         "caller_backtrack_hop2_added": caller_backtrack_hop2_added,
+        "callee_forward_added": callee_forward_added,
         "fused_deterministic_count": fused_added,
         "llm_usage_records": [
             {
@@ -3326,6 +3567,7 @@ async def _run_dual_parallel_localization(
             for u in [
                 *outcome.usage_records,
                 *skeptic_usages,
+                *adjudicator_usages,
                 *(reviewed_usage_records or []),
             ]
         ],
@@ -3336,6 +3578,7 @@ async def _run_dual_parallel_localization(
                 else [[] for _ in outcome.usage_records]
             ),
             *_skeptic_attempt_records,
+            *adjudicator_attempt_records,
             *(
                 reviewed_attempt_records
                 if reviewed_attempt_records is not None
@@ -3388,6 +3631,7 @@ async def interactive_localize_with_code_browser(
     selective_second_wave_max_turns: int = 6,
     enable_skeptic: bool = False,
     skeptic_top_k: int = 5,
+    enable_listwise_adjudicator: bool = True,
     semantic_index: Any | None = None,
     neural_reranker: Any | None = None,
     audit_bundle: dict[str, Any] | None = None,
@@ -3753,6 +3997,7 @@ async def interactive_localize_with_code_browser(
             reranker=reranker,
             enable_skeptic=enable_skeptic,
             skeptic_top_k=skeptic_top_k,
+            enable_listwise_adjudicator=enable_listwise_adjudicator,
             neural_reranker=neural_reranker,
             semantic_telemetry=semantic_telemetry,
             enable_observation_compaction=enable_observation_compaction,
@@ -4106,6 +4351,7 @@ async def interactive_localize_with_code_browser(
     # cross-file caller hops toward externally reachable route/RPC/API entries.
     caller_backtrack_hop1_added = 0
     caller_backtrack_hop2_added = 0
+    callee_forward_added = 0
     if validated and len(validated) < max_findings:
         def _symbols_for(relpath: str) -> list[dict[str, Any]]:
             if relpath not in symbols_cache:
@@ -4268,6 +4514,25 @@ async def interactive_localize_with_code_browser(
     if len(validated) > 5:
         validated = _rank_interactive_findings_for_top_k(validated)
 
+    # Single-shot evidence-grounded listwise adjudication over the diverse
+    # candidate slate (lossless comparative reordering over real on-disk lines).
+    (
+        validated,
+        listwise_adjudicator_telemetry,
+        adjudicator_usages,
+        adjudicator_attempt_records,
+    ) = await _run_listwise_adjudication(
+        validated,
+        browser,
+        public=public,
+        llm=llm,
+        llm_secondary=llm_secondary,
+        escalation_llm=escalation_llm,
+        enable_listwise_adjudicator=enable_listwise_adjudicator,
+        task_scope_prefix=task_scope_prefix,
+        phase_timings=phase_timings,
+    )
+
     # Source-card cross-encoder fusion for the single-explorer path. Same
     # contract as the dual path: reorder only, fused with a fixed RRF, and
     # degrade to the heuristic order when the gateway is unavailable.
@@ -4323,6 +4588,22 @@ async def interactive_localize_with_code_browser(
         task_scope_prefix=task_scope_prefix,
         phase_timings=phase_timings,
     )
+    (
+        validated,
+        listwise_adjudicator_telemetry,
+        adjudicator_usages,
+        adjudicator_attempt_records,
+    ) = await _run_listwise_adjudication(
+        validated,
+        browser,
+        public=public,
+        llm=llm,
+        llm_secondary=llm_secondary,
+        escalation_llm=escalation_llm,
+        enable_listwise_adjudicator=enable_listwise_adjudicator,
+        task_scope_prefix=task_scope_prefix,
+        phase_timings=phase_timings,
+    )
 
     fused_added = 0
     if fuse_deterministic and len(validated) < max_findings and seed_hits:
@@ -4350,11 +4631,17 @@ async def interactive_localize_with_code_browser(
             })
             fused_added += 1
 
-    combined_usages = [*all_usage_records, *reviewed_usage_records, *skeptic_usages]
+    combined_usages = [
+        *all_usage_records,
+        *reviewed_usage_records,
+        *skeptic_usages,
+        *adjudicator_usages,
+    ]
     combined_attempt_records = [
         *all_attempt_records,
         *reviewed_attempt_records,
         *skeptic_attempt_records,
+        *adjudicator_attempt_records,
     ]
     while len(combined_attempt_records) < len(combined_usages):
         combined_attempt_records.append([])
@@ -4373,6 +4660,7 @@ async def interactive_localize_with_code_browser(
         "neural_rerank_telemetry": neural_telemetry,
         "semantic_search_telemetry": dict(semantic_telemetry or {}),
         "skeptic_telemetry": skeptic_telemetry,
+        "listwise_adjudicator_telemetry": listwise_adjudicator_telemetry,
         "l3_telemetry": l3_telemetry,
         "phase_timings_seconds": dict(phase_timings),
         "validated_finding_count": len(validated),

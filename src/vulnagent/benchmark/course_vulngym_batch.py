@@ -1741,6 +1741,7 @@ class CourseVulnGymBatchRunner:
         reranker: Any | None = None,
         enable_skeptic: bool = False,
         skeptic_top_k: int = 5,
+        enable_listwise_adjudicator: bool = True,
         enable_slice_first: bool = True,
         enable_repo_atlas: bool = True,
         enable_trace_calls_tool: bool = True,
@@ -1854,6 +1855,7 @@ class CourseVulnGymBatchRunner:
         self.reranker = reranker
         self.enable_skeptic = bool(enable_skeptic)
         self.skeptic_top_k = max(1, int(skeptic_top_k))
+        self.enable_listwise_adjudicator = bool(enable_listwise_adjudicator)
         self.enable_slice_first = bool(enable_slice_first)
         self._audit_bundle_cache: dict[str, dict[str, Any] | None] = {}
         self.enable_repo_atlas = bool(enable_repo_atlas)
@@ -2440,6 +2442,7 @@ class CourseVulnGymBatchRunner:
                             reranker=self.reranker,
                             enable_skeptic=self.enable_skeptic,
                             skeptic_top_k=self.skeptic_top_k,
+                            enable_listwise_adjudicator=self.enable_listwise_adjudicator,
                             semantic_index=semantic_index,
                             neural_reranker=neural_reranker,
                             enable_repo_atlas=self.enable_repo_atlas,
@@ -5032,6 +5035,9 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="disable the Top-10 skeptic arbitration pass")
     p.add_argument("--skeptic-top-k", type=int, default=5,
                    help="how many ranked candidates the skeptic reviews (default 5)")
+    p.add_argument("--no-listwise-adjudicator", dest="enable_listwise_adjudicator",
+                   action="store_false", default=True,
+                   help="disable the single-shot evidence-grounded listwise Top-K adjudicator")
     p.add_argument("--slice-first", dest="enable_slice_first",
                    action="store_true", default=True,
                    help="run the deterministic AuthMatrix/Slice/ConfigSurface "
@@ -5208,6 +5214,7 @@ def main(argv: list[str] | None = None) -> int:
         reranker=reranker,
         enable_skeptic=args.enable_skeptic,
         skeptic_top_k=args.skeptic_top_k,
+        enable_listwise_adjudicator=args.enable_listwise_adjudicator,
         enable_slice_first=args.enable_slice_first,
         enable_repo_atlas=args.enable_repo_atlas,
         enable_trace_calls_tool=args.enable_trace_calls_tool,
