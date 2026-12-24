@@ -38,6 +38,9 @@ class _Ledger:
         self.ensured.append(str(name))
         return str(name)
 
+    def report_snapshot(self):
+        return {"unresolved": []}
+
 
 class _FakeLLM:
     def __init__(self, model: str, ledger: _Ledger) -> None:
@@ -428,7 +431,7 @@ def test_planner_model_only_used_in_round4_with_compact_low_effort(
     assert summary["planner_model"] == "deepseek-v4.1-flash"
     assert summary["planner_round"] == 4
     assert summary["planner_request_options"]["reasoning_effort"] == "low"
-    assert summary["planner_request_options"]["max_tokens"] == 8192
+    assert summary["planner_request_options"]["max_tokens"] == 6144
     assert summary["planner_request_options"]["timeout_seconds"] == 120.0
     assert ("deepseek-v4.1-flash", 120.0) in state["ledger"].with_model_calls
     assert len(summary["rounds"]) == 4
@@ -443,7 +446,8 @@ def test_planner_model_only_used_in_round4_with_compact_low_effort(
     assert fourth["round_model_role"] == "planner_repair"
     assert fourth["context_mode"] == "compact_deep"
     assert fourth["request_options"] == {
-        "max_tokens": 8192, "reasoning_effort": "low"}
+        "max_tokens": 6144, "reasoning_effort": "low",
+        "timeout_seconds": 120.0}
     assert fourth["prompt_chars"] <= 24000
     assert fourth["llm_calls"]["by_model"]["deepseek-v4.1-flash"] == 2
     assert state["investigator_planner_models"] == [
@@ -455,7 +459,8 @@ def test_planner_model_only_used_in_round4_with_compact_low_effort(
                      if item["round"] == 4][-1]
     assert fourth_kwargs["compact_context"] is True
     assert fourth_kwargs["request_options"] == {
-        "max_tokens": 8192, "reasoning_effort": "low"}
+        "max_tokens": 6144, "reasoning_effort": "low",
+        "timeout_seconds": 120.0}
 
 
 def test_generate_llm_diff_propagates_spend_blocked() -> None:
@@ -701,3 +706,52 @@ def test_resolve_model_alias_keeps_literal_names() -> None:
     assert loop.resolve_model_alias("deep") == "deepseek-v4.1-flash"
     assert loop.resolve_model_alias("custom/model") == "custom/model"
     assert loop.resolve_model_alias("") == ""
+
+
+def test_tar_export_replaces_read_only_partial_docker_cp(
+        monkeypatch, tmp_path: Path) -> None:
+    import io
+    import tarfile
+
+    loop = _load_loop_module()
+    out_root = tmp_path / "out"
+    target = out_root / "source" / "ndpi"
+    stale = target / ".git" / "objects" / "pack" / "stale.pack"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"stale")
+    stale.chmod(0o444)
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tf:
+        payload = b"int main(void) { return 0; }\n"
+        info = tarfile.TarInfo("ndpi/example/demo.c")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    archive_bytes = archive.getvalue()
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        argv = list(argv)
+        calls.append(argv)
+        if argv[:2] == ["docker", "create"]:
+            return SimpleNamespace(returncode=0, stdout="cid\n", stderr="")
+        if argv[:2] == ["docker", "cp"]:
+            partial = target / ".git" / "objects" / "pack" / "partial.pack"
+            partial.parent.mkdir(parents=True, exist_ok=True)
+            partial.write_bytes(b"partial")
+            partial.chmod(0o444)
+            return SimpleNamespace(returncode=1, stdout="", stderr="symlink denied")
+        if argv[:2] == ["docker", "run"]:
+            return SimpleNamespace(returncode=0, stdout=archive_bytes, stderr=b"")
+        if argv[:2] == ["docker", "rm"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(loop.subprocess, "run", fake_run)
+    exported = loop.export_source_tree("img", "ndpi", out_root)
+    assert (exported / "example" / "demo.c").read_bytes().startswith(b"int main")
+    assert not stale.exists()
+    assert not (target / ".git" / "objects" / "pack" / "partial.pack").exists()
+    assert (out_root / "source" / ".ndpi.export-complete").is_file()
+    creates = len([call for call in calls if call[:2] == ["docker", "create"]])
+    assert loop.export_source_tree("img", "ndpi", out_root) == exported
+    assert len([call for call in calls if call[:2] == ["docker", "create"]]) == creates

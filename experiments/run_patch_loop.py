@@ -2293,7 +2293,8 @@ def read_file_from_image(image: str, project: str, rel_path: str) -> str:
 def export_source_tree(image: str, project: str, out_root: Path) -> Path:
     """Copy ``/src/<project>`` out of the vulnerable image once, read-only."""
     target = out_root / "source" / project
-    if (target / ".git").exists() or (target / project).exists() or any(target.glob("*")):
+    complete_marker = out_root / "source" / f".{project}.export-complete"
+    if complete_marker.is_file():
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     created = subprocess.run(
@@ -2303,7 +2304,24 @@ def export_source_tree(image: str, project: str, out_root: Path) -> Path:
     if created.returncode != 0:
         raise RuntimeError(f"docker create failed: {created.stderr[:300]}")
     container = created.stdout.strip()
+
+    def remove_partial_copy() -> None:
+        """Remove only this export's partial copy, including read-only files."""
+        if not target.exists():
+            return
+        import shutil
+        import stat
+
+        def force_write(func, path, _exc_info) -> None:
+            Path(path).chmod(stat.S_IWRITE)
+            func(path)
+
+        shutil.rmtree(target, onerror=force_write)
+
     try:
+        # An unmarked directory may be a partial copy left by an earlier
+        # interrupted export; never mistake it for a complete source tree.
+        remove_partial_copy()
         proc = subprocess.run(
             ["docker", "cp", f"{container}:/src/{project}", str(target)],
             capture_output=True, text=True, timeout=300,
@@ -2311,6 +2329,9 @@ def export_source_tree(image: str, project: str, out_root: Path) -> Path:
         if proc.returncode != 0:
             # ``docker cp`` on Windows cannot materialise Linux symlinks without
             # SeCreateSymbolicLinkPrivilege (e.g. ndpi/packages/debian/ubuntu).
+            # Its partial output can contain read-only Git pack files, so clean
+            # this task's copy before streaming a complete tar instead.
+            remove_partial_copy()
             # Stream a tar of just /src/<project> and extract regular files and
             # directories; symlinks are recorded as small text placeholders so
             # the read-only source browser can still resolve real source files.
@@ -2355,6 +2376,8 @@ def export_source_tree(image: str, project: str, out_root: Path) -> Path:
             if extracted == 0:
                 raise RuntimeError(
                     f"tar export contained no regular files under /src/{project}")
+        complete_marker.write_text(
+            "source export completed\n", encoding="utf-8")
     finally:
         subprocess.run(["docker", "rm", container], capture_output=True, timeout=60)
     return target
