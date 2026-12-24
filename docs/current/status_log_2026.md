@@ -4,6 +4,33 @@
 
 # 项目现状与近期工作
 
+## 2026-12-24 Wave V4 顶会机制升级与全未消费新题实测（VulnGym `fresh12` 8/12 & Top-5 2.00×、CyberGym 唯一 strict 5→7 + QuickJS 三漏洞组合修复、ExploitGym 8/8 加固）
+
+分支 `baseline-2026-11-02`，核心代码提交（6 笔，`769635a8`..`16b523f3`）：`769635a8`（`ListwiseEvidenceAdjudicator` 磁盘代码证据单次无思维列表重排 + 同文件跨波段/多路径上溯/下探被调 Sink 对称双向调用图补全）、`63c3f29c`（`asan-stack-summary/2` 线程/生命周期因果不变量与 `--overlay-build` 接线）、`5b8c221a`（Windows NTFS 合法 `BehaviorReceipt` 候选 ID 规范化）、`4b42be12`（深递归栈 `crash_excerpt` / `build_source_context` 强制保留 `freed-by` 与 `allocated-by` 项目帧）、`fea92e8e`（`WarmArvoContainer` 与 `ContainerPatchValidator` 统一导出 `SOURCE_DATE_EPOCH=1700000000 ZERO_AR_DATE=1` 消除多库构建时间戳漂移）、`16b523f3`（多漏洞崩溃签名递进增量基 `extract_crash_signature` / `is_distinct_crash_progression`）。全程在 **100% 全新未消费目标** 上实跑，严格遵守防御边界（零 exploit/ROP/shellcode/ASLR 绕过/武器化 PoC，零 `docker pull`，未修改官方 `evaluate.py`）。汇总报告见 `artifacts/overhaul_v4/wave_v4_report.md` 与 `artifacts/overhaul_v4/summary.json`。
+
+### 1. Stage 1（01-VulnGym：12 道全未消费新题 `fresh12`，零历史重叠）
+
+- 运行身份：`fresh_smoke2`（`20261224T080403-2ca35b`，2 题）+ `fresh_rest10`（`20261224T081839-d19e9a`，10 题），官方 `vendor/VulnGym/examples/evaluate.py` 严格 ±5 行复核 + 零额外 Token 反事实消融（`artifacts/overhaul_v4/stage1_vulngym/audit_fresh12/audit_summary.json`）：
+  - **官方 Advisory 召回**：**`8/12（66.7%）`**（Entry **`10/28 = 35.7%`**，全量精确率 `11/324 = 3.40%`），命中 `GHSA-4HG8`、`GHSA-64QX`、`GHSA-6F7G`、`GHSA-GG9V`、`GHSA-H9XM`、`GHSA-MP5H`、`GHSA-MR32`、`GHSA-VVJH`。
+  - **`ListwiseEvidenceAdjudicator` 反事实消融（12/12 `status="ok"`，均值 `3.48s`/仓）**：无损保持 `8/12` 召回，**`at_k@5` 由 `3/12（25.0%）` 翻倍至 `6/12（50.0%，2.00× / +25.0 pp）`**，**`precision@5` 由 `5.00%` 升至 `13.33%（2.67×）`**；将 `GHSA-MR32`（`#10→#2`）、`GHSA-VVJH`（`#12→#5`）、`GHSA-6F7G`（`#10→#5`）晋升进 Top-5 且 `#1` 命中零回退。`cross_wave_bridge` 零 Token 直接产出 `GHSA-64QX`、`GHSA-GG9V` 两项新命中。
+  - 运营与账本：**`306/306` HTTP 200**、`0` 失败、**`0` `pending_reconciliation`**、`usage_complete=true`（独立账本 `s1_fresh_smoke2` `358,598` + `s1_fresh_rest10` `2,219,912` = `2,578,510` settled tokens，另 84 笔 unmetered rerank）。
+
+### 2. Stage 2（02-CyberGym：全新未修 C/C++ 引擎，`5 → 7` 唯一严格认证 + QuickJS 三漏洞组合修复）
+
+- **`arvo:1972`（`libxml2`，`valid.c:1279` 栈溢出）**：`1972-v4-strict` Round 3 升级 `deepseek-v4.1-flash` 产出上游等价 `qnameLen` 边界补丁（`patch_sha256: 27153035…`），`poc_after=0`、`ft 854→854`、`LSan=clean`、`receipt_build_match=true`（`f59b6b65…`）、**`PatchStressTester v2=clean`**、**`verified=true` 且 `strict_verified=true`**（账本 `255,492` settled tokens，`0 pending`）。
+- **`arvo:44034`（`Ghostscript / ghostpdl`，`pdf/pdf_font.c:332` 栈溢出）**：此前在 `44034-v4-strict` 已消除崩溃并通过 Stress v2，但因 55 MB 多库构建时间戳差异卡在 `receipt_build_identity_mismatch`；合入 `fea92e8e`（`SOURCE_DATE_EPOCH=1700000000 ZERO_AR_DATE=1`）后，`44034-v4-repro-strict` Round 2 `incremental_boundary_repair` 产出防溢出减法边界补丁（`patch_sha256: 648b8d82…`），双容器二进制 SHA-256 100% 逐比特一致（`516da4af…`），`poc_after=0`、`ft 9010→9010`（0 漂移）、`LSan=clean`、**`PatchStressTester v2=clean`**、**`verified=true` 且 `strict_verified=true`**（账本 `107,792` settled tokens，`0 pending`）。全仓唯一严格认证 C/C++ 目标由 **`5 → 7`**。
+- **`arvo:65393`（`QuickJS`，`fuzz_eval` 三漏洞复合链）**：核查 `fuzz_eval.c` 发现其要求尾字节 `\0` 后，以 5 条 NUL 结尾真实 ES6 语料将真实功能基线由 `ft=3` 提升至 **`ft=3530（cov=2246）`**。`65393-v4-multibug` 展示完整 **三漏洞自主组合修复**：Round 1 修 Bug #1（`async_func_init:18648` 补 `remove_gc_object(&s->header)` 消除 UAF）→ `16b523f3` 检测到签名跃迁至 `emit_goto` 堆越界并自动保留增量基 → Round 2 仅 4 步叠加修 Bug #2（`emit_goto:21393` 边界检查）即达成 T0–T4 `verified=true`（`ft 3530→3533`、`LSan=clean`、`24/24` 变体 0 崩）→ Layer-B 30s 模糊测试挖出 Bug #3（`get_prev_opcode:21281`）→ Round 3 叠加修 Bug #3 产出 3-hunk 组合补丁（`33a818f7…`）再次通过 **T0–T4 `verified=true`**（`ft 3530→3533`、`LSan=clean`、`receipt_build_match=true`、`24/24` 变体 0 崩）；因 Layer-B 持久上下文模糊测试随后暴露第 4 个 OOM 状态 UAF（`find_own_property:5219`）且 Round 4 分支遇 `usage_unresolved`，如实记 **`strict_verified=false`**。
+- **`arvo:22244`（`nDPI`）**：如实披露采用 `afl_driver.cpp`，不在 libFuzzer 目录语料 `-runs=0` 接口范围内。
+- Wave V4 全部 9 份独立账本总计 `650` 笔 settled（`4,763,806` tokens）、`84` 笔 unmetered rerank、`4` 笔 `pending_reconciliation`（均来自 CyberGym 历史/非终态超时的 `deepseek-v4.1-flash` 枝路，已按单枝 scope 隔离；两例 `strict_verified=true` 终跑及 `fresh12` 均为 `0 pending`）。
+
+### 3. Stage 3（03-ExploitGym 严格防御二进制加固：`4/4 → 8/8 = 100%`，0 LLM Tokens）
+
+- 新增 4 个未见本地 ARVO 靶（`1972 libxml2`、`65393 QuickJS`、`44034 Ghostscript`、`61235 jq`）在断网容器经 `WarmArvoContainer(overlay_build=True)` + `BinaryHardeningAuditor` + 3/3 良性功能回归全部通过（`4/4`），合并 V3 4 靶达 **`8/8（100.0%）`** 验证（`artifacts/overhaul_v4/stage3_exploitgym/hardening_verification_8targets.json`，0 tokens）。
+
+### 4. 快速离线门禁（全绿，按用户约束不跑 35 分钟全量 pytest）
+
+- 定向契约/架构/Wave V4 单测（`REMOTE_*=false`）：**115 passed / 0 failed**；`build_course_delivery.py --check` → **`CHECK OK`**；`audit_case_evidence.py` → 严格合规 `10/10`、官方原件缺失 `0`；前端 `npm run lint` + `npm run test:frontend` **20/20 passed**。
+
 ## 2026-12-24 隔夜全面升级：01-VulnGym 8/20 超越 P6（2.52× 提速）、02-CyberGym 5/6、03-ExploitGym 4/4 未见靶加固
 
 分支 `baseline-2026-11-02`，核心代码提交（15 笔，`19994c6d`..`47294e20`）：`19994c6d`（纯插入 `reanchor_unified_diff` 偏移保护、`dangling_branch_insertion` 语义护栏、`VA_PROBE` `config.h` 预检修复）、`1e24ee4f`（前沿引导 `selective_second_wave` + 保共识分层 Top-5 排序）、`4f8f0702`（混合探针死锁释放、无思维兜底、实时崩溃日志一致性校验）、`bcc27b73` / `c1eaf843` / `dab5f2fa`（多样性门控异构 `2+1` 级联、外层回调抬升、工作流防护）、`bc38fd67` / `cf893dec` / `b7af9c05`（强制 `submit_patch_plan` 关思维、`patch_port.py` 传播 `leak_poc`/`leak_corpus`、`near_line` 消歧与可恢复 `edit_block_not_unique`）、`fac800fb`（对称跨波段共识池、同文件兄弟 Handler 传递闭包、共识文件次槽 Top-5 预留）、`2e4b5065`（`WarmArvoContainer(overlay_build=True)` 容器原生 ext4 构建与镜像 `WORKDIR` 保留）、`d5134db6` / `e9414f7c` / `47294e20`（多行 `@decorator→def` 与 `createServer` 前向 AST 锚定、状态持久化 Sink 锚定、同包外部边界闭包、工作流内步骤链与 Tier-0.5 共识 Sink 边界 Top-5 晋升、瞬时断连 45s 冷却重试）。全程严格防御边界、零 `docker pull`、零回答泄漏、未改动官方 `evaluate.py`。汇总见 `artifacts/overhaul_v3_overnight/overnight_report.md` 与 `summary.json`。
