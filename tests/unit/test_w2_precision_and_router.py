@@ -228,3 +228,82 @@ def test_subsystem_router_threshold_is_exclusive_and_zero_token(tmp_path: Path) 
     assert result["status"] == "below_large_repo_threshold"
     assert result["branch_hints"] == {}
     assert result["model_tokens"] == 0
+
+
+def test_subsystem_router_auto_expands_monolithic_src_root_800_files(tmp_path: Path) -> None:
+    route_modules = ("gateway", "agents", "auth", "sessions")
+    sink_modules = ("plugins", "infra", "browser", "media")
+    submodules = route_modules + sink_modules
+    for index, module in enumerate(submodules):
+        folder = tmp_path / "src" / module
+        folder.mkdir(parents=True)
+        for file_index in range(100):
+            if module in route_modules and file_index == 0:
+                body = (
+                    "from flask import Flask\napp = Flask(__name__)\n"
+                    f"@app.get('/{module}/entry')\ndef handler_{index}():\n    return 'ok'\n"
+                )
+            elif module in sink_modules and file_index == 0:
+                body = (
+                    "import subprocess\n"
+                    f"def run_{index}(cmd):\n    return subprocess.Popen(cmd)\n"
+                )
+            else:
+                body = f"VALUE_{index}_{file_index} = {index} + {file_index}\n"
+            (folder / f"mod_{file_index}.py").write_text(body, encoding="utf-8")
+
+    graph = MultiLangProgramGraph(tmp_path)
+    assert len(graph.files_indexed) == 800
+    result = MonorepoSubsystemRouter(graph, large_repo_threshold=0).summarize()
+
+    assert result["enabled"] is True
+    assert result["source_file_count"] == 800
+    assert result["model_tokens"] == 0
+    names = {row["name"] for row in result["top_subsystems"]}
+    assert len(result["top_subsystems"]) == 5
+    assert all(name.startswith("src/") and name.count("/") == 1 for name in names)
+    assert {f"src/{module}" for module in route_modules} & names
+    assert {f"src/{module}" for module in sink_modules} & names
+    branch_a = result["branch_assignments"]["A"]
+    branch_b = result["branch_assignments"]["B"]
+    assert branch_a and branch_b
+    assert set(branch_a).isdisjoint(branch_b)
+    assert "Prefer: src/" in result["branch_hints"]["bottom_up_sink"]
+    assert "Prefer: src/" in result["branch_hints"]["top_down_entry"]
+    assert not result["branch_hints"]["top_down_entry"].endswith("Prefer: ")
+
+
+def test_subsystem_router_descends_nested_package_src_submodules(tmp_path: Path) -> None:
+    auth = tmp_path / "packages" / "app" / "src" / "auth"
+    execution = tmp_path / "packages" / "app" / "src" / "exec"
+    util = tmp_path / "packages" / "app" / "src" / "util"
+    for folder in (auth, execution, util):
+        folder.mkdir(parents=True)
+    (auth / "routes.py").write_text(
+        "from flask import Flask\napp = Flask(__name__)\n"
+        "@app.get('/login')\ndef login():\n    return 'ok'\n",
+        encoding="utf-8",
+    )
+    (auth / "guard.py").write_text("def check(user):\n    return bool(user)\n", encoding="utf-8")
+    (execution / "worker.py").write_text(
+        "import subprocess\n\ndef run(cmd):\n    return subprocess.Popen(cmd)\n",
+        encoding="utf-8",
+    )
+    (execution / "spawn.py").write_text("import os\n\ndef spawn(x):\n    return os.system(x)\n", encoding="utf-8")
+    (util / "helpers.py").write_text("def helper(x):\n    return x\n", encoding="utf-8")
+
+    graph = MultiLangProgramGraph(tmp_path)
+    result = MonorepoSubsystemRouter(graph, large_repo_threshold=0).summarize()
+
+    assert result["adaptive_descent"] is True
+    names = {row["name"] for row in result["top_subsystems"]}
+    assert names == {
+        "packages/app/src/auth", "packages/app/src/exec", "packages/app/src/util",
+    }
+    branch_a = result["branch_assignments"]["A"]
+    branch_b = result["branch_assignments"]["B"]
+    assert branch_a and branch_b
+    assert set(branch_a).isdisjoint(branch_b)
+    assert all(name.startswith("packages/app/src/") for name in branch_a + branch_b)
+    assert "Prefer: packages/app/src/" in result["branch_hints"]["bottom_up_sink"]
+    assert "Prefer: packages/app/src/" in result["branch_hints"]["top_down_entry"]
