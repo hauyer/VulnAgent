@@ -1123,6 +1123,7 @@ async def main_async(args: argparse.Namespace) -> int:
             work_dir=out_root / "warm-ws",
             corpus_dir=(suite.root if suite is not None else args.corpus),
             startup_timeout=300.0,
+            overlay_build=bool(getattr(args, "overlay_build", False)),
         ).start()
         if suite is not None:
             baseline_build_sha = warm.binary_sha256()
@@ -1886,6 +1887,7 @@ async def main_async(args: argparse.Namespace) -> int:
         "run_id": generation_run_id,
         "task_scope": task_scope or "",
         "runtime_probe": bool(args.runtime_probe),
+        "overlay_build": bool(getattr(args, "overlay_build", False)),
         "stress_gate": bool(args.stress_gate),
         "behavior_receipts": bool(suite is not None),
         "incremental_best_patch": bool(
@@ -2031,6 +2033,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--runtime-probe", action="store_true",
         help="give the investigator a warm container to read real runtime values",
+    )
+    parser.add_argument(
+        "--overlay-build", action="store_true",
+        help="mount /src/<project> as container-native ext4 overlay in WarmArvoContainer "
+             "(avoids Windows bind-mount autotools/symlink failures)",
     )
     parser.add_argument(
         "--stress-gate", action="store_true",

@@ -317,37 +317,56 @@ _ACCESS_RE = re.compile(
 _OBJECT_SIZE_RE = re.compile(r"object of size (?P<size>\d+) bytes")
 _ERROR_RE = re.compile(r"(?P<kind>heap-[a-z-]+|stack-[a-z-]+|global-[a-z-]+)")
 _UBSAN_RE = re.compile(r"runtime error:\s*(?P<kind>[^\n]+)")
+_THREAD_RE = re.compile(r"\bthread\s+(?P<tid>T\d+)\b", re.IGNORECASE)
+_LEAK_BYTES_RE = re.compile(r"Direct leak of\s+(?P<bytes>\d+)\s+byte", re.IGNORECASE)
 
 
 def parse_asan_stacks(log: str) -> dict[str, Any]:
-    """Extract crash/freed/allocated frames and the memory access descriptor."""
+    """Extract crash/freed/allocated frames, thread causality, and memory access."""
     lines = _norm(log).splitlines()
     access = ""
     error_kind = ""
     object_size = ""
+    crash_thread = ""
+    freed_thread = ""
+    allocated_thread = ""
+    leak_bytes = 0
     crash: list[dict[str, Any]] = []
     freed: list[dict[str, Any]] = []
     allocated: list[dict[str, Any]] = []
     section = "crash"
     for line in lines:
-        if _ERROR_RE.search(line):
-            error_kind = _ERROR_RE.search(line).group("kind")  # type: ignore[union-attr]
+        err_m = _ERROR_RE.search(line)
+        if err_m:
+            error_kind = err_m.group("kind")
         ubsan = _UBSAN_RE.search(line)
         if ubsan and not error_kind:
             error_kind = "ubsan:" + ubsan.group("kind").strip()[:160]
+        leak_m = _LEAK_BYTES_RE.search(line)
+        if leak_m:
+            leak_bytes += int(leak_m.group("bytes"))
         match = _ACCESS_RE.search(line)
         if match:
             access = f"{match.group('kind')} of size {match.group('size')}"
             object_size = match.group("object_size") or ""
+            tm = _THREAD_RE.search(line)
+            if tm and not crash_thread:
+                crash_thread = tm.group("tid").upper()
         object_match = _OBJECT_SIZE_RE.search(line)
         if object_match:
             object_size = f"object of size {object_match.group('size')} bytes"
         lowered = line.strip().lower()
         if "freed by thread" in lowered:
             section = "freed"
+            tm = _THREAD_RE.search(line)
+            if tm and not freed_thread:
+                freed_thread = tm.group("tid").upper()
             continue
         if "allocated by thread" in lowered:
             section = "allocated"
+            tm = _THREAD_RE.search(line)
+            if tm and not allocated_thread:
+                allocated_thread = tm.group("tid").upper()
             continue
         frame = _FRAME_RE.match(line)
         if frame:
@@ -361,11 +380,33 @@ def parse_asan_stacks(log: str) -> dict[str, Any]:
             bucket = {"crash": crash, "freed": freed, "allocated": allocated}[section]
             if len(bucket) < _MAX_FRAMES:
                 bucket.append(item)
+    cross_thread_uaf = bool(
+        crash_thread and freed_thread and crash_thread != freed_thread
+    )
+    ek_low = error_kind.lower()
+    if cross_thread_uaf:
+        causal_class = "cross_thread_uaf"
+    elif "use-after-free" in ek_low or (freed and "free" in ek_low):
+        causal_class = "same_thread_uaf"
+    elif "stack-buffer-overflow" in ek_low:
+        causal_class = "stack_buffer_overflow"
+    elif "heap-buffer-overflow" in ek_low or "buffer-overflow" in ek_low:
+        causal_class = "heap_buffer_overflow"
+    elif ek_low.startswith("ubsan:"):
+        causal_class = "ubsan"
+    else:
+        causal_class = "other"
     return {
-        "schema": "asan-stack-summary/1",
+        "schema": "asan-stack-summary/2",
         "error_kind": error_kind,
+        "causal_class": causal_class,
         "access": access,
         "object_size": object_size,
+        "crash_thread": crash_thread,
+        "freed_thread": freed_thread,
+        "allocated_thread": allocated_thread,
+        "cross_thread_uaf": cross_thread_uaf,
+        "leak_bytes": leak_bytes,
         "crash_frames": crash,
         "freed_by": freed,
         "previously_allocated_by": allocated,
@@ -622,6 +663,12 @@ class PatchInvestigator:
             return {"tool": "probe_runtime_values", "status": "rejected",
                     "reason": type(exc).__name__, "detail": str(exc)[:500]}
         source_path.write_text(instrumented, encoding="utf-8", newline="\n")
+        if getattr(self.runtime, "overlay_build", False):
+            proj = getattr(self.runtime, "project", "")
+            self.runtime.exec(
+                f"cp -f /host_src/{proj}/{rel} /src/{proj}/{rel}",
+                timeout=30.0,
+            )
         result: dict[str, Any] = {
             "tool": "probe_runtime_values",
             "status": "error",
@@ -717,6 +764,15 @@ class PatchInvestigator:
             return result
         finally:
             source_path.write_text(original, encoding="utf-8", newline="\n")
+            if getattr(self.runtime, "overlay_build", False):
+                proj = getattr(self.runtime, "project", "")
+                try:
+                    self.runtime.exec(
+                        f"cp -f /host_src/{proj}/{rel} /src/{proj}/{rel}",
+                        timeout=30.0,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             # The instrumented binary must not survive as the working build.
             try:
                 restored = self.runtime.incremental_compile(timeout=timeout)
@@ -931,6 +987,42 @@ class PatchInvestigationAgent:
         self.last_compile: dict[str, Any] | None = None
         self.last_llm_calls: dict[str, Any] = {
             "explorer": 0, "planner": 0, "total": 0, "by_model": {}}
+        self._causal_guidance = self._build_causal_guidance()
+
+    def _build_causal_guidance(self) -> str:
+        """Derive a general memory/concurrency causal invariant from the ASan log."""
+        summary = parse_asan_stacks(getattr(self.investigator, "crash_log", "") or "")
+        causal = str(summary.get("causal_class") or "")
+        if causal == "cross_thread_uaf":
+            ct = summary.get("crash_thread") or "T?"
+            ft = summary.get("freed_thread") or "T?"
+            at = summary.get("allocated_thread") or "T?"
+            return (
+                f"SANITIZER CAUSAL INVARIANT (cross-thread UAF: use in {ct}, "
+                f"freed in {ft}, allocated in {at}): inspect ALL worker-thread "
+                "join/barrier/synchronization sites and every owned sub-buffer/struct. "
+                "Synchronize thread lifetimes or transfer ownership cleanly so neither "
+                "use-after-free nor LeakSanitizer leaks occur; NEVER merely remove free() "
+                "or NULL a shared pointer without matching cleanup.\n"
+            )
+        if causal == "same_thread_uaf":
+            ct = summary.get("crash_thread") or "T0"
+            return (
+                f"SANITIZER CAUSAL INVARIANT (same-thread UAF on {ct}): inspect the "
+                "free site AND every intrusive list, GC/parent/sibling pointer, or "
+                "error-cleanup path that may still reference the freed object. Unlink "
+                "or nullify dangling back-references before freeing (or fix ownership "
+                "order) while preserving zero LeakSanitizer leaks.\n"
+            )
+        if causal in {"stack_buffer_overflow", "heap_buffer_overflow"}:
+            return (
+                f"SANITIZER CAUSAL INVARIANT ({causal}): inspect BOTH the destination "
+                "buffer capacity AND every arithmetic expression computing the read/write "
+                "length (check unsigned underflow like len < hdr, integer overflow, "
+                "loop/recursion termination, and NUL-terminator room). Ensure any early "
+                "error return frees allocations owned by the function so LSan stays clean.\n"
+            )
+        return ""
 
     @staticmethod
     def _count_call(llm: Any, role: str, totals: dict[str, Any]) -> None:
@@ -969,6 +1061,7 @@ class PatchInvestigationAgent:
             "whole plan. old_block must be copied verbatim from "
             "read_lines output and be unique. If a tool returns an error, correct "
             "it in the next turn.\n"
+            + self._causal_guidance
             + (f"LAST REAL FAILURE (must be addressed):\n{prior_observation}\n"
                if prior_observation else "")
             + f"STEP {step}/{self.max_steps}\n"
