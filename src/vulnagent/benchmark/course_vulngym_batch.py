@@ -1817,6 +1817,7 @@ class CourseVulnGymBatchRunner:
         enable_precision_pruning: bool = False,
         enable_slice_first: bool = True,
         enable_repo_atlas: bool = True,
+        enable_subsystem_router: bool = False,
         enable_trace_calls_tool: bool = True,
         enable_micro_poc_tool: bool = True,
         enable_generic_micro_probe: bool = False,
@@ -1933,6 +1934,7 @@ class CourseVulnGymBatchRunner:
         self.enable_slice_first = bool(enable_slice_first)
         self._audit_bundle_cache: dict[str, dict[str, Any] | None] = {}
         self.enable_repo_atlas = bool(enable_repo_atlas)
+        self.enable_subsystem_router = bool(enable_subsystem_router)
         self.enable_trace_calls_tool = bool(enable_trace_calls_tool)
         self.enable_micro_poc_tool = bool(enable_micro_poc_tool)
         # Generic MicroSandboxRuntime probe is opt-in (--enable-generic-micro-probe):
@@ -2521,6 +2523,7 @@ class CourseVulnGymBatchRunner:
                             semantic_index=semantic_index,
                             neural_reranker=neural_reranker,
                             enable_repo_atlas=self.enable_repo_atlas,
+                            enable_subsystem_router=self.enable_subsystem_router,
                             enable_trace_calls_tool=self.enable_trace_calls_tool,
                             enable_micro_poc_tool=self.enable_micro_poc_tool,
                             enable_generic_micro_probe=self.enable_generic_micro_probe,
@@ -4964,6 +4967,7 @@ class CourseVulnGymBatchRunner:
                 "semantic_search": self.semantic_search,
                 "neural_rerank": self.neural_rerank,
                 "enable_precision_pruning": self.enable_precision_pruning,
+                "enable_subsystem_router": self.enable_subsystem_router,
             },
             "precision_pruning": precision_pruning_summary,
             "counterfactual_evaluation": counterfactual_evaluation,
@@ -5252,6 +5256,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-repo-atlas", dest="enable_repo_atlas",
                    action="store_false", default=True,
                    help="disable the Turn-0 repository atlas injection")
+    p.add_argument("--enable-subsystem-router", action="store_true",
+                   default=False,
+                   help="opt in to Turn-0 MonorepoSubsystemRouter dual-branch "
+                        "hints (off by default; fail-closed when the program "
+                        "graph was alphabetically truncated)")
     p.add_argument("--no-call-graph", dest="enable_trace_calls_tool",
                    action="store_false", default=True,
                    help="remove code.trace_calls from the L3 tool profile")
@@ -5422,6 +5431,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_precision_pruning=args.enable_precision_pruning,
         enable_slice_first=args.enable_slice_first,
         enable_repo_atlas=args.enable_repo_atlas,
+        enable_subsystem_router=args.enable_subsystem_router,
         enable_trace_calls_tool=args.enable_trace_calls_tool,
         enable_micro_poc_tool=args.enable_micro_poc_tool,
         enable_generic_micro_probe=args.enable_generic_micro_probe,

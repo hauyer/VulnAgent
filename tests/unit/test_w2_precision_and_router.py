@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -307,3 +308,75 @@ def test_subsystem_router_descends_nested_package_src_submodules(tmp_path: Path)
     assert all(name.startswith("packages/app/src/") for name in branch_a + branch_b)
     assert "Prefer: packages/app/src/" in result["branch_hints"]["bottom_up_sink"]
     assert "Prefer: packages/app/src/" in result["branch_hints"]["top_down_entry"]
+
+
+def test_subsystem_router_fails_closed_on_alphabetically_truncated_graph(
+    tmp_path: Path,
+) -> None:
+    aaa = tmp_path / "src" / "aaa"
+    zzz = tmp_path / "src" / "zzz"
+    aaa.mkdir(parents=True)
+    zzz.mkdir(parents=True)
+    for index in range(50):
+        (aaa / f"mod_{index:03d}.py").write_text(
+            f"VALUE_{index} = {index}\n", encoding="utf-8",
+        )
+    (zzz / "routes.py").write_text(
+        "from flask import Flask\napp = Flask(__name__)\n"
+        "@app.get('/login')\ndef login():\n    return 'ok'\n",
+        encoding="utf-8",
+    )
+    (zzz / "worker.py").write_text(
+        "import subprocess\n\ndef run(cmd):\n    return subprocess.Popen(cmd)\n",
+        encoding="utf-8",
+    )
+
+    truncated = MultiLangProgramGraph(tmp_path, max_files=50)
+    assert len(truncated.files_indexed) == 50
+    result = MonorepoSubsystemRouter(truncated, large_repo_threshold=0).summarize()
+
+    assert result["status"] == "skipped_truncated_graph"
+    assert result["enabled"] is False
+    assert result["truncated"] is True
+    assert result["source_file_count"] == 50
+    assert result["total_source_files"] == 52
+    assert result["branch_hints"] == {}
+    assert result["branch_assignments"] == {"A": [], "B": []}
+    assert result["top_subsystems"] == []
+    assert result["model_tokens"] == 0
+
+    complete = MultiLangProgramGraph(tmp_path, max_files=52)
+    complete_result = MonorepoSubsystemRouter(
+        complete, large_repo_threshold=0,
+    ).summarize()
+    assert complete_result["status"] == "ok"
+    assert complete_result["truncated"] is False
+    assert complete_result["branch_hints"]
+
+
+def test_subsystem_router_is_opt_in_for_batch_and_interactive_adapters() -> None:
+    from vulnagent.benchmark.course_vulngym_batch import (
+        CourseVulnGymBatchRunner,
+        _build_parser,
+    )
+    from vulnagent.benchmark.vulngym.interactive_adapter import (
+        _run_dual_parallel_localization,
+        interactive_localize_with_code_browser,
+    )
+
+    for target in (
+        CourseVulnGymBatchRunner.__init__,
+        interactive_localize_with_code_browser,
+        _run_dual_parallel_localization,
+    ):
+        assert inspect.signature(target).parameters[
+            "enable_subsystem_router"
+        ].default is False
+
+    parser = _build_parser()
+    default_args = parser.parse_args(["--vendor", "v", "--out", "o"])
+    assert default_args.enable_subsystem_router is False
+    opt_in_args = parser.parse_args([
+        "--vendor", "v", "--out", "o", "--enable-subsystem-router",
+    ])
+    assert opt_in_args.enable_subsystem_router is True

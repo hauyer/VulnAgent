@@ -69,6 +69,42 @@ def _normalize_relpath(path: Any) -> str:
     return str(path).replace("\\", "/").lstrip("/")
 
 
+def _count_repository_source_files(graph: Any) -> int | None:
+    """Count production source files in ``graph.root`` under the same filter.
+
+    ``MultiLangProgramGraph`` caps indexed files alphabetically (``max_files``),
+    so a large repository can be silently truncated to its first ``src/a*``
+    directories.  Routing from that partial view would bias Turn-0 hints away
+    from unindexed subsystems; comparing against the real inventory lets the
+    router fail closed instead.  Returns ``None`` when the graph has no
+    inspectable filesystem root so callers can stay backwards compatible.
+    """
+    raw_root = getattr(graph, "root", None)
+    if raw_root is None:
+        return None
+    root = Path(raw_root)
+    if not root.is_dir():
+        return None
+    try:
+        from vulnagent.research.program_graph import (
+            _SOURCE_SUFFIX_LANG,
+            iter_production_files,
+        )
+
+        found = iter_production_files(
+            root,
+            suffixes=_SOURCE_SUFFIX_LANG.keys(),
+            max_files=10_000_000,
+            max_file_bytes=max(
+                1, int(getattr(graph, "max_file_bytes", 2 * 1024 * 1024))),
+            include_tests=bool(getattr(graph, "include_tests", False)),
+            prioritize_core=bool(getattr(graph, "prioritize_core", False)),
+        )
+    except Exception:  # noqa: BLE001 - inventory check is best-effort
+        return None
+    return len(found)
+
+
 def _child_bucket_map(prefix: str, members: list[str]) -> dict[str, str] | None:
     """Expand ``prefix`` one meaningful directory level.
 
@@ -165,6 +201,25 @@ class MonorepoSubsystemRouter:
             _normalize_relpath(item)
             for item in (getattr(self.graph, "files_indexed", ()) or ())
         )
+        total_source_files = _count_repository_source_files(self.graph)
+        if total_source_files is not None and len(files) < total_source_files:
+            # Fail closed: never emit Turn-0 branch hints derived from an
+            # alphabetically truncated graph (e.g. src/a* only).
+            return {
+                "schema": SUBSYSTEM_ROUTER_SCHEMA,
+                "status": "skipped_truncated_graph",
+                "enabled": False,
+                "adaptive_descent": False,
+                "source_file_count": len(files),
+                "total_source_files": total_source_files,
+                "truncated": True,
+                "large_repo_threshold_exclusive": self.large_repo_threshold,
+                "unguarded_ratio_basis": "routes_with_observable_auth_metadata",
+                "top_subsystems": [],
+                "branch_assignments": {"A": [], "B": []},
+                "branch_hints": {},
+                "model_tokens": 0,
+            }
         file_names, adaptive_descent = _assign_subsystems(files)
 
         def _bucket_for(file_path: Any) -> str:
@@ -279,6 +334,10 @@ class MonorepoSubsystemRouter:
             "enabled": enabled,
             "adaptive_descent": adaptive_descent,
             "source_file_count": len(files),
+            "total_source_files": (
+                total_source_files if total_source_files is not None else len(files)
+            ),
+            "truncated": False,
             "large_repo_threshold_exclusive": self.large_repo_threshold,
             "unguarded_ratio_basis": "routes_with_observable_auth_metadata",
             "top_subsystems": top,

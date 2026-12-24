@@ -2010,6 +2010,7 @@ async def _run_dual_parallel_localization(
     enable_observation_compaction: bool = True,
     early_stop_zero_growth_turns: int = 0,
     enable_repo_atlas: bool = True,
+    enable_subsystem_router: bool = False,
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
     enable_generic_micro_probe: bool = False,
@@ -2052,7 +2053,18 @@ async def _run_dual_parallel_localization(
     program_graph = (
         audit_bundle.get("program_graph") if isinstance(audit_bundle, dict) else None
     )
-    if program_graph is not None:
+    if not enable_subsystem_router:
+        subsystem_router_telemetry = {
+            "schema": "monorepo-subsystem-router/1",
+            "status": "disabled_by_config",
+            "enabled": False,
+            "source_file_count": 0,
+            "top_subsystems": [],
+            "branch_assignments": {"A": [], "B": []},
+            "branch_hints": {},
+            "model_tokens": 0,
+        }
+    elif program_graph is not None:
         from vulnagent.research.subsystem_router import MonorepoSubsystemRouter
 
         subsystem_router_telemetry = MonorepoSubsystemRouter(program_graph).summarize()
@@ -3661,6 +3673,7 @@ async def interactive_localize_with_code_browser(
     task_scope_prefix: str | None = None,
     enable_slice_first_review: bool = True,
     enable_repo_atlas: bool = True,
+    enable_subsystem_router: bool = False,
     enable_trace_calls_tool: bool = True,
     enable_micro_poc_tool: bool = True,
     enable_generic_micro_probe: bool = False,
@@ -4025,6 +4038,7 @@ async def interactive_localize_with_code_browser(
             enable_observation_compaction=enable_observation_compaction,
             early_stop_zero_growth_turns=early_stop_zero_growth_turns,
             enable_repo_atlas=enable_repo_atlas,
+            enable_subsystem_router=enable_subsystem_router,
             enable_trace_calls_tool=enable_trace_calls_tool,
             enable_micro_poc_tool=effective_micro_probe,
             enable_generic_micro_probe=enable_generic_micro_probe,
