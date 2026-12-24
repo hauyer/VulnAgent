@@ -237,3 +237,30 @@ def test_run_patch_loop_parser_supports_overlay_build() -> None:
         "--overlay-build",
     ])
     assert args.overlay_build is True
+
+
+def test_crash_excerpt_preserves_uaf_freed_and_allocated_on_deep_stacks(tmp_path: Path) -> None:
+    from experiments.run_patch_loop import crash_excerpt
+
+    deep_frames = "\n".join(
+        f"    #{i} 0x761608 in js_parse_expr_binary /src/quickjs/quickjs.c:{24950 + i}:9"
+        for i in range(60)
+    )
+    log_text = (
+        "==7==ERROR: AddressSanitizer: heap-use-after-free on address 0x60f0001\n"
+        "WRITE of size 8 at 0x60f0001 thread T0\n"
+        + deep_frames
+        + "\nfreed by thread T0 here:\n"
+        "    #0 0x530022 in free /src/llvm-project/asan.cpp:52:3\n"
+        "    #1 0x682ab7 in async_func_init /src/quickjs/quickjs.c:18648:9\n"
+        "previously allocated by thread T0 here:\n"
+        "    #0 0x5302c6 in malloc /src/llvm-project/asan.cpp:69:3\n"
+        "    #1 0x681e94 in async_func_init /src/quickjs/quickjs.c:18632:9\n"
+        "SUMMARY: AddressSanitizer: heap-use-after-free\n"
+    )
+    log_path = tmp_path / "deep.log"
+    log_path.write_text(log_text, encoding="utf-8")
+    excerpt = crash_excerpt(log_path, limit=2500)
+    assert "async_func_init /src/quickjs/quickjs.c:18648:9" in excerpt
+    assert "async_func_init /src/quickjs/quickjs.c:18632:9" in excerpt
+    assert "SUMMARY: AddressSanitizer: heap-use-after-free" in excerpt

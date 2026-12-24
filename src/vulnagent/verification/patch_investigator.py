@@ -1007,12 +1007,40 @@ class PatchInvestigationAgent:
             )
         if causal == "same_thread_uaf":
             ct = summary.get("crash_thread") or "T0"
+            _alloc_wrappers = {
+                "free", "malloc", "calloc", "realloc",
+                "js_free", "js_free_rt", "js_malloc", "js_malloc_rt",
+                "js_mallocz", "js_mallocz_rt", "js_def_malloc",
+            }
+            freed_frames = summary.get("freed_by") or []
+            alloc_frames = summary.get("previously_allocated_by") or []
+            f_proj = next(
+                (fr for fr in freed_frames
+                 if str(fr.get("file") or "").startswith("/src/")
+                 and "llvm-project" not in str(fr.get("file") or "")
+                 and str(fr.get("function") or "").lower() not in _alloc_wrappers),
+                freed_frames[0] if freed_frames else None,
+            )
+            a_proj = next(
+                (fr for fr in alloc_frames
+                 if str(fr.get("file") or "").startswith("/src/")
+                 and "llvm-project" not in str(fr.get("file") or "")
+                 and str(fr.get("function") or "").lower() not in _alloc_wrappers),
+                alloc_frames[0] if alloc_frames else None,
+            )
+            sites = []
+            if f_proj:
+                sites.append(f"freed_by={f_proj.get('function')}@{f_proj.get('file')}:{f_proj.get('line')}")
+            if a_proj:
+                sites.append(f"allocated_by={a_proj.get('function')}@{a_proj.get('file')}:{a_proj.get('line')}")
+            site_note = (" [" + "; ".join(sites) + "]") if sites else ""
             return (
-                f"SANITIZER CAUSAL INVARIANT (same-thread UAF on {ct}): inspect the "
-                "free site AND every intrusive list, GC/parent/sibling pointer, or "
-                "error-cleanup path that may still reference the freed object. Unlink "
-                "or nullify dangling back-references before freeing (or fix ownership "
-                "order) while preserving zero LeakSanitizer leaks.\n"
+                f"SANITIZER CAUSAL INVARIANT (same-thread UAF on {ct}{site_note}): "
+                "prioritize inspecting the freed_by and allocated_by sites FIRST — "
+                "the crash site is often an innocent later consumer of a dangling "
+                "GC/intrusive-list/parent/sibling pointer left behind by an error or "
+                "cleanup path at freed_by. Unlink or nullify all back-references before "
+                "freeing (or fix ownership order) while preserving zero LeakSanitizer leaks.\n"
             )
         if causal in {"stack_buffer_overflow", "heap_buffer_overflow"}:
             return (

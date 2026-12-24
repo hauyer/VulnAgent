@@ -402,12 +402,42 @@ def build_source_context(image: str, crash_frame: str,
                          crash_log_text: str = "") -> str:
     """Label the crash site, callers, freed-by frames, and harness concisely."""
     chain: list[str] = [normalize_frame_path(crash_frame)]
+    frame_labels: dict[str, str] = {chain[0]: "crash site"}
     for frame in extra_frames or []:
         frame = normalize_frame_path(frame)
         if frame and frame not in chain:
             chain.append(frame)
+            frame_labels[frame] = "caller"
     limit = max(auto_frames, len(chain))
     if crash_log_text:
+        # Always pull freed_by and allocated_by project frames for UAF reports so
+        # deep recursive crash stacks cannot crowd out the true lifetime boundary.
+        from vulnagent.verification.patch_investigator import parse_asan_stacks
+
+        parsed_stacks = parse_asan_stacks(crash_log_text)
+        lifecycle_frames: list[tuple[str, str]] = []
+        for sec_key, sec_label in (
+            ("freed_by", "freed-by site"),
+            ("previously_allocated_by", "allocated-by site"),
+        ):
+            for fr in parsed_stacks.get(sec_key) or []:
+                fpath = str(fr.get("file") or "")
+                fline = int(fr.get("line") or 0)
+                fn = str(fr.get("function") or "").lower()
+                if (
+                    not fpath.startswith("/src/")
+                    or "/llvm-project/" in fpath
+                    or "/compiler-rt/" in fpath
+                    or "fuzzer" in fpath.lower()
+                    or "llvmfuzzertestoneinput" in fn
+                    or fn in {"free", "malloc", "calloc", "realloc", "js_free", "js_free_rt", "js_malloc", "js_malloc_rt", "js_mallocz", "js_mallocz_rt", "js_def_malloc"}
+                    or fline < 1
+                ):
+                    continue
+                site = normalize_frame_path(f"{fpath}:{fline}")
+                if site and site not in {s for s, _ in lifecycle_frames}:
+                    lifecycle_frames.append((site, sec_label))
+                    break
         for frame in extract_project_frames(
             crash_log_text,
             max_frames=auto_frames,
@@ -415,14 +445,19 @@ def build_source_context(image: str, crash_frame: str,
         ):
             if frame not in chain:
                 chain.append(frame)
+                frame_labels.setdefault(frame, "caller")
             if len(chain) >= limit:
                 break
+        for site, sec_label in lifecycle_frames:
+            if site not in chain:
+                chain.append(site)
+                frame_labels[site] = sec_label
     blocks: list[str] = []
     compact_windows = len(chain) > 3
     for index, frame in enumerate(chain):
-        label = "crash site" if index == 0 else "caller"
+        label = frame_labels.get(frame, "crash site" if index == 0 else "caller")
         if compact_windows:
-            radius = 40 if index == 0 else 22
+            radius = 40 if index == 0 or label in {"freed-by site", "allocated-by site"} else 22
         else:
             radius = 80 if index == 0 else 50
         try:
@@ -442,16 +477,58 @@ def tail_text(path: Path, limit: int = 6000) -> str:
 
 
 def crash_excerpt(path: Path, limit: int = 6000) -> str:
-    """Keep the ASan header (frames, freed-by, allocated-by) plus the tail.
+    """Keep the ASan header (crash, freed-by, allocated-by stacks) plus SUMMARY.
 
-    The stack — not the shadow-byte dump — is what a patch needs, and it sits at
-    the *start* of the report, so a plain ``text[-limit:]`` throws it away.
+    On deep recursive stacks (50+ frames), a plain head slice ``text[:limit]``
+    chops off the ``freed by thread`` and ``previously allocated by thread``
+    blocks that hold the true UAF root cause.  Compact long intermediate frame
+    runs while preserving all three causal stacks intact.
     """
     text = Path(path).read_text(encoding="utf-8", errors="replace")
     if len(text) <= limit:
         return text
-    head = int(limit * 0.78)
-    return text[:head] + "\n...\n" + text[-(limit - head):]
+    lines = text.splitlines()
+    kept: list[str] = []
+    section = "crash"
+    sec_frames = 0
+    sec_caps = {"crash": 12, "freed": 10, "allocated": 10}
+    in_shadow = False
+    for raw in lines:
+        low = raw.strip().lower()
+        if "freed by thread" in low:
+            section = "freed"
+            sec_frames = 0
+            in_shadow = False
+            kept.append(raw)
+            continue
+        if "allocated by thread" in low:
+            section = "allocated"
+            sec_frames = 0
+            in_shadow = False
+            kept.append(raw)
+            continue
+        if low.startswith("shadow bytes around"):
+            in_shadow = True
+            continue
+        if low.startswith("summary:") or low.startswith("=="):
+            in_shadow = False
+            kept.append(raw)
+            continue
+        if in_shadow:
+            continue
+        if re.match(r"^\s*#\d+\s+", raw):
+            sec_frames += 1
+            if sec_frames <= sec_caps.get(section, 10):
+                kept.append(raw)
+            elif sec_frames == sec_caps.get(section, 10) + 1:
+                kept.append("    ... (deep stack frames elided) ...")
+            continue
+        kept.append(raw)
+    compacted = "\n".join(kept)
+    if len(compacted) <= limit:
+        return compacted
+    head = int(limit * 0.80)
+    return compacted[:head] + "\n...\n" + compacted[-(limit - head):]
 
 
 def asan_summary(text: str) -> str:
