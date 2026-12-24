@@ -55,11 +55,20 @@ from vulnagent.verification.patch_generator import (
 )
 from vulnagent.verification.patch_beam import (
     PatchBeamCandidate,
-    PatchBeamEngine,
     PatchBeamEvaluation,
     StrategyBranch,
     classify_root_cause_scope,
-    orthogonal_strategies,
+)
+from vulnagent.verification.multi_round_patch_runner import (
+    MultiRoundPatchRunner,
+    classify_failure_kind,
+    downstream_line_progression,
+    extract_crash_signature,
+    ft_not_collapsed,
+    is_distinct_crash_progression,
+    is_ft_collapsed,
+    stress_crashed_count,
+    stress_is_clean,
 )
 
 
@@ -81,130 +90,21 @@ _DEEP_PROMPT_CHAR_BUDGET = 24000
 _DEEP_REQUEST_OPTIONS = {"max_tokens": 6144, "reasoning_effort": "low", "timeout_seconds": 180.0}
 
 
-def stress_is_clean(stress_record: dict | None) -> bool:
-    """True when the stress gate released the patch (patch-stress/3 aware)."""
-    if not isinstance(stress_record, dict):
-        return False
-    status = str(stress_record.get("status") or "")
-    return status in {"clean", "clean_with_preexisting_note"}
 
 
-def stress_crashed_count(stress_record: dict | None) -> int:
-    """Count observed stress crashes (variants + Layer B boolean)."""
-    if not isinstance(stress_record, dict):
-        return 0
-    count = 0
-    try:
-        count += max(0, int(stress_record.get("variants_crashed") or 0))
-    except (TypeError, ValueError):
-        pass
-    layer_b = stress_record.get("layer_b")
-    if isinstance(layer_b, dict) and layer_b.get("crashed"):
-        count += 1
-    return count
 
 
-def ft_not_collapsed(outcome: object) -> bool:
-    """True when measured suite coverage did not collapse below baseline.
-
-    Unknown baseline/fixed values are conservative: a patch cannot be kept
-    as an incremental best-so-far without measured non-collapsed coverage.
-    """
-    cert = getattr(outcome, "certificate", None)
-    if isinstance(cert, dict):
-        if (cert.get("coverage_gate_mode") == "per_file_behavior_suite"
-                and cert.get("driver_mode") == "per_file_afl"
-                and cert.get("baseline_confirmed") is True
-                and cert.get("regression_exit_code") == 0
-                and not cert.get("new_crashes_on_fixed")):
-            return True
-    base = getattr(outcome, "ft_baseline", None)
-    fixed = getattr(outcome, "ft_fixed", None)
-    if not isinstance(base, (int, float)) or not isinstance(fixed, (int, float)):
-        return False
-    return float(fixed) >= float(base)
 
 
 _DEDUP_TOKEN_RE = re.compile(r"^\s*DEDUP_TOKEN:\s*(\S+)", re.MULTILINE)
 
 
-def extract_crash_signature(log_text: str) -> dict[str, str]:
-    """Canonical sanitizer crash signature (single implementation in patch_stress_tester)."""
-    from vulnagent.verification.patch_stress_tester import (
-        extract_crash_signature as _shared_signature,
-    )
-
-    return _shared_signature(log_text)
 
 
-def is_distinct_crash_progression(
-    new_sig: dict[str, str],
-    seen_sigs: list[dict[str, str]] | tuple[dict[str, str], ...],
-) -> bool:
-    """True iff ``new_sig`` names a genuinely different bug from every ``seen_sigs`` entry.
-
-    Guards against false promotion:
-    * empty / unattributed crashes are rejected;
-    * crashing again in the same top project function (even with a shifted line
-      or different error kind introduced by a broken local edit) is rejected;
-    * matching any previously eliminated ``DEDUP_TOKEN`` or canonical signature
-      (cycling back to Bug #1) is rejected.
-    """
-    if not isinstance(new_sig, dict) or not new_sig:
-        return False
-    new_err = str(new_sig.get("error_kind") or "").strip().lower()
-    new_func = str(new_sig.get("top_func") or "").strip()
-    new_dedup = str(new_sig.get("dedup_token") or "").strip()
-    if not new_func or not new_err or new_err == "unknown":
-        return False
-    if not seen_sigs:
-        return False
-    for prev in seen_sigs:
-        if not isinstance(prev, dict) or not prev:
-            continue
-        prev_func = str(prev.get("top_func") or "").strip()
-        prev_dedup = str(prev.get("dedup_token") or "").strip()
-        if new_dedup and prev_dedup and new_dedup == prev_dedup:
-            return False
-        if prev_func and new_func == prev_func:
-            return False
-        if new_sig.get("canonical") and new_sig.get("canonical") == prev.get("canonical"):
-            return False
-    return True
 
 
-def is_ft_collapsed(outcome: object) -> bool:
-    """True when measured suite coverage dropped below 90% of baseline."""
-    base = getattr(outcome, "ft_baseline", None)
-    fixed = getattr(outcome, "ft_fixed", None)
-    if not isinstance(base, (int, float)) or not isinstance(fixed, (int, float)):
-        return False
-    if float(base) <= 0:
-        return False
-    return float(fixed) < 0.9 * float(base)
 
 
-def classify_failure_kind(
-    outcome: object,
-    stress_record: dict[str, object] | None = None,
-) -> str:
-    """Classify the primary observed failure signal for orthogonal beam expansion."""
-    reasons = {str(r) for r in (getattr(outcome, "reasons", []) or [])}
-    leak_status = str(getattr(outcome, "leak_check_status", "") or "")
-    if "leak_detected" in reasons or leak_status not in {"", "clean", "not_run"}:
-        return "leak_detected"
-    if is_ft_collapsed(outcome):
-        return "coverage_collapsed"
-    if isinstance(stress_record, dict) and stress_record.get("status") == "bandaid_patch_bypassed":
-        return "bandaid_patch_bypassed"
-    if isinstance(stress_record, dict) and stress_record.get("status") == "introduced_regression":
-        return "introduced_regression"
-    if "regression_gate_failed" in reasons and not ft_not_collapsed(outcome):
-        base = getattr(outcome, "ft_baseline", None)
-        fixed = getattr(outcome, "ft_fixed", None)
-        if isinstance(base, (int, float)) and isinstance(fixed, (int, float)) and fixed < base:
-            return "coverage_collapsed"
-    return "boundary"
 
 
 def load_diagnosis_context(
@@ -327,51 +227,6 @@ def normalize_frame_path(frame: str) -> str:
     return f"{posixpath.normpath(path)}:{line}"
 
 
-def downstream_line_progression(
-    old_site: str,
-    new_site: str,
-    outcome: object,
-    *,
-    minimum_line_delta: int = 30,
-) -> dict[str, object] | None:
-    """Return a feedback descriptor for a real same-file crash-site advance.
-
-    A changed build plus a sufficiently distant source line is not evidence
-    that the previous edit was a same-line no-op.  This helper only classifies
-    the observed locations; it never declares the patch valid or verified.
-    """
-    if not bool(getattr(outcome, "applied", False)):
-        return None
-    patched_sha = str(getattr(outcome, "patched_build_sha256", "") or "")
-    vuln_sha = str(getattr(outcome, "vuln_build_sha256", "") or "")
-    if not patched_sha or not vuln_sha or patched_sha == vuln_sha:
-        return None
-    old_path, _, old_line_text = normalize_frame_path(old_site).rpartition(":")
-    new_path, _, new_line_text = normalize_frame_path(new_site).rpartition(":")
-    try:
-        old_line = int(old_line_text)
-        new_line = int(new_line_text)
-    except (TypeError, ValueError):
-        return None
-    if not old_path or old_path != new_path:
-        return None
-    line_delta = new_line - old_line
-    if abs(line_delta) < max(1, int(minimum_line_delta)):
-        return None
-    return {
-        "kind": "downstream_line_progression",
-        "old_site": old_site,
-        "new_site": new_site,
-        "line_delta": line_delta,
-        "feedback": (
-            f"DOWNSTREAM LINE PROGRESSION ({old_site} -> {new_site}): your "
-            f"previous compiled patch eliminated the crash at {old_site}, and "
-            f"the same PoC now advances to a new crash at {new_site}. KEEP "
-            f"your previous valid bounds check at {old_site} and add the "
-            f"missing bounds guard at {new_site} (and inspect any remaining "
-            "unsafe reads/writes in the same function)."
-        ),
-    }
 
 
 def read_source_context(image: str, frame: str, *, radius: int = 80) -> str:
@@ -1510,28 +1365,60 @@ async def main_async(args: argparse.Namespace) -> int:
         [baseline_crash_sig] if baseline_crash_sig else [])
     progressed_depth = 0
     beam_width = max(1, min(int(getattr(args, "beam_width", 1) or 1), 4))
-    _beam_policy = PatchBeamEngine(beam_width=beam_width, max_rounds=args.max_rounds)
-    beam_entries: list[tuple[PatchBeamCandidate, PatchBeamEvaluation, dict[str, object]]] = []
-    beam_trace: list[dict[str, object]] = []
+    _multi_round_policy = MultiRoundPatchRunner(
+        max_rounds=args.max_rounds,
+        beam_width=beam_width,
+        planner_round=planner_round if planner_llm is not None else 0,
+        max_steps=args.investigator_steps,
+        request_options={
+            **_DEEP_REQUEST_OPTIONS,
+            "timeout_seconds": planner_timeout,
+        },
+    )
+    beam_entries = _multi_round_policy.beam_entries
+    beam_trace = _multi_round_policy.trace
     last_failure_kind = "boundary"
     strict_hit = False
 
     for round_index in range(1, args.max_rounds + 1):
         is_deep_round = (
             planner_llm is not None and round_index >= planner_round)
-        if round_index >= 2 and beam_width >= 2 and not is_deep_round:
-            round_branches: list[StrategyBranch | None] = list(
-                orthogonal_strategies(
-                    failure_kind=last_failure_kind,
-                    has_incremental_base=(
-                        bool(getattr(args, "incremental_best_patch", False))
-                        and best_incremental is not None
-                        and last_failure_kind != "coverage_collapsed"
-                    ),
-                )[: _beam_policy.beam_width]
-            )
-        else:
-            round_branches = [None]
+        deep_pending: int | None = None
+        if is_deep_round and generation_ledger is not None:
+            try:
+                deep_pending = len(
+                    generation_ledger.report_snapshot().get("unresolved") or [])
+            except Exception:  # noqa: BLE001 - unknown is not zero
+                deep_pending = None
+        deep_decision = _multi_round_policy.deep_round(
+            round_index, pending_attempts=deep_pending)
+        if is_deep_round and not deep_decision.allowed:
+            terminal_refusal = {
+                "code": "usage_unresolved",
+                "reason": "deep_round_pending_usage",
+                "scope": task_scope_name,
+                "sent": False,
+            }
+            record = {
+                "round": round_index,
+                "status": "refused",
+                "refusal_code": "usage_unresolved",
+                "refusal": terminal_refusal,
+                "pending_attempts": deep_pending,
+            }
+            rounds.append(record)
+            print(json.dumps(record, ensure_ascii=False))
+            break
+        round_branches: list[StrategyBranch | None] = _multi_round_policy.branches(
+            round_index,
+            failure_kind=last_failure_kind,
+            has_incremental_base=(
+                bool(getattr(args, "incremental_best_patch", False))
+                and best_incremental is not None
+                and last_failure_kind != "coverage_collapsed"
+            ),
+            deep_round=is_deep_round,
+        )
 
         round_branch_results: list[tuple[PatchBeamEvaluation, dict[str, object], str, str, object, dict[str, object] | None]] = []
         for branch_idx, branch in enumerate(round_branches):
@@ -1545,12 +1432,10 @@ async def main_async(args: argparse.Namespace) -> int:
             round_dir.mkdir(parents=True, exist_ok=True)
             if suite is not None:
                 warm.reset_src()
-            round_incremental_base = (
-                dict(best_incremental)
-                if bool(getattr(args, "incremental_best_patch", False))
-                and best_incremental is not None
-                and last_failure_kind != "coverage_collapsed"
-                else None
+            round_incremental_base = _multi_round_policy.incremental_base(
+                best_incremental,
+                enabled=bool(getattr(args, "incremental_best_patch", False)),
+                failure_kind=last_failure_kind,
             )
             round_crash_log = crash_log
             round_source_context = source_context
@@ -1624,7 +1509,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 # Final bounded deep fallback: previous diff + precise failure
                 # summary + a tightly trimmed crash/source header only.
                 compact_context = True
-                request_options = dict(_DEEP_REQUEST_OPTIONS)
+                request_options = dict(deep_decision.request_options)
                 round_crash_log = round_crash_log[:2200]
                 round_source_context = round_source_context[:3000]
                 round_prior_observation = round_prior_observation[:3000]
@@ -1751,6 +1636,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 record.setdefault(
                     "context_mode", "compact_deep" if is_deep_round else "full")
                 record.setdefault("request_options", dict(request_options or {}))
+                record.setdefault("deep_pending_attempts", deep_pending)
                 record.setdefault("prompt_chars", round_prompt_chars)
                 if branch is not None:
                     record.setdefault("beam_branch", branch_idx)
@@ -2002,16 +1888,8 @@ async def main_async(args: argparse.Namespace) -> int:
                 build_sha256=str(outcome.patched_build_sha256 or ""),
                 reasons=tuple(str(r) for r in (outcome.reasons or [])),
             )
-            beam_entries.append((beam_candidate, beam_eval, record))
-            beam_entries.sort(key=lambda item: item[1].rank_key(), reverse=True)
-            beam_entries = beam_entries[: _beam_policy.beam_width]
-            beam_trace.append({
-                "round": round_index,
-                "branch": branch_idx,
-                "strategy": beam_candidate.strategy,
-                "patch_sha256": patch_sha,
-                **beam_eval.as_dict(),
-            })
+            _multi_round_policy.record(
+                beam_candidate, beam_eval, record, branch_index=branch_idx)
             if bool(getattr(args, "incremental_best_patch", False)):
                 ft_ok = ft_not_collapsed(outcome)
                 stress_status = (
@@ -2030,7 +1908,11 @@ async def main_async(args: argparse.Namespace) -> int:
                         if best_incremental is not None
                         and best_incremental.get("kind") != "crash_signature_progressed"
                         else None)
-                    if best_crashes is None or variant_crashes <= best_crashes:
+                    if _multi_round_policy.accepts_incremental(
+                        best_incremental,
+                        "stress_variant_repair",
+                        variant_crashes=variant_crashes,
+                    ):
                         best_incremental = {
                             "kind": "stress_variant_repair",
                             "round": round_index,
@@ -2052,12 +1934,9 @@ async def main_async(args: argparse.Namespace) -> int:
                     outcome.applied
                     and poc_clear
                     and outcome.leak_check_status != "clean"
-                    and (
-                        best_incremental is None
-                        or best_incremental.get("kind") in (
-                            "crash_signature_progressed",
-                            "leak_cleanup_on_crash_free_base",
-                        )
+                    and _multi_round_policy.accepts_incremental(
+                        best_incremental,
+                        "leak_cleanup_on_crash_free_base",
                     )
                 ):
                     best_incremental = {
@@ -2081,9 +1960,9 @@ async def main_async(args: argparse.Namespace) -> int:
                     and bool((outcome.semantic_audit or {}).get("passed", True))
                     and outcome.patched_build_sha256
                     and outcome.patched_build_sha256 != outcome.vuln_build_sha256
-                    and (
-                        best_incremental is None
-                        or best_incremental.get("kind") == "crash_signature_progressed"
+                    and _multi_round_policy.accepts_incremental(
+                        best_incremental,
+                        "crash_signature_progressed",
                     )
                     and progressed_depth < 3
                 ):

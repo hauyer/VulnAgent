@@ -16,10 +16,11 @@ when a Task sets ``metadata["enable_patch_verification"] is True``.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from vulnagent.contracts.patch_verification import (
     PatchVerificationOutcome,
@@ -124,8 +125,10 @@ class SimulatedPatchVerification:
 class ContainerPatchVerificationAdapter:
     """Real adapter: bounded multi-round container patch loop.
 
-    Round 1 uses the supplied patch text or asks the generator once.  A failed
-    round's real apply/compile/sanitizer/regression logs become the
+    Multi-round calls are driven by :class:`MultiRoundPatchRunner`, the same
+    deterministic beam/progressive-base/deep-round policy used by the experiment
+    entrypoint.  Round 1 uses the supplied patch text or asks the generator once.
+    A failed round's real apply/compile/sanitizer/regression logs become the
     ``PatchDiffAttempt.feedback`` for the next round; no self-assessment and no
     raw tool transcript are promoted to evidence.  The loop is capped by
     ``PatchVerificationRequest.max_rounds`` and by a hard local ceiling of 5.
@@ -142,6 +145,11 @@ class ContainerPatchVerificationAdapter:
         patch_generator: Any = None,
         behavior_reader: Any = None,
         require_observation_bundle: bool = False,
+        beam_width: int = 1,
+        planner_round: int = 0,
+        stress_evaluator: Any = None,
+        pending_usage: Callable[[int], int | None] | None = None,
+        max_steps: int = 12,
     ) -> None:
         if validator is not None and behavior_reader is not None:
             raise ValueError(
@@ -160,6 +168,11 @@ class ContainerPatchVerificationAdapter:
         self.patch_generator = patch_generator
         self.behavior_reader = behavior_reader
         self.require_observation_bundle = bool(require_observation_bundle)
+        self.beam_width = max(1, min(int(beam_width), 4))
+        self.planner_round = max(0, int(planner_round or 0))
+        self.stress_evaluator = stress_evaluator
+        self.pending_usage = pending_usage
+        self.max_steps = max(1, int(max_steps))
 
     def _generator(self) -> Any:
         if self.patch_generator is not None:
@@ -176,109 +189,388 @@ class ContainerPatchVerificationAdapter:
         context: Any = None,
         llm: Any = None,
     ) -> PatchVerificationOutcome:
+        from vulnagent.verification.multi_round_patch_runner import (
+            MultiRoundPatchRunner,
+            classify_failure_kind,
+            extract_crash_signature,
+            incremental_kind_for_outcome,
+            is_distinct_crash_progression,
+            is_ft_collapsed,
+            poc_is_clear,
+            stress_crashed_count,
+            stress_is_clean,
+        )
+        from vulnagent.verification.patch_beam import (
+            PatchBeamCandidate,
+            PatchBeamEvaluation,
+        )
+        from vulnagent.verification.patch_generator import PatchDiffAttempt
+
         out_dir = Path(request.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         max_rounds = max(1, min(int(request.max_rounds or 1), 5))
-        patch_text = request.patch_text
-        notes_prefix = ""
+        runner = MultiRoundPatchRunner(
+            max_rounds=max_rounds,
+            beam_width=self.beam_width if max_rounds > 1 else 1,
+            planner_round=self.planner_round,
+            max_steps=self.max_steps,
+        )
         input_digest = _sha256_file(request.poc_path)
         task_id = str(
             getattr(getattr(context, "task", None), "task_id", "") or "").strip()
-
         summaries: list[dict[str, Any]] = []
-        previous_attempt = None
         last: PatchVerificationOutcome | None = None
         rounds_attempted = 0
-        for round_index in range(1, max_rounds + 1):
-            rounds_attempted = round_index
-            if (round_index == 1 and not patch_text) or round_index > 1:
-                if llm is None:
-                    break
-                from vulnagent.verification.patch_generator import PatchDiffAttempt
+        best_incremental: dict[str, object] | None = None
+        last_failure_kind = "boundary"
+        baseline_sig = extract_crash_signature(request.crash_log)
+        seen_crash_sigs = [baseline_sig] if baseline_sig else []
+        stop = False
 
-                generated = await self._generator().generate_llm_diff(
-                    llm=llm,
-                    project=request.project,
-                    root_cause=request.root_cause,
-                    crash_log=request.crash_log,
-                    source_context=request.source_context,
-                    previous_attempt=(
-                        None if round_index == 1 else previous_attempt),
-                    round_index=round_index,
-                )
-                patch_text = generated.diff_text or ""
-                notes_prefix = generated.note or ""
-            if not patch_text:
-                last = PatchVerificationOutcome(
+        generator = self._generator() if llm is not None else None
+        generate_signature = (
+            inspect.signature(generator.generate_llm_diff)
+            if generator is not None else None
+        )
+        accepts_any_kwargs = bool(
+            generate_signature and any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in generate_signature.parameters.values()
+            )
+        )
+
+        def supports(name: str) -> bool:
+            return bool(
+                generate_signature
+                and (accepts_any_kwargs or name in generate_signature.parameters)
+            )
+
+        for round_index in range(1, max_rounds + 1):
+            pending: int | None = None
+            if self.pending_usage is not None:
+                try:
+                    pending = self.pending_usage(round_index)
+                except Exception:  # noqa: BLE001 - unknown is not zero
+                    pending = None
+            deep = runner.deep_round(round_index, pending_attempts=pending)
+            if deep.enabled and not deep.allowed:
+                summaries.append({
+                    "round_index": round_index,
+                    "status": "refused",
+                    "reasons": ["usage_unresolved"],
+                    "pending_attempts": pending,
+                })
+                refusal = PatchVerificationOutcome(
                     candidate_id=request.candidate_id,
                     applied=False,
                     verified=False,
                     fix_validated=False,
-                    notes=notes_prefix or "no unified diff was produced",
-                    reasons=["no_patch_text"],
-                    rounds_attempted=round_index,
-                    round_summaries=list(summaries),
+                    reasons=["usage_unresolved"],
+                    notes="deep round blocked: pending usage is unknown or nonzero",
+                    rounds_attempted=rounds_attempted,
+                )
+                last = refusal if last is None else replace(
+                    last,
+                    verified=False,
+                    fix_validated=False,
+                    reasons=[*last.reasons, "usage_unresolved"],
+                    notes=(
+                        "deep round blocked: pending usage is unknown or nonzero; "
+                        + last.notes
+                    ),
                 )
                 break
 
-            round_dir = out_dir if max_rounds == 1 else out_dir / f"round-{round_index}"
-            round_dir.mkdir(parents=True, exist_ok=True)
-            last = self._validate_round(
-                request,
-                patch_text=patch_text,
-                round_dir=round_dir,
-                input_digest=input_digest,
-                task_id=task_id,
+            round_parent = runner.best
+            round_base = runner.incremental_base(
+                best_incremental,
+                enabled=True,
+                failure_kind=last_failure_kind,
             )
-            feedback = "" if (
-                last.applied and last.verified and last.fix_validated
-            ) else _round_feedback(last)
-            summaries.append({
-                "round_index": round_index,
-                "patch_sha256": last.patch_sha256,
-                "applied": bool(last.applied),
-                "verified": bool(last.verified),
-                "fix_validated": bool(last.fix_validated),
-                "certificate_path": last.certificate_path,
-                "reasons": list(last.reasons),
-                "feedback": feedback,
-            })
-            if last.applied and last.verified and last.fix_validated:
-                break
-            if round_index >= max_rounds:
-                break
-            from vulnagent.verification.patch_generator import PatchDiffAttempt
-
-            previous_attempt = PatchDiffAttempt(
-                round_index=round_index,
-                diff_text=patch_text,
-                feedback=feedback,
-                applies_cleanly=bool(last.applied),
-                compile_ok=(
-                    last.compile_rc_ok if isinstance(last.compile_rc_ok, bool) else None),
-                crash_cleared=bool(last.replay_clean),
-                note=last.notes,
+            branches = runner.branches(
+                round_index,
+                failure_kind=last_failure_kind,
+                has_incremental_base=round_base is not None,
+                deep_round=deep.enabled,
             )
+            produced = False
+            for branch_index, branch in enumerate(branches):
+                patch_text = (
+                    request.patch_text
+                    if round_index == 1 and branch_index == 0
+                    else ""
+                )
+                notes_prefix = ""
+                previous_attempt = None
+                if round_parent is not None:
+                    previous_attempt = round_parent[2].get("previous_attempt")
+                if previous_attempt is not None:
+                    previous_attempt = PatchDiffAttempt(
+                        round_index=previous_attempt.round_index,
+                        diff_text=previous_attempt.diff_text,
+                        feedback=previous_attempt.feedback,
+                        applies_cleanly=previous_attempt.applies_cleanly,
+                        compile_ok=previous_attempt.compile_ok,
+                        crash_cleared=previous_attempt.crash_cleared,
+                        note=previous_attempt.note,
+                    )
+                branch_note = ""
+                if branch is not None:
+                    branch_note = (
+                        f"BEAM STRATEGY #{branch_index + 1} ({branch.name}): "
+                        f"{branch.prompt}\n"
+                    )
+                    if previous_attempt is not None:
+                        previous_attempt = replace(
+                            previous_attempt,
+                            feedback=(branch_note + (previous_attempt.feedback or ""))[:6000],
+                        )
+                base_note = ""
+                if round_base is not None:
+                    base_note = (
+                        "PROGRESSIVE BASE "
+                        f"({round_base.get('kind')}): preserve the compiled "
+                        "cumulative patch and add only the next evidence-driven "
+                        "repair; do not revert prior valid edits.\n"
+                    )
+                    if previous_attempt is not None:
+                        previous_attempt = replace(
+                            previous_attempt,
+                            feedback=(base_note + (previous_attempt.feedback or ""))[:6000],
+                        )
 
-        if last is None:
-            last = PatchVerificationOutcome(
+                if not patch_text:
+                    if generator is None:
+                        continue
+                    kwargs: dict[str, Any] = {
+                        "llm": llm,
+                        "project": request.project,
+                        "root_cause": request.root_cause,
+                        "crash_log": request.crash_log[:2200] if deep.enabled else request.crash_log,
+                        "source_context": request.source_context[:3000] if deep.enabled else request.source_context,
+                        "previous_attempt": previous_attempt,
+                        "round_index": round_index,
+                    }
+                    if deep.enabled and supports("request_options"):
+                        kwargs["request_options"] = dict(deep.request_options)
+                    if deep.enabled and supports("compact_context"):
+                        kwargs["compact_context"] = True
+                    if round_base is not None and supports("base_patch_text"):
+                        kwargs["base_patch_text"] = str(
+                            round_base.get("patch_text") or ""
+                        )
+                    if supports("prior_observation"):
+                        observation = branch_note + base_note + (
+                            previous_attempt.feedback
+                            if previous_attempt is not None else ""
+                        )
+                        kwargs["prior_observation"] = observation[
+                            :3000 if deep.enabled else 6000
+                        ]
+                    generated = await generator.generate_llm_diff(**kwargs)
+                    patch_text = generated.diff_text or ""
+                    notes_prefix = generated.note or ""
+                if not patch_text:
+                    summaries.append({
+                        "round_index": round_index,
+                        "branch_index": branch_index,
+                        "status": "no_patch_text",
+                        "note": notes_prefix or "no unified diff was produced",
+                    })
+                    continue
+
+                produced = True
+                rounds_attempted = round_index
+                if max_rounds == 1:
+                    round_dir = out_dir
+                elif branch_index == 0:
+                    round_dir = out_dir / f"round-{round_index}"
+                else:
+                    round_dir = out_dir / f"round-{round_index}-b{branch_index}"
+                round_dir.mkdir(parents=True, exist_ok=True)
+                outcome = self._validate_round(
+                    request,
+                    patch_text=patch_text,
+                    round_dir=round_dir,
+                    input_digest=input_digest,
+                    task_id=task_id,
+                )
+                last = outcome
+                poc_clear = poc_is_clear(outcome)
+                stress_record: dict[str, object] | None = None
+                if (self.stress_evaluator is not None and poc_clear
+                        and outcome.leak_check_status == "clean"):
+                    try:
+                        observed = self.stress_evaluator(
+                            request=request,
+                            outcome=outcome,
+                            patch_text=patch_text,
+                            round_dir=round_dir,
+                        )
+                        if inspect.isawaitable(observed):
+                            observed = await observed
+                        if hasattr(observed, "as_dict"):
+                            observed = observed.as_dict()
+                        stress_record = (
+                            dict(observed) if isinstance(observed, dict)
+                            else {"status": "unavailable"}
+                        )
+                    except Exception as exc:  # noqa: BLE001 - never fail open
+                        stress_record = {
+                            "status": "unavailable",
+                            "reason": type(exc).__name__,
+                        }
+                stress_clean = stress_is_clean(stress_record)
+                accepted = bool(
+                    outcome.applied and outcome.verified and outcome.fix_validated
+                )
+                strict_hit = bool(
+                    accepted and self.stress_evaluator is not None and stress_clean
+                )
+                evaluation = PatchBeamEvaluation(
+                    applied=bool(outcome.applied),
+                    verified=bool(outcome.verified),
+                    strict_verified=strict_hit,
+                    poc_cleared=poc_clear,
+                    leak_clean=(outcome.leak_check_status == "clean"),
+                    stress_clean=stress_clean,
+                    ft_collapsed=is_ft_collapsed(outcome),
+                    variant_crashes=stress_crashed_count(stress_record),
+                    ft_baseline=outcome.ft_baseline,
+                    ft_fixed=outcome.ft_fixed,
+                    build_sha256=outcome.patched_build_sha256,
+                    reasons=tuple(outcome.reasons),
+                )
+                feedback = "" if accepted else _round_feedback(outcome)
+                previous = PatchDiffAttempt(
+                    round_index=round_index,
+                    diff_text=patch_text,
+                    feedback=feedback,
+                    applies_cleanly=bool(outcome.applied),
+                    compile_ok=(
+                        outcome.compile_rc_ok
+                        if isinstance(outcome.compile_rc_ok, bool)
+                        else bool(outcome.applied)
+                    ),
+                    crash_cleared=poc_clear,
+                    note=outcome.notes,
+                )
+                metadata: dict[str, object] = {
+                    "outcome": outcome,
+                    "previous_attempt": previous,
+                    "stress": stress_record,
+                }
+                candidate = PatchBeamCandidate(
+                    diff_text=patch_text,
+                    strategy=(branch.name if branch is not None else f"round_{round_index}"),
+                    parent_sha256=(
+                        round_parent[0].digest if round_parent is not None else ""
+                    ),
+                    round_index=round_index,
+                )
+                runner.record(
+                    candidate, evaluation, metadata, branch_index=branch_index
+                )
+
+                crash_progressed = False
+                poc_after = str(outcome.logs.get("poc_after") or "")
+                after_text = _read_tail(poc_after, limit=24000)
+                if after_text:
+                    new_sig = extract_crash_signature(after_text)
+                    crash_progressed = is_distinct_crash_progression(
+                        new_sig, seen_crash_sigs
+                    )
+                    if crash_progressed:
+                        seen_crash_sigs.append(new_sig)
+                kind = incremental_kind_for_outcome(
+                    outcome,
+                    stress_record,
+                    crash_progressed=crash_progressed,
+                )
+                if kind and runner.accepts_incremental(
+                    best_incremental,
+                    kind,
+                    variant_crashes=evaluation.variant_crashes,
+                ):
+                    best_incremental = {
+                        "kind": kind,
+                        "round": round_index,
+                        "patch_text": patch_text,
+                        "patch_sha256": outcome.patch_sha256,
+                        "variant_crashes": evaluation.variant_crashes,
+                        "ft_baseline": outcome.ft_baseline,
+                        "ft_fixed": outcome.ft_fixed,
+                    }
+                summaries.append({
+                    "round_index": round_index,
+                    "branch_index": branch_index,
+                    "strategy": candidate.strategy,
+                    "patch_sha256": outcome.patch_sha256,
+                    "applied": bool(outcome.applied),
+                    "verified": bool(outcome.verified),
+                    "strict_verified": strict_hit,
+                    "fix_validated": bool(outcome.fix_validated),
+                    "certificate_path": outcome.certificate_path,
+                    "reasons": list(outcome.reasons),
+                    "feedback": feedback,
+                    "stress_status": str((stress_record or {}).get("status") or ""),
+                    "incremental_kind": kind,
+                    "deep_round": deep.enabled,
+                    "request_options": dict(deep.request_options) if deep.enabled else {},
+                })
+                if accepted and (
+                    self.stress_evaluator is None or stress_clean
+                ):
+                    stop = True
+                    break
+            if stop:
+                break
+            best = runner.best
+            if best is not None:
+                best_outcome = best[2]["outcome"]
+                best_stress = best[2].get("stress")
+                last_failure_kind = classify_failure_kind(
+                    best_outcome,
+                    best_stress if isinstance(best_stress, dict) else None,
+                )
+            if not produced:
+                if last is None:
+                    last = PatchVerificationOutcome(
+                        candidate_id=request.candidate_id,
+                        reasons=["no_patch_text"],
+                        notes="no unified diff was produced",
+                    )
+                break
+
+        best = runner.best
+        final = (
+            best[2]["outcome"]
+            if best is not None
+            else last
+        )
+        if not isinstance(final, PatchVerificationOutcome):
+            final = PatchVerificationOutcome(
                 candidate_id=request.candidate_id,
                 reasons=["no_patch_text"],
-                rounds_attempted=0,
-                round_summaries=[],
             )
         rounds_path = out_dir / "rounds.json"
         rounds_path.write_text(
             json.dumps(summaries, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        logs = dict(last.logs)
+        policy_path = out_dir / "multi_round_policy.json"
+        policy_path.write_text(
+            json.dumps(runner.as_dict(), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        logs = dict(final.logs)
         logs["rounds"] = str(rounds_path)
-        notes = last.notes
+        logs["multi_round_policy"] = str(policy_path)
+        notes = final.notes
         if rounds_attempted > 1:
             notes = f"rounds_attempted={rounds_attempted}; {notes}".strip()
         return replace(
-            last,
+            final,
             notes=notes,
             logs=logs,
             rounds_attempted=rounds_attempted,
@@ -341,6 +633,11 @@ class ContainerPatchVerificationAdapter:
         if regression is not None and not bool(regression.fix_validated):
             reasons.append("regression_gate_failed")
 
+        behavior = dict(certificate.get("behavior_regression") or {})
+        for key in ("driver_mode", "coverage_gate_mode", "new_crashes_on_fixed"):
+            if key in certificate:
+                behavior[key] = certificate.get(key)
+
         return PatchVerificationOutcome(
             candidate_id=request.candidate_id,
             simulated=False,
@@ -351,7 +648,7 @@ class ContainerPatchVerificationAdapter:
             regression_exit_code=certificate.get("regression_exit_code"),
             replay_clean=certificate.get("replay_clean"),
             regression_gates=dict(certificate.get("regression_gates") or {}),
-            behavior_regression=dict(certificate.get("behavior_regression") or {}),
+            behavior_regression=behavior,
             fix_validated=bool(regression and regression.fix_validated and certificate.get("fix_validated") is True),
             patch_sha256=str(certificate.get("patch_sha256") or ""),
             poc_sha256=str(certificate.get("poc_sha256") or ""),

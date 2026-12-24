@@ -77,7 +77,7 @@ class _FakeValidator:
             "behavior_regression": {"status": "verified" if success else "unverified"},
             "build_identity_changed": True,
             "poc_exit_code_before": 1,
-            "leak_check_status": "not_run",
+            "leak_check_status": "clean" if success else "not_run",
             "semantic_audit": {"passed": True, "flags": []},
             "notes": "round ok" if success else "round failed",
         }
@@ -160,3 +160,91 @@ def test_single_round_keeps_legacy_layout(tmp_path: Path) -> None:
     assert outcome.rounds_attempted == 1
     assert (tmp_path / "out" / "apply.log").is_file()
     assert not (tmp_path / "out" / "round-1" / "apply.log").exists()
+
+
+def test_production_beam_width_two_uses_shared_runner_and_stress(tmp_path: Path) -> None:
+    generator = _FakeGenerator([_DIFF_1, _DIFF_2, _DIFF_1])
+    validator = _FakeValidator([False, False, True])
+    adapter = ContainerPatchVerificationAdapter(
+        validator=validator,
+        patch_generator=generator,
+        beam_width=2,
+        stress_evaluator=lambda **kwargs: {"status": "clean"},
+    )
+    outcome = asyncio.run(adapter.verify_and_patch(
+        _request(tmp_path, rounds=3), llm=object(), context=None))
+    assert outcome.verified is True
+    assert outcome.rounds_attempted == 2
+    assert len(outcome.round_summaries) == 3
+    assert outcome.round_summaries[-1]["strict_verified"] is True
+    assert outcome.round_summaries[-1]["stress_status"] == "clean"
+    policy = json.loads(Path(outcome.logs["multi_round_policy"]).read_text())
+    assert policy["beam_width"] == 2
+    assert len(policy["beam_trace"]) == 3
+    assert policy["beam_best"]["evaluation"]["strict_verified"] is True
+
+
+def test_incremental_base_priority_is_shared_and_ordered() -> None:
+    from vulnagent.verification.multi_round_patch_runner import (
+        MultiRoundPatchRunner,
+    )
+
+    runner = MultiRoundPatchRunner(max_rounds=3)
+    current = {"kind": "crash_signature_progressed", "variant_crashes": 0}
+    assert runner.accepts_incremental(
+        current, "leak_cleanup_on_crash_free_base") is True
+    current = {"kind": "leak_cleanup_on_crash_free_base", "variant_crashes": 0}
+    assert runner.accepts_incremental(
+        current, "crash_signature_progressed") is False
+    assert runner.accepts_incremental(current, "stress_variant_repair") is True
+    current = {"kind": "stress_variant_repair", "variant_crashes": 3}
+    assert runner.accepts_incremental(
+        current, "leak_cleanup_on_crash_free_base") is False
+    assert runner.accepts_incremental(
+        current, "stress_variant_repair", variant_crashes=2) is True
+    assert runner.accepts_incremental(
+        current, "stress_variant_repair", variant_crashes=4) is False
+
+
+def test_deep_round_guard_requires_zero_pending_and_clamps_budget() -> None:
+    from vulnagent.verification.multi_round_patch_runner import (
+        MultiRoundPatchRunner,
+    )
+
+    runner = MultiRoundPatchRunner(
+        max_rounds=3, planner_round=3, max_steps=12,
+        request_options={"max_tokens": 6144, "reasoning_effort": "low"})
+    assert runner.deep_round(2, pending_attempts=None).enabled is False
+    unknown = runner.deep_round(3, pending_attempts=None)
+    assert unknown.enabled is True
+    assert unknown.allowed is False
+    assert unknown.reason == "usage_unresolved"
+    assert runner.deep_round(3, pending_attempts=1).allowed is False
+    allowed = runner.deep_round(3, pending_attempts=0)
+    assert allowed.allowed is True
+    assert allowed.max_steps == 8
+    assert allowed.request_options["timeout_seconds"] == 180.0
+    override = MultiRoundPatchRunner(
+        max_rounds=3, planner_round=3,
+        request_options={"timeout_seconds": 90.0})
+    assert override.deep_round(
+        3, pending_attempts=0).request_options["timeout_seconds"] == 90.0
+
+
+def test_production_deep_round_blocks_before_model_when_pending(tmp_path: Path) -> None:
+    generator = _FakeGenerator([_DIFF_1])
+    validator = _FakeValidator([True])
+    adapter = ContainerPatchVerificationAdapter(
+        validator=validator,
+        patch_generator=generator,
+        planner_round=1,
+        pending_usage=lambda round_index: 1,
+    )
+    outcome = asyncio.run(adapter.verify_and_patch(
+        _request(tmp_path, rounds=1), llm=object(), context=None))
+    assert outcome.verified is False
+    assert outcome.reasons == ["usage_unresolved"]
+    assert outcome.rounds_attempted == 0
+    assert generator.previous == []
+    assert validator.calls == []
+    assert outcome.round_summaries[0]["status"] == "refused"

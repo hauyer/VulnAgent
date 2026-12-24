@@ -245,6 +245,7 @@ def build_v03_source_capabilities(settings: Settings | None = None) -> Capabilit
             ),
             require_observation_bundle=bool(
                 resolved_settings.behavior_require_observation_bundle),
+            beam_width=2,
         ),
     )
 
