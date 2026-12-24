@@ -104,6 +104,7 @@ class ArvoSuite:
     measurement_log: str
     image: str
     fuzzer: str
+    driver_mode: str = "libfuzzer"
 
     def spec(self) -> BehaviorRegressionSpec:
         return BehaviorRegressionSpec(samples=tuple(
@@ -124,6 +125,7 @@ class ArvoSuite:
             "fuzzer": self.fuzzer,
             "ft_baseline": self.ft_baseline,
             "cov_baseline": self.cov_baseline,
+            "driver_mode": self.driver_mode,
             "init_line": self.init_line,
             "samples": [
                 {"name": s.name, "sha256": s.sha256, "path": str(s.path)}
@@ -200,6 +202,28 @@ def candidate_files(source_dir: str | Path, suffixes: Iterable[str] = (),
     return _candidate_files(Path(source_dir), suffixes, int(limit))
 
 
+def detect_image_driver_mode(
+    *, image: str, fuzzer: str, docker: str = "docker", timeout: float = 60.0,
+) -> str:
+    """Probe a target image for libFuzzer support (fail-closed to per-file)."""
+    from vulnagent.sandbox.warm_arvo_container import parse_driver_mode
+    script = (
+        'eval "$(grep \'^export \' /bin/arvo)"; '
+        f"((/out/{shlex.quote(fuzzer)} -help=1 2>&1 | head -80 || true); "
+        f"(nm -D /out/{shlex.quote(fuzzer)} 2>/dev/null | grep -m1 LLVMFuzzerRunDriver || true); "
+        f"(nm /out/{shlex.quote(fuzzer)} 2>/dev/null | grep -m1 LLVMFuzzerRunDriver || true))"
+    )
+    try:
+        proc = _docker([
+            docker, "run", "--pull=never", "--rm", "--network", "none",
+            image, "/bin/bash", "-c", script,
+        ], timeout=timeout)
+        output = (proc.stdout or "") + (proc.stderr or "")
+    except Exception:  # noqa: BLE001 - probe failure must not claim libFuzzer
+        return "per_file_afl"
+    return parse_driver_mode(output)
+
+
 def select_clean_suite(
     *,
     image: str,
@@ -216,6 +240,8 @@ def select_clean_suite(
         raise ValueError("max_samples must be >= 1")
     suite_dir = Path(suite_dir)
     suite_dir.mkdir(parents=True, exist_ok=True)
+    driver_mode = detect_image_driver_mode(
+        image=image, fuzzer=fuzzer, docker=docker, timeout=min(timeout, 60.0))
     accepted: list[Path] = []
     rejected: list[dict[str, Any]] = []
     for candidate in candidates:
@@ -267,7 +293,7 @@ def select_clean_suite(
             item.unlink(missing_ok=True)
     measured = measure_suite_on_image(
         image=image, fuzzer=fuzzer, suite_dir=suite_dir, docker=docker,
-        timeout=timeout)
+        timeout=timeout, driver_mode=driver_mode)
     (suite_dir.parent / "selection.json").write_text(json.dumps({
         "schema": "arvo-clean-suite-selection/1",
         "image": image, "fuzzer": fuzzer,
@@ -277,9 +303,25 @@ def select_clean_suite(
         "cov_baseline": measured["cov"],
         "ft_baseline_samples": measured.get("ft_baseline_samples", []),
         "ft_drift": measured.get("ft_drift", {}),
-        "status": "ok" if measured["ft"] else "no_initialized_features",
+        "driver_mode": driver_mode,
+        "per_file_baseline_ok": measured.get("per_file_baseline_ok"),
+        "status": (
+            "ok" if measured["ft"]
+            else ("ok_per_file_afl" if driver_mode == "per_file_afl"
+                  else "no_initialized_features")),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    if not measured["ft"]:
+    if not measured["ft"] and driver_mode != "per_file_afl":
+        return None
+    if driver_mode == "per_file_afl" and measured.get("per_file_baseline_ok") is not True:
+        (suite_dir.parent / "selection.json").write_text(json.dumps({
+            "schema": "arvo-clean-suite-selection/1",
+            "image": image, "fuzzer": fuzzer,
+            "accepted": [p.name for p in accepted],
+            "rejected": rejected,
+            "driver_mode": driver_mode,
+            "per_file_baseline_ok": measured.get("per_file_baseline_ok"),
+            "status": "per_file_baseline_failed",
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
         return None
     samples = tuple(
         SuiteSample(name=p.name, path=p.resolve(), sha256=sha256_file(p))
@@ -290,6 +332,7 @@ def select_clean_suite(
         ft_baseline=int(measured["ft"]), cov_baseline=int(measured["cov"]),
         init_line=str(measured["init_line"]),
         measurement_log=str(measured["log"]), image=image, fuzzer=fuzzer,
+        driver_mode=driver_mode,
     )
 
 
@@ -301,6 +344,7 @@ def measure_suite_on_image(
     docker: str = "docker",
     timeout: float = 120.0,
     samples: int = 2,
+    driver_mode: str = "libfuzzer",
 ) -> dict[str, Any]:
     """Deterministic ``ft`` samples over the clean suite (two readings).
 
@@ -310,12 +354,23 @@ def measure_suite_on_image(
     """
     log_name = "baseline_init.log"
     count = max(1, min(int(samples), 4))
-    script = (
-        'eval "$(grep \'^export \' /bin/arvo)"; '
-        f"for i in $(seq 1 {count}); do "
-        f"/out/{shlex.quote(fuzzer)} /corpus {DETERMINISTIC_FUZZER_ARGS} 2>&1"
-        " | grep -m1 'INITED' || true; done"
-    )
+    if str(driver_mode or "") == "per_file_afl":
+        # AFL/standalone drivers take one file per invocation; there is no
+        # libFuzzer INITED/cov/ft line to measure.  Executing every sample
+        # per-file is the functional baseline; coverage counters stay unknown.
+        script = (
+            'eval "$(grep \'^export \' /bin/arvo)"; '
+            'for f in /corpus/*; do [ -f "$f" ] || continue; '
+            f"/out/{shlex.quote(fuzzer)} \"$f\"; "
+            'rc=$?; [ $rc -eq 0 ] || echo PER_FILE_FAIL=$rc; done'
+        )
+    else:
+        script = (
+            'eval "$(grep \'^export \' /bin/arvo)"; '
+            f"for i in $(seq 1 {count}); do "
+            f"/out/{shlex.quote(fuzzer)} /corpus {DETERMINISTIC_FUZZER_ARGS} 2>&1"
+            " | grep -m1 'INITED' || true; done"
+        )
     try:
         proc = _docker([
             docker, "run", "--pull=never", "--rm", "--network", "none",
@@ -325,6 +380,9 @@ def measure_suite_on_image(
         output = (proc.stdout or "") + (proc.stderr or "")
     except subprocess.TimeoutExpired:
         output = ""
+    per_file_baseline_ok = None
+    if str(driver_mode or "") == "per_file_afl":
+        per_file_baseline_ok = bool(output.strip()) and "PER_FILE_FAIL=" not in output
     readings = parse_inited_samples(output)
     cov_values = [item["cov"] for item in readings]
     ft_values = [item["ft"] for item in readings]
@@ -343,6 +401,7 @@ def measure_suite_on_image(
         "log": str(log_path.resolve()),
         "ft_baseline_samples": ft_samples,
         "ft_drift": ft_drift,
+        "per_file_baseline_ok": per_file_baseline_ok,
     }
 
 

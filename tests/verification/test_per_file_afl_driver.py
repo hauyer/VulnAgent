@@ -323,3 +323,34 @@ def test_validator_per_file_end_to_end(tmp_path) -> None:
     assert outcome.verified is True
     assert all("-runs=0" not in s for s in scripts)
     assert sum('for f in /corpus/*' in s for s in scripts) == 2
+
+
+def test_select_clean_suite_per_file_afl(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from vulnagent.verification import arvo_behavior_baseline as mod
+
+    monkeypatch.setattr(mod, "detect_image_driver_mode", lambda **kw: "per_file_afl")
+    scripts: list[str] = []
+
+    def fake_docker(argv, *, timeout):
+        script = argv[-1]
+        scripts.append(script)
+        if "SAMPLE_RC" in script:
+            return SimpleNamespace(stdout="ok\nSAMPLE_RC=0\n", stderr="")
+        return SimpleNamespace(stdout="benign sample ran\n", stderr="")
+
+    monkeypatch.setattr(mod, "_docker", fake_docker)
+    candidates = []
+    for name in ("a.bin", "b.bin"):
+        path = tmp_path / name
+        path.write_bytes(name.encode())
+        candidates.append(path)
+    suite = mod.select_clean_suite(
+        image="img", fuzzer="f", candidates=candidates,
+        suite_dir=tmp_path / "suite", max_samples=2, min_samples=2)
+    assert suite is not None
+    assert suite.driver_mode == "per_file_afl"
+    assert suite.ft_baseline == 0
+    assert any('for f in /corpus/*' in s for s in scripts)
+    assert all("-runs=0" not in s for s in scripts)
