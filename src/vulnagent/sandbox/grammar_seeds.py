@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import re
 import struct
+import zlib
 from typing import Sequence
 
 from vulnagent.sandbox.auto_dict import (
@@ -151,6 +152,66 @@ def _minimal_ustar_tar(name: bytes = b"a.txt", data: bytes = b"hello\n") -> byte
     return bytes(hdr) + body + b"\x00" * 512
 
 
+def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
+    crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+    return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+
+def _minimal_valid_png(w: int = 2, h: int = 2, bit_depth: int = 8, color_type: int = 2) -> bytes:
+    """RFC-valid PNG with IHDR, zlib-compressed IDAT scanlines, and IEND."""
+    ihdr = struct.pack(">IIBBBBB", w, h, bit_depth, color_type, 0, 0, 0)
+    bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type, 3)
+    row_bytes = max(1, (w * bpp * bit_depth + 7) // 8)
+    raw_img = b"".join(b"\x00" + bytes([(r + c) & 0xFF for c in range(row_bytes)]) for r in range(h))
+    chunks = [_png_chunk(b"IHDR", ihdr)]
+    if color_type == 3:
+        chunks.append(_png_chunk(b"PLTE", b"\xff\x00\x00\x00\xff\x00\x00\x00\xff"))
+    chunks.append(_png_chunk(b"IDAT", zlib.compress(raw_img)))
+    chunks.append(_png_chunk(b"IEND", b""))
+    return b"\x89PNG\r\n\x1a\n" + b"".join(chunks)
+
+
+def _minimal_rar5(filename: bytes = b"a", payload: bytes = b"\x00\x01\x02\x03") -> bytes:
+    """Standard RAR5 container with valid CRC32 main + file headers (RFC/RARLAB spec)."""
+    def _vint(v: int) -> bytes:
+        out = bytearray()
+        while True:
+            b = v & 0x7F
+            v >>= 7
+            if v:
+                out.append(b | 0x80)
+            else:
+                out.append(b)
+                break
+        return bytes(out)
+
+    def _blk(body: bytes) -> bytes:
+        sz = _vint(len(body))
+        crc = zlib.crc32(sz + body) & 0xFFFFFFFF
+        return struct.pack("<I", crc) + sz + body
+
+    # Main archive header (type=1, flags=0, archive_flags=0)
+    main_hdr = _blk(_vint(1) + _vint(0) + _vint(0))
+    # File header (type=2, flags=0x02 data-area, data_size, file_flags=0, unpacked_size,
+    # attrs=0, comp_info=0x00 (method=store / 0x01 lz), host_os=0, name_len, name)
+    file_body = (
+        _vint(2) + _vint(0x02) + _vint(len(payload))
+        + _vint(0) + _vint(len(payload)) + _vint(0)
+        + _vint(0x01 << 7) + _vint(0) + _vint(len(filename)) + filename
+    )
+    file_hdr = _blk(file_body) + payload
+    end_hdr = _blk(_vint(5) + _vint(0) + _vint(0))
+    return b"Rar!\x1a\x07\x01\x00" + main_hdr + file_hdr + end_hdr
+
+
+def _minimal_xml_dtd_nested(depth: int = 24, child_name: bytes = b"elem") -> bytes:
+    """RFC XML 1.0 document with nested <!ELEMENT> content model exercising DTD validation."""
+    inner = child_name
+    for i in range(depth):
+        inner = b"(" + inner + b"," + child_name + str(i % 5).encode("ascii") + b"?)*"
+    return b"<!DOCTYPE r [<!ELEMENT r " + inner + b"><!ELEMENT " + child_name + b" EMPTY>]><r><x/></r>"
+
+
 def _minimal_glb(json_chunk: bytes, bin_chunk: bytes = b"\x00\x00\x00\x00") -> bytes:
     """Construct a minimal RFC-valid GLB 2.0 binary container."""
     jpad = json_chunk + b" " * ((4 - len(json_chunk) % 4) % 4)
@@ -200,6 +261,9 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"<!DOCTYPE d [<!ELEMENT d (a,b?,c+,d*,(e|f|g|h)+)><!ATTLIST d id ID #IMPLIED>]><d id='x'><a/><c/><e/></d>",
         b"<!DOCTYPE p [<!ENTITY % pe '<!ELEMENT p ANY>'>%pe;]><p/>",
         b"<a xmlns:p='urn:x' p:k='v'><p:c/></a>",
+        _minimal_xml_dtd_nested(depth=24, child_name=b"longname_el"),
+        _minimal_xml_dtd_nested(depth=64, child_name=b"abcdefghijklmnopqrstuvwxyz012345"),
+        b"<!DOCTYPE r [<!ELEMENT r (" + b",".join(f"child_{i:02d}".encode("ascii") for i in range(64)) + b")>]><r><bad/></r>",
     ),
     "javascript": (
         b"for (var k in {a:1,b:2}) { delete this[k]; }",
@@ -220,6 +284,10 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"local function r(n, ...) if n > 0 then return r(n-1, 1, 2, 3, ...) end return select('#', ...) end return pcall(r, 40)",
         b"local t = setmetatable({}, {__gc=function(x) return x end, __call=function(s, ...) return ... end}); t(1,2,3); collectgarbage()",
         b"local x <close> = setmetatable({}, {__close=function() error('e') end}); return x",
+        b"local function mk(n) local o=setmetatable({},{__gc=function() if n>0 then mk(n-1) end end}) end mk(12); collectgarbage('collect')",
+        b"local c=coroutine.wrap(function(...) local t=setmetatable({},{__gc=function() coroutine.yield(1) end}) return ... end); pcall(c,1,2,3)",
+        b"local f=function() end; for i=1,16 do local g=f; f=setmetatable({},{__call=g}) end; pcall(f,1,2)",
+        b"local a={}; for i=1,200 do a[i]=i end; local function v(...) return ... end; pcall(v, table.unpack(a))",
     ),
     "image_exif_jpeg": (
         _minimal_exif_jpeg(b"MM"),
@@ -227,6 +295,9 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         _minimal_exif_jpeg(b"II", struct.pack("<HHII", 0x927C, 7, 16, 26)),
         _minimal_exif_jpeg(b"MM", struct.pack(">HHII", 0x8769, 4, 1, 26)),
         _minimal_exif_jpeg_subifd(b"MM", make_str=b"Apple\x00"),
+        _minimal_exif_jpeg_subifd(b"MM", make_str=b"Apple\x00", mnote_body=b"Apple iOS\x00\x00\x01MM\x00\x02\x00\x01\x00\x07\x00\x00\x00\x20\x00\x00\x00\x1c\x00\x02\x00\x04\x00\x00\x00\x01\x00\x00\x00\x00"),
+        _minimal_exif_jpeg_subifd(b"II", make_str=b"Apple\x00", mnote_body=b"Apple iOS\x00\x00\x01II\x03\x00\x01\x00\x07\x00\x10\x00\x00\x00\x00\x00\x00\x00"),
+        _minimal_exif_jpeg_subifd(b"MM", make_str=b"Apple\x00", mnote_body=b"Apple iOS\x00\x00\x01MM\x00\xff"),
         _minimal_exif_jpeg_subifd(b"II", make_str=b"Canon\x00", mnote_body=b"\x01\x00\x01\x00\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00"),
         _minimal_exif_jpeg_subifd(b"MM", make_str=b"NIKON\x00", mnote_body=b"Nikon\x00\x02\x10\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x00"),
         b"\xff\xd8\xff\xe1\x00\x02\xff\xd9",
@@ -234,14 +305,18 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"\xff\xd8\xff\xe1\x00\x08Exif\x00\x00",
     ),
     "image_raster": (
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x00IEND\xaeB`\x82",
-        b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;",
+        _minimal_valid_png(2, 2, 8, 2),
+        _minimal_valid_png(2, 2, 16, 6),
+        _minimal_valid_png(4, 2, 8, 3),
+        b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02\x02D\x01\x00;",
         b"BM\x3a\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x18\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\x00\x00\x00",
-        b"P6\n1 1\n255\n\xff\x00\x00",
+        b"P6\n2 2\n255\n" + b"\xff\x00\x00" * 4,
         b"P5\n2 2\n65535\n\x00\x01\x00\x02\x00\x03\x00\x04",
         b"\x00\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02\x00\x18\x00\x83\xff\x00\x00",
-        b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n\x00\x00\x00\x00",
+        b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 8\n\x02\x02\x00\x08\x88\x01\x88\x02\x88\x03\x88\x04\x02\x02\x00\x08\x88\x01\x88\x02\x88\x03\x88\x04",
         b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x01\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        b"\x53\x80\xf6\x34\x40\x64\x00\x00PICT" + b"\x00" * 76 + struct.pack(">HHfHH", 2, 2, 1.0, 3, 0) + b"\x00\x08\x02\xe0\x01\xff\x00\x00",
+        b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x7f\xff\xd9",
     ),
     "pdf_ps": (
         b"%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Count 0 /Kids [] >>endobj\ntrailer<< /Root 1 0 R >>\n%%EOF\n",
@@ -252,10 +327,14 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b".[] | .",
         b"1e999999 == 1e-999999",
         b"1e1000000000 == 1e-1000000000",
+        b"0." + b"0" * 120 + b"1e999999999",
+        b"9" * 80 + b"e-999999999 + 1e999999999",
+        b"1e-2147483648, 1e2147483647, -0e+9999999999",
         b"def f(x): x | x; f(.)",
         b"reduce .[] as $i (0; . + $i)",
         b"try (. | tonumber) catch 0",
         b"\"abc\" | match(\"a+\")",
+        b"range(0; 10; 2) | [., tostring, @base64, @uri]",
     ),
     "pcap_network": (
         _minimal_pcap(_minimal_eth_ipv4_udp(b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03www\x04test\x03com\x00\x00\x01\x00\x01", dst_port=53)),
@@ -271,11 +350,15 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
     ),
     "archive": (
         _minimal_ustar_tar(),
+        _minimal_rar5(b"f.bin", b"\x80\x00\xff\x01\x02\x03\x04\x05"),
+        _minimal_rar5(b"dir/sub", b"\x20\x00\x00\x00\x00\x00\x00\x00"),
         b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00a",
-        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + zlib.compress(b"hello")[2:],
         b"7z\xbc\xaf\x27\x1c\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00",
         b"\xfd7zXZ\x00\x00\x04\xe6\xd6\xb4F",
-        b"Rar!\x1a\x07\x01\x00\x00\x00\x00\x00\x03\x01\x00\x00",
+        b"07070100000001000081a40000000000000000000000010000000000000004000000000000000000000000000000000000000200000000a\x00\x00\x00test",
+        b"#mtree\n/set type=file uid=0 gid=0 mode=0644\na.txt size=4\n",
+        b"!<arch>\na.txt/          0           0     0     100644  4         `\ntest",
     ),
     "generic_binary": (
         b"\x00",

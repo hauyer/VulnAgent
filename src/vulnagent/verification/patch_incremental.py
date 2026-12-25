@@ -61,10 +61,13 @@ def _run(argv: list[str], cwd: Path, timeout: float = 60.0) -> tuple[int, str]:
 
 def apply_patch_in_dir(diff_text: str, cwd: Path) -> tuple[bool, str]:
     """Apply one unified diff under ``cwd`` via ``git apply`` (no repo needed)."""
-    cwd = Path(cwd)
-    patch_file = cwd.parent / f".incremental_{uuid.uuid4().hex[:10]}.diff"
+    cwd = Path(cwd).resolve()
+    patch_file = (cwd.parent / f".incremental_{uuid.uuid4().hex[:10]}.diff").resolve()
     try:
-        patch_file.write_text(diff_text.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+        normalized = diff_text.replace("\r\n", "\n")
+        if not normalized.endswith("\n"):
+            normalized += "\n"
+        patch_file.write_text(normalized, encoding="utf-8", newline="\n")
         rc, out = _run(
             ["git", "apply", "--whitespace=nowarn", "-p1", str(patch_file)],
             cwd=cwd,

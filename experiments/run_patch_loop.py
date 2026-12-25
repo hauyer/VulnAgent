@@ -1231,6 +1231,7 @@ async def main_async(args: argparse.Namespace) -> int:
             corpus_dir=(suite.root if suite is not None else args.corpus),
             startup_timeout=300.0,
             overlay_build=bool(getattr(args, "overlay_build", False)),
+            sync_on_start=False,
         ).start()
         try:
             driver_mode = warm.detect_driver_mode()
@@ -1584,6 +1585,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 call_kwargs["require_probe"] = bool(require_probe)
                 call_kwargs["prior_observation"] = round_prior_observation
                 call_kwargs["compact_context"] = compact_context
+                call_kwargs["rejected_patch_digests"] = set(seen_patch_shas)
                 if round_incremental_base is not None:
                     call_kwargs["base_patch_text"] = str(
                         round_incremental_base.get("patch_text") or "")
@@ -1892,11 +1894,20 @@ async def main_async(args: argparse.Namespace) -> int:
                 beam_candidate, beam_eval, record, branch_index=branch_idx)
             if bool(getattr(args, "incremental_best_patch", False)):
                 ft_ok = ft_not_collapsed(outcome)
+                _per_file_receipt_ok = (
+                    str(driver_mode or "") == "per_file_afl"
+                    and record.get("receipt_build_match") is True
+                    and not is_ft_collapsed(outcome)
+                )
                 stress_status = (
                     str(stress_record.get("status") or "")
                     if isinstance(stress_record, dict) else "")
-                if not ft_ok:
-                    if len(round_branches) == 1 and best_incremental is not None:
+                if not ft_ok and not _per_file_receipt_ok:
+                    if (
+                        len(round_branches) == 1
+                        and best_incremental is not None
+                        and is_ft_collapsed(outcome)
+                    ):
                         record["incremental_fallback"] = (
                             "ft_collapsed_to_original_baseline")
                         best_incremental = None
@@ -2126,6 +2137,76 @@ async def main_async(args: argparse.Namespace) -> int:
                         key: value for key, value in progression.items()
                         if key != "feedback"
                     }
+                    # Promote a verified same-function downstream line progression
+                    # into ``best_incremental`` so the next round builds directly on
+                    # top of the working upstream fix instead of regenerating from an
+                    # unpatched tree and regressing back to the original crash line.
+                    _prog_behavior_ok = (
+                        not is_ft_collapsed(best_outcome)
+                        and (
+                            ft_not_collapsed(best_outcome)
+                            or (
+                                str(driver_mode or "") == "per_file_afl"
+                                and _best_rec.get("receipt_build_match") is True
+                            )
+                        )
+                    )
+                    if (
+                        str(progression.get("kind") or "") == "downstream_line_progression"
+                        and bool(getattr(args, "incremental_best_patch", False))
+                        and best_outcome.applied
+                        and bool((best_outcome.semantic_audit or {}).get("passed", True))
+                        and best_outcome.patched_build_sha256
+                        and best_outcome.patched_build_sha256 != best_outcome.vuln_build_sha256
+                        and _prog_behavior_ok
+                        and progressed_depth < 3
+                        and _multi_round_policy.accepts_incremental(
+                            best_incremental, "crash_signature_progressed",
+                        )
+                    ):
+                        progressed_depth += 1
+                        _prog_log = crash_excerpt(Path(poc_after_path), 6000)
+                        _prog_frames = extract_project_frames(
+                            Path(poc_after_path).read_text(encoding="utf-8", errors="replace"),
+                            max_frames=max(4, int(args.auto_frames or 4)),
+                            include_secondary_stacks=True,
+                        )
+                        _prog_frame = _prog_frames[0] if _prog_frames else current_site
+                        try:
+                            _prog_ctx = build_source_context(
+                                args.image,
+                                _prog_frame,
+                                extra_frames=_prog_frames[1:4],
+                                auto_frames=args.auto_frames,
+                                crash_log_text=_prog_log,
+                            )
+                        except Exception:
+                            _prog_ctx = source_context
+                        best_incremental = {
+                            "kind": "crash_signature_progressed",
+                            "round": round_index,
+                            "patch_text": best_anchored,
+                            "variant_crashes": 0,
+                            "ft_baseline": best_outcome.ft_baseline,
+                            "ft_fixed": best_outcome.ft_fixed,
+                            "patch_sha256": str(_best_rec.get("patch_sha256") or ""),
+                            "progression_depth": progressed_depth,
+                            "eliminated_sig": str(progression.get("old_site") or ""),
+                            "new_sig": str(progression.get("new_site") or current_site),
+                            "progressed_crash_log": _prog_log,
+                            "progressed_source_context": _prog_ctx,
+                        }
+                        _best_rec["incremental_best_retained"] = True
+                        _best_rec["incremental_kind"] = "crash_signature_progressed"
+                        (out_root / "incremental_best_patch.diff").write_text(
+                            best_anchored, encoding="utf-8", newline="\n")
+                        print(json.dumps({
+                            "downstream_line_progression_retained": {
+                                "old_site": progression.get("old_site"),
+                                "new_site": progression.get("new_site"),
+                                "progression_depth": progressed_depth,
+                            },
+                        }, ensure_ascii=False))
                     feedback = (
                         str(progression["feedback"]) + "\n"
                         "[PREVIOUS COMPILED CUMULATIVE PATCH — preserve its "

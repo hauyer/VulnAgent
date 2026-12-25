@@ -394,6 +394,15 @@ def test_downstream_line_progression_is_not_same_site_repeat() -> None:
         "/src/ndpi/example/reader_util.c:1467",
         outcome,
     ) is None
+    # Sibling parser branches 10-29 lines apart (e.g. IPv4 -> IPv6 check) also count.
+    sibling_prog = module.downstream_line_progression(
+        "/src/ndpi/example/reader_util.c:1598",
+        "/src/ndpi/example/reader_util.c:1620",
+        outcome,
+    )
+    assert sibling_prog is not None
+    assert sibling_prog["kind"] == "downstream_line_progression"
+    assert sibling_prog["line_delta"] == 22
 
 
 def test_validator_restores_workdir_before_compile(tmp_path) -> None:

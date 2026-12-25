@@ -28,9 +28,14 @@ __all__ = [
     "AllocationSite",
     "EarlyReturnHazard",
     "FunctionRepairInvariants",
+    "PointerAliasHazard",
+    "ShallowCopyHazard",
     "SiblingBoundsHazard",
+    "UAFLifecycleInvariants",
     "analyze_c_function_invariants",
+    "analyze_c_uaf_lifecycle",
     "format_repair_invariants_brief",
+    "format_uaf_lifecycle_brief",
 ]
 
 _MEM_COPY_FUNCS = frozenset({
@@ -116,6 +121,91 @@ class EarlyReturnHazard:
 
 
 @dataclass(frozen=True, slots=True)
+class PointerAliasHazard:
+    """Dereference of a local pointer alias derived from the crashing buffer/offset."""
+
+    line: int
+    alias_var: str
+    cast_type: str
+    assign_line: int
+    expression: str
+    shared_vars: tuple[str, ...]
+    locally_guarded: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "line": self.line,
+            "alias_var": self.alias_var,
+            "cast_type": self.cast_type,
+            "assign_line": self.assign_line,
+            "expression": self.expression,
+            "shared_vars": list(self.shared_vars),
+            "locally_guarded": self.locally_guarded,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ShallowCopyHazard:
+    """Shallow struct copy (memcpy / struct assign) with un-nullified owned fields."""
+
+    file: str
+    line: int
+    dst_var: str
+    src_var: str
+    nullified_fields: tuple[str, ...]
+    unnullified_freed_fields: tuple[str, ...]
+    in_loop: bool
+    loop_reentry_guard: str = ""
+    dispatch_calls: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "file": self.file,
+            "line": self.line,
+            "dst_var": self.dst_var,
+            "src_var": self.src_var,
+            "nullified_fields": list(self.nullified_fields),
+            "unnullified_freed_fields": list(self.unnullified_freed_fields),
+            "in_loop": self.in_loop,
+            "loop_reentry_guard": self.loop_reentry_guard,
+            "dispatch_calls": list(self.dispatch_calls),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class UAFLifecycleInvariants:
+    """3-stack (use / freed_by / allocated_by) AST ownership & alias summary."""
+
+    causal_class: str
+    use_site: str = ""
+    alloc_site: str = ""
+    alloc_target: str = ""
+    free_site: str = ""
+    free_function: str = ""
+    freed_fields: tuple[str, ...] = ()
+    null_mismatch_bugs: tuple[str, ...] = ()
+    shallow_copies: tuple[ShallowCopyHazard, ...] = ()
+    free_callers: tuple[str, ...] = ()
+    error: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "schema": "c-uaf-lifecycle/1",
+            "causal_class": self.causal_class,
+            "use_site": self.use_site,
+            "alloc_site": self.alloc_site,
+            "alloc_target": self.alloc_target,
+            "free_site": self.free_site,
+            "free_function": self.free_function,
+            "freed_fields": list(self.freed_fields),
+            "null_mismatch_bugs": list(self.null_mismatch_bugs),
+            "shallow_copies": [s.as_dict() for s in self.shallow_copies],
+            "free_callers": list(self.free_callers),
+            "error": self.error,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class FunctionRepairInvariants:
     """Complete AST-computed repair invariant summary for a crashing C/C++ function."""
 
@@ -126,6 +216,7 @@ class FunctionRepairInvariants:
     crash_line: int
     crash_vars: tuple[str, ...] = ()
     sibling_hazards: tuple[SiblingBoundsHazard, ...] = ()
+    alias_hazards: tuple[PointerAliasHazard, ...] = ()
     allocations: tuple[AllocationSite, ...] = ()
     cleanup_labels: tuple[str, ...] = ()
     early_return_hazards: tuple[EarlyReturnHazard, ...] = ()
@@ -133,7 +224,7 @@ class FunctionRepairInvariants:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "schema": "c-invariant-repair/1",
+            "schema": "c-invariant-repair/2",
             "file": self.file,
             "function_name": self.function_name,
             "start_line": self.start_line,
@@ -141,8 +232,12 @@ class FunctionRepairInvariants:
             "crash_line": self.crash_line,
             "crash_vars": list(self.crash_vars),
             "sibling_hazards": [h.as_dict() for h in self.sibling_hazards],
+            "alias_hazards": [a.as_dict() for a in self.alias_hazards],
             "unguarded_sibling_count": sum(
                 1 for h in self.sibling_hazards if not h.locally_guarded
+            ),
+            "unguarded_alias_count": sum(
+                1 for a in self.alias_hazards if not a.locally_guarded
             ),
             "allocations": [a.as_dict() for a in self.allocations],
             "cleanup_labels": list(self.cleanup_labels),
@@ -292,8 +387,10 @@ def analyze_c_function_invariants(
         ]
         crash_var_set = set(crash_vars_list)
 
-        # 2. Walk entire enclosing function AST for accesses, allocations, frees, returns, labels.
+        # 2. Walk entire enclosing function AST for accesses, aliases, allocations, frees, returns, labels.
         access_sites: list[tuple[int, str, str, list[str]]] = []
+        alias_assigns: list[tuple[int, str, str, list[str]]] = []
+        field_derefs: list[tuple[int, str, str]] = []
         allocations: list[AllocationSite] = []
         freed_vars: dict[str, list[int]] = {}
         returns: list[tuple[int, str]] = []
@@ -311,6 +408,12 @@ def analyze_c_function_invariants(
                 expr = " ".join(_ts_text(node, raw_bytes).split())[:110]
                 idents = _extract_idents(expr)
                 access_sites.append((ln, "subscript", expr, idents))
+            elif ntype == "field_expression":
+                txt = " ".join(_ts_text(node, raw_bytes).split())
+                if "->" in txt and len(txt) <= 100:
+                    base_var = txt.split("->", 1)[0].strip().lstrip("*(&")
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", base_var):
+                        field_derefs.append((ln, base_var, txt))
             elif ntype == "pointer_expression":
                 txt = _ts_text(node, raw_bytes)
                 if txt.lstrip().startswith("*") and ("+" in txt or "-" in txt):
@@ -340,17 +443,40 @@ def analyze_c_function_invariants(
                         freed_vars.setdefault(v, []).append(ln)
             elif ntype in {"assignment_expression", "init_declarator"}:
                 txt = _ts_text(node, raw_bytes)
-                if "=" in txt and "(" in txt:
+                if "=" in txt and not txt.lstrip().startswith("=="):
                     lhs, rhs = txt.split("=", 1)
-                    cm = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", rhs)
-                    if cm and _ALLOC_FUNC_RE.search(cm.group(1)):
-                        lhs_idents = _extract_idents(lhs)
-                        if lhs_idents:
-                            allocations.append(AllocationSite(
-                                line=ln,
-                                var_name=lhs_idents[-1],
-                                allocator=cm.group(1),
-                            ))
+                    if "(" in rhs:
+                        cm = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", rhs)
+                        if cm and _ALLOC_FUNC_RE.search(cm.group(1)):
+                            lhs_idents = _extract_idents(lhs)
+                            if lhs_idents:
+                                allocations.append(AllocationSite(
+                                    line=ln,
+                                    var_name=lhs_idents[-1],
+                                    allocator=cm.group(1),
+                                ))
+                    # Detect pointer alias derived from a buffer subscript or pointer arithmetic:
+                    # e.g. `iph = (struct ndpi_iphdr *) &packet[ip_offset]` or `p = buf + off`.
+                    if ("[" in rhs or "+" in rhs) and len(rhs) <= 140:
+                        lhs_tokens = [
+                            t for t in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _strip_c_comments(lhs))
+                            if t not in _C_STOPWORDS and not t.isdigit()
+                        ]
+                        if lhs_tokens:
+                            alias_var = lhs_tokens[-1]
+                            cast_m = re.search(
+                                r"\(\s*((?:const\s+)?(?:struct\s+)?[A-Za-z_][A-Za-z0-9_]*\s*\*)\s*\)",
+                                rhs,
+                            )
+                            cast_type = " ".join(cast_m.group(1).split()) if cast_m else ""
+                            rhs_clean = re.sub(
+                                r"\(\s*(?:const\s+)?(?:struct\s+)?[A-Za-z_][A-Za-z0-9_]*\s*\*\s*\)",
+                                " ",
+                                rhs,
+                            )
+                            rhs_idents = _extract_idents(rhs_clean)
+                            if rhs_idents:
+                                alias_assigns.append((ln, alias_var, cast_type, rhs_idents))
             elif ntype == "return_statement":
                 stmt = " ".join(_ts_text(node, raw_bytes).split())[:90]
                 returns.append((ln, stmt))
@@ -408,6 +534,75 @@ def analyze_c_function_invariants(
             )
         )
 
+        # Build pointer-alias dereference hazards: if `alias = (struct T *)&packet[ip_offset]`,
+        # every subsequent dereference `alias->field` requires `ip_offset + sizeof(struct T) <= len`.
+        alias_defs: dict[str, list[tuple[int, str, tuple[str, ...]]]] = {}
+        for assign_ln, alias_var, cast_type, rhs_idents in alias_assigns:
+            shared = tuple(dict.fromkeys(v for v in rhs_idents if v in crash_var_set))
+            if not shared:
+                continue
+            alias_defs.setdefault(alias_var, []).append((assign_ln, cast_type, shared))
+        for defs in alias_defs.values():
+            defs.sort(key=lambda item: item[0])
+
+        alias_hazards: list[PointerAliasHazard] = []
+        seen_alias_block: set[tuple[str, int]] = set()
+        for deref_ln, base_var, deref_expr in sorted(field_derefs):
+            defs = alias_defs.get(base_var)
+            if not defs:
+                continue
+            # Match latest assignment of `base_var` at or before `deref_ln`.
+            active = None
+            for cand in defs:
+                if cand[0] <= deref_ln:
+                    active = cand
+                else:
+                    break
+            if active is None:
+                continue
+            assign_ln, cast_type, shared = active
+            # Group dense consecutive derefs of the same alias within 6 lines into 1 hazard per block.
+            block_key = (base_var, deref_ln // 8)
+            if block_key in seen_alias_block:
+                continue
+            seen_alias_block.add(block_key)
+            # A struct-cast pointer dereference is only considered locally guarded if a
+            # nearby if-condition checks bounds WITH size/sizeof or arithmetic offset
+            # (not a bare `caplen >= ip_offset` that still allows 0-byte struct read!).
+            lo = max(fn_start, deref_ln - 8)
+            guarded = False
+            for gln in range(deref_ln, lo - 1, -1):
+                gtxt = lines[gln - 1]
+                if not re.search(r"\bif\s*\(", gtxt):
+                    continue
+                # Extract only the `if (...)` condition (up to 3 lines), stopping at `{`
+                # so body statements like `h->flags` cannot match `-` or unrelated tokens.
+                raw_cond = " ".join(lines[gln - 1 : min(len(lines), gln + 2)])
+                cond_blk = raw_cond.split("{", 1)[0]
+                if not (_BOUNDS_OP_RE.search(cond_blk) and _LENGTH_HINT_RE.search(cond_blk)):
+                    continue
+                if any(re.search(rf"\b{re.escape(v)}\b", cond_blk) for v in (*shared, base_var)):
+                    cond_no_arrow = cond_blk.replace("->", " ")
+                    if not cast_type or ("sizeof" in cond_no_arrow or "+" in cond_no_arrow or "-" in cond_no_arrow):
+                        guarded = True
+                        break
+            alias_hazards.append(PointerAliasHazard(
+                line=deref_ln,
+                alias_var=base_var,
+                cast_type=cast_type,
+                assign_line=assign_ln,
+                expression=deref_expr,
+                shared_vars=shared,
+                locally_guarded=guarded,
+            ))
+        alias_hazards.sort(
+            key=lambda h: (
+                h.locally_guarded,
+                h.line < target_ln,
+                h.line,
+            )
+        )
+
         # Build early-return leak hazards for allocations live at each return.
         early_returns: list[EarlyReturnHazard] = []
         seen_ret_lines: set[int] = set()
@@ -447,6 +642,7 @@ def analyze_c_function_invariants(
             crash_line=target_ln,
             crash_vars=tuple(crash_vars_list[:10]),
             sibling_hazards=tuple(hazards[:max_sibling_hazards]),
+            alias_hazards=tuple(alias_hazards[:16]),
             allocations=tuple(allocations[:12]),
             cleanup_labels=tuple(cleanup_labels[:6]),
             early_return_hazards=tuple(early_returns[:12]),
@@ -467,7 +663,7 @@ def analyze_c_function_invariants(
 def format_repair_invariants_brief(
     inv: FunctionRepairInvariants,
     *,
-    max_chars: int = 1600,
+    max_chars: int = 2100,
 ) -> str:
     """Format a compact AST invariant briefing for PatchInvestigationAgent Step 0."""
     if inv.error or not inv.function_name:
@@ -478,6 +674,17 @@ def format_repair_invariants_brief(
     ]
     if inv.crash_vars:
         lines.append("Crash-line buffer/offset vars: " + ", ".join(inv.crash_vars[:8]))
+    unguarded_alias = [a for a in inv.alias_hazards if not a.locally_guarded]
+    if unguarded_alias:
+        lines.append(
+            f"POINTER-ALIAS DEREFERENCES OF CRASH BUFFER ({len(unguarded_alias)} unguarded blocks — "
+            "each cast pointer deref requires offset + sizeof(*alias) <= length; guard ALL branches in ONE cohesive patch):"
+        )
+        for a in unguarded_alias[:8]:
+            t_note = f" type={a.cast_type}" if a.cast_type else ""
+            lines.append(
+                f"  - L{a.line}: `{a.expression}` (alias `{a.alias_var}` assigned@L{a.assign_line}{t_note} from {','.join(a.shared_vars[:3])})"
+            )
     unguarded = [h for h in inv.sibling_hazards if not h.locally_guarded]
     if unguarded:
         lines.append(
@@ -511,4 +718,262 @@ def format_repair_invariants_brief(
     out = "\n".join(lines)
     if len(out) > max_chars:
         out = out[: max_chars - 30].rstrip() + "\n...[AST invariants truncated]"
+    return out + "\n"
+
+
+def _strip_container_src_prefix(raw_file: str) -> str:
+    rel = str(raw_file or "").replace("\\", "/")
+    if rel.startswith("/src/"):
+        parts = rel[5:].split("/", 1)
+        rel = parts[1] if len(parts) == 2 else parts[0]
+    return rel.lstrip("/")
+
+
+def _first_project_frame(
+    frames: Sequence[dict[str, Any]],
+    root: Path,
+    *,
+    skip_wrappers: frozenset[str] = frozenset({
+        "free", "malloc", "calloc", "realloc", "operator delete", "operator new",
+        "__interceptor_free", "__interceptor_malloc",
+    }),
+) -> tuple[str, int, str] | None:
+    for fr in frames or ():
+        raw_f = str(fr.get("file") or "")
+        fn = str(fr.get("function") or "")
+        ln = int(fr.get("line") or 0)
+        if not raw_f or ln <= 0 or "llvm-project" in raw_f:
+            continue
+        if fn.lower() in skip_wrappers:
+            continue
+        rel = _strip_container_src_prefix(raw_f)
+        if (root / rel).is_file():
+            return rel, ln, fn
+    return None
+
+
+def analyze_c_uaf_lifecycle(
+    source_root: str | Path,
+    asan_summary: dict[str, Any],
+) -> UAFLifecycleInvariants:
+    """Perform 3-stack (use / freed_by / allocated_by) AST UAF ownership analysis.
+
+    Extracts freed struct fields at ``freed_by``, post-free NULL-assignment
+    mismatches, allocation target at ``allocated_by``, shallow ``memcpy`` struct
+    copies leaving freed fields un-nullified on the source struct, and all
+    in-file callers of the freeing function (0 LLM tokens, target-agnostic).
+    """
+    causal = str(asan_summary.get("causal_class") or "")
+    if causal not in {"cross_thread_uaf", "same_thread_uaf"}:
+        return UAFLifecycleInvariants(causal_class=causal, error="not_uaf")
+    root = Path(source_root).resolve()
+    if not root.is_dir():
+        return UAFLifecycleInvariants(causal_class=causal, error="source_root_missing")
+
+    use_f = _first_project_frame(asan_summary.get("crash_frames") or (), root)
+    free_f = _first_project_frame(asan_summary.get("freed_by") or (), root)
+    alloc_f = _first_project_frame(asan_summary.get("previously_allocated_by") or (), root)
+
+    use_site = f"{use_f[0]}:{use_f[1]} ({use_f[2]})" if use_f else ""
+    free_site = f"{free_f[0]}:{free_f[1]} ({free_f[2]})" if free_f else ""
+    alloc_site = f"{alloc_f[0]}:{alloc_f[1]} ({alloc_f[2]})" if alloc_f else ""
+    free_func = free_f[2] if free_f else ""
+
+    # 1. Extract allocation target expression at allocated_by line.
+    alloc_target = ""
+    if alloc_f is not None:
+        alines = (root / alloc_f[0]).read_text(encoding="utf-8", errors="replace").splitlines()
+        if 1 <= alloc_f[1] <= len(alines):
+            aline = alines[alloc_f[1] - 1]
+            if "=" in aline:
+                alloc_target = aline.split("=", 1)[0].strip()[:80]
+
+    # 2. Inspect enclosing freed_by function for ALL freed fields & NULL-assignment mismatches.
+    freed_fields: list[str] = []
+    null_mismatches: list[str] = []
+    if free_f is not None:
+        fpath = root / free_f[0]
+        flines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        # Use Tree-sitter if available to find exact function bounds; fallback to +-45 lines.
+        fn_lo = max(1, free_f[1] - 25)
+        fn_hi = min(len(flines), free_f[1] + 45)
+        inv_free = analyze_c_function_invariants(root, free_f[0], free_f[1])
+        if not inv_free.error and inv_free.start_line > 0:
+            fn_lo, fn_hi = inv_free.start_line, inv_free.end_line
+        for idx in range(fn_lo, min(len(flines), fn_hi) + 1):
+            line_txt = flines[idx - 1]
+            fm = re.search(r"\bfree\s*\(\s*([A-Za-z_][A-Za-z0-9_.\->]*)\s*\)", line_txt)
+            if not fm:
+                continue
+            expr = fm.group(1).strip()
+            field_tail = expr.split("->", 1)[1] if "->" in expr else expr
+            if field_tail and field_tail not in freed_fields:
+                freed_fields.append(field_tail)
+            # Check same line (after free()) and next 2 lines for a mismatched `... = NULL;` assignment.
+            if "->" in expr:
+                base = expr.split("->", 1)[0].strip()
+                check_spans = [(idx, line_txt[fm.end():])] + [
+                    (nxt, flines[nxt - 1])
+                    for nxt in range(idx + 1, min(len(flines), idx + 3) + 1)
+                ]
+                for nxt, seg in check_spans:
+                    nm = re.search(
+                        rf"\b{re.escape(base)}->([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(?:NULL|0|nullptr)\s*;",
+                        seg,
+                    )
+                    if nm and nm.group(1) != field_tail:
+                        null_mismatches.append(
+                            f"{free_f[0]}:L{idx} frees `{expr}` but L{nxt} NULLs `{base}->{nm.group(1)}`"
+                        )
+                        break
+
+    # 3. Scan allocating & freeing caller files for shallow `memcpy(dst, src, sizeof(...))`
+    #    and check which `freed_fields` are NOT nullified on `src` after the shallow copy.
+    scan_files: list[str] = []
+    for item in (alloc_f, free_f, use_f):
+        if item is not None and item[0] not in scan_files:
+            scan_files.append(item[0])
+    for fr in (asan_summary.get("freed_by") or ())[:4]:
+        rel = _strip_container_src_prefix(str(fr.get("file") or ""))
+        if rel and (root / rel).is_file() and rel not in scan_files:
+            scan_files.append(rel)
+
+    shallow_copies: list[ShallowCopyHazard] = []
+    free_callers: list[str] = []
+    memcpy_re = re.compile(
+        r"\bmemcpy\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*sizeof\s*\("
+    )
+    for rel in scan_files[:4]:
+        slines = (root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, raw_l in enumerate(slines, start=1):
+            if free_func and re.search(rf"\b{re.escape(free_func)}\s*\(", raw_l):
+                if not re.match(r"^\s*(?:static\s+)?(?:void|int|char|struct)\b", raw_l):
+                    if len(free_callers) < 8:
+                        free_callers.append(f"{rel}:L{idx}: {raw_l.strip()[:75]}")
+            mm = memcpy_re.search(raw_l)
+            if not mm:
+                continue
+            dst_v, src_v = mm.group(1), mm.group(2)
+            # Check next 25 lines for `src_v->field = NULL;`
+            after_blk = "\n".join(slines[idx : min(len(slines), idx + 28)])
+            nullified: list[str] = []
+            for nm in re.finditer(
+                rf"\b{re.escape(src_v)}->([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(?:NULL|0|nullptr)\s*;",
+                after_blk,
+            ):
+                fld = nm.group(1)
+                if fld not in nullified:
+                    nullified.append(fld)
+            unnullified = [f for f in freed_fields if f not in nullified]
+            # Check if this shallow copy sits inside a loop (while/for within 320 lines above),
+            # extract the loop's top re-allocation guard, and list nearby async dispatch/join calls.
+            above_start = max(0, idx - 320)
+            above_lines = slines[above_start:idx]
+            in_loop = False
+            loop_guard = ""
+            for rev_i in range(len(above_lines) - 1, -1, -1):
+                if re.search(r"^\s*(?:while|for)\s*\(", above_lines[rev_i]):
+                    in_loop = True
+                    # Find first `if (` inside the loop body (re-allocation / state-reset check).
+                    for fwd_i in range(rev_i + 1, min(len(above_lines), rev_i + 25)):
+                        if re.search(r"\bif\s*\(", above_lines[fwd_i]):
+                            gln = above_start + fwd_i + 1
+                            snippet = " ".join(
+                                s.strip() for s in slines[gln - 1 : min(len(slines), gln + 2)]
+                            )
+                            loop_guard = f"L{gln}: {snippet[:140]}"
+                            break
+                    break
+            disp_calls: list[str] = []
+            disp_lo = max(1, idx - 120)
+            disp_hi = min(len(slines), idx + 60)
+            for dln in range(disp_lo, disp_hi + 1):
+                dtxt = slines[dln - 1]
+                if re.search(r"\b\w*(?:enqueue|dispatch|spawn|worker_threads_\w+|pthread_create|pthread_join)\s*\(", dtxt):
+                    if not re.match(r"^\s*(?:static\s+)?(?:void|int|unsigned)\s+", dtxt):
+                        disp_calls.append(f"L{dln}: {dtxt.strip()[:85]}")
+            if nullified or unnullified:
+                shallow_copies.append(ShallowCopyHazard(
+                    file=rel,
+                    line=idx,
+                    dst_var=dst_v,
+                    src_var=src_v,
+                    nullified_fields=tuple(nullified[:8]),
+                    unnullified_freed_fields=tuple(unnullified[:8]),
+                    in_loop=in_loop,
+                    loop_reentry_guard=loop_guard,
+                    dispatch_calls=tuple(disp_calls[:6]),
+                ))
+
+    return UAFLifecycleInvariants(
+        causal_class=causal,
+        use_site=use_site,
+        alloc_site=alloc_site,
+        alloc_target=alloc_target,
+        free_site=free_site,
+        free_function=free_func,
+        freed_fields=tuple(freed_fields[:10]),
+        null_mismatch_bugs=tuple(null_mismatches[:4]),
+        shallow_copies=tuple(shallow_copies[:4]),
+        free_callers=tuple(free_callers[:8]),
+    )
+
+
+def format_uaf_lifecycle_brief(
+    uaf: UAFLifecycleInvariants,
+    *,
+    max_chars: int = 1600,
+) -> str:
+    """Format the 3-stack UAF ownership/alias briefing for PatchInvestigationAgent."""
+    if uaf.error:
+        return ""
+    lines: list[str] = [
+        f"[AST 3-STACK UAF LIFECYCLE & OWNERSHIP DIFF ({uaf.causal_class})]",
+    ]
+    if uaf.use_site:
+        lines.append(f"- Use site: {uaf.use_site}")
+    if uaf.alloc_site:
+        t_note = f" -> `{uaf.alloc_target}`" if uaf.alloc_target else ""
+        lines.append(f"- Allocated by: {uaf.alloc_site}{t_note}")
+    if uaf.free_site:
+        lines.append(f"- Freed by: {uaf.free_site}")
+    if uaf.freed_fields:
+        lines.append(f"- All fields freed by `{uaf.free_function}`: {', '.join(uaf.freed_fields)}")
+    if uaf.null_mismatch_bugs:
+        lines.append("- Post-free NULL mismatch bug(s) detected:")
+        for bug in uaf.null_mismatch_bugs:
+            lines.append(f"  * {bug}")
+    if uaf.shallow_copies:
+        lines.append(
+            "- SHALLOW STRUCT COPY / OWNERSHIP HANDOFF DETECTED (check BOTH un-nullified fields "
+            "AND derived interior pointers / loop-reuse invariants on the source struct!):"
+        )
+        for sc in uaf.shallow_copies:
+            loop_tag = " [INSIDE LOOP: verify source struct cannot re-enter with stale interior pointers or old flags!]" if sc.in_loop else ""
+            lines.append(
+                f"  * {sc.file}:L{sc.line} memcpy({sc.dst_var}, {sc.src_var}, sizeof(...)){loop_tag}"
+            )
+            if sc.nullified_fields:
+                lines.append(f"    nullified on `{sc.src_var}`: {', '.join(sc.nullified_fields)}")
+            if sc.unnullified_freed_fields:
+                lines.append(
+                    f"    NOT nullified on `{sc.src_var}` (dangling alias / double-free risk): "
+                    + ", ".join(sc.unnullified_freed_fields)
+                )
+            if sc.loop_reentry_guard:
+                lines.append(
+                    f"    Loop re-entry guard ({sc.loop_reentry_guard}) — CHECK whether `{sc.src_var}` "
+                    f"with `{sc.src_var}->field == NULL` can skip re-init and re-enqueue stale interior pointers!"
+                )
+            if sc.dispatch_calls:
+                lines.append("    Nearby worker enqueue/finish calls: " + " | ".join(sc.dispatch_calls[:4]))
+    if uaf.free_callers:
+        lines.append(f"- Call sites of `{uaf.free_function}`:")
+        for c in uaf.free_callers[:5]:
+            lines.append(f"  * {c}")
+    if len(lines) <= 2:
+        return ""
+    out = "\n".join(lines)
+    if len(out) > max_chars:
+        out = out[: max_chars - 30].rstrip() + "\n...[UAF lifecycle truncated]"
     return out + "\n"

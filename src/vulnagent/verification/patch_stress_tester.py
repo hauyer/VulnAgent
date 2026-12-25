@@ -435,6 +435,37 @@ class StressResult:
         }
 
 
+def _extract_crash_log_excerpt(output: str, *, max_chars: int = 2800) -> str:
+    """Keep sanitizer ERROR header + stack frames + SUMMARY, stripping shadow-byte hex dumps.
+
+    Raw ``output[-1200:]`` typically captured only ASan's 1.6KB shadow-byte legend,
+    leaving downstream repair feedback completely blind to the crashing variant's
+    stack trace.
+    """
+    text = str(output or "")
+    if not text:
+        return ""
+    header_m = re.search(
+        r"(?:==\d+==ERROR:|ERROR:\s*\w+Sanitizer|runtime error:|Assertion\s+`|"
+        r"AddressSanitizer:|UndefinedBehaviorSanitizer:|MemorySanitizer:)",
+        text,
+    )
+    if header_m is None:
+        return text[-max_chars:]
+    line_start = text.rfind("\n", 0, header_m.start())
+    body = text[line_start + 1 if line_start >= 0 else 0 :]
+    shadow_m = re.search(r"(?m)^Shadow bytes around\b", body)
+    if shadow_m is not None:
+        # Preserve any SUMMARY line even if emitted after shadow bytes.
+        summary_m = re.search(r"(?m)^SUMMARY:.*$", body[shadow_m.start() :])
+        body = body[: shadow_m.start()].rstrip()
+        if summary_m is not None:
+            body = body + "\n" + summary_m.group(0)
+    if len(body) > max_chars:
+        body = body[: max_chars - 24].rstrip() + "\n...[crash log truncated]"
+    return body
+
+
 class PatchStressTester:
     """Apply a patch in a warm container, then try to bypass it.
 
@@ -507,7 +538,8 @@ class PatchStressTester:
             "timed_out": result.timed_out,
             "crashed": crashed,
             "poc_path": crash_path,
-            "log_tail": result.output[-1200:] if crashed else "",
+            "crash_signature": extract_crash_signature(result.output) if crashed else {},
+            "log_tail": _extract_crash_log_excerpt(result.output, max_chars=2800) if crashed else "",
         }
 
     def _read_runtime_bytes(self, relative: str) -> bytes:
@@ -584,7 +616,7 @@ class PatchStressTester:
             "rc": result.rc,
             "timed_out": result.timed_out,
             "crashed": crashed,
-            "log_tail": result.output[-4000:],
+            "log_tail": _extract_crash_log_excerpt(result.output, max_chars=4000) if crashed else result.output[-4000:],
             "corpus": len(corpus),
             "seconds": self.fuzz_seconds,
         }

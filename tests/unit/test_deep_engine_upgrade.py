@@ -396,6 +396,14 @@ def test_grammar_seeds_v2_covers_pcap_wavpack_exif_subifd_and_tar() -> None:
 
     arch_seeds = synthesize_structural_seeds(["archive"], max_seeds=16)
     assert any(b"ustar\x00" in s for s in arch_seeds)
+    assert any(s.startswith(b"Rar!\x1a\x07\x01\x00") and len(s) > 28 for s in arch_seeds)
+
+    raster_seeds = synthesize_structural_seeds(["image_raster"], max_seeds=16)
+    assert any(s.startswith(b"\x89PNG\r\n\x1a\n") and b"IDAT" in s for s in raster_seeds)
+    assert any(s.startswith(b"\x53\x80\xf6\x34") for s in raster_seeds)
+
+    xml_seeds = synthesize_structural_seeds(["xml"], max_seeds=16)
+    assert any(b"<!ELEMENT" in s and s.count(b"(") >= 20 for s in xml_seeds)
 
 
 def test_apply_and_build_skips_redundant_reset_on_pristine_warm_container(tmp_path: Path) -> None:
@@ -470,3 +478,484 @@ def test_arvo_docker_executor_honors_explicit_fuzzer_binary(tmp_path: Path) -> N
     run_cmd = next(c for c in seen_cmds if c[:2] == ["docker", "run"])
     assert "/out/exif_from_data_fuzzer /tmp/poc" in run_cmd[-1]
     assert "eval \"$(grep '^export ' /bin/arvo" in run_cmd[-1]
+
+
+def test_warm_arvo_container_reset_recreates_pristine_overlay_without_sync(tmp_path: Path) -> None:
+    """When overlay_build=True and sync_on_start=False, reset_src() must
+    recreate the container so overlayfs upperdir build artifacts cannot drift
+    directory readdir order across rounds."""
+    from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
+
+    src = tmp_path / "src"
+    src.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    calls: list[list[str]] = []
+    counter = {"n": 0}
+
+    def _fake_runner(argv, timeout):
+        calls.append(list(argv))
+        if argv[:2] == ["docker", "run"]:
+            counter["n"] += 1
+            return 0, f"cid-{counter['n']}\n"
+        return 0, "ok"
+
+    warm = WarmArvoContainer(
+        image="n132/arvo:22244-vul",
+        project="ndpi",
+        fuzzer="fuzz_ndpi_reader",
+        source_root=src,
+        work_dir=work,
+        runner=_fake_runner,
+        overlay_build=True,
+        sync_on_start=False,
+    ).start()
+    first_cid = warm.container_id
+    first_name = warm.name
+    warm._src_dirty = True
+
+    res = warm.reset_src()
+    assert res.ok is True
+    assert "recreated pristine overlay container" in res.output
+    assert warm.container_id != first_cid
+    assert warm.name != first_name
+    assert warm._src_dirty is False
+    assert any(c[:3] == ["docker", "rm", "-f"] and first_cid in c for c in calls)
+    assert sum(1 for c in calls if c[:2] == ["docker", "run"]) == 2
+    warm.close()
+
+
+def test_content_anchor_case_variants_and_no_byte_cap_starvation(tmp_path: Path) -> None:
+    """Case-variant expansion (session_status -> session-status) and path/content
+    matching must survive past max_scan_bytes without alphabetical starvation."""
+    from vulnagent.research.program_graph import (
+        extract_content_anchor_literals,
+        select_content_anchored_files,
+    )
+
+    lits = dict(extract_content_anchor_literals("openclaw session_status visibility bypass in set-profile"))
+    low_keys = {k.lower() for k in lits}
+    assert "session-status" in low_keys
+    assert "sessionstatus" in low_keys
+    assert "setprofile" in low_keys
+    # Alphanumeric GitHub GHSA IDs must NOT pollute content anchor literals.
+    ghsa_lits = dict(extract_content_anchor_literals("bypass in GHSA-7jp6-r74r-995q set-profile"))
+    assert not any("7jp6" in k.lower() for k in ghsa_lits)
+    # Top-level tools/ remains non-production dev tooling, while nested
+    # src/.../tools/ and packages/.../tools/ are admitted as production app code.
+    from vulnagent.research.program_graph import is_non_production_path
+    assert is_non_production_path("tools/lint.py") is True
+    assert is_non_production_path("src/agents/tools/session-status-tool.ts") is False
+    assert is_non_production_path("packages/mcp/src/tools/handler.ts") is False
+
+    # Build a synthetic repo where earlier alphabetical files exceed a tiny
+    # max_scan_bytes budget, and verify a late-alphabet file matching the
+    # kebab variant is STILL selected (not dropped by alphabetical cutoff!).
+    found: list[tuple[str, Path]] = []
+    for i in range(12):
+        rel = f"src/a_filler_{i:02d}.ts"
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("export const x = '" + ("a" * 2048) + "';\n", encoding="utf-8")
+        found.append((rel, p))
+    target_rel = "src/z_tools/session-status-tool.ts"
+    tp = tmp_path / target_rel
+    tp.parent.mkdir(parents=True, exist_ok=True)
+    tp.write_text("export function inspectSessionStatus(req: any) { return req.session_status; }\n", encoding="utf-8")
+    found.append((target_rel, tp))
+
+    picked = select_content_anchored_files(
+        found,
+        limit=4,
+        query_text="session_status visibility guard bypass",
+        max_scan_bytes=4096,  # Tiny head-cache cap << total repo bytes
+    )
+    picked_rels = {r for r, _ in picked}
+    assert target_rel in picked_rels, f"Late-alphabet anchor dropped: {picked_rels}"
+
+
+def test_business_logic_mount_entry_line_and_cross_same_diversity(tmp_path: Path) -> None:
+    """Middleware mount call-sites refine entry_line to the exact mount line,
+    and BusinessLogicSliceAnalyzer preserves cross-file + same-file diversity."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+
+    src = tmp_path / "src" / "browser"
+    src.mkdir(parents=True)
+    (src / "server-middleware.ts").write_text(
+        "export function installBrowserAuthMiddleware(app: any, token: string) {\n"
+        "  app.use((req: any, res: any, next: any) => {\n"
+        "    if (!token || req.headers.authorization !== token) {\n"
+        "      return res.status(401).end();\n"
+        "    }\n"
+        "    return next();\n"
+        "  });\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "server.ts").write_text(
+        "import { installBrowserAuthMiddleware } from './server-middleware.js';\n"
+        "export function startBrowserServer(app: any, token: string) {\n"
+        "  const a = 1;\n"
+        "  const b = 2;\n"
+        "  const c = 3;\n"
+        "  const d = 4;\n"
+        "  const e = 5;\n"
+        "  const f = 6;\n"
+        "  const g = 7;\n"
+        "  const h = 8;\n"
+        "  installBrowserAuthMiddleware(app, token);\n"
+        "  return app;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    query = "Browser control authentication bypass in server-middleware.ts"
+    graph = build_program_graph(tmp_path, max_files=50, prioritize_core=True, query_text=query)
+    report = analyze_business_logic(tmp_path, graph=graph, query_text=query, top_n=10)
+    cross = [
+        p for p in report.packets
+        if p.entry_file == "src/browser/server.ts" and p.sink_file == "src/browser/server-middleware.ts"
+    ]
+    assert cross, f"Expected cross-file server -> middleware packet, got {report.packets}"
+    # Small route function keeps declaration entry line (L2), while sink pinpoints
+    # the real body auth guard (L3 `if (!token ...)`), NEVER the signature line (L1)!
+    assert cross[0].entry_line == 2, f"Expected clean entry declaration line 2, got {cross[0].entry_line}"
+    assert cross[0].sink_line == 3, f"Expected body auth guard line 3, got {cross[0].sink_line}"
+    # Same-file self-contained packet must ALSO be preserved alongside cross-file!
+    same = [
+        p for p in report.packets
+        if p.entry_file == "src/browser/server-middleware.ts"
+        and p.sink_file == "src/browser/server-middleware.ts"
+    ]
+    assert same, "Expected cross-file + same-file diversity in BusinessLogicSliceAnalyzer"
+
+
+def test_c_invariant_pointer_alias_and_3stack_uaf_lifecycle(tmp_path: Path) -> None:
+    """Pointer-alias dereferences (iph = (struct hdr *)&packet[off]; iph->ver)
+    and 3-stack UAF shallow-copy ownership diff must be detected at 0 tokens."""
+    from vulnagent.verification.c_invariant_analyzer import (
+        analyze_c_function_invariants,
+        analyze_c_uaf_lifecycle,
+        format_repair_invariants_brief,
+        format_uaf_lifecycle_brief,
+    )
+    from vulnagent.verification.patch_investigator import PatchInvestigationAgent, parse_asan_stacks
+
+    # 1) Pointer-alias dereference hazard tracking (C struct cast parser)
+    pkt = tmp_path / "pkt.c"
+    pkt.write_text(
+        "struct hdr { unsigned char ver; unsigned short flags; };\n"
+        "struct hdr6 { unsigned char nxt; };\n"
+        "int parse(const unsigned char *packet, int caplen, int off) {\n"
+        "  struct hdr *h = (struct hdr *)&packet[off];\n"
+        "  if (caplen >= off) {\n"
+        "    unsigned short f = h->flags;\n"
+        "    (void)f;\n"
+        "  }\n"
+        "  if (h->ver == 4) {\n"
+        "    return 4;\n"
+        "  } else if (h->ver == 6) {\n"
+        "    struct hdr6 *h6 = (struct hdr6 *)&packet[off];\n"
+        "    return h6->nxt;\n"
+        "  }\n"
+        "  return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    inv = analyze_c_function_invariants(tmp_path, "pkt.c", 6)
+    alias_vars = {a.alias_var for a in inv.alias_hazards if not a.locally_guarded}
+    assert "h" in alias_vars and "h6" in alias_vars, f"Missing unguarded alias hazards: {inv.alias_hazards}"
+    brief = format_repair_invariants_brief(inv)
+    assert "POINTER-ALIAS DEREFERENCES OF CRASH BUFFER" in brief
+    assert "struct hdr6 *" in brief
+
+    # 2) 3-stack UAF shallow-copy ownership diff + post-free NULL mismatch bug
+    uaf_dir = tmp_path / "uaf_proj"
+    (uaf_dir / "src").mkdir(parents=True)
+    (uaf_dir / "src" / "free_mod.c").write_text(
+        "#include <stdlib.h>\n"
+        "typedef struct { char *buf; char *aux; char *pre; } Stream;\n"
+        "void free_stream(Stream *s) {\n"
+        "  if (s->buf) { free(s->buf); s->buf = NULL; }\n"
+        "  if (s->aux) { free(s->aux); s->aux = NULL; }\n"
+        "  if (s->pre) { free(s->pre); s->aux = NULL; }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (uaf_dir / "src" / "work.c").write_text(
+        "#include <stdlib.h>\n"
+        "#include <string.h>\n"
+        "typedef struct { char *buf; char *aux; char *pre; } Stream;\n"
+        "void free_stream(Stream *s);\n"
+        "void run_loop(Stream *s, int n) {\n"
+        "  while (n--) {\n"
+        "    s->buf = (char *)malloc(64);\n"
+        "    Stream *copy = (Stream *)malloc(sizeof(Stream));\n"
+        "    memcpy(copy, s, sizeof(Stream));\n"
+        "    s->buf = NULL;\n"
+        "    free_stream(copy);\n"
+        "    free(copy);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    fake_asan = (
+        "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x100\n"
+        "READ of size 2 at 0x100 thread T2\n"
+        "    #0 0x1 in run_loop /src/demo/src/work.c:11:5\n"
+        "freed by thread T2 here:\n"
+        "    #0 0x2 in free /src/llvm-project/asan.cpp:1\n"
+        "    #1 0x3 in free_stream /src/demo/src/free_mod.c:4:17\n"
+        "previously allocated by thread T0 here:\n"
+        "    #0 0x4 in malloc /src/llvm-project/asan.cpp:2\n"
+        "    #1 0x5 in run_loop /src/demo/src/work.c:7:22\n"
+    )
+    summary = parse_asan_stacks(fake_asan)
+    uaf_inv = analyze_c_uaf_lifecycle(uaf_dir, summary)
+    assert uaf_inv.error == ""
+    assert "buf" in uaf_inv.freed_fields and "aux" in uaf_inv.freed_fields and "pre" in uaf_inv.freed_fields
+    assert any("s->pre" in b and "s->aux" in b for b in uaf_inv.null_mismatch_bugs)
+    assert uaf_inv.shallow_copies and uaf_inv.shallow_copies[0].in_loop is True
+    assert "buf" in uaf_inv.shallow_copies[0].nullified_fields
+    assert "aux" in uaf_inv.shallow_copies[0].unnullified_freed_fields
+    uaf_brief = format_uaf_lifecycle_brief(uaf_inv)
+    assert "SHALLOW STRUCT COPY / OWNERSHIP HANDOFF DETECTED" in uaf_brief
+    assert "Post-free NULL mismatch bug" in uaf_brief
+
+    # 3) Sliding-window observation compaction keeps recent 3 verbatim + probes intact
+    obs = [
+        "1. read_lines(a.c): " + ("x\n" * 600),
+        "2. probe_runtime_values: VA_PROBE x=42 len=14",
+        "3. read_lines(b.c): " + ("y\n" * 600),
+        "4. read_lines(c.c): recent-1",
+        "5. read_lines(d.c): recent-2",
+        "6. read_lines(e.c): recent-3",
+    ]
+    comp = PatchInvestigationAgent._compact_observed(obs, compact_context=False, keep_recent=3)
+    assert "VA_PROBE x=42 len=14" in comp
+    assert "compacted" in comp
+    assert "recent-1" in comp and "recent-2" in comp and "recent-3" in comp
+    assert len(comp) < 4000
+
+
+def test_incremental_patch_preserves_trailing_blank_context_line_and_rejects_duplicates(
+    tmp_path: Path,
+) -> None:
+    """Multi-hunk diffs ending in a blank context line (` \\n`) must apply
+    cleanly in prepare_patched_source_copy, and PatchInvestigator must reject
+    duplicate previously-failed diffs in-turn."""
+    import hashlib
+    from vulnagent.research.code_browser import WorkspaceCodeBrowser
+    from vulnagent.verification.patch_incremental import (
+        compose_cumulative_patch,
+        prepare_patched_source_copy,
+    )
+    from vulnagent.verification.patch_investigator import PatchInvestigator
+
+    src = tmp_path / "src"
+    src.mkdir()
+    code = src / "demo.c"
+    code.write_text(
+        "int f(int x) {\n"
+        "  int a = 1;\n"
+        "  if (x < 0) return -1;\n"
+        "  int b = 2;\n"
+        "  int c = 3;\n"
+        "\n"
+        "  return a + b + c;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    diff1 = (
+        "--- a/demo.c\n"
+        "+++ b/demo.c\n"
+        "@@ -1,6 +1,6 @@\n"
+        " int f(int x) {\n"
+        "   int a = 1;\n"
+        "-  if (x < 0) return -1;\n"
+        "+  if (x <= 0) return -1;\n"
+        "   int b = 2;\n"
+        "   int c = 3;\n"
+        " \n"
+    )
+    # Must NOT fail with `corrupt patch` due to trailing `" \n"` context line!
+    copied, err = prepare_patched_source_copy(src, diff1, tmp_path / "copy1")
+    assert err == "" and copied is not None
+    assert "if (x <= 0)" in (copied / "demo.c").read_text(encoding="utf-8")
+
+    # Round 2 adds another edit and composes cleanly against pristine:
+    diff2 = (
+        "--- a/demo.c\n"
+        "+++ b/demo.c\n"
+        "@@ -4,5 +4,5 @@\n"
+        "   int b = 2;\n"
+        "   int c = 3;\n"
+        " \n"
+        "-  return a + b + c;\n"
+        "+  return a + b + c + 1;\n"
+        " }\n"
+    )
+    cum, cerr = compose_cumulative_patch(diff1, diff2, src, tmp_path / "work")
+    assert cerr == "" and "if (x <= 0)" in cum and "a + b + c + 1" in cum
+
+    # Duplicate-patch rejection inside PatchInvestigator.submit_patch_plan:
+    inv1 = PatchInvestigator(src, WorkspaceCodeBrowser(src), work_dir=tmp_path / "w1")
+    plan = {
+        "root_cause_memo": {
+            "bug_class": "bounds",
+            "allocation_site": "demo.c:2",
+            "free_or_mutation_site": "demo.c:3",
+            "violated_invariant": "x > 0",
+            "bug_location_scope": "library",
+        },
+        "edits": [{
+            "file": "demo.c",
+            "old_block": "  if (x < 0) return -1;",
+            "new_block": "  if (x <= 0) return -1;",
+        }],
+    }
+    r1 = inv1.submit_patch_plan(plan)
+    assert r1["status"] == "ok"
+    assert inv1.compile_result is not None
+    sha1 = hashlib.sha256(inv1.compile_result.patch_text.encode("utf-8")).hexdigest()
+    inv2 = PatchInvestigator(
+        src, WorkspaceCodeBrowser(src), work_dir=tmp_path / "w2",
+        rejected_patch_digests={sha1},
+    )
+    r2 = inv2.submit_patch_plan(plan)
+    assert r2["status"] == "duplicate_patch_rejected"
+
+
+def test_crlf_line_ending_patch_fallback_in_warm_and_validator(tmp_path: Path) -> None:
+    """Both WarmArvoContainer.apply_patch and ContainerPatchValidator must fall
+    back to `git apply --ignore-space-change` when GNU patch reports
+    'different line endings' (e.g. IBM decNumber.c CRLF files)."""
+    from vulnagent.sandbox.warm_arvo_container import WarmArvoContainer
+    from vulnagent.verification.container_patch_validator import ContainerPatchValidator
+
+    src = tmp_path / "src"
+    src.mkdir()
+    warm_cmds: list[str] = []
+
+    def _warm_runner(argv, *, timeout):
+        if argv[1] == "run":
+            return 0, "cid-crlf"
+        if argv[1] == "exec":
+            warm_cmds.append(argv[-1])
+        return 0, ""
+
+    warm = WarmArvoContainer(
+        image="n132/arvo:61235-vul", project="jq", fuzzer="jq_fuzz_compile",
+        source_root=src, work_dir=tmp_path / "warm", runner=_warm_runner,
+    )
+    warm.start()
+    res = warm.apply_patch("--- a/x.c\n+++ b/x.c\n@@ -1 +1 @@\n-a\n+b\n")
+    assert res.ok
+    assert any(
+        "different line endings" in cmd and "git apply --ignore-space-change" in cmd
+        for cmd in warm_cmds
+    )
+
+    val_scripts: list[str] = []
+
+    def _val_runner(argv, *, timeout):
+        val_scripts.append(argv[-1])
+        return 0, ""
+
+    poc = tmp_path / "poc.bin"
+    poc.write_bytes(b"1+2")
+    corp = tmp_path / "corpus"
+    corp.mkdir()
+    (corp / "s1").write_bytes(b"1")
+    validator = ContainerPatchValidator(runner=_val_runner)
+    validator.validate(
+        image="n132/arvo:61235-vul", fuzzer="jq_fuzz_compile", poc=poc,
+        corpus_dir=corp,
+        patch_text="--- a/x.c\n+++ b/x.c\n@@ -1 +1 @@\n-a\n+b\n",
+        out_dir=tmp_path / "val_out", project="jq",
+    )
+    compile_script = next(s for s in val_scripts if "patch -p1 < /ws/patch.diff" in s)
+    assert "different line endings" in compile_script
+    assert "git apply --ignore-space-change" in compile_script
+
+
+def test_duplicate_patch_rejected_keeps_agent_loop_alive_for_revision(tmp_path: Path) -> None:
+    """When submit_patch_plan returns duplicate_patch_rejected before max_steps,
+    PatchInvestigationAgent must keep the loop alive so the model submits a
+    genuinely different edit instead of exiting immediately with no_diff."""
+    import asyncio
+    import hashlib
+    import json
+    from vulnagent.research.code_browser import WorkspaceCodeBrowser
+    from vulnagent.verification.patch_investigator import (
+        PatchInvestigationAgent,
+        PatchInvestigator,
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "demo.c").write_text(
+        "int f(int x) {\n  if (x < 0) return -1;\n  return x + 1;\n}\n",
+        encoding="utf-8",
+    )
+    memo = {
+        "bug_class": "bounds",
+        "allocation_site": "demo.c:1",
+        "free_or_mutation_site": "demo.c:2",
+        "violated_invariant": "x > 0",
+        "bug_location_scope": "library",
+    }
+    dup_plan = {
+        "root_cause_memo": memo,
+        "edits": [{"file": "demo.c", "old_block": "  if (x < 0) return -1;", "new_block": "  if (x <= 0) return -1;"}],
+    }
+    alt_plan = {
+        "root_cause_memo": memo,
+        "edits": [{"file": "demo.c", "old_block": "  return x + 1;", "new_block": "  return x > 100 ? 100 : x + 1;"}],
+    }
+    inv_seed = PatchInvestigator(src, WorkspaceCodeBrowser(src), work_dir=tmp_path / "seed")
+    assert inv_seed.submit_patch_plan(dup_plan)["status"] == "ok"
+    dup_sha = hashlib.sha256(inv_seed.compile_result.patch_text.encode("utf-8")).hexdigest()
+
+    class _TwoStepLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def generate(self, prompt: str, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return json.dumps({"tool": "submit_patch_plan", "arguments": dup_plan})
+            assert "DUPLICATE PATCH REJECTED" in prompt
+            return json.dumps({"tool": "submit_patch_plan", "arguments": alt_plan})
+
+    inv = PatchInvestigator(
+        src, WorkspaceCodeBrowser(src), work_dir=tmp_path / "run",
+        rejected_patch_digests={dup_sha},
+    )
+    agent = PatchInvestigationAgent(inv, _TwoStepLLM(), max_steps=3, native_submit=False)
+    out = asyncio.run(agent.run("fix demo.c"))
+    assert out["status"] == "ok"
+    assert "x > 100" in out["patch_text"]
+    assert any(t.get("status") == "duplicate_patch_rejected" for t in out["trace"])
+
+
+def test_stress_crash_log_excerpt_preserves_asan_frames_over_shadow_bytes() -> None:
+    """_extract_crash_log_excerpt must preserve ERROR + stack frames + SUMMARY
+    instead of slicing only the trailing 1.6KB ASan shadow-byte table."""
+    from vulnagent.verification.patch_stress_tester import _extract_crash_log_excerpt
+
+    fake_log = (
+        "INFO: Running 1 inputs\n"
+        "==16450==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6020\n"
+        "READ of size 2 at 0x6020 thread T0\n"
+        "    #0 0x5555 in ndpi_workflow_process_packet /src/ndpi/example/reader_util.c:1598:12\n"
+        "    #1 0x5556 in LLVMFuzzerTestOneInput /src/ndpi/fuzz/fuzz_ndpi_reader.c:82:5\n"
+        "SUMMARY: AddressSanitizer: heap-buffer-overflow /src/ndpi/example/reader_util.c:1598\n"
+        "Shadow bytes around the buggy address:\n"
+        + ("  0x0c0480000b70: fa fa 00 04 fa fa 00 04 fa fa 00 04 fa fa 00 04\n" * 40)
+        + "==16450==ABORTING\n"
+    )
+    excerpt = _extract_crash_log_excerpt(fake_log, max_chars=2800)
+    assert "ERROR: AddressSanitizer: heap-buffer-overflow" in excerpt
+    assert "reader_util.c:1598" in excerpt
+    assert "SUMMARY: AddressSanitizer" in excerpt
+    assert "Shadow bytes around" not in excerpt

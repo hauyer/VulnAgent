@@ -14,11 +14,12 @@ directory.  It is constructed from the vulnerable source tree only.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from vulnagent.llm.base import LLMMessage, LLMToolDefinition
 from vulnagent.llm.refusals import classify_refusal
@@ -28,7 +29,9 @@ from vulnagent.sandbox.warm_arvo_container import (
 )
 from vulnagent.verification.c_invariant_analyzer import (
     analyze_c_function_invariants,
+    analyze_c_uaf_lifecycle,
     format_repair_invariants_brief,
+    format_uaf_lifecycle_brief,
 )
 from vulnagent.verification.patch_generator import PatchResult, audit_patch_semantics
 
@@ -433,6 +436,7 @@ class PatchInvestigator:
         max_tool_calls: int = 40,
         runtime: Any = None,
         runtime_poc: str | Path = "",
+        rejected_patch_digests: Sequence[str] | set[str] | None = None,
     ) -> None:
         self.source_root = Path(source_root).resolve()
         self.browser = browser
@@ -443,6 +447,9 @@ class PatchInvestigator:
         self.max_tool_calls = max(1, int(max_tool_calls))
         self.runtime = runtime
         self.runtime_poc = Path(runtime_poc).resolve() if runtime_poc else None
+        self.rejected_patch_digests: set[str] = {
+            str(d).strip().lower() for d in (rejected_patch_digests or ()) if str(d).strip()
+        }
         self._runtime_poc_ready = False
         self.tool_calls = 0
         self.compiler = SearchReplaceCompiler(self.source_root, self.work_dir)
@@ -801,6 +808,22 @@ class PatchInvestigator:
                         "bug_location_scope",
                     ]}
         result = self.compiler.compile(plan)
+        if result.status == "ok" and result.patch_text and self.rejected_patch_digests:
+            digest = hashlib.sha256(
+                result.patch_text.encode("utf-8")
+            ).hexdigest().lower()
+            if digest in self.rejected_patch_digests:
+                return {
+                    "tool": "submit_patch_plan",
+                    "status": "duplicate_patch_rejected",
+                    "errors": [
+                        "duplicate_patch: this exact diff already failed container "
+                        "validation in an earlier round; do NOT resubmit it — "
+                        "inspect the latest crash/failure log and fix a different "
+                        "root-cause invariant."
+                    ],
+                    "duplicate_patch_sha256": digest,
+                }
         self.plan = plan
         self.compile_result = result
         return result.as_dict()
@@ -1052,11 +1075,36 @@ class PatchInvestigationAgent:
         """Derive a general memory/concurrency causal invariant from the ASan log."""
         summary = parse_asan_stacks(getattr(self.investigator, "crash_log", "") or "")
         ast_brief = self._build_ast_invariants_brief(summary)
+        src_root = getattr(self.investigator, "source_root", None)
+        uaf_brief = ""
+        if src_root and str(summary.get("causal_class") or "") in {"cross_thread_uaf", "same_thread_uaf"}:
+            try:
+                uaf_inv = analyze_c_uaf_lifecycle(src_root, summary)
+                uaf_brief = format_uaf_lifecycle_brief(uaf_inv)
+            except Exception:  # noqa: BLE001 - optional static enrichment
+                uaf_brief = ""
         causal = str(summary.get("causal_class") or "")
         if causal == "cross_thread_uaf":
             ct = summary.get("crash_thread") or "T?"
             ft = summary.get("freed_thread") or "T?"
             at = summary.get("allocated_thread") or "T?"
+            raw_log = str(getattr(self.investigator, "crash_log", "") or "")
+            reg_m = re.search(
+                r"located\s+(\d+)\s+bytes\s+inside\s+of\s+(\d+)-byte\s+region",
+                raw_log,
+            )
+            interior_note = ""
+            if reg_m:
+                off_b, sz_b = int(reg_m.group(1)), int(reg_m.group(2))
+                interior_note = (
+                    f"INTERIOR-OFFSET CONCURRENT RACE: crash accesses offset +{off_b}B "
+                    f"inside a {sz_b}B allocation while thread {ft} frees that SAME "
+                    f"allocation. If {ct} != {ft}, TWO concurrent worker tasks held "
+                    "pointers into the same buffer (or a shallow-copied struct kept a "
+                    "stale interior pointer / re-entered without re-allocating or waiting "
+                    "at a worker join barrier). Check BOTH worker enqueue/barrier sync "
+                    "AND every condition that could reuse/double-enqueue a stream/buffer.\n"
+                )
             return (
                 f"SANITIZER CAUSAL INVARIANT (cross-thread UAF: use in {ct}, "
                 f"freed in {ft}, allocated in {at}): inspect ALL worker-thread "
@@ -1064,6 +1112,8 @@ class PatchInvestigationAgent:
                 "Synchronize thread lifetimes or transfer ownership cleanly so neither "
                 "use-after-free nor LeakSanitizer leaks occur; NEVER merely remove free() "
                 "or NULL a shared pointer without matching cleanup.\n"
+                + interior_note
+                + uaf_brief
                 + ast_brief
             )
         if causal == "same_thread_uaf":
@@ -1102,6 +1152,7 @@ class PatchInvestigationAgent:
                 "GC/intrusive-list/parent/sibling pointer left behind by an error or "
                 "cleanup path at freed_by. Unlink or nullify all back-references before "
                 "freeing (or fix ownership order) while preserving zero LeakSanitizer leaks.\n"
+                + uaf_brief
                 + ast_brief
             )
         if causal in {"stack_buffer_overflow", "heap_buffer_overflow"}:
@@ -1122,16 +1173,66 @@ class PatchInvestigationAgent:
         model = _llm_model_name(llm)
         by_model[model] = int(by_model.get(model, 0)) + 1
 
+    @staticmethod
+    def _compact_observed(
+        observed: Sequence[str],
+        *,
+        compact_context: bool = False,
+        keep_recent: int = 3,
+    ) -> str:
+        """Sliding-window observation compaction preserving runtime truth & recent reads.
+
+        Keeps the last ``keep_recent`` tool results intact (bounded per entry) and
+        compacts older read-only source dumps into dense structural summaries so
+        multi-step investigation does not suffer quadratic input-token blowup.
+        Runtime probes, ASan stacks, and error entries are preserved with higher
+        budgets even when older.
+        """
+        if not observed:
+            return "(none)"
+        items = list(observed)
+        if compact_context:
+            joined = "\n".join(items)
+            return joined[-2500:] if len(joined) > 2500 else joined
+        n = len(items)
+        cutoff = max(0, n - max(1, int(keep_recent)))
+        rendered: list[str] = []
+        for idx, entry in enumerate(items):
+            if idx >= cutoff:
+                rendered.append(entry[:4000] if len(entry) > 4000 else entry)
+                continue
+            low = entry[:120].lower()
+            if any(tag in low for tag in ("probe_runtime_values", "inspect_asan_stacks", "error", "rejected")):
+                rendered.append(entry[:1100] if len(entry) > 1100 else entry)
+                continue
+            if len(entry) <= 450:
+                rendered.append(entry)
+                continue
+            lines = entry.splitlines()
+            head = "\n".join(lines[:4])
+            tail = "\n".join(lines[-2:]) if len(lines) > 6 else ""
+            digest = f"{head}\n  ...[{len(lines)} lines, {len(entry)} chars compacted]..."
+            if tail:
+                digest += f"\n{tail}"
+            rendered.append(digest[:500])
+        out = "\n".join(rendered)
+        if len(out) > 14500:
+            out = "...[earlier observations compacted]\n" + out[-14400:]
+        return out
+
     def _prompt(self, task: str, observed: list[str], step: int) -> str:
         schema = json.dumps(self.investigator.tool_schema(), ensure_ascii=False)
         prior_observation = self.prior_observation
-        observed_text = "\n".join(observed) if observed else "(none)"
+        observed_text = self._compact_observed(
+            observed, compact_context=self.compact_context, keep_recent=3,
+        )
         if self.compact_context:
             # Final deep fallback is deliberately compact: previous diff and
             # precise failure evidence only, never a long multi-step transcript.
             prior_observation = prior_observation[:3000]
-            if len(observed_text) > 2500:
-                observed_text = observed_text[-2500:]
+        # Keep the entire static header + task + causal invariants + prior failure
+        # + OBSERVED prefix BEFORE the per-turn STEP footer so KV-cache prefix
+        # reuse remains high across turns.
         prompt = (
             "You are a vulnerability patch investigator. Work from the vulnerable "
             "source tree and real crash evidence only. Never claim a fix is "
@@ -1155,6 +1256,7 @@ class PatchInvestigationAgent:
             + self._causal_guidance
             + (f"LAST REAL FAILURE (must be addressed):\n{prior_observation}\n"
                if prior_observation else "")
+            + "OBSERVED:\n" + observed_text + "\n"
             + f"STEP {step}/{self.max_steps}\n"
             "You must call submit_patch_plan by the second-to-last step; "
             "further read-only calls after that are rejected.\n"
@@ -1170,7 +1272,6 @@ class PatchInvestigationAgent:
                 if self.max_steps >= 2 and step >= self.max_steps - 1
                 else ""
             )
-            + "OBSERVED:\n" + observed_text
         )
         if self.compact_context and len(prompt) > 24000:
             prompt = prompt[:23900] + "\n...[compact context truncated]\n"
@@ -1178,6 +1279,7 @@ class PatchInvestigationAgent:
 
     async def _forced_submit_arguments(
         self, prompt: str, totals: dict[str, Any],
+        *, temperature_override: float | None = None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
         """One forced ``submit_patch_plan`` native tool call.
 
@@ -1200,6 +1302,8 @@ class PatchInvestigationAgent:
             "reasoning_effort": "off",
             "extra_body": {"enable_thinking": False},
         }
+        if temperature_override is not None:
+            call_options["temperature"] = float(temperature_override)
         try:
             response = await submit_llm.chat_with_tools(
                 [LLMMessage(role="user", content=prompt)],
@@ -1244,6 +1348,7 @@ class PatchInvestigationAgent:
         probe_compile_failures = 0
         probe_fallback = ""
         probe_released = False
+        dup_rejections = 0
         llm_calls: dict[str, Any] = {
             "explorer": 0, "planner": 0, "by_model": {}}
         allowed = {
@@ -1295,7 +1400,10 @@ class PatchInvestigationAgent:
             forced_transport = False
             if use_forced:
                 forced_args, forced_meta = await self._forced_submit_arguments(
-                    prompt, llm_calls)
+                    prompt,
+                    llm_calls,
+                    temperature_override=0.45 if dup_rejections > 0 else None,
+                )
                 if forced_meta.get("refusal") is not None:
                     refusal = forced_meta["refusal"]
                     self.trace.append({
@@ -1479,16 +1587,33 @@ class PatchInvestigationAgent:
             self.trace.append(trace_entry)
             if tool == "submit_patch_plan" and status in {
                     "probe_required", "plan_has_no_edits", "edit_is_noop",
-                    "edit_path_unsafe", "edit_block_not_unique"}:
+                    "edit_path_unsafe", "edit_block_not_unique",
+                    "duplicate_patch_rejected"}:
                 # Not a plan and not a terminal answer: keep the loop alive so
                 # the model can take a probe, add real edits, include 3-5
-                # surrounding context lines + near_line to disambiguate, or
-                # correct an unsafe path and resubmit within budget.
+                # surrounding context lines + near_line to disambiguate, avoid
+                # repeating an already-failed diff, or correct an unsafe path
+                # and resubmit within budget.
                 self.last_compile = dict(result)
-                observed.append(
-                    f"step {step} submit_patch_plan -> {result}; "
-                    "resubmit with a unique 4-8 line old_block copied verbatim "
-                    "from read_lines (and near_line) that actually changes the file")
+                if status == "duplicate_patch_rejected":
+                    dup_rejections += 1
+                    edits_preview = "; ".join(
+                        f"{e.get('file')}:{str(e.get('new_block', ''))[:120]!r}"
+                        for e in (arguments.get("edits") or [])[:2]
+                        if isinstance(e, Mapping)
+                    )
+                    observed.append(
+                        f"step {step} submit_patch_plan -> DUPLICATE PATCH REJECTED "
+                        f"({result.get('error', '')}). FORBIDDEN ALREADY-TRIED EDIT: "
+                        f"{edits_preview}. You MUST submit a genuinely DIFFERENT edit "
+                        "(different site, guard, or synchronization strategy) — do NOT "
+                        "repeat this edit."
+                    )
+                else:
+                    observed.append(
+                        f"step {step} submit_patch_plan -> {result}; "
+                        "resubmit with a unique 4-8 line old_block copied verbatim "
+                        "from read_lines (and near_line) that actually changes the file")
                 continue
             if tool == "probe_runtime_values" and status == "compile_failed":
                 if probe_released:
@@ -1579,10 +1704,13 @@ class InvestigatorPatchGenerator:
         request_options: dict[str, object] | None = None,
         compact_context: bool = False,
         base_patch_text: str = "",
+        rejected_patch_digests: Sequence[str] | set[str] | None = None,
     ) -> PatchResult:
         active_source_root = self.source_root
         active_browser = self.browser
-        incremental_base = str(base_patch_text or "").strip()
+        incremental_base = str(base_patch_text or "")
+        if not incremental_base.strip():
+            incremental_base = ""
         incremental_error = ""
         work_dir = self.work_root / f"round-{max(1, int(round_index))}"
         if incremental_base:
@@ -1625,6 +1753,7 @@ class InvestigatorPatchGenerator:
             max_tool_calls=self.max_tool_calls,
             runtime=self.runtime,
             runtime_poc=self.runtime_poc,
+            rejected_patch_digests=rejected_patch_digests,
         )
         feedback = ""
         incremental_note = (
@@ -1638,35 +1767,48 @@ class InvestigatorPatchGenerator:
         )
         if compact_context:
             previous_diff = str(
-                getattr(previous_attempt, "diff_text", "") or "")[:3500]
-            previous_feedback = str(
-                getattr(previous_attempt, "feedback", "") or "")[:4000]
+                getattr(previous_attempt, "diff_text", "") or "")[:3000]
+            previous_feedback = (
+                "" if prior_observation else str(
+                    getattr(previous_attempt, "feedback", "") or "")[:3500]
+            )
             feedback = (
                 f"\nPrevious diff (round "
                 f"{getattr(previous_attempt, 'round_index', round_index - 1)}):\n"
                 f"```diff\n{previous_diff}\n```\n"
-                f"Previous real failure feedback:\n{previous_feedback}\n"
-                f"Previous reasons: {getattr(previous_attempt, 'reasons', ()) or ()}"
+                + (f"Previous real failure feedback:\n{previous_feedback}\n" if previous_feedback else "")
+                + f"Previous reasons: {getattr(previous_attempt, 'reasons', ()) or ()}"
             )
             task = (
                 f"project={project}\nround={round_index}\n"
                 f"root_cause={root_cause}\n"
                 f"crash_log_excerpt:\n{crash_log[:2000]}\n"
-                f"source_context:\n{source_context[:4500]}\n"
+                f"source_context:\n{source_context[:3200]}\n"
                 f"{incremental_note}{feedback}"
             )
         else:
-            if previous_attempt is not None:
+            # Avoid duplicating ``prior_observation`` inside ``task`` and keep
+            # the inline source snippet compact (the investigator has read_lines
+            # / search_text / find_callers on demand).
+            if previous_attempt is not None and not prior_observation:
                 feedback = (
                     f"\nPrevious real failure feedback: "
-                    f"{getattr(previous_attempt, 'feedback', '') or ''}\n"
+                    f"{str(getattr(previous_attempt, 'feedback', '') or '')[:3500]}\n"
                     f"Previous reasons: {getattr(previous_attempt, 'reasons', ()) or ()}"
+                )
+            elif previous_attempt is not None:
+                prev_diff = str(getattr(previous_attempt, "diff_text", "") or "")[:2200]
+                feedback = (
+                    f"\nPrevious failed diff (round "
+                    f"{getattr(previous_attempt, 'round_index', round_index - 1)} — do NOT resubmit verbatim):\n"
+                    f"```diff\n{prev_diff}\n```\n"
+                    if prev_diff else ""
                 )
             task = (
                 f"project={project}\nround={round_index}\n"
                 f"root_cause={root_cause}\n"
-                f"crash_log_excerpt:\n{crash_log[:2500]}\n"
-                f"source_context:\n{source_context[:12000]}\n"
+                f"crash_log_excerpt:\n{crash_log[:2200]}\n"
+                f"source_context (use read_lines for deeper code):\n{source_context[:3800]}\n"
                 f"{incremental_note}{feedback}"
             )
         result = await PatchInvestigationAgent(

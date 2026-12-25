@@ -187,7 +187,7 @@ def downstream_line_progression(
     new_site: str,
     outcome: object,
     *,
-    minimum_line_delta: int = 30,
+    minimum_line_delta: int = 10,
 ) -> dict[str, object] | None:
     """Classify a same-file line move without declaring the patch valid."""
     if not bool(getattr(outcome, "applied", False)):

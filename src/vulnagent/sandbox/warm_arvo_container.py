@@ -622,17 +622,27 @@ class WarmArvoContainer:
         return self.work_dir / self._snapshot_name
 
     def reset_src(self) -> ExecResult:
-        """Restore the last snapshot without reordering unchanged tree entries.
+        """Restore the pristine source tree without reordering unchanged entries.
 
-        Deleting the whole tree and re-extracting the tar changes directory
-        entry order inside the container's upper layer.  Projects whose build
-        files expand ``$(wildcard ...)`` then link object files in a different
-        order than the fresh validation container, producing a different but
-        semantically equivalent binary SHA-256.  Remove only paths that were
-        not present in the snapshot and
-        overwrite the rest in place with ``--no-overwrite-dir`` so pristine
-        image-layer directories keep their original entry order.
+        When ``overlay_build=True`` and ``sync_on_start=False`` the container
+        started directly from the image's pristine read-only lowerdir.
+        Compiling a candidate mutates overlayfs upperdir directories (creating
+        ``.o``/``.a`` build artifacts), which changes directory entry order for
+        ``$(wildcard ...)`` in subsequent rounds and breaks bit-for-bit
+        ``BehaviorReceipt`` parity with fresh validation containers.  Recreating
+        the container (~1.5s) restores the exact pristine image lowerdir cleanly.
         """
+        if self.overlay_build and not self.sync_on_start:
+            if self.running:
+                self.close()
+            self._closed = False
+            self.name = f"va-warm-{uuid.uuid4().hex[:10]}"
+            try:
+                self.start()
+            except WarmArvoContainerError as exc:
+                return ExecResult(1, str(exc))
+            self._src_dirty = False
+            return ExecResult(0, f"recreated pristine overlay container {self.name}")
         if not (self.work_dir / self._snapshot_name).is_file():
             raise WarmArvoContainerError("no source snapshot to restore")
         snapshot = f"/ws/{shlex.quote(self._snapshot_name)}"
@@ -774,11 +784,21 @@ class WarmArvoContainer:
     def apply_patch(self, patch_text: str, *, timeout: float = 120.0) -> ExecResult:
         patch_path = self.put_bytes("warm.patch.diff", str(patch_text).encode("utf-8"))
         self._src_dirty = True
-        return self.exec(
-            f"cd /src/{self.project} && patch -p1 --forward < /ws/"
-            f"{patch_path.name}",
-            timeout=timeout,
+        name = patch_path.name
+        # First try GNU patch --dry-run; if it fails solely due to CRLF vs LF
+        # target files (e.g. IBM decNumber.c), fall back cleanly to
+        # `git apply --ignore-space-change` so valid diffs apply cleanly without
+        # leaving half-applied hunks.
+        cmd = (
+            f"cd /src/{self.project} && ("
+            f"if patch -p1 --forward --dry-run < /ws/{name} > /tmp/va_warm_apply_chk.log 2>&1; then "
+            f"patch -p1 --forward < /ws/{name}; "
+            f"elif grep -qi 'different line endings' /tmp/va_warm_apply_chk.log "
+            f"&& git apply --ignore-space-change --check /ws/{name} >> /tmp/va_warm_apply_chk.log 2>&1; then "
+            f"git apply --ignore-space-change /ws/{name}; "
+            f"else cat /tmp/va_warm_apply_chk.log; exit 1; fi)"
         )
+        return self.exec(cmd, timeout=timeout)
 
     def _rebuild_normal(self, *, timeout: float = 900.0) -> ExecResult:
         """Drop profile-instrumented objects and rebuild the plain target."""
