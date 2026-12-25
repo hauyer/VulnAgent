@@ -1,0 +1,718 @@
+"""Reverse inter-procedural business-logic & authorization slice analyzer (0 LLM tokens).
+
+Classic injection slicers (``exec``/``sql``/``open``/``fetch``) miss the majority
+of modern server/agent vulnerabilities — authorization bypasses, privilege/scope
+escalations, allowlist/policy fail-open bugs, trust-boundary violations, and
+handler dispatch flaws.
+
+``BusinessLogicSliceAnalyzer`` operates purely on :class:`MultiLangProgramGraph`
+and public advisory prose (never reads ground-truth labels or answers):
+
+1. Locates candidate critical-operation symbols via IDF-weighted public-literal
+   and security-decision predicate scoring across indexed production code.
+2. Pinpoints the highest-signal decision/operation line inside each candidate
+   symbol (rather than stopping at the function declaration line).
+3. Walks reverse inter-procedural call edges (1..4 hops up) to connect each
+   critical operation back to its real public entry points / route / RPC handlers
+   (plus 0-hop entry-is-sink packets for self-contained exported handlers).
+4. Checks lightweight parameter-to-decision taint flow so untrusted-input flows
+   rank above constant-only utilities.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+import hashlib
+import math
+from pathlib import Path
+import re
+from typing import Any, Sequence
+
+from vulnagent.research.program_graph import (
+    MultiLangProgramGraph,
+    SymbolNode,
+    extract_content_anchor_literals,
+    extract_query_priority_terms,
+)
+
+__all__ = [
+    "BusinessLogicPacket",
+    "BusinessLogicReport",
+    "BusinessLogicSliceAnalyzer",
+    "analyze_business_logic",
+]
+
+_MAX_SOURCE_BYTES = 2 * 1024 * 1024
+_MAX_SNIPPET_CHARS = 1400
+_MAX_PACKETS = 60
+
+_DECISION_LINE_RE = re.compile(
+    r"\b(?:if\s*\(|return\b|allow|deny|forbid|reject|permit|auth|scope|scopes|"
+    r"role|roles|admin|owner|policy|guard|check|verify|validate|approve|approval|"
+    r"grant|revoke|escalat|trust|trusted|proxy|forward|dispatch|invoke|exec|"
+    r"spawn|sandbox|session|token|secret|header|origin|profile|platform|device|"
+    r"family|wrapper|carrier|safe|filter|match|startsWith|includes|has\(|reset|"
+    r"bypass|fail|open|block|restrict|visible|visibility|parent|sibling|sender|"
+    r"from|caller|write|read|delete|remove|update|set)\b",
+    re.IGNORECASE,
+)
+_NOISE_LINE_RE = re.compile(
+    r"^\s*(?://|/\*|\*|\*/|#|import\b|export\s+type\b|type\s+\w+\s*=|interface\s+\w+|"
+    r"console\.|logger\.|log\.|debug\(|trace\(|\}|\)\s*;?\s*$)",
+    re.IGNORECASE,
+)
+_PARAM_IDENT_RE = re.compile(r"\b([A-Za-z_$][A-Za-z0-9_$]{1,32})\b")
+_PARAM_STOPWORDS = frozenset({
+    "async", "function", "const", "let", "var", "def", "func", "public", "private",
+    "protected", "static", "readonly", "export", "default", "return", "void",
+    "string", "number", "boolean", "any", "unknown", "never", "null", "undefined",
+    "true", "false", "object", "array", "record", "promise", "partial", "required",
+    "self", "cls", "this", "type", "interface", "class", "extends", "implements",
+    "int", "str", "bool", "float", "dict", "list", "tuple", "set", "none", "optional",
+    "error", "context", "string", "byte", "bytes",
+})
+_UNTRUSTED_HINT_RE = re.compile(
+    r"\b(?:req|request|ctx|context|params|param|args|arg|input|payload|body|"
+    r"query|headers|header|msg|message|event|frame|cmd|command|action|profile|"
+    r"scope|scopes|sender|from|user|caller|client|node|device|session|token|"
+    r"url|path|target|host|origin|data|opts|options|cfg|config)\b",
+    re.IGNORECASE,
+)
+_ENTRY_NAME_RE = re.compile(
+    r"^(?:handle|dispatch|process|execute|run|resolve|serve|create|build|"
+    r"authorize|authenticate|check|verify|validate|evaluate|invoke|on|do|"
+    r"parse|route|mount|register|apply|reconcile|send|reset|set|get|post|"
+    r"put|delete|update)[A-Z_]",
+)
+_HANDLER_FILE_RE = re.compile(
+    r"(?:handler|route|router|server|gateway|middleware|auth|command|action|"
+    r"tool|proxy|session|approval|policy|dispatch|controller|endpoint|api|ws|rpc|mcp)",
+    re.IGNORECASE,
+)
+_GUARD_SIGNAL_RE = re.compile(
+    r"\b(?:requireScope|requireAuth|assertScope|verifyToken|verifySignature|"
+    r"isAllowed|checkPermission|hasScope|hasRole|authorize|allowlist|whitelist|"
+    r"timingSafeEqual|validatePath|isSafe|canonicalize|realpath|startsWith)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BusinessLogicPacket:
+    """One reverse-sliced business-logic/authz candidate with line-level provenance."""
+
+    packet_id: str
+    entry_kind: str
+    entry_label: str
+    entry_node: str
+    entry_file: str
+    entry_line: int
+    sink_kind: str
+    sink_symbol: str
+    sink_file: str
+    sink_line: int
+    call_path: tuple[str, ...]
+    hop_count: int
+    cwe_guess: str
+    taint_proven: bool
+    tainted_vars: tuple[str, ...]
+    matched_literals: tuple[str, ...]
+    guards: tuple[dict[str, Any], ...]
+    unguarded: bool
+    score: float
+    snippets: tuple[dict[str, Any], ...] = ()
+    edges: tuple[dict[str, Any], ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "packet_id": self.packet_id,
+            "entry_kind": self.entry_kind,
+            "entry_label": self.entry_label,
+            "entry_node": self.entry_node,
+            "entry_file": self.entry_file,
+            "entry_line": self.entry_line,
+            "sink_kind": self.sink_kind,
+            "sink_symbol": self.sink_symbol,
+            "sink_file": self.sink_file,
+            "sink_line": self.sink_line,
+            "call_path": list(self.call_path),
+            "hop_count": self.hop_count,
+            "cwe_guess": self.cwe_guess,
+            "taint_proven": self.taint_proven,
+            "tainted_vars": list(self.tainted_vars),
+            "matched_literals": list(self.matched_literals),
+            "guards": list(self.guards),
+            "unguarded": self.unguarded,
+            "score": self.score,
+            "snippets": list(self.snippets),
+            "edges": list(self.edges),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class BusinessLogicReport:
+    """Deterministic business-logic slicing output for one repository snapshot."""
+
+    root: str
+    packets: tuple[BusinessLogicPacket, ...] = ()
+    symbols_scored: int = 0
+    critical_candidates: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "root": self.root,
+            "packet_count": len(self.packets),
+            "symbols_scored": self.symbols_scored,
+            "critical_candidates": self.critical_candidates,
+            "packets": [p.as_dict() for p in self.packets],
+        }
+
+
+def _guess_cwe(query_text: str) -> str:
+    low = str(query_text or "").lower()
+    if any(k in low for k in ("privilege", "escalat", "特权", "提权", "admin", "scope")):
+        return "CWE-269"
+    if any(k in low for k in ("missing auth", "unauthenticated", "认证绕过", "授权缺失")):
+        return "CWE-862"
+    if any(k in low for k in ("auth", "allowlist", "allowfrom", "policy", "bypass", "越权", "授权", "审批")):
+        return "CWE-863"
+    if any(k in low for k in ("spoof", "origin", "signature", "integrity", "来源", "签名")):
+        return "CWE-345"
+    if any(k in low for k in ("exec", "rce", "command", "sandbox", "shell", "safebins")):
+        return "CWE-78"
+    if any(k in low for k in ("path", "traversal", "symlink", "file")):
+        return "CWE-22"
+    if any(k in low for k in ("ssrf", "proxy", "redirect", "url")):
+        return "CWE-918"
+    return "CWE-863"
+
+
+def _extract_param_names(signature: str, body_head: str = "") -> tuple[str, ...]:
+    """Extract formal parameter names from JS/TS/Python/Go/C function headers."""
+    text = str(signature or "")
+    if "(" not in text and body_head:
+        text = body_head.splitlines()[0] if body_head else ""
+    open_p = text.find("(")
+    if open_p < 0:
+        return ()
+    close_p = text.find(")", open_p + 1)
+    inner = text[open_p + 1 : close_p] if close_p > open_p else text[open_p + 1 :]
+    # Strip TS/Python type annotations after `:` while keeping destructured names.
+    names: list[str] = []
+    seen: set[str] = set()
+    for chunk in re.split(r"[,{}]", inner):
+        cleaned = chunk.strip()
+        if not cleaned:
+            continue
+        # Remove default value `= ...`
+        cleaned = cleaned.split("=", 1)[0].strip()
+        # Take identifier before `:` unless it looks like `{ key: alias }`
+        head = cleaned.split(":", 1)[0].strip().lstrip(".*&")
+        m = _PARAM_IDENT_RE.search(head)
+        if not m:
+            continue
+        ident = m.group(1)
+        if ident.lower() in _PARAM_STOPWORDS or len(ident) < 2:
+            continue
+        if ident not in seen:
+            seen.add(ident)
+            names.append(ident)
+        if len(names) >= 12:
+            break
+    return tuple(names)
+
+
+class BusinessLogicSliceAnalyzer:
+    """Reverse inter-procedural slicer for business-logic & authz vulnerabilities."""
+
+    def __init__(
+        self,
+        graph: MultiLangProgramGraph,
+        *,
+        query_text: str = "",
+        max_hops: int = 4,
+    ) -> None:
+        self.graph = graph
+        self.root = Path(graph.root).resolve()
+        self.query_text = str(query_text or getattr(graph, "query_text", "") or "")
+        self.max_hops = max(1, min(int(max_hops), 6))
+        self._file_cache: dict[str, tuple[str, list[str], str]] = {}
+
+    def _load_file(self, rel: str) -> tuple[str, list[str], str]:
+        cached = self._file_cache.get(rel)
+        if cached is not None:
+            return cached
+        path = (self.root / rel).resolve()
+        if not path.is_relative_to(self.root) or not path.is_file():
+            entry = ("", [], "")
+            self._file_cache[rel] = entry
+            return entry
+        try:
+            raw = path.read_bytes()[:_MAX_SOURCE_BYTES]
+        except OSError:
+            entry = ("", [], "")
+            self._file_cache[rel] = entry
+            return entry
+        text = raw.decode("utf-8", errors="replace")
+        entry = (text, text.splitlines(), hashlib.sha256(raw).hexdigest())
+        self._file_cache[rel] = entry
+        return entry
+
+    def _snippet(self, rel: str, start_line: int, end_line: int) -> dict[str, Any] | None:
+        _text, lines, digest = self._load_file(rel)
+        if not lines:
+            return None
+        s = max(1, int(start_line or 1))
+        e = max(s, min(len(lines), int(end_line or s)))
+        body = "\n".join(lines[s - 1 : e])
+        truncated = False
+        if len(body) > _MAX_SNIPPET_CHARS:
+            body = body[:_MAX_SNIPPET_CHARS]
+            truncated = True
+        return {
+            "file": rel,
+            "start_line": s,
+            "end_line": e,
+            "sha256": digest,
+            "text": body,
+            "truncated": truncated,
+        }
+
+    def _pinpoint_critical_lines(
+        self,
+        sym: SymbolNode,
+        lines: list[str],
+        lit_weights: Sequence[tuple[str, float, str]],
+        *,
+        max_points: int = 2,
+    ) -> list[tuple[int, list[str]]]:
+        """Pinpoint up to ``max_points`` non-adjacent decision/operation lines inside ``sym``."""
+        start = max(1, int(sym.start_line or 1))
+        end = min(len(lines), max(start, int(sym.end_line or start)))
+        if start > len(lines):
+            return [(start, [])]
+
+        body_low = [lines[ln - 1].lower() for ln in range(start, end + 1)]
+        n = len(body_low)
+        ranked: list[tuple[float, int, list[str]]] = []
+
+        for offset in range(n):
+            ln = start + offset
+            raw_line = lines[ln - 1]
+            if not raw_line.strip() or _NOISE_LINE_RE.match(raw_line):
+                continue
+            low = body_low[offset]
+            score = 0.0
+            hits: list[str] = []
+            for lit_low, weight, kind in lit_weights:
+                if lit_low in low:
+                    score += weight * (2.2 if kind in {"dotted", "compound", "camel"} else 1.3)
+                    hits.append(lit_low)
+            ctx_lo = max(0, offset - 2)
+            ctx_hi = min(n, offset + 3)
+            ctx_blob = " ".join(body_low[ctx_lo:ctx_hi])
+            for lit_low, weight, kind in lit_weights:
+                if lit_low not in hits and lit_low in ctx_blob:
+                    score += weight * 0.35
+            dec_hits = len(_DECISION_LINE_RE.findall(raw_line))
+            if dec_hits:
+                score += min(4.0, dec_hits * 1.1)
+            if re.search(r"\bif\s*\(|\breturn\b|\?.*:|===|!==|&&|\|\|", raw_line):
+                score += 1.2
+            if offset == 0:
+                score -= 2.0
+            ranked.append((score, ln, hits))
+
+        if not ranked:
+            return [(start, [])]
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        picked: list[tuple[int, list[str]]] = []
+        cap = max_points if n >= 35 else 1
+        for _sc, ln, hits in ranked:
+            if any(abs(ln - prev_ln) < 12 for prev_ln, _ in picked):
+                continue
+            picked.append((ln, hits))
+            if len(picked) >= cap:
+                break
+        return picked or [(start, [])]
+
+    def _check_taint(
+        self,
+        entry_sym: SymbolNode,
+        sink_sym: SymbolNode,
+        sink_line: int,
+        path_nodes: Sequence[SymbolNode],
+    ) -> tuple[bool, tuple[str, ...]]:
+        """Lightweight parameter-to-decision taint flow check along the slice."""
+        _etext, elines, _ = self._load_file(entry_sym.file)
+        e_head = "\n".join(elines[max(0, entry_sym.start_line - 1) : entry_sym.start_line + 2])
+        params = _extract_param_names(entry_sym.signature, e_head)
+
+        _stext, slines, _ = self._load_file(sink_sym.file)
+        win_lo = max(0, sink_line - 4)
+        win_hi = min(len(slines), sink_line + 3)
+        sink_win = "\n".join(slines[win_lo:win_hi])
+        sink_low = sink_win.lower()
+
+        matched: list[str] = []
+        for p in params:
+            if re.search(rf"\b{re.escape(p)}\b", sink_win):
+                matched.append(p)
+        if not matched:
+            # Check intermediate functions or common untrusted request/context carriers.
+            for m in _UNTRUSTED_HINT_RE.finditer(sink_win):
+                tok = m.group(0)
+                if tok not in matched:
+                    matched.append(tok)
+                if len(matched) >= 6:
+                    break
+        # Verify the sink window is not purely hardcoded string literals.
+        has_var_flow = bool(matched) and bool(
+            re.search(r"[A-Za-z_][A-Za-z0-9_]*\s*(?:\.|\[|\(|===|!==|==|!=|\?)", sink_low)
+        )
+        return has_var_flow, tuple(matched[:6])
+
+    def analyze(self, *, top_n: int | None = 20) -> BusinessLogicReport:
+        literals = extract_content_anchor_literals(self.query_text, max_literals=24)
+        priority_terms = extract_query_priority_terms(self.query_text, max_terms=20)
+        if not literals and not priority_terms:
+            return BusinessLogicReport(root=str(self.root))
+
+        # 1. Load indexed files and compute exact IDF across indexed files.
+        indexed_files = list(self.graph.files_indexed)
+        if not indexed_files:
+            return BusinessLogicReport(root=str(self.root))
+
+        lit_specs: list[tuple[str, str]] = []
+        seen_l: set[str] = set()
+        for lit, kind in literals:
+            low = lit.lower()
+            if low not in seen_l:
+                seen_l.add(low)
+                lit_specs.append((low, kind))
+        for term in priority_terms:
+            low = term.lower()
+            if len(low) >= 4 and low not in seen_l:
+                seen_l.add(low)
+                lit_specs.append((low, "term"))
+
+        doc_freq: dict[str, int] = {}
+        file_low_cache: dict[str, str] = {}
+        for rel in indexed_files:
+            text, _lines, _sha = self._load_file(rel)
+            if not text:
+                continue
+            tlow = text.lower()
+            file_low_cache[rel] = tlow
+            rlow = rel.lower()
+            for low, _kind in lit_specs:
+                if low in tlow or low in rlow:
+                    doc_freq[low] = doc_freq.get(low, 0) + 1
+
+        n_docs = max(1, len(file_low_cache))
+        kind_mult = {
+            "filename": 7.5,
+            "dotted": 5.5,
+            "compound": 4.2,
+            "camel": 3.8,
+            "term": 1.6,
+        }
+        lit_weights: list[tuple[str, float, str]] = []
+        filename_lits: list[str] = []
+        for low, kind in lit_specs:
+            df = doc_freq.get(low, 0)
+            if kind == "filename":
+                filename_lits.append(low)
+            if df == 0 and kind != "filename":
+                continue
+            if kind == "term" and df > max(35, int(n_docs * 0.22)):
+                continue
+            idf = math.log((n_docs + 1.0) / (df + 1.0)) + 0.3
+            rarity = 1.6 if (kind in {"dotted", "compound", "camel"} and df <= 25) else 1.0
+            lit_weights.append((low, kind_mult.get(kind, 1.5) * idf * rarity, kind))
+
+        if not lit_weights:
+            return BusinessLogicReport(root=str(self.root))
+
+        # 2. Score every callable symbol in the graph as a potential critical operation.
+        all_callables = [
+            sym
+            for sym in self.graph.symbols()
+            if sym.kind in {"function", "method", "route"} and sym.file and sym.language != "external"
+        ]
+        # Pre-filter files that hit at least one weighted literal or filename literal.
+        active_files: set[str] = set()
+        for rel, tlow in file_low_cache.items():
+            rlow = rel.lower()
+            if any(rlow.endswith("/" + fn) or rlow == fn for fn in filename_lits):
+                active_files.add(rel)
+                continue
+            if any(low in tlow or low in rlow for low, _w, _k in lit_weights):
+                active_files.add(rel)
+
+        scored_co: list[tuple[float, SymbolNode, int, list[str]]] = []
+        symbols_scored = 0
+        for sym in all_callables:
+            if sym.file not in active_files:
+                continue
+            _text, lines, _sha = self._load_file(sym.file)
+            if not lines:
+                continue
+            symbols_scored += 1
+            s = max(1, int(sym.start_line or 1))
+            e = min(len(lines), max(s, int(sym.end_line or s)))
+            body = "\n".join(lines[s - 1 : e])
+            body_low = body.lower()
+            name_low = f"{sym.file} {sym.qualname}".lower()
+            rel_low = sym.file.lower()
+
+            sym_score = 0.0
+            matched: list[str] = []
+            for fn in filename_lits:
+                if rel_low.endswith("/" + fn) or rel_low == fn:
+                    sym_score += 18.0
+                    matched.append(fn)
+            for low, weight, kind in lit_weights:
+                in_name = low in name_low
+                in_body = low in body_low
+                if in_name or in_body:
+                    mult = 1.8 if in_name else 1.0
+                    sym_score += weight * mult
+                    matched.append(low)
+            if sym_score <= 0:
+                continue
+            # Security-decision density bonus (cap so huge functions don't dominate).
+            dec_count = len(_DECISION_LINE_RE.findall(body[:6000]))
+            sym_score += min(6.0, dec_count * 0.45)
+            if _HANDLER_FILE_RE.search(sym.file):
+                sym_score += 2.0
+            # Slight preference for focused functions over 1000-line wrappers.
+            span = max(1, e - s + 1)
+            if span > 350:
+                sym_score *= 0.85
+
+            crit_points = self._pinpoint_critical_lines(sym, lines, lit_weights, max_points=2)
+            for idx_pt, (crit_line, line_lits) in enumerate(crit_points):
+                all_matched = list(dict.fromkeys([*line_lits, *matched]))[:8]
+                # Small tie-breaker so primary decision line ranks ahead of secondary block.
+                scored_co.append((sym_score - idx_pt * 0.35, sym, crit_line, all_matched))
+
+        scored_co.sort(key=lambda item: (-item[0], item[1].file, item[1].start_line, item[1].id))
+        # Enforce file diversity (<=4 critical candidates per file) so one noisy file
+        # cannot crowd out other subsystems.
+        top_co: list[tuple[float, SymbolNode, int, list[str]]] = []
+        per_file_co: dict[str, int] = {}
+        for item in scored_co:
+            f = item[1].file
+            if per_file_co.get(f, 0) >= 4:
+                continue
+            per_file_co[f] = per_file_co.get(f, 0) + 1
+            top_co.append(item)
+            if len(top_co) >= 36:
+                break
+        if not top_co:
+            return BusinessLogicReport(root=str(self.root), symbols_scored=symbols_scored)
+
+        # 3. Build reverse call index over ALL resolved call edges in the graph.
+        rev_edges: dict[str, list[tuple[str, int]]] = {}
+        for u, v, attrs in self.graph.graph.edges(data=True):
+            if not attrs.get("resolved"):
+                continue
+            su, sv = str(u), str(v)
+            if su == sv or sv.startswith("external:"):
+                continue
+            rev_edges.setdefault(sv, []).append((su, int(attrs.get("line", 0) or 0)))
+        for vals in rev_edges.values():
+            vals.sort()
+
+        route_handler_ids = {r.handler_id for r in self.graph.routes if r.handler_id}
+        public_api_ids = {a.node_id for a in self.graph.public_apis if a.node_id}
+        cwe_guess = _guess_cwe(self.query_text)
+
+        # Helper to score how strong a symbol is as an external/subsystem entry point.
+        def _entry_rank_bonus(node: SymbolNode, hops: int) -> tuple[float, str]:
+            bonus = 0.0
+            ekind = "caller"
+            if node.id in route_handler_ids or node.kind == "route":
+                bonus += 6.5
+                ekind = "route"
+            elif node.id in public_api_ids or node.exported:
+                bonus += 4.2
+                ekind = "public_api"
+            if _ENTRY_NAME_RE.match(node.name):
+                bonus += 2.5
+            if _HANDLER_FILE_RE.search(node.file):
+                bonus += 2.0
+            if not rev_edges.get(node.id):
+                bonus += 1.5
+            # Query-term match on entry file/name (e.g. `server-middleware.ts`, `commands-approve.ts`).
+            nlow = f"{node.file} {node.qualname}".lower()
+            for low, weight, _k in lit_weights[:10]:
+                if low in nlow:
+                    bonus += min(4.0, weight * 0.45)
+            # Prefer crisp 1-2 hop cross-file or intra-file entry->sink chains over 4-hop noise.
+            bonus += max(0.0, 2.0 - 0.45 * hops)
+            return bonus, ekind
+
+        packets: list[BusinessLogicPacket] = []
+        seen_pair_keys: set[tuple[str, int, str, int]] = set()
+
+        for co_score, co_sym, crit_line, matched_lits in top_co:
+            # BFS upward from co_sym to collect entry points up to max_hops.
+            candidates: list[tuple[float, str, SymbolNode, list[str]]] = []
+
+            # Always consider 0-hop self-contained packet if co_sym is exported/route/handler.
+            if (
+                co_sym.id in route_handler_ids
+                or co_sym.id in public_api_ids
+                or co_sym.exported
+                or co_sym.kind == "route"
+                or _ENTRY_NAME_RE.match(co_sym.name)
+            ):
+                eb, ek = _entry_rank_bonus(co_sym, 0)
+                candidates.append((co_score + eb, ek, co_sym, [co_sym.id]))
+
+            queue: deque[tuple[str, list[str]]] = deque([(co_sym.id, [co_sym.id])])
+            visited: set[str] = {co_sym.id}
+            while queue:
+                curr, rev_path = queue.popleft()
+                hops = len(rev_path) - 1
+                if hops >= self.max_hops:
+                    continue
+                for caller_id, _call_line in rev_edges.get(curr, ())[:24]:
+                    if caller_id in visited:
+                        continue
+                    visited.add(caller_id)
+                    caller_sym = self.graph.get_symbol(caller_id)
+                    if caller_sym is None or caller_sym.kind == "external":
+                        continue
+                    fwd_path = list(reversed([*rev_path, caller_id]))
+                    eb, ek = _entry_rank_bonus(caller_sym, hops + 1)
+                    # Cross-file entry -> critical_operation chain gets a strong structural bonus.
+                    cross_bonus = 3.0 if caller_sym.file != co_sym.file else 1.2
+                    candidates.append((co_score + eb + cross_bonus, ek, caller_sym, fwd_path))
+                    if hops + 1 < self.max_hops and len(visited) < 80:
+                        queue.append((caller_id, [*rev_path, caller_id]))
+
+            candidates.sort(key=lambda item: (-item[0], len(item[3]), item[2].file, item[2].start_line))
+            # Emit up to 2 distinct best entry points per critical line (keeps diversity high).
+            emitted_for_co = 0
+            for raw_score, ekind, entry_sym, fwd_path in candidates:
+                pair_key = (entry_sym.file, entry_sym.start_line, co_sym.file, crit_line)
+                if pair_key in seen_pair_keys:
+                    continue
+                seen_pair_keys.add(pair_key)
+
+                path_nodes = [
+                    n for nid in fwd_path if (n := self.graph.get_symbol(nid)) is not None
+                ]
+                taint_proven, tainted_vars = self._check_taint(
+                    entry_sym, co_sym, crit_line, path_nodes
+                )
+                final_score = raw_score + (2.5 if taint_proven else -1.0)
+
+                snippets: list[dict[str, Any]] = []
+                guards: list[dict[str, Any]] = []
+                for pnode in path_nodes[:4]:
+                    sn = self._snippet(pnode.file, pnode.start_line, min(pnode.end_line, pnode.start_line + 45))
+                    if sn is not None:
+                        snippets.append(sn)
+                        for gm in _GUARD_SIGNAL_RE.finditer(sn["text"]):
+                            guards.append({
+                                "kind": "business_logic",
+                                "pattern": gm.group(0),
+                                "file": pnode.file,
+                                "line": pnode.start_line + sn["text"].count("\n", 0, gm.start()),
+                                "source_sha256": sn["sha256"],
+                            })
+                            if len(guards) >= 6:
+                                break
+                edges_out: list[dict[str, Any]] = []
+                for left, right in zip(fwd_path, fwd_path[1:]):
+                    attrs = self.graph.graph.get_edge_data(left, right) or {}
+                    edges_out.append({
+                        "caller": left,
+                        "callee": right,
+                        "line": int(attrs.get("line", 0) or 0),
+                        "resolved": bool(attrs.get("resolved", False)),
+                    })
+                seed_str = f"bl|{entry_sym.id}|{co_sym.id}|{crit_line}|{'->'.join(fwd_path)}"
+                pid = "logic-" + hashlib.sha256(seed_str.encode("utf-8")).hexdigest()[:16]
+                packets.append(BusinessLogicPacket(
+                    packet_id=pid,
+                    entry_kind=ekind,
+                    entry_label=f"{entry_sym.qualname} ({entry_sym.file}:{entry_sym.start_line})",
+                    entry_node=entry_sym.id,
+                    entry_file=entry_sym.file,
+                    entry_line=entry_sym.start_line,
+                    sink_kind="business_logic",
+                    sink_symbol=co_sym.qualname,
+                    sink_file=co_sym.file,
+                    sink_line=crit_line,
+                    call_path=tuple(fwd_path),
+                    hop_count=max(0, len(fwd_path) - 1),
+                    cwe_guess=cwe_guess,
+                    taint_proven=taint_proven,
+                    tainted_vars=tainted_vars,
+                    matched_literals=tuple(matched_lits),
+                    guards=tuple(guards),
+                    unguarded=not guards,
+                    score=round(final_score, 4),
+                    snippets=tuple(snippets),
+                    edges=tuple(edges_out),
+                ))
+                emitted_for_co += 1
+                if emitted_for_co >= 2:
+                    break
+
+        packets.sort(
+            key=lambda p: (
+                -p.score,
+                p.hop_count,
+                p.entry_file,
+                p.entry_line,
+                p.sink_file,
+                p.sink_line,
+            )
+        )
+        # Keep sink-file diversity in the final Top-N budget (<=5 per sink_file).
+        diverse: list[BusinessLogicPacket] = []
+        sink_file_counts: dict[str, int] = {}
+        overflow: list[BusinessLogicPacket] = []
+        for pkt in packets:
+            if sink_file_counts.get(pkt.sink_file, 0) < 5:
+                sink_file_counts[pkt.sink_file] = sink_file_counts.get(pkt.sink_file, 0) + 1
+                diverse.append(pkt)
+            else:
+                overflow.append(pkt)
+        packets = diverse + overflow
+        if top_n is not None:
+            packets = packets[: max(0, int(top_n))]
+        return BusinessLogicReport(
+            root=str(self.root),
+            packets=tuple(packets[:_MAX_PACKETS]),
+            symbols_scored=symbols_scored,
+            critical_candidates=len(top_co),
+        )
+
+
+def analyze_business_logic(
+    root: str | Path,
+    *,
+    graph: MultiLangProgramGraph | None = None,
+    query_text: str = "",
+    max_hops: int = 4,
+    top_n: int | None = 20,
+) -> BusinessLogicReport:
+    """Convenience wrapper matching ``slice_repository`` and ``analyze_auth_matrix``."""
+    from vulnagent.research.program_graph import build_program_graph
+
+    resolved = (
+        graph
+        if graph is not None
+        else build_program_graph(root, prioritize_core=True, query_text=query_text)
+    )
+    return BusinessLogicSliceAnalyzer(
+        resolved, query_text=query_text, max_hops=max_hops
+    ).analyze(top_n=top_n)

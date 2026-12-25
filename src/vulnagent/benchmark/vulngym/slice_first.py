@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from vulnagent.llm.base import provider_attempt_dicts
 from vulnagent.research.auth_matrix_analyzer import AuthMatrixAnalyzer
+from vulnagent.research.business_logic_analyzer import BusinessLogicSliceAnalyzer
 from vulnagent.research.config_surface_analyzer import ConfigSurfaceAnalyzer
 from vulnagent.research.program_graph import (
     PRODUCTION_FILTER_VERSION,
@@ -48,12 +49,13 @@ def build_audit_bundle(
     top_auth: int = 20,
     top_slices: int = 25,
     top_config: int = 5,
+    top_logic: int = 20,
     query_text: str = "",
 ) -> dict[str, Any]:
-    """Run the three deterministic surfaces and return a compact audit bundle.
+    """Run the four deterministic surfaces and return a compact audit bundle.
 
-    Default ``max_files=800`` with ``prioritize_core=True`` uses advisory-aware
-    stratified file selection so bounded file budgets cover public-advisory
+    Default ``max_files=800`` with ``prioritize_core=True`` uses content-anchored
+    and stratified file selection so bounded file budgets cover public-advisory
     subsystems and security boundaries instead of stopping alphabetically.
     ``program_graph`` is returned as a reuse reference for the in-memory L3
     trace; callers must not JSON-serialize it.
@@ -73,8 +75,15 @@ def build_audit_bundle(
     auth_matrix = AuthMatrixAnalyzer(graph).analyze(top_n=top_auth)
     auth_seconds = round(time.perf_counter() - auth_started, 3)
     slice_started = time.perf_counter()
-    slice_report = InterprocSliceEngine(graph, max_hops=max_hops).analyze(top_n=top_slices)
+    slice_report = InterprocSliceEngine(
+        graph, max_hops=max_hops, query_text=query_text,
+    ).analyze(top_n=top_slices)
     slice_seconds = round(time.perf_counter() - slice_started, 3)
+    logic_started = time.perf_counter()
+    logic_report = BusinessLogicSliceAnalyzer(
+        graph, query_text=query_text, max_hops=max_hops + 1,
+    ).analyze(top_n=top_logic)
+    logic_seconds = round(time.perf_counter() - logic_started, 3)
     config_started = time.perf_counter()
     config_report = ConfigSurfaceAnalyzer(root).analyze(top_n=top_config)
     config_seconds = round(time.perf_counter() - config_started, 3)
@@ -84,6 +93,7 @@ def build_audit_bundle(
         "root": str(root),
         "auth_gaps": [packet.as_dict() for packet in auth_matrix.gaps],
         "slices": [packet.as_dict() for packet in slice_report.packets],
+        "business_logic": [packet.as_dict() for packet in logic_report.packets],
         "configs": [packet.as_dict() for packet in config_report.packets],
         "summary": {
             "scan_filter": PRODUCTION_FILTER_VERSION,
@@ -100,6 +110,9 @@ def build_audit_bundle(
             "slice_packets_total": len(slice_report.packets),
             "slice_packets_emitted": min(top_slices, len(slice_report.packets)),
             "slice_sinks": _count_cwes(packet.sink_kind for packet in slice_report.packets),
+            "business_logic": len(logic_report.packets),
+            "business_logic_packets_total": len(logic_report.packets),
+            "business_logic_packets_emitted": min(top_logic, len(logic_report.packets)),
             "configs": len(config_report.packets),
             "config_packets_total": len(config_report.packets),
             "config_packets_emitted": min(top_config, len(config_report.packets)),
@@ -112,6 +125,7 @@ def build_audit_bundle(
                 "program_graph": graph_seconds,
                 "auth_matrix": auth_seconds,
                 "slice_engine": slice_seconds,
+                "business_logic": logic_seconds,
                 "config_surface": config_seconds,
             },
         },
@@ -179,13 +193,17 @@ def packet_guard_context(packet: Mapping[str, Any], kind: str) -> str:
             if snippet_line:
                 parts.append("sibling_code=" + snippet_line)
         return " | ".join(parts)[:900]
-    if kind == "slice":
+    if kind in {"slice", "business_logic"}:
         guards = packet.get("guards") or []
         guard_text = ",".join(str(item.get("pattern") or "") for item in guards[:4]) or "none"
         path = " -> ".join(str(item) for item in (packet.get("call_path") or [])[:6])
+        taint_note = (
+            f" taint_proven={packet.get('taint_proven')} vars={','.join(packet.get('tainted_vars') or ())[:60]}"
+            if kind == "business_logic" else ""
+        )
         return (
-            f"slice_packet cwe={packet.get('cwe_guess')} sink_kind={packet.get('sink_kind')} "
-            f"unguarded={packet.get('unguarded')} guards={guard_text} "
+            f"{kind}_packet cwe={packet.get('cwe_guess')} sink_kind={packet.get('sink_kind')} "
+            f"unguarded={packet.get('unguarded')} guards={guard_text}{taint_note} "
             f"path={path} sink={packet.get('sink_symbol')}@"
             f"{packet.get('sink_file')}:{packet.get('sink_line')}"
         )[:900]
@@ -202,6 +220,7 @@ def format_packet_brief(
     max_auth: int = 20,
     max_slices: int = 25,
     max_configs: int = 5,
+    max_logic: int = 15,
     max_chars: int | None = None,
 ) -> str:
     """Render the deterministic packet inventory into the explorer prompt.
@@ -215,20 +234,38 @@ def format_packet_brief(
         return ""
     all_auth = list(bundle.get("auth_gaps") or [])
     all_slices = list(bundle.get("slices") or [])
+    all_logic = list(bundle.get("business_logic") or [])
     all_configs = list(bundle.get("configs") or [])
     auth_gaps = all_auth[:max_auth]
     slices = all_slices[:max_slices]
+    logic_pkts = all_logic[:max_logic]
     configs = all_configs[:max_configs]
     summary = bundle.get("summary") if isinstance(bundle.get("summary"), Mapping) else {}
     auth_total = int(summary.get("auth_gap_packets_total", len(all_auth)) or 0)
     slice_total = int(summary.get("slice_packets_total", len(all_slices)) or 0)
+    logic_total = int(summary.get("business_logic_packets_total", len(all_logic)) or 0)
     config_total = int(summary.get("config_packets_total", len(all_configs)) or 0)
     lines: list[str] = [
         "Deterministic Slice-First audit packets (0-token static facts; "
         "verify exact 1-based lines with code.read_lines/read_symbol):",
         f"PACKET INVENTORY auth_gaps={len(auth_gaps)}/{auth_total} "
-        f"slices={len(slices)}/{slice_total} configs={len(configs)}/{config_total}",
+        f"slices={len(slices)}/{slice_total} "
+        f"business_logic={len(logic_pkts)}/{logic_total} "
+        f"configs={len(configs)}/{config_total}",
     ]
+    if logic_pkts:
+        lines.append(
+            f"BUSINESS-LOGIC / AUTHZ REVERSE SLICES ({len(logic_pkts)}/{logic_total} emitted; "
+            "entry -> decision/policy critical operation):")
+        for packet in logic_pkts:
+            lines.append(
+                f"- [{packet.get('cwe_guess')} score={packet.get('score')} "
+                f"taint={packet.get('taint_proven')} hops={packet.get('hop_count')}] "
+                f"{packet.get('entry_label')} @ {packet.get('entry_file')}:"
+                f"{packet.get('entry_line')} -> {packet.get('sink_symbol')} @ "
+                f"{packet.get('sink_file')}:{packet.get('sink_line')} "
+                f"lits={','.join((packet.get('matched_literals') or ())[:4])}"
+            )
     if auth_gaps:
         lines.append(
             f"AUTH GAP PACKETS ({len(auth_gaps)}/{auth_total} emitted; ranked; "
@@ -300,7 +337,8 @@ def packet_seed_candidates(
     max_auth: int = 12,
     max_slices: int = 12,
     max_configs: int = 5,
-    max_seeds: int = 24,
+    max_logic: int = 14,
+    max_seeds: int = 28,
 ) -> list[dict[str, Any]]:
     """Convert top packet locations into disk-validated candidate seeds."""
     if not isinstance(bundle, Mapping):
@@ -346,6 +384,17 @@ def packet_seed_candidates(
             "packet_score": float(packet.get("score") or 0.0),
         })
 
+    for packet in list(bundle.get("business_logic") or [])[:max_logic]:
+        ep_file = str(packet.get("entry_file") or "")
+        ep_line = int(packet.get("entry_line") or 0)
+        co_file = str(packet.get("sink_file") or ep_file)
+        co_line = int(packet.get("sink_line") or 0)
+        note = (
+            f"{packet.get('cwe_guess')} business_logic -> {packet.get('sink_symbol')} "
+            f"hops={packet.get('hop_count')} taint={packet.get('taint_proven')}"
+        )
+        _add(kind="business_logic", packet=packet, ep_file=ep_file, ep_line=ep_line,
+             co_file=co_file, co_line=co_line, note=note)
     for packet in list(bundle.get("auth_gaps") or [])[:max_auth]:
         route = packet.get("route") or {}
         ep_file = str(route.get("file") or "")
@@ -400,7 +449,12 @@ def validate_pair_on_disk(
 
 def _packet_review_entries(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    for kind, key in (("auth_gap", "auth_gaps"), ("slice", "slices"), ("config", "configs")):
+    for kind, key in (
+        ("business_logic", "business_logic"),
+        ("auth_gap", "auth_gaps"),
+        ("slice", "slices"),
+        ("config", "configs"),
+    ):
         for idx, packet in enumerate(list(bundle.get(key) or [])):
             if not isinstance(packet, Mapping):
                 continue
@@ -417,7 +471,7 @@ def _packet_review_entries(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
                     f"missing_ownership={packet.get('missing_ownership')} "
                     f"reason={str(packet.get('reason') or '')[:140]}"
                 )
-            elif kind == "slice":
+            elif kind in {"slice", "business_logic"}:
                 ep_file = str(packet.get("entry_file") or "")
                 ep_line = int(packet.get("entry_line") or 0)
                 co_file = str(packet.get("sink_file") or ep_file)

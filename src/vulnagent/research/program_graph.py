@@ -999,6 +999,7 @@ class _RawCall:
     caller_key: int
     callee: str
     line: int
+    callback_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1007,6 +1008,7 @@ class _ImportBinding:
     module: str
     imported: str | None = None
     is_module_alias: bool = False
+    is_reexport: bool = False
 
 
 @dataclass(slots=True)
@@ -1018,6 +1020,7 @@ class _RawFile:
     routes: list[_RawRoute] = field(default_factory=list)
     calls: list[_RawCall] = field(default_factory=list)
     imports: list[_ImportBinding] = field(default_factory=list)
+    fptr_bindings: list[tuple[str, str]] = field(default_factory=list)
     error: str = ""
     _next_key: int = 0
 
@@ -1055,7 +1058,7 @@ def _normalize_callee(text: str) -> str:
 
 
 def _split_qualified(ref: str) -> list[str]:
-    parts = [part for part in re.split(r"::|\.", ref.strip()) if part]
+    parts = [part for part in re.split(r"::|->|\.", ref.strip()) if part]
     if parts and parts[0] in {"self", "this"} and len(parts) > 1:
         parts = parts[1:]
     return parts
@@ -1650,6 +1653,33 @@ def _parse_js_imports(raw: _RawFile, source: str) -> None:
                 is_module_alias=True,
             ))
 
+    # Barrel re-exports: `export { a, b as c } from "./sub.js"` and `export * from "./sub.js"`.
+    for match in re.finditer(
+        r"""(?m)^\s*export\s+\{\s*([^}]+)\s*\}\s+from\s+['"]([^'"]+)['"]""",
+        source,
+    ):
+        body = match.group(1)
+        module = match.group(2).strip()
+        for item in body.split(","):
+            text = re.sub(r"^type\s+", "", item.strip())
+            if not text:
+                continue
+            parts = re.split(r"\s+as\s+", text)
+            imported = parts[0].strip()
+            local = parts[1].strip() if len(parts) > 1 else imported
+            if imported and local:
+                raw.imports.append(_ImportBinding(
+                    local=local, module=module, imported=imported, is_reexport=True,
+                ))
+    for match in re.finditer(
+        r"""(?m)^\s*export\s+\*\s+from\s+['"]([^'"]+)['"]""",
+        source,
+    ):
+        module = match.group(1).strip()
+        raw.imports.append(_ImportBinding(
+            local="*", module=module, imported="*", is_reexport=True,
+        ))
+
 
 def _parse_js(rel: str, source: str) -> _RawFile:
     raw = _RawFile(file=rel, language="typescript" if rel.endswith((".ts", ".tsx")) else "javascript", source=source)
@@ -2006,6 +2036,53 @@ def _parse_js(rel: str, source: str) -> _RawFile:
                 middlewares=(),
             ))
 
+    # 5c. Object-literal RPC/WS/MCP handler maps (`"method.name": async (...) => { ... }`).
+    obj_handler_re = re.compile(
+        r"""(?m)^[ \t]*(['"])([A-Za-z0-9_.:/-]{3,64})\1\s*:\s*"""
+        r"""(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::\s*[^=>{;\n]+)?=>)\s*\{"""
+    )
+    _handler_key_hint_re = re.compile(
+        r"(?:[./_-]|^(?:get|set|create|delete|update|reset|list|run|exec|"
+        r"send|handle|node|session|browser|config|auth|approve|invoke|proxy))",
+        re.IGNORECASE,
+    )
+    for match in obj_handler_re.finditer(source):
+        key_name = match.group(2)
+        if not _handler_key_hint_re.search(key_name):
+            continue
+        brace = source.find("{", match.end() - 1, match.end() + 1)
+        if brace < 0 or brace >= len(masked) or masked[brace] != "{":
+            continue
+        body_end = _find_matching(masked, brace, "{", "}")
+        if body_end < 0:
+            continue
+        line = _line(match.start())
+        route_path = f"handler://{key_name}"
+        handler_name = key_name
+        handler_key = raw.add_symbol(
+            name=handler_name,
+            qualname=f"<handler {key_name}@{line}>",
+            kind="route",
+            start_line=line,
+            end_line=_line(body_end),
+            exported=True,
+            public_api=True,
+            signature=_trim_signature(lines[line - 1]) if line <= len(lines) else f"HANDLER {route_path}",
+        ).key
+        body_ranges[handler_key] = (brace, body_end + 1)
+        route_key = ("HANDLER", route_path, line, handler_name)
+        if route_key not in seen_routes:
+            seen_routes.add(route_key)
+            raw.routes.append(_RawRoute(
+                method="HANDLER",
+                path=route_path,
+                line=line,
+                framework="rpc_ws_mcp",
+                handler_name=handler_name,
+                handler_key=handler_key,
+                middlewares=(),
+            ))
+
     # 6. Call extraction from every function/method/route body.
     call_re = re.compile(
         r"(?<![\w$.])(?:new\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\("
@@ -2224,6 +2301,50 @@ def _extract_c_declarator(node: Any, raw_bytes: bytes) -> tuple[str, str]:
     return "", ""
 
 
+def _extract_c_fptr_target(node: Any, raw_bytes: bytes) -> str:
+    """Extract a function identifier from ``func``, ``&func``, or ``(fn_t)func``."""
+    cur = node
+    for _ in range(4):
+        if cur is None:
+            return ""
+        ntype = cur.type
+        if ntype == "identifier":
+            return _ts_text(cur, raw_bytes).strip()
+        if ntype == "qualified_identifier":
+            txt = _ts_text(cur, raw_bytes).strip()
+            return txt.rsplit("::", 1)[-1].strip()
+        if ntype in {"pointer_expression", "cast_expression", "parenthesized_expression"}:
+            inner = cur.child_by_field_name("argument") or cur.child_by_field_name("value")
+            if inner is None:
+                children = [c for c in (getattr(cur, "children", ()) or ()) if getattr(c, "is_named", False)]
+                inner = children[-1] if children else None
+            cur = inner
+            continue
+        break
+    return ""
+
+
+def _record_c_fptr_binding(raw: _RawFile, node: Any, raw_bytes: bytes) -> None:
+    ntype = node.type
+    if ntype == "assignment_expression":
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if left is not None and left.type == "field_expression" and right is not None:
+            field_node = left.child_by_field_name("field")
+            field_name = _ts_text(field_node, raw_bytes).strip() if field_node is not None else ""
+            target_fn = _extract_c_fptr_target(right, raw_bytes)
+            if field_name and target_fn and len(target_fn) >= 3:
+                raw.fptr_bindings.append((field_name, target_fn))
+    elif ntype == "initializer_pair":
+        desig = node.child_by_field_name("designator")
+        val = node.child_by_field_name("value")
+        if desig is not None and val is not None:
+            dtxt = _ts_text(desig, raw_bytes).strip().lstrip(".")
+            target_fn = _extract_c_fptr_target(val, raw_bytes)
+            if dtxt and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", dtxt) and target_fn and len(target_fn) >= 3:
+                raw.fptr_bindings.append((dtxt, target_fn))
+
+
 def _extract_c_calls(raw: _RawFile, caller_key: int, body: Any, raw_bytes: bytes) -> None:
     keep = _ts_keepalive()
     stack = [body]
@@ -2231,7 +2352,8 @@ def _extract_c_calls(raw: _RawFile, caller_key: int, body: Any, raw_bytes: bytes
         node = stack.pop()
         if node is None:
             continue
-        if node.type == "call_expression":
+        ntype = node.type
+        if ntype == "call_expression":
             fn = node.child_by_field_name("function")
             if fn is not None:
                 callee = _normalize_callee(_ts_text(fn, raw_bytes))
@@ -2241,6 +2363,34 @@ def _extract_c_calls(raw: _RawFile, caller_key: int, body: Any, raw_bytes: bytes
                         callee=callee,
                         line=node.start_point[0] + 1,
                     ))
+            # C/C++ higher-order callback registration: function identifiers
+            # passed as call arguments (e.g. ``pthread_create(..., worker, ...)``,
+            # ``register_format(..., rar5_read_data, ...)``, ``qsort(..., cmp)``).
+            args = node.child_by_field_name("arguments")
+            if args is not None:
+                for arg in getattr(args, "children", ()) or ():
+                    if not getattr(arg, "is_named", False):
+                        continue
+                    if arg.type not in {
+                        "identifier", "qualified_identifier",
+                        "pointer_expression", "cast_expression", "parenthesized_expression",
+                    }:
+                        continue
+                    cb_name = _extract_c_fptr_target(arg, raw_bytes)
+                    if (
+                        cb_name
+                        and len(cb_name) >= 3
+                        and not cb_name.isupper()
+                        and cb_name not in {"true", "false", "null", "nullptr", "this", "self"}
+                    ):
+                        raw.calls.append(_RawCall(
+                            caller_key=caller_key,
+                            callee=cb_name,
+                            line=arg.start_point[0] + 1,
+                            callback_only=True,
+                        ))
+        elif ntype in {"assignment_expression", "initializer_pair"}:
+            _record_c_fptr_binding(raw, node, raw_bytes)
         for child in reversed(getattr(node, "children", []) or []):
             stack.append(child)
 
@@ -2316,6 +2466,10 @@ def _parse_c_cpp(rel: str, source: str, language: str) -> _RawFile:
                             signature=_trim_signature(header),
                         )
                         _extract_c_calls(raw, symbol.key, node, raw_bytes)
+            elif ntype == "initializer_pair":
+                _record_c_fptr_binding(raw, node, raw_bytes)
+                for child in reversed(getattr(node, "children", []) or []):
+                    stack.append((child, current_class))
             else:
                 for child in reversed(getattr(node, "children", []) or []):
                     stack.append((child, current_class))
@@ -2372,6 +2526,7 @@ class MultiLangProgramGraph:
         self._py_module_index: dict[str, list[str]] = {}
         self._method_index: dict[tuple[str, str], list[SymbolNode]] = {}
         self._go_dir_index: dict[tuple[str, str], list[SymbolNode]] = {}
+        self._c_fptr_index: dict[str, list[str]] = {}
         self._call_resolve_cache: dict[tuple[str, str, str], str | None] = {}
         self._routes: tuple[RouteSpec, ...] = ()
         self._public_apis: tuple[PublicAPI, ...] = ()
@@ -2489,17 +2644,61 @@ class MultiLangProgramGraph:
             nodes.sort(key=lambda item: (item.file, item.start_line, item.id))
         for nodes in self._go_dir_index.values():
             nodes.sort(key=lambda item: (item.file, item.start_line, item.id))
+
+        # Build field-based C/C++ function-pointer dispatch table (vtable / callbacks).
+        fptr_map: dict[str, set[str]] = {}
+        for raw in self._raw_files:
+            if raw.language not in {"c", "cpp"} or not raw.fptr_bindings:
+                continue
+            for field_name, target_fn in raw.fptr_bindings:
+                targets = [
+                    nid
+                    for nid in self._by_name.get(target_fn, ())
+                    if nid in self._nodes
+                    and self._nodes[nid].kind in {"function", "method"}
+                    and self._nodes[nid].language in {"c", "cpp"}
+                ]
+                if targets:
+                    fptr_map.setdefault(field_name, set()).update(targets)
+        self._c_fptr_index = {k: sorted(v) for k, v in fptr_map.items()}
+
         # Resolve calls and add edges.
         for raw in self._raw_files:
             for call in raw.calls:
                 caller_id = self._key_to_id.get((raw.file, call.caller_key))
                 if not caller_id:
                     continue
+                if call.callback_only:
+                    # Only emit callback-argument edges when the argument resolves
+                    # to a real internal C/C++ function/method (never external nodes).
+                    cb_id = self._find_in_file(raw.file, call.callee)
+                    if cb_id is None and len(call.callee) >= 6 and (
+                        "_" in call.callee or any(ch.isupper() for ch in call.callee[1:])
+                    ):
+                        cand = self._resolve_call(raw.file, call.callee, caller_id)
+                        if cand and not cand.startswith("external:"):
+                            cb_id = cand
+                    if cb_id and cb_id != caller_id:
+                        node_obj = self._nodes.get(cb_id)
+                        if (
+                            node_obj is not None
+                            and node_obj.kind in {"function", "method"}
+                            and node_obj.language in {"c", "cpp"}
+                        ):
+                            self._add_edge(caller_id, cb_id, call.line, True)
+                    continue
                 callee_id = self._resolve_call(raw.file, call.callee, caller_id)
-                resolved = bool(callee_id and not callee_id.startswith("external:"))
-                if not callee_id:
-                    callee_id = self._ensure_external(call.callee)
-                self._add_edge(caller_id, callee_id, call.line, resolved)
+                if callee_id and not callee_id.startswith("external:"):
+                    self._add_edge(caller_id, callee_id, call.line, True)
+                    continue
+                if raw.language in {"c", "cpp"}:
+                    multi = self._resolve_c_cpp_multi(raw.file, call.callee, caller_id)
+                    if multi:
+                        for tgt_id in multi:
+                            self._add_edge(caller_id, tgt_id, call.line, True)
+                        continue
+                ext_id = callee_id or self._ensure_external(call.callee)
+                self._add_edge(caller_id, ext_id, call.line, False)
 
         # Resolve route handlers and freeze route view.
         routes: list[RouteSpec] = []
@@ -2616,12 +2815,32 @@ class MultiLangProgramGraph:
             return _resolve_ts_relative_spec(caller_file, spec, self._indexed_set)
         return None
 
-    def _find_in_file(self, file: str, name: str, *, prefer: str = "callable") -> str | None:
+    def _find_in_file(
+        self,
+        file: str,
+        name: str,
+        *,
+        prefer: str = "callable",
+        _depth: int = 0,
+    ) -> str | None:
         candidates = self._symbols_by_file.get(file, [])
         matches = [item for item in candidates if item.name == name]
         if not matches:
             matches = [item for item in candidates if item.qualname == name]
         if not matches:
+            if _depth < 2:
+                for binding in self._imports.get(file, ()):
+                    if not binding.is_reexport:
+                        continue
+                    if binding.imported == "*" or binding.local == name:
+                        target_file = self._resolve_module_file(file, binding.module)
+                        if target_file and target_file != file:
+                            target_name = name if binding.imported == "*" else (binding.imported or name)
+                            found = self._find_in_file(
+                                target_file, target_name, prefer=prefer, _depth=_depth + 1
+                            )
+                            if found:
+                                return found
             return None
         if prefer == "callable":
             callable_matches = [item for item in matches if item.kind in {"function", "method"}]
@@ -2710,7 +2929,7 @@ class MultiLangProgramGraph:
     ) -> str | None:
         caller = self._nodes.get(caller_id) if caller_id else None
         cache_scope = ""
-        if caller is not None and str(callee).startswith(("self.", "this.")):
+        if caller is not None and str(callee).startswith(("self.", "this.", "this->")):
             class_name = caller.parent_name
             if not class_name and "." in caller.qualname:
                 class_name = caller.qualname.rsplit(".", 1)[0]
@@ -2740,7 +2959,7 @@ class MultiLangProgramGraph:
             return None
         caller = self._nodes.get(caller_id) if caller_id else None
         # self.method()/this.method() stays inside the caller's class.
-        raw_first = ref.split(".", 1)[0].split("::", 1)[0]
+        raw_first = re.split(r"::|->|\.", ref, maxsplit=1)[0]
         if raw_first in {"self", "this"} and caller is not None:
             class_name = caller.parent_name
             if not class_name and "." in caller.qualname:
@@ -2822,6 +3041,63 @@ class MultiLangProgramGraph:
         if len(global_matches) == 1:
             return global_matches[0].id
         return None
+
+    def _resolve_c_cpp_multi(
+        self,
+        file: str,
+        callee: str,
+        caller_id: str | None,
+    ) -> list[str]:
+        """CHA polymorphic C++ method resolution + C field-based function-pointer dispatch."""
+        ref = _normalize_callee(callee)
+        if not ref:
+            return []
+        parts = _split_qualified(ref)
+        if not parts:
+            return []
+        tail = parts[-1]
+        caller = self._nodes.get(caller_id) if caller_id else None
+
+        # 1. Cross-file sibling method call inside a C++ class (`OurReader::parse` -> `readValue`).
+        if len(parts) == 1 and caller is not None and caller.parent_name:
+            found_method = self._find_method(None, caller.parent_name, tail)
+            if found_method:
+                return [found_method]
+
+        c_matches = [
+            self._nodes[nid]
+            for nid in self._by_name.get(tail, ())
+            if nid in self._nodes
+            and self._nodes[nid].kind in {"function", "method"}
+            and self._nodes[nid].language in {"c", "cpp"}
+        ]
+
+        # 2. C/C++ unqualified call with multiple defs (e.g. lib vs test/example):
+        # prefer same-directory or exported non-test definition.
+        if len(parts) == 1 and len(c_matches) > 1:
+            caller_dir = PurePosixPath(file).parent.as_posix()
+            same_dir = [m for m in c_matches if PurePosixPath(m.file).parent.as_posix() == caller_dir]
+            if len(same_dir) == 1:
+                return [same_dir[0].id]
+            prod = [m for m in c_matches if not is_non_production_path(m.file)]
+            if len(prod) == 1:
+                return [prod[0].id]
+            exported = [m for m in prod if m.exported]
+            if len(exported) == 1:
+                return [exported[0].id]
+            return []
+
+        # 3. Member/pointer dispatch (`reader->parse(...)`, `md->methods.load(...)`).
+        if len(parts) >= 2:
+            # 3a. Field-based function-pointer table bindings (bounded to <=10 targets).
+            fptr_targets = self._c_fptr_index.get(tail, ())
+            if 1 <= len(fptr_targets) <= 10:
+                return list(fptr_targets)
+            # 3b. C++ CHA polymorphic method dispatch across subclasses (bounded to <=6).
+            method_matches = [m.id for m in c_matches if m.kind == "method"]
+            if 1 <= len(method_matches) <= 6:
+                return sorted(method_matches)
+        return []
 
     # -- public query API -------------------------------------------------
     @property

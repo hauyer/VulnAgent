@@ -23,6 +23,7 @@ from vulnagent.research.program_graph import (
     SourceSnippet,
     SymbolNode,
     build_program_graph,
+    extract_query_priority_terms,
 )
 
 __all__ = [
@@ -266,10 +267,18 @@ def _line_for_position(text: str, position: int, start_line: int) -> int:
 class InterprocSliceEngine:
     """Walk bounded call paths from entry points to external sinks."""
 
-    def __init__(self, graph: MultiLangProgramGraph, *, max_hops: int = _MAX_HOPS_DEFAULT) -> None:
+    def __init__(
+        self,
+        graph: MultiLangProgramGraph,
+        *,
+        max_hops: int = _MAX_HOPS_DEFAULT,
+        query_text: str = "",
+    ) -> None:
         self.graph = graph
         self.root = Path(graph.root).resolve()
         self.max_hops = max(1, int(max_hops))
+        self.query_text = str(query_text or getattr(graph, "query_text", "") or "")
+        self._query_terms = extract_query_priority_terms(self.query_text, max_terms=20)
         self._text_cache: dict[str, tuple[str, str]] = {}
 
     def _entries(self) -> list[dict[str, Any]]:
@@ -425,6 +434,39 @@ class InterprocSliceEngine:
             for token in ("mustache", "/template", "template/", "jinja", "render")
         ):
             score += 3.0
+        # Lightweight taint-vs-constant sink discriminator: penalize sinks whose
+        # call line passes only string literals, reward untrusted variable flows.
+        if sink_file and sink_line > 0:
+            cached_src = self._text_cache.get(sink_file)
+            if cached_src is not None:
+                s_lines = cached_src[0].splitlines()
+                if 1 <= sink_line <= len(s_lines):
+                    call_line = s_lines[sink_line - 1]
+                    open_p = call_line.find("(")
+                    if open_p >= 0:
+                        args_part = call_line[open_p + 1 :]
+                        stripped = re.sub(r"""(['"`])(?:\\.|(?!\1).)*\1""", "", args_part)
+                        if not re.search(r"[A-Za-z_$][A-Za-z0-9_$]*", stripped):
+                            score -= 3.5
+                        elif re.search(
+                            r"\b(?:req|request|params|args|input|cmd|command|url|path|file|query|body|ctx|data|payload|target)\b",
+                            stripped,
+                            re.IGNORECASE,
+                        ):
+                            score += 2.0
+        # Advisory-relevance boost when public query_text is supplied so top_n
+        # surfaces relevant slices instead of generic utility I/O.
+        if self._query_terms:
+            blob = " ".join([
+                str(entry.get("file") or ""),
+                str(entry.get("label") or ""),
+                str(sink_file or ""),
+                str(sink_symbol or ""),
+                " ".join(path[:6]),
+            ]).lower()
+            q_hits = sum(1 for term in self._query_terms if len(term) >= 4 and term in blob)
+            if q_hits:
+                score += min(6.0, q_hits * 1.8)
         score += max(0.0, 0.6 * (self.max_hops - hop_count))
         entry_label = str(entry["label"])
         seed = "|".join([
@@ -524,8 +566,9 @@ def slice_repository(
     graph: MultiLangProgramGraph | None = None,
     max_hops: int = _MAX_HOPS_DEFAULT,
     top_n: int | None = None,
+    query_text: str = "",
 ) -> SliceReport:
     """Convenience wrapper used by benchmark adapters."""
 
-    resolved = graph if graph is not None else build_program_graph(root)
-    return InterprocSliceEngine(resolved, max_hops=max_hops).analyze(top_n=top_n)
+    resolved = graph if graph is not None else build_program_graph(root, query_text=query_text)
+    return InterprocSliceEngine(resolved, max_hops=max_hops, query_text=query_text).analyze(top_n=top_n)
