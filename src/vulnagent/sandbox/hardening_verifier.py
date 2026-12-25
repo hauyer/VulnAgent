@@ -235,6 +235,17 @@ def verify_container_hardening(
                     elapsed_seconds=time.perf_counter() - started,
                 )
             before_audit = _compact_audit(auditor.audit(before_bin))
+            if before_audit["status"] != "ok":
+                return HardeningVerificationResult(
+                    target_id=target_id,
+                    project=project,
+                    image=image,
+                    fuzzer=fuzzer,
+                    status="unavailable",
+                    before_audit=before_audit,
+                    error="elf_auditor_unavailable",
+                    elapsed_seconds=time.perf_counter() - started,
+                )
             benign_before = _run_benign_direct(warm, benign_samples, tag="before")
             ft_before = _probe_benign_ft(warm)
             warm.snapshot_src()
