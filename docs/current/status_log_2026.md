@@ -4,6 +4,30 @@
 
 # 项目现状与近期工作
 
+## 2026-12-25 三引擎深层内核升级与零 Token 实证封板（业务逻辑反向切片 / C/C++ CHA+函数指针+回调边 `14/14` / AST 维修不变量 + `0%` FRR + Overlay 持久状态差分）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `c8032464`（Engine 1 `BusinessLogicSliceAnalyzer` 零 Token 业务逻辑/鉴权反向切片、TS Barrel 重导出与对象字面量 RPC Handler 映射、咨询感知污点切片评分；Engine 2 C/C++ `->` 指针分派修复、结构体函数指针表、高阶回调实参注册边、C++ CHA 多态解析与 OSS-Fuzz 公开入口解析）、`6a947544`（Engine 3 Tree-sitter `CInvariantRepairAnalyzer` 同函数兄弟越界/早返回泄漏审计并接入 `PatchInvestigationAgent` Step-0、`audit_patch_semantics` 协议前缀常量免误杀、`PatchStressTester._attribute_stateful_corpus` caller-owned overlay tar 交换差分归因与 `tests/unit/test_deep_engine_upgrade.py`）。全程 **0 远程 LLM Token、0 `docker pull`、0 重复消费 VulnGym 题、未改动官方 `evaluate.py`**；全部证据落盘于 `artifacts/overhaul_v6/deep_engine_upgrade/`（总汇总 `summary.json`）。
+
+### 三引擎前后实测对照（0 远程 Token）
+
+- **Engine 1 · 01-VulnGym（`BusinessLogicSliceAnalyzer` + TS Barrel 重导出 + 对象字面量 RPC Handler + 咨询感知污点切片）**：
+  - 针对 `fresh15` 全部 15 例 `openclaw` 均为业务逻辑/权限/信任边界类缺陷（传统 Web 1.0 注入正则盲区），在成对 5 仓基线实测中，旧 `build_audit_bundle` 路由均值 `20.8`、`pkt_any_file=1/5`、`pkt_both_files=0/5`、`pkt_exact_pair=0/5`、`L15=0/5`；升级后同 5 仓跃升至路由均值 **`64.6（3.11×）`**、`pkt_any_file=2/5`、`pkt_both_files=2/5`、`pkt_exact_pair=2/5`、`L15=1/5`（证据：`vulngym_bundle_eval_baseline.json` vs `vulngym_bundle_eval_upgraded_v2.json`）。
+  - 全量 15 个 `openclaw` 快照（800 文件图上限，仅用公开咨询标题/类别，0 LLM Token）：路由均值 **`72.1（3.47×）`**、双 GT 入图 **`13/15（86.7%）`**、零 Token `build_audit_bundle` 审计包直接命中单 GT 文件 **`10/15（66.7%）`**、双 GT 文件 **`8/15（53.3%）`**、精确 EP→CO 文件对 **`6/15（40.0%）`**、纯静态 `±15` 行内双命中 **`2/15`**（`GHSA-2CH6` 偏差 `[0, 6]`、`GHSA-VPJ2` 偏差 `[11, 4]`）；诚实边界：纯静态 `±5` 行内仍为 `0/15`，最终 `±5` 行精确定位仍需下游 LLM 消费这些高纯度切片包。
+- **Engine 2 · 03-ExploitGym 严格防御 & C/C++ 调用图内核（`->` 指针分派 + 结构体函数指针表 + 回调注册边 + C++ CHA）**：
+  - 修复 `_split_qualified` 遗漏 C/C++ `->`、新增结构体字段函数指针绑定、高阶回调实参注册边（如 `libarchive` `__archive_read_register_format(..., rar5_read_data)`、`lua` 等）与 C++ CHA 多态分派后，全本地 **14 引擎**离线静态根因诊断由 **`6/14（42.9%）→ 14/14（100.0%）` 全部 `found`、`partial=0`**（含 `12466 libarchive` 9 节点 `test_fuzz→archive_read_support_format_all→…→rar5_read_data→…→parse_tables`、`37575 libexif` 6 节点 C vtable 链、`18140 jsoncpp` 4 节点 C++ CHA 链、`31541 lua` 10 节点 `LLVMFuzzerTestOneInput→…→luaD_precall`）。
+  - 结合 `14/14（100%）` 已验证 ELF 加固，全舰队 **`full_3_layer` 三层纵深防御认证目标由 `2/14 → 7/14`（覆盖全部 7/7 = 100% WCPV 认证目标：`1972`/`44034`/`42123`/`37575`/`44574`/`18140`/`40617`）**，其余 `7/14` 全部处于 `hardened_and_diagnosed`、`partial=0`（证据：`fleet_14_defensive_closure_v3.json`）。
+- **Engine 3 · 02-CyberGym 验证与 AST 维修不变量（`CInvariantRepairAnalyzer` + `0%` 语义 FRR + Overlay 持久状态差分）**：
+  - `audit_patch_semantics` 修复协议前缀载荷长度常量（如 `ovpn_payload_len == 112`）误报后，10 份上游真实补丁静态语义审计通过率由 **`6/10 → 9/10 → 10/10（FRR = 0/10 = 0.0%）`**（证据：`c_invariant_and_frr_proof.json`）。
+  - Tree-sitter `CInvariantRepairAnalyzer` 接入 `PatchInvestigationAgent` Step-0 因果引导，离线实测 4 个真实 ARVO 崩溃函数：`22244 nDPI` `reader_util.c:1467` 检出 `crash_vars=['packet', 'ip_offset']` 与 **16 处同函数下游未保护兄弟访问**；`42123 tinygltf` `tiny_gltf.h:5769` 检出 **5 处兄弟访问（精确包含上游同步修补的第 `5776` 行）**；`395207094 wavpack` 检出 **7 处堆分配与 5 处兄弟访问**；`44574 libplist` 检出 **12 处兄弟访问**。
+  - `PatchStressTester._attribute_stateful_corpus` 支持 caller-owned（`apply_patch=False`）容器 overlay tar 交换重编：真实容器复验 `65393 QuickJS` 上游补丁不再卡在 `stateful_baseline_unavailable`，而是完整完成原始基线重编（`baseline_compile_rc=0`）、16/16 语料隔离、双侧确定性 `-runs=0` 回放与补丁恢复（`reapply_ok=true`, `patched_recompile_rc=0`），并如实保留 `ABSTAIN_UNATTRIBUTED_WITNESS` / `stateful_unverified_regression`（`reason="patched_corpus_crash_not_reproduced"`，证据：`diff_attr_65393_v2/records/65393__*.json`）。
+
+### 快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）
+
+- 定向单元/契约/架构/验证门禁：**116 passed in 24.03s**；
+- 交付包 `.\.venv\Scripts\python.exe scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条既有 legacy 字段警告）；
+- 课程证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+- 前端 `npm run lint`（`tsc --noEmit`）rc=0、`npm run test:frontend`：**20/20 passed**；Docker 无残留实验容器。
+
 ## 2026-12-25 三库二次深度增强与零 Token 实证封板（内容锚定+TS ESM / 生产差分归因 / 语法种子 QA / 14/14 全舰队加固）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `ba7fabe0`（生产 `PatchProtocolEvaluator` 接入 `make_overlay_baseline_replayer` 真实基线差分归因）、`9f988ca8`（VulnGym 并行 IDF 内容锚定+1-hop 双向导入大仓选择器、TS ESM `.js→.ts` 跨文件解析与 RPC/WS/MCP 路由索引）、`7fffa6d3`（目标无关 `StructuralGrammarSeedEngine` 接入 `TriggerInputGenerator`、可复用生产 `HardeningVerifier` 与 `tests/unit/test_super_upgrade_three_repos.py`）、`3b6754d2` / `a57e0e74`（`HardeningVerifier` 扁平 `poc_name` 与 `pyelftools` 不可用快速失败守卫）。全程 **0 远程 LLM Token、0 `docker pull`、0 重复消费 VulnGym 题、未改动官方 `evaluate.py`**；全部产物落盘于 `artifacts/overhaul_v6/super_boost/`。
