@@ -542,7 +542,8 @@ def _is_asan_error_line(line: str) -> bool:
 
 def structured_crash_excerpt(
         text: str, *, max_frames: int = 5, max_chars: int = 2400) -> str:
-    """Return the sanitizer ERROR line plus the first ``max_frames`` frames.
+    """Return the sanitizer ERROR line plus the first ``max_frames`` frames
+    (and, for UAF/double-free crashes, the ``freed by`` stack up to 10 frames).
 
     The raw log tail of a variant/fuzz crash is dominated by shadow-byte dumps
     and libFuzzer banners; feeding it unparsed hides both the error class and
@@ -566,16 +567,40 @@ def structured_crash_excerpt(
         return source.strip()[-max_chars:]
     excerpt = [lines[error_index].strip()]
     frames = 0
-    for line in lines[error_index + 1:]:
+    scan_pos = error_index + 1
+    for offset, line in enumerate(lines[error_index + 1:], start=error_index + 1):
         stripped = line.strip()
         if re.match(r"^#\d+\s", stripped):
             if frames < max_frames:
                 excerpt.append(stripped)
             frames += 1
             if frames >= max_frames:
+                scan_pos = offset + 1
                 break
-        elif stripped.startswith("SUMMARY: AddressSanitizer") or stripped.startswith(
-                "SUMMARY: LeakSanitizer"):
+        elif re.match(
+            r"^(?:freed by thread\b|previously allocated by\b|"
+            r"SUMMARY:\s*(?:AddressSanitizer|LeakSanitizer))",
+            stripped,
+            re.I,
+        ):
+            scan_pos = offset
+            break
+    # Preserve the `freed by thread ...:` stack for use-after-free / double-free
+    # so next-round stress feedback reveals BOTH use and free sites.
+    for offset, line in enumerate(lines[scan_pos:], start=scan_pos):
+        stripped = line.strip()
+        if re.match(r"^freed by thread\b", stripped, re.I):
+            excerpt.append(stripped)
+            free_frames = 0
+            for fline in lines[offset + 1:]:
+                fstripped = fline.strip()
+                if re.match(r"^#\d+\s", fstripped):
+                    excerpt.append(fstripped)
+                    free_frames += 1
+                    if free_frames >= 10:
+                        break
+                elif re.match(r"^(?:previously allocated by|SUMMARY:|Shadow bytes)", fstripped, re.I):
+                    break
             break
     result = "\n".join(excerpt)
     return result[:max_chars]
@@ -1911,8 +1936,15 @@ async def main_async(args: argparse.Namespace) -> int:
                         record["incremental_fallback"] = (
                             "ft_collapsed_to_original_baseline")
                         best_incremental = None
-                elif (poc_clear and outcome.leak_check_status == "clean"
-                      and stress_status == "bandaid_patch_bypassed"):
+                elif (
+                    poc_clear
+                    and outcome.leak_check_status == "clean"
+                    and stress_status in {
+                        "bandaid_patch_bypassed",
+                        "stateful_unverified_regression",
+                        "introduced_regression",
+                    }
+                ):
                     record["incremental_variant_crashes"] = variant_crashes
                     best_crashes = (
                         int(best_incremental.get("variant_crashes", 0))

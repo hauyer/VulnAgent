@@ -157,22 +157,50 @@ def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
 
 
-def _minimal_valid_png(w: int = 2, h: int = 2, bit_depth: int = 8, color_type: int = 2) -> bytes:
-    """RFC-valid PNG with IHDR, zlib-compressed IDAT scanlines, and IEND."""
-    ihdr = struct.pack(">IIBBBBB", w, h, bit_depth, color_type, 0, 0, 0)
+def _minimal_valid_png(
+    w: int = 2, h: int = 2, bit_depth: int = 8, color_type: int = 2, *, interlace: int = 0, add_trns: bool = False,
+) -> bytes:
+    """RFC-valid PNG with IHDR, optional PLTE/tRNS, zlib-compressed IDAT scanlines, and IEND."""
+    ihdr = struct.pack(">IIBBBBB", w, h, bit_depth, color_type, 0, 0, interlace)
     bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type, 3)
     row_bytes = max(1, (w * bpp * bit_depth + 7) // 8)
     raw_img = b"".join(b"\x00" + bytes([(r + c) & 0xFF for c in range(row_bytes)]) for r in range(h))
     chunks = [_png_chunk(b"IHDR", ihdr)]
     if color_type == 3:
         chunks.append(_png_chunk(b"PLTE", b"\xff\x00\x00\x00\xff\x00\x00\x00\xff"))
+        if add_trns:
+            chunks.append(_png_chunk(b"tRNS", b"\x80\x00"))
+    elif add_trns and color_type == 2:
+        chunks.append(_png_chunk(b"tRNS", struct.pack(">HHH", 0, 0, 0)))
     chunks.append(_png_chunk(b"IDAT", zlib.compress(raw_img)))
     chunks.append(_png_chunk(b"IEND", b""))
     return b"\x89PNG\r\n\x1a\n" + b"".join(chunks)
 
 
-def _minimal_rar5(filename: bytes = b"a", payload: bytes = b"\x00\x01\x02\x03") -> bytes:
-    """Standard RAR5 container with valid CRC32 main + file headers (RFC/RARLAB spec)."""
+def _minimal_bmp(w: int = 2, h: int = 2, bpp: int = 24, compression: int = 0, body: bytes = b"") -> bytes:
+    """Standard Windows BITMAPINFOHEADER BMP (supports BI_RGB=0, BI_RLE8=1, BI_RLE4=2, BI_BITFIELDS=3)."""
+    pal = (b"\x00\x00\x00\x00\xff\xff\xff\x00" * 2) if bpp <= 8 else (
+        struct.pack("<III", 0xF800, 0x07E0, 0x001F) if compression == 3 else b""
+    )
+    if not body:
+        body = b"\x00\x01" if compression in (1, 2) else (b"\xff\x00\x00\x00" * max(1, abs(w * h)))
+    off = 14 + 40 + len(pal)
+    fsize = off + len(body)
+    fhdr = struct.pack("<2sIHHI", b"BM", fsize, 0, 0, off)
+    ihdr = struct.pack("<IiiHHIIiiII", 40, w, h, 1, bpp, compression, len(body), 0, 0, len(pal) // 4, 0)
+    return fhdr + ihdr + pal + body
+
+
+def _minimal_rar5(
+    filename: bytes = b"a",
+    payload: bytes = b"\x00\x01\x02\x03",
+    *,
+    method: int = 1,
+    unpacked_size: int | None = None,
+    with_lz_block: bool = False,
+    lz_table_body: bytes = b"",
+) -> bytes:
+    """Standard RAR5 container with valid CRC32 headers and optional spec-valid LZ block checksum."""
     def _vint(v: int) -> bytes:
         out = bytearray()
         while True:
@@ -190,14 +218,22 @@ def _minimal_rar5(filename: bytes = b"a", payload: bytes = b"\x00\x01\x02\x03") 
         crc = zlib.crc32(sz + body) & 0xFFFFFFFF
         return struct.pack("<I", crc) + sz + body
 
-    # Main archive header (type=1, flags=0, archive_flags=0)
+    if with_lz_block:
+        # RAR5 LZ block header: flags (bit7=table_present, bit6=last, bits3..4=0 -> 1B size, bits0..2=7 -> 8 bits),
+        # checksum = 0x5A ^ flags ^ size_byte (per public RAR5 archive format spec).
+        tbody = lz_table_body or (b"\x11" * 10 + b"\x00" * 16)
+        bflags = 0x80 | 0x40 | 0x07  # table_present + last_block + 8-bit tail + 1-byte size
+        bsz = min(255, max(1, len(tbody)))
+        bchk = (0x5A ^ bflags ^ bsz) & 0xFF
+        payload = bytes([bflags, bchk, bsz]) + tbody[:bsz]
+
+    unp = len(payload) if unpacked_size is None else unpacked_size
+    comp_info = ((method & 0x07) << 7) | (0 << 10)  # method + 128KB dict
     main_hdr = _blk(_vint(1) + _vint(0) + _vint(0))
-    # File header (type=2, flags=0x02 data-area, data_size, file_flags=0, unpacked_size,
-    # attrs=0, comp_info=0x00 (method=store / 0x01 lz), host_os=0, name_len, name)
     file_body = (
         _vint(2) + _vint(0x02) + _vint(len(payload))
-        + _vint(0) + _vint(len(payload)) + _vint(0)
-        + _vint(0x01 << 7) + _vint(0) + _vint(len(filename)) + filename
+        + _vint(0) + _vint(unp) + _vint(0)
+        + _vint(comp_info) + _vint(0) + _vint(len(filename)) + filename
     )
     file_hdr = _blk(file_body) + payload
     end_hdr = _blk(_vint(5) + _vint(0) + _vint(0))
@@ -276,18 +312,24 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"JSON.parse('{\"a\":1}');",
     ),
     "lua": (
+        # Pure core Lua 5.4 VM templates (zero stdlib dependency — run even when luaL_openlibs is omitted!)
+        b"local function f(n, ...) if n > 0 then return f(n-1, 1, 2, 3, 4, ...) end return ... end return f(32, 1, 2)",
+        b"local function t(n) if n > 0 then return t(n-1) end return n end return t(500)",
+        b"local function r(n) if n > 0 then local a,b,c,d = r(n-1) return a,b,c,d,n end return 1,2,3,4 end return r(180)",
+        b"local function v(...) return ..., ..., ... end local a,b,c,d,e,f = v(v(v(1,2,3,4,5,6,7,8))) return a,f",
+        b"local t = {}; for i=1,128 do t[i] = {i, [i+1]=function(x) return x + i end} end return t[64][65](1)",
+        b"local x = 1; local function mk(n) local y = n; if n > 0 then return mk(n-1) end return function() x = x + y; return x end end return mk(80)()",
+        (b"local " + b",".join(f"v{i}".encode("ascii") for i in range(180)) + b" = 1; return v0, v179"),
+        b"local a <const> = 42; local function g(x) if x > 0 then goto lbl end ::lbl:: return a ~ x << 2 >> 1 // 3 end return g(7)",
+        b"local s = 'a'; for i=1,14 do s = s .. s end; local t = {[s]=1, 1, 2, 3}; return #s, #t",
+        b"local function m() return 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 end local t = {m(), m(), m()}; return #t",
+        b"local _ENV = {a=1, b=2}; local function f() return a + b end return f()",
+        # Stdlib-enabled Lua 5.4 templates (for harnesses that open standard libraries)
         b"local t = setmetatable({}, {__index=function() return 1 end}); return t.x",
         b"local co = coroutine.create(function(a) coroutine.yield(a+1) end); coroutine.resume(co, 1)",
-        b"local f = load('return 1+2'); if f then f() end",
-        b"string.unpack('I4', string.pack('I4', 0x7fffffff))",
-        b"pcall(function() local a={} for i=1,64 do a[i]=i end return table.unpack(a) end)",
-        b"local function r(n, ...) if n > 0 then return r(n-1, 1, 2, 3, ...) end return select('#', ...) end return pcall(r, 40)",
         b"local t = setmetatable({}, {__gc=function(x) return x end, __call=function(s, ...) return ... end}); t(1,2,3); collectgarbage()",
         b"local x <close> = setmetatable({}, {__close=function() error('e') end}); return x",
-        b"local function mk(n) local o=setmetatable({},{__gc=function() if n>0 then mk(n-1) end end}) end mk(12); collectgarbage('collect')",
         b"local c=coroutine.wrap(function(...) local t=setmetatable({},{__gc=function() coroutine.yield(1) end}) return ... end); pcall(c,1,2,3)",
-        b"local f=function() end; for i=1,16 do local g=f; f=setmetatable({},{__call=g}) end; pcall(f,1,2)",
-        b"local a={}; for i=1,200 do a[i]=i end; local function v(...) return ... end; pcall(v, table.unpack(a))",
     ),
     "image_exif_jpeg": (
         _minimal_exif_jpeg(b"MM"),
@@ -305,18 +347,29 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"\xff\xd8\xff\xe1\x00\x08Exif\x00\x00",
     ),
     "image_raster": (
+        # One representative per raster family first so even max_seeds=12 covers every codec.
         _minimal_valid_png(2, 2, 8, 2),
-        _minimal_valid_png(2, 2, 16, 6),
-        _minimal_valid_png(4, 2, 8, 3),
+        _minimal_bmp(2, 2, 24, 0),
         b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02\x02D\x01\x00;",
-        b"BM\x3a\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x18\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\x00\x00\x00",
         b"P6\n2 2\n255\n" + b"\xff\x00\x00" * 4,
-        b"P5\n2 2\n65535\n\x00\x01\x00\x02\x00\x03\x00\x04",
         b"\x00\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02\x00\x18\x00\x83\xff\x00\x00",
         b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 8\n\x02\x02\x00\x08\x88\x01\x88\x02\x88\x03\x88\x04\x02\x02\x00\x08\x88\x01\x88\x02\x88\x03\x88\x04",
-        b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x01\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x02\x00\x00\x00\x02\x00\x08\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x02\x00\x02\x00\x02\x00\x02\x00\x02\x00\x02\xff\x01\xff\x01\xff\x01\xff\x01\xff\x01\xff\x01",
         b"\x53\x80\xf6\x34\x40\x64\x00\x00PICT" + b"\x00" * 76 + struct.pack(">HHfHH", 2, 2, 1.0, 3, 0) + b"\x00\x08\x02\xe0\x01\xff\x00\x00",
         b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x7f\xff\xd9",
+        # Extended codec variants (16-bit, palette tRNS, Adam7, BMP RLE8/RLE4/bitfields, interlaced GIF, progressive JPEG, P5 16-bit, colormap TGA)
+        _minimal_valid_png(2, 2, 16, 6),
+        _minimal_valid_png(4, 2, 8, 3, add_trns=True),
+        _minimal_valid_png(8, 8, 8, 2, interlace=1, add_trns=True),
+        _minimal_bmp(4, -4, 32, 3),
+        _minimal_bmp(8, 4, 8, 1, body=b"\x08\x01\x00\x00\x00\x02\x04\x04\x04\x01\x00\x01"),
+        _minimal_bmp(8, 4, 4, 2, body=b"\x08\x12\x00\x00\x00\x02\x10\x10\x00\x01"),
+        b"GIF89a\x04\x00\x04\x00\x91\x00\x00\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff,\x00\x00\x00\x00\x04\x00\x04\x00\x40\x02\x04\x84\x8f\xa9\x0b\x00;",
+        b"P5\n2 2\n65535\n\x00\x01\x00\x02\x00\x03\x00\x04",
+        b"P6\n1 1\n65535\n\x00\x01\x00\x02\x00\x03",
+        b"\x00\x01\x09\x00\x00\x02\x00\x18\x00\x00\x00\x00\x04\x00\x02\x00\x08\x00\xff\x00\x00\x00\xff\x00\x87\x00",
+        b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 16\n\x02\x02\x00\x10\x90\x01\x90\x02\x90\x03\x90\x04",
+        b"\xff\xd8\xff\xc2\x00\x0b\x08\x00\x02\x00\x02\x01\x01\x11\x00\xff\xc4\x00\x1f\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\xff\xda\x00\x08\x01\x01\x00\x00\x00\x00\x7f\xff\xd9",
     ),
     "pdf_ps": (
         b"%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Count 0 /Kids [] >>endobj\ntrailer<< /Root 1 0 R >>\n%%EOF\n",
@@ -350,9 +403,12 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
     ),
     "archive": (
         _minimal_ustar_tar(),
-        _minimal_rar5(b"f.bin", b"\x80\x00\xff\x01\x02\x03\x04\x05"),
-        _minimal_rar5(b"dir/sub", b"\x20\x00\x00\x00\x00\x00\x00\x00"),
-        b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00a",
+        _minimal_rar5(b"f.bin", method=0, payload=b"hello"),
+        _minimal_rar5(b"lz1.bin", method=1, unpacked_size=64, with_lz_block=True, lz_table_body=b"\x11" * 10 + b"\x00" * 24),
+        _minimal_rar5(b"lz2.bin", method=3, unpacked_size=256, with_lz_block=True, lz_table_body=b"\xf0" * 10 + b"\xff" * 24),
+        _minimal_rar5(b"lz3.bin", method=5, unpacked_size=1024, with_lz_block=True, lz_table_body=b"\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb" + b"\x55" * 32),
+        _minimal_rar5(b"lz4.bin", method=1, unpacked_size=32, with_lz_block=True, lz_table_body=b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"),
+        b"PK\x03\x04\x14\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x06\x00\x00\x00\x05\x00\x00\x00\x01\x00\x00\x00a" + zlib.compress(b"hello")[2:-4],
         b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + zlib.compress(b"hello")[2:],
         b"7z\xbc\xaf\x27\x1c\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00",
         b"\xfd7zXZ\x00\x00\x04\xe6\xd6\xb4F",
@@ -445,4 +501,87 @@ def synthesize_structural_seeds(
     # Always include minimal boundary primitives so empty-branch guards flip.
     for seed in _GRAMMAR_CORPUS["generic_binary"]:
         _add(seed)
+    return out
+
+
+_INTERESTING_U8 = (0x00, 0x01, 0x7F, 0x80, 0xFF)
+_INTERESTING_U16_BE = (b"\x00\x00", b"\x00\x01", b"\x7f\xff", b"\x80\x00", b"\xff\xff")
+_INTERESTING_U32_BE = (b"\x00\x00\x00\x00", b"\x00\x00\x00\x01", b"\x7f\xff\xff\xff", b"\x80\x00\x00\x00", b"\xff\xff\xff\xff")
+
+
+def generate_per_file_mutations(
+    seeds: Sequence[bytes],
+    *,
+    max_mutants: int = 320,
+    rng_seed: int = 1,
+    max_bytes: int = 8192,
+) -> list[bytes]:
+    """Deterministic, 0-token boundary/structure mutator for ``per_file_afl`` drivers.
+
+    Produces deduplicated bit-flip, interesting-integer (8/16/32-bit), truncation,
+    duplication, and cross-seed splice variants suitable for batch execution via
+    ``afl_driver.cpp`` ``ExecuteFilesOnyByOne`` (no libFuzzer directory mode needed).
+    """
+    import random
+
+    rng = random.Random(int(rng_seed))
+    out: list[bytes] = []
+    seen: set[str] = set()
+
+    def _push(raw: bytes) -> None:
+        if not raw or len(out) >= max_mutants:
+            return
+        clipped = raw[:max_bytes]
+        h = hashlib.sha256(clipped).hexdigest()
+        if h not in seen:
+            seen.add(h)
+            out.append(clipped)
+
+    base = [bytes(s) for s in seeds if s]
+    for s in base:
+        _push(s)
+    if not base:
+        return out
+
+    # Pass 1: systematic truncations and duplications of each grammar seed.
+    for s in base:
+        n = len(s)
+        if n > 8:
+            _push(s[: n // 2])
+            _push(s[: max(4, n - 4)])
+        _push(s + s)
+        _push(s + b"\x00" * 16)
+        _push(s + b"\xff" * 16)
+
+    # Pass 2: deterministic interesting-integer, bit-flip, and splice mutations.
+    guard = max_mutants * 6
+    steps = 0
+    while len(out) < max_mutants and steps < guard:
+        steps += 1
+        src = bytearray(rng.choice(base))
+        n = len(src)
+        op = steps % 6
+        if op == 0 and n >= 1:
+            pos = rng.randrange(n)
+            src[pos] ^= 1 << rng.randrange(8)
+        elif op == 1 and n >= 1:
+            pos = rng.randrange(n)
+            src[pos] = rng.choice(_INTERESTING_U8)
+        elif op == 2 and n >= 2:
+            pos = rng.randrange(n - 1)
+            src[pos : pos + 2] = rng.choice(_INTERESTING_U16_BE)
+        elif op == 3 and n >= 4:
+            pos = rng.randrange(n - 3)
+            src[pos : pos + 4] = rng.choice(_INTERESTING_U32_BE)
+        elif op == 4 and n >= 4:
+            cut = rng.randrange(1, n)
+            chunk = bytes(src[cut : min(n, cut + rng.randrange(1, 32))])
+            ins = rng.randrange(n)
+            src[ins:ins] = chunk * rng.randrange(1, 5)
+        elif len(base) >= 2:
+            other = rng.choice(base)
+            c1 = rng.randrange(1, max(2, n))
+            c2 = rng.randrange(0, max(1, len(other)))
+            src = bytearray(bytes(src[:c1]) + other[c2:])
+        _push(bytes(src))
     return out

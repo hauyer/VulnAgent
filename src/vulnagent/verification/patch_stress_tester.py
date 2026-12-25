@@ -781,6 +781,33 @@ class PatchStressTester:
                     "file": rel, "name": item.name, "sha256": item.sha256,
                     "bytes": len(item.data),
                 })
+            # Also append the exact Layer-B crash unit when it is not already in
+            # ``kept`` and does not itself trigger ``original_signature`` on the
+            # pristine baseline, so stateful replays actually exercise the unit
+            # that triggered the crash in context.
+            if self._crash_unit:
+                cu_sha = hashlib.sha256(self._crash_unit).hexdigest()
+                if all(item.sha256 != cu_sha for item in kept):
+                    self.runtime.put_bytes("stress_state_unit.bin", self._crash_unit)
+                    cu_probe = self.runtime.run_fuzzer(
+                        poc_name="stress_state_unit.bin", timeout=self.run_timeout)
+                    cu_crashed = looks_like_crash(
+                        cu_probe.output, cu_probe.rc, cu_probe.timed_out)
+                    cu_sig = (
+                        extract_crash_signature(cu_probe.output) if cu_crashed else {}
+                    )
+                    if not (cu_crashed and self._signatures_equal(cu_sig, self.original_signature)):
+                        cu_rel = "stress_state_corpus/zz_crash_unit.bin"
+                        self.runtime.put_bytes(cu_rel, self._crash_unit)
+                        manifest.append({
+                            "file": cu_rel,
+                            "name": "layer_b_crash_unit",
+                            "sha256": cu_sha,
+                            "bytes": len(self._crash_unit),
+                        })
+                        differential["crash_unit_appended"] = True
+                    else:
+                        differential["crash_unit_excluded_for_original_signature"] = True
             baseline_run = self._deterministic_corpus_run("stress_state_corpus")
             self.work_dir.mkdir(parents=True, exist_ok=True)
             baseline_log = self.work_dir / "stateful_baseline_corpus.log"

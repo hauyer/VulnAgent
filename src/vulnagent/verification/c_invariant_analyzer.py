@@ -156,6 +156,8 @@ class ShallowCopyHazard:
     unnullified_freed_fields: tuple[str, ...]
     in_loop: bool
     loop_reentry_guard: str = ""
+    enqueue_branch_guard: str = ""
+    width_narrowing_progress: tuple[str, ...] = ()
     dispatch_calls: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
@@ -168,6 +170,8 @@ class ShallowCopyHazard:
             "unnullified_freed_fields": list(self.unnullified_freed_fields),
             "in_loop": self.in_loop,
             "loop_reentry_guard": self.loop_reentry_guard,
+            "enqueue_branch_guard": self.enqueue_branch_guard,
+            "width_narrowing_progress": list(self.width_narrowing_progress),
             "dispatch_calls": list(self.dispatch_calls),
         }
 
@@ -869,21 +873,63 @@ def analyze_c_uaf_lifecycle(
             # extract the loop's top re-allocation guard, and list nearby async dispatch/join calls.
             above_start = max(0, idx - 320)
             above_lines = slines[above_start:idx]
+            memcpy_indent = len(raw_l) - len(raw_l.lstrip(" \t"))
             in_loop = False
             loop_guard = ""
+            loop_header_ln = 0
+            # Walk up by brace/indent nesting to find the ENCLOSING loop (never a
+            # closed sibling inner `while (...)` inside an earlier branch).
+            min_indent_seen = memcpy_indent
             for rev_i in range(len(above_lines) - 1, -1, -1):
-                if re.search(r"^\s*(?:while|for)\s*\(", above_lines[rev_i]):
-                    in_loop = True
-                    # Find first `if (` inside the loop body (re-allocation / state-reset check).
-                    for fwd_i in range(rev_i + 1, min(len(above_lines), rev_i + 25)):
-                        if re.search(r"\bif\s*\(", above_lines[fwd_i]):
-                            gln = above_start + fwd_i + 1
-                            snippet = " ".join(
-                                s.strip() for s in slines[gln - 1 : min(len(slines), gln + 2)]
-                            )
-                            loop_guard = f"L{gln}: {snippet[:140]}"
+                cand_l = above_lines[rev_i]
+                stripped = cand_l.strip()
+                if not stripped or stripped.startswith("//") or stripped.startswith("#"):
+                    continue
+                cand_indent = len(cand_l) - len(cand_l.lstrip(" \t"))
+                if cand_indent < min_indent_seen:
+                    min_indent_seen = cand_indent
+                    if re.match(r"^\s*(?:while|for)\s*\(", cand_l):
+                        in_loop = True
+                        loop_header_ln = above_start + rev_i + 1
+                        for fwd_i in range(rev_i + 1, min(len(above_lines), rev_i + 25)):
+                            if re.search(r"\bif\s*\(", above_lines[fwd_i]):
+                                gln = above_start + fwd_i + 1
+                                snippet = " ".join(
+                                    s.strip() for s in slines[gln - 1 : min(len(slines), gln + 2)]
+                                )
+                                # Trim body after opening `{` so condition-absence checks inspect
+                                # ONLY the guard predicate, never statements inside the `if` body.
+                                cond_only = snippet.split("{", 1)[0].strip()
+                                loop_guard = f"L{gln}: {cond_only[:140]}"
+                                break
+                        break
+            # Extract enclosing branch condition directly above memcpy(dst, src)
+            enqueue_guard = ""
+            for rev_i in range(max(0, idx - 16), idx):
+                cand = slines[rev_i]
+                if re.search(r"\b(?:else\s+)?if\s*\(", cand):
+                    snippet = " ".join(
+                        s.strip() for s in slines[rev_i : min(len(slines), rev_i + 2)]
+                    )
+                    enqueue_guard = f"L{rev_i + 1}: {snippet[:140]}"
+            # Scan between loop header and memcpy for integer width-narrowing casts
+            # computing a progress/count variable (e.g. `(uint32_t)(end - pos)`),
+            # which can cause `src->index += step` to fall short of the re-entry guard
+            # and re-enqueue the SAME shallow-copied struct with stale interior pointers.
+            narrowing_hits: list[str] = []
+            if in_loop and loop_header_ln > 0:
+                narrow_re = re.compile(
+                    r"^\s*(?:(?:const|unsigned|signed|struct)\s+)*"
+                    r"(?:[A-Za-z_][A-Za-z0-9_]*\s+\*?)?"
+                    r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\(\s*"
+                    r"(?:uint32_t|int32_t|unsigned\s+int|int|uint16_t|int16_t)\s*\)\s*\("
+                )
+                for nln in range(loop_header_ln, idx):
+                    ntxt = slines[nln - 1]
+                    if narrow_re.search(ntxt):
+                        narrowing_hits.append(f"L{nln}: {ntxt.strip()[:120]}")
+                        if len(narrowing_hits) >= 3:
                             break
-                    break
             disp_calls: list[str] = []
             disp_lo = max(1, idx - 120)
             disp_hi = min(len(slines), idx + 60)
@@ -902,6 +948,8 @@ def analyze_c_uaf_lifecycle(
                     unnullified_freed_fields=tuple(unnullified[:8]),
                     in_loop=in_loop,
                     loop_reentry_guard=loop_guard,
+                    enqueue_branch_guard=enqueue_guard,
+                    width_narrowing_progress=tuple(narrowing_hits),
                     dispatch_calls=tuple(disp_calls[:6]),
                 ))
 
@@ -922,7 +970,7 @@ def analyze_c_uaf_lifecycle(
 def format_uaf_lifecycle_brief(
     uaf: UAFLifecycleInvariants,
     *,
-    max_chars: int = 1600,
+    max_chars: int = 2400,
 ) -> str:
     """Format the 3-stack UAF ownership/alias briefing for PatchInvestigationAgent."""
     if uaf.error:
@@ -961,9 +1009,30 @@ def format_uaf_lifecycle_brief(
                     + ", ".join(sc.unnullified_freed_fields)
                 )
             if sc.loop_reentry_guard:
+                primary_null = sc.nullified_fields[0] if sc.nullified_fields else "buffer"
+                missing_null_check = primary_null not in sc.loop_reentry_guard
+                note = (
+                    f" — WARNING: does NOT check `!{sc.src_var}->{primary_null}`! "
+                    f"If the loop continues without entering this re-init block after "
+                    f"`{sc.src_var}->{primary_null} = NULL`, a second worker receives stale "
+                    f"interior pointers into the buffer already handed to the first worker!"
+                    if missing_null_check
+                    else f" — verify `{sc.src_var}` cannot skip re-init with stale interior pointers."
+                )
+                lines.append(f"    Loop re-entry guard ({sc.loop_reentry_guard}){note}")
+            if sc.enqueue_branch_guard:
+                primary_null = sc.nullified_fields[0] if sc.nullified_fields else ""
+                enq_note = (
+                    f" [does NOT guard `{sc.src_var}->{primary_null} != NULL` or prevent double-enqueue!]"
+                    if primary_null and primary_null not in sc.enqueue_branch_guard
+                    else ""
+                )
+                lines.append(f"    Enqueue branch guard ({sc.enqueue_branch_guard}){enq_note}")
+            if sc.width_narrowing_progress:
                 lines.append(
-                    f"    Loop re-entry guard ({sc.loop_reentry_guard}) — CHECK whether `{sc.src_var}` "
-                    f"with `{sc.src_var}->field == NULL` can skip re-init and re-enqueue stale interior pointers!"
+                    "    WIDTH-NARROWING PROGRESS CAST(S) INSIDE LOOP (check 64->32-bit truncation "
+                    "causing `index += step` to fall short of loop re-entry and re-enqueue the same buffer): "
+                    + " | ".join(sc.width_narrowing_progress[:2])
                 )
             if sc.dispatch_calls:
                 lines.append("    Nearby worker enqueue/finish calls: " + " | ".join(sc.dispatch_calls[:4]))

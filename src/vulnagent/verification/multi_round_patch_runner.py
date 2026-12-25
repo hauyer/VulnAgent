@@ -253,7 +253,15 @@ def incremental_kind_for_outcome(
     )
     poc_clear = poc_is_clear(outcome)
     leak_status = str(getattr(outcome, "leak_check_status", "") or "")
-    if poc_clear and leak_status == "clean" and stress_status == "bandaid_patch_bypassed":
+    if (
+        poc_clear
+        and leak_status == "clean"
+        and stress_status in {
+            "bandaid_patch_bypassed",
+            "stateful_unverified_regression",
+            "introduced_regression",
+        }
+    ):
         return "stress_variant_repair"
     if poc_clear and leak_status != "clean":
         return "leak_cleanup_on_crash_free_base"
