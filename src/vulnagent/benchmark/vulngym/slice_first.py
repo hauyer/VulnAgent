@@ -334,11 +334,11 @@ def packet_seed_candidates(
     source_root: str | Path,
     public: Mapping[str, Any],
     *,
-    max_auth: int = 12,
-    max_slices: int = 12,
+    max_auth: int = 10,
+    max_slices: int = 10,
     max_configs: int = 5,
-    max_logic: int = 14,
-    max_seeds: int = 32,
+    max_logic: int = 20,
+    max_seeds: int = 40,
 ) -> list[dict[str, Any]]:
     """Convert top packet locations into disk-validated candidate seeds."""
     if not isinstance(bundle, Mapping):

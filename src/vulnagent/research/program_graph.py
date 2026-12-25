@@ -93,9 +93,13 @@ _NON_PRODUCTION_SEGMENTS = frozenset({
     "spec", "specs",
     "example", "examples", "samples", "cookbook", "cookbooks",
     "doc", "docs", "documentation",
-    "benchmark", "benchmarks", "tools", "scripts", "migrations",
+    "benchmark", "benchmarks", "scripts", "migrations",
     "fixture", "fixtures", "testdata", "test_data", "mocks", "__mocks__",
 })
+# Top-level `tools/` is typically repo dev-tooling, whereas nested
+# `src/.../tools/`, `packages/.../tools/`, `internal/.../tools/` are real
+# production application code (AI-agent / MCP / SDK tool handlers).
+_TOP_LEVEL_ONLY_NON_PRODUCTION_SEGMENTS = frozenset({"tools"})
 _NON_PRODUCTION_NAMES = frozenset({"conftest.py", "setup.py"})
 _CORE_PRIORITY_DIRS = frozenset({
     "src", "lib", "libs", "server", "api", "routes", "app", "pkg",
@@ -172,9 +176,15 @@ _QUERY_STOPWORDS = frozenset({
 })
 
 
+_ADVISORY_ID_RE = re.compile(
+    r"\b(?:cve-\d+-\d+|ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b",
+    re.IGNORECASE,
+)
+
+
 def extract_query_priority_terms(text: str, *, max_terms: int = 24) -> tuple[str, ...]:
     """Extract normalized lowercase path-matching tokens from public advisory text."""
-    raw = str(text or "")
+    raw = _ADVISORY_ID_RE.sub(" ", str(text or ""))
     if not raw.strip():
         return ()
     terms: list[str] = []
@@ -292,8 +302,14 @@ def select_stratified_production_files(
 _NON_PRODUCTION_SUFFIXES = (
     "_test.py", "_test.go", "_test.cc", "_test.cpp", "_test.c",
     "_test.ts", "_test.tsx", "_test.js", "_test.jsx",
+    "-test.ts", "-test.tsx", "-test.js", "-test.jsx",
     ".test.ts", ".test.tsx", ".test.js", ".test.jsx",
     ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
+    "-spec.ts", "-spec.tsx", "-spec.js", "-spec.jsx",
+    ".test-harness.ts", ".test-harness.js",
+    ".test-helpers.ts", ".test-helpers.js",
+    ".test-utils.ts", ".test-utils.js",
+    ".mock.ts", ".mock.js", ".mocks.ts", ".mocks.js",
 )
 _PRODUCTION_FILTER_VERSION = "production-paths/1"
 PRODUCTION_FILTER_VERSION = _PRODUCTION_FILTER_VERSION
@@ -322,6 +338,8 @@ def is_non_production_path(
         return any(part in _DENY_SEGMENTS for part in parts)
     if allow_ci and len(parts) >= 3 and parts[0] == ".github" and parts[1] == "workflows":
         parts = parts[2:]
+    if len(parts) >= 2 and parts[0] in _TOP_LEVEL_ONLY_NON_PRODUCTION_SEGMENTS:
+        return True
     if any(part in _NON_PRODUCTION_SEGMENTS for part in parts[:-1]):
         return True
     name = parts[-1]
@@ -389,18 +407,50 @@ def _resolve_ts_relative_spec(
     return None
 
 
+def _expand_anchor_case_variants(literal: str) -> list[str]:
+    """Expand compound/camel identifiers across snake_case, kebab-case, and camelCase."""
+    raw = str(literal or "").strip()
+    if not raw or "." in raw:
+        return []
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", raw)
+    parts = [p.lower() for p in re.split(r"[^A-Za-z0-9]+", spaced) if len(p) >= 2]
+    if not (2 <= len(parts) <= 4):
+        return []
+    out: list[str] = []
+    seen = {raw.lower()}
+    for cand in (
+        "-".join(parts),
+        "_".join(parts),
+        parts[0] + "".join(p.capitalize() for p in parts[1:]),
+    ):
+        low = cand.lower()
+        if len(low) >= 5 and low not in seen:
+            seen.add(low)
+            out.append(cand)
+    # Also singularize trailing plural token (e.g. `safeBins` -> `safe-bin`, `allowProfiles` -> `allow-profile`).
+    last = parts[-1]
+    if len(last) >= 4 and last.endswith("s") and not last.endswith(("ss", "us", "is")):
+        sing = [*parts[:-1], last[:-1]]
+        for cand in ("-".join(sing), "_".join(sing), "".join(sing)):
+            low = cand.lower()
+            if len(low) >= 5 and low not in seen:
+                seen.add(low)
+                out.append(cand)
+    return out
+
+
 def extract_content_anchor_literals(
     text: str,
     *,
-    max_literals: int = 24,
+    max_literals: int = 36,
 ) -> tuple[tuple[str, str], ...]:
     """Extract typed high-signal code literals from public advisory text.
 
     Returns ``((literal, kind), ...)`` where ``kind`` is one of
-    ``"filename"``, ``"dotted"``, ``"compound"``, ``"camel"``, or ``"term"``.
-    Uses only public advisory prose; never reads ground-truth labels.
+    ``"filename"``, ``"dotted"``, ``"compound"``, ``"camel"``, ``"variant"``,
+    or ``"term"``. Uses only public advisory prose; never reads ground-truth labels.
     """
-    raw = str(text or "")
+    raw = _ADVISORY_ID_RE.sub(" ", str(text or ""))
     if not raw.strip():
         return ()
     out: list[tuple[str, str]] = []
@@ -411,7 +461,9 @@ def extract_content_anchor_literals(
         low = v.lower()
         if not v or len(v) < 3 or low in seen or low in _QUERY_STOPWORDS:
             return
-        if re.fullmatch(r"(?:cve|ghsa)-\d+-[a-z0-9-]+", low):
+        if re.fullmatch(
+            r"(?:cve-\d+-\d+|ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})", low
+        ):
             return
         seen.add(low)
         out.append((v, kind))
@@ -429,10 +481,18 @@ def extract_content_anchor_literals(
             for seg in lit.split("."):
                 if len(seg) >= 4:
                     _add(seg, "camel" if any(c.isupper() for c in seg[1:]) else "term")
+                    for var in _expand_anchor_case_variants(seg):
+                        _add(var, "variant")
     for m in _COMPOUND_IDENT_RE.finditer(raw):
-        _add(m.group(1), "compound")
+        lit = m.group(1)
+        _add(lit, "compound")
+        for var in _expand_anchor_case_variants(lit):
+            _add(var, "variant")
     for m in _CAMEL_IDENT_RE.finditer(raw):
-        _add(m.group(1), "camel")
+        lit = m.group(1)
+        _add(lit, "camel")
+        for var in _expand_anchor_case_variants(lit):
+            _add(var, "variant")
     for term in extract_query_priority_terms(raw, max_terms=16):
         if len(term) >= 4:
             _add(term, "term")
@@ -445,20 +505,20 @@ def select_content_anchored_files(
     *,
     query_text: str,
     priority_terms: Sequence[str] = (),
-    max_scan_bytes: int = 48 * 1024 * 1024,
+    max_scan_bytes: int = 160 * 1024 * 1024,
     max_file_bytes: int = 256 * 1024,
 ) -> list[tuple[str, Path]]:
-    """Select up to ``limit`` files via IDF content-anchor scan + 1-hop import expansion.
+    """Select up to ``limit`` files via IDF content-anchor scan + 1-2 hop import expansion.
 
     When a monorepo exceeds ``limit`` (e.g. 5,000–10,000 files capped at 800),
     filename-only matching still misses core handlers whose names are generic
     (e.g. ``message-handler.ts``, ``actions.ts``) even when rare code literals
     from the public advisory (e.g. ``operator.admin``, ``session_status``,
-    ``trusted-proxy``) appear directly in the file body.  This selector performs
-    a bounded single-pass scan (0 LLM tokens), ranks anchors by IDF rarity,
-    expands 1-hop forward/reverse relative imports (with TS ESM ``.js -> .ts``
-    resolution), and fills the remaining budget via core-prioritized stratified
-    round-robin.
+    ``trusted-proxy``) appear directly in the file body or path variants.
+    This selector performs a bounded single-pass scan (0 LLM tokens), ranks
+    anchors by IDF rarity without alphabetical starvation, expands 1-hop
+    forward/reverse relative imports (plus 2nd hop through barrel index files),
+    and fills the remaining budget via core-prioritized stratified round-robin.
     """
     cap = max(1, int(limit))
     if len(found) <= cap:
@@ -476,14 +536,28 @@ def select_content_anchored_files(
     all_rels = set(rel_to_path.keys())
     lit_low = [(lit, lit.lower(), lit.lower().encode("utf-8", errors="ignore"), kind) for lit, kind in literals]
     filename_lits = [low for _lit, low, _lb, kind in lit_low if kind == "filename"]
+    path_lits = [
+        (low, kind)
+        for _lit, low, _lb, kind in lit_low
+        if kind in {"compound", "camel", "variant"} and len(low) >= 5
+    ]
 
     def _read_and_match(item: tuple[str, Path]) -> tuple[str, bytes, list[tuple[str, str]]]:
         rel, path = item
         rel_low = rel.lower()
         matched_here: list[tuple[str, str]] = []
+        seen_m: set[tuple[str, str]] = set()
         for fname_low in filename_lits:
             if rel_low.endswith("/" + fname_low) or rel_low == fname_low:
-                matched_here.append((fname_low, "filename_exact"))
+                key = (fname_low, "filename_exact")
+                seen_m.add(key)
+                matched_here.append(key)
+        for plit, _pk in path_lits:
+            if plit in rel_low:
+                key = (plit, "path_literal")
+                if key not in seen_m:
+                    seen_m.add(key)
+                    matched_here.append(key)
         raw = b""
         try:
             with path.open("rb") as fh:
@@ -496,8 +570,11 @@ def select_content_anchored_files(
             raw_low = raw.lower()
             for _lit, low, low_b, kind in lit_low:
                 if low_b and low_b in raw_low:
-                    matched_here.append((low, kind))
-        return rel, raw, matched_here
+                    key = (low, kind)
+                    if key not in seen_m:
+                        seen_m.add(key)
+                        matched_here.append(key)
+        return rel, raw[:32000] if raw else b"", matched_here
 
     # Single bounded concurrent disk pass: C-speed byte matching, deterministic aggregation.
     file_hits: dict[str, list[tuple[str, str]]] = {}
@@ -505,6 +582,7 @@ def select_content_anchored_files(
     raw_heads: dict[str, bytes] = {}
     bytes_scanned = 0
     files_scanned = 0
+    max_head_cache = min(max_scan_bytes, 64 * 1024 * 1024)
 
     workers = min(8, max(1, len(ordered) // 32))
     if workers > 1 and len(ordered) >= 64:
@@ -513,14 +591,12 @@ def select_content_anchored_files(
     else:
         scan_iter = [_read_and_match(item) for item in ordered]
 
-    for rel, raw, matched_here in scan_iter:
-        if raw and bytes_scanned + len(raw) <= max_scan_bytes:
-            bytes_scanned += len(raw)
+    for rel, head, matched_here in scan_iter:
+        if head:
             files_scanned += 1
-            raw_heads[rel] = raw[:48000]
-        elif raw:
-            # Over scan byte cap: retain filename-only hits for determinism.
-            matched_here = [m for m in matched_here if m[1] == "filename_exact"]
+            if bytes_scanned + len(head) <= max_head_cache:
+                bytes_scanned += len(head)
+                raw_heads[rel] = head
         if matched_here:
             file_hits[rel] = matched_here
             for low, _kind in set(matched_here):
@@ -531,10 +607,12 @@ def select_content_anchored_files(
     n_docs = max(1, files_scanned or len(ordered))
     kind_weight = {
         "filename_exact": 18.0,
+        "path_literal": 9.5,
         "filename": 8.0,
         "dotted": 5.5,
         "compound": 4.2,
         "camel": 3.8,
+        "variant": 3.4,
         "term": 1.6,
     }
     norm_terms = tuple(
@@ -550,7 +628,7 @@ def select_content_anchored_files(
             # Suppress ubiquitous repository-wide tokens (>20% of repo).
             if kind == "term" and df > max(40, int(n_docs * 0.20)):
                 continue
-            rarity_bonus = 1.6 if (kind in {"dotted", "compound", "camel"} and df <= 30) else 1.0
+            rarity_bonus = 1.6 if (kind in {"dotted", "compound", "camel", "variant", "path_literal"} and df <= 30) else 1.0
             score += kind_weight.get(kind, 1.5) * idf * rarity_bonus
         path_bonus = _path_query_score(rel, norm_terms) * 1.4
         total = score + path_bonus
@@ -575,6 +653,19 @@ def select_content_anchored_files(
             selected.append((rel, rel_to_path[rel]))
             if len(top_anchor_rels) < 55:
                 top_anchor_rels.append(rel)
+
+    def _get_head(rel: str) -> bytes:
+        cached = raw_heads.get(rel)
+        if cached is not None:
+            return cached
+        p = rel_to_path.get(rel)
+        if p is None:
+            return b""
+        try:
+            with p.open("rb") as fh:
+                return fh.read(32000)
+        except OSError:
+            return b""
 
     def _extract_rel_imports(rel: str, head_bytes: bytes) -> list[str]:
         if not head_bytes:
@@ -615,7 +706,7 @@ def select_content_anchored_files(
     top_anchor_set = set(top_anchor_rels)
     anchor_stems_b: list[bytes] = []
     for a_rel in top_anchor_rels:
-        forward_edges[a_rel] = _extract_rel_imports(a_rel, raw_heads.get(a_rel, b""))
+        forward_edges[a_rel] = _extract_rel_imports(a_rel, _get_head(a_rel))
         p = PurePosixPath(a_rel)
         stem = p.stem.lower()
         if stem in {"index", "__init__"} and p.parent.name:
@@ -634,11 +725,12 @@ def select_content_anchored_files(
             for tgt in _extract_rel_imports(rel, head_bytes):
                 if tgt in top_anchor_set:
                     reverse_edges.setdefault(tgt, []).append(rel)
-    raw_heads.clear()
 
-    # 1-hop forward + reverse import expansion around the top IDF anchors.
+    # 1-hop forward + reverse import expansion around the top IDF anchors,
+    # plus 2nd hop through barrel index files (`index.ts`, `__init__.py`, `mod.rs`).
     neighbor_candidates: list[tuple[int, int, str]] = []
     seen_nb: set[str] = set()
+    barrel_hops: list[tuple[int, str]] = []
     for anchor_rank, anchor_rel in enumerate(top_anchor_rels):
         for nb in (*forward_edges.get(anchor_rel, ()), *reverse_edges.get(anchor_rel, ())):
             if nb in taken or nb in seen_nb:
@@ -646,6 +738,16 @@ def select_content_anchored_files(
             seen_nb.add(nb)
             is_sec = 0 if _SECURITY_SURFACE_PATH_RE.search(nb) else 1
             neighbor_candidates.append((anchor_rank, is_sec, nb))
+            if PurePosixPath(nb).stem.lower() in {"index", "__init__", "mod"}:
+                barrel_hops.append((anchor_rank, nb))
+    for anchor_rank, barrel_rel in barrel_hops[:24]:
+        for nb2 in _extract_rel_imports(barrel_rel, _get_head(barrel_rel))[:12]:
+            if nb2 in taken or nb2 in seen_nb:
+                continue
+            seen_nb.add(nb2)
+            is_sec = 0 if _SECURITY_SURFACE_PATH_RE.search(nb2) else 1
+            neighbor_candidates.append((anchor_rank + 5, is_sec, nb2))
+    raw_heads.clear()
     neighbor_candidates.sort(key=lambda item: (item[1], item[0], item[2]))
     for _rank, _sec, nb in neighbor_candidates[:neighbor_quota]:
         if len(selected) >= cap:

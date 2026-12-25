@@ -62,6 +62,14 @@ _CONTROL_PREDICATE_RE = re.compile(
     r"\breturn\s+(?:true|false|null|undefined|!|\{)",
     re.IGNORECASE,
 )
+_FAILOPEN_OPERATOR_RE = re.compile(
+    r"\?\?|\|\||!\s*[A-Za-z_]|===|!==|\.(?:includes|startsWith|endsWith|has|match|test|some|every)\s*\(",
+)
+_AUTH_DECISION_ASSIGN_RE = re.compile(
+    r"\b(?:isAuthorized\w*|isAllowed\w*|allowed|authorized|permitted|canAccess|hasAccess|"
+    r"hasPermission|hasScope|shouldAllow|allowAll|allowFrom|matched\w*Allow\w*)\s*=",
+    re.IGNORECASE,
+)
 _DECISION_LINE_RE = _STRICT_SECURITY_OP_RE
 _NOISE_LINE_RE = re.compile(
     r"^\s*(?://|/\*|\*|\*/|#|import\b|export\s+type\b|type\s+\w+\s*=|interface\s+\w+|"
@@ -346,6 +354,10 @@ class BusinessLogicSliceAnalyzer:
 
         for offset in range(n):
             ln = start + offset
+            # A critical operation / policy check is inside the function body,
+            # never on the `export function foo(...)` declaration signature line.
+            if offset == 0 and n >= 4:
+                continue
             raw_line = lines[ln - 1]
             if not raw_line.strip() or _NOISE_LINE_RE.match(raw_line):
                 continue
@@ -382,16 +394,25 @@ class BusinessLogicSliceAnalyzer:
                 if exact_lit_score > 0:
                     # Strong synergy when a control/guard predicate directly inspects a query literal.
                     score += 2.8
-            if offset == 0:
-                score -= 2.5
+            if _FAILOPEN_OPERATOR_RE.search(raw_line):
+                score += 1.8 if exact_lit_score > 0 else 0.7
+            if _AUTH_DECISION_ASSIGN_RE.search(raw_line):
+                score += 3.5
+            # Multi-line `if (` / `const ... =` predicate alignment: if the line immediately
+            # above opens a branch or assignment whose condition contains a high-signal literal,
+            # boost the branch head / predicate line so Prettier-wrapped guards stay sharp.
+            if offset > 0 and re.match(r"^\s*(?:&&|\|\||\?\?|\?|:)", raw_line):
+                prev_raw = lines[ln - 2] if ln >= 2 else ""
+                if re.search(r"\bif\s*\(|\breturn\b|=\s*$", prev_raw):
+                    score += 0.8
             ranked.append((score, ln, hits))
 
         if not ranked:
             return [(start, [])]
         ranked.sort(key=lambda item: (-item[0], item[1]))
         picked: list[tuple[int, list[str]]] = []
-        cap = max_points if n >= 80 else (2 if n >= 25 else 1)
-        min_sep = 8 if n >= 25 else 5
+        cap = max_points if n >= 55 else (2 if n >= 20 else 1)
+        min_sep = 6 if n >= 20 else 4
         for _sc, ln, hits in ranked:
             if any(abs(ln - prev_ln) < min_sep for prev_ln, _ in picked):
                 continue
@@ -561,7 +582,7 @@ class BusinessLogicSliceAnalyzer:
             if distinct_hits >= 2:
                 sym_score += min(10.0, (distinct_hits - 1) * 3.0)
 
-            crit_points = self._pinpoint_critical_lines(sym, lines, lit_weights, max_points=2)
+            crit_points = self._pinpoint_critical_lines(sym, lines, lit_weights, max_points=3)
             for idx_pt, (crit_line, line_lits) in enumerate(crit_points):
                 all_matched = list(dict.fromkeys([*line_lits, *matched]))[:8]
                 # Small tie-breaker so primary decision line ranks ahead of secondary block.
@@ -722,11 +743,46 @@ class BusinessLogicSliceAnalyzer:
                         candidates.append((co_score + isc + 1.5, ek, isym, [isym.id, co_sym.id]))
 
             candidates.sort(key=lambda item: (-item[0], len(item[3]), item[2].file, item[2].start_line))
-            # Emit up to 2 distinct best entry points per critical line (preferring
-            # 1 cross-file + 1 same-file or top-2 distinct files for diversity).
+            # Re-order candidate list so top-2 per critical line preserves true
+            # cross-file vs same-file / distinct-file diversity when available.
+            ordered_cands: list[tuple[float, str, SymbolNode, list[str]]] = []
+            if candidates:
+                first = candidates[0]
+                ordered_cands.append(first)
+                first_is_cross = first[2].file != co_sym.file
+                diverse_second = next(
+                    (
+                        c for c in candidates[1:]
+                        if (c[2].file != co_sym.file) != first_is_cross
+                        or c[2].file != first[2].file
+                    ),
+                    None,
+                )
+                if diverse_second is not None:
+                    ordered_cands.append(diverse_second)
+                for c in candidates[1:]:
+                    if c is not diverse_second:
+                        ordered_cands.append(c)
+
             emitted_for_co = 0
-            for raw_score, ekind, entry_sym, fwd_path in candidates:
-                pair_key = (entry_sym.file, entry_sym.start_line, co_sym.file, crit_line)
+            for raw_score, ekind, entry_sym, fwd_path in ordered_cands:
+                # Refine entry_line to the call-site ONLY inside large monolithic
+                # handlers (`span >= 120`, e.g. websocket message switches) so small
+                # route/server functions keep their clean declaration entry line.
+                resolved_entry_line = int(entry_sym.start_line or 1)
+                if len(fwd_path) >= 2:
+                    first_edge = self.graph.graph.get_edge_data(fwd_path[0], fwd_path[1]) or {}
+                    edge_ln = int(first_edge.get("line", 0) or 0)
+                    span = max(0, int(entry_sym.end_line or resolved_entry_line) - resolved_entry_line)
+                    if (
+                        span >= 120
+                        and edge_ln > resolved_entry_line
+                        and edge_ln <= int(entry_sym.end_line or edge_ln)
+                        and edge_ln - resolved_entry_line >= 30
+                    ):
+                        resolved_entry_line = edge_ln
+
+                pair_key = (entry_sym.file, resolved_entry_line, co_sym.file, crit_line)
                 if pair_key in seen_pair_keys:
                     continue
                 seen_pair_keys.add(pair_key)
@@ -764,15 +820,15 @@ class BusinessLogicSliceAnalyzer:
                         "line": int(attrs.get("line", 0) or 0),
                         "resolved": bool(attrs.get("resolved", False)),
                     })
-                seed_str = f"bl|{entry_sym.id}|{co_sym.id}|{crit_line}|{'->'.join(fwd_path)}"
+                seed_str = f"bl|{entry_sym.id}|{resolved_entry_line}|{co_sym.id}|{crit_line}|{'->'.join(fwd_path)}"
                 pid = "logic-" + hashlib.sha256(seed_str.encode("utf-8")).hexdigest()[:16]
                 packets.append(BusinessLogicPacket(
                     packet_id=pid,
                     entry_kind=ekind,
-                    entry_label=f"{entry_sym.qualname} ({entry_sym.file}:{entry_sym.start_line})",
+                    entry_label=f"{entry_sym.qualname} ({entry_sym.file}:{resolved_entry_line})",
                     entry_node=entry_sym.id,
                     entry_file=entry_sym.file,
-                    entry_line=entry_sym.start_line,
+                    entry_line=resolved_entry_line,
                     sink_kind="business_logic",
                     sink_symbol=co_sym.qualname,
                     sink_file=co_sym.file,
