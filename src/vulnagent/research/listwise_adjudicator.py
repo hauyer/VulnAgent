@@ -213,7 +213,8 @@ class ListwiseEvidenceAdjudicator:
         top_k: int = 8,
         max_output_tokens: int = 1024,
         timeout_seconds: float = 90.0,
-        snippet_radius: int = 1,
+        snippet_radius: int = 3,
+        anti_position_bias: bool = False,
     ) -> None:
         self.llm = llm
         self.browser = browser
@@ -221,7 +222,8 @@ class ListwiseEvidenceAdjudicator:
         self.top_k = max(1, min(int(top_k), self.max_candidates))
         self.max_output_tokens = max(256, min(int(max_output_tokens), 4096))
         self.timeout_seconds = max(5.0, float(timeout_seconds))
-        self.snippet_radius = max(0, min(int(snippet_radius), 3))
+        self.snippet_radius = max(0, min(int(snippet_radius), 8))
+        self.anti_position_bias = bool(anti_position_bias)
 
     def _read_snippet(self, relpath: str, target_line: int) -> str:
         """Read ``target_line ± snippet_radius`` directly from disk via browser."""
@@ -247,8 +249,8 @@ class ListwiseEvidenceAdjudicator:
             if not body_clean:
                 continue
             marker = ">>" if sep and line_no_str.strip().isdigit() and int(line_no_str.strip()) == target_line else "  "
-            compact_lines.append(f"{marker}{line_no_str.strip()}: {body_clean[:95]}")
-        return " | ".join(compact_lines)[:240] or "(blank)"
+            compact_lines.append(f"{marker}{line_no_str.strip()}: {body_clean[:100]}")
+        return " | ".join(compact_lines)[:420] or "(blank)"
 
     def _build_prompt(
         self,
@@ -389,53 +391,57 @@ class ListwiseEvidenceAdjudicator:
         attempt_records: list[list[dict[str, Any]]] = []
         raw_text = ""
 
-        try:
+        async def _call_model_once(prompt_text: str) -> str:
             gen_with_usage = getattr(self.llm, "generate_with_usage", None)
             if callable(gen_with_usage):
                 try:
                     response = await asyncio.wait_for(
-                        gen_with_usage(prompt, **call_kwargs),
+                        gen_with_usage(prompt_text, **call_kwargs),
                         timeout=self.timeout_seconds,
                     )
                 except TypeError:
-                    # Lightweight test doubles may only accept (prompt,) or max_tokens.
                     response = await asyncio.wait_for(
-                        gen_with_usage(prompt),
+                        gen_with_usage(prompt_text),
                         timeout=self.timeout_seconds,
                     )
-                raw_text = str(getattr(response, "text", "") or "")
                 usage = getattr(response, "usage", None)
-                if isinstance(usage, LLMUsage):
-                    usage_records.append(usage)
-                else:
-                    usage_records.append(LLMUsage())
-                attempt_records.append(
-                    provider_attempt_dicts(getattr(response, "provider_attempts", ()))
-                )
-            else:
-                gen = getattr(self.llm, "generate", None)
-                if not callable(gen):
-                    base_telemetry["status"] = "skipped_no_llm"
-                    base_telemetry["elapsed_seconds"] = round(time.perf_counter() - started, 3)
-                    return AdjudicationResult(findings=items, telemetry=base_telemetry)
-                try:
-                    raw_resp = await asyncio.wait_for(
-                        gen(prompt, **call_kwargs),
-                        timeout=self.timeout_seconds,
-                    )
-                except TypeError:
-                    raw_resp = await asyncio.wait_for(
-                        gen(prompt),
-                        timeout=self.timeout_seconds,
-                    )
-                raw_text = str(getattr(raw_resp, "text", raw_resp) or "")
-                usage = getattr(raw_resp, "usage", None)
                 usage_records.append(
                     usage if isinstance(usage, LLMUsage) else LLMUsage()
                 )
                 attempt_records.append(
-                    provider_attempt_dicts(getattr(raw_resp, "provider_attempts", ()))
+                    provider_attempt_dicts(getattr(response, "provider_attempts", ()))
                 )
+                return str(getattr(response, "text", "") or "")
+            gen = getattr(self.llm, "generate", None)
+            if not callable(gen):
+                raise RuntimeError("no_llm_generate_method")
+            try:
+                raw_resp = await asyncio.wait_for(
+                    gen(prompt_text, **call_kwargs),
+                    timeout=self.timeout_seconds,
+                )
+            except TypeError:
+                raw_resp = await asyncio.wait_for(
+                    gen(prompt_text),
+                    timeout=self.timeout_seconds,
+                )
+            usage = getattr(raw_resp, "usage", None)
+            usage_records.append(
+                usage if isinstance(usage, LLMUsage) else LLMUsage()
+            )
+            attempt_records.append(
+                provider_attempt_dicts(getattr(raw_resp, "provider_attempts", ()))
+            )
+            return str(getattr(raw_resp, "text", raw_resp) or "")
+
+        try:
+            raw_text = await _call_model_once(prompt)
+        except RuntimeError as exc:
+            if str(exc) == "no_llm_generate_method":
+                base_telemetry["status"] = "skipped_no_llm"
+                base_telemetry["elapsed_seconds"] = round(time.perf_counter() - started, 3)
+                return AdjudicationResult(findings=items, telemetry=base_telemetry)
+            raise
         except Exception as exc:  # noqa: BLE001 - refusals re-raise; others fail closed
             if classify_refusal(exc) is not None:
                 raise
@@ -495,6 +501,75 @@ class ListwiseEvidenceAdjudicator:
                 usage_records=usage_records,
                 provider_attempt_records=attempt_records,
             )
+
+        base_telemetry["position_bias_passes"] = 1
+        if self.anti_position_bias and len(slate) >= 2:
+            rev_slate = list(reversed(slate))
+            rev_prompt = self._build_prompt(
+                title=title, category=category, slate=rev_slate,
+            )
+            rev_chosen_canonical: list[int] = []
+            try:
+                rev_raw = await _call_model_once(rev_prompt)
+                rev_payload = _extract_json_payload(rev_raw)
+                if isinstance(rev_payload, dict):
+                    rev_ids = rev_payload.get("ranked_ids")
+                    if not isinstance(rev_ids, list):
+                        rev_ids = rev_payload.get("ranking") or rev_payload.get("top_ids") or []
+                    rev_seen: set[int] = set()
+                    n_slate = len(slate)
+                    for raw_id in rev_ids:
+                        if len(rev_chosen_canonical) >= self.top_k:
+                            break
+                        m = _CAND_ID_RE.fullmatch(str(raw_id or "").strip())
+                        if not m:
+                            continue
+                        rev_pos = int(m.group(1)) - 1
+                        if 0 <= rev_pos < n_slate:
+                            canon_idx = n_slate - 1 - rev_pos
+                            if canon_idx not in rev_seen:
+                                rev_seen.add(canon_idx)
+                                rev_chosen_canonical.append(canon_idx)
+            except Exception as exc:  # noqa: BLE001 - refusals still re-raise
+                if classify_refusal(exc) is not None:
+                    raise
+                base_telemetry["reverse_pass_error"] = type(exc).__name__
+            if rev_chosen_canonical:
+                # Dual-pass Reciprocal-Rank Fusion cancels positional order bias.
+                fwd_pos = {idx: r for r, idx in enumerate(chosen_indices)}
+                rev_pos = {idx: r for r, idx in enumerate(rev_chosen_canonical)}
+                all_pool = list(dict.fromkeys([*chosen_indices, *rev_chosen_canonical]))
+                unranked_pen = len(slate) + 2
+                fused_scores = {
+                    idx: (
+                        1.0 / (fwd_pos.get(idx, unranked_pen) + 2.0)
+                        + 1.0 / (rev_pos.get(idx, unranked_pen) + 2.0)
+                    )
+                    for idx in all_pool
+                }
+                chosen_indices = sorted(
+                    all_pool,
+                    key=lambda idx: (-fused_scores[idx], fwd_pos.get(idx, unranked_pen)),
+                )[: self.top_k]
+                seen_idx = set(chosen_indices)
+                # Compute pairwise Kendall tau-a on union pool for auditability.
+                concordant = 0
+                discordant = 0
+                for a_i in range(len(all_pool)):
+                    for b_i in range(a_i + 1, len(all_pool)):
+                        u, v = all_pool[a_i], all_pool[b_i]
+                        df = fwd_pos.get(u, unranked_pen) - fwd_pos.get(v, unranked_pen)
+                        dr = rev_pos.get(u, unranked_pen) - rev_pos.get(v, unranked_pen)
+                        if df * dr > 0:
+                            concordant += 1
+                        elif df * dr < 0:
+                            discordant += 1
+                total_pairs = len(all_pool) * (len(all_pool) - 1) // 2
+                base_telemetry["position_bias_passes"] = 2
+                base_telemetry["forward_reverse_kendall_tau"] = (
+                    round((concordant - discordant) / total_pairs, 4)
+                    if total_pairs > 0 else 1.0
+                )
 
         annotated_slate: list[dict[str, Any]] = []
         for slate_pos, item in enumerate(slate):

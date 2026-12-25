@@ -44,6 +44,7 @@ __all__ = [
     "ProgramSlice",
     "is_non_production_path",
     "iter_production_files",
+    "select_stratified_production_files",
     "PRODUCTION_FILTER_VERSION",
     "build_program_graph",
 ]
@@ -93,8 +94,91 @@ _NON_PRODUCTION_SEGMENTS = frozenset({
 _NON_PRODUCTION_NAMES = frozenset({"conftest.py", "setup.py"})
 _CORE_PRIORITY_DIRS = frozenset({
     "src", "lib", "libs", "server", "api", "routes", "app", "pkg",
-    "cmd", "internal", "proxy",
+    "cmd", "internal", "proxy", "packages", "apps", "extensions", "plugins",
 })
+_SECURITY_SURFACE_PATH_RE = re.compile(
+    r"(?:^|[/_.-])(?:route|routes|router|controller|controllers|handler|handlers|"
+    r"endpoint|endpoints|gateway|server|api|auth|oauth|session|jwt|middleware|"
+    r"guard|policy|permission|permissions|webhook|webhooks|proxy|exec|sandbox|"
+    r"upload|file|files|plugin|plugins|mcp|ws|socket|rpc|graphql|command|"
+    r"commands|approve|pairing|security|admin|login|token)(?:[/_.-]|$)",
+    re.IGNORECASE,
+)
+
+
+def _stratified_bucket(relpath: str) -> str:
+    parts = PurePosixPath(str(relpath).replace("\\", "/")).parts
+    if len(parts) >= 3:
+        return f"{parts[0]}/{parts[1]}"
+    if len(parts) >= 2:
+        return parts[0]
+    return "(root)"
+
+
+def _round_robin_take(
+    items: Sequence[tuple[str, Path]],
+    quota: int,
+    taken: set[str],
+) -> list[tuple[str, Path]]:
+    if quota <= 0 or not items:
+        return []
+    buckets: dict[str, deque[tuple[str, Path]]] = {}
+    for rel, path in items:
+        if rel in taken:
+            continue
+        buckets.setdefault(_stratified_bucket(rel), deque()).append((rel, path))
+    picked: list[tuple[str, Path]] = []
+    bucket_names = sorted(buckets.keys())
+    while len(picked) < quota and bucket_names:
+        next_names: list[str] = []
+        for bname in bucket_names:
+            q = buckets[bname]
+            if not q:
+                continue
+            rel, path = q.popleft()
+            taken.add(rel)
+            picked.append((rel, path))
+            if len(picked) >= quota:
+                break
+            if q:
+                next_names.append(bname)
+        bucket_names = next_names
+    return picked
+
+
+def select_stratified_production_files(
+    found: Sequence[tuple[str, Path]],
+    limit: int,
+) -> list[tuple[str, Path]]:
+    """Select up to ``limit`` files without alphabetical subsystem starvation.
+
+    When a monorepo exceeds ``limit`` (e.g. 5,000+ files capped at 800–1,600),
+    plain alphabetical slicing traps the index inside ``src/a*``–``src/b*`` and
+    blinds every downstream analyzer to ``src/gateway/``, ``src/security/``,
+    ``extensions/*``, etc.  Stratified round-robin reserves up to 60% for
+    security-boundary paths across ALL directory buckets first, then fills the
+    remaining budget round-robin across core and non-core subsystems.
+    """
+    cap = max(1, int(limit))
+    if len(found) <= cap:
+        return sorted(found, key=lambda item: (
+            0 if item[0].split("/", 1)[0].lower() in _CORE_PRIORITY_DIRS else 1,
+            item[0],
+        ))
+    ordered = sorted(found, key=lambda item: item[0])
+    security_items = [item for item in ordered if _SECURITY_SURFACE_PATH_RE.search(item[0])]
+    core_items = [
+        item for item in ordered
+        if item[0].split("/", 1)[0].lower() in _CORE_PRIORITY_DIRS
+    ]
+    taken: set[str] = set()
+    selected: list[tuple[str, Path]] = []
+    sec_quota = max(1, int(cap * 0.60))
+    selected.extend(_round_robin_take(security_items, sec_quota, taken))
+    selected.extend(_round_robin_take(core_items, cap - len(selected), taken))
+    selected.extend(_round_robin_take(ordered, cap - len(selected), taken))
+    selected.sort(key=lambda item: item[0])
+    return selected[:cap]
 _NON_PRODUCTION_SUFFIXES = (
     "_test.py", "_test.go", "_test.cc", "_test.cpp", "_test.c",
     "_test.ts", "_test.tsx", "_test.js", "_test.jsx",
@@ -210,12 +294,8 @@ def iter_production_files(
                 continue
             found.append((rel, path))
     if prioritize_core:
-        found.sort(key=lambda item: (
-            0 if item[0].split("/", 1)[0].lower() in _CORE_PRIORITY_DIRS else 1,
-            item[0],
-        ))
-    else:
-        found.sort(key=lambda item: item[0])
+        return select_stratified_production_files(found, limit)
+    found.sort(key=lambda item: item[0])
     return found[:limit]
 
 _PY_ROUTE_ATTRS = frozenset({
