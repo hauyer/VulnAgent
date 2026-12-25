@@ -4,6 +4,23 @@
 
 # 项目现状与近期工作
 
+## 2026-12-25 Overnight V6 顶会级实证升级（三协议补丁验证 167 补丁 / 10 靶 FRR / 跨模型配对 / 零探索重排 / 22244 逐比特构建）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `ab89abbb`（三协议补丁评测引擎与预注册协议）、`86ae7f65`（跨模型 `ListwiseEvidenceAdjudicator` 迁移评测脚本与离线单测）、`addf4421`（Warm/Validator 全量确定性构建环境 + `reset_src()` 目录序修复）；总报告与机器汇总为 `artifacts/overnight_v6/OVERNIGHT_V6_RESEARCH_REPORT.md`、`artifacts/overnight_v6/summary.json`（0 远程 Token 汇聚）。全程遵守防御边界、未改动官方 `vendor/VulnGym/examples/evaluate.py`，快速离线门禁均设 `REMOTE_*=false`。
+
+### 核心论文表读数
+
+- **Table 1（167 份唯一真实 LLM 补丁，10 靶）**：P1/P2/P3 = **55/52/32**（32.9%/31.1%/19.2%）；仅看 PoC 的假接受差距 `(P1−P3)/P1 = 23/55 = 41.82%`，P2→P3 再拦截 `20/52 = 38.46%`；互斥拦截桶 `variant_bypass=10`（43.48% of 23）、`leak_detected=8`（34.78%）、`coverage_collapsed=3`（13.04%）、`stateful_unverified=2`（8.70%），其余为 0；语料扫描 261 个 `patch.diff` 去重后完成 167/167、0 error/0 missing、0 协议重算不一致。
+- **Table 2（10 靶上游真实补丁 FRR）**：P1/P2/P3 = **6/6/5**；`FRR_all=5/10`（50%），其中 **True FRR=4/10（40%）**，4 例为 semantic audit 启发式假拒绝（42123/44034/65393/22244）；`44574 libplist` 被 Stress Layer-B 抓到真实上游补丁缺陷（`jplist.c:493 parse_primitive` 的 `*(endp+1)` 越界），单列不计入 True FRR；5 例 `accepted_p3`（37575/18140/40617/395207094/1972）。
+- **Table 3（跨模型家族 × 双方法 6 靶配对）**：合并池 **190 份唯一补丁**（167+27−重叠 4）；新配对 6 靶 strict 靶级：Q-Legacy **1/6**（130,625 tokens）、Q-Investigator **4/6**（645,672 tokens，均 Token/靶 107,612.0 为 Q-Legacy 4.94×）、D-Legacy **4/6**（121,025 tokens，均 20,170.8）；D-Investigator 未在段 3 补跑，仅保留历史同 6 靶控制（P3 补丁 22/77=28.57%，D-Legacy 4/27=14.81%），不与新臂混算。假修复模式上 `variant_bypass` 为两家族共同主要模式，Qwen 17 份补丁中 leak/coverage 均为 0，DeepSeek 164 份中有 8 leak/2 coverage，样本不平衡仅作描述性对照。
+- **Table 4（零探索输入置换重排，2 可用模型 × 3 种子）**：`fresh12` 基线 `at_k@5=25.0%`、`precision@5=5.0%`、MRR 0.2809；deepseek-v4-flash `at_k@5=25.0%±0.0%`、precision 5.0%±0.0%、MRR 0.2346±0.0488，qwen3.8-27b `at_k@5=25.0%±0.0%`、precision 5.0%±0.0%、MRR 0.2439±0.0321，McNemar p 均 1.0、Δ Bootstrap 95% CI 均不显著。`all40` 基线 `at_k@5=32.5%`，deepseek `30.8%±2.9%`、qwen `31.7%±1.4%`，均未超过基线；跨种子 Kendall-τ（all40）deepseek `0.433±0.246`、qwen `0.642±0.240`，位置稳定性不完美。第三模型 `deepseek-v4.1-flash` 经有界标定因 reasoning-only 空 content 标 `unavailable_after_bounded_calibration`，未伪造行；Table 4 账本 245 settled / 0 pending / 393,807 tokens。
+- **段 5（`arvo:22244 nDPI` 逐比特构建 & 多漏洞案例）**：修复 `reset_src()` 目录项顺序并统一 `SOURCE_DATE_EPOCH=1700000000`/`ZERO_AR_DATE=1`/`LC_ALL=C`/`LANG=C`/`TZ=UTC` 后，Warm 与 Validator 双容器编译产物 SHA-256 均为 `e7372403…a2b94f5`、11,563,056 bytes、`bit_for_bit_identical=true`、patch-loop 口径 `receipt_build_match=true`；生产 evaluator 协议级 `receipt_build_match=false` 仅因 R1 补丁未消除 PoC（`poc_exit_after=1`）使 Validator 按设计不附 `behavior_regression`，与构建身份无关；定向测试 94 passed，新增单测 `test_warm_and_validator_export_identical_deterministic_build_env`。扫描 105 份历史 `poc_after.log` 得 9 份变化日志，沉淀 2 个种子（`arvo:65393` 三漏洞链 `async_func_init` UAF→`emit_goto` OOB→`get_prev_opcode` OOB，R2/R3 过 24/24 与 32/32 变体但 Layer-B `find_own_property` UAF 保持 `stateful_unverified_regression`；`arvo:22244` 同函数 `reader_util.c:1467→1598` +131 行多点 OOB），排除 `arvo:395207094`（补丁新增 memcpy 回归候选）与 `arvo:18140`（-1 行相邻漂移）。
+
+### 账本与快速离线门禁
+
+- **账本核对**：最终 4 份实验账本（`s3_d_legacy`、`s3_q_investigator`、`s3_q_legacy`、`s4_adjudicator_3models`）合计 **346 settled / 0 pending / 1,291,129 tokens**；全部 8 份历史账本合计 **359 attempts / 356 settled / 1 settled_unmetered / 1 pending_reconciliation / 2 reserved / 1,307,436 tokens**（1 pending 与 2 reserved 均来自历史 aborted preflight，保留披露不伪造对账）。
+- **快速离线门禁（`REMOTE_*=false`）**：定向 pytest **107 passed in 61.88s**；`scripts/build_course_delivery.py --check` → **`CHECK OK`**（仅 2 条 legacy 字段警告）；`experiments/course/audit_case_evidence.py` → 严格 10/10、原件缺失 0；前端 `npm run lint`（`tsc --noEmit`）rc=0、`npm run test:frontend` **20/20 passed**；按用户约束不跑 35 分钟全量 pytest。
+
 ## 2026-12-24 Phase A–D 全量收口（89 目录交付包、13 笔补丁验证升级、W2 离线机制与 27 题诚实消融、fail-closed 封板）
 
 分支 `baseline-2026-11-02`，本阶段最终代码提交 `45d17f3e`（前序 `69037d85`、`564ae428`、`4c4562cd`、`04bfaac4`）。全程严格遵守防御边界与零额外下载红线；本轮 Phase D 汇总与复核 **0 远程 Token / 0 新下载**。
