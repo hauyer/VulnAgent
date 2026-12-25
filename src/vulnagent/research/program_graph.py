@@ -755,6 +755,32 @@ def select_content_anchored_files(
         taken.add(nb)
         selected.append((nb, rel_to_path[nb]))
 
+    # Reserve a small boundary quota (~10% of cap) for primary server/gateway/
+    # router/middleware/auth entry-point files so external attack surfaces are
+    # never dropped from huge monorepos when advisory prose only names a
+    # downstream subsystem (e.g. an extension/plugin action file).
+    remaining = cap - len(selected)
+    if remaining > 0:
+        boundary_quota = min(remaining, max(1, int(cap * 0.10)))
+        boundary_re = re.compile(
+            r"(?:^|/)(?:gateway|server|http|mcp|router|routes|middleware|auth|handler|controller|api|rpc|ws)[^/]*\.(?:ts|tsx|js|jsx|py|go)$",
+            re.IGNORECASE,
+        )
+        boundary_cands: list[tuple[int, str, Path]] = []
+        for rel, path in ordered:
+            if rel in taken:
+                continue
+            if boundary_re.search(rel):
+                top_dir = rel.split("/", 1)[0].lower()
+                pri = 0 if top_dir in _PRIMARY_CORE_DIRS else (1 if top_dir in _CORE_PRIORITY_DIRS else 2)
+                boundary_cands.append((pri, rel, path))
+        boundary_cands.sort(key=lambda item: (item[0], item[1]))
+        for _pri, rel, path in boundary_cands[:boundary_quota]:
+            if len(selected) >= cap:
+                break
+            taken.add(rel)
+            selected.append((rel, path))
+
     # Fill remaining budget using stratified round-robin across ALL subsystems.
     remaining = cap - len(selected)
     if remaining > 0:

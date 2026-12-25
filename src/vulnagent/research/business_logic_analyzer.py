@@ -859,14 +859,18 @@ class BusinessLogicSliceAnalyzer:
                 p.sink_line,
             )
         )
-        # Keep sink-file diversity in the final Top-N budget (<=3 per sink_file)
-        # so at least 8 distinct subsystems survive into the Top-24 packet budget.
+        # Keep both pair and sink-file diversity in the final Top-N budget
+        # (<=2 per (entry_file, sink_file) pair, <=3 per sink_file) so at least
+        # 10-12 distinct subsystems/pairs survive into the Top-24 packet budget.
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
+        pair_counts: dict[tuple[str, str], int] = {}
         overflow: list[BusinessLogicPacket] = []
         for pkt in packets:
-            if sink_file_counts.get(pkt.sink_file, 0) < 3:
+            pk = (pkt.entry_file, pkt.sink_file)
+            if sink_file_counts.get(pkt.sink_file, 0) < 3 and pair_counts.get(pk, 0) < 2:
                 sink_file_counts[pkt.sink_file] = sink_file_counts.get(pkt.sink_file, 0) + 1
+                pair_counts[pk] = pair_counts.get(pk, 0) + 1
                 diverse.append(pkt)
             else:
                 overflow.append(pkt)
@@ -887,7 +891,7 @@ def analyze_business_logic(
     graph: MultiLangProgramGraph | None = None,
     query_text: str = "",
     max_hops: int = 4,
-    top_n: int | None = 20,
+    top_n: int | None = 24,
 ) -> BusinessLogicReport:
     """Convenience wrapper matching ``slice_repository`` and ``analyze_auth_matrix``."""
     from vulnagent.research.program_graph import build_program_graph

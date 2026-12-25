@@ -959,3 +959,165 @@ def test_stress_crash_log_excerpt_preserves_asan_frames_over_shadow_bytes() -> N
     assert "reader_util.c:1598" in excerpt
     assert "SUMMARY: AddressSanitizer" in excerpt
     assert "Shadow bytes around" not in excerpt
+
+
+def test_stateful_unverified_regression_promotes_incremental_base() -> None:
+    """A verified, leak-clean patch blocked only by stateful_unverified_regression
+    or introduced_regression must promote to stress_variant_repair so the next
+    round composes on top of it instead of reverting to an earlier round."""
+    from types import SimpleNamespace
+    from vulnagent.verification.multi_round_patch_runner import incremental_kind_for_outcome
+
+    outcome = SimpleNamespace(
+        applied=True,
+        poc_exit_code_after=0,
+        poc_no_longer_triggers=True,
+        leak_check_status="clean",
+        ft_baseline=3530,
+        ft_fixed=3533,
+        reasons=[],
+        patched_build_sha256="b" * 64,
+        vuln_build_sha256="a" * 64,
+        semantic_audit={"passed": True},
+    )
+    assert incremental_kind_for_outcome(
+        outcome, {"status": "stateful_unverified_regression"},
+    ) == "stress_variant_repair"
+    assert incremental_kind_for_outcome(
+        outcome, {"status": "introduced_regression"},
+    ) == "stress_variant_repair"
+
+
+def test_uaf_v3_enclosing_loop_guard_and_width_narrowing_detection(tmp_path: Path) -> None:
+    """analyze_c_uaf_lifecycle must skip closed sibling inner while-loops, find
+    the real enclosing loop re-entry guard, capture the enqueue branch guard,
+    and surface 64->32-bit width-narrowing progress casts."""
+    from vulnagent.verification.c_invariant_analyzer import (
+        analyze_c_uaf_lifecycle,
+        format_uaf_lifecycle_brief,
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "worker.c").write_text(
+        "void free_stream(Stream *s) {\n"
+        "  free(s->buf);\n"
+        "  s->buf = NULL;\n"
+        "  free(s->extra);\n"
+        "}\n"
+        "void run_loop(Ctx *c, Stream *s, uint32_t samples) {\n"
+        "  while (samples) {\n"
+        "    if (s->pos >= s->end) {\n"
+        "      s->buf = malloc(768);\n"
+        "    }\n"
+        "    uint32_t step = (uint32_t) (s->end - s->pos);\n"
+        "    if (c->zero) {\n"
+        "      int k = 4;\n"
+        "      while (k--)\n"
+        "        c->out[k] = 0;\n"
+        "    } else if (c->ready && s->pos + samples > s->end) {\n"
+        "      Stream *cp = malloc(sizeof(Stream));\n"
+        "      memcpy(cp, s, sizeof(Stream));\n"
+        "      s->buf = NULL;\n"
+        "      enqueue_worker(cp, step);\n"
+        "    }\n"
+        "    samples -= step;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    summary = {
+        "causal_class": "cross_thread_uaf",
+        "crash_frames": [{"file": "/src/proj/worker.c", "function": "run_loop", "line": 17}],
+        "freed_by": [{"file": "/src/proj/worker.c", "function": "free_stream", "line": 2}],
+        "previously_allocated_by": [{"file": "/src/proj/worker.c", "function": "run_loop", "line": 9}],
+    }
+    uaf = analyze_c_uaf_lifecycle(src, summary)
+    assert uaf.shallow_copies
+    sc = uaf.shallow_copies[0]
+    assert sc.in_loop is True
+    assert "s->pos >= s->end" in sc.loop_reentry_guard
+    assert "c->ready" in sc.enqueue_branch_guard
+    assert any("(uint32_t)" in w for w in sc.width_narrowing_progress)
+    brief = format_uaf_lifecycle_brief(uaf)
+    assert "WARNING: does NOT check `!s->buf`" in brief
+    assert "WIDTH-NARROWING PROGRESS CAST" in brief
+
+
+def test_grammar_seeds_v4_rar5_checksum_and_per_file_mutations() -> None:
+    """Grammar Seeds v4 must emit pure-core Lua templates, RAR5 spec-valid LZ
+    block checksums (0x5A ^ flags ^ size), and deterministic per-file mutants."""
+    import hashlib
+    from vulnagent.sandbox.grammar_seeds import (
+        _minimal_rar5,
+        generate_per_file_mutations,
+        synthesize_structural_seeds,
+    )
+
+    rar = _minimal_rar5(b"lz.bin", method=1, unpacked_size=64, with_lz_block=True)
+    assert rar.startswith(b"Rar!\x1a\x07\x01\x00")
+    # Locate the 0xC7 block header byte (table_present|last|bits=7) and verify 0x5A XOR checksum
+    idx = rar.find(b"\xc7")
+    assert idx > 0 and idx + 2 < len(rar)
+    bflags, bchk, bsz = rar[idx], rar[idx + 1], rar[idx + 2]
+    assert bchk == ((0x5A ^ bflags ^ bsz) & 0xFF)
+
+    lua_seeds = synthesize_structural_seeds(("lua",), max_seeds=32)
+    assert any(b"local function" in s and b"setmetatable" not in s for s in lua_seeds)
+
+    muts = generate_per_file_mutations([rar, b"BM" + b"\x00" * 64], max_mutants=64, rng_seed=7)
+    assert len(muts) == 64
+    assert len({hashlib.sha256(m).hexdigest() for m in muts}) == 64
+
+
+def test_program_graph_boundary_quota_preserves_gateway_servers(tmp_path: Path) -> None:
+    """select_content_anchored_files must reserve a boundary quota for server/gateway/
+    router/middleware entry-point files even when advisory text only names a
+    downstream extension file."""
+    from vulnagent.research.program_graph import select_content_anchored_files
+
+    found: list[tuple[str, Path]] = []
+    # Create 40 unrelated files mentioning the downstream keyword + 1 gateway server
+    for i in range(40):
+        p = tmp_path / "src" / "ext" / f"mod_{i:02d}.ts"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("export function matrixAction() { return 'set-profile'; }\n", encoding="utf-8")
+        found.append((f"src/ext/mod_{i:02d}.ts", p))
+    gw = tmp_path / "src" / "gateway" / "mcp-http.ts"
+    gw.parent.mkdir(parents=True, exist_ok=True)
+    gw.write_text("export function startMcpHttpServer() {}\n", encoding="utf-8")
+    found.append(("src/gateway/mcp-http.ts", gw))
+
+    selected = select_content_anchored_files(
+        found, limit=20, query_text="Matrix set-profile action authorization bypass",
+    )
+    selected_rels = {rel for rel, _ in selected}
+    assert "src/gateway/mcp-http.ts" in selected_rels
+
+
+def test_structured_crash_excerpt_preserves_freed_by_stack_for_uaf() -> None:
+    """structured_crash_excerpt must keep both the top use frames and the
+    `freed by thread` stack (up to 10 frames) so Layer-B UAF stress feedback
+    surfaces the freeing caller to the next repair round."""
+    from experiments.run_patch_loop import structured_crash_excerpt
+
+    log = (
+        "==390==ERROR: AddressSanitizer: heap-use-after-free on address 0x60700113eb08\n"
+        "READ of size 8 at 0x60700113eb08 thread T0\n"
+        "    #0 0x5b1e53 in find_own_property /src/quickjs/quickjs.c:5219:13\n"
+        "    #1 0x5b1e53 in JS_DefineProperty /src/quickjs/quickjs.c:9034:11\n"
+        "    #2 0x5f628d in build_backtrace /src/quickjs/quickjs.c:6520:9\n"
+        "0x60700113eb08 is located 24 bytes inside of 72-byte region\n"
+        "freed by thread T0 here:\n"
+        "    #0 0x530022 in free /src/llvm/asan.cpp:52\n"
+        "    #1 0x64b615 in free_object /src/quickjs/quickjs.c:5448:9\n"
+        "    #8 0x5f5ceb in JS_Throw /src/quickjs/quickjs.c:6358:5\n"
+        "    #9 0x5f5ceb in JS_ThrowError2 /src/quickjs/quickjs.c:6618:11\n"
+        "Shadow bytes around the buggy address:\n"
+        "  0x60700113eb00: fd fd fd\n"
+    )
+    out = structured_crash_excerpt(log, max_frames=5)
+    assert "find_own_property" in out
+    assert "freed by thread T0 here:" in out
+    assert "JS_ThrowError2 /src/quickjs/quickjs.c:6618:11" in out
+    assert "Shadow bytes" not in out
