@@ -47,16 +47,22 @@ _MAX_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_SNIPPET_CHARS = 1400
 _MAX_PACKETS = 60
 
-_DECISION_LINE_RE = re.compile(
-    r"\b(?:if\s*\(|return\b|allow|deny|forbid|reject|permit|auth|scope|scopes|"
-    r"role|roles|admin|owner|policy|guard|check|verify|validate|approve|approval|"
+_STRICT_SECURITY_OP_RE = re.compile(
+    r"\b(?:allow|deny|forbid|reject|permit|auth|authenticate|authorize|scope|scopes|"
+    r"role|roles|admin|owner|policy|guard|verify|validate|approve|approval|"
     r"grant|revoke|escalat|trust|trusted|proxy|forward|dispatch|invoke|exec|"
-    r"spawn|sandbox|session|token|secret|header|origin|profile|platform|device|"
-    r"family|wrapper|carrier|safe|filter|match|startsWith|includes|has\(|reset|"
-    r"bypass|fail|open|block|restrict|visible|visibility|parent|sibling|sender|"
-    r"from|caller|write|read|delete|remove|update|set)\b",
+    r"spawn|sandbox|session|token|secret|header|origin|profile|profiles|platform|"
+    r"device|family|wrapper|carrier|safe|filter|bypass|fail|open|block|restrict|"
+    r"visible|visibility|parent|sibling|sender|caller|paired|pairing|reconcil|"
+    r"allowlist|allowfrom|whitelist|blacklist|reset|elevat|privilege|permission)\b",
     re.IGNORECASE,
 )
+_CONTROL_PREDICATE_RE = re.compile(
+    r"\bif\s*\(|\belse\s+if\b|===|!==|==|!=|\?\?|\|\||&&|\bthrow\b|"
+    r"\breturn\s+(?:true|false|null|undefined|!|\{)",
+    re.IGNORECASE,
+)
+_DECISION_LINE_RE = _STRICT_SECURITY_OP_RE
 _NOISE_LINE_RE = re.compile(
     r"^\s*(?://|/\*|\*|\*/|#|import\b|export\s+type\b|type\s+\w+\s*=|interface\s+\w+|"
     r"console\.|logger\.|log\.|debug\(|trace\(|\}|\)\s*;?\s*$)",
@@ -167,6 +173,47 @@ class BusinessLogicReport:
             "critical_candidates": self.critical_candidates,
             "packets": [p.as_dict() for p in self.packets],
         }
+
+
+def _expand_identifier_variants(lit: str, kind: str) -> list[tuple[str, str]]:
+    """Expand camelCase / dotted / compound identifiers into kebab/snake/singular variants."""
+    raw = str(lit or "").strip()
+    if not raw or kind == "filename":
+        return []
+    out: list[tuple[str, str]] = []
+    seen: set[str] = {raw.lower()}
+
+    def _add(val: str, vkind: str) -> None:
+        low = val.lower().strip("-_.")
+        if len(low) >= 5 and low not in seen:
+            seen.add(low)
+            out.append((low, vkind))
+
+    if kind == "dotted" and "." in raw:
+        segs = [s for s in raw.split(".") if s]
+        if len(segs) >= 2:
+            # Right-hand member (e.g. `nodeHost.browserProxy` -> `browserproxy`)
+            _add(segs[-1], "member")
+            # Left-hand receiver (e.g. `commands.allowFrom` -> `commands`)
+            if len(segs[0]) >= 6:
+                _add(segs[0], "member")
+
+    # Split camelCase + separators into atomic words.
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", raw)
+    parts = [p.lower() for p in re.split(r"[^A-Za-z0-9]+", spaced) if len(p) >= 2]
+    if len(parts) >= 2:
+        kebab = "-".join(parts)
+        snake = "_".join(parts)
+        _add(kebab, "variant")
+        _add(snake, "variant")
+        # Singularize trailing plural word (`safeBins` -> `safe-bin`, `allowProfiles` -> `allow-profile`)
+        last = parts[-1]
+        if len(last) >= 4 and last.endswith("s") and not last.endswith(("ss", "us", "is")):
+            sing_parts = [*parts[:-1], last[:-1]]
+            _add("-".join(sing_parts), "variant")
+            _add("_".join(sing_parts), "variant")
+            _add("".join(sing_parts), "variant")
+    return out
 
 
 def _guess_cwe(query_text: str) -> str:
@@ -285,7 +332,7 @@ class BusinessLogicSliceAnalyzer:
         lines: list[str],
         lit_weights: Sequence[tuple[str, float, str]],
         *,
-        max_points: int = 2,
+        max_points: int = 3,
     ) -> list[tuple[int, list[str]]]:
         """Pinpoint up to ``max_points`` non-adjacent decision/operation lines inside ``sym``."""
         start = max(1, int(sym.start_line or 1))
@@ -305,32 +352,48 @@ class BusinessLogicSliceAnalyzer:
             low = body_low[offset]
             score = 0.0
             hits: list[str] = []
+            exact_lit_score = 0.0
             for lit_low, weight, kind in lit_weights:
+                if kind == "filename":
+                    continue
                 if lit_low in low:
-                    score += weight * (2.2 if kind in {"dotted", "compound", "camel"} else 1.3)
+                    mult = (
+                        3.4 if kind in {"dotted", "compound", "camel"}
+                        else (2.4 if kind in {"member", "variant"} else 1.4)
+                    )
+                    exact_lit_score += weight * mult
                     hits.append(lit_low)
-            ctx_lo = max(0, offset - 2)
-            ctx_hi = min(n, offset + 3)
+            score += exact_lit_score
+            # Immediate +-1 line neighborhood captures the guard/assignment right next to a literal.
+            ctx_lo = max(0, offset - 1)
+            ctx_hi = min(n, offset + 2)
             ctx_blob = " ".join(body_low[ctx_lo:ctx_hi])
             for lit_low, weight, kind in lit_weights:
+                if kind == "filename":
+                    continue
                 if lit_low not in hits and lit_low in ctx_blob:
-                    score += weight * 0.35
-            dec_hits = len(_DECISION_LINE_RE.findall(raw_line))
+                    score += weight * 0.55
+            dec_hits = len(_STRICT_SECURITY_OP_RE.findall(raw_line))
             if dec_hits:
-                score += min(4.0, dec_hits * 1.1)
-            if re.search(r"\bif\s*\(|\breturn\b|\?.*:|===|!==|&&|\|\|", raw_line):
-                score += 1.2
+                score += min(3.2, dec_hits * 0.9)
+            has_ctrl = bool(_CONTROL_PREDICATE_RE.search(raw_line))
+            if has_ctrl:
+                score += 1.4
+                if exact_lit_score > 0:
+                    # Strong synergy when a control/guard predicate directly inspects a query literal.
+                    score += 2.8
             if offset == 0:
-                score -= 2.0
+                score -= 2.5
             ranked.append((score, ln, hits))
 
         if not ranked:
             return [(start, [])]
         ranked.sort(key=lambda item: (-item[0], item[1]))
         picked: list[tuple[int, list[str]]] = []
-        cap = max_points if n >= 35 else 1
+        cap = max_points if n >= 80 else (2 if n >= 25 else 1)
+        min_sep = 8 if n >= 25 else 5
         for _sc, ln, hits in ranked:
-            if any(abs(ln - prev_ln) < 12 for prev_ln, _ in picked):
+            if any(abs(ln - prev_ln) < min_sep for prev_ln, _ in picked):
                 continue
             picked.append((ln, hits))
             if len(picked) >= cap:
@@ -391,6 +454,10 @@ class BusinessLogicSliceAnalyzer:
             if low not in seen_l:
                 seen_l.add(low)
                 lit_specs.append((low, kind))
+            for vlow, vkind in _expand_identifier_variants(lit, kind):
+                if vlow not in seen_l:
+                    seen_l.add(vlow)
+                    lit_specs.append((vlow, vkind))
         for term in priority_terms:
             low = term.lower()
             if len(low) >= 4 and low not in seen_l:
@@ -413,9 +480,11 @@ class BusinessLogicSliceAnalyzer:
         n_docs = max(1, len(file_low_cache))
         kind_mult = {
             "filename": 7.5,
-            "dotted": 5.5,
-            "compound": 4.2,
-            "camel": 3.8,
+            "dotted": 5.8,
+            "compound": 4.4,
+            "camel": 4.0,
+            "variant": 3.2,
+            "member": 2.6,
             "term": 1.6,
         }
         lit_weights: list[tuple[str, float, str]] = []
@@ -426,10 +495,10 @@ class BusinessLogicSliceAnalyzer:
                 filename_lits.append(low)
             if df == 0 and kind != "filename":
                 continue
-            if kind == "term" and df > max(35, int(n_docs * 0.22)):
+            if kind == "term" and df > max(40, int(n_docs * 0.28)):
                 continue
             idf = math.log((n_docs + 1.0) / (df + 1.0)) + 0.3
-            rarity = 1.6 if (kind in {"dotted", "compound", "camel"} and df <= 25) else 1.0
+            rarity = 1.6 if (kind in {"dotted", "compound", "camel", "variant"} and df <= 25) else 1.0
             lit_weights.append((low, kind_mult.get(kind, 1.5) * idf * rarity, kind))
 
         if not lit_weights:
@@ -482,39 +551,39 @@ class BusinessLogicSliceAnalyzer:
                     matched.append(low)
             if sym_score <= 0:
                 continue
-            # Security-decision density bonus (cap so huge functions don't dominate).
-            dec_count = len(_DECISION_LINE_RE.findall(body[:6000]))
+            # Security-decision density bonus across the full symbol (capped so huge files don't dominate).
+            dec_count = len(_STRICT_SECURITY_OP_RE.findall(body[:24000]))
             sym_score += min(6.0, dec_count * 0.45)
             if _HANDLER_FILE_RE.search(sym.file):
-                sym_score += 2.0
-            # Slight preference for focused functions over 1000-line wrappers.
-            span = max(1, e - s + 1)
-            if span > 350:
-                sym_score *= 0.85
+                sym_score += 2.2
+            # Reward distinct query literals matched (multi-concept intersection).
+            distinct_hits = len(set(matched))
+            if distinct_hits >= 2:
+                sym_score += min(10.0, (distinct_hits - 1) * 3.0)
 
             crit_points = self._pinpoint_critical_lines(sym, lines, lit_weights, max_points=2)
             for idx_pt, (crit_line, line_lits) in enumerate(crit_points):
                 all_matched = list(dict.fromkeys([*line_lits, *matched]))[:8]
                 # Small tie-breaker so primary decision line ranks ahead of secondary block.
-                scored_co.append((sym_score - idx_pt * 0.35, sym, crit_line, all_matched))
+                scored_co.append((sym_score - idx_pt * 0.25, sym, crit_line, all_matched))
 
         scored_co.sort(key=lambda item: (-item[0], item[1].file, item[1].start_line, item[1].id))
-        # Enforce file diversity (<=4 critical candidates per file) so one noisy file
+        # Enforce file diversity (<=3 critical candidates per file) so one noisy file
         # cannot crowd out other subsystems.
         top_co: list[tuple[float, SymbolNode, int, list[str]]] = []
         per_file_co: dict[str, int] = {}
         for item in scored_co:
             f = item[1].file
-            if per_file_co.get(f, 0) >= 4:
+            if per_file_co.get(f, 0) >= 3:
                 continue
             per_file_co[f] = per_file_co.get(f, 0) + 1
             top_co.append(item)
-            if len(top_co) >= 36:
+            if len(top_co) >= 48:
                 break
         if not top_co:
             return BusinessLogicReport(root=str(self.root), symbols_scored=symbols_scored)
 
-        # 3. Build reverse call index over ALL resolved call edges in the graph.
+        # 3. Build reverse call index + 1-hop reverse module-import index.
         rev_edges: dict[str, list[tuple[str, int]]] = {}
         for u, v, attrs in self.graph.graph.edges(data=True):
             if not attrs.get("resolved"):
@@ -525,6 +594,29 @@ class BusinessLogicSliceAnalyzer:
             rev_edges.setdefault(sv, []).append((su, int(attrs.get("line", 0) or 0)))
         for vals in rev_edges.values():
             vals.sort()
+
+        rev_file_imports: dict[str, list[str]] = {}
+        imports_map = getattr(self.graph, "_imports", {}) or {}
+        resolve_mod = getattr(self.graph, "_resolve_module_file", None)
+        if callable(resolve_mod) and imports_map:
+            for caller_file, bindings in imports_map.items():
+                seen_targets: set[str] = set()
+                for b in bindings:
+                    mod = getattr(b, "module", "") or ""
+                    if not mod:
+                        continue
+                    target_file = resolve_mod(caller_file, mod)
+                    if target_file and target_file != caller_file and target_file not in seen_targets:
+                        seen_targets.add(target_file)
+                        rev_file_imports.setdefault(target_file, []).append(caller_file)
+            for vals in rev_file_imports.values():
+                vals.sort()
+
+        callables_by_file: dict[str, list[SymbolNode]] = {}
+        for sym in all_callables:
+            callables_by_file.setdefault(sym.file, []).append(sym)
+        for vals in callables_by_file.values():
+            vals.sort(key=lambda s: (s.start_line, s.id))
 
         route_handler_ids = {r.handler_id for r in self.graph.routes if r.handler_id}
         public_api_ids = {a.node_id for a in self.graph.public_apis if a.node_id}
@@ -595,8 +687,43 @@ class BusinessLogicSliceAnalyzer:
                     if hops + 1 < self.max_hops and len(visited) < 80:
                         queue.append((caller_id, [*rev_path, caller_id]))
 
+            # 1-hop reverse module-import fallback for DI/callback/options-object
+            # cross-file dispatch when direct call edges are sparse.
+            cross_direct = sum(1 for _sc, _ek, es, _fp in candidates if es.file != co_sym.file)
+            if cross_direct < 2:
+                co_exported_names = {
+                    s.name for s in callables_by_file.get(co_sym.file, ())
+                    if s.exported and len(s.name) >= 4
+                }
+                if len(co_sym.name) >= 4:
+                    co_exported_names.add(co_sym.name)
+                for imp_file in rev_file_imports.get(co_sym.file, ())[:14]:
+                    imp_text, imp_lines, _ = self._load_file(imp_file)
+                    if not imp_lines:
+                        continue
+                    best_imp: tuple[float, SymbolNode] | None = None
+                    for isym in callables_by_file.get(imp_file, ()):
+                        if isym.id in visited:
+                            continue
+                        s0 = max(1, int(isym.start_line or 1))
+                        e0 = min(len(imp_lines), max(s0, int(isym.end_line or s0)))
+                        ibody = "\n".join(imp_lines[s0 - 1 : e0])
+                        direct_ref = co_sym.name in ibody if len(co_sym.name) >= 4 else False
+                        any_ref = direct_ref or any(nm in ibody for nm in co_exported_names)
+                        if not any_ref:
+                            continue
+                        eb, ek = _entry_rank_bonus(isym, 1)
+                        isc = eb + (3.2 if direct_ref else 1.4)
+                        if best_imp is None or isc > best_imp[0]:
+                            best_imp = (isc, isym)
+                    if best_imp is not None:
+                        isc, isym = best_imp
+                        ek = "route" if (isym.id in route_handler_ids or isym.kind == "route") else "import_caller"
+                        candidates.append((co_score + isc + 1.5, ek, isym, [isym.id, co_sym.id]))
+
             candidates.sort(key=lambda item: (-item[0], len(item[3]), item[2].file, item[2].start_line))
-            # Emit up to 2 distinct best entry points per critical line (keeps diversity high).
+            # Emit up to 2 distinct best entry points per critical line (preferring
+            # 1 cross-file + 1 same-file or top-2 distinct files for diversity).
             emitted_for_co = 0
             for raw_score, ekind, entry_sym, fwd_path in candidates:
                 pair_key = (entry_sym.file, entry_sym.start_line, co_sym.file, crit_line)
@@ -676,12 +803,13 @@ class BusinessLogicSliceAnalyzer:
                 p.sink_line,
             )
         )
-        # Keep sink-file diversity in the final Top-N budget (<=5 per sink_file).
+        # Keep sink-file diversity in the final Top-N budget (<=3 per sink_file)
+        # so at least 8 distinct subsystems survive into the Top-24 packet budget.
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
         overflow: list[BusinessLogicPacket] = []
         for pkt in packets:
-            if sink_file_counts.get(pkt.sink_file, 0) < 5:
+            if sink_file_counts.get(pkt.sink_file, 0) < 3:
                 sink_file_counts[pkt.sink_file] = sink_file_counts.get(pkt.sink_file, 0) + 1
                 diverse.append(pkt)
             else:

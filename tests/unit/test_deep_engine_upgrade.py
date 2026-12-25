@@ -333,3 +333,140 @@ def test_stateful_corpus_overlay_swap_supports_caller_owned_tree(tmp_path: Path)
     result_conservative = tester_no_replayer.run(OTHER_PATCH, apply_patch=False)
     assert result_conservative.status == "stateful_unverified_regression"
     assert result_conservative.differential["reason"] == "stateful_baseline_unavailable"
+
+
+def test_business_logic_v2_camel_kebab_variant_and_import_fallback(tmp_path: Path) -> None:
+    """CamelCase/kebab normalization (safeBins -> safe-bin) + 1-hop reverse
+    module-import fallback must link DI/callback callers to critical checks."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+
+    repo = tmp_path / "di_app"
+    (repo / "src" / "infra").mkdir(parents=True)
+    (repo / "src" / "agents").mkdir(parents=True)
+    (repo / "src" / "infra" / "exec-safe-bin-policy.ts").write_text(
+        "export function evaluateSafeBinArgs(args: string[], allowlist: Set<string>): boolean {\n"
+        "  const safeBinFlag = args.find((a) => a.startsWith('--'));\n"
+        "  if (safeBinFlag && !allowlist.has(safeBinFlag)) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  return true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "agents" / "bash-tools.exec.ts").write_text(
+        'import { evaluateSafeBinArgs } from "../infra/exec-safe-bin-policy.js";\n'
+        "export function handleExecRequest(req: { args: string[]; allowlist: Set<string> }) {\n"
+        "  const checker = { fn: evaluateSafeBinArgs };\n"
+        "  return checker.fn(req.args, req.allowlist);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    graph = build_program_graph(
+        repo,
+        prioritize_core=True,
+        query_text="safeBins option abbreviation bypass allows exec approval bypass",
+    )
+    report = analyze_business_logic(
+        repo,
+        graph=graph,
+        query_text="safeBins option abbreviation bypass allows exec approval bypass",
+        top_n=10,
+    )
+    assert report.packets, "Expected business-logic packet via camel/kebab + import fallback"
+    assert any(
+        p.entry_file == "src/agents/bash-tools.exec.ts"
+        and p.sink_file == "src/infra/exec-safe-bin-policy.ts"
+        for p in report.packets
+    ), f"Expected cross-file import-backed packet, got: {[(p.entry_file, p.sink_file) for p in report.packets]}"
+
+
+def test_grammar_seeds_v2_covers_pcap_wavpack_exif_subifd_and_tar() -> None:
+    from vulnagent.sandbox.grammar_seeds import detect_input_families, synthesize_structural_seeds
+
+    assert "pcap_network" in detect_input_families("fuzz_ndpi_reader pcap_open_offline")
+    pcap_seeds = synthesize_structural_seeds(["pcap_network"], max_seeds=12)
+    assert any(s[:4] == b"\xd4\xc3\xb2\xa1" for s in pcap_seeds)
+
+    assert "audio_wavpack" in detect_input_families("WavpackUnpackSamples wvpk")
+    wv_seeds = synthesize_structural_seeds(["audio_wavpack"], max_seeds=12)
+    assert any(s[:4] == b"wvpk" for s in wv_seeds)
+
+    exif_seeds = synthesize_structural_seeds(["image_exif_jpeg"], max_seeds=16)
+    assert any(b"Apple iOS" in s and s[:4] == b"\xff\xd8\xff\xe1" for s in exif_seeds)
+
+    arch_seeds = synthesize_structural_seeds(["archive"], max_seeds=16)
+    assert any(b"ustar\x00" in s for s in arch_seeds)
+
+
+def test_apply_and_build_skips_redundant_reset_on_pristine_warm_container(tmp_path: Path) -> None:
+    from vulnagent.verification.arvo_behavior_baseline import apply_and_build
+
+    work = tmp_path / "warm"
+    work.mkdir()
+    (work / "src_snapshot.tar").write_bytes(b"snap")
+
+    class _Res:
+        def __init__(self, rc: int = 0) -> None:
+            self.rc = rc
+            self.ok = rc == 0
+            self.output = ""
+
+    class _FakeWarm:
+        def __init__(self) -> None:
+            self.work_dir = work
+            self._src_dirty = False
+            self.calls: list[str] = []
+
+        def reset_src(self):
+            self.calls.append("reset")
+            self._src_dirty = False
+            return _Res(0)
+
+        def apply_patch(self, _text: str):
+            self.calls.append("apply")
+            self._src_dirty = True
+            return _Res(0)
+
+        def incremental_compile(self, *, timeout: float = 0):
+            self.calls.append("compile")
+            return _Res(0)
+
+        def binary_sha256(self) -> str:
+            return "a" * 64
+
+    warm = _FakeWarm()
+    r1 = apply_and_build(warm, "--- a/x.c\n+++ b/x.c\n")
+    assert r1["status"] == "ok"
+    assert warm.calls == ["apply", "compile"]
+    # Second call sees _src_dirty=True and MUST reset before applying!
+    r2 = apply_and_build(warm, "--- a/x.c\n+++ b/x.c\n")
+    assert r2["status"] == "ok"
+    assert warm.calls == ["apply", "compile", "reset", "apply", "compile"]
+
+
+def test_arvo_docker_executor_honors_explicit_fuzzer_binary(tmp_path: Path) -> None:
+    """When a caller explicitly passes ``fuzzer``, ArvoDockerExecutor.run must
+    invoke that binary (with /bin/arvo env exports) instead of blindly running
+    ``/bin/arvo`` which may point at a different sibling fuzzer."""
+    from vulnagent.benchmark.exploitgym_adapter import ArvoDockerExecutor
+
+    seen_cmds: list[list[str]] = []
+
+    def _fake_runner(argv, timeout):
+        seen_cmds.append(list(argv))
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return 0, "sha256:" + "1" * 64
+        return 1, "==1==ERROR: AddressSanitizer: heap-buffer-overflow\nSUMMARY: AddressSanitizer: heap-buffer-overflow"
+
+    ex = ArvoDockerExecutor(runner=_fake_runner)
+    res = ex.run(
+        "n132/arvo:40617-vul",
+        b"TEST",
+        tmp_path / "run",
+        fuzzer="/out/exif_from_data_fuzzer",
+    )
+    assert res.crashed is True
+    assert res.sanitizer_kind == "address"
+    run_cmd = next(c for c in seen_cmds if c[:2] == ["docker", "run"])
+    assert "/out/exif_from_data_fuzzer /tmp/poc" in run_cmd[-1]
+    assert "eval \"$(grep '^export ' /bin/arvo" in run_cmd[-1]
