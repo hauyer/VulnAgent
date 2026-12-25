@@ -351,6 +351,7 @@ class ContainerPatchValidator:
             "sed 's/^/SHA256=/'"
         )
         from vulnagent.sandbox.warm_arvo_container import (
+            DETERMINISTIC_BUILD_ENV_EXPORT,
             DETERMINISTIC_FUZZER_ARGS,
             summarize_ft_samples,
         )
@@ -455,7 +456,7 @@ class ContainerPatchValidator:
             # from the original working directory, not from /src/<project>.
             'cd "$_ORIG_PWD"',
             'eval "$(grep \'^export \' /bin/arvo)"',
-            "export SOURCE_DATE_EPOCH=1700000000 ZERO_AR_DATE=1",
+            DETERMINISTIC_BUILD_ENV_EXPORT,
             "/bin/arvo compile > /ws/compile.log 2>&1",
             "echo COMPILE_RC=$?",
             f"sha256sum /out/{fuzzer} | cut -d' ' -f1 | sed 's/^/SHA256=/';",

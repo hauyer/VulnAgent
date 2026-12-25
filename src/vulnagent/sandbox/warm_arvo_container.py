@@ -36,6 +36,8 @@ __all__ = [
     "ExecResult",
     "LLVMCovResult",
     "DETERMINISTIC_FUZZER_ARGS",
+    "DETERMINISTIC_BUILD_ENV",
+    "DETERMINISTIC_BUILD_ENV_EXPORT",
     "summarize_ft_samples",
     "parse_inited_samples",
     "validate_probe_expressions",
@@ -45,6 +47,18 @@ __all__ = [
 LOGGER = logging.getLogger(__name__)
 
 DETERMINISTIC_FUZZER_ARGS = "-seed=1 -jobs=1 -runs=0"
+# Shared by the warm build and the throw-away validator container so their
+# patched artifacts are byte-for-byte reproducible regardless of wall clock,
+# host locale or timezone.  Keep these project-agnostic: no project-specific
+# paths or identifiers belong here.
+DETERMINISTIC_BUILD_ENV: tuple[str, ...] = (
+    "SOURCE_DATE_EPOCH=1700000000",
+    "ZERO_AR_DATE=1",
+    "LC_ALL=C",
+    "LANG=C",
+    "TZ=UTC",
+)
+DETERMINISTIC_BUILD_ENV_EXPORT = "export " + " ".join(DETERMINISTIC_BUILD_ENV)
 _INITED_LINE_RE = re.compile(r"INITED\s+cov:\s*(\d+)\s+ft:\s*(\d+)")
 _SYNTAX_CHECK_RC_UNAVAILABLE = (4, 127)
 _SYNTAX_CHECK_SCRIPT = r"""#!/usr/bin/env bash
@@ -605,13 +619,31 @@ class WarmArvoContainer:
         return self.work_dir / self._snapshot_name
 
     def reset_src(self) -> ExecResult:
-        """Restore the last snapshot; build products are removed as well."""
+        """Restore the last snapshot without reordering unchanged tree entries.
+
+        Deleting the whole tree and re-extracting the tar changes directory
+        entry order inside the container's upper layer.  Projects whose build
+        files expand ``$(wildcard ...)`` then link object files in a different
+        order than the fresh validation container, producing a different but
+        semantically equivalent binary SHA-256.  Remove only paths that were
+        not present in the snapshot and
+        overwrite the rest in place with ``--no-overwrite-dir`` so pristine
+        image-layer directories keep their original entry order.
+        """
         if not (self.work_dir / self._snapshot_name).is_file():
             raise WarmArvoContainerError("no source snapshot to restore")
+        snapshot = f"/ws/{shlex.quote(self._snapshot_name)}"
         command = (
             f"cd /src/{self.project} && "
-            "find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + && "
-            f"tar -xf /ws/{self._snapshot_name}"
+            f"tar -tf {snapshot} | sed 's#^\\./##; s#/$##' | "
+            "grep -v '^\\.$' | grep -v '^$' | sort -u > /tmp/va_snapshot_paths.txt && "
+            "find . -mindepth 1 -not -path './.git' -not -path './.git/*' | "
+            "sed 's#^\\./##' | sort > /tmp/va_current_paths.txt && "
+            "comm -23 /tmp/va_current_paths.txt /tmp/va_snapshot_paths.txt | "
+            "sort -r > /tmp/va_extra_paths.txt && "
+            "while IFS= read -r rel; do [ -n \"$rel\" ] && rm -rf -- \"./$rel\"; done "
+            "< /tmp/va_extra_paths.txt && "
+            f"tar -xf {snapshot} --overwrite --no-overwrite-dir"
         )
         return self.exec(command, timeout=300.0)
 
@@ -651,7 +683,7 @@ class WarmArvoContainer:
                 return sync
         env_parts: list[str] = [
             'eval "$(grep \'^export \' /bin/arvo)"',
-            "export SOURCE_DATE_EPOCH=1700000000 ZERO_AR_DATE=1",
+            DETERMINISTIC_BUILD_ENV_EXPORT,
         ]
         cf = str(extra_cflags or "").strip()
         lf = str(extra_ldflags or "").strip()

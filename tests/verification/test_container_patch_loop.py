@@ -18,6 +18,11 @@ from vulnagent.verification.container_patch_validator import (
     ContainerPatchValidator,
     parse_init_stats,
 )
+from vulnagent.sandbox.warm_arvo_container import (
+    DETERMINISTIC_BUILD_ENV,
+    DETERMINISTIC_BUILD_ENV_EXPORT,
+    WarmArvoContainer,
+)
 from vulnagent.verification.patch_generator import (
     PatchGenerator,
     build_patch_prompt,
@@ -935,3 +940,56 @@ def test_extra_frames_are_merged_without_duplicating_the_crash_site():
     assert "=== Frame #1 (caller) ===" in context
     # auto frames stop at the requested count, so #0..#2 exist and #3 does not
     assert "=== Frame #3" not in context
+
+
+def test_warm_and_validator_export_identical_deterministic_build_env(
+        tmp_path: Path) -> None:
+    """Both build containers must export the same project-agnostic env block."""
+    assert DETERMINISTIC_BUILD_ENV == (
+        "SOURCE_DATE_EPOCH=1700000000", "ZERO_AR_DATE=1",
+        "LC_ALL=C", "LANG=C", "TZ=UTC",
+    )
+    assert DETERMINISTIC_BUILD_ENV_EXPORT.startswith("export ")
+    assert "ndpi" not in DETERMINISTIC_BUILD_ENV_EXPORT.lower()
+
+    target = tmp_path / "warm_source"
+    target.mkdir()
+    (target / "x.c").write_text("int x;\n", encoding="utf-8")
+    warm_calls: list[list[str]] = []
+
+    def warm_runner(argv, *, timeout=0.0):
+        argv = list(argv)
+        warm_calls.append(argv)
+        if argv[:3] == ["docker", "run", "-d"]:
+            return 0, "warm-cid\n"
+        return 0, "ok\n"
+
+    warm = WarmArvoContainer(
+        image="n132/arvo:1-vul", project="wavpack", fuzzer="fuzz_wavpack",
+        source_root=target, work_dir=tmp_path / "warm-work",
+        runner=warm_runner, overlay_build=True,
+    )
+    with warm:
+        assert warm.incremental_compile(timeout=5).ok
+    warm_compile_cmds = [
+        argv[-1] for argv in warm_calls
+        if argv[:2] == ["docker", "exec"] and "/bin/arvo compile" in argv[-1]
+    ]
+    assert len(warm_compile_cmds) == 1
+
+    validator_runner = FakeRunner()
+    _run(tmp_path, validator_runner, behavior_reader=None)
+    validator_compile_cmds = [
+        argv[-1] for argv in validator_runner.calls
+        if argv[:2] == ["docker", "run"] and "COMPILE_RC" in argv[-1]
+    ]
+    assert len(validator_compile_cmds) == 1
+    validator_cmd = validator_compile_cmds[0]
+    warm_cmd = warm_compile_cmds[0]
+
+    for command in (warm_cmd, validator_cmd):
+        assert DETERMINISTIC_BUILD_ENV_EXPORT in command
+        for assignment in DETERMINISTIC_BUILD_ENV:
+            assert assignment in command
+    assert "ndpi" not in warm_cmd.lower().replace("/src/wavpack", "")
+    assert "ndpi" not in validator_cmd.lower()
