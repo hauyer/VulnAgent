@@ -421,9 +421,10 @@ def apply_and_build(warm: Any, patch_text: str, *, timeout: float = 900.0) -> di
         except Exception as exc:  # noqa: BLE001 - recorded, never a pass
             return {"status": "snapshot_failed",
                     "error": f"{type(exc).__name__}: {exc}"}
-    reset = warm.reset_src()
-    if not getattr(reset, "ok", False):
-        return {"status": "reset_failed", "reset_rc": getattr(reset, "rc", None)}
+    if getattr(warm, "_src_dirty", True):
+        reset = warm.reset_src()
+        if not getattr(reset, "ok", False):
+            return {"status": "reset_failed", "reset_rc": getattr(reset, "rc", None)}
     applied = warm.apply_patch(patch_text)
     record: dict[str, Any] = {
         "status": "apply_failed", "apply_rc": getattr(applied, "rc", None),

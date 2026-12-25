@@ -1189,6 +1189,7 @@ def evaluate_patch(
         corpus_dir=suite.root,
         docker=docker,
         overlay_build=True,
+        sync_on_start=False,
     ) as warm:
         try:
             detected = warm.detect_driver_mode()

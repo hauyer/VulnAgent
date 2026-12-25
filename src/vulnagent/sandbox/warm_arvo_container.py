@@ -430,6 +430,7 @@ class WarmArvoContainer:
         startup_timeout: float = 120.0,
         name: str = "",
         overlay_build: bool = False,
+        sync_on_start: bool = True,
     ) -> None:
         self.image = str(image)
         self.project = _safe_name(project, label="project")
@@ -442,6 +443,8 @@ class WarmArvoContainer:
         self.startup_timeout = max(10.0, float(startup_timeout))
         self.name = name or f"va-warm-{uuid.uuid4().hex[:10]}"
         self.overlay_build = bool(overlay_build)
+        self.sync_on_start = bool(sync_on_start)
+        self._src_dirty = False
         self.container_id = ""
         self._closed = False
         self._snapshot_name = "src_snapshot.tar"
@@ -519,7 +522,7 @@ class WarmArvoContainer:
         if not self.container_id:
             raise WarmArvoContainerError("docker run returned no container id")
         atexit.register(self.close)
-        if self.overlay_build:
+        if self.overlay_build and self.sync_on_start:
             sync = self.sync_host_source(clean=False)
             if not sync.ok:
                 self.close()
@@ -646,7 +649,10 @@ class WarmArvoContainer:
             f"(tar -xf {snapshot} --overwrite --no-overwrite-dir 2>/dev/null "
             f"|| tar -xf {snapshot} --no-overwrite-dir)"
         )
-        return self.exec(command, timeout=300.0)
+        res = self.exec(command, timeout=300.0)
+        if res.ok:
+            self._src_dirty = False
+        return res
 
     def sync_host_source(self, *, clean: bool = False, timeout: float = 180.0) -> ExecResult:
         """Mirror read-only ``/host_src/<project>`` into container-native ``/src/<project>``.
@@ -668,7 +674,9 @@ class WarmArvoContainer:
             f"{clean_part}"
             f"tar --exclude=.git -cf - -C /host_src/{self.project} . | tar -xf -)"
         )
-        return self.exec(cmd, timeout=timeout)
+        res = self.exec(cmd, timeout=timeout)
+        self._src_dirty = True
+        return res
 
     def incremental_compile(
         self,
@@ -765,6 +773,7 @@ class WarmArvoContainer:
 
     def apply_patch(self, patch_text: str, *, timeout: float = 120.0) -> ExecResult:
         patch_path = self.put_bytes("warm.patch.diff", str(patch_text).encode("utf-8"))
+        self._src_dirty = True
         return self.exec(
             f"cd /src/{self.project} && patch -p1 --forward < /ws/"
             f"{patch_path.name}",
