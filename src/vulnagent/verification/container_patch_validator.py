@@ -160,6 +160,9 @@ def _posix(path: Path | str) -> str:
 
 
 
+SEMANTIC_POLICIES = ("strict_prebuild", "witness_or_abstain")
+
+
 def coverage_gate_mode_for_behavior(behavior: Any) -> str:
     """Project the functional gate mode from a trusted behavior receipt."""
     if not isinstance(behavior, dict):
@@ -196,12 +199,18 @@ class ContainerPatchValidator:
         timeouts: dict[str, float] | None = None,
         behavior_reader: Callable[[str, str], BehaviorReceipt] | None = None,
         require_observation_bundle: bool = False,
+        semantic_policy: str = "strict_prebuild",
     ) -> None:
+        if semantic_policy not in SEMANTIC_POLICIES:
+            raise ValueError(
+                f"unknown semantic_policy {semantic_policy!r}; expected one of {SEMANTIC_POLICIES}"
+            )
         self.docker = docker
         self.gate = gate or PatchRegressionGate()
         self.runner = runner or self._subprocess_runner
         self.behavior_reader = behavior_reader
         self.require_observation_bundle = bool(require_observation_bundle)
+        self.semantic_policy = str(semantic_policy)
         self.timeouts = dict(DEFAULT_PATCH_TIMEOUTS)
         if timeouts:
             self.timeouts.update({k: float(v) for k, v in timeouts.items()})
@@ -299,9 +308,11 @@ class ContainerPatchValidator:
         (out_dir / "semantic_audit.json").write_text(
             json.dumps(semantic_dict, ensure_ascii=False, indent=2),
             encoding="utf-8")
-        if not semantic.passed:
+        if not semantic.passed and self.semantic_policy == "strict_prebuild":
             rejected_certificate = {
                 "schema": "patch-certificate/1",
+                "semantic_policy": self.semantic_policy,
+                "wcpv_verdict": "ABSTAIN_NEEDS_HUMAN",
                 "candidate_id": candidate_id,
                 "project": project,
                 "image": image,
@@ -664,8 +675,36 @@ class ContainerPatchValidator:
         promoted = PatchGenerator(mock=False).apply_validation(suggestion, validation)
 
         coverage_gate_mode = coverage_gate_mode_for_behavior(behavior)
+        if not applies:
+            validator_wcpv_verdict = "REJECT_APPLY_FAILED"
+        elif not (compile_ok and build_identity_changed):
+            validator_wcpv_verdict = "REJECT_COMPILE_FAILED"
+        elif not replay_clean:
+            validator_wcpv_verdict = "REJECT_POC_STILL_CRASHES"
+        elif leak.status == "leak_detected":
+            validator_wcpv_verdict = "REJECT_WITNESSED_LEAK"
+        elif regression.coverage_not_collapsed is False:
+            validator_wcpv_verdict = "REJECT_WITNESSED_COVERAGE"
+        elif promoted.verified:
+            validator_wcpv_verdict = "ACCEPT_CERTIFIED"
+        elif (
+            not semantic.passed
+            and self.semantic_policy == "witness_or_abstain"
+            and regression.pov_no_longer_triggers
+            and regression.no_new_crash
+            and regression.coverage_not_collapsed
+            and leak.status == "clean"
+            and execution_ok
+            and functional
+        ):
+            validator_wcpv_verdict = "ABSTAIN_NEEDS_HUMAN"
+        else:
+            validator_wcpv_verdict = "REJECT_OTHER_EXECUTION"
+
         certificate = {
             "schema": "patch-certificate/1",
+            "semantic_policy": self.semantic_policy,
+            "wcpv_verdict": validator_wcpv_verdict,
             "driver_mode": driver_mode,
             "coverage_gate_mode": (
                 "per_file_behavior_suite"

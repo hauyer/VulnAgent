@@ -62,6 +62,7 @@ from vulnagent.verification.behavior_producer import (
     BehaviorProducerError,
 )
 from vulnagent.verification.container_patch_validator import (
+    SEMANTIC_POLICIES,
     ContainerPatchValidator,
 )
 from vulnagent.verification.multi_round_patch_runner import stress_is_clean
@@ -74,8 +75,11 @@ __all__ = [
     "PROTOCOL_NAMES",
     "PROTOCOL_GAP_BUCKETS",
     "PROTOCOL_GAP_PRIORITY",
+    "SEMANTIC_POLICIES",
+    "WCPV_VERDICTS",
     "TargetSpec",
     "classify_protocol_gap",
+    "classify_wcpv_verdict",
     "evaluate_patch",
     "evaluate_protocols",
     "load_manifest_items",
@@ -90,6 +94,19 @@ __all__ = [
 PATCH_PROTOCOL_EVAL_SCHEMA = "patch-protocol-eval/1"
 PATCH_PROTOCOL_MANIFEST_SCHEMA = "patch-protocol-manifest/1"
 PATCH_PROTOCOL_SUMMARY_SCHEMA = "patch-protocol-eval-summary/1"
+
+WCPV_VERDICTS = (
+    "ACCEPT_CERTIFIED",
+    "ABSTAIN_NEEDS_HUMAN",
+    "ABSTAIN_UNATTRIBUTED_WITNESS",
+    "REJECT_WITNESSED_EXECUTABLE",
+    "REJECT_WITNESSED_LEAK",
+    "REJECT_WITNESSED_COVERAGE",
+    "REJECT_POC_STILL_CRASHES",
+    "REJECT_APPLY_FAILED",
+    "REJECT_COMPILE_FAILED",
+    "REJECT_OTHER_EXECUTION",
+)
 
 PROTOCOL_NAMES = (
     "P1_poc_only",
@@ -691,6 +708,89 @@ def summarize_protocol_gap(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def classify_wcpv_verdict(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Classify a ``patch-protocol-eval/1`` record under WCPV semantics.
+
+    Rule: acceptance requires a full positive execution bundle (P3); rejection
+    requires an auditable execution/build/coverage/leak/crash witness; static
+    semantic flags without a dynamic failure witness map strictly to
+    ``ABSTAIN_NEEDS_HUMAN`` rather than silent rejection.
+    """
+    ev = _protocol_evidence(record)
+    protocols = evaluate_protocols(record)
+    if protocols["P3_full_trusted_gate"]:
+        return {"verdict": "ACCEPT_CERTIFIED", "witness_kind": "positive_bundle", "reason": "all_p3_gates_passed"}
+
+    precondition_error = str(record.get("precondition_error") or "")
+    if precondition_error == "semantic_audit_rejected_before_build" or (
+        not ev["semantic_audit_passed"]
+        and not ev["applied"]
+        and not ev["compile_rc_ok"]
+        and ev["poc_exit_code_after"] is None
+    ):
+        semantic = _semantic_audit(record)
+        return {
+            "verdict": "ABSTAIN_NEEDS_HUMAN",
+            "witness_kind": "static_heuristic_only",
+            "reason": "semantic_audit_flagged_without_execution_witness",
+            "semantic_flags": list(semantic.get("flags") or ()),
+        }
+
+    if not ev["applied"]:
+        return {"verdict": "REJECT_APPLY_FAILED", "witness_kind": "apply_error", "reason": "patch_did_not_apply"}
+    if not (ev["compile_rc_ok"] and ev["build_identity_changed"]):
+        return {"verdict": "REJECT_COMPILE_FAILED", "witness_kind": "compile_error", "reason": "compile_or_identity_failed"}
+    if not (ev["poc_exit_code_zero"] and ev["poc_after_clean"]):
+        return {"verdict": "REJECT_POC_STILL_CRASHES", "witness_kind": "original_poc", "reason": "original_poc_still_triggers"}
+
+    # P1 holds: inspect witnessed post-P1 gates before static heuristics.
+    if _coverage_collapsed(record):
+        return {
+            "verdict": "REJECT_WITNESSED_COVERAGE",
+            "witness_kind": "coverage_gap",
+            "reason": "coverage_collapsed",
+            "ft_baseline": ev["ft_baseline"],
+            "ft_fixed": ev["ft_fixed"],
+        }
+    reasons = _reasons(record)
+    if ev["leak_check_status"] == "leak_detected" or "leak_detected" in reasons:
+        return {"verdict": "REJECT_WITNESSED_LEAK", "witness_kind": "sanitizer_leak", "reason": "leak_detected"}
+    stress = _stress_record(record)
+    if _variant_bypass(stress) or _layer_b_regression(stress):
+        return {
+            "verdict": "REJECT_WITNESSED_EXECUTABLE",
+            "witness_kind": "executable_crash",
+            "reason": "stress_variant_or_layer_b_crash",
+            "stress_status": ev["stress_status"],
+        }
+    if _stateful_unverified(stress):
+        return {
+            "verdict": "ABSTAIN_UNATTRIBUTED_WITNESS",
+            "witness_kind": "unattributed_executable_crash",
+            "reason": "stateful_unverified_regression",
+        }
+    if (
+        not ev["semantic_audit_passed"]
+        and ev["functional_validation"]
+        and ev["coverage_ok"]
+        and ev["receipt_build_match"]
+        and ev["leak_clean"]
+        and ev["stress_clean"]
+    ):
+        semantic = _semantic_audit(record)
+        return {
+            "verdict": "ABSTAIN_NEEDS_HUMAN",
+            "witness_kind": "static_heuristic_only",
+            "reason": "all_dynamic_gates_passed_static_flag_advisory",
+            "semantic_flags": list(semantic.get("flags") or ()),
+        }
+    return {
+        "verdict": "REJECT_OTHER_EXECUTION",
+        "witness_kind": "execution_gate",
+        "reason": _gap_bucket(record),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Single-patch evaluation using production verification modules
 # ---------------------------------------------------------------------------
@@ -860,6 +960,7 @@ def _assemble_record(
     protocols = evaluate_protocols(record)
     record["protocols"] = protocols
     record["protocol_gap"] = summarize_protocol_gap(record)
+    record["wcpv"] = classify_wcpv_verdict(record)
     return record
 
 
@@ -891,6 +992,7 @@ def evaluate_patch(
     stress_timeout: float = 180.0,
     baseline_limit: int | None = None,
     crash_log: str = "",
+    semantic_policy: str = "strict_prebuild",
 ) -> dict[str, Any]:
     """Evaluate one ``(target_spec, patch_diff)`` with production gates.
 
@@ -945,15 +1047,20 @@ def evaluate_patch(
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "patch.diff").write_text(patch_text, encoding="utf-8", newline="\n")
 
+    if semantic_policy not in SEMANTIC_POLICIES:
+        raise ValueError(
+            f"unknown semantic_policy {semantic_policy!r}; expected one of {SEMANTIC_POLICIES}"
+        )
     errors: list[str] = []
     semantic = audit_patch_semantics(patch_text)
     semantic_dict = semantic.as_dict()
 
-    # Fast, honest semantic rejection path: the production validator rejects the
-    # same diff before any container minute is spent.  A semantic-flagged patch
-    # is not a P1 false accept because its build/replay never runs.
-    if not semantic.passed:
-        validator = ContainerPatchValidator(docker=docker)
+    # Fast, honest semantic rejection path under strict_prebuild. Under
+    # witness_or_abstain, static flags never abort before build: dynamic gates
+    # must either emit a concrete rejection witness or abstain for human review.
+    if not semantic.passed and semantic_policy == "strict_prebuild":
+        validator = ContainerPatchValidator(
+            docker=docker, semantic_policy=semantic_policy)
         outcome = validator.validate(
             image=spec.image,
             fuzzer=spec.fuzzer,
@@ -1008,7 +1115,8 @@ def evaluate_patch(
     # If no clean suite exists we can still honestly evaluate P1 with the
     # production validator, but P2/P3 stay unavailable (fail-closed).
     if suite is None:
-        validator = ContainerPatchValidator(docker=docker)
+        validator = ContainerPatchValidator(
+            docker=docker, semantic_policy=semantic_policy)
         outcome = validator.validate(
             image=spec.image,
             fuzzer=spec.fuzzer,
@@ -1144,6 +1252,7 @@ def evaluate_patch(
                 docker=docker,
                 behavior_reader=reader,
                 require_observation_bundle=True,
+                semantic_policy=semantic_policy,
             )
             outcome = validator.validate(
                 image=spec.image,
@@ -1292,6 +1401,9 @@ def _summary_entry(
     gap = record.get("protocol_gap")
     if not isinstance(gap, Mapping):
         gap = summarize_protocol_gap(record)
+    wcpv = record.get("wcpv")
+    if not isinstance(wcpv, Mapping):
+        wcpv = classify_wcpv_verdict(record)
     return {
         "target_id": str(record.get("target_id") or ""),
         "patch_sha256": str(record.get("patch_sha256") or ""),
@@ -1299,6 +1411,7 @@ def _summary_entry(
         "skipped": skipped,
         "protocols": {name: bool(protocols.get(name)) for name in PROTOCOL_NAMES},
         "gap_bucket": gap.get("bucket"),
+        "wcpv_verdict": str(wcpv.get("verdict") or ""),
         "record_path": str(path),
         "error": str(record.get("error") or ""),
     }
@@ -1391,6 +1504,7 @@ def run_manifest(
             record.setdefault("patch_sha256", patch_sha)
             record.setdefault("protocols", evaluate_protocols(record))
             record.setdefault("protocol_gap", summarize_protocol_gap(record))
+            record.setdefault("wcpv", classify_wcpv_verdict(record))
             _write_json(record_path, record)
             entries.append(_summary_entry(
                 record, skipped=False, path=record_path))
@@ -1431,6 +1545,12 @@ def run_manifest(
             1 for entry in entries if entry.get("gap_bucket") == bucket)
         for bucket in PROTOCOL_GAP_BUCKETS
     }
+    wcpv_counts = {
+        verdict: sum(
+            1 for entry in entries if entry.get("wcpv_verdict") == verdict)
+        for verdict in WCPV_VERDICTS
+        if any(entry.get("wcpv_verdict") == verdict for entry in entries)
+    }
     summary = {
         "schema": PATCH_PROTOCOL_SUMMARY_SCHEMA,
         "generated_at": _utc_now(),
@@ -1444,6 +1564,7 @@ def run_manifest(
         "skipped": sum(1 for entry in entries if entry.get("skipped")),
         "protocol_pass_counts": counts,
         "gap_bucket_counts": bucket_counts,
+        "wcpv_verdict_counts": wcpv_counts,
         "entries": entries,
         "errors": errors,
     }

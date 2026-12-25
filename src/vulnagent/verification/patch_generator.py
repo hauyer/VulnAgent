@@ -63,6 +63,13 @@ _SYNC_RE = re.compile(
 _RETURN_STMT_RE = re.compile(r"^\+\s*return\b[^;]*;")
 _SIGNATURE_RE = re.compile(r"\)\s*\{\s*$")
 _NOT_SIGNATURE_RE = re.compile(r"^\s*(?:if|for|while|switch|else|do)\b|\b(?:if|for|while)\s*\(")
+_GUARD_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:else\s+)?if\b|else\b|for\b|while\b|switch\b|case\b|default\s*:|do\b)"
+)
+_FUNC_DECL_HEAD_RE = re.compile(
+    r"^(?:[A-Za-z_][A-Za-z0-9_:*&<>\s]*\s+)?[A-Za-z_~][A-Za-z0-9_:~]*\s*\("
+)
+_BOOLEAN_EXPR_OP_RE = re.compile(r"(?:&&|\|\||==|!=|<=|>=|\?|\!)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,13 +129,87 @@ _ADVICE = {
 }
 
 _HARDCODED_EQ_RE = re.compile(
-    r"(?:==|!=)\s*(?P<num>\d{3,})\b|\b(?P<num2>\d{3,})\s*(?:==|!=)")
+    r"(?P<lhs>[A-Za-z_][A-Za-z0-9_.>\[\]\-]*)\s*(?:==|!=)\s*(?P<num>\d{3,})\b"
+    r"|\b(?P<num2>\d{3,})\s*(?:==|!=)\s*(?P<rhs>[A-Za-z_][A-Za-z0-9_.>\[\]\-]*)"
+)
+_SIZE_LIKE_IDENT_RE = re.compile(
+    r"(?:^|_)(?:size|sz|len|length|count|cnt|num|bytes|nbytes|buf|data|input|"
+    r"payload|offset|ofs|idx|index|pos|cap|capacity|width|height|dim|cb|avail|"
+    r"remain|remaining|total|chunk)(?:$|_)|\[[^\]]+\]",
+    re.IGNORECASE,
+)
+_NON_SIZE_PROTOCOL_IDENT_RE = re.compile(
+    r"(?:^|_)(?:port|sport|dport|usport|udport|hdr|header|proto|protocol|"
+    r"type|tag|code|status|err|error|errno|cmd|op|opcode|flag|flags|version|"
+    r"ver|magic|family|af|ethertype|state|mode|kind|class|id)(?:$|_)",
+    re.IGNORECASE,
+)
+_COMMON_SAFE_LITERALS = frozenset({
+    100, 200, 204, 300, 301, 302, 304, 400, 401, 403, 404, 443, 500, 502, 503,
+    1000, 10000, 100000,
+})
 _CONTROL_TRANSFER_RE = re.compile(r"\b(?:return|goto|break|continue)\b")
 _NDEBUG_RE = re.compile(r"^\s*#\s*define\s+NDEBUG\b")
 _ASSERT_RE = re.compile(r"\b(?:assert|_Static_assert)\s*\(")
 _BRACELESS_CTRL_RE = re.compile(
     r"^\s*(?:(?:else\s+)?if\s*\(.*\)|else|for\s*\(.*\)|while\s*\(.*\))\s*(?://.*|/\*.*\*/)?$"
 )
+
+
+def _is_standard_boundary_literal(value: int) -> bool:
+    if value in _COMMON_SAFE_LITERALS:
+        return True
+    if value > 0 and (value & (value - 1)) == 0:
+        return True
+    if value > 0 and ((value + 1) & value) == 0:
+        return True
+    return False
+
+
+def _is_suspicious_hardcoded_literal_guard(line: str) -> bool:
+    """Flag PoC-size special-casing while ignoring protocol/port/power-of-2 constants."""
+    for match in _HARDCODED_EQ_RE.finditer(line):
+        num_str = match.group("num") or match.group("num2") or ""
+        ident = (match.group("lhs") or match.group("rhs") or "").strip()
+        try:
+            value = int(num_str)
+        except ValueError:
+            continue
+        if _is_standard_boundary_literal(value):
+            continue
+        if _NON_SIZE_PROTOCOL_IDENT_RE.search(ident):
+            continue
+        if _SIZE_LIKE_IDENT_RE.search(ident):
+            return True
+    return False
+
+
+def _looks_like_function_header(hunk: list[str], idx: int, text: str) -> bool:
+    """Return True only when ``text`` is an actual function header, not a multiline ``if``."""
+    if _NOT_SIGNATURE_RE.search(text):
+        return False
+    # Multiline condition/call continuations (e.g. ``"SparseAccessor")) {``)
+    # have unbalanced closing parens or start with literals/operators.
+    if text.count("(") == 0 or text.count(")") > text.count("("):
+        return False
+    before_paren = text.split("(", 1)[0].strip()
+    if not before_paren or not _FUNC_DECL_HEAD_RE.match(text):
+        return False
+    if _BOOLEAN_EXPR_OP_RE.search(before_paren):
+        return False
+    # Walk back over immediately preceding continuation lines to ensure the
+    # enclosing statement is not a multiline control-flow header.
+    for prev in range(idx - 1, max(-1, idx - 5), -1):
+        if hunk[prev][:1] == "-":
+            continue
+        ptxt = hunk[prev][1:].strip()
+        if not ptxt or ptxt.startswith(("//", "/*", "*")):
+            continue
+        if _GUARD_PREFIX_RE.match(ptxt) and not ptxt.endswith((";", "}")):
+            return False
+        if ptxt.endswith((";", "{", "}")):
+            break
+    return True
 
 
 def _is_braceless_control_header(text: str) -> bool:
@@ -203,21 +284,40 @@ def audit_patch_semantics(diff_text: str) -> SemanticAudit:
                 continue
             # Walk back to the enclosing function opening: ``int f(...) {`` or
             # the Allman form where the brace sits alone on the next line.
+            # Skip newly-added helper/getter functions (signature line starts
+            # with ``+``) or 1-line bodyless getters whose next line is ``}``.
+            next_nonblank = ""
+            for fwd in range(index + 1, min(len(hunk), index + 5)):
+                if hunk[fwd][:1] == "-":
+                    continue
+                ftxt = hunk[fwd][1:].strip()
+                if not ftxt or ftxt.startswith(("//", "/*", "*")):
+                    continue
+                next_nonblank = ftxt
+                break
+            if next_nonblank == "}":
+                continue
             brace_seen = False
             for back in range(index - 1, max(-1, index - 8), -1):
+                if hunk[back][:1] == "-":
+                    continue
                 text = hunk[back][1:].strip()
                 if not text or text.startswith(("//", "/*", "*")):
                     continue
                 if text == "{":
                     brace_seen = True
                     continue
-                if text.endswith("{") and _SIGNATURE_RE.search(text) \
-                        and not _NOT_SIGNATURE_RE.search(text):
-                    stubs.append(f"return inserted under: {text}")
+                if not brace_seen and (
+                    _GUARD_PREFIX_RE.match(text) or _NOT_SIGNATURE_RE.search(text)
+                ):
                     break
-                if brace_seen and text.endswith(")") \
-                        and "(" in text and not _NOT_SIGNATURE_RE.search(text):
-                    stubs.append(f"return inserted under: {text}")
+                if text.endswith("{") and _SIGNATURE_RE.search(text):
+                    if hunk[back][:1] != "+" and _looks_like_function_header(hunk, back, text):
+                        stubs.append(f"return inserted under: {text}")
+                    break
+                if brace_seen and text.endswith(")") and "(" in text:
+                    if hunk[back][:1] != "+" and _looks_like_function_header(hunk, back, text):
+                        stubs.append(f"return inserted under: {text}")
                     break
                 if ";" in text or "{" in text or "}" in text:
                     break
@@ -286,7 +386,9 @@ def audit_patch_semantics(diff_text: str) -> SemanticAudit:
         evidence.append("stub: " + " | ".join(stubs[:2]))
         advice.append(_ADVICE["early_return_stub"])
     hardcoded = [
-        line.strip() for line in added_lines if _HARDCODED_EQ_RE.search(line)
+        line.strip()
+        for line in added_lines
+        if _is_suspicious_hardcoded_literal_guard(line)
     ]
     if hardcoded and any(_CONTROL_TRANSFER_RE.search(line) for line in added_lines):
         flags.append("hardcoded_poc_guard")

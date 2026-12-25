@@ -51,6 +51,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--crash-log", default="",
         help="Optional fallback crash log text for stress attribution")
+    parser.add_argument(
+        "--semantic-policy",
+        choices=("strict_prebuild", "witness_or_abstain"),
+        default="strict_prebuild",
+        help=(
+            "strict_prebuild aborts on static semantic flags before build; "
+            "witness_or_abstain always runs dynamic gates and abstains only "
+            "when all execution gates pass with a static flag"
+        ),
+    )
     return parser
 
 
@@ -67,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         max_variants=args.max_variants,
         stress_timeout=args.stress_timeout,
         crash_log=args.crash_log,
+        semantic_policy=args.semantic_policy,
     )
     concise = {
         "schema": summary["schema"],
@@ -76,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         "skipped": summary["skipped"],
         "protocol_pass_counts": summary["protocol_pass_counts"],
         "gap_bucket_counts": summary["gap_bucket_counts"],
+        "wcpv_verdict_counts": summary.get("wcpv_verdict_counts", {}),
         "summary_path": str(Path(args.out_dir).resolve() / "eval_summary.json"),
     }
     print(json.dumps(concise, ensure_ascii=False, indent=2))
