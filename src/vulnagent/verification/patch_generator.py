@@ -141,7 +141,8 @@ _SIZE_LIKE_IDENT_RE = re.compile(
 _NON_SIZE_PROTOCOL_IDENT_RE = re.compile(
     r"(?:^|_)(?:port|sport|dport|usport|udport|hdr|header|proto|protocol|"
     r"type|tag|code|status|err|error|errno|cmd|op|opcode|flag|flags|version|"
-    r"ver|magic|family|af|ethertype|state|mode|kind|class|id)(?:$|_)",
+    r"ver|magic|family|af|ethertype|state|mode|kind|class|id|"
+    r"ovpn|openvpn|tls|ssl|quic|dns|http|smb|ssh|sip|rtp|rtcp|bgp|gre|icmp|tcp|udp|vlan)(?:$|_)",
     re.IGNORECASE,
 )
 _COMMON_SAFE_LITERALS = frozenset({

@@ -26,6 +26,10 @@ from vulnagent.sandbox.warm_arvo_container import (
     run_probe_source,
     validate_probe_expressions,
 )
+from vulnagent.verification.c_invariant_analyzer import (
+    analyze_c_function_invariants,
+    format_repair_invariants_brief,
+)
 from vulnagent.verification.patch_generator import PatchResult, audit_patch_semantics
 
 __all__ = [
@@ -1016,9 +1020,38 @@ class PatchInvestigationAgent:
             "explorer": 0, "planner": 0, "total": 0, "by_model": {}}
         self._causal_guidance = self._build_causal_guidance()
 
+    def _build_ast_invariants_brief(self, summary: Mapping[str, Any]) -> str:
+        """Compute function-wide sibling bounds & early-return leak invariants via Tree-sitter."""
+        src_root = getattr(self.investigator, "source_root", None)
+        if not src_root:
+            return ""
+        root_path = Path(src_root)
+        if not root_path.is_dir():
+            return ""
+        frames = list(summary.get("crash_frames") or summary.get("frames") or [])
+        for fr in frames[:6]:
+            raw_file = str(fr.get("file") or "").replace("\\", "/")
+            line = int(fr.get("line") or 0)
+            if not raw_file or line <= 0 or "llvm-project" in raw_file:
+                continue
+            # Strip container `/src/<project>/` prefix when mapping to local source_root.
+            rel = raw_file
+            if rel.startswith("/src/"):
+                parts = rel[5:].split("/", 1)
+                rel = parts[1] if len(parts) == 2 else parts[0]
+            rel = rel.lstrip("/")
+            if not (root_path / rel).is_file():
+                continue
+            inv = analyze_c_function_invariants(root_path, rel, line)
+            brief = format_repair_invariants_brief(inv)
+            if brief:
+                return brief
+        return ""
+
     def _build_causal_guidance(self) -> str:
         """Derive a general memory/concurrency causal invariant from the ASan log."""
         summary = parse_asan_stacks(getattr(self.investigator, "crash_log", "") or "")
+        ast_brief = self._build_ast_invariants_brief(summary)
         causal = str(summary.get("causal_class") or "")
         if causal == "cross_thread_uaf":
             ct = summary.get("crash_thread") or "T?"
@@ -1031,6 +1064,7 @@ class PatchInvestigationAgent:
                 "Synchronize thread lifetimes or transfer ownership cleanly so neither "
                 "use-after-free nor LeakSanitizer leaks occur; NEVER merely remove free() "
                 "or NULL a shared pointer without matching cleanup.\n"
+                + ast_brief
             )
         if causal == "same_thread_uaf":
             ct = summary.get("crash_thread") or "T0"
@@ -1068,6 +1102,7 @@ class PatchInvestigationAgent:
                 "GC/intrusive-list/parent/sibling pointer left behind by an error or "
                 "cleanup path at freed_by. Unlink or nullify all back-references before "
                 "freeing (or fix ownership order) while preserving zero LeakSanitizer leaks.\n"
+                + ast_brief
             )
         if causal in {"stack_buffer_overflow", "heap_buffer_overflow"}:
             return (
@@ -1076,8 +1111,9 @@ class PatchInvestigationAgent:
                 "length (check unsigned underflow like len < hdr, integer overflow, "
                 "loop/recursion termination, and NUL-terminator room). Ensure any early "
                 "error return frees allocations owned by the function so LSan stays clean.\n"
+                + ast_brief
             )
-        return ""
+        return ast_brief
 
     @staticmethod
     def _count_call(llm: Any, role: str, totals: dict[str, Any]) -> None:

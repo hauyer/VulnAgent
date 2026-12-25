@@ -685,10 +685,34 @@ class PatchStressTester:
         if not corpus:
             differential["reason"] = "layer_b_corpus_empty"
             return differential
+        use_overlay_swap = False
+        patched_tar = "/ws/stress_stateful_patched_tree.tar"
+        project = str(getattr(self.runtime, "project", "") or "")
         if not apply_patch:
-            differential["reason"] = "stateful_baseline_unavailable"
-            return differential
+            rt_work_dir = Path(getattr(self.runtime, "work_dir", "") or "")
+            snapshot = str(getattr(self.runtime, "_snapshot_name", "") or "")
+            if (
+                self.baseline_replayer is not None
+                and project
+                and snapshot
+                and (rt_work_dir / snapshot).is_file()
+            ):
+                use_overlay_swap = True
+                differential["baseline_swap_mode"] = "overlay_tar_swap"
+            else:
+                differential["reason"] = "stateful_baseline_unavailable"
+                return differential
+        swapped_out = False
         try:
+            if use_overlay_swap:
+                saved = self.runtime.exec(
+                    f"cd /src/{project} && tar --exclude=.git -cf {patched_tar} .",
+                    timeout=300.0,
+                )
+                if not getattr(saved, "ok", getattr(saved, "rc", 1) == 0):
+                    differential["reason"] = "patched_tree_backup_failed"
+                    return differential
+                swapped_out = True
             self.runtime.reset_src()
             compiled = self.runtime.incremental_compile(timeout=self.compile_timeout)
             differential["baseline_compile_rc"] = compiled.rc
@@ -734,11 +758,22 @@ class PatchStressTester:
                 extract_crash_signature(baseline_run["output"])
                 if baseline_run["crashed"] else {})
             differential["baseline_corpus_signature"] = baseline_sig
-            reapplied = self.runtime.apply_patch(patch_text)
-            differential["reapply_ok"] = bool(getattr(reapplied, "ok", reapplied.rc == 0))
+            if use_overlay_swap:
+                reapplied = self.runtime.exec(
+                    f"cd /src/{project} && find . -mindepth 1 -maxdepth 1 ! -name .git "
+                    f"-exec rm -rf {{}} + && "
+                    f"(tar -xf {patched_tar} --overwrite --no-overwrite-dir 2>/dev/null "
+                    f"|| tar -xf {patched_tar} --no-overwrite-dir)",
+                    timeout=300.0,
+                )
+            else:
+                reapplied = self.runtime.apply_patch(patch_text)
+            differential["reapply_ok"] = bool(
+                getattr(reapplied, "ok", getattr(reapplied, "rc", 1) == 0))
             if not differential["reapply_ok"]:
                 differential["reason"] = "patched_reapply_failed"
                 return differential
+            swapped_out = False
             recompiled = self.runtime.incremental_compile(timeout=self.compile_timeout)
             differential["patched_recompile_rc"] = recompiled.rc
             if not getattr(recompiled, "ok", recompiled.rc == 0):
@@ -789,6 +824,19 @@ class PatchStressTester:
         except Exception as exc:  # noqa: BLE001 - never release without proof
             differential["reason"] = f"stateful_differential_error:{type(exc).__name__}"
             return differential
+        finally:
+            if use_overlay_swap and swapped_out:
+                try:
+                    self.runtime.exec(
+                        f"cd /src/{project} && find . -mindepth 1 -maxdepth 1 ! -name .git "
+                        f"-exec rm -rf {{}} + && "
+                        f"(tar -xf {patched_tar} --overwrite --no-overwrite-dir 2>/dev/null "
+                        f"|| tar -xf {patched_tar} --no-overwrite-dir)",
+                        timeout=300.0,
+                    )
+                    self.runtime.incremental_compile(timeout=self.compile_timeout)
+                except Exception:  # noqa: BLE001 - best effort restore
+                    pass
 
     def _attribute_layer_b_crash(
         self, layer_b: dict[str, Any], patch_text: str, apply_patch: bool,
