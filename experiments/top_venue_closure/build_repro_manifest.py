@@ -113,6 +113,38 @@ def build_manifest(artifacts_root: Path) -> dict[str, Any]:
             artifacts_root / "top_venue_closure/paper/PAPER_DRAFT.md"),
         "VENUE_AND_CLAIM_MATRIX.md": (
             artifacts_root / "top_venue_closure/paper/VENUE_AND_CLAIM_MATRIX.md"),
+        "WCPV_RESEARCH_REPORT.md": (
+            artifacts_root / "witness_carrying/WCPV_RESEARCH_REPORT.md"),
+        "WCPV_PAPER_DRAFT.md": (
+            artifacts_root / "witness_carrying/WCPV_PAPER_DRAFT.md"),
+        "wcpv_summary.json": (
+            artifacts_root / "witness_carrying/wcpv_summary.json"),
+        "witness_inventory.json": (
+            artifacts_root / "witness_carrying/witness_inventory.json"),
+        "upstream_abstention.json": (
+            artifacts_root / "witness_carrying/upstream_abstention.json"),
+        "chain_65393.json": (
+            artifacts_root / "witness_carrying/chain_65393.json"),
+        "wcpv_certificates.json": (
+            artifacts_root / "witness_carrying/certificates.json"),
+        "wcpv_replay_44574.json": (
+            artifacts_root / "witness_carrying/replay_44574/replay_evidence.json"),
+        "witness_audit.py": (
+            REPO_ROOT / "experiments/witness_carrying/witness_audit.py"),
+        "upstream_abstain.py": (
+            REPO_ROOT / "experiments/witness_carrying/upstream_abstain.py"),
+        "chain_audit.py": (
+            REPO_ROOT / "experiments/witness_carrying/chain_audit.py"),
+        "certificate.py": (
+            REPO_ROOT / "experiments/witness_carrying/certificate.py"),
+        "replay_witness.py": (
+            REPO_ROOT / "experiments/witness_carrying/replay_witness.py"),
+        "report.py": (
+            REPO_ROOT / "experiments/witness_carrying/report.py"),
+        "wcpv_run_all.py": (
+            REPO_ROOT / "experiments/witness_carrying/run_all.py"),
+        "test_witness_carrying.py": (
+            REPO_ROOT / "tests/unit/test_witness_carrying.py"),
     }
     hashed: dict[str, Any] = {}
     missing: list[str] = []
