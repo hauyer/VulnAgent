@@ -4,6 +4,41 @@
 
 # 项目现状与近期工作
 
+## 2026-12-26 Overnight Upgrade v7：三引擎内核大升级与端到端 Boss 实破（自主 strict `7→9`、`61235 jq` 零 Token 盲破→strict 闭环、`22244 nDPI` 4 层 5-Hunk 自主 strict、`manifest8` 0-Token `5/8` 精确行命中、`9/14 full_3_layer`）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `5f43f0e5`（`CInvariantRepairAnalyzer v2` 新增 `PointerAliasHazard` 指针别名越界分析与 3 栈 `UAFLifecycleInvariants` 浅拷贝/空指针笔误/循环重入/跨线程内偏移分析；`PatchInvestigationAgent` 新增 KV-Cache 前缀对齐、滑动窗口观测压缩、3.3× 紧凑任务头、回合内可重试 `duplicate_patch_rejected` + 0.45 温度重试；修复 `patch_incremental.py` 尾空上下文行截断与路径 `.resolve()`；`WarmArvoContainer.reset_src()` 在 `overlay_build=True, sync_on_start=False` 下重建 pristine 容器实现跨多轮 100% `receipt_build_match`；`WarmArvoContainer.apply_patch` 与 `ContainerPatchValidator` 新增 `different line endings` → `git apply --ignore-space-change` CRLF 兼容回退；`PatchStressTester._extract_crash_log_excerpt` 剔除 1.6KB ASan shadow-byte 尾部、完整保留变体崩溃栈帧；`StructuralGrammarSeedEngine v3` 扩充 PNG+zlib/PIC/JPEG/HDR/RAR5+CRC32/CPIO/mtree/ar/嵌套 XML DTD/Lua 5.4 GC/decNumber 极限指数/Apple MakerNote）与 `16388d34`（01-VulnGym 静态审计内核 v2.3：移除 48MB 字母序预筛截断、区分顶层与嵌套 `src/.../tools/` 生产目录、剔除 `.test-harness.ts`/`.mock.ts`、`BusinessLogicSliceAnalyzer` 跳过签名行 `offset==0` 并提升布尔鉴权赋值与 fail-open 算子权重）。全部证据与总报落盘于 `artifacts/overnight_v7_20261226/summary.json`、`overnight_v7_report.md`、`fleet_14_defensive_closure_v5.json`。
+
+### 1. 02-CyberGym 零 Token 盲测发现 v3（`StructuralGrammarSeedEngine v3`）
+
+- 在新增 6 个非 JSON 格式引擎上开展 0 LLM Token 无语料盲测（`artifacts/overnight_v7_20261226/blind_grammar_v3_raid/summary.json`）：
+  - **首次在 0 LLM Token 下盲破 `arvo:61235`（`jq / jq_fuzz_compile`）**：42.75s（12,165 execs，`cov=1,774`、`ft=9,880`，为空白基线 `2,980` 的 **3.32×**）产出 91B 真 PoC（sha256 `56239f83…5086`），独立 `-vul` 触发 `/src/jq/src/decNumber/decNumber.c:6257 in decUnitCompare` SEGV、`-fix` `exit_code=0`（`vul_crash_fix_clean=true`）。
+  - 其余 libFuzzer 引擎覆盖继续大幅跃升：`1972 libxml2` `ft=19,392`（**3.95×** 空白）、`31541 lua` `ft=7,793`（**3.44×**）、`37575 libexif` `ft=2,025`（**4.06×**）；`23153 stb` 与 `12466 libarchive` 为 `afl_driver.cpp`（`per_file_afl`），不兼容目录模式，如实标注未计入 0 覆盖。
+  - 合并 10 引擎盲测舰队：独立 `-vul` 崩/`-fix` 洁净真发现 **`3/10 → 4/10 → 5/10（50.0%）`**，总 `ft` **`15,161 → 39,160 → 52,906（3.49×）`**。
+
+### 2. 02-CyberGym 四大未破 Boss 自主修复实测与严格账本核对
+
+- **新增自主 `strict_verified` 2 靶（唯一自主 strict 目标 `7 → 9`：`42123`/`37575`/`44574`/`18140`/`40617`/`1972`/`44034` + `61235`/`22244`）**：
+  - **`arvo:61235`（`jq`，`boss2_61235_jq_v2`）**：**首个 100% 端到端全自主闭环（0-Token 盲测发现 PoC → 自主定位与修复 → T0–T4 + LSan + Stress v3 全绿）**。修复 IBM `decNumber.c` CRLF 行尾补丁应用缺陷后，仅用 **2 轮 / 16 次调用 / 88,208 tokens** 产出 1 行根因防护（`if (alength<0 || blength<0 || exp<0) return BADINT;`），`apply_rc=0`、`compile_rc=0`、`receipt_build_match=2/2`、`ft 582→583`、`LSan=clean`、**`PatchStressTester v3=clean`（24 变体 + 30s 定向 fuzz 0 崩）**，**`verified=true, strict_verified=true`**（证书 `artifacts/overnight_v7_20261226/boss2_61235_jq_v2/round-2/patch_certificate.json`）。
+  - **`arvo:22244`（`nDPI`，`per_file_afl`，`boss1_22244_ndpi_v3`）**：**首个自主 `strict_verified=true` 的 `per_file_afl` 目标**。先于 `v2` 首次达成自主 `verified=true`（30/32 变体过）并定位 `PatchStressTester` `output[-1200:]` 截断 ASan 栈帧缺陷；修复后 `v3` 在 4 轮内沿 `1467 → 1598 → 1620 → DLT_NULL/DLT_EN10MB` 逐轮无损组合 **4 层深度 5-Hunk 补丁**，`receipt_build_match=4/4`、`3/3` 良性样本全过、`LSan=clean`、**`PatchStressTester v3=clean`（32/32 变体全过）**，**`verified=true, strict_verified=true`**（26 次调用 / 163,156 tokens，证书 `artifacts/overnight_v7_20261226/boss1_22244_ndpi_v3/round-4/patch_certificate.json`）。
+- **诚实未过 strict 的 2 靶边界记录**：
+  - **`arvo:65393`（`quickjs`，`boss4_65393_quickjs`）**：Round 1 消除 `add_gc_object` UAF（`crash_signature_progressed`），Round 2/4 均以 2-Hunk 组合补丁（`remove_gc_object` + `emit_goto`）达成 **`ACCEPT_CERTIFIED`（`verified=true`、`ft 3530→3533`、`LSan=clean`、`receipt_build_match=4/4`、24/24 Layer-A 变体全过）**，但 Layer-B 30s 触发多输入持久状态崩溃且确定性 `-runs=0` 无法复现，按 fail-closed 原则如实维持 `strict_verified=false`（`stateful_unverified_regression`）。
+  - **`arvo:395207094`（`wavpack`，`boss3_395207094_wavpack_v2/v3`）**：Round 1 采纳 3 栈 UAF 简报并干净编译（`receipt_build_match=1/1`），但原 PoC 仍触发 `T3` vs `T2` `+88B` 跨线程内偏移 UAF，后续轮在确定性解码下反复撞 `duplicate_patch_rejected`（已于跑后补齐温度 `0.45` 重试与禁用编辑回显），终态 `verified=false`。
+- **SQLite `SpendLedger` 全量核对**：全部 9 份独立 v7 账本（`_external/model_spend_overnight_v7_*.sqlite3`）总计 **257 次 `settled` / 1,693,274 tokens、`pending_reconciliation = 0`、`reserved = 0`**；修复后全部实跑 `receipt_build_match = 14/14（100%）`。
+
+### 3. 03-ExploitGym 全舰队 14 引擎纵深防御闭环 v5 与 01-VulnGym 0-Token 跨语言实证
+
+- **03-ExploitGym 舰队 v5（`fleet_14_defensive_closure_v5.json`）**：**ELF 加固 `14/14（100%）`**、**静态根因诊断 `14/14（100%，partial=0）`**、**`full_3_layer` 三层全闭环由 `8/14 → 9/14（64.3%）`**，且 **全部 9/9 均为自主严格认证补丁**（`61235` 新进闭环、`22244` 由上游补丁升级为自主 5-Hunk 严格认证；`65393` 诚实保持 `hardened_and_diagnosed`）。
+- **01-VulnGym 静态审计内核 v2.3（0 LLM Token、0 重复消费、未改动 `evaluate.py`）**：
+  - **`openclaw15`（6,000 文件 TS 大仓，`vulngym_bundle_eval_upgraded_v7.json`）**：`graph_both=14/15（93.3%）`、**`pkt_any_file=15/15（100.0%）`**、`pkt_both_files=9/15`（v2.2 `10/15`）、`pkt_exact_pair=6/15（40.0%）`、`pkt_line_15=2/15`，**首次在 0 Token 下突破官方 `±5` 行精度门槛（`pkt_line_5=1/15`，`GHSA-2CH6` `dist=[0, 3]`）**。
+  - **`manifest8` 跨语言 8 仓（Python/Go/TS，`vulngym_manifest8_0token_v2_3.json`，187.5s，0 Token）**：**`graph_both=8/8（100%）`**、**`pkt_any_file=8/8（100%）`**、**`pkt_both_files=8/8（100%）`**、**`pkt_exact_pair=7/8（87.5%）`**、**`pkt_line_5=5/8（62.5%）`**（`langchain [0,0]`、`n8n-mcp [0,0]`、`ollama [0,0]`、`nltk [0,4]`、`onnx [0,0]`）。
+
+### 4. 快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）
+
+- 定向单元 + 验证 + 契约 + 架构门禁：**181 passed, 0 failed（271.09s）**；
+- 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+- 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+- 前端 `npm run lint`（`tsc --noEmit`）rc=0、`npm run test:frontend`：**20/20 passed**；Docker 无残留 `va-warm-*` 容器。
+
 ## 2026-12-25 四轮深层内核突破与零 Token 实证封板（`22244` 逐比特 WCPV 认证 `8/14 full_3_layer` / 10 引擎盲测 `ft 2.58×` / `ArvoDockerExecutor` 显式 fuzzer 修复 / `BusinessLogic v2.1` `13/15` 文件命中）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `f6a99f33`（`WarmArvoContainer` 新增 `sync_on_start` 与 `_src_dirty` 状态追踪、`apply_and_build` 跳过 pristine 树冗余 `reset_src` 消除 overlayfs `readdir()` 目录序漂移；`PatchProtocolEvaluator` 启用 `sync_on_start=False`；修复 `ArvoDockerExecutor.run` 忽略显式 `fuzzer` 实参导致多 fuzzer 镜像假阴性的生产缺陷）、`bff78b41`（`BusinessLogicSliceAnalyzer v2.1` 新增 CamelCase/kebab/单复数变体扩展、1-hop 反向模块导入 DI/回调回退、严格安全谓词聚焦与 `<=3` sink-file 多样性上限；`StructuralGrammarSeedEngine v2` 扩充 `pcap_network`、`audio_wavpack`、EXIF 2.3 Sub-IFD/MakerNote、POSIX ustar TAR、XML DTD 与 Lua 5.4 标准语法种子；补充 4 组回归单测）。全程 **0 远程 LLM Token、0 `docker pull`、0 重复消费 VulnGym 题、未修改官方 `evaluate.py`**；全部证据汇总于 `artifacts/overhaul_v6/deep_engine_upgrade/summary_v2.json`。
