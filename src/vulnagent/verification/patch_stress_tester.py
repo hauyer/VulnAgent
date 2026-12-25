@@ -451,6 +451,8 @@ class PatchStressTester:
         fuzz_seconds: float = 30.0,
         max_variants: int = 32,
         run_timeout: float = 120.0,
+        compile_timeout: float | None = None,
+        already_compiled: bool = False,
         llm_variant_generator: Callable[[str, bytes], Sequence[bytes]] | None = None,
         crash_kind: str = "",
         crash_log: str = "",
@@ -462,6 +464,12 @@ class PatchStressTester:
         self.fuzz_seconds = max(1.0, float(fuzz_seconds))
         self.max_variants = max(1, int(max_variants))
         self.run_timeout = max(5.0, float(run_timeout))
+        self.compile_timeout = (
+            max(5.0, float(compile_timeout))
+            if compile_timeout is not None
+            else self.run_timeout
+        )
+        self.already_compiled = bool(already_compiled)
         self.llm_variant_generator = llm_variant_generator
         self.baseline_replayer = baseline_replayer
         self.original_signature = extract_crash_signature(crash_log)
@@ -922,13 +930,16 @@ class PatchStressTester:
                     result.status = "patch_apply_failed"
                     result.error = applied.output[-1500:]
                     return result
-            compile_result = self.runtime.incremental_compile(
-                timeout=self.run_timeout)
-            result.patched_compile_rc = compile_result.rc
-            if not compile_result.ok:
-                result.status = "patched_compile_failed"
-                result.error = compile_result.output[-3000:]
-                return result
+            if apply_patch or not self.already_compiled:
+                compile_result = self.runtime.incremental_compile(
+                    timeout=self.compile_timeout)
+                result.patched_compile_rc = compile_result.rc
+                if not compile_result.ok:
+                    result.status = "patched_compile_failed"
+                    result.error = compile_result.output[-3000:]
+                    return result
+            else:
+                result.patched_compile_rc = 0
             self.runtime.put_bytes("stress_poc_original.bin", poc)
             original = self.runtime.run_fuzzer(
                 poc_name="stress_poc_original.bin", timeout=self.run_timeout)

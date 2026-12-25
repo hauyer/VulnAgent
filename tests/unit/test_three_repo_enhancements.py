@@ -589,4 +589,47 @@ def test_diagnose_root_cause_does_not_impersonate_vendored_or_script_main(
     assert diag.target_symbol == "target_parse_bug"
 
 
+def test_patch_stress_tester_already_compiled_skips_redundant_rebuild(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+    from vulnagent.verification.patch_stress_tester import PatchStressTester
+
+    poc = tmp_path / "poc.bin"
+    poc.write_bytes(b"ABCD1234")
+    compile_calls: list[float] = []
+
+    class _FakeWarm:
+        fuzzer = "fuzz_demo"
+        work_dir = tmp_path
+
+        def detect_driver_mode(self):
+            return "per_file_afl"
+
+        def incremental_compile(self, *, timeout=120.0):
+            compile_calls.append(timeout)
+            return SimpleNamespace(ok=True, rc=0, output="")
+
+        def put_bytes(self, rel, data):
+            pass
+
+        def run_fuzzer(self, *, poc_name, timeout=60.0):
+            return SimpleNamespace(rc=0, output="", timed_out=False)
+
+    tester = PatchStressTester(
+        _FakeWarm(),
+        poc_path=poc,
+        work_dir=tmp_path / "stress",
+        max_variants=4,
+        run_timeout=30.0,
+        compile_timeout=600.0,
+        already_compiled=True,
+    )
+    res = tester.run("--- a/x.c\n+++ b/x.c\n", apply_patch=False)
+    assert compile_calls == []
+    assert res.patched_compile_rc == 0
+    assert res.status == "clean"
+
+
+
 

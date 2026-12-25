@@ -1291,6 +1291,8 @@ def evaluate_patch(
                     fuzz_seconds=fuzz_seconds,
                     max_variants=max_variants,
                     run_timeout=stress_timeout,
+                    compile_timeout=compile_timeout,
+                    already_compiled=True,
                     crash_kind=spec.crash_kind,
                     crash_log=crash_text,
                 )
