@@ -67,7 +67,10 @@ from vulnagent.verification.container_patch_validator import (
 )
 from vulnagent.verification.multi_round_patch_runner import stress_is_clean
 from vulnagent.verification.patch_generator import audit_patch_semantics
-from vulnagent.verification.patch_stress_tester import PatchStressTester
+from vulnagent.verification.patch_stress_tester import (
+    PatchStressTester,
+    make_overlay_baseline_replayer,
+)
 
 __all__ = [
     "PATCH_PROTOCOL_EVAL_SCHEMA",
@@ -1284,6 +1287,12 @@ def evaluate_patch(
             leak_status = str(cert.get("leak_check_status") or "")
             if build_ok and provisional_verdicts["P1_poc_only"] \
                     and leak_status == "clean":
+                baseline_replayer = make_overlay_baseline_replayer(
+                    warm,
+                    spec.project,
+                    compile_timeout=compile_timeout,
+                    run_timeout=stress_timeout,
+                )
                 stress_tester = PatchStressTester(
                     warm,
                     poc_path=spec.poc_path,
@@ -1295,6 +1304,7 @@ def evaluate_patch(
                     already_compiled=True,
                     crash_kind=spec.crash_kind,
                     crash_log=crash_text,
+                    baseline_replayer=baseline_replayer,
                 )
                 try:
                     stress_result = stress_tester.run(

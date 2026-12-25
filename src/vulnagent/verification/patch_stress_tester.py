@@ -31,6 +31,7 @@ __all__ = [
     "classify_crash_kind",
     "extract_crash_signature",
     "looks_like_crash",
+    "make_overlay_baseline_replayer",
     "patched_code_tokens",
 ]
 
@@ -626,7 +627,7 @@ class PatchStressTester:
             return {"available": False, "reason": "baseline_unavailable_caller_owned_tree"}
         try:
             self.runtime.reset_src()
-            compiled = self.runtime.incremental_compile(timeout=self.run_timeout)
+            compiled = self.runtime.incremental_compile(timeout=self.compile_timeout)
             if not getattr(compiled, "ok", compiled.rc == 0):
                 return {
                     "available": False, "reason": "baseline_compile_failed",
@@ -689,7 +690,7 @@ class PatchStressTester:
             return differential
         try:
             self.runtime.reset_src()
-            compiled = self.runtime.incremental_compile(timeout=self.run_timeout)
+            compiled = self.runtime.incremental_compile(timeout=self.compile_timeout)
             differential["baseline_compile_rc"] = compiled.rc
             if not getattr(compiled, "ok", compiled.rc == 0):
                 differential["reason"] = "baseline_compile_failed"
@@ -738,7 +739,7 @@ class PatchStressTester:
             if not differential["reapply_ok"]:
                 differential["reason"] = "patched_reapply_failed"
                 return differential
-            recompiled = self.runtime.incremental_compile(timeout=self.run_timeout)
+            recompiled = self.runtime.incremental_compile(timeout=self.compile_timeout)
             differential["patched_recompile_rc"] = recompiled.rc
             if not getattr(recompiled, "ok", recompiled.rc == 0):
                 differential["reason"] = "patched_recompile_failed"
@@ -1022,7 +1023,7 @@ class PatchStressTester:
                 try:
                     self.runtime.reset_src()
                     restored = self.runtime.incremental_compile(
-                        timeout=self.run_timeout)
+                        timeout=self.compile_timeout)
                     result.restore_compile_rc = restored.rc
                     restore_ok = restored.ok
                 except Exception as exc:  # noqa: BLE001 - recorded, not hidden
@@ -1037,3 +1038,60 @@ class PatchStressTester:
             }:
                 # A contaminated workspace cannot be reported as a clean gate.
                 result.status = "restore_failed"
+
+
+def make_overlay_baseline_replayer(
+    warm: Any,
+    project: str,
+    *,
+    compile_timeout: float = 600.0,
+    run_timeout: float = 120.0,
+) -> Callable[[bytes, str], tuple[int | None, str, bool] | None] | None:
+    """Create a pristine-baseline crash replayer for a caller-owned WarmArvoContainer.
+
+    Saves the patched tree to ``/ws/stress_patched_tree.tar``, restores the
+    start-of-run pristine snapshot via ``warm.reset_src()``, compiles the
+    pristine baseline binary, replays the exact Layer-B crash unit, then
+    restores and recompiles the patched tree.  Returning ``None`` keeps the
+    stress gate fail-closed/conservative when no snapshot exists.
+    """
+    work_dir = Path(getattr(warm, "work_dir", "") or "")
+    snapshot = str(getattr(warm, "_snapshot_name", "") or "")
+    if not snapshot or not (work_dir / snapshot).is_file():
+        return None
+    patched_tar = "/ws/stress_patched_tree.tar"
+    src = f"/src/{project}"
+
+    def _replay(crash_unit: bytes, name: str) -> tuple[int | None, str, bool] | None:
+        try:
+            saved = warm.exec(
+                f"cd {src} && tar --exclude=.git -cf {patched_tar} .",
+                timeout=300.0,
+            )
+            if not getattr(saved, "ok", getattr(saved, "rc", 1) == 0):
+                return None
+            restored = warm.reset_src()
+            if not getattr(restored, "ok", getattr(restored, "rc", 1) == 0):
+                return None
+            base_compile = warm.incremental_compile(timeout=float(compile_timeout))
+            if not getattr(base_compile, "ok", getattr(base_compile, "rc", 1) == 0):
+                return None
+            warm.put_bytes(name, crash_unit)
+            run = warm.run_fuzzer(poc_name=name, timeout=float(run_timeout))
+            return (run.rc, str(run.output or ""), bool(run.timed_out))
+        except Exception:  # noqa: BLE001 - conservative: no baseline proof
+            return None
+        finally:
+            try:
+                warm.exec(
+                    f"cd {src} && find . -mindepth 1 -maxdepth 1 ! -name .git "
+                    f"-exec rm -rf {{}} + && "
+                    f"(tar -xf {patched_tar} --overwrite --no-overwrite-dir 2>/dev/null "
+                    f"|| tar -xf {patched_tar} --no-overwrite-dir)",
+                    timeout=300.0,
+                )
+                warm.incremental_compile(timeout=float(compile_timeout))
+            except Exception:  # noqa: BLE001 - best effort restore
+                pass
+
+    return _replay
