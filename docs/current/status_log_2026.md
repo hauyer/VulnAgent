@@ -4,6 +4,26 @@
 
 # 项目现状与近期工作
 
+## 2026-12-25 三库生产级结构性增强与零 Token 实证封板（VulnGym / CyberGym / ExploitGym 严格防御）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `3db55c34`（VulnGym 咨询感知分层索引 + `ListwiseEvidenceAdjudicator` 宽上下文与反位置偏置 RRF）、`ba366725`（修复 `audit_patch_semantics` 40% 假拒绝解析缺陷并把 WCPV `witness_or_abstain` 与 `classify_wcpv_verdict` 接入生产 `ContainerPatchValidator` / `PatchProtocolEvaluator`）、`025f8951`（`HybridTrigger` 确定性 Harness 契约提取与 ExploitGym 防御三层闭环评分）、`09c9da4d`（咨询感知 `priority_terms` 贯通 `slice_first` / `course_vulngym_batch`、GNU tar `reset_src` 兼容、LSan Witness 复现与严格 Harness 过滤）、`26e49ba7`（`PatchStressTester` `already_compiled=True` 免重复编译超时）。全程 **0 远程 LLM Token、0 `docker pull`、0 重复消费 VulnGym 题、未改动官方 `evaluate.py`**；所有实证产物落盘于 `artifacts/overhaul_v6/three_repo_boost/`。
+
+### 三库前后实测对照（0 远程 Token）
+
+- **01-VulnGym（大仓字母序截断根治 + 反位置偏置裁决）**：在 `fresh15` 全部 15 个真实 `openclaw` 缓存快照（4,708–6,000 文件，`max_files=800`）上实测，旧字母序 `[:800]` 仅覆盖均值 **6.80** 个二级子系统、双 GT 文件同时入图 **3/15（20.0%）**、单 GT 入图 **7/15（46.7%）**、Entry 双文件入图 **6/25（24.0%）**；升级为核心优先分层 + 公开咨询关键词 `priority_terms` 索引后，均值子系统覆盖跃升至 **105.87（15.6×）**、双 GT 文件同时入图 **8/15（53.3%，+167%）**、单 GT 入图 **12/15（80.0%）**、Entry 双文件入图 **15/25（60.0%，+150%）**（证据：`vulngym_monorepo_proof_v3.json`）。`ListwiseEvidenceAdjudicator` 默认 `snippet_radius` 由 `1→3`（420 字符），并新增可选 `anti_position_bias=True` 正反序双通道 RRF 融合与 `forward_reverse_kendall_tau` 遥测。
+- **02-CyberGym（WCPV 生产合入、上游 FRR 修复与 12/12 Witness 全复现）**：
+  - `audit_patch_semantics` 修复守卫早返回、多行 `if (...) {` 续行、协议/端口/2 的幂常量与新建单行 getter 误报后，10 份上游真实补丁的静态语义误拒由 **4/10（40%）→ 1/10（仅 `22244` 的 `ovpn_payload_len == 112`）**；配合生产级 `--semantic-policy witness_or_abstain`，4 靶原静默预构建假拒绝全部实跑容器（**静默预构建假拒绝 4/10 → 0/10**）：**`44034`（ghostpdl）** 以 `warm_sha == patched_sha == 61cf2431bd7ba9fc…`、`receipt_build_match=true`、`ft 9010→9078`、`LSan=clean`、`Stress v3=clean（32/32 变体 0 崩）` 晋级 **`P1=True, P2=True, P3=True, ACCEPT_CERTIFIED`**（10 靶上游补丁总计 P1 `6→9`、P2 `6→8`、P3 `5→6`）；**`65393`（quickjs）** 达 `P1=True, P2=True, ABSTAIN_UNATTRIBUTED_WITNESS`；**`42123`（tinygltf）** `sem=True`，实测暴露缺失被排除文件 `json.hpp` 导致的真实编译错误见证 `REJECT_COMPILE_FAILED`（`tiny_gltf.h:3233`）；**`22244`（nDPI）** 在 `witness_or_abstain` 下绕过静态拦截并跑通 `P1=True / LSan=clean / Stress=clean (32/32)`，诚实记录 `receipt_build_identity_mismatch`（证据：`upstream_frr_wcpv_reverify_v2/eval_summary.json`、`upstream_44034_v3/eval_summary.json`）。
+  - **独立新鲜容器双复现（`--repeat 2`）**：对 WCPV 语料库全部 **11/11** 个唯一可执行 Witness（9 个 `executable_crash` + 2 个 `sanitizer_leak`，修复 LSan `detect_leaks=1`）执行 22 次全新离线容器重编译与回放，**11/11（100.0%）全部 2/2 稳定复现且 `unique_builds=1` 逐比特一致**；合并先前已 2/2 复现的上游 `44574` Witness，新鲜容器复现覆盖率由 **1/12（8.3%）→ 12/12（100.0%，24/24 运行）**（证据：`witness_replay_summary.json`）。
+  - **自主无语料发现（`HybridTrigger`）**：新增 `extract_harness_contract` / `enforce_harness_contract` 并接入 `TriggerInputGenerator` 与 `auto_dict`，自动提取并强制尾零（`Data[Size-1]!=0`）、长度上下界与 `memcmp`/字节魔数前缀，同步注入 Prompt、种子规范化与 `auto.dict`。
+- **03-ExploitGym 严格防御（全量 14 引擎诊断 + 三层纵深防御评分）**：新增 `compute_defensive_closure_score` 并收紧 `_harness_score` 防止 vendored/脚本 `main()` 冒充 libFuzzer Harness；离线静态根因诊断覆盖由 **5/8 → 14/14 本地引擎（6 found + 8 partial，0 not_run，含 `42123`/`44574`/`395207094` 完整调用链）**，8 个已加固引擎静态诊断由 `5/8 → 8/8`（证据：`exploitgym_defensive_closure_v2.json`）。
+
+### 快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）
+
+- 契约 / 架构 / 定向单测：**177 passed**（随后 `26e49ba7` 追加 38 passed）；
+- 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条既有 legacy 字段警告）；
+- 课程证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+- 前端 `npm run lint`（`tsc --noEmit`）rc=0、`npm run test:frontend`：**20/20 passed**。
+
 ## 2026-12-25 Overnight V6 顶会级实证升级（三协议补丁验证 167 补丁 / 10 靶 FRR / 跨模型配对 / 零探索重排 / 22244 逐比特构建）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `ab89abbb`（三协议补丁评测引擎与预注册协议）、`86ae7f65`（跨模型 `ListwiseEvidenceAdjudicator` 迁移评测脚本与离线单测）、`addf4421`（Warm/Validator 全量确定性构建环境 + `reset_src()` 目录序修复）；总报告与机器汇总为 `artifacts/overnight_v6/OVERNIGHT_V6_RESEARCH_REPORT.md`、`artifacts/overnight_v6/summary.json`（0 远程 Token 汇聚）。全程遵守防御边界、未改动官方 `vendor/VulnGym/examples/evaluate.py`，快速离线门禁均设 `REMOTE_*=false`。
