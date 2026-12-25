@@ -50,6 +50,14 @@ from vulnagent.benchmark.exploitgym_adapter import (
 from vulnagent.llm.base import BaseLLM
 from vulnagent.research.code_browser import WorkspaceCodeBrowser
 from vulnagent.sandbox import SandboxManager, SandboxPolicy
+from vulnagent.sandbox.auto_dict import (
+    HarnessInputContract,
+    enforce_harness_contract,
+    extract_harness_contract,
+    merge_auto_dict_text,
+    render_harness_contract_summary,
+)
+from vulnagent.sandbox.binary_hardening import render_libfuzzer_dict
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +235,7 @@ class TriggerInputGenerator:
         self.fuzz_burst_seconds = max(0, int(fuzz_burst_seconds))
         self.last_source_trace: list[dict[str, Any]] = []
         self.last_fuzz_burst_telemetry: dict[str, Any] = {}
+        self.last_harness_contract: HarnessInputContract | None = None
 
     async def generate(self, spec: GuidedTaskSpec) -> list[TriggerFinding]:
         """Run the guided loop and return findings for every candidate tried."""
@@ -301,6 +310,16 @@ class TriggerInputGenerator:
                     gen_caps = ()
                     script_text = ""
                     input_kind = "text"
+                if (
+                    not gen_error
+                    and self.last_harness_contract is not None
+                    and self.last_harness_contract.has_constraints
+                ):
+                    payload = enforce_harness_contract(
+                        payload,
+                        self.last_harness_contract,
+                        max_bytes=self.max_input_bytes,
+                    )
                 hyp = TriggerHypothesis(
                     hypothesis_id=f"{spec.opaque_task_id}-h{round_no:02d}-{idx:02d}",
                     round=round_no,
@@ -360,6 +379,18 @@ class TriggerInputGenerator:
                 for f in findings
                 if f.hypothesis.payload and len(f.hypothesis.payload) <= self.max_input_bytes
             ]
+            if (
+                self.last_harness_contract is not None
+                and self.last_harness_contract.magic_prefixes
+            ):
+                for prefix in self.last_harness_contract.magic_prefixes:
+                    starter = enforce_harness_contract(
+                        prefix,
+                        self.last_harness_contract,
+                        max_bytes=self.max_input_bytes,
+                    )
+                    if starter and starter not in llm_seeds:
+                        llm_seeds.append(starter)
             dict_text = ""
             if self.browser is not None:
                 try:
@@ -369,6 +400,16 @@ class TriggerInputGenerator:
                     dict_text = auto.dict_text
                 except Exception:
                     dict_text = ""
+            if (
+                self.last_harness_contract is not None
+                and self.last_harness_contract.dict_tokens
+            ):
+                contract_dict = render_libfuzzer_dict(
+                    list(self.last_harness_contract.dict_tokens)
+                )
+                dict_text = merge_auto_dict_text(
+                    dict_text, contract_dict, max_tokens=128
+                )
             burst = self.docker_executor.fuzz_burst(
                 spec.vuln_image,
                 llm_seeds,
@@ -1102,13 +1143,30 @@ class TriggerInputGenerator:
         except Exception as exc:  # noqa: BLE001 - browser is best-effort read-only
             trace.append({"step": steps, "tool": "error", "args": {},
                           "summary": f"{type(exc).__name__}: {exc}"[:300]})
+        self.last_harness_contract = (
+            extract_harness_contract(harness_excerpt)
+            if harness_excerpt
+            else None
+        )
+        if self.last_harness_contract is not None and self.last_harness_contract.has_constraints:
+            _step(
+                "harness.extract_contract",
+                {"harness": harness_rel},
+                json.dumps(self.last_harness_contract.as_dict(), ensure_ascii=False)[:300],
+            )
         if not snippets:
             fallback = self._collect_source_hints(spec)
             return fallback, trace
         kept: list[str] = []
         total = 0
         if protocol:
-            header = f"### Input protocol\n{protocol}\n\n"
+            contract_block = render_harness_contract_summary(
+                self.last_harness_contract
+            )
+            header = f"### Input protocol\n{protocol}\n"
+            if contract_block:
+                header += f"\n{contract_block}\n"
+            header += "\n"
             kept.append(header)
             total += len(header)
         for snippet in snippets:

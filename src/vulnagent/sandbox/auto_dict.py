@@ -23,9 +23,13 @@ from vulnagent.sandbox.binary_hardening import (
 
 __all__ = [
     "AutoDictResult",
+    "HarnessInputContract",
     "collect_source_keywords",
+    "enforce_harness_contract",
+    "extract_harness_contract",
     "generate_auto_dict",
     "merge_auto_dict_text",
+    "render_harness_contract_summary",
 ]
 
 _TOKEN_RE = re.compile(r"[ -~]{2,32}")
@@ -43,6 +47,203 @@ _PROTOCOL_WORD_RE = re.compile(
 _MAX_SCAN_FILES = 900
 _MAX_SCAN_BYTES = 12 * 1024 * 1024
 _MAX_FILE_BYTES = 512 * 1024
+
+_TRAILING_NUL_RE = re.compile(
+    r"\b[A-Za-z_][A-Za-z0-9_]*\s*\[\s*[A-Za-z_][A-Za-z0-9_]*\s*-\s*1\s*\]\s*"
+    r"(?:!=|==)\s*(?:0\b|'\\0'|\"\\0\"|'\\x00')",
+)
+_MIN_SIZE_LT_RE = re.compile(
+    r"\bif\s*\([^;\n]*\b(?:size|len|length|data_size|input_size)\s*(?P<op><|<=)\s*(?P<num>\d+)\b[^;\n]*\)\s*(?:\{?\s*return\b)",
+    re.IGNORECASE,
+)
+_MAX_SIZE_GT_RE = re.compile(
+    r"\bif\s*\([^;\n]*\b(?:size|len|length|data_size|input_size)\s*(?P<op>>|>=)\s*(?P<num>\d+)\b[^;\n]*\)\s*(?:\{?\s*return\b)",
+    re.IGNORECASE,
+)
+_MEMCMP_MAGIC_RE = re.compile(
+    r"\b(?:memcmp|strncmp|bcmp)\s*\(\s*[^,\n]+,\s*\"([^\"\n]{2,24})\"",
+)
+_BYTE_PREFIX_RE = re.compile(
+    r"\b(?:data|buf|input|bytes|src)\s*\[\s*(\d)\s*\]\s*(?:!=|==)\s*(?:'([^'\\])'|0x([0-9a-fA-F]{2}))",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class HarnessInputContract:
+    """Deterministic input-format constraints extracted from a fuzz harness."""
+
+    require_trailing_nul: bool = False
+    min_size: int = 0
+    max_size: int = 0
+    magic_prefixes: tuple[bytes, ...] = ()
+    dict_tokens: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+    @property
+    def has_constraints(self) -> bool:
+        return bool(
+            self.require_trailing_nul
+            or self.min_size > 0
+            or self.max_size > 0
+            or self.magic_prefixes
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "require_trailing_nul": self.require_trailing_nul,
+            "min_size": self.min_size,
+            "max_size": self.max_size,
+            "magic_prefixes_hex": [p.hex() for p in self.magic_prefixes],
+            "dict_tokens": list(self.dict_tokens),
+            "notes": list(self.notes),
+        }
+
+
+def _unescape_c_literal(raw: str) -> bytes:
+    """Decode common C string escape sequences safely into raw bytes."""
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    simple = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92, '"': 34, "'": 39}
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in simple:
+                out.append(simple[nxt])
+                i += 2
+                continue
+            if nxt == "x" and i + 3 < n:
+                try:
+                    out.append(int(raw[i + 2 : i + 4], 16))
+                    i += 4
+                    continue
+                except ValueError:
+                    pass
+        out.extend(ch.encode("latin-1", errors="ignore"))
+        i += 1
+    return bytes(out)
+
+
+def extract_harness_contract(harness_source: str) -> HarnessInputContract:
+    """Extract deterministic input preconditions from C/C++ harness source."""
+    text = str(harness_source or "")
+    if not text.strip():
+        return HarnessInputContract()
+    # Strip line-number prefixes emitted by WorkspaceCodeBrowser.read_lines().
+    cleaned = "\n".join(
+        re.sub(r"^\s*\d+:\s?", "", line) for line in text.splitlines()
+    )
+    require_nul = bool(_TRAILING_NUL_RE.search(cleaned))
+    min_size = 0
+    for match in _MIN_SIZE_LT_RE.finditer(cleaned):
+        val = int(match.group("num"))
+        req = val + 1 if match.group("op") == "<=" else val
+        if 0 < req <= 4096:
+            min_size = max(min_size, req)
+    max_size = 0
+    for match in _MAX_SIZE_GT_RE.finditer(cleaned):
+        val = int(match.group("num"))
+        cap = val - 1 if match.group("op") == ">=" else val
+        if 1 <= cap <= 1_048_576:
+            max_size = cap if max_size == 0 else min(max_size, cap)
+    if max_size and min_size > max_size:
+        max_size = 0
+
+    magic_prefixes: list[bytes] = []
+    seen_magic: set[bytes] = set()
+    dict_tokens: list[str] = []
+    seen_tok: set[str] = set()
+    for match in _MEMCMP_MAGIC_RE.finditer(cleaned):
+        raw_bytes = _unescape_c_literal(match.group(1))
+        if raw_bytes and raw_bytes not in seen_magic and len(magic_prefixes) < 8:
+            seen_magic.add(raw_bytes)
+            magic_prefixes.append(raw_bytes)
+        _add_token(seen_tok, match.group(1), dict_tokens, 16)
+
+    # Detect contiguous byte-prefix checks like data[0] == 'P' && data[1] == 'K'.
+    byte_slots: dict[int, int] = {}
+    for match in _BYTE_PREFIX_RE.finditer(cleaned):
+        idx = int(match.group(1))
+        if match.group(2):
+            byte_slots[idx] = ord(match.group(2))
+        elif match.group(3):
+            byte_slots[idx] = int(match.group(3), 16)
+    if 0 in byte_slots and 1 in byte_slots:
+        prefix_arr = bytearray()
+        pos = 0
+        while pos in byte_slots and pos < 8:
+            prefix_arr.append(byte_slots[pos])
+            pos += 1
+        prefix_bytes = bytes(prefix_arr)
+        if len(prefix_bytes) >= 2 and prefix_bytes not in seen_magic:
+            seen_magic.add(prefix_bytes)
+            magic_prefixes.append(prefix_bytes)
+            try:
+                _add_token(seen_tok, prefix_bytes.decode("ascii"), dict_tokens, 16)
+            except UnicodeDecodeError:
+                pass
+
+    notes: list[str] = []
+    if require_nul:
+        notes.append("Harness requires a trailing NUL byte (data[size-1] == 0x00).")
+    if min_size > 0:
+        notes.append(f"Harness rejects inputs shorter than {min_size} bytes.")
+    if max_size > 0:
+        notes.append(f"Harness rejects inputs longer than {max_size} bytes.")
+    if magic_prefixes:
+        rendered = ", ".join(repr(p) for p in magic_prefixes[:4])
+        notes.append(f"Harness checks magic header bytes: {rendered}.")
+
+    return HarnessInputContract(
+        require_trailing_nul=require_nul,
+        min_size=min_size,
+        max_size=max_size,
+        magic_prefixes=tuple(magic_prefixes),
+        dict_tokens=tuple(dict_tokens),
+        notes=tuple(notes),
+    )
+
+
+def enforce_harness_contract(
+    data: bytes,
+    contract: HarnessInputContract | None,
+    *,
+    max_bytes: int = 65_536,
+) -> bytes:
+    """Adjust seed bytes minimally so they satisfy the extracted harness contract."""
+    if contract is None or not contract.has_constraints:
+        return data[:max_bytes]
+    out = bytes(data)
+    cap = max(1, int(max_bytes))
+    if contract.max_size > 0:
+        cap = min(cap, contract.max_size)
+    if len(out) > cap:
+        out = out[:cap]
+    if contract.min_size > 0 and len(out) < min(contract.min_size, cap):
+        target_len = min(contract.min_size, cap)
+        pad_byte = b"\x00" if contract.require_trailing_nul else b" "
+        out = out + pad_byte * (target_len - len(out))
+    if contract.require_trailing_nul:
+        if not out:
+            out = b"\x00"
+        elif out[-1] != 0:
+            if len(out) < cap:
+                out = out + b"\x00"
+            else:
+                out = out[:-1] + b"\x00"
+    return out
+
+
+def render_harness_contract_summary(contract: HarnessInputContract | None) -> str:
+    """Format extracted harness constraints as a compact prompt instruction."""
+    if contract is None or not contract.notes:
+        return ""
+    lines = ["[HARNESS INPUT CONTRACT — mandatory pre-checks detected in harness source]"]
+    for note in contract.notes:
+        lines.append(f"- {note}")
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True, slots=True)
