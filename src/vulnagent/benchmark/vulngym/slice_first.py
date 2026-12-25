@@ -66,6 +66,7 @@ def build_audit_bundle(
         max_files=max_files,
         prioritize_core=True,
         priority_terms=priority_terms,
+        query_text=query_text,
     )
     graph_seconds = round(time.perf_counter() - started, 3)
     auth_started = time.perf_counter()

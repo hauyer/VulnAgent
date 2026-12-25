@@ -19,10 +19,12 @@ from __future__ import annotations
 import ast
 import bisect
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import hashlib
 import importlib
 import logging
+import math
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -44,7 +46,9 @@ __all__ = [
     "ProgramSlice",
     "is_non_production_path",
     "iter_production_files",
+    "extract_content_anchor_literals",
     "extract_query_priority_terms",
+    "select_content_anchored_files",
     "select_stratified_production_files",
     "PRODUCTION_FILTER_VERSION",
     "build_program_graph",
@@ -328,6 +332,343 @@ def is_non_production_path(
     return name.endswith(_NON_PRODUCTION_SUFFIXES)
 
 
+_FILENAME_MENTION_RE = re.compile(
+    r"\b([A-Za-z0-9_.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|c|cc|cpp|h|hpp|rs|java))\b"
+)
+_DOTTED_IDENT_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]{1,32}(?:\.[A-Za-z_][A-Za-z0-9_]{1,32})+)\b"
+)
+_COMPOUND_IDENT_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+)\b"
+)
+_CAMEL_IDENT_RE = re.compile(r"\b([a-z][a-z0-9]{1,20}[A-Z][A-Za-z0-9]{1,28})\b")
+_FAST_REL_IMPORT_RE = re.compile(
+    r"""(?:from|import|require)\s*\(?\s*['"](\.[^'"]{1,160})['"]"""
+)
+_FAST_PY_REL_IMPORT_RE = re.compile(
+    r"""^\s*from\s+(\.+[A-Za-z0-9_.]*)\s+import\b""",
+    re.MULTILINE,
+)
+
+
+def _resolve_ts_relative_spec(
+    caller_file: str,
+    spec: str,
+    indexed_set: set[str],
+) -> str | None:
+    """Resolve JS/TS relative imports including TypeScript ESM ``.js -> .ts`` mappings."""
+    clean_spec = str(spec or "").strip()
+    if not clean_spec.startswith("."):
+        return None
+    base = PurePosixPath(caller_file).parent
+    joined = posixpath.normpath((base / clean_spec).as_posix()).lstrip("./")
+    candidates: list[str] = [joined]
+    # TypeScript ESM emits `.js`/`.jsx`/`.mjs`/`.cjs` specifiers that resolve to
+    # `.ts`/`.tsx`/`.mts`/`.cts` source files on disk.
+    for js_ext, ts_exts in (
+        (".js", (".ts", ".tsx", ".mts", ".cts")),
+        (".jsx", (".tsx", ".ts")),
+        (".mjs", (".mts", ".ts")),
+        (".cjs", (".cts", ".ts")),
+    ):
+        if joined.endswith(js_ext):
+            stem = joined[: -len(js_ext)]
+            for ts_ext in ts_exts:
+                candidates.append(f"{stem}{ts_ext}")
+            for ts_ext in ts_exts[:2]:
+                candidates.append(f"{stem}/index{ts_ext}")
+            break
+    for suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
+        candidates.append(f"{joined}{suffix}")
+    for suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+        candidates.append(f"{joined}/index{suffix}")
+    for candidate in candidates:
+        norm = candidate.lstrip("./")
+        if norm in indexed_set:
+            return norm
+    return None
+
+
+def extract_content_anchor_literals(
+    text: str,
+    *,
+    max_literals: int = 24,
+) -> tuple[tuple[str, str], ...]:
+    """Extract typed high-signal code literals from public advisory text.
+
+    Returns ``((literal, kind), ...)`` where ``kind`` is one of
+    ``"filename"``, ``"dotted"``, ``"compound"``, ``"camel"``, or ``"term"``.
+    Uses only public advisory prose; never reads ground-truth labels.
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return ()
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(val: str, kind: str) -> None:
+        v = val.strip()
+        low = v.lower()
+        if not v or len(v) < 3 or low in seen or low in _QUERY_STOPWORDS:
+            return
+        if re.fullmatch(r"(?:cve|ghsa)-\d+-[a-z0-9-]+", low):
+            return
+        seen.add(low)
+        out.append((v, kind))
+
+    for m in _FILENAME_MENTION_RE.finditer(raw):
+        fname = m.group(1)
+        _add(fname, "filename")
+        stem = PurePosixPath(fname).stem
+        if len(stem) >= 4:
+            _add(stem, "compound")
+    for m in _DOTTED_IDENT_RE.finditer(raw):
+        lit = m.group(1)
+        if not re.search(r"\.(?:ts|tsx|js|jsx|py|go|c|h|md|json|yml|yaml)$", lit, re.I):
+            _add(lit, "dotted")
+            for seg in lit.split("."):
+                if len(seg) >= 4:
+                    _add(seg, "camel" if any(c.isupper() for c in seg[1:]) else "term")
+    for m in _COMPOUND_IDENT_RE.finditer(raw):
+        _add(m.group(1), "compound")
+    for m in _CAMEL_IDENT_RE.finditer(raw):
+        _add(m.group(1), "camel")
+    for term in extract_query_priority_terms(raw, max_terms=16):
+        if len(term) >= 4:
+            _add(term, "term")
+    return tuple(out[:max_literals])
+
+
+def select_content_anchored_files(
+    found: Sequence[tuple[str, Path]],
+    limit: int,
+    *,
+    query_text: str,
+    priority_terms: Sequence[str] = (),
+    max_scan_bytes: int = 48 * 1024 * 1024,
+    max_file_bytes: int = 256 * 1024,
+) -> list[tuple[str, Path]]:
+    """Select up to ``limit`` files via IDF content-anchor scan + 1-hop import expansion.
+
+    When a monorepo exceeds ``limit`` (e.g. 5,000–10,000 files capped at 800),
+    filename-only matching still misses core handlers whose names are generic
+    (e.g. ``message-handler.ts``, ``actions.ts``) even when rare code literals
+    from the public advisory (e.g. ``operator.admin``, ``session_status``,
+    ``trusted-proxy``) appear directly in the file body.  This selector performs
+    a bounded single-pass scan (0 LLM tokens), ranks anchors by IDF rarity,
+    expands 1-hop forward/reverse relative imports (with TS ESM ``.js -> .ts``
+    resolution), and fills the remaining budget via core-prioritized stratified
+    round-robin.
+    """
+    cap = max(1, int(limit))
+    if len(found) <= cap:
+        return select_stratified_production_files(
+            found, cap, priority_terms=priority_terms
+        )
+    literals = extract_content_anchor_literals(query_text)
+    if not literals:
+        return select_stratified_production_files(
+            found, cap, priority_terms=priority_terms
+        )
+
+    ordered = sorted(found, key=lambda item: item[0])
+    rel_to_path = {rel: path for rel, path in ordered}
+    all_rels = set(rel_to_path.keys())
+    lit_low = [(lit, lit.lower(), lit.lower().encode("utf-8", errors="ignore"), kind) for lit, kind in literals]
+    filename_lits = [low for _lit, low, _lb, kind in lit_low if kind == "filename"]
+
+    def _read_and_match(item: tuple[str, Path]) -> tuple[str, bytes, list[tuple[str, str]]]:
+        rel, path = item
+        rel_low = rel.lower()
+        matched_here: list[tuple[str, str]] = []
+        for fname_low in filename_lits:
+            if rel_low.endswith("/" + fname_low) or rel_low == fname_low:
+                matched_here.append((fname_low, "filename_exact"))
+        raw = b""
+        try:
+            with path.open("rb") as fh:
+                chunk = fh.read(max_file_bytes + 1)
+            if 0 < len(chunk) <= max_file_bytes:
+                raw = chunk
+        except OSError:
+            raw = b""
+        if raw:
+            raw_low = raw.lower()
+            for _lit, low, low_b, kind in lit_low:
+                if low_b and low_b in raw_low:
+                    matched_here.append((low, kind))
+        return rel, raw, matched_here
+
+    # Single bounded concurrent disk pass: C-speed byte matching, deterministic aggregation.
+    file_hits: dict[str, list[tuple[str, str]]] = {}
+    doc_freq: dict[str, int] = {}
+    raw_heads: dict[str, bytes] = {}
+    bytes_scanned = 0
+    files_scanned = 0
+
+    workers = min(8, max(1, len(ordered) // 32))
+    if workers > 1 and len(ordered) >= 64:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            scan_iter = list(pool.map(_read_and_match, ordered))
+    else:
+        scan_iter = [_read_and_match(item) for item in ordered]
+
+    for rel, raw, matched_here in scan_iter:
+        if raw and bytes_scanned + len(raw) <= max_scan_bytes:
+            bytes_scanned += len(raw)
+            files_scanned += 1
+            raw_heads[rel] = raw[:48000]
+        elif raw:
+            # Over scan byte cap: retain filename-only hits for determinism.
+            matched_here = [m for m in matched_here if m[1] == "filename_exact"]
+        if matched_here:
+            file_hits[rel] = matched_here
+            for low, _kind in set(matched_here):
+                doc_freq[low] = doc_freq.get(low, 0) + 1
+
+    # IDF-weighted scoring so rare advisory literals (`operator.admin`,
+    # `session_status`, `trusted-proxy`) dominate over ubiquitous repo words.
+    n_docs = max(1, files_scanned or len(ordered))
+    kind_weight = {
+        "filename_exact": 18.0,
+        "filename": 8.0,
+        "dotted": 5.5,
+        "compound": 4.2,
+        "camel": 3.8,
+        "term": 1.6,
+    }
+    norm_terms = tuple(
+        str(t).strip().lower() for t in priority_terms if str(t).strip()
+    ) or extract_query_priority_terms(query_text)
+
+    scored_anchors: list[tuple[float, int, int, str]] = []
+    for rel, hits in file_hits.items():
+        score = 0.0
+        for low, kind in hits:
+            df = doc_freq.get(low, 1)
+            idf = math.log((n_docs + 1.0) / (df + 1.0)) + 0.25
+            # Suppress ubiquitous repository-wide tokens (>20% of repo).
+            if kind == "term" and df > max(40, int(n_docs * 0.20)):
+                continue
+            rarity_bonus = 1.6 if (kind in {"dotted", "compound", "camel"} and df <= 30) else 1.0
+            score += kind_weight.get(kind, 1.5) * idf * rarity_bonus
+        path_bonus = _path_query_score(rel, norm_terms) * 1.4
+        total = score + path_bonus
+        if total <= 0:
+            continue
+        is_sec = 0 if _SECURITY_SURFACE_PATH_RE.search(rel) else 1
+        top_dir = rel.split("/", 1)[0].lower()
+        is_prim = 0 if top_dir in _PRIMARY_CORE_DIRS else (1 if top_dir in _CORE_PRIORITY_DIRS else 2)
+        scored_anchors.append((-total, is_sec, is_prim, rel))
+
+    scored_anchors.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+
+    taken: set[str] = set()
+    selected: list[tuple[str, Path]] = []
+    anchor_quota = max(1, int(cap * 0.35))
+    neighbor_quota = max(1, int(cap * 0.20))
+
+    top_anchor_rels: list[str] = []
+    for _neg, _sec, _prim, rel in scored_anchors[:anchor_quota]:
+        if rel not in taken:
+            taken.add(rel)
+            selected.append((rel, rel_to_path[rel]))
+            if len(top_anchor_rels) < 55:
+                top_anchor_rels.append(rel)
+
+    def _extract_rel_imports(rel: str, head_bytes: bytes) -> list[str]:
+        if not head_bytes:
+            return []
+        suffix = PurePosixPath(rel).suffix.lower()
+        targets: list[str] = []
+        if suffix in {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}:
+            if b"from" not in head_bytes and b"import" not in head_bytes and b"require" not in head_bytes:
+                return []
+            head_text = head_bytes.decode("utf-8", errors="ignore")
+            for im in _FAST_REL_IMPORT_RE.finditer(head_text):
+                resolved = _resolve_ts_relative_spec(rel, im.group(1), all_rels)
+                if resolved and resolved != rel:
+                    targets.append(resolved)
+        elif suffix == ".py":
+            if b"from" not in head_bytes:
+                return []
+            head_text = head_bytes.decode("utf-8", errors="ignore")
+            base_dir = PurePosixPath(rel).parent
+            for im in _FAST_PY_REL_IMPORT_RE.finditer(head_text):
+                spec = im.group(1)
+                dots = len(spec) - len(spec.lstrip("."))
+                tail = spec.lstrip(".").replace(".", "/")
+                parent = base_dir
+                for _ in range(max(0, dots - 1)):
+                    parent = parent.parent
+                joined = ((parent / tail).as_posix() if tail else parent.as_posix()).lstrip("./")
+                for cand in (f"{joined}.py", f"{joined}/__init__.py"):
+                    if cand in all_rels and cand != rel:
+                        targets.append(cand)
+                        break
+        return list(dict.fromkeys(targets))
+
+    # Lazy 1-hop import extraction: forward edges for top anchors + reverse edges
+    # only for files whose bytes mention at least one top-anchor stem.
+    forward_edges: dict[str, list[str]] = {}
+    reverse_edges: dict[str, list[str]] = {}
+    top_anchor_set = set(top_anchor_rels)
+    anchor_stems_b: list[bytes] = []
+    for a_rel in top_anchor_rels:
+        forward_edges[a_rel] = _extract_rel_imports(a_rel, raw_heads.get(a_rel, b""))
+        p = PurePosixPath(a_rel)
+        stem = p.stem.lower()
+        if stem in {"index", "__init__"} and p.parent.name:
+            stem = p.parent.name.lower()
+        if len(stem) >= 3:
+            anchor_stems_b.append(stem.encode("utf-8", errors="ignore"))
+    uniq_stems_b = tuple(dict.fromkeys(anchor_stems_b))
+
+    if uniq_stems_b:
+        for rel, head_bytes in raw_heads.items():
+            if rel in top_anchor_set:
+                continue
+            head_low = head_bytes.lower()
+            if not any(sb in head_low for sb in uniq_stems_b):
+                continue
+            for tgt in _extract_rel_imports(rel, head_bytes):
+                if tgt in top_anchor_set:
+                    reverse_edges.setdefault(tgt, []).append(rel)
+    raw_heads.clear()
+
+    # 1-hop forward + reverse import expansion around the top IDF anchors.
+    neighbor_candidates: list[tuple[int, int, str]] = []
+    seen_nb: set[str] = set()
+    for anchor_rank, anchor_rel in enumerate(top_anchor_rels):
+        for nb in (*forward_edges.get(anchor_rel, ()), *reverse_edges.get(anchor_rel, ())):
+            if nb in taken or nb in seen_nb:
+                continue
+            seen_nb.add(nb)
+            is_sec = 0 if _SECURITY_SURFACE_PATH_RE.search(nb) else 1
+            neighbor_candidates.append((anchor_rank, is_sec, nb))
+    neighbor_candidates.sort(key=lambda item: (item[1], item[0], item[2]))
+    for _rank, _sec, nb in neighbor_candidates[:neighbor_quota]:
+        if len(selected) >= cap:
+            break
+        taken.add(nb)
+        selected.append((nb, rel_to_path[nb]))
+
+    # Fill remaining budget using stratified round-robin across ALL subsystems.
+    remaining = cap - len(selected)
+    if remaining > 0:
+        leftover = [(rel, path) for rel, path in ordered if rel not in taken]
+        strat_fill = select_stratified_production_files(
+            leftover, remaining, priority_terms=norm_terms
+        )
+        for rel, path in strat_fill:
+            if rel not in taken:
+                taken.add(rel)
+                selected.append((rel, path))
+
+    selected.sort(key=lambda item: item[0])
+    return selected[:cap]
+
+
 def iter_production_files(
     root: str | Path,
     *,
@@ -339,6 +680,7 @@ def iter_production_files(
     include_tests: bool = False,
     prioritize_core: bool = False,
     priority_terms: Sequence[str] = (),
+    query_text: str = "",
 ) -> list[tuple[str, Path]]:
     """Walk a repository and return bounded production files.
 
@@ -400,6 +742,13 @@ def iter_production_files(
             ):
                 continue
             found.append((rel, path))
+    if query_text and len(found) > limit:
+        return select_content_anchored_files(
+            found,
+            limit,
+            query_text=query_text,
+            priority_terms=priority_terms,
+        )
     if prioritize_core or priority_terms:
         return select_stratified_production_files(
             found, limit, priority_terms=priority_terms
@@ -1590,6 +1939,73 @@ def _parse_js(rel: str, source: str) -> _RawFile:
             middlewares=tuple(dict.fromkeys(middlewares)),
         ))
 
+    # 5b. Modern RPC / WebSocket / MCP tool & command handler registrations.
+    rpc_re = re.compile(
+        r"(?<![\w$])(?:[A-Za-z_$][\w$]*\s*\.\s*)?"
+        r"(registerTool|registerMethod|registerHandler|registerCommand|tool|on)\s*\("
+    )
+    for match in rpc_re.finditer(masked):
+        reg_name = match.group(1)
+        open_paren = masked.find("(", match.start(), match.end())
+        close_paren = _find_matching(masked, open_paren, "(", ")")
+        if close_paren < 0:
+            continue
+        args = _split_js_args(source, open_paren + 1, close_paren)
+        if len(args) < 2:
+            continue
+        first_text = args[0][0].strip()
+        name_match = re.match(r"""^(['"`])([A-Za-z0-9_.:/-]{2,80})\1$""", first_text)
+        if not name_match:
+            continue
+        ev_name = name_match.group(2)
+        if reg_name == "on" and ev_name.lower() not in {
+            "message", "request", "connection", "upgrade", "command", "rpc", "call",
+        }:
+            continue
+        handler_text, handler_start, handler_end = args[-1]
+        line = _line(match.start())
+        inline = bool(re.match(
+            r"^(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::\s*[^{}=]+)?=>|[A-Za-z_$][\w$]*\s*=>)",
+            handler_text.strip(),
+        ))
+        method = "WS" if reg_name == "on" else ("TOOL" if "tool" in reg_name.lower() else "RPC")
+        route_path = f"{method.lower()}://{ev_name}"
+        if inline:
+            brace = source.find("{", handler_start, handler_end)
+            body_start = brace if brace >= 0 else handler_start
+            body_end = handler_end
+            if brace >= 0:
+                m_end = _find_matching(masked, brace, "{", "}")
+                if m_end >= 0 and m_end < handler_end:
+                    body_end = m_end + 1
+            handler_name = f"<inline@{line}>"
+            handler_key = raw.add_symbol(
+                name=handler_name,
+                qualname=f"<route {method} {route_path}@{line}>",
+                kind="route",
+                start_line=line,
+                end_line=_line(max(body_start, body_end)),
+                exported=False,
+                public_api=False,
+                signature=f"{method} {route_path}",
+            ).key
+            body_ranges[handler_key] = (body_start, body_end + 1)
+        else:
+            handler_name = re.sub(r"\s+", "", handler_text)
+            handler_key = None
+        route_key = (method, route_path, line, handler_name)
+        if route_key not in seen_routes:
+            seen_routes.add(route_key)
+            raw.routes.append(_RawRoute(
+                method=method,
+                path=route_path,
+                line=line,
+                framework="rpc_ws_mcp",
+                handler_name=handler_name,
+                handler_key=handler_key,
+                middlewares=(),
+            ))
+
     # 6. Call extraction from every function/method/route body.
     call_re = re.compile(
         r"(?<![\w$.])(?:new\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\("
@@ -1932,6 +2348,7 @@ class MultiLangProgramGraph:
         include_tests: bool = False,
         prioritize_core: bool = False,
         priority_terms: Sequence[str] = (),
+        query_text: str = "",
     ) -> None:
         self.root = Path(root).resolve()
         if not self.root.is_dir():
@@ -1941,6 +2358,7 @@ class MultiLangProgramGraph:
         self.include_tests = bool(include_tests)
         self.prioritize_core = bool(prioritize_core)
         self.priority_terms = tuple(str(t) for t in priority_terms if str(t).strip())
+        self.query_text = str(query_text or "")
         self.graph: nx.DiGraph = nx.DiGraph()
         self.files_indexed: tuple[str, ...] = ()
         self.parse_failures: tuple[dict[str, str], ...] = ()
@@ -1969,6 +2387,7 @@ class MultiLangProgramGraph:
             include_tests=self.include_tests,
             prioritize_core=self.prioritize_core,
             priority_terms=self.priority_terms,
+            query_text=self.query_text,
         )
         return [
             (rel, _SOURCE_SUFFIX_LANG[PurePosixPath(rel).suffix.lower()], path)
@@ -2194,20 +2613,7 @@ class MultiLangProgramGraph:
                     return matches[0]
             return None
         if language in {"javascript", "typescript"}:
-            if not spec.startswith("."):
-                return None
-            base = PurePosixPath(caller_file).parent
-            joined = posixpath.normpath((base / spec).as_posix())
-            candidates = [joined]
-            for suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
-                candidates.extend([f"{joined}{suffix}"])
-            for suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
-                candidates.append(f"{joined}/index{suffix}")
-            for candidate in candidates:
-                clean = candidate.lstrip("./")
-                if clean in self._indexed_set:
-                    return clean
-            return None
+            return _resolve_ts_relative_spec(caller_file, spec, self._indexed_set)
         return None
 
     def _find_in_file(self, file: str, name: str, *, prefer: str = "callable") -> str | None:
@@ -2673,6 +3079,7 @@ def build_program_graph(
     include_tests: bool = False,
     prioritize_core: bool = False,
     priority_terms: Sequence[str] = (),
+    query_text: str = "",
 ) -> MultiLangProgramGraph:
     """Convenience constructor for :class:`MultiLangProgramGraph`.
 
@@ -2688,4 +3095,5 @@ def build_program_graph(
         include_tests=include_tests,
         prioritize_core=prioritize_core,
         priority_terms=priority_terms,
+        query_text=query_text,
     )
