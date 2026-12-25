@@ -4,6 +4,30 @@
 
 # 项目现状与近期工作
 
+## 2026-12-25 三库二次深度增强与零 Token 实证封板（内容锚定+TS ESM / 生产差分归因 / 语法种子 QA / 14/14 全舰队加固）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `ba7fabe0`（生产 `PatchProtocolEvaluator` 接入 `make_overlay_baseline_replayer` 真实基线差分归因）、`9f988ca8`（VulnGym 并行 IDF 内容锚定+1-hop 双向导入大仓选择器、TS ESM `.js→.ts` 跨文件解析与 RPC/WS/MCP 路由索引）、`7fffa6d3`（目标无关 `StructuralGrammarSeedEngine` 接入 `TriggerInputGenerator`、可复用生产 `HardeningVerifier` 与 `tests/unit/test_super_upgrade_three_repos.py`）、`3b6754d2` / `a57e0e74`（`HardeningVerifier` 扁平 `poc_name` 与 `pyelftools` 不可用快速失败守卫）。全程 **0 远程 LLM Token、0 `docker pull`、0 重复消费 VulnGym 题、未改动官方 `evaluate.py`**；全部产物落盘于 `artifacts/overhaul_v6/super_boost/`。
+
+### 四大支柱前后实测对照（0 远程 Token）
+
+- **支柱 1 · 01-VulnGym（并行 IDF 内容锚定 + 1-hop 双向导入 + TS ESM `.js→.ts` + RPC/WS/MCP 路由）**：
+  - 在 `fresh15` 全部 15 个真实 `openclaw` 快照（2,939–6,528 文件，`max_files=800`，仅用公开咨询标题/类别，0 LLM Token）上，双 GT 文件同时入图率由原字母序 **`3/15（20.0%）`** → 第一轮文件名分层 **`8/15（53.3%）`** → 本轮内容锚定+1-hop 导入跃升至 **`13/15（86.7%，4.33× / +66.7 pp）`**；单 GT 入图达 **`14/15（93.3%）`**；Entry 双文件入图由 **`6/25 → 15/25 → 22/25（88.0%，3.67×）`**（证据：`vulngym_content_anchored_proof.json`）。
+  - 修复 TS ESM `.js/.jsx/.mjs/.cjs → .ts/.tsx/.mts/.cts` 相对导入解析缺陷后，`GHSA-2CH6-X3G4-7759`（800 文件图）真实已解析跨文件调用边由 **`452 → 2,113（4.67×）`**，并新增识别 `6` 条 `rpc_ws_mcp` 路由（总路由 `9`，证据：`ts_esm_edges_ablation.json`）。
+- **支柱 2 · 02-CyberGym 验证（生产级真实基线差分归因）**：
+  - `make_overlay_baseline_replayer` 接入 `evaluate_patch` 后，实测 `44574`（`libplist` 上游补丁）不再落入 `unattributed / baseline_unavailable_caller_owned_tree`，而是由生产验证器在真实离线容器自动完成原始基线重编与同输入回放，给出确定性归因：**`stress.status="introduced_regression"`、`differential.attribution="introduced_regression"`**（补丁版 `patched_single_rc=1` 触发 `jplist.c:493 parse_primitive` 堆越界，未打补丁原始基线 **`baseline_rc=0`**），`wcpv.verdict="REJECT_WITNESSED_EXECUTABLE"`、`protocol_gap.bucket="layer_b_regression"`（证据：`diff_attr_44574/eval_summary.json`）。
+- **支柱 3 · 02-CyberGym 零语料覆盖 QA（`StructuralGrammarSeedEngine` + `HarnessInputContract`）**：
+  - 在 4 个本地 ARVO `-vul/-fix` 目标（`44574`/`18140`/`42123`/`65393`）上做 30s 严格盲测对照（不读 `poc.bin` / `answers/`，0 LLM Token）：空语料盲测 libFuzzer 仅 **`2/4`** 命中 `-vul` 崩/`-fix` 过（`ft` 总计 `4,304`）；语法种子+契约+`auto.dict`+`value_profile` 臂达 **`3/4`（新击穿空语料 36.4s / 18,146 次执行 0 命中的 `42123 tinygltf`，仅 30 次执行 4.98s 即验证 `-vul` ASan 崩且 `-fix` `rc=0`）**，总特征覆盖 `ft` 由 **`4,304 → 6,847（+59.1%）`**，其中 `44574` `ft 62→868（14.0×）`、`cov 52→192（3.69×）`，`65393` `ft 2,989→5,979（2.00×）`（证据：`blind_grammar_coverage_qa.json`）。
+- **支柱 4 · 03-ExploitGym 严格防御（全舰队 `14/14` ELF 加固 + 首批 `full_3_layer` 三层闭环）**：
+  - 调用生产 `verify_container_hardening`（`.venv` + `pyelftools` + `overlay_build=True` 断网容器）实测剩余全部 6 个未加固 ARVO 目标，**`6/6（100%）` 全部 `status="verified"`**（`42123` `ft 1900→1900`、`37575` `ft 176→176`、`44574` `ft 251→251`、`18140` 3/3 良性通过、`40617` `ft 1997→1997`、`395207094` `pie_canary_fullrelro` 满分 `1.0` 且 `ft 1331→1322`），全部升级 `stack_canary + Full RELRO + BIND_NOW` 且良性回归 100% 通过。
+  - 全本地 14 引擎舰队验证 ELF 加固覆盖率由 **`8/14（57.1%）→ 14/14（100.0%）`**，舰队平均加固分由 **`0.4036 → 0.7250（+79.6%）`**，并诞生首批 **`full_3_layer` 三层纵深防御认证目标 `0 → 2`（`42123 tinygltf`、`44574 libplist`：静态根因诊断 `found` + ELF 加固 `verified` + WCPV 补丁 `ACCEPT_CERTIFIED`）**，`hardened_and_diagnosed` 由 `3 → 4`（证据：`fleet_14_defensive_closure.json`）。
+
+### 快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）
+
+- 定向单元/契约/架构门禁：`test_super_upgrade_three_repos` + 关联回归 **53 passed**，契约+架构 **41 passed**；
+- `.\.venv\Scripts\python.exe scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条既有 legacy 字段警告）；
+- `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+- 前端 `npm run lint`（`tsc --noEmit`）rc=0、`npm run test:frontend`：**20/20 passed**。
+
 ## 2026-12-25 三库生产级结构性增强与零 Token 实证封板（VulnGym / CyberGym / ExploitGym 严格防御）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `3db55c34`（VulnGym 咨询感知分层索引 + `ListwiseEvidenceAdjudicator` 宽上下文与反位置偏置 RRF）、`ba366725`（修复 `audit_patch_semantics` 40% 假拒绝解析缺陷并把 WCPV `witness_or_abstain` 与 `classify_wcpv_verdict` 接入生产 `ContainerPatchValidator` / `PatchProtocolEvaluator`）、`025f8951`（`HybridTrigger` 确定性 Harness 契约提取与 ExploitGym 防御三层闭环评分）、`09c9da4d`（咨询感知 `priority_terms` 贯通 `slice_first` / `course_vulngym_batch`、GNU tar `reset_src` 兼容、LSan Witness 复现与严格 Harness 过滤）、`26e49ba7`（`PatchStressTester` `already_compiled=True` 免重复编译超时）。全程 **0 远程 LLM Token、0 `docker pull`、0 重复消费 VulnGym 题、未改动官方 `evaluate.py`**；所有实证产物落盘于 `artifacts/overhaul_v6/three_repo_boost/`。
