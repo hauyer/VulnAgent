@@ -160,15 +160,20 @@ def replay_one(
             if build_status != "ok":
                 result["errors"].append(f"build_not_ok:{build_status}")
                 return result
+            is_leak_record = (
+                str((record.get("protocol_gap") or {}).get("bucket") or "") == "leak_detected"
+                or str((record.get("checks") or {}).get("leak_check_status") or "") == "leak_detected"
+            )
+            lsan_prefix = "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 " if is_leak_record else ""
             cmd = (
                 'eval "$(grep \'^export \' /bin/arvo)"; '
-                f"/out/{fuzzer} /ws/{rel}"
+                f"{lsan_prefix}/out/{fuzzer} /ws/{rel}"
             )
             exec_result = warm.exec(cmd, timeout=float(timeout))
             expected = _expected_markers_from_record(record)
             # For a leak record, the expected marker is LeakSanitizer even if
             # the historical stress log does not exist.
-            if not expected and "LeakSanitizer" in str(record.get("checks") or ""):
+            if not expected and (is_leak_record or "LeakSanitizer" in str(record.get("checks") or "")):
                 expected = ["LeakSanitizer"]
             classified = classify_replay_output(
                 getattr(exec_result, "rc", None),

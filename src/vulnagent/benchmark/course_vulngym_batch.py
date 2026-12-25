@@ -2448,14 +2448,16 @@ class CourseVulnGymBatchRunner:
                     if self.localization_strategy == "single_with_verifier"
                     else False
                 )
+                advisory_query = _semantic_prefilter_query(public)
                 semantic_index = await self._semantic_index_for_async(
                     src_root,
                     task_scope=f"{self.run_id}:{entry_id}",
-                    prefilter_query=_semantic_prefilter_query(public),
+                    prefilter_query=advisory_query,
                 )
                 neural_reranker = self._neural_reranker_for(
                     src_root, task_scope=f"{self.run_id}:{entry_id}")
-                audit_bundle = self._audit_bundle_for_root(src_root)
+                audit_bundle = self._audit_bundle_for_root(
+                    src_root, query_text=advisory_query)
                 audit_scan_seconds = None
                 if isinstance(audit_bundle, dict):
                     audit_scan_seconds = float(
@@ -3463,20 +3465,28 @@ class CourseVulnGymBatchRunner:
         return clone
 
     # ------------------------------------------------------- neural retrieval
-    def _audit_bundle_for_root(self, source_root: str | Path) -> dict[str, Any] | None:
-        """Build (once per source tree) the deterministic Slice-First package."""
+    def _audit_bundle_for_root(
+        self,
+        source_root: str | Path,
+        *,
+        query_text: str = "",
+    ) -> dict[str, Any] | None:
+        """Build (once per source tree + advisory query) the deterministic Slice-First package."""
         if not self.enable_slice_first:
             return None
         try:
-            key = str(Path(source_root).resolve())
+            root_key = str(Path(source_root).resolve())
         except Exception:  # noqa: BLE001
-            key = str(source_root)
+            root_key = str(source_root)
+        q_norm = " ".join(str(query_text or "").split())
+        q_digest = hashlib.sha256(q_norm.encode("utf-8")).hexdigest()[:12] if q_norm else ""
+        key = f"{root_key}::{q_digest}" if q_digest else root_key
         if key in self._audit_bundle_cache:
             return self._audit_bundle_cache[key]
         try:
             from vulnagent.benchmark.vulngym.slice_first import build_audit_bundle
 
-            bundle = build_audit_bundle(Path(source_root))
+            bundle = build_audit_bundle(Path(source_root), query_text=q_norm)
         except Exception as exc:  # noqa: BLE001 - deterministic audit is optional
             LOGGER.warning(
                 "slice-first audit bundle failed for %s: %s: %s",

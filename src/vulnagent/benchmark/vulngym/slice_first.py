@@ -22,6 +22,7 @@ from vulnagent.research.config_surface_analyzer import ConfigSurfaceAnalyzer
 from vulnagent.research.program_graph import (
     PRODUCTION_FILTER_VERSION,
     build_program_graph,
+    extract_query_priority_terms,
     is_non_production_path,
 )
 from vulnagent.research.repo_slice_engine import InterprocSliceEngine
@@ -47,18 +48,25 @@ def build_audit_bundle(
     top_auth: int = 20,
     top_slices: int = 25,
     top_config: int = 5,
+    query_text: str = "",
 ) -> dict[str, Any]:
     """Run the three deterministic surfaces and return a compact audit bundle.
 
-    Default ``max_files=800`` with ``prioritize_core=True`` scans production
-    source roots first so the bounded file budget covers route/handler code
-    before auxiliary directories.  ``program_graph`` is returned as a reuse
-    reference for the in-memory L3 trace; callers must not JSON-serialize it.
+    Default ``max_files=800`` with ``prioritize_core=True`` uses advisory-aware
+    stratified file selection so bounded file budgets cover public-advisory
+    subsystems and security boundaries instead of stopping alphabetically.
+    ``program_graph`` is returned as a reuse reference for the in-memory L3
+    trace; callers must not JSON-serialize it.
     """
     root = Path(source_root).resolve()
     started = time.perf_counter()
+    priority_terms = extract_query_priority_terms(query_text) if query_text else ()
     graph = build_program_graph(
-        root, max_files=max_files, prioritize_core=True)
+        root,
+        max_files=max_files,
+        prioritize_core=True,
+        priority_terms=priority_terms,
+    )
     graph_seconds = round(time.perf_counter() - started, 3)
     auth_started = time.perf_counter()
     auth_matrix = AuthMatrixAnalyzer(graph).analyze(top_n=top_auth)
@@ -78,6 +86,7 @@ def build_audit_bundle(
         "configs": [packet.as_dict() for packet in config_report.packets],
         "summary": {
             "scan_filter": PRODUCTION_FILTER_VERSION,
+            "priority_terms_count": len(priority_terms),
             "files_indexed": len(graph.files_indexed),
             "routes": len(graph.routes),
             "public_apis": len(graph.public_apis),

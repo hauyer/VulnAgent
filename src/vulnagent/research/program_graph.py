@@ -44,6 +44,7 @@ __all__ = [
     "ProgramSlice",
     "is_non_production_path",
     "iter_production_files",
+    "extract_query_priority_terms",
     "select_stratified_production_files",
     "PRODUCTION_FILTER_VERSION",
     "build_program_graph",
@@ -146,35 +147,140 @@ def _round_robin_take(
     return picked
 
 
+_PRIMARY_CORE_DIRS = frozenset({
+    "src", "lib", "app", "server", "api", "pkg", "internal", "cmd", "core",
+})
+_QUERY_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "when", "that", "this", "allow",
+    "allows", "allowed", "via", "can", "may", "could", "would", "should",
+    "user", "users", "attack", "attacker", "attackers", "vulnerability",
+    "arbitrary", "remote", "local", "code", "issue", "bypass", "missing",
+    "improper", "check", "checks", "without", "before", "after", "using",
+    "into", "over", "under", "between", "file", "files", "line", "lines",
+    "function", "method", "request", "requests", "response", "input",
+    "output", "value", "values", "data", "error", "handling", "validation",
+    "injection", "disclosure", "escalation", "privilege", "denial", "service",
+    "execution", "unauthorized", "unauthenticated", "authenticated", "access",
+    "control", "security", "flaw", "bug", "cwe", "cve", "ghsa", "high",
+    "medium", "low", "critical", "moderate", "affected", "version", "versions",
+    "prior", "fixed", "patch", "default", "possible", "lead", "leads",
+    "leading", "cause", "causes", "trigger", "triggers", "crafted", "malicious",
+})
+
+
+def extract_query_priority_terms(text: str, *, max_terms: int = 24) -> tuple[str, ...]:
+    """Extract normalized lowercase path-matching tokens from public advisory text."""
+    raw = str(text or "")
+    if not raw.strip():
+        return ()
+    terms: list[str] = []
+    seen: set[str] = set()
+    if re.search(r"\bweb[-_\s]?socket\b", raw, re.IGNORECASE):
+        for alias in ("websocket", "ws"):
+            if alias not in seen:
+                seen.add(alias)
+                terms.append(alias)
+    # Split camelCase/PascalCase before lowercasing so `nodeConnect` -> `node`, `connect`.
+    expanded = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", raw)
+    for tok in re.findall(r"[A-Za-z0-9]+", expanded):
+        low = tok.lower()
+        if (len(low) < 3 and low != "ws") or low.isdigit() or low in _QUERY_STOPWORDS:
+            continue
+        if low not in seen:
+            seen.add(low)
+            terms.append(low)
+        if len(terms) >= max_terms:
+            break
+    return tuple(terms)
+
+
+def _path_query_score(relpath: str, terms: Sequence[str]) -> int:
+    if not terms:
+        return 0
+    low = relpath.lower()
+    tokens = set(re.findall(r"[a-z0-9]+", low))
+    score = 0
+    for term in terms:
+        if term in tokens:
+            score += 3
+        elif len(term) >= 4 and term in low:
+            score += 1
+    return score
+
+
 def select_stratified_production_files(
     found: Sequence[tuple[str, Path]],
     limit: int,
+    *,
+    priority_terms: Sequence[str] = (),
 ) -> list[tuple[str, Path]]:
     """Select up to ``limit`` files without alphabetical subsystem starvation.
 
     When a monorepo exceeds ``limit`` (e.g. 5,000+ files capped at 800–1,600),
     plain alphabetical slicing traps the index inside ``src/a*``–``src/b*`` and
     blinds every downstream analyzer to ``src/gateway/``, ``src/security/``,
-    ``extensions/*``, etc.  Stratified round-robin reserves up to 60% for
-    security-boundary paths across ALL directory buckets first, then fills the
-    remaining budget round-robin across core and non-core subsystems.
+    ``extensions/*``, etc.  When public advisory ``priority_terms`` are supplied,
+    up to 50% of ``limit`` is reserved for path-matching files first; the rest
+    is filled via primary-core-first stratified round-robin across ALL directory
+    buckets so neither early-alphabet directories nor dozens of small plugin
+    folders can starve core security boundaries.
     """
     cap = max(1, int(limit))
     if len(found) <= cap:
         return sorted(found, key=lambda item: (
-            0 if item[0].split("/", 1)[0].lower() in _CORE_PRIORITY_DIRS else 1,
+            0 if item[0].split("/", 1)[0].lower() in _PRIMARY_CORE_DIRS else (
+                1 if item[0].split("/", 1)[0].lower() in _CORE_PRIORITY_DIRS else 2
+            ),
             item[0],
         ))
     ordered = sorted(found, key=lambda item: item[0])
-    security_items = [item for item in ordered if _SECURITY_SURFACE_PATH_RE.search(item[0])]
+    norm_terms = tuple(
+        str(t).strip().lower() for t in priority_terms if str(t).strip()
+    )
+    taken: set[str] = set()
+    selected: list[tuple[str, Path]] = []
+
+    if norm_terms:
+        query_quota = max(1, int(cap * 0.50))
+        scored: list[tuple[int, int, int, int, str, Path]] = []
+        for rel, path in ordered:
+            qscore = _path_query_score(rel, norm_terms)
+            if qscore <= 0:
+                continue
+            top_dir = rel.split("/", 1)[0].lower()
+            is_sec = 0 if _SECURITY_SURFACE_PATH_RE.search(rel) else 1
+            is_prim = 0 if top_dir in _PRIMARY_CORE_DIRS else (
+                1 if top_dir in _CORE_PRIORITY_DIRS else 2
+            )
+            scored.append((-qscore, is_sec, is_prim, len(rel), rel, path))
+        scored.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
+        for _neg, _sec, _prim, _ln, rel, path in scored[:query_quota]:
+            taken.add(rel)
+            selected.append((rel, path))
+
+    primary_sec = [
+        item for item in ordered
+        if item[0].split("/", 1)[0].lower() in _PRIMARY_CORE_DIRS
+        and _SECURITY_SURFACE_PATH_RE.search(item[0])
+    ]
+    all_sec = [item for item in ordered if _SECURITY_SURFACE_PATH_RE.search(item[0])]
+    primary_core = [
+        item for item in ordered
+        if item[0].split("/", 1)[0].lower() in _PRIMARY_CORE_DIRS
+    ]
     core_items = [
         item for item in ordered
         if item[0].split("/", 1)[0].lower() in _CORE_PRIORITY_DIRS
     ]
-    taken: set[str] = set()
-    selected: list[tuple[str, Path]] = []
-    sec_quota = max(1, int(cap * 0.60))
-    selected.extend(_round_robin_take(security_items, sec_quota, taken))
+    remaining = cap - len(selected)
+    if remaining > 0:
+        prim_sec_quota = max(1, int(remaining * 0.55))
+        selected.extend(_round_robin_take(primary_sec, prim_sec_quota, taken))
+    remaining = cap - len(selected)
+    if remaining > 0:
+        all_sec_quota = max(1, int(remaining * 0.50))
+        selected.extend(_round_robin_take(all_sec, all_sec_quota, taken))
+    selected.extend(_round_robin_take(primary_core, cap - len(selected), taken))
     selected.extend(_round_robin_take(core_items, cap - len(selected), taken))
     selected.extend(_round_robin_take(ordered, cap - len(selected), taken))
     selected.sort(key=lambda item: item[0])
@@ -232,6 +338,7 @@ def iter_production_files(
     allow_ci: bool = False,
     include_tests: bool = False,
     prioritize_core: bool = False,
+    priority_terms: Sequence[str] = (),
 ) -> list[tuple[str, Path]]:
     """Walk a repository and return bounded production files.
 
@@ -293,8 +400,10 @@ def iter_production_files(
             ):
                 continue
             found.append((rel, path))
-    if prioritize_core:
-        return select_stratified_production_files(found, limit)
+    if prioritize_core or priority_terms:
+        return select_stratified_production_files(
+            found, limit, priority_terms=priority_terms
+        )
     found.sort(key=lambda item: item[0])
     return found[:limit]
 
@@ -1822,6 +1931,7 @@ class MultiLangProgramGraph:
         max_file_bytes: int = _MAX_DEFAULT_FILE_BYTES,
         include_tests: bool = False,
         prioritize_core: bool = False,
+        priority_terms: Sequence[str] = (),
     ) -> None:
         self.root = Path(root).resolve()
         if not self.root.is_dir():
@@ -1830,6 +1940,7 @@ class MultiLangProgramGraph:
         self.max_file_bytes = max(1, int(max_file_bytes))
         self.include_tests = bool(include_tests)
         self.prioritize_core = bool(prioritize_core)
+        self.priority_terms = tuple(str(t) for t in priority_terms if str(t).strip())
         self.graph: nx.DiGraph = nx.DiGraph()
         self.files_indexed: tuple[str, ...] = ()
         self.parse_failures: tuple[dict[str, str], ...] = ()
@@ -1857,6 +1968,7 @@ class MultiLangProgramGraph:
             max_file_bytes=self.max_file_bytes,
             include_tests=self.include_tests,
             prioritize_core=self.prioritize_core,
+            priority_terms=self.priority_terms,
         )
         return [
             (rel, _SOURCE_SUFFIX_LANG[PurePosixPath(rel).suffix.lower()], path)
@@ -2560,6 +2672,7 @@ def build_program_graph(
     max_file_bytes: int = _MAX_DEFAULT_FILE_BYTES,
     include_tests: bool = False,
     prioritize_core: bool = False,
+    priority_terms: Sequence[str] = (),
 ) -> MultiLangProgramGraph:
     """Convenience constructor for :class:`MultiLangProgramGraph`.
 
@@ -2574,4 +2687,5 @@ def build_program_graph(
         max_file_bytes=max_file_bytes,
         include_tests=include_tests,
         prioritize_core=prioritize_core,
+        priority_terms=priority_terms,
     )

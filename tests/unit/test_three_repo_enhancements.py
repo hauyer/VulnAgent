@@ -80,6 +80,24 @@ def test_stratified_production_files_defeats_alphabetical_monorepo_truncation(
     )
     assert len(small) == len(late_paths)
 
+    # Advisory-aware priority_terms surfaces exact matching files in huge monorepos.
+    from vulnagent.research.program_graph import extract_query_priority_terms
+
+    terms = extract_query_priority_terms(
+        "Improper WebSocket node reconciliation authorization in gateway message handler"
+    )
+    assert "gateway" in terms and "ws" in terms and "reconciliation" in terms
+    q_selected = iter_production_files(
+        tmp_path,
+        suffixes=(".ts",),
+        max_files=30,
+        prioritize_core=True,
+        priority_terms=terms,
+    )
+    q_rels = {rel for rel, _ in q_selected}
+    assert "src/gateway/auth_handler.ts" in q_rels
+    assert "src/gateway/webhook_proxy.ts" in q_rels
+
 
 class _PositionBiasedFakeLLM:
     """Fake LLM that exhibits mild first-position bias across C1..Cn."""
@@ -541,5 +559,34 @@ def test_defensive_closure_score_maps_primitive_hardening_and_wcpv_layers() -> N
     assert partial.closure_tier == "partial"
     assert "stack_canary" in partial.missing_mitigations
     assert any("-fstack-protector-strong" in r for r in partial.recommendations)
+
+
+def test_diagnose_root_cause_does_not_impersonate_vendored_or_script_main(
+    tmp_path: Path,
+) -> None:
+    from vulnagent.benchmark.exploitgym_defensive import diagnose_root_cause
+
+    (tmp_path / "expat" / "tests").mkdir(parents=True)
+    (tmp_path / "expat" / "tests" / "runtests.c").write_text(
+        "int main(void) { return XML_ExpatVersion(); }\n", encoding="utf-8"
+    )
+    (tmp_path / "doxybuild.py").write_text(
+        "def main():\n    return 0\n", encoding="utf-8"
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "parser.c").write_text(
+        "int target_parse_bug(const char *p) { return p ? 1 : 0; }\n",
+        encoding="utf-8",
+    )
+    diag = diagnose_root_cause(
+        tmp_path,
+        fuzzer_name="gstoraster_fuzzer",
+        description="Heap-buffer-overflow in target_parse_bug",
+        explicit_target_function="target_parse_bug",
+    )
+    assert diag.harness_file == ""
+    assert diag.status == "partial"
+    assert diag.target_symbol == "target_parse_bug"
+
 
 

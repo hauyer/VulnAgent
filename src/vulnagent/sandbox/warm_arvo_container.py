@@ -643,7 +643,8 @@ class WarmArvoContainer:
             "sort -r > /tmp/va_extra_paths.txt && "
             "while IFS= read -r rel; do [ -n \"$rel\" ] && rm -rf -- \"./$rel\"; done "
             "< /tmp/va_extra_paths.txt && "
-            f"tar -xf {snapshot} --overwrite --no-overwrite-dir"
+            f"(tar -xf {snapshot} --overwrite --no-overwrite-dir 2>/dev/null "
+            f"|| tar -xf {snapshot} --no-overwrite-dir)"
         )
         return self.exec(command, timeout=300.0)
 
