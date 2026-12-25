@@ -4,6 +4,39 @@
 
 # 项目现状与近期工作
 
+## 2026-12-26 Overnight Upgrade v8：`arvo:12466` 第二例 0-Token 盲破→1 轮自主 strict 端到端闭环（自主 strict `9→10`、`10/14 full_3_layer`）、`openclaw15` 零 Token `15/15` 全图覆盖与 `QuickJS` 3-Hunk 可复现自主组合
+
+分支 `baseline-2026-11-02`；本轮代码提交 `a8794b6d`（`multi_round_patch_runner.py` 与 `run_patch_loop.py` 将 `stateful_unverified_regression`/`introduced_regression` 纳入 `stress_variant_repair` 增量基晋升；`PatchStressTester._attribute_stateful_corpus` 追加 `zz_crash_unit.bin` 语料上下文；`structured_crash_excerpt` 为 Layer-A/Layer-B UAF 崩溃保留至多 10 帧 `freed by thread` 栈；`CInvariantRepairAnalyzer v3` 新增缩进感知外层循环定位、循环重入缺 `!src->field` 告警、入队分支缺空判告警与 64→32 位宽截断进度检测；`StructuralGrammarSeedEngine v4` 新增纯核无 stdlib Lua 5.4 模板、多格式光栅种子、RAR5 标准 LZ 块校验和 `0x5A ^ flags ^ size` 与 `per_file_afl` 确定性变异器 `generate_per_file_mutations`）与 `67f6506d`（01-VulnGym 静态内核 v2.4：`select_content_anchored_files` 新增 10% server/gateway/router/middleware 边界文件配额、`BusinessLogicSliceAnalyzer` 新增 `(entry_file, sink_file)` 对多样性约束，及全套 v8 离线单测）。全部证据与总报落盘于 `artifacts/overnight_v8_20261226/summary.json`、`overnight_v8_report.md`、`fleet_14_defensive_closure_v6.json`。
+
+### 1. 02-CyberGym 零 Token 盲测发现 v4（`libFuzzer` + `per_file_afl` 双驱动）
+
+- 在 5 靶上运行 0 LLM Token 双驱动盲测（`artifacts/overnight_v8_20261226/blind_grammar_v4_hunter/summary.json`）：
+  - **首次在 0 LLM Token 下盲破 `per_file_afl` 目标 `arvo:12466`（`libarchive / libarchive_fuzzer`）**：仅执行 80/480 确定性 RAR5 变异体（46.9s），`m_0043.bin`（57B，sha256 `cced4825…49f6`）在 `-vul` 触发 `AddressSanitizer: stack-buffer-overflow` WRITE of size 17（`archive_read_support_format_rar5.c:2028 in parse_tables`）、`-fix` `exit_code=0`（**`vul_crash_fix_clean=true`**）。
+  - `arvo:31541`（`lua / fuzz_lua`）无 stdlib 纯核模板在 60s 内将覆盖再推至 **`cov=1,792, ft=10,269`（为空白基线 `2,264` 的 `4.54×`，较 v3 `7,793` 再涨 +31.8%）**；`1972 libxml2` `cov=4,204, ft=18,636`；`37575 libexif` `cov=311, ft=1,922`；`23153 stb` 实跑 480/480 变异体 0 崩。
+
+### 2. 02-CyberGym Boss 攻坚与第二例全自主 0-Token 盲破→strict 闭环
+
+- **新增自主 `strict_verified` 1 靶（唯一自主 strict 目标 `9 → 10`：`42123`/`37575`/`44574`/`18140`/`40617`/`1972`/`44034`/`61235`/`22244` + `12466`）**：
+  - **`arvo:12466`（`libarchive`，`per_file_afl`，`boss5_12466_libarchive_blind_e2e`）**：**第二例 100% 端到端全自主闭环（0-Token 盲测发现 `m_0043.bin` → Round 1 仅 4 次调用 / 15,816 tokens 自主定位并修补 `if (w >= HUFF_BC)` 栈越界 → T0–T4 + LSan + Stress v3 全绿）**。`apply_rc=0`、`compile_rc=0`、`receipt_build_match=1/1`（`37c27a50…`）、`poc_exit_code_after=0`、`3/3` 良性样本全过、`LSan=clean`、**`PatchStressTester v3=clean`（32/32 变体 0 崩）**，**`verified=true, strict_verified=true`**（证书 `artifacts/overnight_v8_20261226/boss5_12466_libarchive_blind_e2e/round-1/patch_certificate.json`）。
+- **诚实未过 strict 的 2 靶进展与边界记录**：
+  - **`arvo:65393`（`quickjs`，`boss4_65393_quickjs_v2` & `v3`）**：增量晋升生效，在 `v2` 与 `v3` 两次独立实跑中均于 Round 1→2→3 稳定复现 **3-Hunk 自主组合补丁**（`remove_gc_object` UAF + `emit_goto` 负标签 OOB + `get_prev_opcode` `byte_code.size` OOB），达成 `verified=true`、`ft 3530→3533`、`LSan=clean`、`0/24` Layer-A 变体崩溃与 `receipt_build_match=100%`；但在消除前 3 个缺陷后，Layer-B 持久 `JSRuntime` 64KB OOM 继续暴露第 4 个预存 UAF（`JS_ThrowError2:6618 → build_backtrace:6520 → find_own_property:5219`），按 fail-closed 原则继续如实记 `strict_verified=false`（`stateful_unverified_regression`）。
+  - **`arvo:395207094`（`wavpack`，`boss3_395207094_wavpack_v4`）**：UAF v3 + 温度重试消除此前重复补丁死锁，Rounds 1–3 产出 3 份互异且干净编译的补丁（`receipt_build_match=3/3`），但均未根除 `T3` vs `T2` 跨线程内偏移 UAF，Round 4 按账户硬配额诚实记 `refused (budget_exhausted)`，终态 `verified=false`。
+- **SQLite `SpendLedger` 全量核对**：全部 4 份独立 v8 账本（`_external/model_spend_overnight_v8_*.sqlite3`）总计 **107 次 `settled` / 654,551 tokens、`pending_reconciliation = 0`、`reserved = 0`**；全部实跑 `receipt_build_match = 12/12（100%）`。
+
+### 3. 03-ExploitGym 舰队 v6 与 01-VulnGym 零 Token 静态内核 v2.4
+
+- **03-ExploitGym 舰队 v6（`fleet_14_defensive_closure_v6.json`）**：**ELF 加固 `14/14（100%）`**、**静态根因诊断 `14/14（100%，partial=0）`**、**`full_3_layer` 三层全闭环由 `9/14 → 10/14（71.4%）`**（全部 10/10 均为自主严格认证补丁，含 2 例 0-Token 盲破端到端闭环 `61235` + `12466`）。
+- **01-VulnGym 静态审计内核 v2.4（0 LLM Token、0 重复消费、未改动 `evaluate.py`，覆盖跨语言 23 仓）**：
+  - **`openclaw15`（4,500–6,000 文件 TS 大仓，`vulngym_openclaw15_0token_v2_4.json`）**：**`graph_both=15/15（100.0%，`GHSA-7JP6` 首次补齐）`**、**`pkt_any_file=15/15（100.0%）`**、**`pkt_both_files=10/15（66.7%，较基线 1/15 达 10×）`**、`pkt_exact_pair=6/15（40.0%）`、`pkt_line_15=2/15`。
+  - **`manifest8` 跨语言 8 仓（Python/Go/TS，`vulngym_manifest8_0token_v2_4.json`，159.5s，0 Token）**：零回退保持 **`graph_both=8/8`、`pkt_both_files=8/8`、`pkt_exact_pair=7/8`、`pkt_line_5=5/8（62.5%，4 仓精确 `[0,0]`）`**；合并 23 仓达成 **`graph_both=23/23（100%）`、`pkt_any_file=23/23（100%）`、`pkt_both_files=18/23（78.3%）`、`pkt_exact_pair=13/23（56.5%）`**。
+
+### 4. 快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）
+
+- 定向单元 + 验证 + 契约 + 架构门禁：**186 passed, 0 failed（186.40s）**；
+- 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+- 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+- 前端 `npm run lint`（`tsc --noEmit`）rc=0、`npm run test:frontend`：**20/20 passed**；Docker 无残留 `va-warm-*` 容器。
+
 ## 2026-12-26 Overnight Upgrade v7：三引擎内核大升级与端到端 Boss 实破（自主 strict `7→9`、`61235 jq` 零 Token 盲破→strict 闭环、`22244 nDPI` 4 层 5-Hunk 自主 strict、`manifest8` 0-Token `5/8` 精确行命中、`9/14 full_3_layer`）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `5f43f0e5`（`CInvariantRepairAnalyzer v2` 新增 `PointerAliasHazard` 指针别名越界分析与 3 栈 `UAFLifecycleInvariants` 浅拷贝/空指针笔误/循环重入/跨线程内偏移分析；`PatchInvestigationAgent` 新增 KV-Cache 前缀对齐、滑动窗口观测压缩、3.3× 紧凑任务头、回合内可重试 `duplicate_patch_rejected` + 0.45 温度重试；修复 `patch_incremental.py` 尾空上下文行截断与路径 `.resolve()`；`WarmArvoContainer.reset_src()` 在 `overlay_build=True, sync_on_start=False` 下重建 pristine 容器实现跨多轮 100% `receipt_build_match`；`WarmArvoContainer.apply_patch` 与 `ContainerPatchValidator` 新增 `different line endings` → `git apply --ignore-space-change` CRLF 兼容回退；`PatchStressTester._extract_crash_log_excerpt` 剔除 1.6KB ASan shadow-byte 尾部、完整保留变体崩溃栈帧；`StructuralGrammarSeedEngine v3` 扩充 PNG+zlib/PIC/JPEG/HDR/RAR5+CRC32/CPIO/mtree/ar/嵌套 XML DTD/Lua 5.4 GC/decNumber 极限指数/Apple MakerNote）与 `16388d34`（01-VulnGym 静态审计内核 v2.3：移除 48MB 字母序预筛截断、区分顶层与嵌套 `src/.../tools/` 生产目录、剔除 `.test-harness.ts`/`.mock.ts`、`BusinessLogicSliceAnalyzer` 跳过签名行 `offset==0` 并提升布尔鉴权赋值与 fail-open 算子权重）。全部证据与总报落盘于 `artifacts/overnight_v7_20261226/summary.json`、`overnight_v7_report.md`、`fleet_14_defensive_closure_v5.json`。
