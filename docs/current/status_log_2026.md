@@ -4,6 +4,31 @@
 
 # 项目现状与近期工作
 
+## 2026-12-25 四轮深层内核突破与零 Token 实证封板（`22244` 逐比特 WCPV 认证 `8/14 full_3_layer` / 10 引擎盲测 `ft 2.58×` / `ArvoDockerExecutor` 显式 fuzzer 修复 / `BusinessLogic v2.1` `13/15` 文件命中）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `f6a99f33`（`WarmArvoContainer` 新增 `sync_on_start` 与 `_src_dirty` 状态追踪、`apply_and_build` 跳过 pristine 树冗余 `reset_src` 消除 overlayfs `readdir()` 目录序漂移；`PatchProtocolEvaluator` 启用 `sync_on_start=False`；修复 `ArvoDockerExecutor.run` 忽略显式 `fuzzer` 实参导致多 fuzzer 镜像假阴性的生产缺陷）、`bff78b41`（`BusinessLogicSliceAnalyzer v2.1` 新增 CamelCase/kebab/单复数变体扩展、1-hop 反向模块导入 DI/回调回退、严格安全谓词聚焦与 `<=3` sink-file 多样性上限；`StructuralGrammarSeedEngine v2` 扩充 `pcap_network`、`audio_wavpack`、EXIF 2.3 Sub-IFD/MakerNote、POSIX ustar TAR、XML DTD 与 Lua 5.4 标准语法种子；补充 4 组回归单测）。全程 **0 远程 LLM Token、0 `docker pull`、0 重复消费 VulnGym 题、未修改官方 `evaluate.py`**；全部证据汇总于 `artifacts/overhaul_v6/deep_engine_upgrade/summary_v2.json`。
+
+### 四项核心突破实测对照（0 远程 Token）
+
+- **突破 1 · `arvo:22244`（nDPI，`per_file_afl`）攻克双容器构建漂移并晋级 `ACCEPT_CERTIFIED`**：
+  - 根因定位：此前 `apply_and_build` 在 pristine 容器上首次构建前无条件执行 `warm.reset_src()`（全量 `tar -xf` 写穿 overlayfs upper layer），改变 `src/lib/protocols/` `readdir()` 顺序导致 `$(wildcard ...)` 链接序漂移（`warm 22e38b0f…` vs `validator 0f43472d…`）。跳过 pristine 树首次冗余 `reset_src` 后，双独立容器编出 **100% 逐比特一致** 的 `fuzz_ndpi_reader`（`warm_build_sha256 == patched_build_sha256 == 0f43472dac918260e202cea79bdfc9ecfe2a696ac1e885184b8cb6d53733325b`、`receipt_build_match=true`、`semantic_audit.passed=true`、`coverage_gate_mode="per_file_behavior_suite"`、`3/3` 良性样本全过、`LSan=clean`、`PatchStressTester v3=clean (32/32)`），正式达成 **`P1=True / P2=True / P3=True / WCPV=ACCEPT_CERTIFIED`**（证据：`wcpv_22244_v3/records/22244__*.json`）。
+  - 10 靶上游真实补丁协议基准由此推进至 **`P1/P2/P3 = 9/9/7`**（静态语义误拒 `0/10`、静默预构建假拒绝 `0/10`、`7/10 ACCEPT_CERTIFIED`；余 3 靶均为真实运行/diff 见证：`44574` `introduced_regression`、`65393` overlay 语料差分 `ABSTAIN_UNATTRIBUTED_WITNESS`、`42123` 缺 `json.hpp` `REJECT_COMPILE_FAILED`）。
+- **突破 2 · 全舰队 14 引擎三层纵深防御闭环（`full_3_layer`: `0 → 2 → 7 → 8/14`）**：
+  - 纳入 `22244 nDPI`（首个达成三层全闭环的 `per_file_afl` 引擎）后，全舰队 **14/14（100%）** 静态根因诊断 `found`（`partial=0`）、**14/14（100%）** ELF 二进制加固验证通过、**`8/14（57.1%）` 达成 `full_3_layer`**（`22244`/`1972`/`44034`/`42123`/`37575`/`44574`/`18140`/`40617`，覆盖全部 8/8 已认证 WCPV 补丁目标），其余 `6/14` 均为 `hardened_and_diagnosed`（证据：`fleet_14_defensive_closure_v4.json`）。
+- **突破 3 · `StructuralGrammarSeedEngine v2` 跨 10 引擎 8 格式族无语料盲测发现与覆盖 QA + `ArvoDockerExecutor` 假阴性缺陷修复**：
+  - 新增 6 个非 JSON 格式族真实 ARVO 引擎（`40617 libexif`、`37575 libexif`、`1972 libxml2`、`31541 lua`、`395207094 wavpack`、`61235 jq`，每臂 30s 严格无 PoC 盲测，0 LLM Token）：**6/6 特征覆盖 `ft` 全面领先**，合计 `ft` **`10,857 → 32,313（2.98× / +197.6%）`**、`cov` **`4,989 → 7,354（+47.4%）`**（其中 `395207094 wavpack` 空白基线 `cov=0, ft=0` → 语法臂 **`cov=652, ft=5,416`**；`40617 libexif` `ft 207 → 1,549` 达 **7.48×** 并在 22 次执行内触发 `-vul` ASan 堆越界/`-fix rc=0`；`1972 libxml2` `ft 4,907 → 11,216` 达 **2.29×** 且语法臂独立触发 11B LSan 泄漏而空白臂为 0）。
+  - 合并前序 4 引擎（`44574`/`18140`/`42123`/`65393`），**10 引擎总计**：`ft` **`15,161 → 39,160（2.58× / +158.3%，8/10 胜出）`**、`cov` **`7,287 → 8,668（+19.0%）`**，独立 `-vul` ASan 崩 / `-fix rc=0` 盲测发现 **`3/10 → 4/10`**（证据：`blind_grammar_6new_qa.json`）。
+  - 复核 `40617` 盲测崩溃时揪出并修复生产缺陷：`ArvoDockerExecutor.run(..., fuzzer=...)` 此前忽略显式 `fuzzer` 实参而无条件执行 `/bin/arvo`（该镜像默认跑 `/out/exif_loader_fuzzer` 而非 `/out/exif_from_data_fuzzer`），造成真实崩溃假阴性；修复后 `40617` 双臂崩溃均经独立 `-vul/-fix` 容器实证为 `vul_crashed=true, fix_exit_code=0`。
+- **突破 4 · 01-VulnGym `BusinessLogicSliceAnalyzer v2.1` 全 15 仓实测（0 远程 Token）**：
+  - 在 15 个 `openclaw` 快照（800 文件上限）上，零 Token 审计包单 GT 文件命中由 `10/15（66.7%）` 跃升至 **`13/15（86.7%）`**（成对 5 仓由基线 `1/5` 升至 **`5/5 = 100%`**；新命中 `GHSA-3C6H`、`GHSA-5WJ5`、`GHSA-7JP6`），`GHSA-H5HG` 行距由 `[0, 22]` 收窄至 `[0, 18]`，`±15` 行内双命中保持 `2/15`；诚实披露权衡：`GHSA-JQPF` 在 `v4` 失去 `bothF/pair`（`bothF 8→7`、`pair 6→5`、`±5` 行仍 `0/15`，证据：`vulngym_bundle_eval_upgraded_v4.json`）。
+
+### 快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）
+
+- 定向单元/契约/架构/验证门禁：**120 passed in 44.98s**；
+- 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条既有 legacy 警告）；
+- 课程证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+- 前端 `npm run lint`（`tsc --noEmit`）rc=0、`npm run test:frontend`：**20/20 passed**；Docker 无残留实验容器。
+
 ## 2026-12-25 三引擎深层内核升级与零 Token 实证封板（业务逻辑反向切片 / C/C++ CHA+函数指针+回调边 `14/14` / AST 维修不变量 + `0%` FRR + Overlay 持久状态差分）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `c8032464`（Engine 1 `BusinessLogicSliceAnalyzer` 零 Token 业务逻辑/鉴权反向切片、TS Barrel 重导出与对象字面量 RPC Handler 映射、咨询感知污点切片评分；Engine 2 C/C++ `->` 指针分派修复、结构体函数指针表、高阶回调实参注册边、C++ CHA 多态解析与 OSS-Fuzz 公开入口解析）、`6a947544`（Engine 3 Tree-sitter `CInvariantRepairAnalyzer` 同函数兄弟越界/早返回泄漏审计并接入 `PatchInvestigationAgent` Step-0、`audit_patch_semantics` 协议前缀常量免误杀、`PatchStressTester._attribute_stateful_corpus` caller-owned overlay tar 交换差分归因与 `tests/unit/test_deep_engine_upgrade.py`）。全程 **0 远程 LLM Token、0 `docker pull`、0 重复消费 VulnGym 题、未改动官方 `evaluate.py`**；全部证据落盘于 `artifacts/overhaul_v6/deep_engine_upgrade/`（总汇总 `summary.json`）。
