@@ -140,7 +140,7 @@ def _run_benign_direct(
     passed = 0
     failed: list[dict[str, Any]] = []
     for idx, sample in enumerate(samples):
-        rel = f"harden_benign/{tag}_{idx:02d}.bin"
+        rel = f"harden_benign_{tag}_{idx:02d}.bin"
         warm.put_bytes(rel, sample.read_bytes())
         res = warm.run_fuzzer(poc_name=rel, timeout=timeout)
         if res.rc == 0 and not res.timed_out:
