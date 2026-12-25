@@ -102,7 +102,8 @@ def test_hybrid_fuzz_burst_replays_vul_and_fix_independently(tmp_path: Path) -> 
     )
     findings = asyncio.run(gen.generate(spec))
     assert docker_exec.burst_called is True
-    assert len(docker_exec.burst_seeds) == 1
+    assert len(docker_exec.burst_seeds) >= 1
+    assert docker_exec.burst_seeds[0] == b'{"hello": 1}'
     assert any(
         f.status == TriggerFindingStatus.CRASH_CLEAN_FIXED
         and f.hypothesis.input_kind == "hybrid_fuzz_from_llm_seed"

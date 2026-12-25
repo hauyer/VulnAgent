@@ -410,6 +410,37 @@ class TriggerInputGenerator:
                 dict_text = merge_auto_dict_text(
                     dict_text, contract_dict, max_tokens=128
                 )
+            # Augment zero-corpus LLM seeds with target-agnostic structural grammar seeds
+            # derived purely from public harness source + auto.dict + HarnessInputContract.
+            try:
+                from vulnagent.sandbox.grammar_seeds import (
+                    detect_input_families,
+                    synthesize_structural_seeds,
+                )
+
+                families = detect_input_families(
+                    source_hint,
+                    dict_tokens=(
+                        list(self.last_harness_contract.dict_tokens)
+                        if self.last_harness_contract is not None
+                        else ()
+                    ),
+                    fuzzer_name=f"{spec.fuzzer} {spec.language}",
+                )
+                grammar_seeds = synthesize_structural_seeds(
+                    families,
+                    contract=self.last_harness_contract,
+                    max_seeds=32,
+                    max_bytes=self.max_input_bytes,
+                )
+                seen_seed_sha = {hashlib.sha256(s).hexdigest() for s in llm_seeds}
+                for gs in grammar_seeds:
+                    h = hashlib.sha256(gs).hexdigest()
+                    if h not in seen_seed_sha:
+                        seen_seed_sha.add(h)
+                        llm_seeds.append(gs)
+            except Exception:
+                pass
             burst = self.docker_executor.fuzz_burst(
                 spec.vuln_image,
                 llm_seeds,
