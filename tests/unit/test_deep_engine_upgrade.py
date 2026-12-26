@@ -1121,3 +1121,98 @@ def test_structured_crash_excerpt_preserves_freed_by_stack_for_uaf() -> None:
     assert "freed by thread T0 here:" in out
     assert "JS_ThrowError2 /src/quickjs/quickjs.c:6618:11" in out
     assert "Shadow bytes" not in out
+
+
+def test_active_crash_pivot_extracts_stress_uaf_and_local_context(tmp_path: Path) -> None:
+    """When incremental repair pivots onto a Layer-B Stress UAF, active crash
+    extraction and local context builder must capture BOTH use and freed-by sites."""
+    from vulnagent.verification.patch_investigator import (
+        _build_local_crash_context,
+        _extract_active_crash_excerpt,
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    lines = [f"int dummy_{i}(void) {{ return {i}; }}" for i in range(1, 50)]
+    lines[9] = "int use_fn(Obj *o) { return o->x; }"
+    lines[29] = "void free_fn(Obj *o) { free(o); }"
+    (src / "engine.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    stress_fb = (
+        "STRESS GATE: status=stateful_unverified_regression\n"
+        "Layer B ERROR + top 5 frames:\n"
+        "==390==ERROR: AddressSanitizer: heap-use-after-free on address 0x6070\n"
+        "#0 0x1000 in use_fn /src/proj/engine.c:10:5\n"
+        "freed by thread T0 here:\n"
+        "#0 0x2000 in free /src/llvm-project/asan.cpp:52\n"
+        "#1 0x2001 in free_fn /src/proj/engine.c:30:5\n"
+    )
+    pivoted = _extract_active_crash_excerpt(stress_fb, "")
+    assert "use_fn" in pivoted and "free_fn" in pivoted
+    ctx = _build_local_crash_context(src, pivoted, radius=2)
+    assert "Active active crash frame: engine.c:10 (use_fn)" in ctx
+    assert "Active freed-by frame: engine.c:30 (free_fn)" in ctx
+
+
+def test_repair_format_checksums_fixes_mutated_png_and_rar5() -> None:
+    """repair_format_checksums must recompute valid PNG chunk CRC32 and RAR5
+    header CRC32 + LZ block XOR checksum after byte mutation."""
+    import struct
+    import zlib
+    from vulnagent.sandbox.grammar_seeds import (
+        _minimal_png_custom,
+        _minimal_rar5,
+        repair_format_checksums,
+    )
+
+    png = bytearray(_minimal_png_custom(4, 4, 8, 3, plte_bytes=b"\x01\x02\x03", trns_bytes=b"\x80"))
+    # Corrupt IHDR width byte (breaks CRC32)
+    png[19] ^= 0x01
+    fixed_png = repair_format_checksums(bytes(png))
+    ihdr_len = struct.unpack(">I", fixed_png[8:12])[0]
+    ihdr_type_body = fixed_png[12 : 16 + ihdr_len]
+    ihdr_crc = struct.unpack(">I", fixed_png[16 + ihdr_len : 20 + ihdr_len])[0]
+    assert ihdr_crc == (zlib.crc32(ihdr_type_body) & 0xFFFFFFFF)
+
+    rar = bytearray(_minimal_rar5(b"t.bin", method=1, unpacked_size=32, with_lz_block=True))
+    idx = rar.find(b"\xc7")
+    assert idx > 0
+    rar[idx + 2] ^= 0x03  # mutate block size -> breaks XOR checksum
+    fixed_rar = repair_format_checksums(bytes(rar))
+    assert fixed_rar[idx + 1] == ((0x5A ^ fixed_rar[idx] ^ fixed_rar[idx + 2]) & 0xFF)
+
+
+def test_business_logic_2hop_barrel_reexport_links_entry_to_sink(tmp_path: Path) -> None:
+    """BusinessLogicSliceAnalyzer must trace 2-hop barrel re-exports
+    (entry -> barrel -> sink) so cross-module TS handlers pair with sinks."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import build_program_graph
+
+    (tmp_path / "src" / "infra").mkdir(parents=True)
+    (tmp_path / "src" / "agents").mkdir(parents=True)
+    (tmp_path / "src" / "infra" / "policy-core.ts").write_text(
+        "export function evaluateAllowPolicy(cmd: string, allowList: string[]) {\n"
+        "  const allowed = allowList.includes(cmd) || cmd.startsWith('--');\n"
+        "  if (!allowed) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  return true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "infra" / "index.ts").write_text(
+        "export { evaluateAllowPolicy } from './policy-core';\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "agents" / "exec-handler.ts").write_text(
+        "import { evaluateAllowPolicy } from '../infra/index';\n"
+        "export function handleExecRequest(req: any) {\n"
+        "  const ok = evaluateAllowPolicy(req.cmd, req.allowList);\n"
+        "  return ok;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    graph = build_program_graph(tmp_path, query_text="evaluateAllowPolicy allowList bypass")
+    report = analyze_business_logic(tmp_path, graph=graph, query_text="evaluateAllowPolicy allowList bypass")
+    pairs = {(p.entry_file, p.sink_file) for p in report.packets}
+    assert ("src/agents/exec-handler.ts", "src/infra/policy-core.ts") in pairs

@@ -411,8 +411,8 @@ class BusinessLogicSliceAnalyzer:
             return [(start, [])]
         ranked.sort(key=lambda item: (-item[0], item[1]))
         picked: list[tuple[int, list[str]]] = []
-        cap = max_points if n >= 55 else (2 if n >= 20 else 1)
-        min_sep = 6 if n >= 20 else 4
+        cap = max_points if n >= 28 else (2 if n >= 14 else 1)
+        min_sep = 4
         for _sc, ln, hits in ranked:
             if any(abs(ln - prev_ln) < min_sep for prev_ln, _ in picked):
                 continue
@@ -630,8 +630,40 @@ class BusinessLogicSliceAnalyzer:
                     if target_file and target_file != caller_file and target_file not in seen_targets:
                         seen_targets.add(target_file)
                         rev_file_imports.setdefault(target_file, []).append(caller_file)
+            # Also trace 1-hop re-export barrels (`export ... from './sub'` in TS/JS or
+            # `__init__.py` in Python) so callers importing through barrel files link to the sink.
+            reexport_re = re.compile(
+                r"""(?:export\s+(?:\*|\{[^}]+\})\s+from\s+['"]([^'"]+)['"]|from\s+(\.[A-Za-z0-9_.]*)\s+import\s+)"""
+            )
+            for barrel_file in indexed_files:
+                btext, _blines, _bsha = self._load_file(barrel_file)
+                if not btext or ("from " not in btext and "export " not in btext):
+                    continue
+                for rm in reexport_re.finditer(btext[:32000]):
+                    mod = rm.group(1) or rm.group(2) or ""
+                    if not mod:
+                        continue
+                    target_file = resolve_mod(barrel_file, mod)
+                    if target_file and target_file != barrel_file:
+                        cur = rev_file_imports.setdefault(target_file, [])
+                        if barrel_file not in cur:
+                            cur.append(barrel_file)
             for vals in rev_file_imports.values():
                 vals.sort()
+            # Build 2-hop reverse module-import index (sink <- barrel/helper <- entry handler).
+            rev_file_imports_2hop: dict[str, list[str]] = {}
+            for sink_f, direct_callers in rev_file_imports.items():
+                hop2: list[str] = []
+                seen2: set[str] = {sink_f, *direct_callers}
+                for mid_f in direct_callers[:16]:
+                    for outer_f in rev_file_imports.get(mid_f, ())[:12]:
+                        if outer_f not in seen2:
+                            seen2.add(outer_f)
+                            hop2.append(outer_f)
+                if hop2:
+                    rev_file_imports_2hop[sink_f] = sorted(hop2)
+        else:
+            rev_file_imports_2hop = {}
 
         callables_by_file: dict[str, list[SymbolNode]] = {}
         for sym in all_callables:
@@ -675,16 +707,29 @@ class BusinessLogicSliceAnalyzer:
             # BFS upward from co_sym to collect entry points up to max_hops.
             candidates: list[tuple[float, str, SymbolNode, list[str]]] = []
 
-            # Always consider 0-hop self-contained packet if co_sym is exported/route/handler.
+            # Always consider 0-hop self-contained packet if co_sym is exported/route/handler
+            # OR sits inside a large handler/security-surface file (e.g. websocket message switches).
+            co_span = max(0, int(co_sym.end_line or co_sym.start_line or 1) - int(co_sym.start_line or 1))
             if (
                 co_sym.id in route_handler_ids
                 or co_sym.id in public_api_ids
                 or co_sym.exported
                 or co_sym.kind == "route"
                 or _ENTRY_NAME_RE.match(co_sym.name)
+                or (_HANDLER_FILE_RE.search(co_sym.file) and co_span >= 40)
             ):
                 eb, ek = _entry_rank_bonus(co_sym, 0)
                 candidates.append((co_score + eb, ek, co_sym, [co_sym.id]))
+            # Also pair same-file exported/enclosing handler -> co_sym for monolithic handlers
+            # where an inner helper/callback is called inside the same file.
+            for sf_sym in callables_by_file.get(co_sym.file, ()):
+                if sf_sym.id == co_sym.id:
+                    continue
+                sf_start = int(sf_sym.start_line or 0)
+                sf_end = int(sf_sym.end_line or 0)
+                if sf_start <= int(co_sym.start_line or 0) <= sf_end and sf_sym.id not in {c[2].id for c in candidates}:
+                    eb, ek = _entry_rank_bonus(sf_sym, 1)
+                    candidates.append((co_score + eb + 1.5, ek, sf_sym, [sf_sym.id, co_sym.id]))
 
             queue: deque[tuple[str, list[str]]] = deque([(co_sym.id, [co_sym.id])])
             visited: set[str] = {co_sym.id}
@@ -708,17 +753,21 @@ class BusinessLogicSliceAnalyzer:
                     if hops + 1 < self.max_hops and len(visited) < 80:
                         queue.append((caller_id, [*rev_path, caller_id]))
 
-            # 1-hop reverse module-import fallback for DI/callback/options-object
+            # 1-hop + 2-hop barrel reverse module-import fallback for DI/callback/re-export
             # cross-file dispatch when direct call edges are sparse.
             cross_direct = sum(1 for _sc, _ek, es, _fp in candidates if es.file != co_sym.file)
-            if cross_direct < 2:
+            if cross_direct < 3:
                 co_exported_names = {
                     s.name for s in callables_by_file.get(co_sym.file, ())
                     if s.exported and len(s.name) >= 4
                 }
                 if len(co_sym.name) >= 4:
                     co_exported_names.add(co_sym.name)
-                for imp_file in rev_file_imports.get(co_sym.file, ())[:14]:
+                imp_candidates = [
+                    *((f, 1) for f in rev_file_imports.get(co_sym.file, ())[:14]),
+                    *((f, 2) for f in rev_file_imports_2hop.get(co_sym.file, ())[:10]),
+                ]
+                for imp_file, imp_hops in imp_candidates:
                     imp_text, imp_lines, _ = self._load_file(imp_file)
                     if not imp_lines:
                         continue
@@ -733,8 +782,8 @@ class BusinessLogicSliceAnalyzer:
                         any_ref = direct_ref or any(nm in ibody for nm in co_exported_names)
                         if not any_ref:
                             continue
-                        eb, ek = _entry_rank_bonus(isym, 1)
-                        isc = eb + (3.2 if direct_ref else 1.4)
+                        eb, ek = _entry_rank_bonus(isym, imp_hops)
+                        isc = eb + (3.2 if direct_ref else 1.4) - (0.6 if imp_hops == 2 else 0.0)
                         if best_imp is None or isc > best_imp[0]:
                             best_imp = (isc, isym)
                     if best_imp is not None:
@@ -859,9 +908,9 @@ class BusinessLogicSliceAnalyzer:
                 p.sink_line,
             )
         )
-        # Keep both pair and sink-file diversity in the final Top-N budget
-        # (<=2 per (entry_file, sink_file) pair, <=3 per sink_file) so at least
-        # 10-12 distinct subsystems/pairs survive into the Top-24 packet budget.
+        # Keep strict subsystem diversity (<=2 per (entry_file, sink_file) pair,
+        # <=3 per sink_file) inside the Top-28 budget so no single subsystem crowds
+        # out cross-subsystem recall while sharper line pinning keeps L15/L5 gains.
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
         pair_counts: dict[tuple[str, str], int] = {}
@@ -891,7 +940,7 @@ def analyze_business_logic(
     graph: MultiLangProgramGraph | None = None,
     query_text: str = "",
     max_hops: int = 4,
-    top_n: int | None = 24,
+    top_n: int | None = 28,
 ) -> BusinessLogicReport:
     """Convenience wrapper matching ``slice_repository`` and ``analyze_auth_matrix``."""
     from vulnagent.research.program_graph import build_program_graph
