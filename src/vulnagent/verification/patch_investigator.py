@@ -1260,7 +1260,12 @@ class PatchInvestigationAgent:
                 f"`{a_func}` AND its callers shown in the local context below: identify which "
                 "upstream allocation/helper returned an error sentinel (e.g. `-1` or `NULL` under "
                 "OOM or malformed input) without being checked, and propagate/guard the error "
-                "cleanly BEFORE the violated precondition reaches the assertion.\n"
+                "cleanly BEFORE the violated precondition reaches the assertion. "
+                "SIBLING-SITE CO-REPAIR: before calling `submit_patch_plan`, run `search_text` "
+                "for the same unchecked allocator/helper call (e.g. `new_label(` or similar) in "
+                "the crashing file; if 1–4 directly analogous sibling call sites omit the exact "
+                "same error check right before emitting/updating state, guard them together in "
+                "the same `edits` list (do NOT refactor unrelated code).\n"
                 + ast_brief
             )
         if causal in {"stack_buffer_overflow", "heap_buffer_overflow"}:
@@ -1269,7 +1274,12 @@ class PatchInvestigationAgent:
                 "buffer capacity AND every arithmetic expression computing the read/write "
                 "length (check unsigned underflow like len < hdr, integer overflow, "
                 "loop/recursion termination, and NUL-terminator room). Ensure any early "
-                "error return frees allocations owned by the function so LSan stays clean.\n"
+                "error return frees allocations owned by the function so LSan stays clean. "
+                "SIBLING-SITE CO-REPAIR: if the overflow reads/writes from a shared cursor or "
+                "bytecode/stream helper (e.g. `get_u32`/`get_u16`/`bc_buf + pos`) without a "
+                "`pos + len > size` check, use `search_text` on the crashing file to check if "
+                "1–3 directly analogous sibling loops/decoders share the exact same missing "
+                "bounds guard and fix them together in one multi-edit plan.\n"
                 + ast_brief
             )
         return ast_brief
