@@ -1982,6 +1982,124 @@ def test_patch_loop_planner_llm_error_auto_fallback() -> None:
     ) is False
 
 
+def test_vulngym_v7_await_slot_preservation_and_unbounded_forward_edges(tmp_path: Path) -> None:
+    """VulnGym v7.0 must keep the reserved async `await` side-effect inside the
+    emitted top-3 critical lines for `n >= 90` handlers, and must not truncate
+    Stage 3b forward edges alphabetically at 24 callees."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import build_program_graph
+
+    src = tmp_path / "src"
+    src.mkdir()
+    # 110-line async handler with opening guard + body checks + late `await` side effect
+    body_lines = [
+        "export async function handleApproveCommand(req: any) {",
+        "  if (!req.allowTextCommands) return { denied: true };",
+        "  const sender = req.senderId;",
+    ]
+    for i in range(4, 96):
+        if i in (25, 50, 72):
+            body_lines.append(f"  if (!req.allowlist_{i} && req.approver) {{ const ok_{i} = req.allowlist_{i}; }}")
+        else:
+            body_lines.append(f"  const step_{i} = {i};")
+    body_lines.extend([
+        "  const res = await callApprovalMethod('exec.approval.resolve', req.approvalId);",
+        "  return res;",
+        "}",
+    ])
+    (src / "commands-approve.ts").write_text("\n".join(body_lines) + "\n", encoding="utf-8")
+
+    q1 = "Discord approve command bypasses approver allowlist exec.approval.resolve"
+    g1 = build_program_graph(tmp_path, query_text=q1)
+    rep1 = analyze_business_logic(tmp_path, graph=g1, query_text=q1, top_n=40)
+    sink_lines = {p.sink_line for p in rep1.packets if p.sink_file == "src/commands-approve.ts"}
+    assert 96 in sink_lines  # `await callApprovalMethod(...)` line preserved inside top-3
+
+    # 28 alphabetically-earlier callees + `z_reconcile.ts` called from `message-handler.ts`
+    for i in range(28):
+        (src / f"a_util_{i:02d}.ts").write_text(
+            f"export function aUtil{i:02d}(x: string) {{ return x; }}\n", encoding="utf-8"
+        )
+    (src / "z_reconcile.ts").write_text(
+        "export function reconcileNodeScopes(role: string, scopes: string[]) {\n"
+        "  if (role === 'node' && scopes.includes('operator.admin')) return false;\n"
+        "  return true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    imps = "\n".join(f"import {{ aUtil{i:02d} }} from './a_util_{i:02d}';" for i in range(28))
+    calls = "\n".join(f"  aUtil{i:02d}(msg.id);" for i in range(28))
+    (src / "message-handler.ts").write_text(
+        imps
+        + "\nimport { reconcileNodeScopes } from './z_reconcile';\n"
+        + "export async function handleWsMessage(msg: any) {\n"
+        + calls
+        + "\n  const ok = reconcileNodeScopes(msg.role, msg.scopes);\n"
+        + "  return ok;\n}\n",
+        encoding="utf-8",
+    )
+    q2 = "Node pairing reconnect command escalation bypasses operator.admin scope in message-handler"
+    g2 = build_program_graph(tmp_path, query_text=q2)
+    rep2 = analyze_business_logic(tmp_path, graph=g2, query_text=q2, top_n=40)
+    assert any(
+        p.entry_file == "src/message-handler.ts" and p.sink_file == "src/z_reconcile.ts"
+        for p in rep2.packets
+    )
+
+
+def test_cybergym_v6_1_persistent_stress_stack_and_compiler_error_guidance(tmp_path: Path) -> None:
+    """merge_incremental_stress_feedback must retain the active Stress Sanitizer stack
+    after a failed compile round, extract_compiler_errors must surface exact clang
+    error lines, and CInvariant v5.2 must warn against undeclared struct fields."""
+    from experiments.run_patch_loop import (
+        extract_compiler_errors,
+        merge_incremental_stress_feedback,
+    )
+    from vulnagent.verification.patch_investigator import (
+        PatchInvestigationAgent,
+        PatchInvestigator,
+        _extract_active_crash_excerpt,
+    )
+
+    log = tmp_path / "warm_compile.log"
+    log.write_text(
+        "clang -O2 -c quickjs.c\n"
+        "quickjs.c:6509:18: error: no member named 'in_build_backtrace' in 'struct JSRuntime'\n"
+        "    if (ctx->rt->in_build_backtrace)\n"
+        "make: *** [Makefile:271: quickjs.o] Error 1\n",
+        encoding="utf-8",
+    )
+    comp_err = extract_compiler_errors(log)
+    assert "no member named 'in_build_backtrace'" in comp_err
+    assert "if (ctx->rt->in_build_backtrace)" in comp_err
+
+    stress_stack = (
+        "STRESS GATE: status=stateful_unverified_regression\n"
+        "==389==ERROR: AddressSanitizer: stack-overflow on address 0x7ffc\n"
+        "    #0 0x5f56 in JS_ThrowError2 /src/quickjs/quickjs.c:6608:5\n"
+        "    #1 0x5f79 in build_backtrace /src/quickjs/quickjs.c:6579:5\n"
+        "    #2 0x5f5b in JS_ThrowError2 /src/quickjs/quickjs.c:6620:9\n"
+        "    #3 0x5f79 in build_backtrace /src/quickjs/quickjs.c:6579:5\n"
+    )
+    base = {"kind": "stress_variant_repair", "round": 6, "stress_feedback": stress_stack}
+    merged = merge_incremental_stress_feedback(
+        "[COMPILER ERROR ON PREVIOUS EDIT]\n" + comp_err, base
+    )
+    assert "ACTIVE STRESS CRASH ON INCREMENTAL BASE" in merged
+    pivoted = _extract_active_crash_excerpt(merged, "")
+    assert "AddressSanitizer: stack-overflow" in pivoted
+    assert "JS_ThrowError2" in pivoted
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "quickjs.c").write_text("void f(void) {}\n", encoding="utf-8")
+    inv = PatchInvestigator(src, None, work_dir=tmp_path / "w", crash_log=pivoted)
+    agent = PatchInvestigationAgent(inv, llm=None)
+    assert "NEVER reference an undeclared struct member" in agent._causal_guidance
+    assert "precondition/sentinel" in agent._causal_guidance
+
+
+
 
 
 

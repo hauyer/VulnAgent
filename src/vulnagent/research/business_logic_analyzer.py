@@ -534,6 +534,11 @@ class BusinessLogicSliceAnalyzer:
             if _METADATA_LINE_RE.match(raw_line):
                 # Pure object-schema metadata (`name: "foo"`, `label: "Foo"`) is not an operation.
                 score -= 9.0
+            # Mildly penalize opening 1-2 line prologue guards/config loads in large
+            # functions so they don't consume a critical-line slot needed by the
+            # core security decision or async side-effect deeper in the body.
+            if n >= 45 and offset <= 2 and not re.search(r"\bawait\s+[A-Za-z_$][\w$.]*\s*\(", raw_line):
+                score -= 4.5
             # Multi-line `if (` / `const ... =` predicate alignment: if the line immediately
             # above opens a branch or assignment whose condition contains a high-signal literal,
             # boost the branch head / predicate line so Prettier-wrapped guards stay sharp.
@@ -547,7 +552,10 @@ class BusinessLogicSliceAnalyzer:
             return [(start, 0.0, [])]
         ranked.sort(key=lambda item: (-item[0], item[1]))
         picked: list[tuple[int, float, list[str]]] = []
-        cap = max(max_points, 4) if n >= 90 else (max_points if n >= 28 else (2 if n >= 14 else 1))
+        # Keep `cap` aligned with `max_points` (3) so the reserved async `await`
+        # side-effect slot is always within the top-3 emitted points (never
+        # silently dropped at slot #4 by `per_sym_co >= 3`).
+        cap = max_points if n >= 28 else (2 if n >= 14 else 1)
         min_sep = max(5, min(14, n // 15)) if n >= 90 else 4
         # For async/multi-step handlers (`n >= 40`), reserve the final slot for the
         # highest-scoring `await <call>(...)` side-effect / dispatch statement when
@@ -1081,7 +1089,7 @@ class BusinessLogicSliceAnalyzer:
                     best_r = rspec
             return best_r if best_sc > 0 else rlist[0]
 
-        for co_score, co_sym, crit_line, matched_lits in top_co:
+        for co_idx, (co_score, co_sym, crit_line, matched_lits) in enumerate(top_co):
             # BFS upward from co_sym to collect entry points up to max_hops.
             candidates: list[tuple[float, str, SymbolNode, list[str]]] = []
 
@@ -1285,7 +1293,14 @@ class BusinessLogicSliceAnalyzer:
                     if c is not diverse_second and c is not same_file_fallback:
                         ordered_cands.append(c)
 
-            emit_limit = 3 if (co_span >= 80 and any(c[2].file == co_sym.file for c in ordered_cands)) else 2
+            emit_limit = (
+                3
+                if (
+                    (co_span >= 80 and any(c[2].file == co_sym.file for c in ordered_cands))
+                    or (co_idx < 12 and any(c[2].file != co_sym.file for c in ordered_cands))
+                )
+                else 2
+            )
             emitted_for_co = 0
             for raw_score, ekind, entry_sym, fwd_path in ordered_cands:
                 # Refine entry_line to the call-site ONLY inside large monolithic
@@ -1435,6 +1450,30 @@ class BusinessLogicSliceAnalyzer:
                 break
 
         for ep_sc, ep_sym in top_ep_syms:
+            # For large monolithic dispatchers (`span >= 120`, e.g. WebSocket/HTTP
+            # message switches) that enter `top_ep_syms`, ensure at least one
+            # self-contained decision packet is emitted when backward `top_co`
+            # did not already cover `ep_sym` directly.
+            ep_span_self = max(0, int(ep_sym.end_line or ep_sym.start_line or 1) - int(ep_sym.start_line or 1))
+            if ep_span_self >= 120 and ep_sym.id not in per_sym_co:
+                _et_s, elines_s, _ = self._load_file(ep_sym.file)
+                if elines_s:
+                    cached_s = sym_best_crit.get(ep_sym.id)
+                    if cached_s is not None:
+                        cln_s, lsc_s, llits_s = cached_s
+                    else:
+                        self_pts = self._pinpoint_critical_lines(ep_sym, elines_s, lit_weights, max_points=2)
+                        cln_s, lsc_s, llits_s = self_pts[0] if self_pts else (int(ep_sym.start_line or 1), 0.0, [])
+                    _emit_packet(
+                        entry_sym=ep_sym,
+                        resolved_entry_line=int(ep_sym.start_line or 1),
+                        co_sym=ep_sym,
+                        crit_line=cln_s,
+                        fwd_path=[ep_sym.id],
+                        ekind="route" if (ep_sym.id in route_handler_ids or ep_sym.kind == "route") else "forward_entry",
+                        raw_score=ep_sc * 0.90 + min(12.0, max(0.0, lsc_s) * 0.55),
+                        matched_lits=list(dict.fromkeys([*llits_s, *sym_matched_lits.get(ep_sym.id, ())]))[:8],
+                    )
             fq: deque[tuple[str, list[str]]] = deque([(ep_sym.id, [ep_sym.id])])
             fseen: set[str] = {ep_sym.id}
             fwd_cands: list[tuple[float, SymbolNode, int, list[str], list[str]]] = []
@@ -1443,10 +1482,12 @@ class BusinessLogicSliceAnalyzer:
                 hops = len(fpath) - 1
                 if hops >= 2:
                     continue
-                for callee_id, _cln in fwd_edges.get(cur_id, ())[:24]:
+                for callee_id, _cln in fwd_edges.get(cur_id, ()):
                     if callee_id in fseen:
                         continue
                     fseen.add(callee_id)
+                    if len(fseen) > 140:
+                        break
                     callee_sym = self.graph.get_symbol(callee_id)
                     if callee_sym is None or callee_sym.kind not in {"function", "method", "route"} or callee_sym.language == "external":
                         continue
@@ -1479,7 +1520,7 @@ class BusinessLogicSliceAnalyzer:
                                         - idx_c * 0.4
                                     )
                                     fwd_cands.append((sc_fwd, callee_sym, cln_pt, next_path, m_lits))
-                    if hops + 1 < 2 and len(fseen) < 36:
+                    if hops + 1 < 2 and len(fseen) < 96:
                         fq.append((callee_id, next_path))
             fwd_cands.sort(key=lambda item: (-item[0], len(item[3]), item[1].file, item[2]))
             emitted_fwd = 0
@@ -1548,19 +1589,30 @@ class BusinessLogicSliceAnalyzer:
         active_file_rank.sort(key=lambda item: (-item[0], item[1]))
         top_bridge_files = [rf for _sc, rf in active_file_rank[:20]]
 
+        def _is_barrel_file(rel_path: str) -> bool:
+            stem = Path(rel_path).stem.lower()
+            return stem in {"index", "__init__", "mod"}
+
         def _bfs_file_imp(src_f: str, dst_f: str, max_h: int = 3) -> int:
-            q_f: deque[tuple[str, int]] = deque([(src_f, 0)])
-            seen_f: set[str] = {src_f}
+            # Barrel-transparent 0-1 BFS: traversing an `index.ts`/`__init__.py`
+            # re-export barrel does not add a semantic layer hop (up to 4 raw edges).
+            q_f: deque[tuple[str, int, int]] = deque([(src_f, 0, 0)])
+            best_cost: dict[str, int] = {src_f: 0}
             while q_f:
-                cf, ch = q_f.popleft()
-                if ch >= max_h:
+                cf, sem_h, raw_h = q_f.popleft()
+                if sem_h > max_h or raw_h >= 4:
                     continue
-                for nf in fwd_file_imports.get(cf, ())[:24]:
+                for nf in fwd_file_imports.get(cf, ())[:28]:
+                    step_cost = 0 if (_is_barrel_file(nf) and nf != dst_f) else 1
+                    nxt_sem = sem_h + step_cost
                     if nf == dst_f:
-                        return ch + 1
-                    if nf not in seen_f and len(seen_f) < 96:
-                        seen_f.add(nf)
-                        q_f.append((nf, ch + 1))
+                        return max(1, nxt_sem)
+                    if nxt_sem <= max_h and nxt_sem < best_cost.get(nf, 99) and len(best_cost) < 120:
+                        best_cost[nf] = nxt_sem
+                        if step_cost == 0:
+                            q_f.appendleft((nf, nxt_sem, raw_h + 1))
+                        else:
+                            q_f.append((nf, nxt_sem, raw_h + 1))
             return -1
 
         def _bfs_sym_fwd(ep_ids: Sequence[str], co_id_set: set[str], max_h: int = 4) -> list[str] | None:
