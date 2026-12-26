@@ -1255,3 +1255,212 @@ def test_synthesize_language_dictionary_emits_lua_xml_tokens() -> None:
     assert '"local "' in lua_dict and '"<close>"' in lua_dict and '"..."' in lua_dict
     xml_dict = synthesize_language_dictionary(("xml",))
     assert '"<!ELEMENT "' in xml_dict and '"<!DOCTYPE "' in xml_dict
+
+
+def test_c_invariant_v4_detects_borrowed_field_reentrant_free_uaf(tmp_path: Path) -> None:
+    """CInvariantRepairAnalyzer v4 must skip custom allocator wrappers in freed_by,
+    identify the semantic freed struct slot, and detect when a crash_frames caller
+    passes that slot un-pinned across intervening calls in the crashing callee."""
+    from vulnagent.verification.c_invariant_analyzer import (
+        analyze_c_uaf_lifecycle,
+        format_uaf_lifecycle_brief,
+    )
+    from vulnagent.verification.patch_investigator import _build_local_crash_context
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "vm.c").write_text(
+        "void js_free_rt(void *rt, void *p) { free(p); }\n"
+        "void free_object(void *rt, void *p) { js_free_rt(rt, p); }\n"
+        "void JS_FreeValue(void *ctx, void *v) { free_object(ctx, v); }\n"
+        "void JS_Throw(void *ctx, void *obj) {\n"
+        "  JS_FreeValue(ctx, rt->current_exception);\n"
+        "  rt->current_exception = obj;\n"
+        "}\n"
+        "int find_prop(void *p) { return ((int *)p)[0]; }\n"
+        "void build_bt(void *ctx, void *error_obj, const char *fn) {\n"
+        "  void *s = alloc_str(ctx, fn);\n"
+        "  find_prop(error_obj);\n"
+        "}\n"
+        "int parse_err(void *ctx, const char *fn) {\n"
+        "  JS_Throw(ctx, make_err(ctx));\n"
+        "  build_bt(ctx, ctx->rt->current_exception, fn);\n"
+        "  return -1;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    log = (
+        "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x6070\n"
+        "READ of size 8 at 0x6070 thread T0\n"
+        "    #0 0x10 in find_prop /src/proj/vm.c:8:10\n"
+        "    #1 0x11 in build_bt /src/proj/vm.c:11:3\n"
+        "    #2 0x12 in parse_err /src/proj/vm.c:15:3\n"
+        "freed by thread T0 here:\n"
+        "    #0 0x20 in free /src/llvm-project/asan.cpp:52\n"
+        "    #1 0x21 in js_free_rt /src/proj/vm.c:1:36\n"
+        "    #2 0x22 in free_object /src/proj/vm.c:2:39\n"
+        "    #3 0x23 in JS_FreeValue /src/proj/vm.c:3:40\n"
+        "    #4 0x24 in JS_Throw /src/proj/vm.c:5:3\n"
+    )
+    from vulnagent.verification.patch_investigator import parse_asan_stacks
+
+    parsed = parse_asan_stacks(log)
+    uaf = analyze_c_uaf_lifecycle(src, parsed)
+    assert uaf.free_function == "JS_Throw"
+    assert "current_exception" in uaf.freed_fields
+    assert len(uaf.borrowed_fields) == 1
+    bf = uaf.borrowed_fields[0]
+    assert bf.field_name == "current_exception"
+    assert bf.borrowed_param == "error_obj"
+    assert "parse_err" in bf.borrow_caller_site
+    assert "build_bt" in bf.use_callee_site
+    assert any("alloc_str" in c for c in bf.intervening_calls)
+    brief = format_uaf_lifecycle_brief(uaf)
+    assert "BORROWED-FIELD RE-ENTRANT FREE UAF DETECTED" in brief
+    ctx = _build_local_crash_context(src, log, radius=2)
+    assert "borrow caller frame: vm.c:15 (parse_err)" in ctx
+    assert "semantic free owner frame: vm.c:5 (JS_Throw)" in ctx
+
+
+def test_program_graph_v3_nested_template_ts_return_type_and_action_handlers(tmp_path: Path) -> None:
+    """VulnGym Static Kernel v3.0 must:
+    1. Handle nested template literals without desynchronizing downstream functions.
+    2. Skip TS Promise<{ ... }> object return types to locate the real body brace.
+    3. Index unquoted object-literal action/tool methods (execute / handleAction).
+    4. Exclude *.suite.ts test suites from production graphs.
+    5. Support 3-char security acronyms (jwt/url) + bilingual CJK security concepts.
+    6. Resolve ambiguous instance-method calls via imported files.
+    """
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import (
+        build_program_graph,
+        extract_query_priority_terms,
+        is_non_production_path,
+    )
+
+    assert is_non_production_path("src/gateway/server.auth.suite.ts") is True
+    assert is_non_production_path("src/gateway/server.auth.ts") is False
+
+    terms = extract_query_priority_terms("JWT 认证缓存键碰撞导致身份认证绕过")
+    assert "jwt" in terms and "auth" in terms and "cache" in terms
+
+    # 1 & 2: nested template literal + Promise<{ ... }> return type + object execute handler
+    ts_dir = tmp_path / "src"
+    ts_dir.mkdir()
+    (ts_dir / "policy.ts").write_text(
+        "export function renderDoc(items: string[]): string {\n"
+        "  return items.map((b) => `- \\`${b}\\`: ${items.map((f) => `\\`${f}\\``).join(', ')}`).join('\\n');\n"
+        "}\n"
+        "export function checkOptionFlag(flag: string, deniedFlags: Set<string>): boolean {\n"
+        "  if (deniedFlags.has(flag)) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  return true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "server.ts").write_text(
+        "import { checkOptionFlag } from './policy.js';\n"
+        "export async function startServer(port = 0): Promise<{\n"
+        "  port: number;\n"
+        "  close: () => Promise<void>;\n"
+        "}> {\n"
+        "  const ok = checkOptionFlag('--eval', new Set(['--eval']));\n"
+        "  return { port, close: async () => { void ok; } };\n"
+        "}\n"
+        "export function createStatusTool() {\n"
+        "  return {\n"
+        "    name: 'session_status',\n"
+        "    label: 'Session Status',\n"
+        "    execute: async (_id: string, args: any) => {\n"
+        "      const k = args.sessionKey;\n"
+        "      if (args.guard && !k.startsWith('agent:')) {\n"
+        "        return { allowed: false };\n"
+        "      }\n"
+        "      return { allowed: true };\n"
+        "    },\n"
+        "  };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "server.suite.ts").write_text(
+        "export function registerSuite() { return 'session_status'; }\n",
+        encoding="utf-8",
+    )
+
+    graph = build_program_graph(tmp_path, query_text="session_status guard bypass")
+    assert "src/server.suite.ts" not in graph.files_indexed
+    # Nested template literal must NOT prevent parsing checkOptionFlag!
+    check_syms = [s for s in graph.symbols() if s.name == "checkOptionFlag"]
+    assert check_syms and check_syms[0].start_line == 4 and check_syms[0].end_line == 9
+    # Promise<{ ... }> return type must NOT truncate startServer!
+    srv_syms = [s for s in graph.symbols() if s.name == "startServer"]
+    assert srv_syms and srv_syms[0].end_line >= 8
+    assert graph.graph.has_edge(srv_syms[0].id, check_syms[0].id)
+    # Unquoted `execute: async (...) => {` must be indexed as a route/action!
+    exec_syms = [s for s in graph.symbols() if s.file == "src/server.ts" and s.name == "execute"]
+    assert exec_syms and exec_syms[0].start_line == 13
+    # BusinessLogic must pin to the real guard line (L15), NOT `name: 'session_status'` (L11)!
+    rep = analyze_business_logic(tmp_path, graph=graph, query_text="session_status guard bypass")
+    assert rep.packets
+    top = rep.packets[0]
+    assert top.entry_file == "src/server.ts" and top.entry_line == 13
+    assert top.sink_line == 15
+
+    # 6: Import-scoped method resolution when method name is ambiguous across repo
+    py_repo = tmp_path / "py_app"
+    (py_repo / "auth").mkdir(parents=True)
+    (py_repo / "other").mkdir(parents=True)
+    (py_repo / "auth" / "jwt_mod.py").write_text(
+        "class JwtMgr:\n"
+        "    def auth_builder(self, token):\n"
+        "        cache_key = f'jwt_{token[:20]}'\n"
+        "        return cache_key\n",
+        encoding="utf-8",
+    )
+    (py_repo / "other" / "dup_mod.py").write_text(
+        "class OtherMgr:\n"
+        "    def auth_builder(self, x):\n"
+        "        return x\n",
+        encoding="utf-8",
+    )
+    (py_repo / "auth" / "entry.py").write_text(
+        "from auth.jwt_mod import JwtMgr\n"
+        "def user_auth(mgr, token):\n"
+        "    return mgr.auth_builder(token)\n",
+        encoding="utf-8",
+    )
+    py_graph = build_program_graph(py_repo, query_text="JWT 认证缓存键碰撞")
+    assert py_graph.graph.has_edge("auth/entry.py:user_auth", "auth/jwt_mod.py:JwtMgr.auth_builder")
+
+
+def test_stack_overflow_mutual_recursion_cycle_invariant_detection(tmp_path: Path) -> None:
+    """parse_asan_stacks + _build_causal_guidance must classify stack-overflow
+    and extract the minimal repeating mutual-recursion cycle."""
+    from vulnagent.verification.patch_investigator import (
+        PatchInvestigationAgent,
+        PatchInvestigator,
+        parse_asan_stacks,
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "err.c").write_text("void throw_err(void) {}\nvoid build_bt(void) {}\n", encoding="utf-8")
+    log = (
+        "==1==ERROR: AddressSanitizer: stack-overflow on address 0x7ffc00\n"
+        "    #0 0x10 in throw_err /src/proj/err.c:1:5\n"
+        "    #1 0x11 in def_prop /src/proj/err.c:2:5\n"
+        "    #2 0x12 in build_bt /src/proj/err.c:2:5\n"
+        "    #3 0x13 in throw_err /src/proj/err.c:1:5\n"
+        "    #4 0x14 in def_prop /src/proj/err.c:2:5\n"
+        "    #5 0x15 in build_bt /src/proj/err.c:2:5\n"
+    )
+    parsed = parse_asan_stacks(log)
+    assert parsed["causal_class"] == "stack_overflow"
+    inv = PatchInvestigator(src, None, work_dir=tmp_path / "w", crash_log=log)
+    agent = PatchInvestigationAgent(inv, llm=None)
+    assert "DETECTED INFINITE RECURSION CYCLE" in agent._causal_guidance
+    assert "throw_err@err.c:1 -> def_prop@err.c:2 -> build_bt@err.c:2 -> throw_err@err.c:1" in agent._causal_guidance
+
+
+

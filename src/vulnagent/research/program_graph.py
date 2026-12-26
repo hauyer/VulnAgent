@@ -180,6 +180,39 @@ _ADVISORY_ID_RE = re.compile(
     r"\b(?:cve-\d+-\d+|ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b",
     re.IGNORECASE,
 )
+_SECURITY_SHORT_ACRONYMS = frozenset({
+    "jwt", "sso", "acl", "mcp", "url", "rce", "sql", "xss", "cmd", "key",
+    "dns", "xml", "api", "rpc", "tls", "ssh", "otp", "pdf", "zip", "tar",
+    "env", "ws",
+})
+_CJK_SECURITY_CONCEPTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("认证", ("auth",)),
+    ("授权", ("auth", "allow")),
+    ("缓存", ("cache",)),
+    ("碰撞", ("cache", "key")),
+    ("路径", ("path", "url")),
+    ("穿越", ("path",)),
+    ("编码", ("encode", "quote")),
+    ("参数", ("param",)),
+    ("审批", ("approve", "approval")),
+    ("白名单", ("allowlist", "allow")),
+    ("重连", ("reconnect", "connect")),
+    ("沙箱", ("sandbox",)),
+    ("会话", ("session",)),
+    ("模板", ("template",)),
+    ("代理", ("proxy",)),
+    ("令牌", ("token",)),
+    ("浏览器", ("browser",)),
+    ("签名", ("sign", "verify")),
+    ("权限", ("scope", "role")),
+    ("越权", ("scope", "permission")),
+    ("端点", ("route", "endpoint")),
+    ("节点", ("node",)),
+    ("配对", ("pairing",)),
+    ("伪造", ("spoof", "verify")),
+    ("可见性", ("visibility",)),
+    ("守卫", ("guard",)),
+)
 
 
 def extract_query_priority_terms(text: str, *, max_terms: int = 24) -> tuple[str, ...]:
@@ -198,13 +231,25 @@ def extract_query_priority_terms(text: str, *, max_terms: int = 24) -> tuple[str
     expanded = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", raw)
     for tok in re.findall(r"[A-Za-z0-9]+", expanded):
         low = tok.lower()
-        if (len(low) < 3 and low != "ws") or low.isdigit() or low in _QUERY_STOPWORDS:
+        if (len(low) < 3 and low not in _SECURITY_SHORT_ACRONYMS) or low.isdigit() or low in _QUERY_STOPWORDS:
             continue
         if low not in seen:
             seen.add(low)
             terms.append(low)
         if len(terms) >= max_terms:
             break
+    # Map generic CJK security concepts in bilingual advisories to code-vocabulary terms.
+    if len(terms) < max_terms and any("\u4e00" <= ch <= "\u9fff" for ch in raw):
+        for cjk_key, mapped in _CJK_SECURITY_CONCEPTS:
+            if cjk_key in raw:
+                for mtok in mapped:
+                    if mtok not in seen:
+                        seen.add(mtok)
+                        terms.append(mtok)
+                    if len(terms) >= max_terms:
+                        break
+            if len(terms) >= max_terms:
+                break
     return tuple(terms)
 
 
@@ -310,6 +355,9 @@ _NON_PRODUCTION_SUFFIXES = (
     ".test-helpers.ts", ".test-helpers.js",
     ".test-utils.ts", ".test-utils.js",
     ".mock.ts", ".mock.js", ".mocks.ts", ".mocks.js",
+    ".suite.ts", ".suite.tsx", ".suite.js", ".suite.jsx",
+    ".e2e.ts", ".e2e.tsx", ".e2e.js", ".e2e.jsx",
+    ".fixture.ts", ".fixture.js", ".fixtures.ts", ".fixtures.js",
 )
 _PRODUCTION_FILTER_VERSION = "production-paths/1"
 PRODUCTION_FILTER_VERSION = _PRODUCTION_FILTER_VERSION
@@ -494,7 +542,7 @@ def extract_content_anchor_literals(
         for var in _expand_anchor_case_variants(lit):
             _add(var, "variant")
     for term in extract_query_priority_terms(raw, max_terms=16):
-        if len(term) >= 4:
+        if len(term) >= 4 or term in _SECURITY_SHORT_ACRONYMS:
             _add(term, "term")
     return tuple(out[:max_literals])
 
@@ -1565,12 +1613,17 @@ def _parse_python(rel: str, source: str) -> _RawFile:
 # ---------------------------------------------------------------------------
 
 def _mask_js(source: str) -> str:
-    """Mask comments and string/template contents while preserving positions."""
+    """Mask comments and string/template contents while preserving positions.
+
+    Properly tracks nested template literal interpolations (`` `...${...`...`...}...` ``)
+    so nested backticks never desynchronize brace depths or swallow downstream code.
+    """
     chars = list(source)
     index = 0
     length = len(chars)
     state = "code"
     quote = ""
+    template_expr_braces: list[int] = []
     while index < length:
         char = chars[index]
         nxt = chars[index + 1] if index + 1 < length else ""
@@ -1585,11 +1638,30 @@ def _mask_js(source: str) -> str:
                 index += 2
                 state = "block_comment"
                 continue
-            if char in {"'", '"', "`"}:
+            if char in {"'", '"'}:
                 quote = char
                 chars[index] = " "
                 index += 1
                 state = "string"
+                continue
+            if char == "`":
+                chars[index] = " "
+                index += 1
+                state = "template"
+                continue
+            if char == "{" and template_expr_braces:
+                template_expr_braces[-1] += 1
+                index += 1
+                continue
+            if char == "}" and template_expr_braces:
+                if template_expr_braces[-1] == 0:
+                    template_expr_braces.pop()
+                    chars[index] = " "
+                    index += 1
+                    state = "template"
+                    continue
+                template_expr_braces[-1] -= 1
+                index += 1
                 continue
             index += 1
             continue
@@ -1629,7 +1701,162 @@ def _mask_js(source: str) -> str:
                 chars[index] = " "
             index += 1
             continue
+        if state == "template":
+            if char == "\\":
+                chars[index] = " "
+                if index + 1 < length:
+                    if chars[index + 1] != "\n":
+                        chars[index + 1] = " "
+                    index += 2
+                else:
+                    index += 1
+                continue
+            if char == "$" and nxt == "{":
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                template_expr_braces.append(0)
+                state = "code"
+                continue
+            if char == "`":
+                chars[index] = " "
+                index += 1
+                state = "code"
+                continue
+            if char != "\n":
+                chars[index] = " "
+            index += 1
+            continue
     return "".join(chars)
+
+
+def _find_ts_body_brace(masked: str, after_paren: int, *, limit: int = 1200) -> int:
+    """Find a function/method body ``{`` after ``)``, skipping TS return-type annotations.
+
+    Handles object return types (``: { ok: boolean } {``), generic object return
+    types (``: Promise<{ port: number; close: () => Promise<void> }> {``), and
+    union/intersection return types without mistaking a type-literal ``{`` for
+    the function body.
+    """
+    n = len(masked)
+    end_lim = min(n, after_paren + limit)
+    pos = after_paren
+    while pos < end_lim and masked[pos].isspace():
+        pos += 1
+    if pos >= end_lim:
+        return -1
+    if masked[pos] == "{":
+        return pos
+    if masked[pos] != ":":
+        return -1
+    # Walk TypeScript return-type expression after `:`.
+    pos += 1
+    angle = 0
+    paren = 0
+    bracket = 0
+    last_sig = ":"
+    while pos < end_lim:
+        ch = masked[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if ch == "<":
+            angle += 1
+            last_sig = "<"
+            pos += 1
+            continue
+        if ch == ">" and angle > 0:
+            # Skip `=>` inside function-type return annotations without closing `<` early.
+            if pos > 0 and masked[pos - 1] == "=":
+                last_sig = ">"
+                pos += 1
+                continue
+            angle -= 1
+            last_sig = ">"
+            pos += 1
+            continue
+        if ch == "(":
+            paren += 1
+            last_sig = "("
+            pos += 1
+            continue
+        if ch == ")" and paren > 0:
+            paren -= 1
+            last_sig = ")"
+            pos += 1
+            continue
+        if ch == "[":
+            bracket += 1
+            last_sig = "["
+            pos += 1
+            continue
+        if ch == "]" and bracket > 0:
+            bracket -= 1
+            last_sig = "]"
+            pos += 1
+            continue
+        if ch == ";" and angle == 0 and paren == 0 and bracket == 0:
+            return -1
+        if ch == "{":
+            if angle > 0 or paren > 0 or bracket > 0 or last_sig in {":", "|", "&", "<", ",", "(", "=", ">"} and (
+                angle > 0 or paren > 0 or bracket > 0 or last_sig != ">"
+            ):
+                # Type-object literal (e.g. `: { a: number }` or `Promise<{ ... }>`).
+                close_b = _find_matching(masked, pos, "{", "}")
+                if close_b < 0:
+                    return -1
+                pos = close_b + 1
+                last_sig = "}"
+                continue
+            return pos
+        last_sig = ch
+        pos += 1
+    return -1
+
+
+def _find_ts_arrow_token(masked: str, after_paren: int, *, limit: int = 800) -> int:
+    """Find top-level ``=>`` after an arrow function's closing ``)``, skipping TS return types."""
+    n = len(masked)
+    end_lim = min(n, after_paren + limit)
+    pos = after_paren
+    while pos < end_lim and masked[pos].isspace():
+        pos += 1
+    if pos + 1 < end_lim and masked[pos : pos + 2] == "=>":
+        return pos
+    if pos >= end_lim or masked[pos] != ":":
+        return -1
+    pos += 1
+    angle = 0
+    paren = 0
+    brace = 0
+    bracket = 0
+    while pos < end_lim:
+        ch = masked[pos]
+        nxt = masked[pos + 1] if pos + 1 < end_lim else ""
+        if ch == "=" and nxt == ">":
+            if angle == 0 and paren == 0 and brace == 0 and bracket == 0:
+                return pos
+            pos += 2
+            continue
+        if ch == "<":
+            angle += 1
+        elif ch == ">" and angle > 0:
+            angle -= 1
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "{":
+            brace += 1
+        elif ch == "}" and brace > 0:
+            brace -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == ";" and angle == 0 and paren == 0 and brace == 0 and bracket == 0:
+            return -1
+        pos += 1
+    return -1
 
 
 def _build_brace_depths(masked: str) -> list[int]:
@@ -1884,20 +2111,20 @@ def _parse_js(rel: str, source: str) -> _RawFile:
             # that is applied after export/CommonJS discovery below.
             raw_symbol.public_api = raw_symbol.public_api or exported
 
-    # 2. Top-level function declarations.
+    # 2. Top-level function declarations (supporting generics + object/Promise return types).
     function_re = re.compile(
         r"(?m)^[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*"
-        r"([A-Za-z_$][\w$]*)\s*\("
+        r"([A-Za-z_$][\w$]*)\s*(?:<[^>{;]{1,220}>)?\s*\("
     )
     for match in function_re.finditer(masked):
         if depths[match.start()] != 0:
             continue
         name = match.group(1)
-        paren = masked.find("(", match.start(), match.end())
+        paren = masked.rfind("(", match.start(), match.end())
         close_paren = _find_matching(masked, paren, "(", ")")
         if close_paren < 0:
             continue
-        brace = masked.find("{", close_paren + 1)
+        brace = _find_ts_body_brace(masked, close_paren + 1)
         if brace < 0:
             continue
         body_end = _find_matching(masked, brace, "{", "}")
@@ -1918,18 +2145,29 @@ def _parse_js(rel: str, source: str) -> _RawFile:
         )
         body_ranges[symbol.key] = (brace, body_end + 1)
 
-    # 3. Top-level arrow/function-expression bindings.
-    arrow_re = re.compile(
+    # 3. Top-level arrow/function-expression bindings (including multiline typed TS arrows).
+    arrow_head_re = re.compile(
         r"(?m)^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*"
-        r"(?::[^=\n]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"
+        r"(?::[^=\n]{1,180})?=\s*(?:async\s*)?(?:<[^>{;\n]{1,160}>\s*)?(?P<sig>\(|[A-Za-z_$][\w$]*\s*=>)"
     )
-    for match in arrow_re.finditer(masked):
+    for match in arrow_head_re.finditer(masked):
         if depths[match.start()] != 0:
             continue
         name = match.group(1)
+        sig = match.group("sig")
+        if sig == "(":
+            paren = match.start("sig")
+            close_paren = _find_matching(masked, paren, "(", ")")
+            if close_paren < 0:
+                continue
+            arrow_pos = _find_ts_arrow_token(masked, close_paren + 1)
+            if arrow_pos < 0:
+                continue
+            arrow_end = arrow_pos + 2
+        else:
+            arrow_end = match.end()
         prefix = masked[match.start():match.end()]
         exported = prefix.lstrip().startswith("export")
-        arrow_end = match.end()
         cursor = arrow_end
         while cursor < len(masked) and masked[cursor] in " \t\r\n":
             cursor += 1
@@ -2210,6 +2448,62 @@ def _parse_js(rel: str, source: str) -> _RawFile:
                 handler_key=handler_key,
                 middlewares=(),
             ))
+
+    # 5d. Unquoted object-literal tool/action handler properties (`execute: async (...) => {`,
+    # `handleAction: async (...) => {`, `async handleAction(...) {`) inside adapter/tool objects.
+    obj_action_arrow_re = re.compile(
+        r"(?m)^[ \t]*(execute|handleAction|handleRequest|handleMessage|handleCommand|"
+        r"handler|invoke|dispatch|authorize|authenticate|run)\s*:\s*(?:async\s*)?\("
+    )
+    obj_action_method_re = re.compile(
+        r"(?m)^[ \t]*(?:async\s+)(execute|handleAction|handleRequest|handleMessage|"
+        r"handleCommand|handler|invoke|dispatch|authorize|authenticate|run)\s*\("
+    )
+    seen_action_lines: set[int] = set()
+    for pat, is_arrow in ((obj_action_arrow_re, True), (obj_action_method_re, False)):
+        for match in pat.finditer(masked):
+            if depths[match.start()] < 1:
+                continue
+            prop_name = match.group(1)
+            line = _line(match.start())
+            if line in seen_action_lines:
+                continue
+            paren = masked.rfind("(", match.start(), match.end())
+            close_paren = _find_matching(masked, paren, "(", ")")
+            if close_paren < 0:
+                continue
+            if is_arrow:
+                arrow_pos = _find_ts_arrow_token(masked, close_paren + 1)
+                if arrow_pos < 0:
+                    continue
+                cursor = arrow_pos + 2
+                while cursor < len(masked) and masked[cursor] in " \t\r\n":
+                    cursor += 1
+                if cursor >= len(masked) or masked[cursor] != "{":
+                    continue
+                brace = cursor
+            else:
+                brace = _find_ts_body_brace(masked, close_paren + 1)
+                if brace < 0:
+                    continue
+            body_end = _find_matching(masked, brace, "{", "}")
+            if body_end < 0:
+                continue
+            end_line = _line(body_end)
+            if end_line - line < 3:
+                continue
+            seen_action_lines.add(line)
+            action_sym = raw.add_symbol(
+                name=prop_name,
+                qualname=f"<action {prop_name}@{line}>",
+                kind="route",
+                start_line=line,
+                end_line=end_line,
+                exported=True,
+                public_api=True,
+                signature=_trim_signature(lines[line - 1]) if line <= len(lines) else prop_name,
+            )
+            body_ranges[action_sym.key] = (brace, body_end + 1)
 
     # 6. Call extraction from every function/method/route body.
     call_re = re.compile(
@@ -3168,6 +3462,25 @@ class MultiLangProgramGraph:
                 return class_matches[0].id
         if len(global_matches) == 1:
             return global_matches[0].id
+        # Import-scoped disambiguation for instance method calls (`obj.method()`)
+        # when `method` is globally non-unique: narrow to files imported by `file`.
+        if len(parts) >= 2 and len(global_matches) > 1:
+            imported_files: set[str] = set()
+            for binding in self._imports.get(file, ()):
+                mfile = self._resolve_module_file(file, binding.module)
+                if mfile:
+                    imported_files.add(mfile)
+            if imported_files:
+                imp_matches = [item for item in global_matches if item.file in imported_files]
+                if len(imp_matches) == 1:
+                    return imp_matches[0].id
+                if len(imp_matches) > 1:
+                    same_dir = [
+                        item for item in imp_matches
+                        if PurePosixPath(item.file).parent == PurePosixPath(file).parent
+                    ]
+                    if len(same_dir) == 1:
+                        return same_dir[0].id
         return None
 
     def _resolve_c_cpp_multi(

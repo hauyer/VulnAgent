@@ -258,7 +258,7 @@ def _iter_repo_files(root: Path) -> list[Path]:
 
     paths = iter_production_files(
         root,
-        suffixes=_TEXT_SUFFIXES,
+        suffixes=_CODE_SUFFIXES,
         max_files=_MAX_FILES,
         max_file_bytes=_MAX_FILE_BYTES,
         allow_ci=True,
@@ -334,12 +334,14 @@ class ConfigSurfaceAnalyzer:
         kind: str,
         rules: Iterable[tuple[str, re.Pattern[str], str, float]],
         title: str,
+        lines: list[str] | None = None,
     ) -> list[ConfigPacket]:
         rel = path.relative_to(self.root).as_posix()
         if path.suffix.lower() not in _CODE_SUFFIXES or path.suffix.lower() in _WORKFLOW_SUFFIXES:
             if path.suffix.lower() not in {".json", ".md", ""}:
                 return []
-        lines = _read_lines(path)
+        if lines is None:
+            lines = _read_lines(path)
         packets: list[ConfigPacket] = []
         keywords = _RULE_PACK_KEYWORDS.get(kind, ())
         for index, line in enumerate(lines):
@@ -395,11 +397,15 @@ class ConfigSurfaceAnalyzer:
                 workflow_files += 1
                 packets.extend(self._workflow_packets(path))
                 continue
+            file_lines = _read_lines(path)
+            if not file_lines:
+                continue
             packets.extend(self._line_rule_packets(
                 path,
                 kind="insecure_default",
                 rules=_INSECURE_DEFAULT_RULES,
                 title="Insecure default configuration",
+                lines=file_lines,
             ))
             if path.suffix.lower() in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}:
                 packets.extend(self._line_rule_packets(
@@ -407,12 +413,14 @@ class ConfigSurfaceAnalyzer:
                     kind="prototype_merge",
                     rules=_MERGE_RULES,
                     title="Prototype-pollution-prone property merge",
+                    lines=file_lines,
                 ))
                 packets.extend(self._line_rule_packets(
                     path,
                     kind="template_sandbox",
                     rules=_TEMPLATE_RULES,
                     title="Unsafe template/expression evaluation",
+                    lines=file_lines,
                 ))
             elif path.suffix.lower() == ".py":
                 # Python template/expression sinks (Jinja string templates,
@@ -422,6 +430,7 @@ class ConfigSurfaceAnalyzer:
                     kind="template_sandbox",
                     rules=_TEMPLATE_RULES,
                     title="Unsafe template/expression evaluation",
+                    lines=file_lines,
                 ))
         # Remove exact duplicates (same rule/file/line) while preserving order.
         deduped: list[ConfigPacket] = []

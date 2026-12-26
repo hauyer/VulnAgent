@@ -30,6 +30,7 @@ import re
 from typing import Any, Sequence
 
 from vulnagent.research.program_graph import (
+    _SECURITY_SHORT_ACRONYMS,
     MultiLangProgramGraph,
     SymbolNode,
     extract_content_anchor_literals,
@@ -76,6 +77,26 @@ _NOISE_LINE_RE = re.compile(
     r"console\.|logger\.|log\.|debug\(|trace\(|\}|\)\s*;?\s*$)",
     re.IGNORECASE,
 )
+_METADATA_LINE_RE = re.compile(
+    r"""^\s*(?:name|label|title|description|summary|version|schema|parameters)\s*:\s*(?:['"`]|Type\.|z\.)""",
+    re.IGNORECASE,
+)
+_EXEC_SECURITY_CALL_RE = re.compile(
+    r"\b(?:await\s+[A-Za-z_$][\w$.]*\s*\(|cache_?key|audience\s*=|jwt|issuer|"
+    r"replace\s*\(|encodeURI|quote\s*\(|urljoin\s*\(|os\._exit\s*\(|sys\.exit\s*\(|"
+    r"subprocess\.|denied\w*|allow\w*|guard\w*|pairing\w*|publicKey|"
+    r"resolve\w*Auth|verify\w*|check\w*|approval\w*|dispatch\w*\s*\()",
+    re.IGNORECASE,
+)
+_DOCSTRING_TRIPLE_RE = re.compile(r'^\s*(?:r|f|u|b|fr|rf)?(?:"""|\'\'\')')
+_KEEP_HIGH_DF_TERMS = frozenset({
+    "cache", "path", "url", "param", "params", "encode", "quote", "key",
+    "jwt", "auth", "token", "scope", "scopes", "role", "admin", "proxy",
+    "allow", "allowlist", "approve", "approval", "pairing", "sandbox",
+    "session", "template", "node", "browser", "command", "commands",
+    "profile", "profiles", "device", "platform", "origin", "header",
+    "redirect", "verify", "sign", "reset", "reconnect", "connect", "bypass",
+})
 _PARAM_IDENT_RE = re.compile(r"\b([A-Za-z_$][A-Za-z0-9_$]{1,32})\b")
 _PARAM_STOPWORDS = frozenset({
     "async", "function", "const", "let", "var", "def", "func", "public", "private",
@@ -350,13 +371,42 @@ class BusinessLogicSliceAnalyzer:
 
         body_low = [lines[ln - 1].lower() for ln in range(start, end + 1)]
         n = len(body_low)
+        # Identify multi-line signature header & leading Python docstring lines
+        # so parameter type annotations / doc prose never outrank real body code.
+        sig_end_offset = 0
+        if n >= 4:
+            first_raw = lines[start - 1]
+            if re.match(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:def|function)\b", first_raw):
+                paren_bal = first_raw.count("(") - first_raw.count(")")
+                cur = 0
+                while paren_bal > 0 and cur + 1 < min(n, 60):
+                    cur += 1
+                    rline = lines[start + cur - 1]
+                    paren_bal += rline.count("(") - rline.count(")")
+                sig_end_offset = cur
+                # Also skip leading triple-quoted Python docstring immediately after signature.
+                doc_idx = sig_end_offset + 1
+                while doc_idx < min(n, sig_end_offset + 5) and not lines[start + doc_idx - 1].strip():
+                    doc_idx += 1
+                if doc_idx < n and _DOCSTRING_TRIPLE_RE.match(lines[start + doc_idx - 1]):
+                    delim = '"""' if '"""' in lines[start + doc_idx - 1] else "'''"
+                    if lines[start + doc_idx - 1].count(delim) >= 2:
+                        sig_end_offset = doc_idx
+                    else:
+                        doc_idx += 1
+                        while doc_idx < min(n, sig_end_offset + 120):
+                            if delim in lines[start + doc_idx - 1]:
+                                sig_end_offset = doc_idx
+                                break
+                            doc_idx += 1
+
         ranked: list[tuple[float, int, list[str]]] = []
 
         for offset in range(n):
             ln = start + offset
             # A critical operation / policy check is inside the function body,
-            # never on the `export function foo(...)` declaration signature line.
-            if offset == 0 and n >= 4:
+            # never on the signature header or leading docstring lines.
+            if n >= 4 and offset <= sig_end_offset:
                 continue
             raw_line = lines[ln - 1]
             if not raw_line.strip() or _NOISE_LINE_RE.match(raw_line):
@@ -397,7 +447,12 @@ class BusinessLogicSliceAnalyzer:
             if _FAILOPEN_OPERATOR_RE.search(raw_line):
                 score += 1.8 if exact_lit_score > 0 else 0.7
             if _AUTH_DECISION_ASSIGN_RE.search(raw_line):
-                score += 3.5
+                score += 6.0
+            if _EXEC_SECURITY_CALL_RE.search(raw_line):
+                score += 2.6
+            if _METADATA_LINE_RE.match(raw_line):
+                # Pure object-schema metadata (`name: "foo"`, `label: "Foo"`) is not an operation.
+                score -= 9.0
             # Multi-line `if (` / `const ... =` predicate alignment: if the line immediately
             # above opens a branch or assignment whose condition contains a high-signal literal,
             # boost the branch head / predicate line so Prettier-wrapped guards stay sharp.
@@ -411,14 +466,35 @@ class BusinessLogicSliceAnalyzer:
             return [(start, [])]
         ranked.sort(key=lambda item: (-item[0], item[1]))
         picked: list[tuple[int, list[str]]] = []
-        cap = max_points if n >= 28 else (2 if n >= 14 else 1)
-        min_sep = 4
+        cap = max(max_points, 4) if n >= 90 else (max_points if n >= 28 else (2 if n >= 14 else 1))
+        min_sep = max(5, min(14, n // 15)) if n >= 90 else 4
+        # For async/multi-step handlers (`n >= 40`), reserve the final slot for the
+        # highest-scoring `await <call>(...)` side-effect / dispatch statement when
+        # none of the earlier guard picks already lands near an `await` call.
+        await_cand: tuple[int, list[str]] | None = None
+        if n >= 40:
+            for _sc, ln, hits in ranked:
+                if re.search(r"\bawait\s+[A-Za-z_$][\w$.]*\s*\(", lines[ln - 1]):
+                    await_cand = (ln, hits)
+                    break
+        primary_cap = cap - 1 if (await_cand is not None and cap >= 3) else cap
         for _sc, ln, hits in ranked:
             if any(abs(ln - prev_ln) < min_sep for prev_ln, _ in picked):
                 continue
             picked.append((ln, hits))
-            if len(picked) >= cap:
+            if len(picked) >= primary_cap:
                 break
+        if await_cand is not None and len(picked) < cap:
+            aln, ahits = await_cand
+            if all(abs(aln - prev_ln) >= 4 for prev_ln, _ in picked):
+                picked.append((aln, ahits))
+            else:
+                for _sc, ln, hits in ranked:
+                    if any(abs(ln - prev_ln) < min_sep for prev_ln, _ in picked):
+                        continue
+                    picked.append((ln, hits))
+                    if len(picked) >= cap:
+                        break
         return picked or [(start, [])]
 
     def _check_taint(
@@ -481,7 +557,7 @@ class BusinessLogicSliceAnalyzer:
                     lit_specs.append((vlow, vkind))
         for term in priority_terms:
             low = term.lower()
-            if len(low) >= 4 and low not in seen_l:
+            if (len(low) >= 4 or low in _SECURITY_SHORT_ACRONYMS) and low not in seen_l:
                 seen_l.add(low)
                 lit_specs.append((low, "term"))
 
@@ -516,7 +592,7 @@ class BusinessLogicSliceAnalyzer:
                 filename_lits.append(low)
             if df == 0 and kind != "filename":
                 continue
-            if kind == "term" and df > max(40, int(n_docs * 0.28)):
+            if kind == "term" and low not in _KEEP_HIGH_DF_TERMS and df > max(40, int(n_docs * 0.28)):
                 continue
             idf = math.log((n_docs + 1.0) / (df + 1.0)) + 0.3
             rarity = 1.6 if (kind in {"dotted", "compound", "camel", "variant"} and df <= 25) else 1.0
@@ -589,17 +665,22 @@ class BusinessLogicSliceAnalyzer:
                 scored_co.append((sym_score - idx_pt * 0.25, sym, crit_line, all_matched))
 
         scored_co.sort(key=lambda item: (-item[0], item[1].file, item[1].start_line, item[1].id))
-        # Enforce file diversity (<=3 critical candidates per file) so one noisy file
-        # cannot crowd out other subsystems.
+        # Enforce file diversity (<=4 critical candidates per file) so one noisy file
+        # cannot crowd out other subsystems while allowing inner routes + helpers.
         top_co: list[tuple[float, SymbolNode, int, list[str]]] = []
         per_file_co: dict[str, int] = {}
+        seen_co_loc: set[tuple[str, int]] = set()
         for item in scored_co:
             f = item[1].file
-            if per_file_co.get(f, 0) >= 3:
+            loc_key = (f, item[2])
+            if loc_key in seen_co_loc:
                 continue
+            if per_file_co.get(f, 0) >= 4:
+                continue
+            seen_co_loc.add(loc_key)
             per_file_co[f] = per_file_co.get(f, 0) + 1
             top_co.append(item)
-            if len(top_co) >= 48:
+            if len(top_co) >= 60:
                 break
         if not top_co:
             return BusinessLogicReport(root=str(self.root), symbols_scored=symbols_scored)
@@ -720,16 +801,27 @@ class BusinessLogicSliceAnalyzer:
             ):
                 eb, ek = _entry_rank_bonus(co_sym, 0)
                 candidates.append((co_score + eb, ek, co_sym, [co_sym.id]))
-            # Also pair same-file exported/enclosing handler -> co_sym for monolithic handlers
-            # where an inner helper/callback is called inside the same file.
+            # Also pair same-file exported/enclosing handler OR inner route/action handler
+            # spanning ``crit_line`` (e.g. `socket.on("message", ...)` or `execute: async =>`
+            # nested inside an outer factory/attach wrapper).
+            inner_route: SymbolNode | None = None
+            inner_span = 10**9
             for sf_sym in callables_by_file.get(co_sym.file, ()):
                 if sf_sym.id == co_sym.id:
                     continue
                 sf_start = int(sf_sym.start_line or 0)
                 sf_end = int(sf_sym.end_line or 0)
+                if sf_sym.kind == "route" and sf_start <= crit_line <= sf_end:
+                    sp = sf_end - sf_start
+                    if sp < inner_span:
+                        inner_span = sp
+                        inner_route = sf_sym
                 if sf_start <= int(co_sym.start_line or 0) <= sf_end and sf_sym.id not in {c[2].id for c in candidates}:
                     eb, ek = _entry_rank_bonus(sf_sym, 1)
                     candidates.append((co_score + eb + 1.5, ek, sf_sym, [sf_sym.id, co_sym.id]))
+            if inner_route is not None and inner_route.id not in {c[2].id for c in candidates}:
+                eb, ek = _entry_rank_bonus(inner_route, 0)
+                candidates.append((co_score + eb + 5.5, ek, inner_route, [inner_route.id]))
 
             queue: deque[tuple[str, list[str]]] = deque([(co_sym.id, [co_sym.id])])
             visited: set[str] = {co_sym.id}
@@ -908,16 +1000,17 @@ class BusinessLogicSliceAnalyzer:
                 p.sink_line,
             )
         )
-        # Keep strict subsystem diversity (<=2 per (entry_file, sink_file) pair,
-        # <=3 per sink_file) inside the Top-28 budget so no single subsystem crowds
-        # out cross-subsystem recall while sharper line pinning keeps L15/L5 gains.
+        # Keep strict subsystem diversity (<=3 per (entry_file, sink_file) pair,
+        # <=4 per sink_file) inside the Top-N budget so no single subsystem crowds
+        # out cross-subsystem recall while multi-decision monolithic handlers keep
+        # their top 3 distinct critical lines without premature overflow truncation.
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
         pair_counts: dict[tuple[str, str], int] = {}
         overflow: list[BusinessLogicPacket] = []
         for pkt in packets:
             pk = (pkt.entry_file, pkt.sink_file)
-            if sink_file_counts.get(pkt.sink_file, 0) < 3 and pair_counts.get(pk, 0) < 2:
+            if sink_file_counts.get(pkt.sink_file, 0) < 4 and pair_counts.get(pk, 0) < 3:
                 sink_file_counts[pkt.sink_file] = sink_file_counts.get(pkt.sink_file, 0) + 1
                 pair_counts[pk] = pair_counts.get(pk, 0) + 1
                 diverse.append(pkt)
