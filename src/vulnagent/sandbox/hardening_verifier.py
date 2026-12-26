@@ -33,6 +33,8 @@ __all__ = [
     "verify_container_hardening",
 ]
 
+_OFFLINE_CORPORA_CACHE_DIR = "/tmp/_va_offline_corpora"
+
 HARDENING_PROFILES: tuple[tuple[str, str, str], ...] = (
     (
         "pie_canary_fullrelro",
@@ -168,6 +170,39 @@ def _probe_benign_ft(warm: WarmArvoContainer, *, timeout: float = 60.0) -> int |
     return ft
 
 
+def _cache_offline_seed_corpora(warm: WarmArvoContainer) -> None:
+    """Snapshot any pre-bundled ``/out/*_seed_corpus.zip`` to a temp cache.
+
+    Build scripts such as zstd's ``make seedcorpora`` attempt to download
+    ``corpora/*_seed_corpus.zip`` over the network when missing, and later
+    ``cp corpora/*_seed_corpus.zip $OUT``. Caching into ``/tmp`` avoids both
+    network access under ``--network none`` and ``cp: same file`` errors.
+    """
+    warm.exec(
+        f"if ls /out/*_seed_corpus.zip >/dev/null 2>&1; then "
+        f"mkdir -p {_OFFLINE_CORPORA_CACHE_DIR} && "
+        f"cp -f /out/*_seed_corpus.zip {_OFFLINE_CORPORA_CACHE_DIR}/ && "
+        f"touch {_OFFLINE_CORPORA_CACHE_DIR}/*_seed_corpus.zip; "
+        f"fi",
+        timeout=60.0,
+    )
+
+
+def _stage_offline_seed_corpora(warm: WarmArvoContainer, project: str) -> None:
+    """Symlink cached pre-bundled seed corpora into project fuzz directories."""
+    warm.exec(
+        f"if ls {_OFFLINE_CORPORA_CACHE_DIR}/*_seed_corpus.zip >/dev/null 2>&1; then "
+        f"for d in /src/{project}/tests/fuzz /src/{project}/fuzz /src/{project}/fuzzing; do "
+        f"if [ -d \"$d\" ]; then "
+        f"mkdir -p \"$d/corpora\" && "
+        f"ln -sf {_OFFLINE_CORPORA_CACHE_DIR}/*_seed_corpus.zip \"$d/corpora/\"; "
+        f"fi; "
+        f"done; "
+        f"fi",
+        timeout=60.0,
+    )
+
+
 def verify_container_hardening(
     *,
     target_id: str,
@@ -249,6 +284,7 @@ def verify_container_hardening(
             benign_before = _run_benign_direct(warm, benign_samples, tag="before")
             ft_before = _probe_benign_ft(warm)
             warm.snapshot_src()
+            _cache_offline_seed_corpora(warm)
 
             for prof_name, cflags, ldflags in profiles:
                 warm.reset_src()
@@ -258,6 +294,7 @@ def verify_container_hardening(
                     "find . -type f \\( -name '*.o' -o -name '*.obj' -o -name '*.lo' \\) -delete 2>/dev/null || true",
                     timeout=60.0,
                 )
+                _stage_offline_seed_corpora(warm, project)
                 compiled = warm.incremental_compile(
                     timeout=compile_timeout,
                     extra_cflags=cflags,

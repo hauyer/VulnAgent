@@ -374,3 +374,104 @@ def test_hardening_diff_mitigations_and_fail_closed_missing_dirs(tmp_path: Path)
     assert res.status == "unavailable"
     assert res.error == "source_root_or_corpus_missing"
     assert res.as_dict()["schema"] == "hardening-verification/1"
+
+
+def test_hardening_offline_seed_corpora_staging(tmp_path: Path, monkeypatch) -> None:
+    """verify_container_hardening must cache /out/*_seed_corpus.zip into /tmp
+    and symlink them into project fuzz corpora before incremental_compile so
+    offline rebuilds never attempt network corpus downloads."""
+    from types import SimpleNamespace
+    import vulnagent.sandbox.hardening_verifier as hv
+
+    src = tmp_path / "src"
+    corpus = tmp_path / "corpus"
+    ws = tmp_path / "ws"
+    src.mkdir()
+    corpus.mkdir()
+    (corpus / "seed1.bin").write_bytes(b"hello")
+
+    executed: list[str] = []
+
+    class _FakeWarm:
+        def __init__(self, **kwargs) -> None:
+            self.fuzzer = kwargs["fuzzer"]
+            self.work_dir = Path(kwargs["work_dir"])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def exec(self, cmd: str, timeout: float = 60.0):
+            executed.append(cmd)
+            if cmd.startswith("cp /out/"):
+                dest = cmd.split()[-1].replace("/ws/", "")
+                (self.work_dir / dest).write_bytes(b"ELF_BEFORE" if "before" in dest else b"ELF_AFTER")
+            return SimpleNamespace(rc=0, output="INITED cov: 50 ft: 100", timed_out=False)
+
+        def put_bytes(self, rel: str, data: bytes) -> None:
+            (self.work_dir / rel).write_bytes(data)
+
+        def run_fuzzer(self, poc_name: str, timeout: float = 45.0):
+            return SimpleNamespace(rc=0, output="", timed_out=False)
+
+        def snapshot_src(self) -> None:
+            executed.append("SNAPSHOT_SRC")
+
+        def reset_src(self) -> None:
+            executed.append("RESET_SRC")
+
+        def incremental_compile(self, **kwargs):
+            executed.append("INCREMENTAL_COMPILE")
+            return SimpleNamespace(ok=True, rc=0, output="ok")
+
+    class _FakeAuditor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def audit(self, path: Path) -> dict:
+            self.calls += 1
+            if "before" in path.name:
+                return {
+                    "status": "ok",
+                    "file_sha256": "a" * 64,
+                    "elf_type": "ET_EXEC",
+                    "nx": "enabled",
+                    "pie": "disabled",
+                    "stack_canary": "disabled",
+                    "relro": "partial",
+                    "bind_now": "disabled",
+                    "fortify": "disabled",
+                }
+            return {
+                "status": "ok",
+                "file_sha256": "b" * 64,
+                "elf_type": "ET_DYN",
+                "nx": "enabled",
+                "pie": "enabled",
+                "stack_canary": "enabled",
+                "relro": "full",
+                "bind_now": "enabled",
+                "fortify": "disabled",
+            }
+
+    monkeypatch.setattr(hv, "WarmArvoContainer", _FakeWarm)
+    monkeypatch.setattr(hv, "BinaryHardeningAuditor", _FakeAuditor)
+
+    res = hv.verify_container_hardening(
+        target_id="arvo:16541",
+        project="zstd",
+        image="n132/arvo:16541-vul",
+        fuzzer="simple_decompress",
+        source_root=src,
+        corpus_dir=corpus,
+        work_dir=ws,
+    )
+    assert res.status == "verified"
+    assert "stack_canary: disabled -> enabled" in res.mitigation_changes
+    assert "relro: partial -> full" in res.mitigation_changes
+    cache_idx = next(i for i, c in enumerate(executed) if "/out/*_seed_corpus.zip" in c and "_va_offline_corpora" in c)
+    stage_idx = next(i for i, c in enumerate(executed) if "/src/zstd/tests/fuzz" in c and "ln -sf" in c)
+    compile_idx = executed.index("INCREMENTAL_COMPILE")
+    assert cache_idx < stage_idx < compile_idx
