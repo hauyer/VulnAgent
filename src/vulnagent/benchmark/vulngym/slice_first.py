@@ -49,7 +49,7 @@ def build_audit_bundle(
     top_auth: int = 20,
     top_slices: int = 25,
     top_config: int = 5,
-    top_logic: int = 28,
+    top_logic: int = 40,
     query_text: str = "",
 ) -> dict[str, Any]:
     """Run the four deterministic surfaces and return a compact audit bundle.
@@ -337,8 +337,8 @@ def packet_seed_candidates(
     max_auth: int = 10,
     max_slices: int = 10,
     max_configs: int = 5,
-    max_logic: int = 24,
-    max_seeds: int = 44,
+    max_logic: int = 36,
+    max_seeds: int = 56,
 ) -> list[dict[str, Any]]:
     """Convert top packet locations into disk-validated candidate seeds."""
     if not isinstance(bundle, Mapping):

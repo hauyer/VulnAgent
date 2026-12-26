@@ -1463,4 +1463,237 @@ def test_stack_overflow_mutual_recursion_cycle_invariant_detection(tmp_path: Pat
     assert "throw_err@err.c:1 -> def_prop@err.c:2 -> build_bt@err.c:2 -> throw_err@err.c:1" in agent._causal_guidance
 
 
+def test_program_graph_v4_go_cross_package_imports_and_multiline_ts_class_rpc(tmp_path: Path) -> None:
+    """VulnGym v4.0 must extract Go cross-package imports, multiline TS class methods
+    with object/generic return types, and multiline quoted RPC object-literal handlers."""
+    from vulnagent.research.program_graph import build_program_graph
+
+    # 1. Go cross-package import resolution
+    go_repo = tmp_path / "go_repo"
+    (go_repo / "internal" / "mcp").mkdir(parents=True)
+    (go_repo / "internal" / "handler").mkdir(parents=True)
+    (go_repo / "internal" / "mcp" / "client.go").write_text(
+        "package mcp\n"
+        "type MCPClient struct{}\n"
+        "func NewClient(url string) *MCPClient {\n"
+        "    return &MCPClient{}\n"
+        "}\n"
+        "func (c *MCPClient) Connect(url string) error {\n"
+        "    return nil\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (go_repo / "internal" / "handler" / "mcp_service.go").write_text(
+        'package handler\n'
+        'import (\n'
+        '    "example.com/app/internal/mcp"\n'
+        ')\n'
+        'func TestMCPService(rawURL string) error {\n'
+        '    c := mcp.NewClient(rawURL)\n'
+        '    return c.Connect(rawURL)\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    go_graph = build_program_graph(go_repo, query_text="MCP SSRF Connect rawURL")
+    assert go_graph.graph.has_edge(
+        "internal/handler/mcp_service.go:TestMCPService",
+        "internal/mcp/client.go:NewClient",
+    )
+    assert go_graph.graph.has_edge(
+        "internal/handler/mcp_service.go:TestMCPService",
+        "internal/mcp/client.go:MCPClient.Connect",
+    )
+
+    # 2. Multiline TS class method + multiline quoted RPC handler
+    ts_repo = tmp_path / "ts_repo"
+    (ts_repo / "src").mkdir(parents=True)
+    (ts_repo / "src" / "server.ts").write_text(
+        "export class StreamableServer {\n"
+        "  async handleRequest<T>(\n"
+        "    req: { headers: Record<string, string> },\n"
+        "    cb: () => void,\n"
+        "  ): Promise<{ ok: boolean; status: number }> {\n"
+        "    cb();\n"
+        "    return { ok: true, status: 200 };\n"
+        "  }\n"
+        "}\n"
+        "export const deviceHandlers = {\n"
+        '  "device.pair.approve": async ({\n'
+        "    params,\n"
+        "    respond,\n"
+        "  }: {\n"
+        "    params: Record<string, unknown>;\n"
+        "    respond: (ok: boolean) => void;\n"
+        "  }) => {\n"
+        "    respond(Boolean(params));\n"
+        "  },\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    ts_graph = build_program_graph(ts_repo, query_text="device.pair.approve handleRequest")
+    sym_names = {s.qualname for s in ts_graph.symbols()}
+    assert "StreamableServer.handleRequest" in sym_names
+    assert any(s.kind == "route" and s.name == "device.pair.approve" for s in ts_graph.symbols())
+
+
+def test_business_logic_v4_prevents_single_symbol_starvation_and_ranks_importers_by_relevance(
+    tmp_path: Path,
+) -> None:
+    """BusinessLogicSliceAnalyzer v4.0 must:
+    1. Keep distinct functions in large files (no single-symbol starvation).
+    2. Rank reverse importers by query/handler relevance rather than alphabetically.
+    """
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import build_program_graph
+
+    src = tmp_path / "src"
+    src.mkdir()
+    # Sink module imported by 18 alphabetically-earlier dummy utils + 1 relevant `z_webhook_handler.ts`
+    (src / "token_policy.ts").write_text(
+        "export function verifyPairingScope(token: string, scope: string): boolean {\n"
+        "  if (!token) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  const allowed = scope === 'operator.admin';\n"
+        "  return allowed;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    for i in range(18):
+        (src / f"a_helper_{i:02d}.ts").write_text(
+            "import { verifyPairingScope } from './token_policy';\n"
+            f"export function helper_{i:02d}(x: string) {{\n"
+            "  return verifyPairingScope(x, 'read');\n"
+            "}\n",
+            encoding="utf-8",
+        )
+    (src / "z_webhook_handler.ts").write_text(
+        "import { verifyPairingScope } from './token_policy';\n"
+        "export async function handlePairingWebhook(req: { token: string; scope: string }) {\n"
+        "  const ok = verifyPairingScope(req.token, req.scope);\n"
+        "  if (!ok) return { denied: true };\n"
+        "  return { approved: true };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    # Multi-function file where func1 is big/noisy and func2 has the real tainted check
+    noisy_lines = ["  const note = 'pairing scope token check';"] * 45
+    (src / "multi_auth.ts").write_text(
+        "export function verboseLogger(msg: string) {\n"
+        + "\n".join(noisy_lines)
+        + "\n  return msg;\n}\n\n"
+        "export function enforcePairingScope(reqToken: string, reqScope: string) {\n"
+        "  const scopeVal = reqScope;\n"
+        "  const isAllowed = verifyPairingScope(reqToken, scopeVal);\n"
+        "  if (!isAllowed) {\n"
+        "    throw new Error('forbidden');\n"
+        "  }\n"
+        "  return true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    q = "pairing webhook verifyPairingScope operator.admin scope bypass"
+    graph = build_program_graph(tmp_path, query_text=q)
+    report = analyze_business_logic(tmp_path, graph=graph, query_text=q, top_n=40)
+    pairs = {(p.entry_file, p.sink_file) for p in report.packets}
+    assert ("src/z_webhook_handler.ts", "src/token_policy.ts") in pairs
+    sinks = {p.sink_symbol for p in report.packets if p.sink_file == "src/multi_auth.ts"}
+    assert "enforcePairingScope" in sinks
+
+
+def test_stack_overflow_v5_excerpt_24_frames_and_step0_cycle_promotion(tmp_path: Path) -> None:
+    """structured_crash_excerpt must skip DEADLYSIGNAL banners and retain >=24 frames
+    on stack-overflow; extract_crash_signature must skip sanitizer interceptors;
+    _build_local_crash_context must promote recursion cycle caller and boundary frames."""
+    from experiments.run_patch_loop import structured_crash_excerpt
+    from vulnagent.verification.patch_investigator import _build_local_crash_context
+    from vulnagent.verification.patch_stress_tester import extract_crash_signature
+
+    src = tmp_path / "src"
+    src.mkdir()
+    c_lines = [f"int pad_{i}(void) {{ return {i}; }}" for i in range(1, 200)]
+    c_lines[49] = "void build_bt(void *ctx, void *obj) { def_prop(ctx, obj); }"
+    c_lines[99] = "void throw_err2(void *ctx, void *obj) { build_bt(ctx, obj); }"
+    c_lines[149] = "void def_prop(void *ctx, void *obj) { throw_err2(ctx, obj); }"
+    (src / "vm.c").write_text("\n".join(c_lines) + "\n", encoding="utf-8")
+
+    raw_log = (
+        "AddressSanitizer:DEADLYSIGNAL\n"
+        "=================================================================\n"
+        "==389==ERROR: AddressSanitizer: stack-overflow on address 0x7ffceb076b78\n"
+        "    #0 0x4cff61 in printf_common(void*, char const*) /src/llvm-project/sanitizer_common.inc:496:3\n"
+        "    #1 0x4d0a1c in __interceptor_vsnprintf /src/llvm-project/sanitizer_common.inc:1665:1\n"
+        "    #2 0x5f5892 in throw_err2 /src/proj/vm.c:98:5\n"
+        "    #3 0x5aee0b in def_prop /src/proj/vm.c:150:9\n"
+        "    #4 0x5f7b0c in build_bt /src/proj/vm.c:50:5\n"
+        "    #5 0x5f5dd6 in throw_err2 /src/proj/vm.c:100:9\n"
+        "    #6 0x5aee0b in def_prop /src/proj/vm.c:150:9\n"
+        "    #7 0x5f7b0c in build_bt /src/proj/vm.c:50:5\n"
+        "    #8 0x5f5dd6 in throw_err2 /src/proj/vm.c:100:9\n"
+        "    #9 0x5aee0b in def_prop /src/proj/vm.c:150:9\n"
+        "    #10 0x5f7b0c in build_bt /src/proj/vm.c:50:5\n"
+        "DEDUP_TOKEN: printf_common(void*,\n"
+    )
+    excerpt = structured_crash_excerpt(raw_log, max_frames=8)
+    assert "ERROR: AddressSanitizer: stack-overflow" in excerpt
+    assert "#10 0x5f7b0c in build_bt" in excerpt
+
+    sig = extract_crash_signature(raw_log)
+    assert sig["error_kind"] == "stack-overflow"
+    assert sig["top_func"] == "throw_err2"
+    assert sig["dedup_token"] == "throw_err2--def_prop--build_bt"
+
+    ctx = _build_local_crash_context(src, excerpt, radius=1, max_frames=4)
+    assert "recursion cycle caller frame: vm.c:100 (throw_err2)" in ctx
+    assert "recursion cycle boundary frame: vm.c:50 (build_bt)" in ctx
+
+
+def test_patch_investigator_sticky_thinking_off_preserves_timeout(tmp_path: Path) -> None:
+    """When deep-round attempt 0 fails with ValueError (reasoning-only empty content),
+    subsequent steps must skip straight to enable_thinking=False while preserving timeout_seconds."""
+    import asyncio
+    from vulnagent.verification.patch_investigator import (
+        PatchInvestigationAgent,
+        PatchInvestigator,
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.c").write_text("int f(int x) { return x; }\n", encoding="utf-8")
+
+    seen_opts: list[dict] = []
+
+    class FakeLLM:
+        model = "deepseek-v4.1-flash"
+
+        async def generate(self, prompt: str, **kwargs):
+            seen_opts.append(dict(kwargs))
+            if kwargs.get("reasoning_effort") == "low":
+                raise ValueError("final content is required")
+            if len(seen_opts) <= 2:
+                return '{"tool":"read_lines","arguments":{"path":"a.c","start_line":1,"end_line":1}}'
+            return '{"tool":"abstain","arguments":{"reason":"test done"}}'
+
+    inv = PatchInvestigator(src, None, work_dir=tmp_path / "w", crash_log="")
+    agent = PatchInvestigationAgent(
+        inv,
+        FakeLLM(),
+        max_steps=4,
+        compact_context=True,
+        native_submit=False,
+        request_options={"max_tokens": 6144, "reasoning_effort": "low", "timeout_seconds": 180.0},
+    )
+    res = asyncio.run(agent.run("fix a.c"))
+    assert res["status"] == "abstained"
+    # Step 1 tried low -> ValueError -> off (2 calls); Step 2 went straight to off (1 call)
+    assert len(seen_opts) == 3
+    assert seen_opts[0].get("reasoning_effort") == "low"
+    assert seen_opts[1].get("reasoning_effort") == "off"
+    assert seen_opts[1].get("timeout_seconds") == 180.0
+    assert seen_opts[2].get("reasoning_effort") == "off"
+    assert seen_opts[2].get("timeout_seconds") == 180.0
+
+
+
+
 

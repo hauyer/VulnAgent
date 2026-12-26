@@ -185,6 +185,15 @@ _SECURITY_SHORT_ACRONYMS = frozenset({
     "dns", "xml", "api", "rpc", "tls", "ssh", "otp", "pdf", "zip", "tar",
     "env", "ws",
 })
+_KEEP_HIGH_DF_ANCHOR_TERMS = frozenset({
+    "auth", "token", "jwt", "scope", "scopes", "role", "admin", "proxy",
+    "allow", "allowlist", "approve", "approval", "pairing", "sandbox",
+    "session", "template", "node", "browser", "command", "commands",
+    "profile", "profiles", "device", "platform", "origin", "header",
+    "redirect", "verify", "sign", "reset", "reconnect", "connect",
+    "relay", "extension", "webhook", "plugin", "plugins", "cache",
+    "path", "url", "param", "params", "encode", "quote", "key", "mcp",
+})
 _CJK_SECURITY_CONCEPTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("认证", ("auth",)),
     ("授权", ("auth", "allow")),
@@ -673,8 +682,13 @@ def select_content_anchored_files(
         for low, kind in hits:
             df = doc_freq.get(low, 1)
             idf = math.log((n_docs + 1.0) / (df + 1.0)) + 0.25
-            # Suppress ubiquitous repository-wide tokens (>20% of repo).
-            if kind == "term" and df > max(40, int(n_docs * 0.20)):
+            # Suppress ubiquitous non-security repository-wide tokens (>20% of repo),
+            # while keeping core security/routing concepts weighted naturally by IDF.
+            if (
+                kind == "term"
+                and low not in _KEEP_HIGH_DF_ANCHOR_TERMS
+                and df > max(40, int(n_docs * 0.20))
+            ):
                 continue
             rarity_bonus = 1.6 if (kind in {"dotted", "compound", "camel", "variant", "path_literal"} and df <= 30) else 1.0
             score += kind_weight.get(kind, 1.5) * idf * rarity_bonus
@@ -2083,14 +2097,22 @@ def _parse_js(rel: str, source: str) -> _RawFile:
         body_depth = depths[brace + 1] if brace + 1 < len(depths) else 1
         method_re = re.compile(
             r"(?m)(?:^|\n)[ \t]*(?:(?:public|private|protected|static|async|abstract|readonly|override|get|set)\s+)*"
-            r"([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^={;\n]+)?\{"
+            r"([A-Za-z_$][\w$]*)\s*(?:<[^>{;\n]{1,180}>)?\s*\("
         )
         for method_match in method_re.finditer(masked, brace + 1, end):
             method_name = method_match.group(1)
             name_pos = method_match.start(1)
             if method_name in _JS_KEYWORDS or depths[name_pos] != body_depth:
                 continue
-            method_brace = masked.rfind("{", method_match.start(), method_match.end())
+            paren = masked.rfind("(", method_match.start(), method_match.end())
+            if paren < 0 or paren >= end:
+                continue
+            close_paren = _find_matching(masked, paren, "(", ")")
+            if close_paren < 0 or close_paren >= end:
+                continue
+            method_brace = _find_ts_body_brace(masked, close_paren + 1)
+            if method_brace < 0 or method_brace >= end:
+                continue
             method_end = _find_matching(masked, method_brace, "{", "}")
             if method_end < 0 or method_end > end:
                 continue
@@ -2098,13 +2120,13 @@ def _parse_js(rel: str, source: str) -> _RawFile:
                 name=method_name,
                 qualname=f"{name}.{method_name}",
                 kind="method",
-                start_line=_line(method_match.start()),
+                start_line=_line(name_pos),
                 end_line=_line(method_end),
                 exported=exported,
                 public_api=False,
                 parent_name=name,
-                signature=_trim_signature(lines[_line(method_match.start()) - 1])
-                if _line(method_match.start()) <= len(lines) else "",
+                signature=_trim_signature(lines[_line(name_pos) - 1])
+                if _line(name_pos) <= len(lines) else "",
             )
             body_ranges[method_symbol.key] = (method_brace, method_end + 1)
             # Constructor/methods are public only when the class is exported;
@@ -2402,21 +2424,38 @@ def _parse_js(rel: str, source: str) -> _RawFile:
                 middlewares=(),
             ))
 
-    # 5c. Object-literal RPC/WS/MCP handler maps (`"method.name": async (...) => { ... }`).
+    # 5c. Object-literal RPC/WS/MCP handler maps (`"method.name": async (...) => { ... }`),
+    # supporting multiline destructured parameter lists and TypeScript return types.
     obj_handler_re = re.compile(
         r"""(?m)^[ \t]*(['"])([A-Za-z0-9_.:/-]{3,64})\1\s*:\s*"""
-        r"""(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::\s*[^=>{;\n]+)?=>)\s*\{"""
+        r"""(?:async\s+)?(?P<kind>function\s*(?:[A-Za-z_$][\w$]*)?\s*\(|\()"""
     )
     _handler_key_hint_re = re.compile(
         r"(?:[./_-]|^(?:get|set|create|delete|update|reset|list|run|exec|"
-        r"send|handle|node|session|browser|config|auth|approve|invoke|proxy))",
+        r"send|handle|node|session|browser|config|auth|approve|invoke|proxy|pair|device|chat|agent))",
         re.IGNORECASE,
     )
     for match in obj_handler_re.finditer(source):
         key_name = match.group(2)
         if not _handler_key_hint_re.search(key_name):
             continue
-        brace = source.find("{", match.end() - 1, match.end() + 1)
+        paren = match.end() - 1
+        if paren < 0 or paren >= len(masked) or masked[paren] != "(":
+            continue
+        close_paren = _find_matching(masked, paren, "(", ")")
+        if close_paren < 0:
+            continue
+        is_fn = match.group("kind").startswith("function")
+        if is_fn:
+            brace = _find_ts_body_brace(masked, close_paren + 1)
+        else:
+            arrow_pos = _find_ts_arrow_token(masked, close_paren + 1)
+            if arrow_pos < 0:
+                continue
+            cursor = arrow_pos + 2
+            while cursor < len(masked) and masked[cursor] in " \t\r\n":
+                cursor += 1
+            brace = cursor if (cursor < len(masked) and masked[cursor] == "{") else -1
         if brace < 0 or brace >= len(masked) or masked[brace] != "{":
             continue
         body_end = _find_matching(masked, brace, "{", "}")
@@ -2574,7 +2613,26 @@ def _parse_go(rel: str, source: str) -> _RawFile:
             node = stack.pop()
             keep.append(node)
             ntype = node.type
-            if ntype == "function_declaration":
+            if ntype == "import_spec":
+                path_node = node.child_by_field_name("path")
+                alias_node = node.child_by_field_name("name")
+                if path_node is not None:
+                    keep.append(path_node)
+                    imp_path = _ts_text(path_node, raw_bytes).strip().strip('"`')
+                    if imp_path:
+                        alias = _ts_text(alias_node, raw_bytes).strip() if alias_node is not None else ""
+                        if alias and alias not in {"_", "."}:
+                            local_name = alias
+                        else:
+                            local_name = imp_path.rstrip("/").rsplit("/", 1)[-1]
+                        if local_name:
+                            raw.imports.append(_ImportBinding(
+                                local=local_name,
+                                module=imp_path,
+                                imported="*" if alias == "." else None,
+                                is_module_alias=alias != ".",
+                            ))
+            elif ntype == "function_declaration":
                 name_node = node.child_by_field_name("name")
                 body_node = node.child_by_field_name("body")
                 if name_node is not None and body_node is not None:
@@ -2948,6 +3006,7 @@ class MultiLangProgramGraph:
         self._py_module_index: dict[str, list[str]] = {}
         self._method_index: dict[tuple[str, str], list[SymbolNode]] = {}
         self._go_dir_index: dict[tuple[str, str], list[SymbolNode]] = {}
+        self._go_pkg_files: dict[str, list[str]] = {}
         self._c_fptr_index: dict[str, list[str]] = {}
         self._call_resolve_cache: dict[tuple[str, str, str], str | None] = {}
         self._routes: tuple[RouteSpec, ...] = ()
@@ -3033,6 +3092,13 @@ class MultiLangProgramGraph:
         # O(1) suffix/method indexes: the old linear scans of all files/nodes
         # dominated large-repo build time (tens of seconds per repository).
         for rel in sorted(self._indexed_set):
+            if rel.endswith(".go"):
+                gdir = PurePosixPath(rel).parent.as_posix()
+                if gdir and gdir != ".":
+                    gparts = gdir.split("/")
+                    for i in range(len(gparts)):
+                        self._go_pkg_files.setdefault("/".join(gparts[i:]), []).append(rel)
+                continue
             if not rel.endswith(".py"):
                 continue
             parts = rel[:-3].split("/")
@@ -3209,11 +3275,32 @@ class MultiLangProgramGraph:
         )
 
     # -- reference resolution --------------------------------------------
+    def _resolve_go_package_files(self, import_spec: str) -> list[str]:
+        """Resolve a Go import path (e.g. ``github.com/org/repo/internal/mcp``) to indexed `.go` files."""
+        spec = str(import_spec or "").strip().strip('"`').rstrip("/")
+        if not spec or not self._go_pkg_files:
+            return []
+        parts = [p for p in spec.split("/") if p]
+        for i in range(len(parts)):
+            suffix = "/".join(parts[i:])
+            files = self._go_pkg_files.get(suffix)
+            if files:
+                # Require >=2 path segments if the 1-segment leaf could be ambiguous across dirs.
+                if len(parts) - i == 1:
+                    dirs = {PurePosixPath(f).parent.as_posix() for f in files}
+                    if len(dirs) > 1:
+                        return []
+                return list(files)
+        return []
+
     def _resolve_module_file(self, caller_file: str, spec: str) -> str | None:
         spec = str(spec or "").strip()
         language = _SOURCE_SUFFIX_LANG.get(PurePosixPath(caller_file).suffix.lower())
         if not spec:
             return None
+        if language == "go":
+            gfiles = self._resolve_go_package_files(spec)
+            return gfiles[0] if gfiles else None
         if language == "python":
             if spec.startswith("."):
                 dots = len(spec) - len(spec.lstrip("."))
@@ -3286,6 +3373,15 @@ class MultiLangProgramGraph:
         binding: _ImportBinding,
         parts: Sequence[str],
     ) -> str | None:
+        if _SOURCE_SUFFIX_LANG.get(PurePosixPath(caller_file).suffix.lower()) == "go":
+            gfiles = self._resolve_go_package_files(binding.module)
+            if gfiles and parts:
+                target_name = parts[-1]
+                for gf in gfiles:
+                    found = self._find_in_file(gf, target_name)
+                    if found:
+                        return found
+            return None
         module_file = self._resolve_module_file(caller_file, binding.module)
         if binding.imported == "*":
             if module_file and parts:
@@ -3462,14 +3558,19 @@ class MultiLangProgramGraph:
                 return class_matches[0].id
         if len(global_matches) == 1:
             return global_matches[0].id
-        # Import-scoped disambiguation for instance method calls (`obj.method()`)
-        # when `method` is globally non-unique: narrow to files imported by `file`.
+        # Import-scoped disambiguation for instance/service method calls (`obj.method()`)
+        # when `method` is globally non-unique: narrow to files imported by `file`
+        # (including all `.go` files inside imported Go packages).
         if len(parts) >= 2 and len(global_matches) > 1:
             imported_files: set[str] = set()
+            is_go = _SOURCE_SUFFIX_LANG.get(PurePosixPath(file).suffix.lower()) == "go"
             for binding in self._imports.get(file, ()):
-                mfile = self._resolve_module_file(file, binding.module)
-                if mfile:
-                    imported_files.add(mfile)
+                if is_go:
+                    imported_files.update(self._resolve_go_package_files(binding.module))
+                else:
+                    mfile = self._resolve_module_file(file, binding.module)
+                    if mfile:
+                        imported_files.add(mfile)
             if imported_files:
                 imp_matches = [item for item in global_matches if item.file in imported_files]
                 if len(imp_matches) == 1:
@@ -3481,6 +3582,17 @@ class MultiLangProgramGraph:
                     ]
                     if len(same_dir) == 1:
                         return same_dir[0].id
+                    # Prefer exported/public methods whose class name loosely matches receiver tail.
+                    recv_low = parts[-2].lower()
+                    recv_matches = [
+                        item for item in imp_matches
+                        if item.parent_name and (
+                            item.parent_name.lower() in recv_low
+                            or recv_low in item.parent_name.lower()
+                        )
+                    ]
+                    if len(recv_matches) == 1:
+                        return recv_matches[0].id
         return None
 
     def _resolve_c_cpp_multi(
