@@ -1685,40 +1685,65 @@ def _build_local_crash_context(
     source_root: Path,
     crash_text: str,
     *,
-    radius: int = 18,
+    radius: int = 16,
     max_frames: int = 4,
-    max_chars: int = 3800,
+    max_chars: int = 4200,
 ) -> str:
-    """Read compact source windows around project frames in an active crash log."""
+    """Read compact source windows around BOTH active crash frames and freed-by callers."""
     if not source_root or not source_root.is_dir() or not crash_text:
         return ""
     summary = parse_asan_stacks(crash_text)
-    raw_frames: list[tuple[str, dict[str, Any]]] = []
-    for fr in list(summary.get("crash_frames") or summary.get("frames") or [])[:4]:
-        raw_frames.append(("active crash", fr))
-    for fr in list(summary.get("freed_by") or [])[:10]:
-        raw_frames.append(("freed-by", fr))
+
+    def _resolve_project_frames(items: list[dict[str, Any]]) -> list[tuple[str, int, str]]:
+        out: list[tuple[str, int, str]] = []
+        for fr in items:
+            raw_file = str(fr.get("file") or "").replace("\\", "/")
+            line = int(fr.get("line") or 0)
+            func = str(fr.get("function") or "")
+            if not raw_file or line <= 0 or "llvm-project" in raw_file or "/lib/" in raw_file:
+                continue
+            rel = raw_file
+            if rel.startswith("/src/"):
+                parts = rel[5:].split("/", 1)
+                rel = parts[1] if len(parts) == 2 else parts[0]
+            rel = rel.lstrip("./").lstrip("/")
+            if (source_root / rel).is_file():
+                out.append((rel, line, func))
+        return out
+
+    crash_proj = _resolve_project_frames(
+        list(summary.get("crash_frames") or summary.get("frames") or [])[:8]
+    )
+    free_proj = _resolve_project_frames(list(summary.get("freed_by") or [])[:14])
+    # For UAFs, reserve half the frame budget for active crash sites (preferring
+    # top frame + first caller) and half for freed-by sites (preferring the
+    # outermost non-allocator caller like JS_ThrowError2 over internal free_rt!).
+    _alloc_re = re.compile(r"(?:^|_)free(?:_|$)|_dealloc|delete_object|free_gc|free_zero", re.I)
+    non_alloc_free = [f for f in free_proj if not _alloc_re.search(f[2])]
+    chosen_free = (non_alloc_free[-2:] if non_alloc_free else free_proj[:2])
+    if free_proj and free_proj[-1] not in chosen_free:
+        chosen_free = [*chosen_free[:1], free_proj[-1]]
+
+    selected: list[tuple[str, str, int, str]] = []
+    crash_quota = 2 if chosen_free else max_frames
+    # Pick top crash frame + distinct higher caller frame when available.
+    for rel, ln, fn in crash_proj:
+        if len(selected) >= crash_quota:
+            break
+        if any(s[1] == rel and abs(s[2] - ln) < 12 for s in selected):
+            continue
+        selected.append(("active crash", rel, ln, fn))
+    for rel, ln, fn in chosen_free:
+        if len(selected) >= max_frames:
+            break
+        if any(s[1] == rel and abs(s[2] - ln) < 12 for s in selected):
+            continue
+        selected.append(("freed-by", rel, ln, fn))
+
     blocks: list[str] = []
-    seen_sites: set[tuple[str, int]] = set()
     used_chars = 0
-    for label, fr in raw_frames:
-        raw_file = str(fr.get("file") or "").replace("\\", "/")
-        line = int(fr.get("line") or 0)
-        func = str(fr.get("function") or "")
-        if not raw_file or line <= 0 or "llvm-project" in raw_file or "/lib/" in raw_file:
-            continue
-        rel = raw_file
-        if rel.startswith("/src/"):
-            parts = rel[5:].split("/", 1)
-            rel = parts[1] if len(parts) == 2 else parts[0]
-        rel = rel.lstrip("./").lstrip("/")
+    for label, rel, line, func in selected:
         fpath = source_root / rel
-        if not fpath.is_file():
-            continue
-        site_key = (rel, line // 10)
-        if site_key in seen_sites:
-            continue
-        seen_sites.add(site_key)
         try:
             flines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -1734,8 +1759,6 @@ def _build_local_crash_context(
             break
         blocks.append(block)
         used_chars += len(block)
-        if len(blocks) >= max_frames:
-            break
     return "\n\n".join(blocks)
 
 

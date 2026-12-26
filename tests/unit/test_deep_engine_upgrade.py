@@ -1216,3 +1216,42 @@ def test_business_logic_2hop_barrel_reexport_links_entry_to_sink(tmp_path: Path)
     report = analyze_business_logic(tmp_path, graph=graph, query_text="evaluateAllowPolicy allowList bypass")
     pairs = {(p.entry_file, p.sink_file) for p in report.packets}
     assert ("src/agents/exec-handler.ts", "src/infra/policy-core.ts") in pairs
+
+
+def test_local_crash_context_reserves_non_allocator_freed_by_caller(tmp_path: Path) -> None:
+    """Even when 4+ crash frames precede the freed-by stack, _build_local_crash_context
+    must reserve slots for the outermost non-allocator freed-by caller."""
+    from vulnagent.verification.patch_investigator import _build_local_crash_context
+
+    src = tmp_path / "src"
+    src.mkdir()
+    lines = [f"int f_{i}(void) {{ return {i}; }}" for i in range(1, 140)]
+    lines[9] = "int crash_0(Obj *o) { return o->x; }"
+    lines[39] = "int crash_1(Obj *o) { return crash_0(o); }"
+    lines[69] = "int crash_2(Obj *o) { return crash_1(o); }"
+    lines[99] = "void js_free_rt(Obj *o) { free(o); }"
+    lines[129] = "void JS_ThrowError2(Obj *o) { js_free_rt(o); }"
+    (src / "vm.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    log = (
+        "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1000\n"
+        "    #0 0x1 in crash_0 /src/proj/vm.c:10:5\n"
+        "    #1 0x2 in crash_1 /src/proj/vm.c:40:5\n"
+        "    #2 0x3 in crash_2 /src/proj/vm.c:70:5\n"
+        "freed by thread T0 here:\n"
+        "    #0 0x4 in free /src/llvm-project/asan.cpp:52\n"
+        "    #1 0x5 in js_free_rt /src/proj/vm.c:100:5\n"
+        "    #2 0x6 in JS_ThrowError2 /src/proj/vm.c:130:5\n"
+    )
+    ctx = _build_local_crash_context(src, log, radius=1, max_frames=4)
+    assert "vm.c:10 (crash_0)" in ctx
+    assert "Active freed-by frame: vm.c:130 (JS_ThrowError2)" in ctx
+
+
+def test_synthesize_language_dictionary_emits_lua_xml_tokens() -> None:
+    from vulnagent.sandbox.grammar_seeds import synthesize_language_dictionary
+
+    lua_dict = synthesize_language_dictionary(("lua",))
+    assert '"local "' in lua_dict and '"<close>"' in lua_dict and '"..."' in lua_dict
+    xml_dict = synthesize_language_dictionary(("xml",))
+    assert '"<!ELEMENT "' in xml_dict and '"<!DOCTYPE "' in xml_dict

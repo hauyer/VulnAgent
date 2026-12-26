@@ -2561,7 +2561,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="first round (1-based) allowed to use the deep planner model",
     )
     parser.add_argument(
-        "--planner-timeout-seconds", type=float, default=120.0,
+        "--planner-timeout-seconds", type=float, default=180.0,
         help="per-request timeout for the deep planner client",
     )
     parser.add_argument(

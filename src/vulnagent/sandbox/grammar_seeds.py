@@ -417,6 +417,15 @@ _GRAMMAR_CORPUS: dict[str, tuple[bytes, ...]] = {
         b"local function e(n) if n==0 then return 1/0 + ({})[1] end return e(n-1) end return e(40)",
         b"local function u() local x=1; return function() local y=x; return function() x=y+1; return x end end end local f=u()(); return f(), f()",
         b"local t = {1,2,3}; for i=1,12 do t = {t, t, [i]=t} end; return #t",
+        # Lua 5.4 pure-core bounded stack-growth / VARARGPREP / MULTRET / tailcall / msghandler stress
+        b"local function f(n, ...) if n > 0 then return f(n-1, ..., ...) end return ... end return f(14, 1, 2)",
+        b"local function g(n, ...) if n <= 0 then return ... end local a,b,c,d,e,f,x,y = ...; return g(n-1, 1,2,3,4,5,6,7,8, ...) end return g(60, 1)",
+        b"local function h(n) if n > 0 then return h(n-1), 1, 2, 3, 4, 5, 6, 7, 8 end return 0 end return h(190)",
+        b"local function tc(n, ...) if n > 0 then local x <close> = nil; return tc(n-1, 1, 2, ...) end return ... end return tc(180, 1)",
+        b"local function m(...) return ..., ..., ..., ... end local function rec(n, ...) if n > 0 then return rec(n-1, m(...)) end return ... end return rec(7, 1, 2)",
+        b"local function up(n) local a = n; local function c() a = a + 1; if n > 0 then return up(n-1) end return a end return c() end return up(150)",
+        (b"local function big(" + b",".join(f"p{i}".encode("ascii") for i in range(190)) + b", ...) return p0, p189, ... end return big(1,2,3)"),
+        b"local a = {}; for i=1,250 do a[i] = i end; local function f(n, ...) if n > 0 then return f(n-1, a, ...) end return ... end return f(120, 1)",
         # Stdlib-enabled Lua 5.4 templates (for harnesses that open standard libraries)
         b"local t = setmetatable({}, {__index=function() return 1 end}); return t.x",
         b"local co = coroutine.create(function(a) coroutine.yield(a+1) end); coroutine.resume(co, 1)",
@@ -687,3 +696,36 @@ def generate_per_file_mutations(
         mutated = repair_format_checksums(bytes(src))
         _push(mutated)
     return out
+
+
+_LANGUAGE_DICTS: dict[str, tuple[str, ...]] = {
+    "lua": (
+        "local ", "function ", "return ", "end", "if ", "then ", "elseif ", "else ",
+        "for ", "in ", "while ", "repeat ", "until ", "do ", "goto ", "::lbl::",
+        "...", "<const>", "<close>", "_ENV", "nil", "true", "false", "and ", "or ",
+        "not ", "..", "//", "<<", ">>", "==", "~=", "<=", ">=", "()", "{}", "[]",
+    ),
+    "xml": (
+        "<?xml version='1.0'?>", "<!DOCTYPE ", "<!ELEMENT ", "<!ATTLIST ", "<!ENTITY ",
+        "#PCDATA", "EMPTY", "ANY", "#IMPLIED", "#REQUIRED", "<![CDATA[", "]]>",
+        "xmlns:", "&amp;", "&#x41;", "%pe;", "(", ")", "|", ",", "*", "+", "?",
+    ),
+    "image_exif_jpeg": (
+        "Exif\\x00\\x00", "MM\\x00*", "II*\\x00", "Apple\\x00", "Apple iOS\\x00",
+        "Canon\\x00", "Nikon\\x00", "OLYMP\\x00", "FUJIFILM", "\\xff\\xd8", "\\xff\\xe1", "\\xff\\xd9",
+    ),
+}
+
+
+def synthesize_language_dictionary(families: Sequence[str]) -> str:
+    """Emit a standard libFuzzer/AFL dictionary (quoted lines) for target format families."""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for fam in families:
+        for tok in _LANGUAGE_DICTS.get(str(fam), ()):
+            if tok in seen:
+                continue
+            seen.add(tok)
+            escaped = tok.replace('"', '\\"')
+            lines.append(f'"{escaped}"')
+    return "\n".join(lines) + ("\n" if lines else "")
