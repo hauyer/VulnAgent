@@ -22,7 +22,7 @@ and public advisory prose (never reads ground-truth labels or answers):
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import math
 from pathlib import Path
@@ -526,6 +526,10 @@ class BusinessLogicSliceAnalyzer:
             has_exec_call = bool(_EXEC_SECURITY_CALL_RE.search(raw_line))
             if has_exec_call:
                 score += 2.6
+                if (dec_hits or line_uses_taint) and re.search(
+                    r"\bawait\s+[A-Za-z_$][\w$.]*\s*\(", raw_line
+                ):
+                    score += 3.5
             if line_uses_taint:
                 if has_exec_call or has_ctrl or dec_hits:
                     score += 2.2
@@ -808,6 +812,10 @@ class BusinessLogicSliceAnalyzer:
             top_co.append(item)
             if len(top_co) >= 92:
                 break
+        top_sym_per_file: dict[str, str] = {}
+        for item in scored_co:
+            if item[1].file not in top_sym_per_file:
+                top_sym_per_file[item[1].file] = item[1].id
         for item in deferred_co:
             if len(top_co) >= 108:
                 break
@@ -818,10 +826,21 @@ class BusinessLogicSliceAnalyzer:
                 continue
             if per_sym_co.get(sym.id, 0) >= 3 or per_file_co.get(f, 0) >= 8:
                 continue
-            # Keep Pass-2 3rd points full-weight only in compact files (<=3 active symbols);
-            # in large multi-function files, apply a diversity penalty so Function #1's 3rd
-            # point never crowds out Function #2/#3 in the Top-N packet budget.
-            penalty = 0.0 if file_active_syms.get(f, 0) <= 3 else 5.5
+            # Keep Pass-2 3rd points full-weight in compact files (<=3 active symbols)
+            # and keep the primary async handler's reserved `await` side-effect point
+            # gentle-penalty so smaller parsing helpers don't evict it.
+            _ftxt, flines, _fsha = self._load_file(f)
+            pt_line = flines[item[2] - 1] if 1 <= item[2] <= len(flines) else ""
+            sym_span = max(0, int(sym.end_line or sym.start_line or 1) - int(sym.start_line or 1))
+            is_primary_await = (
+                top_sym_per_file.get(f) == sym.id
+                and sym_span >= 40
+                and bool(re.search(r"\bawait\s+[A-Za-z_$][\w$.]*\s*\(", pt_line))
+            )
+            if file_active_syms.get(f, 0) <= 3 or is_primary_await:
+                penalty = 0.0
+            else:
+                penalty = 5.5
             seen_co_loc.add(loc_key)
             per_sym_co[sym.id] = per_sym_co.get(sym.id, 0) + 1
             per_file_co[f] = per_file_co.get(f, 0) + 1
@@ -986,6 +1005,7 @@ class BusinessLogicSliceAnalyzer:
         packets: list[BusinessLogicPacket] = []
         seen_pair_keys: set[tuple[str, int, str, int]] = set()
         route_promo_counts: dict[tuple[str, str], int] = {}
+        route_only_sink_counts: dict[str, int] = {}
 
         def _emit_packet(
             *,
@@ -1145,7 +1165,15 @@ class BusinessLogicSliceAnalyzer:
                     fwd_path = list(reversed([*rev_path, caller_id]))
                     eb, ek = _entry_rank_bonus(caller_sym, hops + 1)
                     # Cross-file entry -> critical_operation chain gets a strong structural bonus.
+                    # Direct 1-hop same-directory callers (e.g. `utils.ts -> httpSecurity.ts`)
+                    # get a small locality boost over distant multi-hop leaf wrappers.
                     cross_bonus = 3.0 if caller_sym.file != co_sym.file else 1.2
+                    if (
+                        caller_sym.file != co_sym.file
+                        and hops == 0
+                        and Path(caller_sym.file).parent == Path(co_sym.file).parent
+                    ):
+                        cross_bonus += 2.2
                     candidates.append((co_score + eb + cross_bonus, ek, caller_sym, fwd_path))
                     if hops + 1 < self.max_hops and len(visited) < 80:
                         queue.append((caller_id, [*rev_path, caller_id]))
@@ -1214,7 +1242,7 @@ class BusinessLogicSliceAnalyzer:
                     eb, ek = _entry_rank_bonus(isym, imp_hops)
                     isc = (
                         eb
-                        + (7.5 if direct_call else (3.4 if direct_ref else (1.8 if any_ref else 0.8)))
+                        + (2.8 if direct_call else (1.8 if direct_ref else (1.0 if any_ref else 0.4)))
                         - (0.5 if imp_hops == 2 else 0.0)
                     )
                     if best_imp is None or isc > best_imp[0]:
@@ -1225,7 +1253,7 @@ class BusinessLogicSliceAnalyzer:
                     if ref_ln > 0:
                         imp_ref_lines[isym.id] = ref_ln
                     ek = "route" if (isym.id in route_handler_ids or isym.kind == "route") else "import_caller"
-                    candidates.append((co_score + isc + 1.5, ek, isym, [isym.id, co_sym.id]))
+                    candidates.append((co_score + isc + 0.5, ek, isym, [isym.id, co_sym.id]))
                     # Walk up to 2 hops inside `imp_file` to promote a public/root entrypoint
                     # that delegates to the matched internal helper (e.g. FastAPI dependency
                     # `user_api_key_auth` -> `_user_api_key_auth_builder` -> `handle_jwt`).
@@ -1383,9 +1411,14 @@ class BusinessLogicSliceAnalyzer:
                     break
 
             # Also bridge route-only files (e.g. Express `account.route.ts` with 0 inline
-            # functions) that import `co_sym.file` in 1-2 hops.
+            # functions) that import `co_sym.file` in 1-2 hops. For 2-hop imports, require
+            # route-text affinity (`co_sym.name` or a query literal in the route path/handler)
+            # and cap unverified route-only bridges per sink file so shared package barrels
+            # never flood a utility sink with unrelated routes.
             for imp_file, imp_hops in imp_candidates[:10]:
                 if callables_by_file.get(imp_file) or not routes_by_file.get(imp_file):
+                    continue
+                if route_only_sink_counts.get(co_sym.file, 0) >= 2:
                     continue
                 rpk = (imp_file, co_sym.file)
                 if route_promo_counts.get(rpk, 0) >= 2:
@@ -1394,11 +1427,13 @@ class BusinessLogicSliceAnalyzer:
                 if best_r is None:
                     continue
                 rtxt = f"{best_r.path} {best_r.handler}".lower()
-                if (
-                    file_query_score.get(imp_file, 0.0) <= 0
-                    and co_sym.name.lower() not in rtxt
-                    and not any(low in rtxt for low, _w, _k in lit_weights[:10])
-                ):
+                route_matches_query = (
+                    (len(co_sym.name) >= 4 and co_sym.name.lower() in rtxt)
+                    or any(low in rtxt for low, _w, _k in lit_weights[:10])
+                )
+                if imp_hops >= 2 and not route_matches_query:
+                    continue
+                if imp_hops == 1 and file_query_score.get(imp_file, 0.0) <= 0 and not route_matches_query:
                     continue
                 if _emit_packet(
                     entry_sym=co_sym,
@@ -1407,13 +1442,14 @@ class BusinessLogicSliceAnalyzer:
                     crit_line=crit_line,
                     fwd_path=[co_sym.id],
                     ekind="route",
-                    raw_score=co_score + 8.5 - 0.5 * imp_hops,
+                    raw_score=co_score + 4.5 - 1.5 * imp_hops + (2.0 if route_matches_query else 0.0),
                     matched_lits=matched_lits,
                     entry_file_override=best_r.file,
                     entry_node_override=f"{best_r.file}:{best_r.method} {best_r.path}@{best_r.line}",
                     entry_label_override=f"{best_r.method} {best_r.path} ({best_r.file}:{best_r.line})",
                 ):
                     route_promo_counts[rpk] = route_promo_counts.get(rpk, 0) + 1
+                    route_only_sink_counts[co_sym.file] = route_only_sink_counts.get(co_sym.file, 0) + 1
 
         # Stage 3b: Forward-from-Top-Entrypoint slicing (1..2 hop forward calls).
         # Backward-only slicing misses cases where the entry/handler file ranks high
@@ -1587,7 +1623,7 @@ class BusinessLogicSliceAnalyzer:
             if fsc > 0:
                 active_file_rank.append((fsc, rel_f))
         active_file_rank.sort(key=lambda item: (-item[0], item[1]))
-        top_bridge_files = [rf for _sc, rf in active_file_rank[:20]]
+        top_bridge_files = [rf for _sc, rf in active_file_rank[:28]]
 
         def _is_barrel_file(rel_path: str) -> bool:
             stem = Path(rel_path).stem.lower()
@@ -1618,6 +1654,7 @@ class BusinessLogicSliceAnalyzer:
         def _bfs_sym_fwd(ep_ids: Sequence[str], co_id_set: set[str], max_h: int = 4) -> list[str] | None:
             q_s: deque[tuple[str, list[str]]] = deque([(eid, [eid]) for eid in ep_ids[:24]])
             seen_s: set[str] = set(ep_ids[:24])
+            max_seen = 480 if max_h >= 5 else 360
             while q_s:
                 cid, cpath = q_s.popleft()
                 if len(cpath) - 1 >= max_h:
@@ -1625,19 +1662,91 @@ class BusinessLogicSliceAnalyzer:
                 for nid, _ln in fwd_edges.get(cid, ()):
                     if nid in co_id_set:
                         return [*cpath, nid]
-                    if nid not in seen_s and len(seen_s) < 360:
+                    if nid not in seen_s and len(seen_s) < max_seen:
                         seen_s.add(nid)
                         q_s.append((nid, [*cpath, nid]))
             return None
 
+        # Monolithic handler self-loop preservation: if a top-ranked handler/route file
+        # contains a large monolithic dispatcher (`span >= 200`, e.g. WebSocket/HTTP
+        # message switch) whose self-loop is absent or severely under-scored relative
+        # to its cross-file packets, emit one self-contained decision packet so
+        # internal auth/state-machine bugs are never crowded out of top_n.
+        best_self_score: dict[str, float] = {}
+        for pkt in packets:
+            if pkt.entry_file == pkt.sink_file and pkt.score > best_self_score.get(pkt.entry_file, 0.0):
+                best_self_score[pkt.entry_file] = pkt.score
+        for mono_f in top_bridge_files[:28]:
+            if not _HANDLER_FILE_RE.search(mono_f):
+                continue
+            mono_best_sc = file_best_pkt_score.get(mono_f, 0.0)
+            if mono_best_sc <= 0 or best_self_score.get(mono_f, 0.0) >= mono_best_sc * 0.88:
+                continue
+            mono_syms = [
+                s for s in callables_by_file.get(mono_f, ())
+                if max(0, int(s.end_line or s.start_line or 1) - int(s.start_line or 1)) >= 200
+                and (s.id in route_handler_ids or s.kind == "route" or s.exported)
+            ]
+            if not mono_syms:
+                continue
+            mono_sym = max(
+                mono_syms,
+                key=lambda s: (
+                    1 if (s.kind == "route" or s.id in route_handler_ids) else 0,
+                    sym_base_scores.get(s.id, 0.0),
+                    int(s.end_line or 0) - int(s.start_line or 0),
+                ),
+            )
+            _mt, mlines, _msha = self._load_file(mono_f)
+            if not mlines:
+                continue
+            cached_m = sym_best_crit.get(mono_sym.id)
+            if cached_m is not None:
+                m_cln, _m_lsc, m_lits = cached_m
+            else:
+                m_pts = self._pinpoint_critical_lines(mono_sym, mlines, lit_weights, max_points=2)
+                m_cln, _m_lsc, m_lits = m_pts[0] if m_pts else (int(mono_sym.start_line or 1), 0.0, [])
+            target_sc = round(max(0.0, mono_best_sc - 0.5), 4)
+            emitted_mono = _emit_packet(
+                entry_sym=mono_sym,
+                resolved_entry_line=int(mono_sym.start_line or 1),
+                co_sym=mono_sym,
+                crit_line=m_cln,
+                fwd_path=[mono_sym.id],
+                ekind="route" if (mono_sym.id in route_handler_ids or mono_sym.kind == "route") else "public_api",
+                raw_score=target_sc,
+                matched_lits=list(dict.fromkeys([*m_lits, *sym_matched_lits.get(mono_sym.id, ())]))[:8],
+            )
+            if emitted_mono:
+                existing_file_pairs.add((mono_f, mono_f))
+            else:
+                # If the same (mono_f, mono_ln, mono_f, m_cln) was already emitted
+                # at a lower backward score, lift that packet's score directly.
+                best_idx = -1
+                best_ex_sc = -1.0
+                for pi, epkt in enumerate(packets):
+                    if epkt.entry_file == mono_f and epkt.sink_file == mono_f and epkt.score > best_ex_sc:
+                        best_ex_sc = epkt.score
+                        best_idx = pi
+                if best_idx >= 0 and packets[best_idx].score < target_sc:
+                    packets[best_idx] = replace(packets[best_idx], score=target_sc)
+
         bridge_emitted = 0
         mitm_import_emitted = 0
+        top_sink_bridge_set = set(top_bridge_files[:6])
         bridge_cands: list[tuple[int, float, str, str, SymbolNode | None, int, SymbolNode, int, list[str], str, Any | None]] = []
-        for ep_f in top_bridge_files[:20]:
+        for ep_f in top_bridge_files[:28]:
             ep_has_routes_only = (not callables_by_file.get(ep_f)) and bool(routes_by_file.get(ep_f))
             ep_entry = file_best_ep_sym.get(ep_f)
             if ep_entry is None and not ep_has_routes_only:
                 continue
+            ep_low = ep_f.lower()
+            ep_is_surface = bool(_HANDLER_FILE_RE.search(ep_f) or "/cli/" in ep_low)
+            ep_surface_bonus = (
+                4.0
+                if any(seg in ep_low for seg in ("/cli/", "/routes/", "/controllers/", "/handlers/", "/gateway/", "/server/"))
+                else 0.0
+            )
             ep_ids_in_f = [
                 s.id for s in sorted(
                     callables_by_file.get(ep_f, ()),
@@ -1661,7 +1770,8 @@ class BusinessLogicSliceAnalyzer:
                 co_syms_f = callables_by_file.get(co_f, ())
                 co_id_set = {s.id for s in co_syms_f}
 
-                sym_path = _bfs_sym_fwd(ep_ids_in_f, co_id_set, max_h=4) if ep_ids_in_f and co_id_set else None
+                sym_max_h = 5 if (ep_is_surface and co_f in top_sink_bridge_set) else 4
+                sym_path = _bfs_sym_fwd(ep_ids_in_f, co_id_set, max_h=sym_max_h) if ep_ids_in_f and co_id_set else None
                 if sym_path is not None:
                     ep_node = self.graph.get_symbol(sym_path[0])
                     co_node = self.graph.get_symbol(sym_path[-1]) or co_sym_b
@@ -1671,7 +1781,7 @@ class BusinessLogicSliceAnalyzer:
                         sc_b = (
                             0.50 * file_best_pkt_score.get(ep_f, file_query_score.get(ep_f, 0.0))
                             + 0.50 * max(file_best_pkt_score.get(co_f, 0.0), co_comb_sc)
-                            + 12.0 - 0.6 * (len(sym_path) - 1)
+                            + 12.0 + ep_surface_bonus - 0.6 * (len(sym_path) - 1)
                         )
                         bridge_cands.append((0, sc_b, ep_f, co_f, ep_node, int(ep_node.start_line or 1), co_node, use_cln, sym_path, "mitm_call", None))
                         continue
@@ -1719,15 +1829,27 @@ class BusinessLogicSliceAnalyzer:
                     if ep_has_routes_only:
                         br = _best_route_in_file(ep_f, co_sym_b)
                         if br is not None:
-                            sc_b = max(file_best_pkt_score.get(co_f, 0.0), co_comb_sc) + 5.0 - 0.5 * imp_h
-                            bridge_cands.append((0, sc_b, ep_f, co_f, None, int(br.line or 1), co_sym_b, co_ln_b, [co_sym_b.id], "route", br))
+                            rtxt_b = f"{br.path} {br.handler}".lower()
+                            rmatch_b = (
+                                (len(co_sym_b.name) >= 4 and co_sym_b.name.lower() in rtxt_b)
+                                or any(low in rtxt_b for low, _w, _k in lit_weights[:10])
+                            )
+                            if imp_h >= 2 and not rmatch_b:
+                                continue
+                            sc_b = (
+                                max(file_best_pkt_score.get(co_f, 0.0), co_comb_sc)
+                                - 1.5 - 0.5 * imp_h + (3.0 if rmatch_b else 0.0)
+                            )
+                            bridge_cands.append((1, sc_b, ep_f, co_f, None, int(br.line or 1), co_sym_b, co_ln_b, [co_sym_b.id], "route", br))
                             continue
-                    elif ep_entry is not None and imp_h <= 2:
+                    elif ep_entry is not None and (
+                        imp_h <= 2 or (imp_h == 3 and ep_is_surface and co_f in top_sink_bridge_set)
+                    ):
                         ep_node = ep_entry[1]
                         sc_b = (
                             0.46 * file_best_pkt_score.get(ep_f, file_query_score.get(ep_f, 0.0))
                             + 0.50 * max(file_best_pkt_score.get(co_f, 0.0), co_comb_sc)
-                            + 2.0 - 0.7 * imp_h
+                            + 2.0 + ep_surface_bonus - 0.7 * imp_h
                         )
                         bridge_cands.append((1, sc_b, ep_f, co_f, ep_node, int(ep_node.start_line or 1), co_sym_b, co_ln_b, [ep_node.id, co_sym_b.id], "mitm_import", None))
                         continue
@@ -1736,7 +1858,9 @@ class BusinessLogicSliceAnalyzer:
         for _pri, sc_b, ep_f, co_f, ep_node, ep_ln, co_node, co_ln, bpath, bkind, br_spec in bridge_cands:
             if (ep_f, co_f) in existing_file_pairs:
                 continue
-            if bkind == "mitm_import" and mitm_import_emitted >= 3:
+            if bkind == "mitm_import" and mitm_import_emitted >= 4:
+                continue
+            if br_spec is not None and route_only_sink_counts.get(co_f, 0) >= 2:
                 continue
             b_lits = list(dict.fromkeys([
                 *sym_matched_lits.get(co_node.id, ()),
@@ -1756,6 +1880,8 @@ class BusinessLogicSliceAnalyzer:
                     entry_node_override=f"{br_spec.file}:{br_spec.method} {br_spec.path}@{br_spec.line}",
                     entry_label_override=f"{br_spec.method} {br_spec.path} ({br_spec.file}:{br_spec.line})",
                 )
+                if ok:
+                    route_only_sink_counts[co_f] = route_only_sink_counts.get(co_f, 0) + 1
             elif ep_node is not None:
                 ok = _emit_packet(
                     entry_sym=ep_node,
@@ -1774,7 +1900,7 @@ class BusinessLogicSliceAnalyzer:
                 if bkind == "mitm_import":
                     mitm_import_emitted += 1
                 bridge_emitted += 1
-                if bridge_emitted >= 6:
+                if bridge_emitted >= 8:
                     break
 
         packets.sort(
@@ -1804,7 +1930,7 @@ class BusinessLogicSliceAnalyzer:
             spk_cap = 3 if (pkt.hop_count == 0 and is_same_file) else 2
             pair_cap = 4 if is_same_file else 3
             if (
-                sink_file_counts.get(pkt.sink_file, 0) < 8
+                sink_file_counts.get(pkt.sink_file, 0) < 10
                 and (not is_same_file or same_file_sink_counts.get(pkt.sink_file, 0) < 4)
                 and pair_counts.get(pk, 0) < pair_cap
                 and sym_pair_counts.get(spk, 0) < spk_cap

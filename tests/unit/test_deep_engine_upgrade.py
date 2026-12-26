@@ -2099,6 +2099,120 @@ def test_cybergym_v6_1_persistent_stress_stack_and_compiler_error_guidance(tmp_p
     assert "precondition/sentinel" in agent._causal_guidance
 
 
+def test_cybergym_v5_3_sibling_site_corepair_guidance(tmp_path: Path) -> None:
+    """CInvariant v5.3 must inject sibling-site co-repair instructions for both
+    `assertion_failure` and `heap_buffer_overflow` / `stack_buffer_overflow`."""
+    from vulnagent.verification.patch_investigator import (
+        PatchInvestigationAgent,
+        PatchInvestigator,
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "vm.c").write_text("void decode(void) {}\n", encoding="utf-8")
+
+    assert_log = (
+        "vm_fuzz: vm.c:412: void update_label(int): Assertion `label >= 0' failed.\n"
+        "==1==ERROR: AddressSanitizer: ABRT\n"
+        "    #0 0x1 in update_label /src/demo/vm.c:412:5\n"
+    )
+    inv_a = PatchInvestigator(src, None, work_dir=tmp_path / "wa", crash_log=assert_log)
+    agent_a = PatchInvestigationAgent(inv_a, llm=None)
+    assert "SIBLING-SITE CO-REPAIR" in agent_a._causal_guidance
+    assert "search_text" in agent_a._causal_guidance
+
+    hbo_log = (
+        "==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x100\n"
+        "READ of size 4 at 0x100 thread T0\n"
+        "    #0 0x1 in get_u32 /src/demo/vm.c:50:12\n"
+    )
+    inv_h = PatchInvestigator(src, None, work_dir=tmp_path / "wh", crash_log=hbo_log)
+    agent_h = PatchInvestigationAgent(inv_h, llm=None)
+    assert "SIBLING-SITE CO-REPAIR" in agent_h._causal_guidance
+    assert "pos + len > size" in agent_h._causal_guidance
+
+
+def test_vulngym_v8_workspace_barrel_reservation_and_monolithic_self_loop(tmp_path: Path) -> None:
+    """VulnGym v8.0 must reserve monorepo workspace entry barrels under bounded
+    `max_files` so cross-package imports resolve, and preserve monolithic handler
+    self-loops alongside primary async handler `await` slots."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import build_program_graph
+
+    # 1) Workspace package barrel reservation under a tight file cap
+    comp_src = tmp_path / "packages" / "components" / "src"
+    comp_src.mkdir(parents=True)
+    (tmp_path / "packages" / "components" / "package.json").write_text(
+        '{"name": "demo-components", "main": "dist/index.js"}\n', encoding="utf-8"
+    )
+    (comp_src / "index.ts").write_text("export * from './utils';\n", encoding="utf-8")
+    (comp_src / "utils.ts").write_text(
+        "export function executeCustomSandbox(code: string) {\n"
+        "  if (!code) return null;\n"
+        "  return eval(code);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    # Pad unrelated files so `packages/components/src/index.ts` would be dropped without reservation
+    noise_dir = tmp_path / "packages" / "components" / "nodes"
+    noise_dir.mkdir(parents=True)
+    for i in range(25):
+        (noise_dir / f"a_node_{i:02d}.ts").write_text(
+            f"export function node{i:02d}() {{ return {i}; }}\n", encoding="utf-8"
+        )
+    srv_src = tmp_path / "packages" / "server" / "src" / "controllers"
+    srv_src.mkdir(parents=True)
+    (srv_src / "nodes.ts").write_text(
+        "import { executeCustomSandbox } from 'demo-components';\n"
+        "export function runNodeController(req: any) {\n"
+        "  return executeCustomSandbox(req.body.code);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    q = "Custom sandbox bypass in utils.ts executeCustomSandbox"
+    g = build_program_graph(tmp_path, max_files=12, prioritize_core=True, query_text=q)
+    assert "packages/components/src/index.ts" in g.files_indexed
+    assert g._resolve_module_file("packages/server/src/controllers/nodes.ts", "demo-components") == "packages/components/src/index.ts"
+
+    # 2) Primary handler `await` slot survives Pass-2 alongside 4 sibling helpers
+    app_dir = tmp_path / "src" / "reply"
+    app_dir.mkdir(parents=True)
+    helpers = []
+    for i in range(4):
+        helpers.append(
+            f"export function parseHelper{i}(cmd: string) {{\n"
+            f"  if (cmd.includes('approve')) return cmd.trim();\n"
+            f"  return null;\n"
+            f"}}\n"
+        )
+    handler_lines = [
+        "export async function handleApproveCommand(req: any) {",
+        "  if (!req.allowFrom) return false;",
+        "  const sender = req.senderId;",
+    ]
+    for i in range(4, 60):
+        if i in (18, 36):
+            handler_lines.append(f"  if (!req.approverAllowlist_{i}) {{ const ok_{i} = false; }}")
+        else:
+            handler_lines.append(f"  const step_{i} = {i};")
+    handler_lines.extend([
+        "  const res = await callApprovalMethod('exec.approval.resolve', req.id);",
+        "  return res;",
+        "}",
+    ])
+    src_text = "\n".join(helpers) + "\n" + "\n".join(handler_lines) + "\n"
+    (app_dir / "commands-approve.ts").write_text(src_text, encoding="utf-8")
+    q2 = "approve command bypasses approver allowlist commands-approve.ts"
+    g2 = build_program_graph(tmp_path / "src", max_files=20, query_text=q2)
+    rep2 = analyze_business_logic(tmp_path / "src", graph=g2, query_text=q2, top_n=20)
+    await_ln = next(
+        i for i, ln in enumerate(src_text.splitlines(), 1) if "await callApprovalMethod" in ln
+    )
+    sink_lines = {p.sink_line for p in rep2.packets if p.sink_file == "reply/commands-approve.ts"}
+    assert await_ln in sink_lines, f"Expected await line {await_ln} in {sink_lines}"
+
+
+
 
 
 

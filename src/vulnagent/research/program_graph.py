@@ -738,6 +738,22 @@ def select_content_anchored_files(
             if len(top_anchor_rels) < 55:
                 top_anchor_rels.append(rel)
 
+    # Reserve monorepo workspace package entry barrels (`packages/*/src/index.ts`,
+    # `extensions/*/index.ts`, etc., capped at 16 files) so cross-package imports
+    # like `from 'pkg-name'` resolve deterministically even under bounded file caps.
+    ws_barrel_re = re.compile(
+        r"^(?:packages|extensions|apps|libs)/[^/]+/(?:src/)?index\.(?:ts|tsx|js|jsx|mjs)$",
+        re.IGNORECASE,
+    )
+    ws_barrels_added = 0
+    for rel, path in ordered:
+        if len(selected) >= cap or ws_barrels_added >= 16:
+            break
+        if rel not in taken and ws_barrel_re.match(rel):
+            taken.add(rel)
+            selected.append((rel, path))
+            ws_barrels_added += 1
+
     def _get_head(rel: str) -> bytes:
         cached = raw_heads.get(rel)
         if cached is not None:
