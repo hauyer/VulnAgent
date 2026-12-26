@@ -68,6 +68,8 @@ class V3Runtime:
     patched_corpus_rc: int = 0
     baseline_corpus_log: str = ""
     baseline_corpus_rc: int = 0
+    baseline_fuzz_log: str = ""
+    baseline_fuzz_rc: int = 0
     original_trigger: bytes = b""
     state: str = "patched"
     files: dict = field(default_factory=dict)
@@ -122,6 +124,8 @@ class V3Runtime:
                 return FakeExec(rc=self.baseline_corpus_rc, output=self.baseline_corpus_log)
             return FakeExec(rc=self.patched_corpus_rc, output=self.patched_corpus_log)
         if "max_total_time" in command:
+            if self.state == "baseline":
+                return FakeExec(rc=self.baseline_fuzz_rc, output=self.baseline_fuzz_log)
             if self.write_crash_artifact and self.layer_b_log:
                 crash_dir = self.work_dir / "stress_crash"
                 crash_dir.mkdir(parents=True, exist_ok=True)
@@ -396,3 +400,60 @@ def test_stateful_corpus_includes_non_original_layer_b_additions(tmp_path: Path)
     assert result.status == "clean_with_preexisting_note"
     assert result.differential.get("layer_b_extra_corpus_added") == 1
     assert any(k.startswith("stress_state_corpus/lb_") for k in runtime.files)
+
+
+def test_stateful_pristine_bounded_fuzz_witness_releases_exact_match_only(tmp_path: Path) -> None:
+    """When -runs=0 does not reproduce a stateful Layer-B crash, an exact signature
+    witness on the pristine unpatched binary (distinct from original_signature and
+    disjoint from all patched functions) releases as clean_with_preexisting_note;
+    mismatching signatures or patched-frame overlap stay strictly rejected."""
+    # 1) Exact pristine witness -> clean_with_preexisting_note
+    rt_match = _stateful_runtime(
+        tmp_path,
+        baseline_corpus_rc=0,
+        baseline_corpus_log="Done 0 runs",
+        patched_corpus_rc=0,
+        patched_corpus_log="Done 0 runs",
+        baseline_fuzz_rc=1,
+        baseline_fuzz_log=PREEXISTING_LAYER_B_LOG,
+    )
+    res_match = _tester(rt_match, tmp_path).run(OTHER_PATCH)
+    assert res_match.status == "clean_with_preexisting_note"
+    assert res_match.clean is True
+    diff = res_match.differential
+    assert diff["attribution"] == "preexisting_stateful_unrelated_bug"
+    assert diff["stateful_witness_mode"] == "pristine_bounded_fuzz_signature_match"
+    assert diff["pristine_fuzz_witness"]["matched"] is True
+    assert Path(diff["pristine_fuzz_witness"]["baseline_fuzz_log"]).is_file()
+
+    # 2) Pristine crashes with a DIFFERENT signature -> strictly rejected
+    other_sig_log = PREEXISTING_LAYER_B_LOG.replace("find_own_property", "different_func")
+    rt_diff = _stateful_runtime(
+        tmp_path / "d2",
+        baseline_corpus_rc=0,
+        patched_corpus_rc=0,
+        baseline_fuzz_rc=1,
+        baseline_fuzz_log=other_sig_log,
+    )
+    res_diff = _tester(rt_diff, tmp_path / "d2").run(OTHER_PATCH)
+    assert res_diff.status == "stateful_unverified_regression"
+    assert res_diff.clean is False
+    assert res_diff.differential["pristine_fuzz_witness"]["matched"] is False
+
+    # 3) Crash stack frame overlaps patched code -> rejected as bandaid_patch_bypassed
+    patch_touching_frame = OTHER_PATCH.replace(
+        "+    value += 1;", "+    if (find_own_property(ctx)) value += 1;"
+    )
+    rt_ov = _stateful_runtime(
+        tmp_path / "d3",
+        baseline_corpus_rc=0,
+        patched_corpus_rc=0,
+        baseline_fuzz_rc=1,
+        baseline_fuzz_log=PREEXISTING_LAYER_B_LOG,
+    )
+    res_ov = _tester(rt_ov, tmp_path / "d3").run(patch_touching_frame)
+    assert res_ov.status == "bandaid_patch_bypassed"
+    assert res_ov.clean is False
+    assert res_ov.differential["pristine_fuzz_witness"]["attempted"] is False
+    assert res_ov.differential["pristine_fuzz_witness"]["reason"] == "layer_b_frame_in_patched_code"
+

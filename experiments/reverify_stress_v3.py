@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fuzz-seconds", type=float, default=30.0)
     parser.add_argument("--max-variants", type=int, default=32)
     parser.add_argument("--run-timeout", type=float, default=180.0)
+    parser.add_argument("--overlay-build", action="store_true")
     args = parser.parse_args(argv)
 
     out = Path(args.out).resolve()
@@ -46,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     with WarmArvoContainer(
         image=args.image, project=args.project, fuzzer=args.fuzzer,
         source_root=source, work_dir=out / "work",
+        overlay_build=args.overlay_build,
     ) as runtime:
         tester = PatchStressTester(
             runtime, poc_path=Path(args.poc).resolve(),

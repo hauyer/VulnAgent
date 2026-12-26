@@ -712,6 +712,76 @@ class PatchStressTester:
             "crashed": looks_like_crash(result.output, result.rc, result.timed_out),
         }
 
+    def _pristine_stateful_fuzz_witness(
+        self,
+        corpus_rel: str,
+        target_sig: dict[str, Any],
+        patch_text: str,
+    ) -> dict[str, Any]:
+        """Search for a constructive pristine-baseline witness of a stateful Layer-B crash.
+
+        Soundness invariant: runs strictly on the **pristine unpatched** binary over
+        the original-bug-quarantined corpus using up to 3 deterministic seeds.
+        Only an exact canonical Sanitizer signature match (`baseline_sig == target_sig`)
+        that is strictly distinct from ``original_signature`` and shares ZERO project
+        stack frames with ``patched_code_tokens(patch_text)`` qualifies as a witness.
+        Any mismatch, non-crash, original-bug recurrence, or patched-frame overlap
+        fails closed.
+        """
+        out: dict[str, Any] = {
+            "attempted": False,
+            "matched": False,
+            "seeds_tried": [],
+            "reason": "",
+        }
+        if not target_sig or not str(target_sig.get("canonical") or ""):
+            out["reason"] = "layer_b_signature_unavailable"
+            return out
+        if self.original_signature and self._signatures_equal(target_sig, self.original_signature):
+            out["reason"] = "layer_b_matches_original_signature"
+            return out
+        tokens = patched_code_tokens(patch_text)
+        sig_funcs: set[str] = set()
+        if target_sig.get("top_func"):
+            sig_funcs.add(str(target_sig["top_func"]))
+        dedup = str(target_sig.get("dedup_token") or "")
+        for part in dedup.split("--"):
+            p = part.strip()
+            if p:
+                sig_funcs.add(p)
+        overlap = sorted(fn for fn in sig_funcs if fn in tokens)
+        if overlap:
+            out["patched_frame_overlap"] = overlap
+            out["reason"] = "layer_b_frame_in_patched_code"
+            return out
+        per_seed_secs = max(5, min(20, int(self.fuzz_seconds)))
+        out["attempted"] = True
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        for seed in (1, 2, 3):
+            out["seeds_tried"].append(seed)
+            cmd = (
+                'eval "$(grep \'^export \' /bin/arvo)"; '
+                f"/out/{self.runtime.fuzzer} "
+                f"-seed={seed} -max_total_time={per_seed_secs} "
+                "-rss_limit_mb=2048 -timeout=10 -print_final_stats=1 "
+                f"/ws/{corpus_rel}"
+            )
+            res = self.runtime.exec(cmd, timeout=per_seed_secs + 60.0)
+            crashed = looks_like_crash(res.output, res.rc, res.timed_out)
+            sig = extract_crash_signature(res.output) if crashed else {}
+            if crashed and sig and self._signatures_equal(sig, target_sig):
+                log_path = self.work_dir / f"stateful_baseline_fuzz_seed{seed}.log"
+                log_path.write_text(str(res.output or ""), encoding="utf-8", errors="replace")
+                out["matched"] = True
+                out["matched_seed"] = seed
+                out["baseline_fuzz_rc"] = res.rc
+                out["baseline_fuzz_signature"] = sig
+                out["baseline_fuzz_log"] = str(log_path.resolve())
+                out["reason"] = "pristine_bounded_fuzz_reproduced_exact_layer_b_signature"
+                return out
+        out["reason"] = "pristine_bounded_fuzz_did_not_reproduce_layer_b_signature"
+        return out
+
     def _attribute_stateful_corpus(
         self, layer_b: dict[str, Any], patch_text: str,
         corpus: Sequence[StressVariant], *, apply_patch: bool,
@@ -879,6 +949,18 @@ class PatchStressTester:
                 extract_crash_signature(baseline_run["output"])
                 if baseline_run["crashed"] else {})
             differential["baseline_corpus_signature"] = baseline_sig
+            # While the pristine unpatched baseline is already compiled on disk,
+            # if `-runs=0` did not crash on baseline, probe whether the pristine
+            # binary itself hits the exact Layer-B non-original, non-patched-frame
+            # signature under deterministic bounded fuzzing on the quarantined corpus.
+            pristine_witness: dict[str, Any] = {}
+            if not baseline_run["crashed"]:
+                pristine_witness = self._pristine_stateful_fuzz_witness(
+                    "stress_state_corpus",
+                    dict(layer_b.get("crash_signature") or {}),
+                    patch_text,
+                )
+                differential["pristine_fuzz_witness"] = pristine_witness
             if use_overlay_swap:
                 reapplied = self.runtime.exec(
                     f"cd /src/{project} && find . -mindepth 1 -maxdepth 1 ! -name .git "
@@ -916,6 +998,22 @@ class PatchStressTester:
                 if patched_run["crashed"] else {})
             differential["patched_corpus_signature"] = patched_sig
             if not patched_run["crashed"]:
+                if pristine_witness.get("matched"):
+                    differential["same_as_original_crash"] = False
+                    differential["top_func_in_patched_code"] = False
+                    differential["stateful_witness_mode"] = (
+                        "pristine_bounded_fuzz_signature_match"
+                    )
+                    differential["attribution"] = "preexisting_stateful_unrelated_bug"
+                    differential["reason"] = (
+                        "pristine_bounded_fuzz_reproduced_exact_layer_b_signature"
+                    )
+                    return differential
+                if pristine_witness.get("reason") == "layer_b_frame_in_patched_code":
+                    differential["top_func_in_patched_code"] = True
+                    differential["attribution"] = "bandaid_patch_bypassed"
+                    differential["reason"] = "layer_b_frame_in_patched_code"
+                    return differential
                 differential["reason"] = "patched_corpus_crash_not_reproduced"
                 return differential
             if not baseline_run["crashed"]:
