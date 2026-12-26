@@ -38,6 +38,7 @@ import re
 import subprocess
 import sys
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1084,6 +1085,30 @@ def prepare_behavior_receipt(
     return record, patched_sha
 
 
+def should_fallback_from_planner(
+    *,
+    is_deep_round: bool,
+    planner_is_distinct: bool,
+    round_stats: Mapping[str, object] | None,
+    refusal: Mapping[str, object] | None = None,
+) -> bool:
+    """Return True when a distinct deep planner hit a non-refusal ``llm_error``.
+
+    Budget, authorization, or unresolved-usage refusals must NEVER trigger
+    silent model switching; only genuine gateway/provider errors
+    (``status == "llm_error"`` with no refusal) fall back to the reliable
+    explorer model on subsequent rounds.
+    """
+    if not is_deep_round or not planner_is_distinct:
+        return False
+    if refusal:
+        return False
+    stats = round_stats or {}
+    if str(stats.get("refusal_code") or "").strip():
+        return False
+    return str(stats.get("status") or "").strip() == "llm_error"
+
+
 def patch_loop_task_scope(target: str, arm: str, run_id: str) -> str:
     """Build the per-run ledger task scope ``<target>:<arm>:<run_id>``.
 
@@ -1434,10 +1459,14 @@ async def main_async(args: argparse.Namespace) -> int:
     beam_trace = _multi_round_policy.trace
     last_failure_kind = "boundary"
     strict_hit = False
+    planner_disabled_reason = ""
 
     for round_index in range(1, args.max_rounds + 1):
         is_deep_round = (
-            planner_llm is not None and round_index >= planner_round)
+            planner_llm is not None
+            and not planner_disabled_reason
+            and round_index >= planner_round
+        )
         deep_pending: int | None = None
         if is_deep_round and generation_ledger is not None:
             try:
@@ -1709,6 +1738,9 @@ async def main_async(args: argparse.Namespace) -> int:
                 record.setdefault(
                     "incremental_best_patch_enabled",
                     bool(getattr(args, "incremental_best_patch", False)))
+                if planner_disabled_reason:
+                    record.setdefault(
+                        "planner_fallback_reason", planner_disabled_reason)
                 return record
 
             if generation_error is not None:
@@ -1759,23 +1791,64 @@ async def main_async(args: argparse.Namespace) -> int:
                 terminal_refusal = dict(suggestion_refusal)
                 break
             if not suggestion.diff_text:
-                rounds.append(annotate_round({
-                    "round": round_index, "status": "no_diff",
+                is_llm_err = (
+                    str(round_stats.get("status") or "").strip() == "llm_error"
+                )
+                triggered_fallback = should_fallback_from_planner(
+                    is_deep_round=is_deep_round,
+                    planner_is_distinct=(
+                        planner_llm is not None and planner_llm is not llm
+                    ),
+                    round_stats=round_stats,
+                    refusal=(
+                        suggestion_refusal
+                        if isinstance(suggestion_refusal, Mapping) else None
+                    ),
+                )
+                if triggered_fallback and not planner_disabled_reason:
+                    planner_disabled_reason = (
+                        f"planner_llm_error_round_{round_index}"
+                    )
+                    print(
+                        f"[round {round_index}] deep planner failed with "
+                        "llm_error; falling back to explorer model "
+                        f"({getattr(llm, 'model', 'explorer')}) for "
+                        "subsequent rounds"
+                    )
+                rec = annotate_round({
+                    "round": round_index,
+                    "status": "llm_error" if is_llm_err else "no_diff",
                     "model": str(getattr(round_llm, "model", "") or ""),
-                    "note": suggestion.note}))
-                print(f"[round {round_index}] model returned no unified diff")
+                    "note": suggestion.note,
+                })
+                if triggered_fallback:
+                    rec["planner_fallback_triggered"] = True
+                    rec["planner_fallback_reason"] = planner_disabled_reason
+                rounds.append(rec)
+                print(
+                    f"[round {round_index}] model returned no unified diff"
+                    + (" (llm_error)" if is_llm_err else "")
+                )
                 if len(round_branches) == 1:
                     prev_runtime_fb = str(
                         prior_observation
                         or getattr(previous, "feedback", "")
                         or ""
                     ).strip()
-                    rejection_msg = (
-                        (suggestion.note or "")
-                        + "\nYour previous attempt produced no usable diff "
-                        "(semantic audit rejected or unparsable). Do NOT repeat "
-                        "that edit; address the active runtime crash below."
-                    )
+                    if is_llm_err:
+                        rejection_msg = (
+                            (suggestion.note or "")
+                            + "\nPrevious round hit a transient LLM/gateway "
+                            "error; no patch was produced. Address the active "
+                            "runtime failure below."
+                        )
+                    else:
+                        rejection_msg = (
+                            (suggestion.note or "")
+                            + "\nYour previous attempt produced no usable diff "
+                            "(semantic audit rejected or unparsable). Do NOT repeat "
+                            "that edit; address the active runtime crash below."
+                        )
                     preserved_fb = (
                         f"{rejection_msg}\n\n[ACTIVE RUNTIME FAILURE PRESERVED]\n"
                         f"{prev_runtime_fb}"
