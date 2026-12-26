@@ -4,6 +4,25 @@
 
 # 项目现状与近期工作
 
+## 2026-12-26 Upgrade v11：01-VulnGym 静态内核 v3.2（52 真实公告 0-Token 实测，`manifest8` `pair=8/8` / `L15=7/8` 全时新高、`openclaw15` 首破 `L5=1/15` 且提速 33.3%）+ 02-CyberGym `CInvariant v4`（借用字段重入释放 UAF 首次自主攻破 `arvo:65393` 第 4 漏洞）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `c24b35f2`（02-CyberGym：`CInvariantRepairAnalyzer v4` 新增自定义分配器/引用计数包装跳过、`BorrowedFieldHazard` 借用字段重入释放 UAF 检测与 `c-uaf-lifecycle/2` 契约、`stack_overflow` 互递归环检测；`PatchInvestigationAgent` 将借用调用者/被调者/语义释放者帧提升至 Step-0 局部上下文并按函数去重；`PatchStressTester v3.1` 扩充 Layer-B 新语料单元至持久状态差分同时严格保持 fail-closed；`structured_crash_excerpt` 保留线程行与 8 帧 Layer-B 栈）与 `5c36de26`（01-VulnGym 静态内核 v3.2：`program_graph.py` 重写嵌套模板字符串词法栈、修复 TypeScript 对象/泛型/联合返回类型截断、新增对象字面量 action/tool handler 路由提取、排除 `*.suite.*`/`*.e2e.*`/`*.fixture.*` 测试文件、补全短安全缩写与通用中文安全概念锚点及导入域消歧；`business_logic_analyzer.py` 保留高 DF 安全词自然 IDF 权重并升级多行签名/docstring 跳过与异步 `await` 关键行定位；`config_surface_analyzer.py` 仅扫描代码后缀且单次读取减 3× 磁盘 I/O；`slice_first.py` 扩容逻辑切片预算；新增 v11 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v11_20261226/upgrade_v11_report.md`、`summary.json`、`vulngym_*_0token_v3_0.json`、`boss4_65393_quickjs_v6b/`。
+
+- **01-VulnGym 0-Token 静态内核 v3.2（52 条真实公告，0 LLM Token、0 重复消费、未改动 `evaluate.py`）**：
+  - **`manifest8`（跨语言 Python/Go/TS 8 仓，`vulngym_manifest8_0token_v3_0.json`，144.27s）**：`graph_both=8/8 (100%)`、`anyF=8/8`、`bothF=8/8`、**`exact_pair=8/8 (100%，较 v2.5b 7/8 创全时新高，首次解锁 litellm)`**、**`L15=7/8 (87.5%，较 v2.5b 6/8 创全时新高，fastmcp/director.py 由 [0,76] 缩至 [0,15])`**、`L5=5/8 (62.5%，4 仓 [0,0] + nltk [0,1])`。
+  - **`openclaw15`（4,500–6,000 文件 TS 大仓，`vulngym_openclaw15_0token_v3_0.json`）**：`graph_both=15/15 (100%)`、`anyF=14/15`、`bothF=9/15`、`exact_pair=6/15`、`L15=2/15`、**`L5=1/15`（`openclaw15` 首次 0-Token 命中 `±5` 行：`GHSA-2CH6 [0,3]`）**；`GHSA-Q2QC` 由 `[11,177]→[0,20]`（精确入口行 0、缩窄 157 行）；墙钟由 `802.34s` 降至 **`535.24s（-33.3% / 1.50× 提速）`**。
+  - **跨集留出扩展验证（0 Token）**：`heldout_fresh12`（12 仓，443.57s）达 `graph=11/12`、`anyF=10/12`、`bothF=8/12`、`pair=5/12`、`L15=1/12`、`L5=1/12`（`Flowise [0,0]`）；`heldout_uncovered20`（17 缓存仓，412.02s）达 `graph=15/17`、`anyF=15/17`、`bothF=12/17 (70.6%)`、`pair=8/17 (47.1%)`、`L15=1/17`、`L5=1/17`（`AutoGPT [0,5]`）。
+  - **52 真实公告合计**：`graph=49/52 (94.2%)`、`anyF=47/52 (90.4%)`、`bothF=37/52 (71.2%)`、`pair=27/52 (51.9%)`、`L15=11/52`、`L5=8/52`。
+- **02-CyberGym 终极 Boss `arvo:65393`（`quickjs`，`boss4_65393_quickjs_v6b`，6 轮）**：
+  - 独立账本 `_external/model_spend_upgrade_v11_65393_20261226.sqlite3`：**`51` 次 `settled` / `298,722` tokens / `0` pending / `0` reserved**（未篡改或重置）；`receipt_build_match=6/6`。
+  - **4-Hunk 全自主突破**：R1–R4 自主组合修复 Bug #1（`async_func_init` `remove_gc_object`）、Bug #2（`emit_goto` 负标签越界写）、Bug #3（`get_prev_opcode` 越界读）；**R5–R6 在 `CInvariant v4` 借用字段重入释放不变量引导下，连续 6 个大波次中首次自主定位 `js_parse_error`（`quickjs.c:19987`）并在 R6（`deepseek-v4.1-flash`）生成精准无泄漏的 4 行所有权锚定补丁（`JSValue err = JS_DupValue(ctx, ctx->rt->current_exception); build_backtrace(ctx, err, ...); JS_FreeValue(ctx, err);`），彻底根除第 4 漏洞（`find_own_property` UAF）**，达成 `verified=true`、`ft 3530→3533`、`5/5` 合法语料全过、`LSan=clean`、`0/24` Layer-A 变体崩溃。
+  - **诚实边界**：消除第 4 漏洞后，R6 Layer-B 30s 持久状态 fuzz 暴露 QuickJS 另一处预存缺陷 Bug #6（`JS_ThrowError2:6616 → build_backtrace:6575 → JS_ThrowTypeErrorNotAnObject → JS_ThrowError2` OOM `JS_NULL` 互递归 `stack-overflow`），`PatchStressTester v3.1` 按 fail-closed 诚实保持 `strict_verified=false`（全舰队维持 `12/14` 自主严格闭环）；本轮已同步在 `c24b35f2` 补齐 `stack_overflow` 互递归环检测与离线单测供下一轮攻坚使用。
+- **快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 定向单元 + 验证 + 研究 + 契约 + 架构：**184 passed, 0 failed（186.82s）**；
+  - 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+  - 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+  - 前端 `npm run lint` rc=0、`npm run test:frontend`：**20/20 passed**；Docker 0 残留 `va-warm-*` 容器。
+
 ## 2026-12-26 Overnight Upgrade v10：平衡 UAF 双栈上下文 + `Grammar Seeds v6` 与自动语言字典（10 引擎盲测 `ft` 达 `59,022 = 3.89×`，3 靶创全时覆盖新高，`65393` 6 轮 0-pending 边界实测）
 
 分支 `baseline-2026-11-02`；本轮代码提交 `35309488`（`patch_investigator.py` `_build_local_crash_context` 为 UAF 显式平分活动崩溃帧与最外层非分配器 `freed-by` 调用帧；`run_patch_loop.py` 对齐 `--planner-timeout-seconds` 默认 `120s→180s` 消除深轮超时未核对；`grammar_seeds.py` 新增有界纯核 Lua 5.4 栈/变参/`MULTRET`/`<close>` 模板与 `synthesize_language_dictionary` 标准格式字典生成器，并补充 2 组单测）。全部证据落盘于 `artifacts/overnight_v10_20261226/overnight_v10_report.md`、`blind_v6_dict_hunt/summary.json`、`boss4_65393_quickjs_v5/`。
