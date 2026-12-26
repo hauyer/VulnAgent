@@ -4,6 +4,24 @@
 
 # 项目现状与近期工作
 
+## 2026-12-26 Upgrade v15：02-CyberGym `CInvariant v5.2` + 增量基持久崩溃栈保活（`arvo:65393` QuickJS v10 十轮 0-pending 首次攻克历史性 `JS_ThrowError2` 互递归栈溢出，单链全自主 9-Hunk 连续根除 8 处独立真实缺陷）+ 01-VulnGym 静态内核 v7.1（52 真实公告 0-Token 全维零回退新高：`anyF=48/52 (92.3%)`、`bothF=39/52 (75.0%)`、`openclaw15 15/15 anyF`）
+
+分支 `baseline-2026-11-02`；本轮代码提交 `0a155829`（02-CyberGym：`experiments/run_patch_loop.py` 新增 `merge_incremental_stress_feedback` 在 `stress_variant_repair` 增量基上持久化活动 Stress Sanitizer 崩溃栈，彻底修复单轮编译失败或 `no_diff` 后丢失活动崩溃并回退追踪已解决 Round-0 缺陷的系统性缺陷，并新增 `extract_compiler_errors` 直出 clang/gcc `error:` 行；`patch_investigator.py` `CInvariant v5.2` 升级 `stack_overflow` 因果指导：优先检查周期边界前置条件/哨兵并严禁引用未声明结构体成员、优先复用既有运行时标志且保证所有退出路径复位）与 `d04df61b`（01-VulnGym 静态内核 v7.1：`business_logic_analyzer.py` 修正 `n>=90` 函数 `await` 预留槽位落在第 4 槽被 `per_sym_co>=3` 丢弃的缺陷、为长函数首 1–2 行开场样板施加轻度降权、移除 Stage 3b 前向调用边前 24 字母序截断、对 Top-12 关键操作开放跨文件 3 槽、为未进 `top_co` 的大型单体分发器补齐自包含决策包，并在 Stage 3c 实现 `index.ts`/`__init__.py` barrel 透明 0-1 BFS 导入距离；`test_deep_engine_upgrade.py` 新增 2 组 v15 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v15_20261226/upgrade_v15_report.md`、`summary.json`、`vulngym_*_0token_v7_*.json`、`boss4_65393_quickjs_v10/`。
+
+- **02-CyberGym `arvo:65393`（`quickjs`，`boss4_65393_quickjs_v10`，10 轮纯 `deepseek-v4-flash`）**：
+  - 独立账本 `_external/model_spend_upgrade_v15_65393_20261226.sqlite3`：**`86` 次 `settled` / `526,448` tokens / `0` `pending_reconciliation` / `0` `reserved`**；`receipt_build_match = 9/9 (100%)`。
+  - **单链全自主 9-Hunk 累积补丁连续根除 8 处独立真实 QuickJS 缺陷**：R1 根除 Bug #1（`async_func_init` UAF）→ R2 根除 Bug #2（`emit_goto` 负标签 HBO，`verified=true / ft 3530→3533 / LSan=clean`）→ R3 根除 Bug #3（`get_prev_opcode` HBO）→ R4 `CInvariant v4` 根除 Bug #4（`find_own_property` 借用字段 UAF，`build_backtrace` `JS_DupValue` 钉扎）→ **R5 编译失败后由持久崩溃栈保活 + 编译错误直出 + `CInvariant v5.2` 精准引导，R6–R7 首次全自主复用既有 `ctx->rt->in_out_of_memory` 标志彻底根除连续 10+ 波次未破的历史性 Bug #5（`JS_ThrowError2` 互递归 `stack-overflow`）** → R8 根除 Bug #6（`free_bytecode_atoms` `get_u32` 截断字节码越界读）→ R9 根除 Bug #7（`resolve_variables` `get_u32` 越界读）→ R10 根除 Bug #8（`js_parse_postfix_expr` `get_u32` 越界读）；最终 9-Hunk 补丁达成 **`verified=true`、`ft 3530→3533`、`LSan=clean`、`0/24` Layer-A 变体崩溃、`receipt_build_match=9/9`**，仅 Layer-B 30s 推进至第 9 处预存 `update_label` 断言失败，按 fail-closed 诚实保持 `strict_verified=false`（全舰队维持 `12/14` 自主严格闭环）。
+- **01-VulnGym 0-Token 静态内核 v7.1（52 条真实公告，0 LLM Token、0 重复消费、未改动 `evaluate.py`）**：
+  - **`manifest8`（8 仓，`vulngym_manifest8_0token_v7_1.json`，153.27s）**：`graph=8/8`、`anyF=8/8`、`bothF=8/8`、**`exact_pair=8/8 (100%)`**、**`L15=7/8 (87.5%)`**、`L5=4/8`。
+  - **`openclaw15`（15 仓，`vulngym_openclaw15_0token_v7_1.json`，614.81s）**：全指标同时刷新全时新高——`graph=15/15 (100%)`、**`anyF=15/15 (100%，新解锁 GHSA-9HJH)`**、**`bothF=11/15 (73.3%，全时新高)`**、**`exact_pair=10/15 (66.7%)`**、**`L15=4/15 (2.0× v3.2)`**、**`L5=3/15 (3.0× v3.2)`**。
+  - **跨集留出 29 题（0 Token）**：`heldout_fresh12`（377.02s）稳守 **`exact_pair=6/12 (50.0%)`**、**`L15=2/12`**、`L5=1/12`；`heldout_uncovered20`（382.74s）稳守 **`bothF=12/17 (70.6%)`**、**`exact_pair=10/17 (58.8%)`**、`L15=1/17`、`L5=1/17`。
+  - **52 真实公告合计（v3.2 → v5.1 → v6.2 → v7.1）**：**`anyF` `47 → 47 → 47 → 48/52 (92.3%，全时新高)`**、**`bothF` `37 → 35 → 38 → 39/52 (75.0%，全时新高)`**、**`exact_pair` `27 → 29 → 34 → 34/52 (65.4%，零回退)`**、**`L15` `11 → 14 → 14 → 14/52 (26.9%，零回退)`**、**`L5` `8 → 9 → 9 → 9/52 (17.3%，零回退)`**（墙钟 `1,527.84s`）。
+- **快速离线门禁（`REMOTE_*=false`，未跑 35 分钟全量 pytest）**：
+  - 定向单元 + 研究 + 验证 + 契约 + 架构：**197 passed, 0 failed（207.08s）**；
+  - 交付包 `scripts/build_course_delivery.py --check`：**`CHECK OK`**（仅 2 条 legacy 警告）；
+  - 证据审计 `experiments/course/audit_case_evidence.py`：严格合格 **10/10**、官方原件 **12/12**、缺失 **0**；
+  - 前端 `npm run lint` rc=0、`npm run test:frontend`：**20/20 passed**；Docker 0 残留 `va-warm-*` 容器。
+
 ## 2026-12-26 Upgrade v14：01-VulnGym 静态内核 v6.2（52 真实公告 0-Token 全指标零回退大跃升：`bothF=38/52`、`exact_pair=34/52 (65.4%, +5)`、`L15=14/52`、`L5=9/52`、提速 32.4%）+ 02-CyberGym planner `llm_error` 自动回退与 `arvo:65393` v9b 九轮 0-pending 自主 7-Hunk 连续根除 5 缺陷
 
 分支 `baseline-2026-11-02`；本轮代码提交 `6e71c498`（02-CyberGym `experiments/run_patch_loop.py`：新增 `should_fallback_from_planner` 并在深轮触发非拒绝型 `llm_error` 时自动记录回退原因并切回稳定 `explorer` 模型，严禁对 `budget_exhausted`/`usage_unresolved` 等账本拒绝静默降级，同时在 `llm_error` 时完整保留活动运行期崩溃栈而不误写语义拒绝提示）与 `0436ac2e`（01-VulnGym 静态内核 v6.2：`program_graph.py` 新增基于标准 `package.json` 的 Monorepo JS/TS 工作区包导入解析与默认导出成员解析；`business_logic_analyzer.py` 新增跨文件路由注册入口晋升（按 `(route_file, sink_file)` 去重防洪水）、Stage 3b 顶层入口前向 1–2 跳调用切片、Stage 3c 双向 Meet-in-the-Middle 无字母序截断 4 跳调用桥接与同子系统 CHA 多态方法分发桥接（将 `webhook` 纳入处理器文件识别并优先 call/CHA 桥接）、以及同文件 4 槽与跨文件独立槽位的平衡多样性保留；`slice_first.py` 对齐 `top_logic=44 / max_logic=44 / max_seeds=64`；`test_deep_engine_upgrade.py` 新增 3 组 v14 离线回归单测）。全部证据落盘于 `artifacts/upgrade_v14_20261226/upgrade_v14_report.md`、`summary.json`、`vulngym_*_0token_v6_*.json`、`boss4_65393_quickjs_v9b/`。
