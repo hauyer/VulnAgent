@@ -180,6 +180,14 @@ _ADVISORY_ID_RE = re.compile(
     r"\b(?:cve-\d+-\d+|ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b",
     re.IGNORECASE,
 )
+_ROUTE_PATH_LITERAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:@])(/[A-Za-z][A-Za-z0-9_.-]{1,32}(?:/[A-Za-z0-9_.:-]{1,32}){0,4})(?![A-Za-z0-9_./])"
+)
+_NON_ROUTE_SLASH_SEGMENTS = frozenset({
+    "json", "html", "plain", "xml", "javascript", "octet-stream", "utf-8",
+    "x-www-form-urlencoded", "form-data", "pdf", "png", "jpeg", "svg+xml",
+    "http", "https", "tcp", "udp", "tls", "ssl", "xss", "rce", "ssrf", "csrf",
+})
 _SECURITY_SHORT_ACRONYMS = frozenset({
     "jwt", "sso", "acl", "mcp", "url", "rce", "sql", "xss", "cmd", "key",
     "dns", "xml", "api", "rpc", "tls", "ssh", "otp", "pdf", "zip", "tar",
@@ -531,6 +539,18 @@ def extract_content_anchor_literals(
         stem = PurePosixPath(fname).stem
         if len(stem) >= 4:
             _add(stem, "compound")
+    for m in _ROUTE_PATH_LITERAL_RE.finditer(raw):
+        rpath = m.group(1)
+        rlow = rpath.lower()
+        if re.search(r"\.(?:ts|tsx|js|jsx|py|go|c|h|md|json|yml|yaml|txt|bin)$", rlow):
+            continue
+        segs = [s for s in rpath.split("/") if s]
+        if not segs or all(s.lower() in _NON_ROUTE_SLASH_SEGMENTS for s in segs):
+            continue
+        _add(rpath, "route_path")
+        for seg in segs:
+            if len(seg) >= 4 and seg.lower() not in _NON_ROUTE_SLASH_SEGMENTS:
+                _add(seg, "term")
     for m in _DOTTED_IDENT_RE.finditer(raw):
         lit = m.group(1)
         if not re.search(r"\.(?:ts|tsx|js|jsx|py|go|c|h|md|json|yml|yaml)$", lit, re.I):
@@ -666,6 +686,7 @@ def select_content_anchored_files(
         "filename_exact": 18.0,
         "path_literal": 9.5,
         "filename": 8.0,
+        "route_path": 6.5,
         "dotted": 5.5,
         "compound": 4.2,
         "camel": 3.8,

@@ -127,7 +127,7 @@ _UNTRUSTED_HINT_RE = re.compile(
 _ENTRY_NAME_RE = re.compile(
     r"^(?:handle|dispatch|process|execute|run|resolve|serve|create|build|"
     r"authorize|authenticate|check|verify|validate|evaluate|invoke|on|do|"
-    r"parse|route|mount|register|apply|reconcile|send|reset|set|get|post|"
+    r"parse|route|mount|register|apply|reconcile|send|reset|post|"
     r"put|delete|update)[A-Z_]",
 )
 _HANDLER_FILE_RE = re.compile(
@@ -471,8 +471,11 @@ class BusinessLogicSliceAnalyzer:
                     continue
                 if lit_low in low:
                     mult = (
-                        3.4 if kind in {"dotted", "compound", "camel"}
-                        else (2.4 if kind in {"member", "variant"} else 1.4)
+                        3.6 if kind == "route_path"
+                        else (
+                            3.4 if kind in {"dotted", "compound", "camel"}
+                            else (2.4 if kind in {"member", "variant"} else 1.4)
+                        )
                     )
                     exact_lit_score += weight * mult
                     hits.append(lit_low)
@@ -634,6 +637,7 @@ class BusinessLogicSliceAnalyzer:
         n_docs = max(1, len(file_low_cache))
         kind_mult = {
             "filename": 7.5,
+            "route_path": 6.5,
             "dotted": 5.8,
             "compound": 4.4,
             "camel": 4.0,
@@ -652,11 +656,14 @@ class BusinessLogicSliceAnalyzer:
             if kind == "term" and low not in _KEEP_HIGH_DF_TERMS and df > max(40, int(n_docs * 0.28)):
                 continue
             idf = math.log((n_docs + 1.0) / (df + 1.0)) + 0.3
-            rarity = 1.6 if (kind in {"dotted", "compound", "camel", "variant"} and df <= 25) else 1.0
+            rarity = 1.6 if (kind in {"route_path", "dotted", "compound", "camel", "variant"} and df <= 25) else 1.0
             lit_weights.append((low, kind_mult.get(kind, 1.5) * idf * rarity, kind))
 
         if not lit_weights:
             return BusinessLogicReport(root=str(self.root))
+        # Always sort by descending IDF weight so top-K slices in entry scoring
+        # prioritize exact routes, dotted RPC names, and rare identifiers.
+        lit_weights.sort(key=lambda item: (-item[1], item[0]))
 
         # 2. Score every callable symbol in the graph as a potential critical operation.
         all_callables = [
@@ -766,7 +773,7 @@ class BusinessLogicSliceAnalyzer:
             if len(top_co) >= 92:
                 break
         for item in deferred_co:
-            if len(top_co) >= 112:
+            if len(top_co) >= 108:
                 break
             sym = item[1]
             f = sym.file
@@ -775,10 +782,14 @@ class BusinessLogicSliceAnalyzer:
                 continue
             if per_sym_co.get(sym.id, 0) >= 3 or per_file_co.get(f, 0) >= 8:
                 continue
+            # Keep Pass-2 3rd points full-weight only in compact files (<=3 active symbols);
+            # in large multi-function files, apply a diversity penalty so Function #1's 3rd
+            # point never crowds out Function #2/#3 in the Top-N packet budget.
+            penalty = 0.0 if file_active_syms.get(f, 0) <= 3 else 5.5
             seen_co_loc.add(loc_key)
             per_sym_co[sym.id] = per_sym_co.get(sym.id, 0) + 1
             per_file_co[f] = per_file_co.get(f, 0) + 1
-            top_co.append(item)
+            top_co.append((item[0] - penalty, sym, item[2], item[3]))
         if not top_co:
             return BusinessLogicReport(root=str(self.root), symbols_scored=symbols_scored)
 
@@ -884,14 +895,32 @@ class BusinessLogicSliceAnalyzer:
                 bonus += 2.5
             if _HANDLER_FILE_RE.search(node.file):
                 bonus += 2.0
-            if not rev_edges.get(node.id):
-                bonus += 1.5
-            # Query-term match on entry file/name + bounded file-level query relevance
-            # so query-relevant route/handler entry files outrank unrelated callers.
-            nlow = f"{node.file} {node.qualname}".lower()
-            for low, weight, _k in lit_weights[:10]:
+            is_root_ep = not rev_edges.get(node.id)
+            if is_root_ep:
+                bonus += 4.0 if (
+                    node.id in route_handler_ids
+                    or node.id in public_api_ids
+                    or node.exported
+                    or not node.name.startswith("_")
+                ) else 1.5
+            file_stem = Path(node.file).stem.lower()
+            if len(file_stem) >= 5 and node.name.lower() == file_stem:
+                bonus += 4.5
+            # Query-term match on entry file/name/signature + bounded file-level query
+            # relevance so exact RPC/route handlers (e.g. `device.pair.approve`, `/hooks/agent`)
+            # decisively outrank sibling handlers in the same router file.
+            nlow = f"{node.file} {node.qualname} {node.signature}".lower()
+            exact_ep_bonus = 0.0
+            for low, weight, kind in lit_weights[:16]:
                 if low in nlow:
-                    bonus += min(4.0, weight * 0.45)
+                    bonus += min(4.5, weight * 0.48)
+                    if (
+                        kind in {"dotted", "route_path", "compound"}
+                        and len(low) >= 5
+                        and (low in node.name.lower() or low in node.signature.lower())
+                    ):
+                        exact_ep_bonus = max(exact_ep_bonus, 11.0)
+            bonus += exact_ep_bonus
             f_q = file_query_score.get(node.file, 0.0)
             if f_q > 0:
                 bonus += min(6.0, f_q * 0.18)
@@ -994,7 +1023,11 @@ class BusinessLogicSliceAnalyzer:
                     s0 = max(1, int(isym.start_line or 1))
                     e0 = min(len(imp_lines), max(s0, int(isym.end_line or s0)))
                     ibody = "\n".join(imp_lines[s0 - 1 : e0])
-                    direct_ref = co_sym.name in ibody if len(co_sym.name) >= 4 else False
+                    direct_call = bool(
+                        len(co_sym.name) >= 4
+                        and re.search(rf"\b{re.escape(co_sym.name)}\s*\(", ibody)
+                    )
+                    direct_ref = direct_call or (co_sym.name in ibody if len(co_sym.name) >= 4 else False)
                     any_ref = direct_ref or any(nm in ibody for nm in co_exported_names)
                     # Allow route/handler entrypoints in high-relevance 2-hop controller/route files
                     # (e.g. `account.route.ts -> account.controller.ts -> account.service.ts`).
@@ -1006,7 +1039,11 @@ class BusinessLogicSliceAnalyzer:
                     if not (any_ref or route_bridge):
                         continue
                     ref_ln = 0
-                    if direct_ref:
+                    if direct_call:
+                        cm = re.search(rf"\b{re.escape(co_sym.name)}\s*\(", ibody)
+                        if cm:
+                            ref_ln = s0 + ibody.count("\n", 0, cm.start())
+                    elif direct_ref:
                         pos = ibody.find(co_sym.name)
                         if pos >= 0:
                             ref_ln = s0 + ibody.count("\n", 0, pos)
@@ -1019,7 +1056,7 @@ class BusinessLogicSliceAnalyzer:
                     eb, ek = _entry_rank_bonus(isym, imp_hops)
                     isc = (
                         eb
-                        + (3.4 if direct_ref else (1.8 if any_ref else 0.8))
+                        + (7.5 if direct_call else (3.4 if direct_ref else (1.8 if any_ref else 0.8)))
                         - (0.5 if imp_hops == 2 else 0.0)
                     )
                     if best_imp is None or isc > best_imp[0]:
@@ -1031,6 +1068,38 @@ class BusinessLogicSliceAnalyzer:
                         imp_ref_lines[isym.id] = ref_ln
                     ek = "route" if (isym.id in route_handler_ids or isym.kind == "route") else "import_caller"
                     candidates.append((co_score + isc + 1.5, ek, isym, [isym.id, co_sym.id]))
+                    # Walk up to 2 hops inside `imp_file` to promote a public/root entrypoint
+                    # that delegates to the matched internal helper (e.g. FastAPI dependency
+                    # `user_api_key_auth` -> `_user_api_key_auth_builder` -> `handle_jwt`).
+                    up_q: deque[tuple[str, list[str]]] = deque([(isym.id, [isym.id])])
+                    up_seen: set[str] = {isym.id}
+                    while up_q:
+                        ucur, upath = up_q.popleft()
+                        if len(upath) >= 3:
+                            continue
+                        for up_id, _uln in rev_edges.get(ucur, ())[:12]:
+                            if up_id in up_seen:
+                                continue
+                            up_seen.add(up_id)
+                            up_sym = self.graph.get_symbol(up_id)
+                            if up_sym is None or up_sym.file != imp_file:
+                                continue
+                            full_up = list(reversed([*upath, up_id])) + [co_sym.id]
+                            if up_id not in seen_cand_ids and not up_sym.name.startswith("_"):
+                                seen_cand_ids.add(up_id)
+                                ueb, uek = _entry_rank_bonus(up_sym, imp_hops + len(upath))
+                                candidates.append((co_score + ueb + 3.5, uek, up_sym, full_up))
+                            up_q.append((up_id, [*upath, up_id]))
+                    # Also check the primary module-named public entrypoint in `imp_file`
+                    # when `isym` is an internal helper (starts with `_` or has callers).
+                    imp_stem = Path(imp_file).stem.lower()
+                    if len(imp_stem) >= 5 and (isym.name.startswith("_") or rev_edges.get(isym.id)):
+                        for m_sym in callables_by_file.get(imp_file, ()):
+                            if m_sym.id not in seen_cand_ids and m_sym.name.lower() == imp_stem:
+                                seen_cand_ids.add(m_sym.id)
+                                meb, mek = _entry_rank_bonus(m_sym, imp_hops)
+                                candidates.append((co_score + meb + 4.5, mek, m_sym, [m_sym.id, co_sym.id]))
+                                break
 
             candidates.sort(key=lambda item: (-item[0], len(item[3]), item[2].file, item[2].start_line))
             # Preserve BOTH cross-file entrypoints AND strong same-file handlers so
@@ -1073,10 +1142,10 @@ class BusinessLogicSliceAnalyzer:
                 # handlers (`span >= 120`, e.g. websocket message switches) so small
                 # route/server functions keep their clean declaration entry line.
                 resolved_entry_line = int(entry_sym.start_line or 1)
+                span = max(0, int(entry_sym.end_line or resolved_entry_line) - resolved_entry_line)
                 if len(fwd_path) >= 2:
                     first_edge = self.graph.graph.get_edge_data(fwd_path[0], fwd_path[1]) or {}
                     edge_ln = int(first_edge.get("line", 0) or 0) or int(imp_ref_lines.get(entry_sym.id, 0) or 0)
-                    span = max(0, int(entry_sym.end_line or resolved_entry_line) - resolved_entry_line)
                     if (
                         span >= 120
                         and edge_ln > resolved_entry_line
@@ -1084,6 +1153,22 @@ class BusinessLogicSliceAnalyzer:
                         and edge_ln - resolved_entry_line >= 30
                     ):
                         resolved_entry_line = edge_ln
+                elif span >= 200 and entry_sym.file == co_sym.file:
+                    # Inside a massive monolithic HTTP/command dispatcher (e.g. 400+ line
+                    # `server-http.ts`), if the advisory names an explicit `/route/path`
+                    # that appears inside `entry_sym` before `crit_line`, pin entry_line
+                    # to that route branch check rather than the top of the 500-line function.
+                    route_lits = [low for low, _w, k in lit_weights[:10] if k == "route_path"]
+                    if route_lits:
+                        _et, elines_ep, _ = self._load_file(entry_sym.file)
+                        s_ep = max(1, resolved_entry_line)
+                        e_ep = min(len(elines_ep), max(s_ep, min(crit_line, int(entry_sym.end_line or crit_line))))
+                        for ln_ep in range(s_ep, e_ep + 1):
+                            llow = elines_ep[ln_ep - 1].lower()
+                            if any(rl in llow for rl in route_lits):
+                                if ln_ep - resolved_entry_line >= 15:
+                                    resolved_entry_line = ln_ep
+                                break
 
                 pair_key = (entry_sym.file, resolved_entry_line, co_sym.file, crit_line)
                 if pair_key in seen_pair_keys:
@@ -1169,12 +1254,20 @@ class BusinessLogicSliceAnalyzer:
         diverse: list[BusinessLogicPacket] = []
         sink_file_counts: dict[str, int] = {}
         pair_counts: dict[tuple[str, str], int] = {}
+        sym_pair_counts: dict[tuple[str, str], int] = {}
         overflow: list[BusinessLogicPacket] = []
         for pkt in packets:
             pk = (pkt.entry_file, pkt.sink_file)
-            if sink_file_counts.get(pkt.sink_file, 0) < 5 and pair_counts.get(pk, 0) < 3:
+            spk = (pkt.entry_node, pkt.sink_symbol)
+            spk_cap = 3 if (pkt.hop_count == 0 and pkt.entry_file == pkt.sink_file) else 2
+            if (
+                sink_file_counts.get(pkt.sink_file, 0) < 6
+                and pair_counts.get(pk, 0) < 4
+                and sym_pair_counts.get(spk, 0) < spk_cap
+            ):
                 sink_file_counts[pkt.sink_file] = sink_file_counts.get(pkt.sink_file, 0) + 1
                 pair_counts[pk] = pair_counts.get(pk, 0) + 1
+                sym_pair_counts[spk] = sym_pair_counts.get(spk, 0) + 1
                 diverse.append(pkt)
             else:
                 overflow.append(pkt)

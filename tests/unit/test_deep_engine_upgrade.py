@@ -1694,6 +1694,111 @@ def test_patch_investigator_sticky_thinking_off_preserves_timeout(tmp_path: Path
     assert seen_opts[2].get("timeout_seconds") == 180.0
 
 
+def test_vulngym_v5_route_path_literals_and_exact_endpoint_ranking(tmp_path: Path) -> None:
+    """VulnGym v5.0 must extract `/route/path` literals, sort lit_weights by IDF,
+    and rank the exact named RPC handler (`device.pair.approve`) ahead of sibling
+    handlers (`device.pair.list`) in the same router file."""
+    from vulnagent.research.business_logic_analyzer import analyze_business_logic
+    from vulnagent.research.program_graph import (
+        build_program_graph,
+        extract_content_anchor_literals,
+    )
+
+    lits = extract_content_anchor_literals("POST /hooks/agent sessionKey override in device.pair.approve")
+    lit_map = {v.lower(): k for v, k in lits}
+    assert lit_map.get("/hooks/agent") == "route_path"
+    assert lit_map.get("device.pair.approve") == "dotted"
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "pairing.ts").write_text(
+        "export function listPairings() { return []; }\n"
+        "export function approveDevicePairing(id: string, scopes: string[]) {\n"
+        "  if (!id) return null;\n"
+        "  return { approved: true, scopes };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "devices.ts").write_text(
+        "import { listPairings, approveDevicePairing } from './pairing';\n"
+        "export const handlers = {\n"
+        '  "device.pair.list": async ({ respond }: { respond: (x: unknown) => void }) => {\n'
+        "    respond(listPairings());\n"
+        "  },\n"
+        '  "device.pair.approve": async ({\n'
+        "    params,\n"
+        "    respond,\n"
+        "  }: { params: { id: string; scopes: string[] }; respond: (x: unknown) => void }) => {\n"
+        "    respond(approveDevicePairing(params.id, params.scopes));\n"
+        "  },\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    q = "Gateway device.pair.approve authorization bypass privilege escalation"
+    g = build_program_graph(tmp_path, query_text=q)
+    rep = analyze_business_logic(tmp_path, graph=g, query_text=q, top_n=20)
+    dev_pkts = [p for p in rep.packets if p.entry_file == "src/devices.ts" and p.sink_file == "src/pairing.ts"]
+    assert dev_pkts
+    assert dev_pkts[0].entry_line == 6  # exact `"device.pair.approve"` handler, not line 3 `list`
+
+
+def test_cinvariant_v5_1_assertion_failure_excerpt_step0_and_signature(tmp_path: Path) -> None:
+    """CInvariant v5.1 must preserve glibc `Assertion '...' failed` lines across
+    structured_crash_excerpt -> _extract_active_crash_excerpt -> parse_asan_stacks ->
+    _build_local_crash_context and sanitize `raise--abort--` into project frames."""
+    from experiments.run_patch_loop import structured_crash_excerpt
+    from vulnagent.verification.patch_investigator import (
+        PatchInvestigationAgent,
+        PatchInvestigator,
+        _build_local_crash_context,
+        _extract_active_crash_excerpt,
+        parse_asan_stacks,
+    )
+    from vulnagent.verification.patch_stress_tester import extract_crash_signature
+
+    src = tmp_path / "src"
+    src.mkdir()
+    lines = [f"int pad_{i}(void) {{ return {i}; }}" for i in range(1, 80)]
+    lines[19] = "int update_label(int label, int count) { assert(label >= 0 && label < count); return label; }"
+    lines[49] = "int parse_assign(int x) { return update_label(x, 4); }"
+    (src / "parser.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    raw_log = (
+        "fuzz_eval: parser.c:20: int update_label(int, int): Assertion `label >= 0 && label < count' failed.\n"
+        "AddressSanitizer:DEADLYSIGNAL\n"
+        "=================================================================\n"
+        "==391==ERROR: AddressSanitizer: ABRT on unknown address 0x000000000187\n"
+        "    #0 0x72d6f in raise (/lib/x86_64-linux-gnu/libc.so.6+0x4300b)\n"
+        "    #1 0x72d6f in abort (/lib/x86_64-linux-gnu/libc.so.6+0x22858)\n"
+        "    #2 0x72d6f in __assert_fail (/lib/x86_64-linux-gnu/libc.so.6+0x33fd5)\n"
+        "    #3 0x75b4c in parse_assign /src/proj/parser.c:50:13\n"
+        "DEDUP_TOKEN: raise--abort--\n"
+    )
+    excerpt = structured_crash_excerpt(raw_log, max_frames=8)
+    assert "Assertion `label >= 0 && label < count' failed." in excerpt
+    active = _extract_active_crash_excerpt("Layer B ERROR:\n" + excerpt, "")
+    assert "Assertion `label >= 0 && label < count' failed." in active
+
+    parsed = parse_asan_stacks(active)
+    assert parsed["causal_class"] == "assertion_failure"
+    assert parsed["assertion_func"] == "update_label"
+    assert parsed["assertion_line"] == 20
+    assert parsed["crash_frames"][0]["function"] == "update_label"
+
+    sig = extract_crash_signature(raw_log)
+    assert sig["dedup_token"] == "update_label--parse_assign"
+
+    inv = PatchInvestigator(src, None, work_dir=tmp_path / "w", crash_log=active)
+    agent = PatchInvestigationAgent(inv, llm=None)
+    assert "assertion_failure at parser.c:20 in `update_label`" in agent._causal_guidance
+    assert "NEVER delete, comment out, weaken, or disable `assert()`" in agent._causal_guidance
+
+    ctx = _build_local_crash_context(src, active, radius=1, max_frames=4)
+    assert "assertion site frame: parser.c:20 (update_label)" in ctx
+    assert "assertion caller frame: parser.c:50 (parse_assign)" in ctx
+
+
+
 
 
 
